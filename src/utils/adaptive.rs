@@ -368,6 +368,19 @@ mod tests {
     }
 
     #[test]
+    fn test_min_duration_upper_bound_and_writer_flush() {
+        assert_eq!(
+            min_duration(Duration::from_millis(10), Duration::from_millis(5)),
+            Duration::from_millis(5)
+        );
+
+        let mut writer = CapturedWriter(Arc::new(Mutex::new(Vec::new())));
+        writer
+            .flush()
+            .expect("captured writer flush should succeed");
+    }
+
+    #[test]
     fn test_success_streak_below_threshold_no_recovery() {
         let controller = AdaptiveController::new(
             Duration::from_secs(5),
