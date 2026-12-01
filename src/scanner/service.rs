@@ -1143,6 +1143,42 @@ mod tests {
         assert_eq!(scanner.get_target_owned().port, 25);
     }
 
+    #[tokio::test]
+    async fn initialize_resolves_ip_literal_with_starttls_default_port() {
+        let scanner = Scanner::with_reporter(
+            ScanRequest {
+                target: Some("93.184.216.34".to_string()),
+                starttls: crate::application::scan_request::ScanRequestStarttls {
+                    smtp: true,
+                    ..Default::default()
+                },
+                scan: ScanRequestScan {
+                    proto: crate::application::scan_request::ScanRequestProto {
+                        enabled: true,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            Arc::new(SilentProgressReporter::new()),
+        )
+        .expect("scanner should build");
+
+        scanner
+            .initialize()
+            .await
+            .expect("an IP literal should initialize without DNS");
+
+        let target = scanner.get_target_owned();
+        assert_eq!(target.hostname, "93.184.216.34");
+        assert_eq!(target.port, 25);
+        assert_eq!(
+            target.ip_addresses,
+            vec!["93.184.216.34".parse::<IpAddr>().unwrap()]
+        );
+    }
+
     #[test]
     fn parse_port_override_prefers_explicit_port_and_ignores_embedded_port() {
         let smtp = ScanRequest {
