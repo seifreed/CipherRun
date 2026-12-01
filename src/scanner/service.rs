@@ -649,6 +649,94 @@ mod tests {
         .expect("scanner should build")
     }
 
+    fn dns_response(query: &[u8]) -> Vec<u8> {
+        let mut question_end = 12;
+        loop {
+            let label_length = usize::from(query[question_end]);
+            question_end += 1;
+            if label_length == 0 {
+                break;
+            }
+            question_end += label_length;
+        }
+        question_end += 4;
+        let has_a_answer = query[question_end - 4..question_end - 2] == 1_u16.to_be_bytes();
+        let mut response = query[..question_end].to_vec();
+        response[2] |= 0x80;
+        response[3] |= 0x80;
+        response[6..8].copy_from_slice(&u16::from(has_a_answer).to_be_bytes());
+        response[8..12].fill(0);
+        if has_a_answer {
+            response.extend_from_slice(&[
+                0xc0, 0x0c, // name pointer
+                0x00, 0x01, // A record
+                0x00, 0x01, // IN class
+                0x00, 0x00, 0x00, 0x3c, // TTL
+                0x00, 0x04, // address length
+                8, 8, 8, 8,
+            ]);
+        }
+        response
+    }
+
+    #[tokio::test]
+    async fn initialize_resolves_through_a_custom_dns_server() {
+        let socket = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("local DNS fixture should bind");
+        let resolver = socket
+            .local_addr()
+            .expect("DNS fixture should expose its address");
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let mut query = [0; 512];
+                let (length, peer) =
+                    tokio::time::timeout(Duration::from_secs(2), socket.recv_from(&mut query))
+                        .await
+                        .expect("custom resolver should issue its DNS query")
+                        .expect("DNS query should be received");
+                socket
+                    .send_to(&dns_response(&query[..length]), peer)
+                    .await
+                    .expect("DNS response should be sent");
+            }
+        });
+        let scanner = Scanner::with_reporter(
+            ScanRequest {
+                target: Some("scanner.example.test".to_string()),
+                network: crate::application::scan_request::ScanRequestNetwork {
+                    resolvers: vec![resolver.to_string()],
+                    ipv4_only: true,
+                    ..Default::default()
+                },
+                scan: ScanRequestScan {
+                    prefs: crate::application::scan_request::ScanRequestPrefs {
+                        probe_status: true,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            Arc::new(SilentProgressReporter::new()),
+        )
+        .expect("scanner should build");
+
+        scanner
+            .initialize()
+            .await
+            .expect("custom DNS answer should initialize the scanner");
+        server.await.expect("DNS fixture should finish");
+
+        let target = scanner.get_target_owned();
+        assert_eq!(target.hostname, "scanner.example.test");
+        assert_eq!(target.port, 443);
+        assert_eq!(
+            target.ip_addresses,
+            vec!["8.8.8.8".parse::<IpAddr>().unwrap()]
+        );
+    }
+
     fn scanner_with_family(ipv4_only: bool, ipv6_only: bool) -> Scanner {
         Scanner::new(ScanRequest {
             target: Some("example.com:443".to_string()),
