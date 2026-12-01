@@ -1143,6 +1143,33 @@ mod tests {
         assert_eq!(scanner.get_target_owned().port, 25);
     }
 
+    #[test]
+    fn parse_port_override_prefers_explicit_port_and_ignores_embedded_port() {
+        let smtp = ScanRequest {
+            port: None,
+            starttls: crate::application::scan_request::ScanRequestStarttls {
+                smtp: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let explicit = ScanRequest {
+            port: Some(8443),
+            ..smtp.clone()
+        };
+
+        assert_eq!(
+            Scanner::parse_port_override(&explicit, Some(443)),
+            Some(8443)
+        );
+        assert_eq!(Scanner::parse_port_override(&smtp, Some(443)), None);
+        assert_eq!(Scanner::parse_port_override(&smtp, None), Some(25));
+        assert_eq!(
+            Scanner::parse_port_override(&ScanRequest::default(), None),
+            None
+        );
+    }
+
     #[tokio::test]
     async fn resolved_sni_uses_hostname_for_ip_override_scans() {
         let scanner = Scanner::with_reporter(
