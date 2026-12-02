@@ -348,6 +348,9 @@ be scheduled in the active Tokio runtime. Background tasks spawned through the
 shared Tokio helper retain both the active tracing subscriber and span across
 worker threads. The executor, job-retention, and rate-limit cleanup tasks inherit
 the server's current tracing context.
+Queued scan jobs propagate W3C `traceparent` into the worker's `scan.job` span;
+tests verify trace ID continuity and a structured warning when the tracing layer
+cannot accept the parent context.
 `scan_job.task.join_failed` classifies unexpected task panics and cancellations
 with stable error codes and an outcome; its structured event omits the panic
 payload. Parallel mass-scan tasks inherit the command span; join failures use

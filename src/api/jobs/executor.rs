@@ -258,18 +258,7 @@ impl ScanExecutor {
                 job_id = %job.id,
             );
             #[cfg(feature = "otel")]
-            if let Some(parent) = job
-                .traceparent
-                .as_deref()
-                .and_then(crate::telemetry::context_from_traceparent)
-                && job_span.set_parent(parent).is_err()
-            {
-                warn!(
-                    event_name = "trace_context.rejected",
-                    job_id = %job.id,
-                    "Failed to apply scan job trace parent"
-                );
-            }
+            Self::apply_scan_job_trace_parent(&job_span, &job.id, job.traceparent.as_deref());
 
             active_tasks.spawn(
                 async move {
@@ -281,6 +270,18 @@ impl ScanExecutor {
         }
 
         Ok(())
+    }
+
+    #[cfg(feature = "otel")]
+    fn apply_scan_job_trace_parent(span: &tracing::Span, job_id: &str, traceparent: Option<&str>) {
+        if let Some(parent) = traceparent.and_then(crate::telemetry::context_from_traceparent)
+            && span.set_parent(parent).is_err()
+        {
+            warn!(
+                event_name = "trace_context.rejected",
+                job_id, "Failed to apply scan job trace parent"
+            );
+        }
     }
 
     /// Execute a scan job
@@ -1142,6 +1143,61 @@ mod tests {
         assert_eq!(events[0]["fields"]["event_name"], "scan_executor.started");
         assert_eq!(events[1]["fields"]["event_name"], "scan_executor.draining");
         assert_eq!(events[2]["fields"]["event_name"], "scan_executor.shutdown");
+    }
+
+    #[cfg(feature = "otel")]
+    #[test]
+    fn scan_job_trace_parent_preserves_the_request_trace() {
+        use opentelemetry::trace::{TraceContextExt, TracerProvider};
+        use tracing_opentelemetry::OpenTelemetrySpanExt;
+        use tracing_subscriber::prelude::*;
+
+        let provider = opentelemetry_sdk::trace::SdkTracerProvider::builder().build();
+        let subscriber = tracing_subscriber::registry()
+            .with(tracing_opentelemetry::layer().with_tracer(provider.tracer("test")));
+
+        tracing::subscriber::with_default(subscriber, || {
+            let request_span = info_span!("http.request");
+            request_span.in_scope(|| {
+                let expected_trace_id = request_span.context().span().span_context().trace_id();
+                let traceparent = crate::telemetry::current_traceparent().unwrap();
+                let job_span = info_span!("scan.job");
+
+                ScanExecutor::apply_scan_job_trace_parent(&job_span, "job-1", Some(&traceparent));
+
+                assert_eq!(
+                    job_span.context().span().span_context().trace_id(),
+                    expected_trace_id
+                );
+            });
+        });
+
+        provider.shutdown().unwrap();
+    }
+
+    #[cfg(feature = "otel")]
+    #[test]
+    fn scan_job_trace_parent_rejection_is_observable() {
+        let output = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(CapturedOutput(output.clone()))
+            .finish();
+
+        tracing::subscriber::with_default(subscriber, || {
+            let job_span = info_span!("scan.job");
+            ScanExecutor::apply_scan_job_trace_parent(
+                &job_span,
+                "job-1",
+                Some("00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"),
+            );
+        });
+
+        let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        let event: serde_json::Value = serde_json::from_str(output.trim()).unwrap();
+        assert_eq!(event["fields"]["event_name"], "trace_context.rejected");
+        assert_eq!(event["fields"]["job_id"], "job-1");
     }
 
     #[tokio::test]
