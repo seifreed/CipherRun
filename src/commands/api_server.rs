@@ -128,6 +128,31 @@ impl Command for ApiServerCommand {
 mod tests {
     use super::*;
     use crate::Args;
+    use std::io::Write;
+    use std::sync::{Arc, Mutex};
+
+    struct CapturedOutput(Arc<Mutex<Vec<u8>>>);
+
+    struct CapturedWriter(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for CapturedWriter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapturedOutput {
+        type Writer = CapturedWriter;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            CapturedWriter(self.0.clone())
+        }
+    }
 
     const INVALID_API_CONFIG: &str = r#"
 host = "127.0.0.1"
@@ -164,8 +189,8 @@ active = true
         assert_eq!(cmd.name(), "ApiServerCommand");
     }
 
-    #[tokio::test]
-    async fn test_load_db_pool_enables_sqlite_persistence_and_migrations() {
+    #[test]
+    fn test_load_db_pool_enables_sqlite_persistence_and_migrations() {
         let dir = tempfile::tempdir().expect("temporary database directory should be created");
         let config_path = dir.path().join("db.toml");
         let database_path = dir.path().join("scans.db");
@@ -186,15 +211,37 @@ active = true
             ..Default::default()
         };
         let command = ApiServerCommand::new(args);
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .without_time()
+            .with_max_level(tracing::Level::INFO)
+            .with_writer(CapturedOutput(output.clone()))
+            .finish();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime should be created");
 
-        let pool = command
-            .load_db_pool()
-            .await
-            .expect("SQLite database should initialize and migrate")
-            .expect("configured database should enable persistence");
+        let pool = tracing::subscriber::with_default(subscriber, || {
+            runtime.block_on(command.load_db_pool())
+        })
+        .expect("SQLite database should initialize and migrate")
+        .expect("configured database should enable persistence");
 
         assert!(database_path.exists());
         assert!(matches!(pool.as_ref(), crate::db::DatabasePool::Sqlite(_)));
+        let output = String::from_utf8(output.lock().unwrap().clone())
+            .expect("captured logs should be valid UTF-8");
+        let events: Vec<serde_json::Value> = output
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("log event should be valid JSON"))
+            .collect();
+        assert!(
+            events
+                .iter()
+                .any(|event| { event["fields"]["event_name"] == "api_server.persistence.enabled" })
+        );
     }
 
     #[test]
