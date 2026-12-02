@@ -24,6 +24,14 @@ impl WorkerCommand {
 /// queue, lease, retry, and webhook behavior remain single-sourced.
 #[cfg(feature = "api")]
 pub async fn run_worker(args: &Args) -> Result<()> {
+    run_worker_with_shutdown(args, crate::utils::shutdown::shutdown_signal()).await
+}
+
+#[cfg(feature = "api")]
+async fn run_worker_with_shutdown(
+    args: &Args,
+    shutdown_signal: impl std::future::Future<Output = std::io::Result<&'static str>>,
+) -> Result<()> {
     let startup_started = std::time::Instant::now();
     let api_config_path =
         args.api_server
@@ -82,7 +90,7 @@ pub async fn run_worker(args: &Args) -> Result<()> {
         result = &mut handle => {
             result.map_err(|error| TlsError::Other(format!("worker task failed: {error}")))??;
         }
-        signal = crate::utils::shutdown::shutdown_signal() => {
+        signal = shutdown_signal => {
             let signal = signal.map_err(|_| TlsError::Other("Worker signal handler failed".to_string()))?;
             info!(event_name = "worker.shutdown.requested", signal);
             executor.shutdown().await?;
@@ -265,6 +273,51 @@ mod tests {
                 .to_string()
                 .contains("max_connections must be greater than 0")
         );
+    }
+
+    #[cfg(feature = "api")]
+    #[tokio::test]
+    async fn worker_starts_and_shuts_down_with_a_local_sqlite_queue() {
+        let directory = tempfile::tempdir().expect("test directory should be created");
+        let api_path = directory.path().join("api.toml");
+        crate::api::ApiConfig::create_example(&api_path)
+            .expect("valid API config should be created");
+        let mut api_config =
+            crate::api::ApiConfig::from_file(&api_path).expect("example API config should load");
+        api_config.local_executor = true;
+        std::fs::write(
+            &api_path,
+            toml::to_string(&api_config).expect("API config should serialize"),
+        )
+        .expect("API config should be written");
+
+        let database_path = directory.path().join("worker.sqlite");
+        let database_config = crate::db::Config {
+            database: crate::db::DatabaseConfig::sqlite(database_path),
+            retention: None,
+        };
+        let database_config_path = directory.path().join("database.toml");
+        std::fs::write(
+            &database_config_path,
+            toml::to_string(&database_config).expect("database config should serialize"),
+        )
+        .expect("database config should be written");
+
+        let args = Args {
+            api_server: crate::cli::ApiServerArgs {
+                config: Some(api_path),
+                ..Default::default()
+            },
+            database: crate::cli::DatabaseArgs {
+                config: Some(database_config_path),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        run_worker_with_shutdown(&args, std::future::ready(Ok("test")))
+            .await
+            .expect("worker should initialize SQLite, start, and shut down cleanly");
     }
 
     #[cfg(feature = "api")]
