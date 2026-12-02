@@ -1356,4 +1356,27 @@ enable_swagger = true
         let reloaded = ApiConfig::from_file(&path).expect("revoked config should reload");
         assert_eq!(reloaded.validate_key("new-secret"), None);
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn runtime_config_persistence_rejects_non_utf8_paths_before_writing() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+
+        let directory = tempfile::tempdir().expect("tempdir should be created");
+        let config_path = directory.path().join("api.toml");
+        let config = ApiConfig {
+            job_storage_dir: Some(PathBuf::from(OsString::from_vec(vec![b'j', 0xff]))),
+            ..Default::default()
+        };
+
+        let error = persist_runtime_config(&config, Some(&config_path))
+            .expect_err("non-UTF-8 paths must fail configuration serialization");
+
+        assert!(matches!(error, TlsError::ConfigError { .. }));
+        assert!(
+            !config_path.exists(),
+            "serialization fails before opening the file"
+        );
+    }
 }

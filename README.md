@@ -844,3 +844,5 @@ The API TLS listener has a loopback test proving it logs and rejects a malformed
 
 Rating-change coverage now verifies that an improved overall score produces a low-severity change. The latest local macOS LLVM run passed the all-workspace/all-target suite and measured 93.144668677% line coverage (120,464/129,330); `src/db/analytics/change_tracker/ratings.rs` measured 99.275362319% (274/276).
 
+Runtime API configuration persistence now tests that a non-UTF-8 path fails TOML serialization before creating the destination file. The latest local macOS LLVM run passed 4,271 library tests and the workspace integration targets, measuring 93.146745013% line coverage (120,476/129,340); `src/api/config.rs` measured 97.2% (972/1,000).
+
