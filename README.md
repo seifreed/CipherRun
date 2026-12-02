@@ -127,8 +127,9 @@ Top-domain counts come directly from SQL `COUNT(*)`, whose result is non-negativ
 the repository no longer carries an unreachable negative-aggregate error branch.
 The same CI workflow runs weekly so moving Rust, Python, PostgreSQL, and runner
 aliases are revalidated even when the repository has no new commits.
-Each `main` run has a unique concurrency group, so pending and active coverage
-reports are preserved across newer pushes; superseded pull-request and other
+`main` runs share a concurrency group: an active run finishes while newer pushes
+replace only the pending run, keeping the latest full coverage report queued
+without allowing stale runs to build up. Superseded pull-request and other
 branch runs are cancelled.
 
 Database backends are explicit features: `db-sqlite` and `db-postgres` are
