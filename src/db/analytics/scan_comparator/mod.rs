@@ -464,6 +464,26 @@ mod tests {
     }
 
     #[cfg(feature = "db-postgres")]
+    #[test]
+    fn postgres_scan_lookup_test_skips_without_database_configuration() {
+        let status = std::process::Command::new(
+            std::env::current_exe().expect("test executable path should be available"),
+        )
+        .args([
+            "--exact",
+            "db::analytics::scan_comparator::tests::get_scan_by_id_reads_postgres_and_preserves_query_errors",
+        ])
+        .env_remove("CIPHERRUN_TEST_POSTGRES_URL")
+        .status()
+        .expect("test subprocess should start");
+
+        assert!(
+            status.success(),
+            "PostgreSQL scan lookup test should skip without its URL"
+        );
+    }
+
+    #[cfg(feature = "db-postgres")]
     #[tokio::test]
     async fn get_scan_by_id_reads_postgres_and_preserves_query_errors() {
         use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
