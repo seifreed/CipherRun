@@ -499,6 +499,50 @@ mod tests {
     }
 
     #[test]
+    fn test_evaluator_runs_empty_cipher_and_vulnerability_policies_and_reports_missing_certificate()
+    {
+        let policy = Policy {
+            ciphers: Some(CipherPolicy {
+                min_strength: None,
+                require_forward_secrecy: None,
+                require_aead: None,
+                prohibited_patterns: None,
+                required_patterns: None,
+                action: PolicyAction::Fail,
+            }),
+            certificates: Some(CertificatePolicy {
+                min_key_size: None,
+                max_days_until_expiry: None,
+                prohibited_signature_algorithms: None,
+                require_valid_trust_chain: None,
+                require_san: None,
+                require_hostname_match: None,
+                require_revocation_check: None,
+                action: PolicyAction::Fail,
+            }),
+            vulnerabilities: Some(VulnerabilityPolicy {
+                max_critical: None,
+                max_high: None,
+                max_medium: None,
+                prohibited: None,
+                action: PolicyAction::Fail,
+            }),
+            ..base_policy()
+        };
+        let results = ScanAssessment {
+            target: "example.com:443".to_string(),
+            ..Default::default()
+        };
+
+        let result = PolicyEvaluator::new(policy)
+            .evaluate(&results)
+            .expect("empty configured policies should evaluate");
+
+        assert_eq!(result.violations.len(), 1);
+        assert_eq!(result.violations[0].rule_path, "certificates.missing");
+    }
+
+    #[test]
     fn test_evaluator_with_exceptions() {
         let policy = Policy {
             protocols: Some(ProtocolPolicy {
