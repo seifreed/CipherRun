@@ -24,71 +24,69 @@ impl ChangeTracker {
             .map(|cipher| (Self::cipher_identity(cipher), cipher))
             .collect();
 
-        let keys: BTreeSet<(String, String)> =
-            set1.keys().cloned().chain(set2.keys().cloned()).collect();
-
-        for key in keys {
-            match (set1.get(&key), set2.get(&key)) {
-                (Some(old), Some(new)) => {
-                    if old.same_attributes(new) {
-                        continue;
-                    }
-
-                    changes.push(ChangeEvent {
-                        change_type: ChangeType::Cipher,
-                        severity: Self::cipher_change_severity(old, new),
-                        description: format!(
-                            "Cipher changed: {} [{}]",
-                            old.cipher_name.as_str(),
-                            old.protocol_name.as_str()
-                        ),
-                        previous_value: Some(Self::cipher_detail(old)),
-                        current_value: Some(Self::cipher_detail(new)),
-                        timestamp,
-                    });
+        for (key, old) in &set1 {
+            if let Some(new) = set2.get(key) {
+                if old.same_attributes(new) {
+                    continue;
                 }
-                (Some(old), None) => {
-                    let severity = if Self::is_weak_cipher_strength(&old.strength) {
-                        ChangeSeverity::Low
-                    } else {
-                        ChangeSeverity::Info
-                    };
 
-                    changes.push(ChangeEvent {
-                        change_type: ChangeType::Cipher,
-                        severity,
-                        description: format!(
-                            "Cipher removed: {} [{}]",
-                            old.cipher_name.as_str(),
-                            old.protocol_name.as_str()
-                        ),
-                        previous_value: Some(Self::cipher_detail(old)),
-                        current_value: None,
-                        timestamp,
-                    });
-                }
-                (None, Some(new)) => {
-                    let severity = match Self::cipher_strength_rank(&new.strength) {
-                        0 => ChangeSeverity::High,
-                        1 => ChangeSeverity::Medium,
-                        _ => ChangeSeverity::Info,
-                    };
+                changes.push(ChangeEvent {
+                    change_type: ChangeType::Cipher,
+                    severity: Self::cipher_change_severity(old, new),
+                    description: format!(
+                        "Cipher changed: {} [{}]",
+                        old.cipher_name.as_str(),
+                        old.protocol_name.as_str()
+                    ),
+                    previous_value: Some(Self::cipher_detail(old)),
+                    current_value: Some(Self::cipher_detail(new)),
+                    timestamp,
+                });
+            } else {
+                let severity = if Self::is_weak_cipher_strength(&old.strength) {
+                    ChangeSeverity::Low
+                } else {
+                    ChangeSeverity::Info
+                };
 
-                    changes.push(ChangeEvent {
-                        change_type: ChangeType::Cipher,
-                        severity,
-                        description: format!(
-                            "Cipher added: {} [{}]",
-                            new.cipher_name.as_str(),
-                            new.protocol_name.as_str()
-                        ),
-                        previous_value: None,
-                        current_value: Some(Self::cipher_detail(new)),
-                        timestamp,
-                    });
-                }
-                (None, None) => continue,
+                changes.push(ChangeEvent {
+                    change_type: ChangeType::Cipher,
+                    severity,
+                    description: format!(
+                        "Cipher removed: {} [{}]",
+                        old.cipher_name.as_str(),
+                        old.protocol_name.as_str()
+                    ),
+                    previous_value: Some(Self::cipher_detail(old)),
+                    current_value: None,
+                    timestamp,
+                });
             }
+        }
+
+        for (key, new) in &set2 {
+            if set1.contains_key(key) {
+                continue;
+            }
+
+            let severity = match Self::cipher_strength_rank(&new.strength) {
+                0 => ChangeSeverity::High,
+                1 => ChangeSeverity::Medium,
+                _ => ChangeSeverity::Info,
+            };
+
+            changes.push(ChangeEvent {
+                change_type: ChangeType::Cipher,
+                severity,
+                description: format!(
+                    "Cipher added: {} [{}]",
+                    new.cipher_name.as_str(),
+                    new.protocol_name.as_str()
+                ),
+                previous_value: None,
+                current_value: Some(Self::cipher_detail(new)),
+                timestamp,
+            });
         }
 
         Ok(changes)
@@ -174,5 +172,119 @@ impl ChangeTracker {
             cipher.forward_secrecy,
             cipher.strength
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cipher(strength: &str, forward_secrecy: bool) -> CipherRecord {
+        CipherRecord::new(
+            1,
+            "TLS 1.2".to_string(),
+            "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256".to_string(),
+            strength.to_string(),
+            forward_secrecy,
+        )
+    }
+
+    #[test]
+    fn cipher_change_severity_covers_strength_bits_security_and_metadata() {
+        assert_eq!(ChangeTracker::cipher_strength_rank("unknown"), 1);
+        assert!(ChangeTracker::is_weak_cipher_strength("export"));
+
+        assert_eq!(
+            ChangeTracker::cipher_change_severity(&cipher("weak", false), &cipher("strong", false)),
+            ChangeSeverity::Low
+        );
+        assert_eq!(
+            ChangeTracker::cipher_change_severity(&cipher("strong", false), &cipher("weak", false)),
+            ChangeSeverity::High
+        );
+        assert_eq!(
+            ChangeTracker::cipher_change_severity(
+                &cipher("medium", false),
+                &cipher("unknown", false)
+            ),
+            ChangeSeverity::Medium
+        );
+        assert_eq!(
+            ChangeTracker::cipher_change_severity(
+                &cipher("strong", true).with_details(
+                    "ECDHE".into(),
+                    "RSA".into(),
+                    "AES".into(),
+                    "SHA".into(),
+                    256
+                ),
+                &cipher("strong", false).with_details(
+                    "ECDHE".into(),
+                    "RSA".into(),
+                    "AES".into(),
+                    "SHA".into(),
+                    128
+                ),
+            ),
+            ChangeSeverity::High
+        );
+        assert_eq!(
+            ChangeTracker::cipher_change_severity(
+                &cipher("strong", false),
+                &cipher("strong", true)
+            ),
+            ChangeSeverity::Low
+        );
+        assert_eq!(
+            ChangeTracker::cipher_change_severity(
+                &cipher("strong", false).with_details(
+                    "ECDHE".into(),
+                    "RSA".into(),
+                    "AES".into(),
+                    "SHA".into(),
+                    256
+                ),
+                &cipher("strong", false).with_details(
+                    "DHE".into(),
+                    "RSA".into(),
+                    "AES".into(),
+                    "SHA".into(),
+                    256
+                ),
+            ),
+            ChangeSeverity::Medium
+        );
+        assert_eq!(
+            ChangeTracker::cipher_change_severity(
+                &cipher("strong", false),
+                &cipher("strong", false)
+            ),
+            ChangeSeverity::Info
+        );
+    }
+
+    #[test]
+    fn cipher_detail_formats_optional_fields_and_identity_normalizes_protocols() {
+        let empty = cipher("strong", true);
+        assert!(ChangeTracker::cipher_detail(&empty).contains("key_exchange=N/A"));
+
+        let detailed = empty.with_details(
+            "ECDHE".into(),
+            "RSA".into(),
+            "AES-128-GCM".into(),
+            "SHA256".into(),
+            128,
+        );
+        let detail = ChangeTracker::cipher_detail(&detailed);
+        assert!(detail.contains("key_exchange=ECDHE"));
+        assert!(detail.contains("encryption=AES-128-GCM"));
+        assert!(detail.contains("bits=128"));
+        assert_eq!(
+            ChangeTracker::cipher_identity(&CipherRecord {
+                protocol_name: "TLSv1.2".into(),
+                ..detailed.clone()
+            }),
+            ChangeTracker::cipher_identity(&detailed)
+        );
     }
 }

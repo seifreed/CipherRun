@@ -616,6 +616,7 @@ The PostgreSQL scan-history fixture also covers oversized limits and both count/
 Scan-history numeric normalization now uses validated casts after range checks; boundary tests cover the largest accepted scan ID and duration and both score limits without retaining unreachable conversion-error branches.
 
 Change-tracker integration coverage now exercises empty and single-scan history, multi-scan protocol additions/removals and preference transitions, plus missing-scan errors through the public history comparison path.
+Cipher-change classification tests cover strength upgrades and regressions, key-size and forward-secrecy changes, metadata changes, normalized protocol identity, and optional detail formatting; an impossible empty-set match arm was removed from the comparison loop.
 
 Certificate inventory tests also run the list and detail queries against SQLite, covering hostname, expiry, principal and tenant filters, ordering, pagination, normalized fingerprints, aggregated hostnames, missing records, and owner isolation.
 They also assert count, list, detail, and row-decoding failures retain their database error context.
