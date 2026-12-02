@@ -374,7 +374,9 @@ fn option_status_label(value: Option<bool>) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::certificates::revocation::{RevocationMethod, RevocationResult, RevocationStatus};
+    use crate::certificates::revocation::{
+        OcspStaplingResult, RevocationMethod, RevocationResult, RevocationStatus,
+    };
     use crate::fingerprint::{CdnDetection, LoadBalancerInfo};
     use crate::protocols::{Protocol, ProtocolTestResult};
     use crate::rating::{Grade, RatingResult};
@@ -384,7 +386,7 @@ mod tests {
 
     #[test]
     fn test_generate_xml_report_escapes_and_includes_sections() {
-        let results = ScanResults {
+        let mut results = ScanResults {
             target: "exa&<>'\"".to_string(),
             scan_time_ms: 123,
             protocols: vec![ProtocolTestResult {
@@ -455,7 +457,12 @@ mod tests {
                     method: RevocationMethod::OCSP,
                     details: "OCSP check via https://ocsp.example.com".to_string(),
                     ocsp_stapling: true,
-                    ocsp_stapling_details: None,
+                    ocsp_stapling_details: Some(OcspStaplingResult {
+                        stapling_supported: true,
+                        stapled_response_present: false,
+                        stapled_response_valid: None,
+                        details: "Stapled response absent".to_string(),
+                    }),
                     must_staple: false,
                 }),
             }),
@@ -491,10 +498,29 @@ mod tests {
         assert!(xml.contains("<status>Good</status>"));
         assert!(xml.contains("<method>OCSP</method>"));
         assert!(xml.contains("<details>OCSP check via https://ocsp.example.com</details>"));
+        assert!(xml.contains("<stapling_supported>true</stapling_supported>"));
+        assert!(xml.contains("<stapled_response_present>false</stapled_response_present>"));
+        assert!(xml.contains("<details>Stapled response absent</details>"));
+        assert!(!xml.contains("<stapled_response_valid>"));
         assert!(xml.contains("<details>detail &amp; &lt;tag&gt;</details>"));
         assert!(xml.contains("<cve>CVE-2014-0160</cve>"));
         assert!(xml.contains("<status>Not Vulnerable</status>"));
         assert!(xml.contains("<inconclusive>false</inconclusive>"));
+
+        results
+            .certificate_chain
+            .as_mut()
+            .unwrap()
+            .revocation
+            .as_mut()
+            .unwrap()
+            .ocsp_stapling_details
+            .as_mut()
+            .unwrap()
+            .stapled_response_valid = Some(true);
+        let xml =
+            generate_xml_report(&results).expect("valid stapling status should be serialized");
+        assert!(xml.contains("<stapled_response_valid>true</stapled_response_valid>"));
     }
 
     #[test]
