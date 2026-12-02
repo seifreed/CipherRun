@@ -247,7 +247,7 @@ mod tests {
     use super::*;
     use crate::constants::{BUFFER_SIZE_DEFAULT, CONTENT_TYPE_HANDSHAKE};
     use crate::vulnerabilities::test_support::localhost_target;
-    use tokio::io::AsyncWriteExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
     #[test]
@@ -379,6 +379,68 @@ mod tests {
         assert!(!result.inconclusive, "{result:?}");
         assert!(!result.schannel_detected, "{result:?}");
         assert!(result.details.contains("Schannel not detected"));
+    }
+
+    #[tokio::test]
+    async fn malformed_handshake_probe_treats_tls_alert_as_handled() {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test listener should bind");
+        let addr = listener.local_addr().expect("listener address");
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener
+                .accept()
+                .await
+                .expect("malformed probe should connect");
+            let mut hello_header = [0u8; 5];
+            stream
+                .read_exact(&mut hello_header)
+                .await
+                .expect("ClientHello record header should arrive");
+            let hello_length = u16::from_be_bytes([hello_header[3], hello_header[4]]) as usize;
+            let mut hello_body = vec![0u8; hello_length];
+            stream
+                .read_exact(&mut hello_body)
+                .await
+                .expect("ClientHello record body should arrive");
+            assert_eq!(hello_header[0], 0x16);
+
+            stream
+                .write_all(&[0x16, 0x03, 0x03, 0x00, 0x01, 0x02])
+                .await
+                .expect("complete TLS record should be sent");
+
+            let mut cke_header = [0u8; 5];
+            stream
+                .read_exact(&mut cke_header)
+                .await
+                .expect("malformed ClientKeyExchange record header should arrive");
+            let mut cke_message_type = [0u8; 1];
+            stream
+                .read_exact(&mut cke_message_type)
+                .await
+                .expect("ClientKeyExchange message type should arrive");
+            assert_eq!(cke_header[0], 0x16);
+            assert_eq!(cke_header[3..], [0xff, 0xff]);
+            assert_eq!(cke_message_type[0], 0x10);
+
+            stream
+                .write_all(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28])
+                .await
+                .expect("TLS alert should be sent");
+        });
+
+        let tester = WinshockTester::new(
+            Target::with_ips("localhost".to_string(), addr.port(), vec![addr.ip()])
+                .expect("loopback target should be valid"),
+        );
+        let status = tester
+            .test_malformed_handshake()
+            .await
+            .expect("valid alert response should be classified");
+        server.await.expect("test server should complete");
+
+        assert_eq!(status, MalformedHandshakeStatus::Handled);
     }
 
     #[cfg_attr(windows, ignore = "TCP reset semantics differ on Windows")]
