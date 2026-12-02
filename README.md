@@ -864,3 +864,5 @@ Revocation HTTP validation now uses a deterministic resolver seam for tests whil
 
 Path sanitization regression coverage now explicitly rejects backslash-prefixed absolute paths in addition to slash-prefixed paths. All five focused path validation tests pass.
 
+SSL grade contract tests now cover display labels, serialization, ordering, ranks, colors, descriptions, and score caps for every grade. The full local workspace LLVM run passes at 93.191854% (120,717/129,536); `src/rating/grader.rs` measures 100% line coverage (219/219).
+

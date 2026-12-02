@@ -160,6 +160,89 @@ mod tests_extra {
         assert_eq!(Grade::from_score(20), Grade::E);
         assert_eq!(Grade::from_score(0), Grade::F);
     }
+
+    #[test]
+    fn test_metadata_for_every_grade() {
+        for (grade, label, rank, color, description, max_score) in [
+            (
+                Grade::APlus,
+                "A+",
+                9,
+                "green",
+                "Excellent - Best practice security",
+                100,
+            ),
+            (Grade::A, "A", 8, "green", "Excellent - Strong security", 94),
+            (
+                Grade::AMinus,
+                "A-",
+                7,
+                "blue",
+                "Excellent - Minor issues",
+                84,
+            ),
+            (Grade::B, "B", 6, "blue", "Good - Adequate security", 79),
+            (Grade::C, "C", 5, "yellow", "Fair - Mediocre security", 64),
+            (Grade::D, "D", 4, "orange", "Poor - Weak security", 49),
+            (Grade::E, "E", 3, "orange", "Poor - Very weak security", 34),
+            (
+                Grade::F,
+                "F",
+                2,
+                "red",
+                "Failing - Critical security issues",
+                19,
+            ),
+            (Grade::T, "T", 0, "red", "Certificate not trusted", 0),
+            (Grade::M, "M", 1, "red", "Certificate name mismatch", 0),
+            (
+                Grade::Unverified,
+                "Unverified",
+                0,
+                "yellow",
+                "Certificate could not be retrieved - trust not assessed",
+                0,
+            ),
+        ] {
+            assert_eq!(grade.to_string(), label);
+            assert_eq!(grade.rank(), rank);
+            assert_eq!(grade.color(), color);
+            assert_eq!(grade.description(), description);
+            assert_eq!(grade.max_score(), max_score);
+
+            let json = serde_json::to_string(&grade).expect("serialize grade");
+            assert_eq!(json, format!("\"{label}\""));
+            assert_eq!(
+                serde_json::from_str::<Grade>(&json).expect("deserialize grade"),
+                grade
+            );
+        }
+    }
+
+    #[test]
+    fn grade_ordering_matches_numeric_rank_for_all_pairs() {
+        let grades = [
+            Grade::APlus,
+            Grade::A,
+            Grade::AMinus,
+            Grade::B,
+            Grade::C,
+            Grade::D,
+            Grade::E,
+            Grade::F,
+            Grade::T,
+            Grade::M,
+            Grade::Unverified,
+        ];
+
+        for left in grades {
+            for right in grades {
+                let expected = left.rank().cmp(&right.rank());
+                assert_eq!(left.cmp(&right), expected);
+                assert_eq!(left.partial_cmp(&right), Some(expected));
+            }
+        }
+    }
 }
 
 #[cfg(test)]
