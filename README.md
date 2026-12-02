@@ -668,7 +668,7 @@ ASN expansion tests use a loopback RIPEstat fixture to cover valid IPv4/IPv6 pre
 
 HSTS preload checks use a loopback API fixture to cover validation, successful status conversion, caching, HTTP failures, malformed JSON, request errors, the unknown-status fallback, cache expiration and pruning, rate limiting, and structured success/cache/failure events; `src/http/hsts_preload.rs` now has 95.66% line coverage (595/622).
 
-Linux CI run 46843043327 (commit `c688a8f5`) measured `src/policy/evaluator.rs` at 99.70% (656/658). Follow-up tests cover a present rating without a grade threshold and propagate invalid framework-rule errors through the existing `ComplianceFrameworkSource` interface; the focused LLVM report confirms both paths execute.
+Linux CI run 46845537563 (commit `ce582e71`) measured `src/policy/evaluator.rs` at 99.86% (703/704). Follow-up tests cover a present rating without a grade threshold, propagate invalid framework-rule errors through the existing `ComplianceFrameworkSource` interface, and accept a passing framework with `require_all`; focused local LLVM coverage now reports 100% (722/722) for this file.
 
 SQLite scan-repository tests cover latest and time-bounded reads, rating updates, single-scan deletion, and retention deletion of expired history.
 

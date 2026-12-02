@@ -425,6 +425,17 @@ mod tests {
     use crate::protocols::Protocol;
     use crate::protocols::test_support::supported_protocol_result as protocol_result;
 
+    struct FixtureFrameworkSource(crate::compliance::ComplianceFramework);
+
+    impl crate::application::ComplianceFrameworkSource for FixtureFrameworkSource {
+        fn load_framework(
+            &self,
+            _framework_id: &str,
+        ) -> crate::Result<crate::compliance::ComplianceFramework> {
+            Ok(self.0.clone())
+        }
+    }
+
     fn base_policy() -> Policy {
         Policy {
             name: "Test Policy".to_string(),
@@ -792,28 +803,16 @@ mod tests {
 
     #[test]
     fn check_compliance_propagates_framework_evaluation_errors() {
-        struct InvalidRuleFrameworkSource;
-
-        impl crate::application::ComplianceFrameworkSource for InvalidRuleFrameworkSource {
-            fn load_framework(
-                &self,
-                framework_id: &str,
-            ) -> crate::Result<crate::compliance::ComplianceFramework> {
-                let mut framework = crate::compliance::test_support::test_framework();
-                framework.id = framework_id.to_string();
-                framework.requirements.push(crate::compliance::Requirement {
-                    id: "invalid-rule".to_string(),
-                    name: "Invalid rule".to_string(),
-                    description: String::new(),
-                    category: String::new(),
-                    severity: crate::compliance::Severity::Critical,
-                    remediation: String::new(),
-                    rules: vec![crate::compliance::test_support::base_rule("Unknown")],
-                });
-                Ok(framework)
-            }
-        }
-
+        let mut framework = crate::compliance::test_support::test_framework();
+        framework.requirements.push(crate::compliance::Requirement {
+            id: "invalid-rule".to_string(),
+            name: "Invalid rule".to_string(),
+            description: String::new(),
+            category: String::new(),
+            severity: crate::compliance::Severity::Critical,
+            remediation: String::new(),
+            rules: vec![crate::compliance::test_support::base_rule("Unknown")],
+        });
         let evaluator = PolicyEvaluator::new(base_policy());
         let policy = CompliancePolicy {
             frameworks: vec!["invalid-rule".to_string()],
@@ -828,11 +827,34 @@ mod tests {
                     target: "example.com:443".to_string(),
                     ..Default::default()
                 },
-                &InvalidRuleFrameworkSource,
+                &FixtureFrameworkSource(framework),
             )
             .expect_err("framework evaluation failures should propagate");
 
         assert!(error.to_string().contains("Unknown compliance rule type"));
+    }
+
+    #[test]
+    fn check_compliance_require_all_accepts_passing_frameworks() {
+        let evaluator = PolicyEvaluator::new(base_policy());
+        let policy = CompliancePolicy {
+            frameworks: vec!["empty-test-framework".to_string()],
+            require_all: true,
+            action: PolicyAction::Fail,
+        };
+
+        let violations = evaluator
+            .check_compliance(
+                &policy,
+                &ScanAssessment {
+                    target: "example.com:443".to_string(),
+                    ..Default::default()
+                },
+                &FixtureFrameworkSource(crate::compliance::test_support::test_framework()),
+            )
+            .expect("a framework without failing requirements should pass");
+
+        assert!(violations.is_empty());
     }
 
     #[test]
