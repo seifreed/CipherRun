@@ -629,6 +629,15 @@ mod tests {
         assert!(err.contains("unsupported URL scheme"));
     }
 
+    #[tokio::test]
+    async fn test_check_preload_status_rejects_malformed_urls() {
+        let err = HstsPreloadChecker::new()
+            .check_preload_status("https://[")
+            .await
+            .expect_err("malformed URL targets should be rejected");
+        assert!(err.contains("Invalid HSTS preload lookup target"));
+    }
+
     #[test]
     fn test_static_list() {
         assert!(is_in_static_list("google.com"));
@@ -767,6 +776,61 @@ mod tests {
         let (total, valid) = checker.cache_stats().expect("cache stats should read");
         assert_eq!(total, 2);
         assert_eq!(valid, 2);
+    }
+
+    #[test]
+    fn test_default_checker_starts_with_an_empty_cache() {
+        let (total, valid) = HstsPreloadChecker::default()
+            .cache_stats()
+            .expect("default checker cache should be readable");
+        assert_eq!((total, valid), (0, 0));
+    }
+
+    #[test]
+    fn test_expired_cache_entries_are_missed_and_pruned_when_cache_grows() {
+        let mut checker = HstsPreloadChecker::new();
+        checker.cache_duration = Duration::from_secs(60);
+        checker
+            .cache
+            .lock()
+            .expect("test cache lock should be acquired")
+            .insert(
+                "expired.example".to_string(),
+                CacheEntry {
+                    status: preloaded_api_status(),
+                    timestamp: Instant::now() - Duration::from_secs(120),
+                },
+            );
+        for index in 0..1000 {
+            checker
+                .cache_status(&format!("fresh-{index}.example"), preloaded_api_status())
+                .expect("fresh cache entries should be stored");
+        }
+        assert!(
+            checker
+                .get_from_cache("expired.example")
+                .expect("expired cache entry should be readable")
+                .is_none()
+        );
+
+        checker
+            .cache_status("new.example", preloaded_api_status())
+            .expect("new cache entry should trigger expired-entry pruning");
+        assert_eq!(
+            checker.cache_stats().expect("cache stats should read"),
+            (1001, 1001)
+        );
+    }
+
+    #[tokio::test]
+    async fn test_rate_limiter_waits_after_a_recent_request() {
+        let mut checker = HstsPreloadChecker::new();
+        checker.rate_limit_duration = Duration::from_millis(1);
+        *checker.last_request.lock().await = Some(Instant::now());
+
+        checker.wait_for_rate_limit().await;
+
+        assert!(checker.last_request.lock().await.is_some());
     }
 
     #[tokio::test]
