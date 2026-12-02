@@ -622,6 +622,7 @@ The latest local macOS all-workspace/all-target LLVM run passed 4,179 library te
 
 Certificate inventory tests also run the list and detail queries against SQLite, covering hostname, expiry, principal and tenant filters, ordering, pagination, normalized fingerprints, aggregated hostnames, missing records, and owner isolation.
 They also assert count, list, detail, row-decoding, and out-of-range pagination failures retain their database error context.
+Query-builder unit tests exercise all four inventory sort orders, both database dialects for tenantless owner scope, and ignore tenant filters when no principal is supplied.
 The service facade tests execute all three repository delegations and preserve their database errors.
 
 SQLite scan-repository tests cover latest and time-bounded reads, rating updates, single-scan deletion, and retention deletion of expired history.

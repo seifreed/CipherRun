@@ -622,6 +622,47 @@ mod tests {
     }
 
     #[test]
+    fn query_builder_covers_sort_orders_and_tenantless_owner_scope() {
+        for (sort, order_by) in [
+            (CertificateInventorySort::ExpiryAsc, "c.not_after ASC"),
+            (CertificateInventorySort::ExpiryDesc, "c.not_after DESC"),
+            (CertificateInventorySort::IssuedAsc, "c.not_before ASC"),
+            (CertificateInventorySort::IssuedDesc, "c.not_before DESC"),
+        ] {
+            let query = CertificateInventoryQuery {
+                limit: 10,
+                offset: 0,
+                sort,
+                hostname: None,
+                expiring_within_days: None,
+                principal_id: Some("owner".to_string()),
+                tenant_id: None,
+            };
+
+            for dialect in [SqlDialect::Sqlite, SqlDialect::Postgres] {
+                let built = build_certificate_list_query_for_dialect(&query, dialect)
+                    .expect("tenantless owner query should build");
+                assert!(built.where_clause.contains("s.tenant_id IS NULL"));
+                assert_eq!(built.params, ["owner"]);
+                assert_eq!(built.order_by, order_by);
+            }
+        }
+
+        let query = CertificateInventoryQuery {
+            limit: 10,
+            offset: 0,
+            sort: CertificateInventorySort::ExpiryAsc,
+            hostname: None,
+            expiring_within_days: None,
+            principal_id: None,
+            tenant_id: Some("ignored-without-owner".to_string()),
+        };
+        let built = build_certificate_list_query(&query).expect("query should build");
+        assert!(built.where_clause.is_empty());
+        assert!(built.params.is_empty());
+    }
+
+    #[test]
     fn query_builder_rejects_out_of_range_expiry_window() {
         let query = CertificateInventoryQuery {
             limit: 10,
