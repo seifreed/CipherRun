@@ -171,11 +171,12 @@ impl HstsPreloadChecker {
 
     /// Query hstspreload.org API
     async fn query_api(&self, domain: &str) -> Result<PreloadStatus, String> {
+        Self::query_api_from(domain, "https://hstspreload.org").await
+    }
+
+    async fn query_api_from(domain: &str, api_base_url: &str) -> Result<PreloadStatus, String> {
         let encoded_domain = urlencoding::encode(domain);
-        let url = format!(
-            "https://hstspreload.org/api/v2/status?domain={}",
-            encoded_domain
-        );
+        let url = format!("{api_base_url}/api/v2/status?domain={encoded_domain}");
 
         // Create HTTP client with timeout
         let client = reqwest::Client::builder()
@@ -479,6 +480,27 @@ pub fn is_in_static_list(domain: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::{Router, http::StatusCode, routing::get};
+    use tokio::net::TcpListener;
+
+    async fn serve_api_response(
+        status: StatusCode,
+        body: &'static str,
+    ) -> (String, tokio::task::JoinHandle<()>) {
+        let app = Router::new().route("/api/v2/status", get(move || async move { (status, body) }));
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("local HSTS API fixture should bind");
+        let address = listener
+            .local_addr()
+            .expect("local HSTS API fixture should have an address");
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app)
+                .await
+                .expect("local HSTS API server should run");
+        });
+        (format!("http://{address}"), server)
+    }
 
     #[test]
     fn test_domain_normalization() {
@@ -659,6 +681,38 @@ mod tests {
         assert!(status.in_edge);
         assert!(status.in_safari);
         assert_eq!(status.chromium_status, Some("preloaded".to_string()));
+    }
+
+    #[tokio::test]
+    async fn test_query_api_uses_local_server_and_handles_failures() {
+        let (api, server) = serve_api_response(StatusCode::OK, r#"{"status":"pending"}"#).await;
+        let status = HstsPreloadChecker::query_api_from("example.com", &api)
+            .await
+            .expect("valid HSTS status response should parse");
+        assert_eq!(status.chromium_status.as_deref(), Some("pending"));
+        assert!(!status.in_chrome);
+        assert_eq!(status.source, PreloadSource::Api);
+        server.abort();
+
+        let (api, server) =
+            serve_api_response(StatusCode::SERVICE_UNAVAILABLE, "unavailable").await;
+        let error = HstsPreloadChecker::query_api_from("example.com", &api)
+            .await
+            .expect_err("failed HSTS API responses should be returned");
+        assert!(error.contains("503"));
+        server.abort();
+
+        let (api, server) = serve_api_response(StatusCode::OK, "not json").await;
+        let error = HstsPreloadChecker::query_api_from("example.com", &api)
+            .await
+            .expect_err("malformed HSTS API responses should be returned");
+        assert!(error.contains("parse API response"));
+        server.abort();
+
+        let error = HstsPreloadChecker::query_api_from("example.com", "not a URL")
+            .await
+            .expect_err("invalid HSTS API URLs should become request errors");
+        assert!(error.contains("API request failed"));
     }
 
     #[test]
