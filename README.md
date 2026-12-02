@@ -599,6 +599,8 @@ Linux CI run 46870821725 measured 92.902523% workspace line coverage (119,468/12
 
 At commit `18ab1b45`, a full-workspace run with all features, targets, PostgreSQL fixtures, and serialized Rust tests passed and measured 93.059214% line coverage (119,770/128,703). The 4,242 main-crate unit tests and enabled workspace tests passed; network-dependent integration suites remain ignored by their existing test annotations.
 
+Commit `e94ca065` passed the same local all-workspace LLVM run with 4,254 main-crate tests and measured 93.080179% line coverage (119,864/128,775). Linux CI run `46886108622` measured 93.073328% (119,871/128,792), so the workspace coverage gate is raised to 93.00%; that run itself enforced the prior 92.90% gate.
+
 Cipher probe tests exercise clean peer closure, truncated TLS record headers, oversized record rejection, and the public single-cipher success path using local TCP fixtures.
 
 The certificate formatter tests exercise certificate transparency and expiry output, per-certificate trust, empty and complete chains, trusted and untrusted platform states, OCSP stapling details, and OCSP/CRL/none revocation methods across all revocation statuses. The 35-test formatter suite measures `src/output/scanner_formatter/certificates.rs` at 282/282 lines (100%) with LLVM.
