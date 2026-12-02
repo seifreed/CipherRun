@@ -1,7 +1,8 @@
 // Policy evaluator - Main policy enforcement engine
 
 use crate::Result;
-use crate::application::ScanAssessment;
+use crate::application::{ComplianceFrameworkSource, ScanAssessment};
+use crate::compliance::BuiltinFrameworkSource;
 use crate::policy::exceptions::ExceptionMatcher;
 use crate::policy::rules::{certificate::*, cipher::*, protocol::*, vulnerability::*};
 use crate::policy::violation::PolicyViolation;
@@ -83,7 +84,8 @@ impl PolicyEvaluator {
 
         // Check compliance frameworks
         if let Some(ref compliance_policy) = self.policy.compliance {
-            let compliance_violations = self.check_compliance(compliance_policy, results)?;
+            let compliance_violations =
+                self.check_compliance(compliance_policy, results, &BuiltinFrameworkSource)?;
             violations.extend(self.apply_exceptions(
                 compliance_violations,
                 target,
@@ -264,11 +266,10 @@ impl PolicyEvaluator {
         &self,
         policy: &crate::policy::CompliancePolicy,
         results: &ScanAssessment,
+        source: &dyn ComplianceFrameworkSource,
     ) -> Result<Vec<PolicyViolation>> {
-        use crate::application::ComplianceFrameworkSource;
-        use crate::compliance::{BuiltinFrameworkSource, ComplianceEngine};
+        use crate::compliance::ComplianceEngine;
 
-        let source = BuiltinFrameworkSource;
         let mut evaluated = Vec::with_capacity(policy.frameworks.len());
 
         for framework_id in &policy.frameworks {
@@ -691,6 +692,18 @@ mod tests {
 
         assert!(result.violations.is_empty());
 
+        let min_score_only = RatingPolicy {
+            min_grade: None,
+            min_score: Some(70),
+            action: PolicyAction::Fail,
+        };
+        assert!(
+            PolicyEvaluator::new(base_policy())
+                .check_rating(&min_score_only, &results, "example.com:443")
+                .expect("a score-only policy should evaluate")
+                .is_empty()
+        );
+
         let policy = Policy {
             rating: Some(RatingPolicy {
                 min_grade: None,
@@ -775,6 +788,51 @@ mod tests {
                 .any(|v| v.rule_path == "compliance.pci-dss-v4"),
             "expected a compliance violation for the non-compliant framework"
         );
+    }
+
+    #[test]
+    fn check_compliance_propagates_framework_evaluation_errors() {
+        struct InvalidRuleFrameworkSource;
+
+        impl crate::application::ComplianceFrameworkSource for InvalidRuleFrameworkSource {
+            fn load_framework(
+                &self,
+                framework_id: &str,
+            ) -> crate::Result<crate::compliance::ComplianceFramework> {
+                let mut framework = crate::compliance::test_support::test_framework();
+                framework.id = framework_id.to_string();
+                framework.requirements.push(crate::compliance::Requirement {
+                    id: "invalid-rule".to_string(),
+                    name: "Invalid rule".to_string(),
+                    description: String::new(),
+                    category: String::new(),
+                    severity: crate::compliance::Severity::Critical,
+                    remediation: String::new(),
+                    rules: vec![crate::compliance::test_support::base_rule("Unknown")],
+                });
+                Ok(framework)
+            }
+        }
+
+        let evaluator = PolicyEvaluator::new(base_policy());
+        let policy = CompliancePolicy {
+            frameworks: vec!["invalid-rule".to_string()],
+            require_all: true,
+            action: PolicyAction::Fail,
+        };
+
+        let error = evaluator
+            .check_compliance(
+                &policy,
+                &ScanAssessment {
+                    target: "example.com:443".to_string(),
+                    ..Default::default()
+                },
+                &InvalidRuleFrameworkSource,
+            )
+            .expect_err("framework evaluation failures should propagate");
+
+        assert!(error.to_string().contains("Unknown compliance rule type"));
     }
 
     #[test]
