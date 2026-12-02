@@ -581,6 +581,37 @@ mod tests {
     }
 
     #[test]
+    fn test_evaluator_rejects_invalid_min_grade_with_a_rating_result() {
+        let policy = Policy {
+            rating: Some(RatingPolicy {
+                min_grade: Some("Z".to_string()),
+                min_score: None,
+                action: PolicyAction::Fail,
+            }),
+            ..base_policy()
+        };
+        let results = ScanAssessment {
+            target: "example.com:443".to_string(),
+            rating: Some(crate::rating::scoring::RatingResult {
+                grade: Grade::B,
+                score: 80,
+                certificate_score: 80,
+                protocol_score: 80,
+                key_exchange_score: 80,
+                cipher_strength_score: 80,
+                warnings: vec![],
+            }),
+            ..Default::default()
+        };
+
+        let error = PolicyEvaluator::new(policy)
+            .evaluate(&results)
+            .expect_err("invalid minimum grade should be a configuration error");
+
+        assert!(error.to_string().contains("Invalid min_grade 'Z'"));
+    }
+
+    #[test]
     fn test_rating_min_score_violation() {
         let policy = Policy {
             rating: Some(crate::policy::RatingPolicy {
@@ -623,6 +654,42 @@ mod tests {
                 .iter()
                 .any(|v| v.rule_path == "rating.min_grade")
         );
+    }
+
+    #[test]
+    fn test_rating_thresholds_pass_and_empty_compliance_lists_do_not_fail() {
+        let policy = Policy {
+            rating: Some(RatingPolicy {
+                min_grade: Some("A".to_string()),
+                min_score: Some(80),
+                action: PolicyAction::Fail,
+            }),
+            compliance: Some(CompliancePolicy {
+                frameworks: Vec::new(),
+                require_all: false,
+                action: PolicyAction::Fail,
+            }),
+            ..base_policy()
+        };
+        let results = ScanAssessment {
+            target: "example.com:443".to_string(),
+            rating: Some(crate::rating::scoring::RatingResult {
+                grade: Grade::A,
+                score: 80,
+                certificate_score: 80,
+                protocol_score: 80,
+                key_exchange_score: 80,
+                cipher_strength_score: 80,
+                warnings: vec![],
+            }),
+            ..Default::default()
+        };
+
+        let result = PolicyEvaluator::new(policy)
+            .evaluate(&results)
+            .expect("passing thresholds and an empty framework list should succeed");
+
+        assert!(result.violations.is_empty());
     }
 
     #[test]
@@ -739,5 +806,22 @@ mod tests {
             evaluator.parse_grade("A+").expect("A+ should parse"),
             Grade::APlus
         );
+    }
+
+    #[test]
+    fn test_default_policy_evaluator_delegates_to_policy_evaluator() {
+        let results = ScanAssessment {
+            target: "example.com:443".to_string(),
+            ..Default::default()
+        };
+
+        let result = crate::application::PolicyEvaluatorPort::evaluate(
+            &DefaultPolicyEvaluator,
+            &base_policy(),
+            &results,
+        )
+        .expect("default policy evaluator should delegate successfully");
+
+        assert!(result.violations.is_empty());
     }
 }
