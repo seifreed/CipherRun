@@ -822,3 +822,5 @@ This project is licensed under **GPL-3.0-or-later** - see the [LICENSE](LICENSE)
 
 Adaptive-controller unit tests also verify extreme duration arithmetic saturates safely instead of overflowing.
 
+CT streamer tests also verify a caught-up log source waits for its configured polling interval and does not request entries beyond the tree size.
+

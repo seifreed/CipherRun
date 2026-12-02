@@ -661,6 +661,19 @@ mod tests {
         }))
     }
 
+    async fn test_tree_size_and_shutdown(
+        State(state): State<Arc<EmptyEntriesState>>,
+    ) -> Json<serde_json::Value> {
+        state.tree_size_requests.fetch_add(1, Ordering::SeqCst);
+        state.shutdown.store(true, Ordering::Release);
+        Json(serde_json::json!({
+            "tree_size": 1,
+            "timestamp": 0,
+            "sha256_root_hash": "",
+            "tree_head_signature": ""
+        }))
+    }
+
     async fn test_empty_entries(
         State(state): State<Arc<EmptyEntriesState>>,
     ) -> Json<serde_json::Value> {
@@ -723,6 +736,39 @@ mod tests {
         Json(serde_json::json!({
             "entries": [{ "leaf_input": state.leaf_input, "extra_data": "" }]
         }))
+    }
+
+    #[tokio::test]
+    async fn caught_up_source_waits_for_poll_interval_before_shutdown() {
+        let state = Arc::new(EmptyEntriesState::default());
+        let app = Router::new()
+            .route("/ct/v1/get-sth", get(test_tree_size_and_shutdown))
+            .route("/ct/v1/get-entries", get(test_empty_entries))
+            .with_state(state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (tx, _rx) = mpsc::channel(1);
+
+        CtStreamer::stream_source(
+            "test-source".to_string(),
+            format!("http://{address}"),
+            CtClient::new(),
+            Parser::new("test-source".to_string()),
+            tx,
+            StatsTracker::new(),
+            Arc::clone(&state.shutdown),
+            CtConfig {
+                custom_indices: HashMap::from([("test-source".to_string(), 1)]),
+                poll_interval: Duration::from_millis(1),
+                ..CtConfig::default()
+            },
+        )
+        .await;
+
+        assert_eq!(state.tree_size_requests.load(Ordering::SeqCst), 1);
+        assert_eq!(state.entries_requests.load(Ordering::SeqCst), 0);
+        server.abort();
     }
 
     #[derive(Clone)]
