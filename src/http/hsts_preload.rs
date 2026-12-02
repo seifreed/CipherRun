@@ -485,7 +485,33 @@ pub fn is_in_static_list(domain: &str) -> bool {
 mod tests {
     use super::*;
     use axum::{Router, http::StatusCode, routing::get};
+    use std::{io::Write, sync::Arc};
     use tokio::net::TcpListener;
+    use tracing_subscriber::fmt::MakeWriter;
+
+    #[derive(Clone)]
+    struct CapturedOutput(Arc<Mutex<Vec<u8>>>);
+
+    struct CapturedWriter(Arc<Mutex<Vec<u8>>>);
+
+    impl<'a> MakeWriter<'a> for CapturedOutput {
+        type Writer = CapturedWriter;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            CapturedWriter(self.0.clone())
+        }
+    }
+
+    impl Write for CapturedWriter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
 
     async fn serve_api_response(
         status: StatusCode,
@@ -730,11 +756,23 @@ mod tests {
 
     #[tokio::test]
     async fn test_check_preload_status_queries_api_caches_success_and_falls_back_on_failure() {
+        use tracing::instrument::WithSubscriber;
+
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .without_time()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(CapturedOutput(output.clone()))
+            .finish();
+        let dispatch = tracing::Dispatch::new(subscriber);
+
         let (api, server) = serve_api_response(StatusCode::OK, r#"{"status":"preloaded"}"#).await;
         let mut checker = HstsPreloadChecker::new();
         checker.rate_limit_duration = Duration::ZERO;
         let status = checker
             .check_preload_status_from("WWW.Example.com", &api)
+            .with_subscriber(dispatch.clone())
             .await
             .expect("valid domain lookup should succeed");
         assert_eq!(status.source, PreloadSource::Api);
@@ -742,6 +780,7 @@ mod tests {
 
         let cached = checker
             .check_preload_status_from("example.com", &api)
+            .with_subscriber(dispatch.clone())
             .await
             .expect("repeated lookup should use cache");
         assert_eq!(cached.source, PreloadSource::Cache);
@@ -752,12 +791,31 @@ mod tests {
         checker.rate_limit_duration = Duration::ZERO;
         let status = checker
             .check_preload_status_from("example.org", &api)
+            .with_subscriber(dispatch)
             .await
             .expect("API failures should return an unknown fallback status");
         assert_eq!(status.chromium_status.as_deref(), Some("unknown"));
         assert!(matches!(status.source, PreloadSource::Error(_)));
         assert!(!status.in_chrome);
         server.abort();
+
+        let output = String::from_utf8(output.lock().unwrap().clone())
+            .expect("captured structured HSTS logs should be UTF-8");
+        let events = output
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .collect::<Vec<_>>();
+        assert!(events.iter().any(|event| {
+            event["fields"]["event_name"] == "hsts_preload.lookup.completed"
+                && event["level"] == "DEBUG"
+        }));
+        assert!(events.iter().any(|event| {
+            event["fields"]["event_name"] == "hsts_preload.cache.hit" && event["level"] == "DEBUG"
+        }));
+        assert!(events.iter().any(|event| {
+            event["fields"]["event_name"] == "hsts_preload.lookup.failed"
+                && event["level"] == "WARN"
+        }));
     }
 
     #[test]
