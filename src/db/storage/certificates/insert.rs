@@ -126,6 +126,25 @@ mod tests {
         (database, directory)
     }
 
+    fn certificate_params(fingerprint: &str) -> CertificateInsertParams<'_> {
+        CertificateInsertParams {
+            fingerprint,
+            subject: "CN=racing.test",
+            issuer: "CN=Example CA",
+            serial_number: None,
+            not_before: chrono::Utc::now(),
+            not_after: chrono::Utc::now() + chrono::Duration::days(1),
+            signature_algorithm: None,
+            public_key_algorithm: None,
+            public_key_size: None,
+            san_domains: &[],
+            is_ca: false,
+            key_usage: &[],
+            extended_key_usage: &[],
+            der_bytes: None,
+        }
+    }
+
     #[test]
     fn certificate_lists_are_json_encoded() {
         let values = ["CN=Example, Inc.".to_string(), "*.example.test".to_string()];
@@ -152,22 +171,7 @@ mod tests {
             )
             .await
             .expect("race fixture trigger should be created");
-        let params = CertificateInsertParams {
-            fingerprint: "racing-fingerprint",
-            subject: "CN=racing.test",
-            issuer: "CN=Example CA",
-            serial_number: None,
-            not_before: chrono::Utc::now(),
-            not_after: chrono::Utc::now() + chrono::Duration::days(1),
-            signature_algorithm: None,
-            public_key_algorithm: None,
-            public_key_size: None,
-            san_domains: &[],
-            is_ca: false,
-            key_usage: &[],
-            extended_key_usage: &[],
-            der_bytes: None,
-        };
+        let params = certificate_params("racing-fingerprint");
 
         let cert_id = database
             .insert_or_get_certificate_direct(&params)
@@ -175,5 +179,29 @@ mod tests {
             .expect("conflict should resolve to the row inserted by the competing writer");
 
         assert!(cert_id > 0);
+    }
+
+    #[tokio::test]
+    async fn insert_conflict_without_a_winning_row_returns_a_diagnostic_error() {
+        let (database, _directory) = test_database().await;
+        database
+            .pool
+            .execute(
+                "CREATE TRIGGER suppress_certificate_insert BEFORE INSERT ON certificates
+                 BEGIN
+                    SELECT RAISE(IGNORE);
+                 END",
+                vec![],
+            )
+            .await
+            .expect("conflict fixture trigger should be created");
+
+        let error = database
+            .insert_or_get_certificate_direct(&certificate_params("missing-racing-fingerprint"))
+            .await
+            .expect_err("missing conflict winner should produce a database error");
+
+        assert!(error.to_string().contains("missing-racing-fingerprint"));
+        assert!(error.to_string().contains("not found after conflict"));
     }
 }
