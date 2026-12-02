@@ -654,6 +654,8 @@ Comparator fixtures also verify missing scan IDs on both history rows are reject
 The monitor's default certificate client is exercised against a loopback peer that closes during TLS setup, covering its production fetch adapter without external network access.
 
 The webhook retry integration test exercises the production URL validation and pinned HTTP client before verifying signed delivery, retry count, and redacted structured success logging against a local loopback server. Dedicated policy tests also reject empty, private, and mixed loopback/public DNS answers. Additional URL tests reject malformed URLs and hostnames before DNS lookup.
+Microsoft Teams alert tests cover adaptive-card variants, severity colors, optional certificate details, and successful or failed delivery through a local HTTP webhook.
+`src/monitor/alerts/teams.rs` measured 99.69% (321/322 focused LCOV lines); one helper-block closing line remains unmapped as covered.
 
 CI artifact upload and release download use the Node 24-compatible, SHA-pinned `upload-artifact` 7.0.2 and `download-artifact` 8.0.2 actions.
 

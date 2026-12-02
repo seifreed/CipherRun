@@ -204,6 +204,10 @@ impl AlertChannel for TeamsChannel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::monitor::detector::{ChangeEvent, ChangeType};
+    use axum::{Router, extract::State, http::StatusCode, routing::post};
+    use chrono::Utc;
+    use tokio::net::TcpListener;
 
     fn create_test_config() -> TeamsConfig {
         TeamsConfig {
@@ -222,9 +226,27 @@ mod tests {
     #[test]
     fn test_teams_channel_rejects_invalid_webhook_url() {
         let mut config = create_test_config();
-        config.webhook_url = "file:///tmp/hook".to_string();
+        config.webhook_url = "ftp://outlook.office.com/webhook/TEST".to_string();
 
-        assert!(TeamsChannel::new(config).is_err());
+        let error = TeamsChannel::new(config).err().unwrap();
+        assert!(error.to_string().contains("scheme must be http or https"));
+    }
+
+    #[test]
+    fn test_teams_channel_rejects_malformed_url_zero_port_and_invalid_hostname() {
+        for url in [
+            "https://[::1",
+            "https://outlook.office.com:0/webhook/TEST",
+            "https://invalid_host/webhook/TEST",
+        ] {
+            let err = TeamsChannel::new(TeamsConfig {
+                enabled: true,
+                webhook_url: url.to_string(),
+            })
+            .err()
+            .unwrap();
+            assert!(!err.to_string().is_empty(), "{url}");
+        }
     }
 
     #[test]
@@ -232,10 +254,7 @@ mod tests {
         let mut config = create_test_config();
         config.webhook_url = "https://user:pass@outlook.office.com/webhook/TEST".to_string();
 
-        let err = match TeamsChannel::new(config) {
-            Ok(_) => panic!("credentials should fail"),
-            Err(err) => err,
-        };
+        let err = TeamsChannel::new(config).err().unwrap();
         assert!(err.to_string().contains("credentials"));
     }
 
@@ -244,10 +263,7 @@ mod tests {
         let mut config = create_test_config();
         config.webhook_url = "https://127.1/webhook/TEST".to_string();
 
-        let err = match TeamsChannel::new(config) {
-            Ok(_) => panic!("obfuscated IP should fail"),
-            Err(err) => err,
-        };
+        let err = TeamsChannel::new(config).err().unwrap();
         assert!(err.to_string().contains("obfuscated IP notation"));
     }
 
@@ -296,5 +312,164 @@ mod tests {
         assert_eq!(message["@type"], "MessageCard");
         assert!(message["title"].as_str().unwrap().contains("Alert"));
         assert!(message["summary"].as_str().unwrap().contains("example.com"));
+    }
+
+    fn test_details() -> crate::monitor::alerts::AlertDetails {
+        crate::monitor::alerts::AlertDetails {
+            certificate_serial: Some("serial-1".to_string()),
+            certificate_issuer: Some("Example CA".to_string()),
+            certificate_expiry: Some("2030-01-01".to_string()),
+            previous_serial: None,
+            scan_time: Utc::now(),
+        }
+    }
+
+    #[test]
+    fn format_message_covers_alert_types_severities_and_certificate_details() {
+        let channel = TeamsChannel::new(create_test_config()).unwrap();
+        let change = ChangeEvent {
+            change_type: ChangeType::IssuerChange,
+            severity: ChangeSeverity::Critical,
+            description: "issuer changed".to_string(),
+            previous_value: Some("Old CA".to_string()),
+            current_value: Some("New CA".to_string()),
+            detected_at: Utc::now(),
+        };
+        let cases = [
+            (
+                Alert::certificate_change("example.com".to_string(), vec![change], test_details()),
+                "CC0000",
+                "Details",
+            ),
+            (
+                Alert::expiry_warning("example.com".to_string(), 3, test_details()),
+                "FF8C00",
+                "Days Remaining",
+            ),
+            (
+                Alert::validation_failure(
+                    "example.com".to_string(),
+                    "invalid issuer".to_string(),
+                    test_details(),
+                ),
+                "FF8C00",
+                "Reason",
+            ),
+            (
+                Alert::scan_failure("example.com".to_string(), "timeout".to_string()),
+                "FFD700",
+                "Error",
+            ),
+            (
+                Alert::expiry_warning("example.com".to_string(), 30, test_details()),
+                "28A745",
+                "Certificate Serial",
+            ),
+            (
+                Alert::certificate_change("example.com".to_string(), vec![], test_details()),
+                "17A2B8",
+                "Certificate Expiry",
+            ),
+        ];
+
+        for (alert, color, fact) in cases {
+            let message = channel.format_message(&alert);
+            assert_eq!(message["themeColor"], color);
+            assert!(
+                message["sections"][0]["facts"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|value| value["title"] == fact)
+            );
+        }
+    }
+
+    async fn webhook_server(status: StatusCode) -> (String, tokio::task::JoinHandle<()>) {
+        async fn respond(State(status): State<StatusCode>) -> StatusCode {
+            status
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let app = Router::new()
+            .route("/webhook", post(respond))
+            .with_state(status);
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        (format!("http://{address}/webhook"), server)
+    }
+
+    #[tokio::test]
+    async fn send_alert_posts_adaptive_card_to_validated_loopback_webhook() {
+        let (url, server) = webhook_server(StatusCode::NO_CONTENT).await;
+        let channel = TeamsChannel::new(TeamsConfig {
+            enabled: true,
+            webhook_url: url,
+        })
+        .unwrap();
+
+        channel
+            .send_alert(&Alert::scan_failure(
+                "example.com".to_string(),
+                "timeout".to_string(),
+            ))
+            .await
+            .unwrap();
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn send_alert_returns_webhook_status_for_failed_delivery() {
+        let (url, server) = webhook_server(StatusCode::SERVICE_UNAVAILABLE).await;
+        let channel = TeamsChannel::new(TeamsConfig {
+            enabled: true,
+            webhook_url: url,
+        })
+        .unwrap();
+
+        let error = channel
+            .send_alert(&Alert::scan_failure(
+                "example.com".to_string(),
+                "timeout".to_string(),
+            ))
+            .await
+            .expect_err("failed webhook status should be returned");
+        assert!(matches!(error, TlsError::HttpError { status: 503, .. }));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn test_connection_reports_non_success_webhook_status() {
+        let (url, server) = webhook_server(StatusCode::BAD_REQUEST).await;
+        let channel = TeamsChannel::new(TeamsConfig {
+            enabled: true,
+            webhook_url: url,
+        })
+        .unwrap();
+
+        let error = channel
+            .test_connection()
+            .await
+            .expect_err("non-success connection test should fail");
+        assert!(matches!(error, TlsError::HttpError { status: 400, .. }));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn test_connection_succeeds_for_reachable_webhook() {
+        let (url, server) = webhook_server(StatusCode::NO_CONTENT).await;
+        let channel = TeamsChannel::new(TeamsConfig {
+            enabled: true,
+            webhook_url: url,
+        })
+        .unwrap();
+
+        channel
+            .test_connection()
+            .await
+            .expect("successful webhook response should pass the connection test");
+        server.abort();
     }
 }
