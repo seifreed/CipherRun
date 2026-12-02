@@ -381,8 +381,11 @@ MX lookup failures emit a terminal `dns.mx.lookup.failed` event with duration
 and a stable error code; resolver output and domain names stay out of that event.
 Successful custom-resolver lookups emit structured started/completed events with
 the outcome and record count.
+Empty MX answers emit a terminal failure event with a stable error code.
 MX server scan summaries emit the same `dns.mx.scan.completed` event for full
 success and partial failure, with counts and duration but no hostnames.
+The serial fan-out test uses a loopback DNS responder to preserve a host-level
+resolution error and verify the partial-failure summary without external DNS.
 CT stream shutdown events include elapsed time and a terminal outcome, both for
 the overall stream and each source. Signal, output, and stats tasks inherit the
 current command span; each source task has its own `ct_log.source` span. Dropping

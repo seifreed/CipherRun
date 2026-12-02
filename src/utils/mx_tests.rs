@@ -245,6 +245,157 @@ async fn custom_mx_resolver_sorts_local_dns_answers_by_priority() {
     }));
 }
 
+#[tokio::test]
+async fn custom_mx_resolver_without_records_emits_terminal_failure() {
+    use tracing::instrument::WithSubscriber;
+
+    let socket = tokio::net::UdpSocket::bind("127.0.0.1:0")
+        .await
+        .expect("bind local DNS fixture");
+    let resolver = socket.local_addr().expect("read local DNS address");
+    let server = tokio::spawn(async move {
+        let mut request = [0u8; 2048];
+        let (length, peer) = socket
+            .recv_from(&mut request)
+            .await
+            .expect("receive DNS query");
+        let mut response = request[..length].to_vec();
+        response[2] |= 0x80;
+        response[3] |= 0x80;
+        response[6..12].fill(0);
+        socket
+            .send_to(&response, peer)
+            .await
+            .expect("send empty DNS response");
+    });
+
+    let tester = MxTester::with_resolvers("example.com".to_string(), vec![resolver.to_string()]);
+    let output = Arc::new(Mutex::new(Vec::new()));
+    let subscriber = tracing_subscriber::fmt()
+        .json()
+        .with_max_level(tracing::Level::WARN)
+        .with_writer(CapturedLog(output.clone()))
+        .finish();
+    let error = tester
+        .query_mx_records()
+        .with_subscriber(tracing::Dispatch::new(subscriber))
+        .await
+        .expect_err("empty MX answers should fail");
+    server
+        .await
+        .expect("DNS fixture should receive and answer a query");
+    assert!(
+        error.to_string().contains("no records found"),
+        "unexpected MX lookup error: {error}"
+    );
+
+    let logs = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+    let events: Vec<serde_json::Value> = logs
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("MX failure logs should be JSON"))
+        .collect();
+    assert!(events.iter().any(|event| {
+        event["fields"]["event_name"] == "dns.mx.lookup.failed"
+            && event["fields"]["outcome"] == "failed"
+            && event["fields"]["error_code"] == "invalid_handshake"
+    }));
+    assert!(!logs.contains("example.com"));
+}
+
+#[tokio::test]
+async fn serial_mx_scan_keeps_per_host_resolution_failure_and_logs_partial_outcome() {
+    use tracing::instrument::WithSubscriber;
+
+    let socket = tokio::net::UdpSocket::bind("127.0.0.1:0")
+        .await
+        .expect("bind local DNS fixture");
+    let resolver = socket.local_addr().expect("read local DNS address");
+    let (finished_tx, finished_rx) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        let mut finished_rx = finished_rx;
+        loop {
+            let mut query = [0u8; 2048];
+            tokio::select! {
+                _ = &mut finished_rx => break,
+                received = socket.recv_from(&mut query) => {
+                    let (length, peer) = received.expect("receive DNS query");
+                    let query = &query[..length];
+                    let mut question_end = 12;
+                    loop {
+                        let label_length = usize::from(query[question_end]);
+                        question_end += 1;
+                        if label_length == 0 {
+                            break;
+                        }
+                        question_end += label_length;
+                    }
+                    question_end += 4;
+
+                    let is_mx = query[question_end - 4..question_end - 2]
+                        == 15u16.to_be_bytes();
+                    let mut response = query[..question_end].to_vec();
+                    response[2] |= 0x80;
+                    response[3] |= 0x80;
+                    response[6..8].copy_from_slice(&u16::from(is_mx).to_be_bytes());
+                    response[8..12].fill(0);
+                    if is_mx {
+                        let mut exchange = 10u16.to_be_bytes().to_vec();
+                        exchange.extend_from_slice(&[0x02, 0x6d, 0x78, 0x07]);
+                        exchange.extend_from_slice(b"example");
+                        exchange.extend_from_slice(&[0x04]);
+                        exchange.extend_from_slice(b"test");
+                        exchange.push(0);
+                        response.extend_from_slice(&[0xc0, 0x0c]);
+                        response.extend_from_slice(&15u16.to_be_bytes());
+                        response.extend_from_slice(&1u16.to_be_bytes());
+                        response.extend_from_slice(&60u32.to_be_bytes());
+                        response.extend_from_slice(&(exchange.len() as u16).to_be_bytes());
+                        response.extend_from_slice(&exchange);
+                    }
+                    socket.send_to(&response, peer).await.expect("send DNS response");
+                }
+            }
+        }
+    });
+
+    let tester = MxTester::with_resolvers("example.test".to_string(), vec![resolver.to_string()]);
+    let request = crate::application::ScanRequest {
+        network: crate::application::scan_request::ScanRequestNetwork {
+            resolvers: vec![resolver.to_string()],
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let output = Arc::new(Mutex::new(Vec::new()));
+    let subscriber = tracing_subscriber::fmt()
+        .json()
+        .with_max_level(tracing::Level::INFO)
+        .with_writer(CapturedLog(output.clone()))
+        .finish();
+    let results = tester
+        .scan_all_mx(&request, false, 1)
+        .with_subscriber(tracing::Dispatch::new(subscriber))
+        .await
+        .expect("MX fan-out should retain the per-host failure");
+    finished_tx.send(()).expect("DNS fixture should still run");
+    server.await.expect("DNS fixture should stop cleanly");
+
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].0.hostname, "mx.example.test");
+    assert!(results[0].1.is_err());
+
+    let logs = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+    let events: Vec<serde_json::Value> = logs
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("MX scan logs should be JSON"))
+        .collect();
+    assert!(events.iter().any(|event| {
+        event["fields"]["event_name"] == "dns.mx.scan.completed"
+            && event["fields"]["outcome"] == "partial_failure"
+            && event["fields"]["failed_scans"] == 1
+    }));
+}
+
 #[test]
 fn test_parse_dig_output() {
     let tester = MxTester::new("example.com".to_string());
