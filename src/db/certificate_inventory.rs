@@ -668,6 +668,139 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sqlite_inventory_queries_cover_filters_ordering_pagination_and_owner_scope() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("in-memory SQLite should connect");
+        let database = DatabasePool::Sqlite(pool.clone());
+        sqlx::query(
+            "CREATE TABLE certificates (cert_id INTEGER PRIMARY KEY, fingerprint_sha256 TEXT, subject TEXT, issuer TEXT, not_before TEXT, not_after TEXT, san_domains TEXT)",
+        )
+        .execute(&pool)
+        .await
+        .expect("test certificates table should be created");
+        sqlx::query(
+            "CREATE TABLE scans (scan_id INTEGER PRIMARY KEY, target_hostname TEXT, principal_id TEXT, tenant_id TEXT)",
+        )
+        .execute(&pool)
+        .await
+        .expect("test scans table should be created");
+        sqlx::query("CREATE TABLE scan_certificates (scan_id INTEGER, cert_id INTEGER)")
+            .execute(&pool)
+            .await
+            .expect("test scan certificates table should be created");
+
+        let now = Utc::now();
+        for (id, fingerprint, expiry) in [
+            (1_i64, "AA:BB", now + chrono::Duration::days(10)),
+            (2_i64, "CC:DD", now + chrono::Duration::days(300)),
+        ] {
+            sqlx::query(
+                "INSERT INTO certificates VALUES (?, ?, 'subject', 'issuer', ?, ?, '[\"example.com\"]')",
+            )
+            .bind(id)
+            .bind(fingerprint)
+            .bind(now - chrono::Duration::days(10))
+            .bind(expiry)
+            .execute(&pool)
+            .await
+            .expect("test certificate should insert");
+        }
+        for (scan_id, hostname, principal_id, tenant_id, cert_id) in [
+            (1_i64, "example.com", "alice", Some("tenant-a"), 1_i64),
+            (2_i64, "public.example", "bob", None, 2_i64),
+        ] {
+            sqlx::query("INSERT INTO scans VALUES (?, ?, ?, ?)")
+                .bind(scan_id)
+                .bind(hostname)
+                .bind(principal_id)
+                .bind(tenant_id)
+                .execute(&pool)
+                .await
+                .expect("test scan should insert");
+            sqlx::query("INSERT INTO scan_certificates VALUES (?, ?)")
+                .bind(scan_id)
+                .bind(cert_id)
+                .execute(&pool)
+                .await
+                .expect("test certificate association should insert");
+        }
+
+        let page = list_certificates(
+            &database,
+            &CertificateInventoryQuery {
+                limit: 1,
+                offset: 0,
+                sort: CertificateInventorySort::ExpiryAsc,
+                hostname: Some("example.com".to_string()),
+                expiring_within_days: Some(30),
+                principal_id: Some("alice".to_string()),
+                tenant_id: Some("tenant-a".to_string()),
+            },
+        )
+        .await
+        .expect("filtered inventory query should succeed");
+        assert_eq!(page.total, 1);
+        assert_eq!(page.certificates[0].fingerprint, "AA:BB");
+        assert_eq!(page.certificates[0].hostnames, ["example.com"]);
+        assert_eq!(
+            page.certificates[0].san_json.as_deref(),
+            Some("[\"example.com\"]")
+        );
+
+        let ordered = list_certificates(
+            &database,
+            &CertificateInventoryQuery {
+                limit: 2,
+                offset: 1,
+                sort: CertificateInventorySort::ExpiryDesc,
+                hostname: None,
+                expiring_within_days: None,
+                principal_id: None,
+                tenant_id: None,
+            },
+        )
+        .await
+        .expect("unfiltered paginated query should succeed");
+        assert_eq!(ordered.total, 2);
+        assert_eq!(ordered.certificates.len(), 1);
+        assert_eq!(ordered.certificates[0].fingerprint, "AA:BB");
+
+        let tenantless = get_certificate_for_owner(&database, "cc:dd", Some("bob"), None)
+            .await
+            .expect("tenantless owner lookup should succeed");
+        assert_eq!(
+            tenantless
+                .expect("owner should see certificate")
+                .fingerprint,
+            "CC:DD"
+        );
+        assert!(
+            get_certificate_for_owner(&database, "cc:dd", Some("alice"), Some("tenant-a"))
+                .await
+                .expect("non-owner lookup should succeed")
+                .is_none()
+        );
+        assert_eq!(
+            get_certificate(&database, "aa:bb")
+                .await
+                .expect("normalized fingerprint lookup should succeed")
+                .expect("certificate should exist")
+                .hostnames,
+            ["example.com"]
+        );
+        assert!(
+            get_certificate(&database, "missing")
+                .await
+                .expect("missing lookup should succeed")
+                .is_none()
+        );
+        pool.close().await;
+    }
+
+    #[tokio::test]
     #[cfg(feature = "db-postgres")]
     async fn postgres_inventory_queries_cover_filters_ordering_and_owner_scope() {
         use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
