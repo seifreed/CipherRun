@@ -216,6 +216,33 @@ mod tests {
     }
 
     #[test]
+    fn scan_notices_render_storage_and_export_spacing() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut args = Args::default();
+        args.output.json = Some(directory.path().join("scan.json"));
+        let report = report(protocol_results(), Some(42));
+        let cli_view = report.cli_view(args.compliance.enforce);
+        let artifacts = ScanPresenter::new(&args)
+            .handle_artifacts(&cli_view)
+            .expect("JSON artifact should export successfully");
+
+        ScanPresenter::new(&Args::default()).render_post_scan_notices(&cli_view, &artifacts);
+    }
+
+    #[test]
+    fn export_results_without_configured_targets_is_a_noop() {
+        let args = Args::default();
+        let report = report(protocol_results(), None);
+        let cli_view = report.cli_view(args.compliance.enforce);
+
+        let outcome = ScanPresenter::new(&args)
+            .export_results(&cli_view)
+            .expect("an absent export target should be a no-op");
+
+        assert!(!outcome.exported());
+    }
+
+    #[test]
     fn present_renders_compliance_and_returns_policy_failure_for_failed_report() {
         let mut args = Args::default();
         args.compliance.format = "terminal".to_string();
