@@ -39,15 +39,18 @@ where
     F: FnOnce(String) -> Fut,
     Fut: Future<Output = std::io::Result<Vec<SocketAddr>>>,
 {
-    if raw_url_host(webhook_url).is_some_and(looks_like_obfuscated_ip) {
+    let url: url::Url = webhook_url.parse().map_err(|e| TlsError::InvalidInput {
+        message: format!("Invalid webhook URL: {e}"),
+    })?;
+
+    let raw_host = raw_url_host(webhook_url).ok_or_else(|| TlsError::InvalidInput {
+        message: "Webhook URL must include an authority host".to_string(),
+    })?;
+    if looks_like_obfuscated_ip(raw_host) {
         return Err(TlsError::InvalidInput {
             message: "Webhook URL uses obfuscated IP notation".to_string(),
         });
     }
-
-    let url: url::Url = webhook_url.parse().map_err(|e| TlsError::InvalidInput {
-        message: format!("Invalid webhook URL: {e}"),
-    })?;
 
     match url.scheme() {
         "http" | "https" => {}
@@ -97,7 +100,7 @@ where
             message: format!("Webhook URL points to private/local host: {host}"),
         });
     }
-    if looks_like_obfuscated_ip(&host) {
+    if raw_host.parse::<std::net::IpAddr>().is_err() && host_ip.is_some() {
         return Err(TlsError::InvalidInput {
             message: format!("Webhook URL uses obfuscated IP notation: {host}"),
         });
@@ -208,7 +211,40 @@ mod tests {
         let err = validate_webhook_url("https://127.1/callback")
             .await
             .expect_err("obfuscated IP should fail");
-        assert!(err.to_string().contains("obfuscated IP notation"));
+        assert!(
+            err.to_string().contains("obfuscated IP notation"),
+            "unexpected validation error: {err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_validate_webhook_url_rejects_non_authority_obfuscated_ip() {
+        let err = validate_webhook_url("https:0x7f000001/callback")
+            .await
+            .expect_err("non-authority obfuscated IP should fail");
+
+        assert!(err.to_string().contains("authority"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn test_validate_webhook_url_rejects_unicode_obfuscated_ip_after_normalization() {
+        let err = validate_webhook_url("https://１２７.１/callback")
+            .await
+            .expect_err("Unicode obfuscated IP should fail");
+
+        assert!(err.to_string().contains("obfuscated IP notation"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn test_validate_webhook_url_rejects_private_ip_literal() {
+        let err = validate_webhook_url("https://10.0.0.1/callback")
+            .await
+            .expect_err("private IP literals should fail before DNS resolution");
+
+        assert!(
+            err.to_string().contains("private/internal IP literal"),
+            "{err}"
+        );
     }
 
     #[tokio::test]
