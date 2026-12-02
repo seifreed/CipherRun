@@ -1145,6 +1145,67 @@ mod tests {
         assert_eq!(events[2]["fields"]["event_name"], "scan_executor.shutdown");
     }
 
+    #[tokio::test]
+    async fn dequeue_failure_is_logged_once_and_shutdown_remains_responsive() {
+        use tracing::instrument::WithSubscriber;
+
+        let job = ScanJob::new("example.com".to_string(), ScanOptions::full(), None);
+        let queue = Arc::new(GatedJobQueue {
+            job: tokio::sync::Mutex::new(None),
+            cancelled_job: job,
+            entered: tokio::sync::Mutex::new(None),
+            release: tokio::sync::Mutex::new(None),
+            dequeue_error: true,
+            renew_lease_error: false,
+            get_job_error: false,
+            get_job_panics: false,
+            cancel_on_get: false,
+            final_update_cancelled: false,
+            final_update_error: false,
+            retry_result: Ok(RetryDisposition::DeadLettered),
+            dequeue_calls: AtomicUsize::new(0),
+        });
+        let executor = Arc::new(ScanExecutor::new(queue.clone(), 1));
+        let output = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::ERROR)
+            .with_ansi(false)
+            .with_writer(CapturedOutput(output.clone()))
+            .finish();
+        let worker = Arc::clone(&executor)
+            .start()
+            .with_subscriber(tracing::Dispatch::new(subscriber));
+        let worker = tokio::spawn(worker);
+
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while queue.dequeue_calls.load(Ordering::SeqCst) == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("executor should attempt to dequeue");
+        executor
+            .shutdown()
+            .await
+            .expect("shutdown should interrupt the retry delay");
+        worker
+            .await
+            .expect("executor task should stop cleanly")
+            .expect("shutdown should not fail");
+
+        let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        let events = output
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(events.len(), 1, "{output}");
+        assert_eq!(events[0]["fields"]["event_name"], "scan_job.dequeue_failed");
+        assert_eq!(events[0]["fields"]["error_type"], "queue");
+        assert_eq!(events[0]["fields"]["error_code"], "other");
+        assert!(!output.contains("queue unavailable"));
+    }
+
     #[cfg(feature = "otel")]
     #[test]
     fn scan_job_trace_parent_preserves_the_request_trace() {
