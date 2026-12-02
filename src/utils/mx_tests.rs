@@ -158,6 +158,8 @@ async fn mx_lookup_rejects_invalid_domains_and_malformed_resolver_output() {
 
 #[tokio::test]
 async fn custom_mx_resolver_sorts_local_dns_answers_by_priority() {
+    use tracing::instrument::WithSubscriber;
+
     let socket = tokio::net::UdpSocket::bind("127.0.0.1:0")
         .await
         .expect("bind local DNS fixture");
@@ -207,7 +209,16 @@ async fn custom_mx_resolver_sorts_local_dns_answers_by_priority() {
     });
 
     let tester = MxTester::with_resolvers("example.com".to_string(), vec![resolver.to_string()]);
-    let result = tester.query_mx_records().await;
+    let output = Arc::new(Mutex::new(Vec::new()));
+    let subscriber = tracing_subscriber::fmt()
+        .json()
+        .with_max_level(tracing::Level::DEBUG)
+        .with_writer(CapturedLog(output.clone()))
+        .finish();
+    let result = tester
+        .query_mx_records()
+        .with_subscriber(tracing::Dispatch::new(subscriber))
+        .await;
     server
         .await
         .expect("DNS fixture should receive and answer a query");
@@ -217,6 +228,21 @@ async fn custom_mx_resolver_sorts_local_dns_answers_by_priority() {
         &records,
         &[(10, "mx10.example.com"), (20, "mx20.example.com")],
     );
+
+    let logs = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+    let events: Vec<serde_json::Value> = logs
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("MX lookup logs should be JSON"))
+        .collect();
+    assert!(events.iter().any(|event| {
+        event["fields"]["event_name"] == "dns.mx.lookup.started"
+            && event["fields"]["operation"] == "query_mx_records"
+    }));
+    assert!(events.iter().any(|event| {
+        event["fields"]["event_name"] == "dns.mx.lookup.completed"
+            && event["fields"]["outcome"] == "success"
+            && event["fields"]["record_count"] == 2
+    }));
 }
 
 #[test]

@@ -379,6 +379,8 @@ Optional pre-handshake capture failures emit a `DEBUG`
 and outcome, without the target name or address.
 MX lookup failures emit a terminal `dns.mx.lookup.failed` event with duration
 and a stable error code; resolver output and domain names stay out of that event.
+Successful custom-resolver lookups emit structured started/completed events with
+the outcome and record count.
 MX server scan summaries emit the same `dns.mx.scan.completed` event for full
 success and partial failure, with counts and duration but no hostnames.
 CT stream shutdown events include elapsed time and a terminal outcome, both for
