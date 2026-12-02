@@ -12,7 +12,7 @@ struct ScanArtifactsOutcome {
 
 struct ScanPresentationOutcome {
     exit: CommandExit,
-    artifacts: Option<ScanArtifactsOutcome>,
+    artifacts: ScanArtifactsOutcome,
 }
 
 pub(super) struct ScanPresenter<'a> {
@@ -28,7 +28,7 @@ impl<'a> ScanPresenter<'a> {
         let cli_view = report.cli_view(self.args.compliance.enforce);
         self.render_scan_results(&cli_view);
         let outcome = self.present_post_scan_sections(&cli_view)?;
-        self.render_post_scan_notices(&cli_view, outcome.artifacts.as_ref());
+        self.render_post_scan_notices(&cli_view, &outcome.artifacts);
         self.export_hello_messages(report)?;
 
         Ok(outcome.exit)
@@ -45,18 +45,8 @@ impl<'a> ScanPresenter<'a> {
         cli_view: &'a ScanCliView<'_>,
     ) -> Result<ScanPresentationOutcome> {
         let exit = self.render_post_processing(cli_view)?;
-        if !cli_view.should_handle_artifacts() {
-            return Ok(ScanPresentationOutcome {
-                exit,
-                artifacts: None,
-            });
-        }
-
         let artifacts = self.handle_artifacts(cli_view)?;
-        Ok(ScanPresentationOutcome {
-            exit,
-            artifacts: Some(artifacts),
-        })
+        Ok(ScanPresentationOutcome { exit, artifacts })
     }
 
     fn handle_artifacts(&self, cli_view: &'a ScanCliView<'_>) -> Result<ScanArtifactsOutcome> {
@@ -89,12 +79,12 @@ impl<'a> ScanPresenter<'a> {
     fn render_post_scan_notices(
         &self,
         cli_view: &ScanCliView<'_>,
-        artifacts: Option<&ScanArtifactsOutcome>,
+        artifacts: &ScanArtifactsOutcome,
     ) {
         if self.args.output.quiet {
             return;
         }
-        if !cli_view.should_render_post_scan_notices_for(artifacts.is_some()) {
+        if !cli_view.should_render_post_scan_notices_for(true) {
             return;
         }
 
@@ -104,9 +94,7 @@ impl<'a> ScanPresenter<'a> {
             notices.render_storage_notice(Some(scan_id));
         }
 
-        if let Some(artifacts) = artifacts
-            && cli_view.should_render_post_scan_export_spacing(artifacts.export_outcome.exported())
-        {
+        if cli_view.should_render_post_scan_export_spacing(artifacts.export_outcome.exported()) {
             notices.render_export_spacing(true);
         }
     }
