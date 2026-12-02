@@ -856,3 +856,5 @@ Webhook URL validation now rejects parser-normalized non-authority and Unicode I
 
 A direct presenter test exercises rendering the summary path when quiet mode is disabled. The latest full local macOS all-workspace/all-features/all-targets LLVM run passes at 93.155935% (120,568/129,426), including 4,275 main-crate unit tests (11 ignored).
 
+POODLE response and timing probes now accumulate successful samples directly from `Result`, preserving the existing behavior of ignoring individual probe failures; a scripted backend test verifies failures produce an inconclusive verdict. The full local workspace LLVM run passes at 93.157935% (120,565/129,420), and `src/vulnerabilities/poodle/mod.rs` measures 100% line coverage (424/424).
+

@@ -8,6 +8,7 @@ struct ScriptedProbeBackend {
     cbc_connection: Option<bool>,
     cbc_supported: Option<bool>,
     abnormal_zero_length_response: bool,
+    fail_probes: bool,
 }
 
 #[async_trait::async_trait]
@@ -49,6 +50,11 @@ impl network_probes::ProbeBackend for ScriptedProbeBackend {
         _starttls_hostname: Option<&str>,
         _starttls_server_mode: bool,
     ) -> Result<ServerResponse> {
+        if self.fail_probes {
+            return Err(crate::TlsError::InvalidInput {
+                message: "scripted probe failure".to_string(),
+            });
+        }
         Ok(ServerResponse {
             alert_type: match record_type {
                 MalformedRecordType::InvalidPaddingInvalidMac => None,
@@ -72,6 +78,11 @@ impl network_probes::ProbeBackend for ScriptedProbeBackend {
         _starttls_hostname: Option<&str>,
         _starttls_server_mode: bool,
     ) -> Result<f64> {
+        if self.fail_probes {
+            return Err(crate::TlsError::InvalidInput {
+                message: "scripted timing failure".to_string(),
+            });
+        }
         Ok(match record_type {
             MalformedRecordType::ValidPaddingInvalidMac => 100.0,
             _ => 1.0,
@@ -90,6 +101,7 @@ fn scripted_tester(
         cbc_connection,
         cbc_supported,
         abnormal_zero_length_response: false,
+        fail_probes: false,
     }))
 }
 
@@ -406,6 +418,7 @@ async fn test_basic_tls_poodle_path_and_zero_length_anomalies() {
             cbc_connection: Some(true),
             cbc_supported: Some(true),
             abnormal_zero_length_response: true,
+            fail_probes: false,
         }));
     let zero_length = anomaly_tester
         .test_openssl_0length(Some(true))
@@ -446,6 +459,30 @@ async fn test_variant_probe_outcomes_cover_unsupported_and_inconclusive_cbc() {
         assert!(!zero_length.vulnerable);
         assert_eq!(zero_length.inconclusive, cbc_supported.is_none());
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn failed_individual_probes_leave_response_and_timing_checks_inconclusive() {
+    let target = example_com_loopback_target(443);
+    let tester = PoodleTester::new(&target).with_probe_backend(Arc::new(ScriptedProbeBackend {
+        ssl3_supported: Some(true),
+        cbc_connection: Some(true),
+        cbc_supported: Some(true),
+        abnormal_zero_length_response: false,
+        fail_probes: true,
+    }));
+
+    let response_oracle = tester
+        .test_zombie_poodle()
+        .await
+        .expect("individual response-probe failures are tolerated");
+    assert!(response_oracle.inconclusive);
+
+    let timing_oracle = tester
+        .test_sleeping_poodle()
+        .await
+        .expect("individual timing-probe failures are tolerated");
+    assert!(timing_oracle.inconclusive);
 }
 
 #[test]

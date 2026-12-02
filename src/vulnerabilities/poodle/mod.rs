@@ -242,32 +242,30 @@ impl<'a> PoodleTester<'a> {
         let mut responses_b = Vec::new();
 
         for _ in 0..ITERATIONS {
-            if let Ok(response) = self
-                .probe_backend
-                .send_malformed_record(
-                    self.target,
-                    record_type_a,
-                    self.starttls,
-                    self.starttls_hostname.as_deref(),
-                    self.starttls_server_mode,
-                )
-                .await
-            {
-                responses_a.push(response);
-            }
-            if let Ok(response) = self
-                .probe_backend
-                .send_malformed_record(
-                    self.target,
-                    record_type_b,
-                    self.starttls,
-                    self.starttls_hostname.as_deref(),
-                    self.starttls_server_mode,
-                )
-                .await
-            {
-                responses_b.push(response);
-            }
+            responses_a.extend(
+                self.probe_backend
+                    .send_malformed_record(
+                        self.target,
+                        record_type_a,
+                        self.starttls,
+                        self.starttls_hostname.as_deref(),
+                        self.starttls_server_mode,
+                    )
+                    .await
+                    .ok(),
+            );
+            responses_b.extend(
+                self.probe_backend
+                    .send_malformed_record(
+                        self.target,
+                        record_type_b,
+                        self.starttls,
+                        self.starttls_hostname.as_deref(),
+                        self.starttls_server_mode,
+                    )
+                    .await
+                    .ok(),
+            );
         }
 
         Ok(Self::response_oracle_result(
@@ -344,7 +342,7 @@ impl<'a> PoodleTester<'a> {
         let mut invalid_timings = TimingSampleSet::with_capacity(SAMPLES);
 
         for _ in 0..SAMPLES {
-            if let Ok(timing) = self
+            let _ = self
                 .probe_backend
                 .measure_response_time(
                     self.target,
@@ -354,10 +352,8 @@ impl<'a> PoodleTester<'a> {
                     self.starttls_server_mode,
                 )
                 .await
-            {
-                valid_timings.push(timing);
-            }
-            if let Ok(timing) = self
+                .map(|timing| valid_timings.push(timing));
+            let _ = self
                 .probe_backend
                 .measure_response_time(
                     self.target,
@@ -367,9 +363,7 @@ impl<'a> PoodleTester<'a> {
                     self.starttls_server_mode,
                 )
                 .await
-            {
-                invalid_timings.push(timing);
-            }
+                .map(|timing| invalid_timings.push(timing));
             tokio::time::sleep(Duration::from_millis(150)).await;
         }
 
