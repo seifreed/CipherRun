@@ -94,6 +94,12 @@ fn present_inventory_record(
     })
 }
 
+fn present_inventory_records(
+    records: Vec<CertificateInventoryRecord>,
+) -> Result<Vec<CertificateSummary>, ApiError> {
+    records.into_iter().map(present_inventory_record).collect()
+}
+
 fn validate_certificate_fingerprint(fingerprint: &str) -> Result<(), ApiError> {
     let is_plain_hex =
         fingerprint.len() == 64 && fingerprint.bytes().all(|byte| byte.is_ascii_hexdigit());
@@ -164,11 +170,7 @@ pub async fn list_certificates_for_auth(
         inventory_page.total,
         query.offset,
         query.limit,
-        inventory_page
-            .certificates
-            .into_iter()
-            .map(present_inventory_record)
-            .collect::<Result<Vec<_>, _>>()?,
+        present_inventory_records(inventory_page.certificates)?,
     )))
 }
 
@@ -231,7 +233,7 @@ pub async fn get_certificate_for_auth(
 mod tests {
     use super::{
         MAX_CERTIFICATE_LIMIT, inventory_query_from_api, present_inventory_record,
-        validate_certificate_fingerprint,
+        present_inventory_records, validate_certificate_fingerprint,
     };
     use crate::api::models::request::CertificateQuery;
     use crate::api::presenters::certificates::{CertificateView, present_certificate_summary};
@@ -287,6 +289,26 @@ mod tests {
             .into_response();
 
         assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    }
+
+    #[test]
+    fn inventory_record_collection_propagates_presentation_errors() {
+        let now = Utc::now();
+        let record = CertificateInventoryRecord {
+            fingerprint: "a".repeat(64),
+            subject: "CN=example.com".to_string(),
+            issuer: "Example CA".to_string(),
+            not_before: now,
+            not_after: now,
+            san_json: Some("not valid JSON".to_string()),
+            hostnames: Vec::new(),
+        };
+
+        let error = present_inventory_records(vec![record])
+            .expect_err("one invalid record should fail the full certificate page")
+            .into_response();
+
+        assert_eq!(error.status(), StatusCode::INTERNAL_SERVER_ERROR);
     }
 
     #[test]
