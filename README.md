@@ -584,7 +584,7 @@ cargo tree --all-features --target all --locked -e features -i rsa -q
 cargo audit --ignore RUSTSEC-2023-0071
 cargo deny check
 cargo +nightly udeps
-cargo llvm-cov --workspace --all-features --all-targets --locked --fail-under-lines 92.90 --summary-only
+cargo llvm-cov --workspace --all-features --all-targets --locked --fail-under-lines 93.13 --summary-only
 cargo bench
 cargo fuzz list
 cargo fuzz build parsed_input
@@ -601,7 +601,7 @@ At commit `18ab1b45`, a full-workspace run with all features, targets, PostgreSQ
 
 Commit `e94ca065` passed the same local all-workspace LLVM run with 4,254 main-crate tests and measured 93.080179% line coverage (119,864/128,775). Linux CI run `46886108622` measured 93.073328% (119,871/128,792), so the workspace coverage gate is raised to 93.00%; that run itself enforced the prior 92.90% gate.
 
-Linux CI run `46911320552` measured 93.116447% workspace line coverage (120,299/129,192), and the latest local full-workspace run measured 93.127254% (120,326/129,206). The CI floor is now 93.10%, based on the successful Linux CI measurement; this remains a minimum gate, not a claim of complete coverage.
+Linux CI run `46911320552` measured 93.116447% workspace line coverage (120,299/129,192), and the local full-workspace run measured 93.127254% (120,326/129,206). The CI floor was raised to 93.10% based on that successful Linux measurement; it was a minimum gate, not a claim of complete coverage.
 
 A subsequent local all-workspace/all-features/all-targets LLVM run passes and measures 93.131005% line coverage (120,383/129,262). Executor coverage rises from 93.066575% to 93.197970% after adding a dequeue-failure test that verifies the safe structured error event and prompt shutdown during retry backoff.
 
@@ -837,6 +837,10 @@ Adaptive-controller unit tests also verify extreme duration arithmetic saturates
 CT streamer tests also verify a caught-up log source waits for its configured polling interval and does not request entries beyond the tree size.
 
 The CT source streaming fixture also verifies `start_from_beginning` selects index zero, emits the matching structured event, and delivers the entry.
+
+Database job cancellation now persists its status through the shared `ScanStatus` mapping, and the SQLite queue test verifies the stored value. This covers the previously missed cancellation mapping while preserving the conditional queued/running update.
+
+At `3941f25c`, Linux CI with PostgreSQL measured 93.141620% workspace line coverage (120,488/129,360) and passed the prior 93.10% gate. The coverage gate is now 93.13%. The subsequent local macOS all-workspace run passes and measures 93.147275% (120,486/129,350); the database cancellation test exercises the persisted `cancelled` status mapping.
 
 API TLS configuration tests also reject a PEM client CA whose DER bytes are invalid before starting the listener.
 

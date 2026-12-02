@@ -651,20 +651,23 @@ impl JobQueue for DatabaseJobQueue {
         }
         job.mark_cancelled();
         let query = format!(
-            "UPDATE {TABLE} SET status = 'cancelled', job_json = {}, lease_until = NULL \
+            "UPDATE {TABLE} SET status = {}, job_json = {}, lease_until = NULL \
              WHERE id = {} AND status IN ('queued','running')",
             placeholder(self.pool.as_ref(), 1),
-            placeholder(self.pool.as_ref(), 2)
+            placeholder(self.pool.as_ref(), 2),
+            placeholder(self.pool.as_ref(), 3)
         );
         let json = serde_json::to_string(&job)?;
         let result = match self.pool.as_ref() {
             DatabasePool::Sqlite(pool) => sqlx::query(&query)
+                .bind(status_name(job.status))
                 .bind(json)
                 .bind(id)
                 .execute(pool)
                 .await
                 .map(|result| result.rows_affected()),
             DatabasePool::Postgres(pool) => sqlx::query(&query)
+                .bind(status_name(job.status))
                 .bind(json)
                 .bind(id)
                 .execute(pool)
@@ -1029,6 +1032,15 @@ mod tests {
             queue.get_job(&id).await.unwrap().unwrap().status,
             ScanStatus::Cancelled
         );
+        if let DatabasePool::Sqlite(pool) = queue.pool.as_ref() {
+            let status: String =
+                sqlx::query_scalar("SELECT status FROM cipherrun_jobs WHERE id = ?")
+                    .bind(&id)
+                    .fetch_one(pool)
+                    .await
+                    .unwrap();
+            assert_eq!(status, status_name(ScanStatus::Cancelled));
+        }
 
         assert!(
             !queue
