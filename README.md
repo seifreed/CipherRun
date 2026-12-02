@@ -97,8 +97,8 @@ responses, transport failures, unknown source IDs, and malformed-list errors nee
 no external service. IP literals are rejected before DNS resolution, avoiding a
 redundant private-IP branch in the resolver.
 Streamer initialization is also covered with loopback source lists for both usable
-and empty inventories; source delivery covers valid entries and closed output
-channels without contacting external CT services. The public constructor is tested
+and empty inventories; source delivery covers valid entries, JSON output, sink-error
+redaction, and closed output channels without contacting external CT services. The public constructor is tested
 to reject invalid polling configuration before it attempts network access, and the
 shutdown method is verified to signal active source tasks.
 

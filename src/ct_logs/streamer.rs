@@ -1227,6 +1227,7 @@ mod tests {
         let mut streamer = CtStreamer {
             config: CtConfig {
                 custom_indices: HashMap::from([("test-source".to_string(), 0)]),
+                json_output: true,
                 silent: true,
                 ..CtConfig::default()
             },
