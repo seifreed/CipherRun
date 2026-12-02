@@ -1224,6 +1224,14 @@ mod tests {
         assert!(*executor.shutdown_rx.borrow());
     }
 
+    #[test]
+    fn default_scan_factory_propagates_invalid_scan_requests() {
+        assert!(matches!(
+            DefaultScanSessionFactory.create(ScanRequest::default()),
+            Err(TlsError::InvalidInput { .. })
+        ));
+    }
+
     #[tokio::test]
     async fn shutdown_requeues_job_waiting_for_execution_slot() {
         let mut job = ScanJob::new("example.com".to_string(), ScanOptions::full(), None);
