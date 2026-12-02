@@ -1,23 +1,16 @@
 use crate::Result;
 use crate::utils::byte_parse::{read_u16_at, read_u24_at};
 
+// Slice lengths are at most isize::MAX and wire lengths are at most 24 bits.
 pub(super) fn extract(response: &[u8]) -> Result<Option<Vec<u8>>> {
     let mut offset = 0usize;
-    while let Some(header_end) = offset.checked_add(5).filter(|&end| end <= response.len()) {
-        let header = response
-            .get(offset..header_end)
-            .and_then(|header| <&[u8; 5]>::try_from(header).ok())
-            .ok_or_else(|| crate::TlsError::ParseError {
-                message: "Ticketbleed ticket TLS record header truncated".to_string(),
-            })?;
+    while offset + 5 <= response.len() {
+        let header_end = offset + 5;
+        let header = <&[u8; 5]>::try_from(&response[offset..header_end])
+            .expect("record header bounds are checked by the loop");
         let [content_type, _, _, len_high, len_low] = *header;
         let record_len = u16::from_be_bytes([len_high, len_low]) as usize;
-        let record_end =
-            header_end
-                .checked_add(record_len)
-                .ok_or_else(|| crate::TlsError::ParseError {
-                    message: "Ticketbleed ticket TLS record length overflow".to_string(),
-                })?;
+        let record_end = header_end + record_len;
         if record_end > response.len() {
             return Err(crate::TlsError::ParseError {
                 message: "Ticketbleed ticket TLS record length exceeds available data".to_string(),
@@ -25,25 +18,12 @@ pub(super) fn extract(response: &[u8]) -> Result<Option<Vec<u8>>> {
         }
         if content_type == 0x16 {
             let mut hs_start = header_end;
-            while let Some(hs_body_start) = hs_start.checked_add(4).filter(|&end| end <= record_end)
-            {
-                let hs_len_offset =
-                    hs_start
-                        .checked_add(1)
-                        .ok_or_else(|| crate::TlsError::ParseError {
-                            message: "Ticketbleed ticket handshake length offset overflow"
-                                .to_string(),
-                        })?;
-                let hs_len = read_u24_at(response, hs_len_offset).ok_or_else(|| {
-                    crate::TlsError::ParseError {
-                        message: "Ticketbleed ticket handshake length truncated".to_string(),
-                    }
-                })?;
-                let hs_end = hs_body_start.checked_add(hs_len).ok_or_else(|| {
-                    crate::TlsError::ParseError {
-                        message: "Ticketbleed ticket handshake length overflow".to_string(),
-                    }
-                })?;
+            while hs_start + 4 <= record_end {
+                let hs_body_start = hs_start + 4;
+                let hs_len_offset = hs_start + 1;
+                let hs_len = read_u24_at(response, hs_len_offset)
+                    .expect("handshake header bounds are checked by the loop");
+                let hs_end = hs_body_start + hs_len;
                 if hs_end > record_end {
                     return Err(crate::TlsError::ParseError {
                         message: "Ticketbleed ticket handshake length exceeds record".to_string(),
@@ -54,34 +34,20 @@ pub(super) fn extract(response: &[u8]) -> Result<Option<Vec<u8>>> {
                     continue;
                 }
 
-                let ticket_len_offset =
-                    hs_body_start
-                        .checked_add(4)
-                        .ok_or_else(|| crate::TlsError::ParseError {
-                            message: "Ticketbleed ticket lifetime offset overflow".to_string(),
-                        })?;
-                let ticket_len_end = ticket_len_offset.checked_add(2).ok_or_else(|| {
-                    crate::TlsError::ParseError {
-                        message: "Ticketbleed ticket length offset overflow".to_string(),
-                    }
-                })?;
+                let ticket_len_offset = hs_body_start + 4;
+                let ticket_len_end = ticket_len_offset + 2;
                 if ticket_len_end > hs_end {
                     return Err(crate::TlsError::ParseError {
                         message: "Ticketbleed ticket length truncated".to_string(),
                     });
                 }
-                let ticket_len = read_u16_at(response, ticket_len_offset)
-                    .map(usize::from)
-                    .ok_or_else(|| crate::TlsError::ParseError {
-                        message: "Ticketbleed ticket length truncated".to_string(),
-                    })?;
+                let ticket_len = usize::from(
+                    read_u16_at(response, ticket_len_offset)
+                        .expect("ticket length bounds are checked above"),
+                );
 
                 let ticket_start = ticket_len_end;
-                let ticket_end = ticket_start.checked_add(ticket_len).ok_or_else(|| {
-                    crate::TlsError::ParseError {
-                        message: "Ticketbleed ticket length overflow".to_string(),
-                    }
-                })?;
+                let ticket_end = ticket_start + ticket_len;
                 if ticket_len == 0 {
                     return Ok(None);
                 }
@@ -90,14 +56,7 @@ pub(super) fn extract(response: &[u8]) -> Result<Option<Vec<u8>>> {
                         message: "Ticketbleed ticket data exceeds handshake".to_string(),
                     });
                 }
-                return response
-                    .get(ticket_start..ticket_end)
-                    .map(|ticket| Ok(Some(ticket.to_vec())))
-                    .unwrap_or_else(|| {
-                        Err(crate::TlsError::ParseError {
-                            message: "Ticketbleed ticket data truncated".to_string(),
-                        })
-                    });
+                return Ok(Some(response[ticket_start..ticket_end].to_vec()));
             }
             if hs_start != record_end {
                 return Err(crate::TlsError::ParseError {
@@ -120,21 +79,13 @@ pub(super) fn extract(response: &[u8]) -> Result<Option<Vec<u8>>> {
 
 pub(super) fn is_present(response: &[u8]) -> Result<bool> {
     let mut offset = 0usize;
-    while let Some(header_end) = offset.checked_add(5).filter(|&end| end <= response.len()) {
-        let header = response
-            .get(offset..header_end)
-            .and_then(|header| <&[u8; 5]>::try_from(header).ok())
-            .ok_or_else(|| crate::TlsError::ParseError {
-                message: "Ticketbleed TLS record header truncated".to_string(),
-            })?;
+    while offset + 5 <= response.len() {
+        let header_end = offset + 5;
+        let header = <&[u8; 5]>::try_from(&response[offset..header_end])
+            .expect("record header bounds are checked by the loop");
         let [content_type, _, _, len_high, len_low] = *header;
         let record_len = u16::from_be_bytes([len_high, len_low]) as usize;
-        let record_end =
-            header_end
-                .checked_add(record_len)
-                .ok_or_else(|| crate::TlsError::ParseError {
-                    message: "Ticketbleed TLS record length overflow".to_string(),
-                })?;
+        let record_end = header_end + record_len;
         if record_end > response.len() {
             return Err(crate::TlsError::ParseError {
                 message: "Ticketbleed TLS record length exceeds available data".to_string(),
@@ -142,24 +93,12 @@ pub(super) fn is_present(response: &[u8]) -> Result<bool> {
         }
         if content_type == 0x16 {
             let mut hs_start = header_end;
-            while let Some(hs_body_start) = hs_start.checked_add(4).filter(|&end| end <= record_end)
-            {
-                let hs_len_offset =
-                    hs_start
-                        .checked_add(1)
-                        .ok_or_else(|| crate::TlsError::ParseError {
-                            message: "Ticketbleed handshake length offset overflow".to_string(),
-                        })?;
-                let hs_len = read_u24_at(response, hs_len_offset).ok_or_else(|| {
-                    crate::TlsError::ParseError {
-                        message: "Ticketbleed handshake length truncated".to_string(),
-                    }
-                })?;
-                let hs_end = hs_body_start.checked_add(hs_len).ok_or_else(|| {
-                    crate::TlsError::ParseError {
-                        message: "Ticketbleed handshake length overflow".to_string(),
-                    }
-                })?;
+            while hs_start + 4 <= record_end {
+                let hs_body_start = hs_start + 4;
+                let hs_len_offset = hs_start + 1;
+                let hs_len = read_u24_at(response, hs_len_offset)
+                    .expect("handshake header bounds are checked by the loop");
+                let hs_end = hs_body_start + hs_len;
                 if hs_end > record_end {
                     return Err(crate::TlsError::ParseError {
                         message: "Ticketbleed handshake length exceeds record".to_string(),
