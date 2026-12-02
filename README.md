@@ -597,11 +597,11 @@ CI measures line coverage across every Rust workspace crate, feature, and target
 
 Linux CI run 46870821725 measured 92.902523% workspace line coverage (119,468/128,595), providing evidence for raising the gate to 92.90%; that run itself enforced the prior 92.83% threshold. A local full-workspace run with the PostgreSQL fixture and Winshock loopback handshake test measured 92.928060% (119,525/128,621).
 
-At the current source revision, a full-workspace run with all features, targets, PostgreSQL fixtures, and serialized Rust tests passed and measured 93.009884% line coverage (119,700/128,696). The 4,253 main-crate unit tests and enabled workspace tests passed; network-dependent integration suites remain ignored by their existing test annotations.
+At commit `18ab1b45`, a full-workspace run with all features, targets, PostgreSQL fixtures, and serialized Rust tests passed and measured 93.059214% line coverage (119,770/128,703). The 4,242 main-crate unit tests and enabled workspace tests passed; network-dependent integration suites remain ignored by their existing test annotations.
 
 Cipher probe tests exercise clean peer closure, truncated TLS record headers, oversized record rejection, and the public single-cipher success path using local TCP fixtures.
 
-The certificate formatter tests exercise certificate transparency and expiry output, per-certificate trust, empty and complete chains, trusted and untrusted platform states, OCSP stapling details, and OCSP/CRL/none revocation methods across all revocation statuses. Use the full workspace CI artifact for aggregate coverage; a single-test focused report is not representative of the file's overall coverage.
+The certificate formatter tests exercise certificate transparency and expiry output, per-certificate trust, empty and complete chains, trusted and untrusted platform states, OCSP stapling details, and OCSP/CRL/none revocation methods across all revocation statuses. The 35-test formatter suite measures `src/output/scanner_formatter/certificates.rs` at 282/282 lines (100%) with LLVM.
 
 Windows TCP tests now drain complete TLS request records before the fixture closes, so unread ClientHello or malformed ClientKeyExchange data cannot reset the connection and hide the expected TLS alert.
 

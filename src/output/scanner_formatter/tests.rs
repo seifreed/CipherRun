@@ -834,6 +834,18 @@ fn test_display_sections_smoke() {
         .expect("revocation fixture should exist")
         .ocsp_stapling_details = None;
     formatter.display_certificate_results(&cert_result);
+    cert_result
+        .revocation
+        .as_mut()
+        .expect("revocation fixture should exist")
+        .ocsp_stapling_details = Some(crate::certificates::revocation::OcspStaplingResult {
+        stapling_supported: true,
+        stapled_response_present: true,
+        stapled_response_valid: None,
+        details: "validation unavailable".to_string(),
+    });
+    formatter.display_certificate_results(&cert_result);
+    ScannerFormatter::new(&Args::default()).display_certificate_results(&cert_result);
 
     let mut minimal_args = Args::default();
     minimal_args.scan.show_certificates = true;
