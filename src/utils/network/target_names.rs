@@ -161,7 +161,7 @@ fn split_url_target(input: &str) -> Result<(String, Option<u16>)> {
     }
     let host = url
         .host_str()
-        .ok_or(TlsError::Other("No hostname in URL".to_string()))?
+        .expect("parsed HTTP(S) URLs always have a host")
         .to_string();
     if matches!(url.port(), Some(0)) {
         crate::tls_bail!("Port must be between 1 and 65535");
