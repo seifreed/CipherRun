@@ -651,7 +651,12 @@ mod tests {
 
     #[tokio::test]
     async fn inventory_service_wraps_database_pool() {
-        let pool = DatabasePool::Sqlite(sqlx::SqlitePool::connect(":memory:").await.expect("pool"));
+        let sqlite = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("pool");
+        let pool = DatabasePool::Sqlite(sqlite);
         let service = CertificateInventoryService::new(&pool);
         let query = CertificateInventoryQuery {
             limit: 10,
@@ -663,8 +668,33 @@ mod tests {
             tenant_id: None,
         };
 
-        let future = service.list_certificates(&query);
-        std::mem::drop(future);
+        assert!(
+            service
+                .list_certificates(&query)
+                .await
+                .err()
+                .expect("list should report its database failure")
+                .to_string()
+                .contains("Failed to count certificates")
+        );
+        assert!(
+            service
+                .get_certificate("AA:BB")
+                .await
+                .err()
+                .expect("detail should report its database failure")
+                .to_string()
+                .contains("Failed to fetch certificate")
+        );
+        assert!(
+            service
+                .get_certificate_for_owner("AA:BB", Some("owner"), None)
+                .await
+                .err()
+                .expect("owner detail should report its database failure")
+                .to_string()
+                .contains("Failed to fetch certificate")
+        );
     }
 
     #[tokio::test]

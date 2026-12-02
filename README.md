@@ -619,6 +619,7 @@ Change-tracker integration coverage now exercises empty and single-scan history,
 
 Certificate inventory tests also run the list and detail queries against SQLite, covering hostname, expiry, principal and tenant filters, ordering, pagination, normalized fingerprints, aggregated hostnames, missing records, and owner isolation.
 They also assert count, list, detail, and row-decoding failures retain their database error context.
+The service facade tests execute all three repository delegations and preserve their database errors.
 
 SQLite scan-repository tests cover latest and time-bounded reads, rating updates, single-scan deletion, and retention deletion of expired history.
 
