@@ -230,6 +230,38 @@ mod tests {
         );
         assert_eq!(
             ChangeTracker::cipher_change_severity(
+                &cipher("strong", false).with_details(
+                    "ECDHE".into(),
+                    "RSA".into(),
+                    "AES".into(),
+                    "SHA".into(),
+                    128
+                ),
+                &cipher("strong", false).with_details(
+                    "ECDHE".into(),
+                    "RSA".into(),
+                    "AES".into(),
+                    "SHA".into(),
+                    256
+                ),
+            ),
+            ChangeSeverity::Low
+        );
+        assert_eq!(
+            ChangeTracker::cipher_change_severity(
+                &cipher("strong", false),
+                &cipher("strong", false).with_details(
+                    "ECDHE".into(),
+                    "RSA".into(),
+                    "AES".into(),
+                    "SHA".into(),
+                    256
+                ),
+            ),
+            ChangeSeverity::Medium
+        );
+        assert_eq!(
+            ChangeTracker::cipher_change_severity(
                 &cipher("strong", false),
                 &cipher("strong", true)
             ),
