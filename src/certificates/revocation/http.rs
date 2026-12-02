@@ -1,6 +1,7 @@
 use crate::security::input_validation::{looks_like_dotted_ip_literal, looks_like_obfuscated_ip};
 use crate::security::{is_private_ip, validate_hostname};
 use crate::{Result, TlsError};
+use std::future::Future;
 use std::net::SocketAddr;
 use std::time::Duration;
 use tokio::net::lookup_host;
@@ -16,6 +17,21 @@ pub(crate) async fn validate_revocation_http_url(
     uri: &str,
     timeout: Duration,
 ) -> Result<ValidatedRevocationHttp> {
+    validate_revocation_http_url_with_resolver(uri, timeout, |host, port| async move {
+        Ok(lookup_host((host.as_str(), port)).await?.collect())
+    })
+    .await
+}
+
+async fn validate_revocation_http_url_with_resolver<F, Fut>(
+    uri: &str,
+    timeout: Duration,
+    resolve: F,
+) -> Result<ValidatedRevocationHttp>
+where
+    F: FnOnce(String, u16) -> Fut,
+    Fut: Future<Output = std::io::Result<Vec<SocketAddr>>>,
+{
     if raw_revocation_host(uri)
         .is_some_and(|host| !host.is_empty() && looks_like_obfuscated_ip(host))
     {
@@ -78,7 +94,7 @@ pub(crate) async fn validate_revocation_http_url(
         .ok_or_else(|| TlsError::InvalidInput {
             message: "Revocation URL must include a valid port".to_string(),
         })?;
-    let addrs: Vec<_> = lookup_host((host.as_str(), port)).await?.collect();
+    let addrs = resolve(host.clone(), port).await?;
     validate_resolved_revocation_http_url(url, &host, timeout, addrs)
 }
 
@@ -213,6 +229,50 @@ mod tests {
                 .expect_err("invalid revocation URL should be rejected");
             assert!(error.to_string().contains(expected), "{uri}: {error}");
         }
+    }
+
+    #[tokio::test]
+    async fn test_validate_revocation_http_url_resolves_and_pins_public_addresses() {
+        let validated = validate_revocation_http_url_with_resolver(
+            "https://crl.example.com/revocation",
+            Duration::from_secs(1),
+            |host, port| async move {
+                assert_eq!(host, "crl.example.com");
+                assert_eq!(port, 443);
+                Ok(vec!["93.184.216.34:443".parse().unwrap()])
+            },
+        )
+        .await
+        .expect("public resolved address should validate");
+
+        assert_eq!(validated.url.as_str(), "https://crl.example.com/revocation");
+    }
+
+    #[tokio::test]
+    async fn test_validate_revocation_http_url_resolves_public_ip_without_external_dns() {
+        let validated = validate_revocation_http_url("http://8.8.8.8/crl", Duration::from_secs(1))
+            .await
+            .expect("a public numeric IP should resolve locally and validate");
+
+        assert_eq!(validated.url.as_str(), "http://8.8.8.8/crl");
+    }
+
+    #[tokio::test]
+    async fn test_validate_revocation_http_url_propagates_dns_failures() {
+        let error = validate_revocation_http_url_with_resolver(
+            "https://crl.example.com/revocation",
+            Duration::from_secs(1),
+            |_, _| async {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "scripted DNS failure",
+                ))
+            },
+        )
+        .await
+        .expect_err("resolver errors should propagate");
+
+        assert!(error.to_string().contains("scripted DNS failure"));
     }
 
     #[test]

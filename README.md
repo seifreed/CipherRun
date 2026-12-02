@@ -860,3 +860,5 @@ POODLE response and timing probes now accumulate successful samples directly fro
 
 Heartbleed TLS-record reads now use the already-bounded buffer offset directly and compute the maximum TLS record size without an unreachable overflow branch. The full local all-workspace/all-features/all-targets LLVM run passes at 93.167188% (120,563/129,405); `src/vulnerabilities/heartbleed/read_io.rs` measures 100% line coverage (116/116).
 
+Revocation HTTP validation now uses a deterministic resolver seam for tests while production continues to use Tokio DNS lookup. Tests cover resolved public addresses and DNS failures without external network access. The full local workspace LLVM run passes at 93.175604% (120,627/129,462); `src/certificates/revocation/http.rs` measures 97.71% line coverage (299/306).
+
