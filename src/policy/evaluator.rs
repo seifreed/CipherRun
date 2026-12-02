@@ -690,6 +690,23 @@ mod tests {
             .expect("passing thresholds and an empty framework list should succeed");
 
         assert!(result.violations.is_empty());
+
+        let policy = Policy {
+            rating: Some(RatingPolicy {
+                min_grade: None,
+                min_score: None,
+                action: PolicyAction::Fail,
+            }),
+            ..base_policy()
+        };
+        let results = ScanAssessment {
+            target: "example.com:443".to_string(),
+            ..Default::default()
+        };
+        let result = PolicyEvaluator::new(policy)
+            .evaluate(&results)
+            .expect("unconfigured rating thresholds should not fail without a rating");
+        assert!(result.violations.is_empty());
     }
 
     #[test]
