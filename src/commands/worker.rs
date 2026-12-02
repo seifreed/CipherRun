@@ -322,6 +322,61 @@ mod tests {
 
     #[cfg(feature = "api")]
     #[tokio::test]
+    async fn worker_rejects_retention_outside_chrono_range() {
+        let directory = tempfile::tempdir().expect("test directory should be created");
+        let api_path = directory.path().join("api.toml");
+        crate::api::ApiConfig::create_example(&api_path)
+            .expect("valid API config should be created");
+        let mut api_config =
+            crate::api::ApiConfig::from_file(&api_path).expect("example API config should load");
+        api_config.job_retention_seconds = u64::MAX;
+        std::fs::write(
+            &api_path,
+            toml::to_string(&api_config).expect("API config should serialize"),
+        )
+        .expect("API config should be written");
+
+        let database_path = directory.path().join("worker.sqlite");
+        let database_config_path = directory.path().join("database.toml");
+        let database_config = crate::db::Config {
+            database: crate::db::DatabaseConfig::sqlite(database_path.clone()),
+            retention: None,
+        };
+        std::fs::write(
+            &database_config_path,
+            toml::to_string(&database_config).expect("database config should serialize"),
+        )
+        .expect("database config should be written");
+
+        let args = Args {
+            api_server: crate::cli::ApiServerArgs {
+                config: Some(api_path),
+                ..Default::default()
+            },
+            database: crate::cli::DatabaseArgs {
+                config: Some(database_config_path),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let error = run_worker_with_shutdown(&args, std::future::ready(Ok("test")))
+            .await
+            .expect_err("oversized retention must be rejected before starting");
+
+        assert!(
+            error
+                .to_string()
+                .contains("job_retention_seconds exceeds the supported range")
+        );
+        assert!(
+            database_path.exists(),
+            "migrations should run before queue setup"
+        );
+    }
+
+    #[cfg(feature = "api")]
+    #[tokio::test]
     async fn worker_command_propagates_startup_configuration_errors() {
         let error = WorkerCommand::new(Args::default())
             .execute()
