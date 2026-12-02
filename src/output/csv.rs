@@ -429,7 +429,8 @@ pub fn generate_vulnerabilities_csv(results: &ScanResults) -> Result<String> {
             csv_safe(vuln.status_csv_value()),
             csv_safe(vuln.cve.as_deref().unwrap_or("N/A")),
             csv_safe(&vuln.details),
-        ])?;
+        ])
+        .expect("writing CSV rows to an in-memory buffer cannot fail");
     }
 
     let data = wtr.into_inner()?;
