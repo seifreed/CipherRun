@@ -165,11 +165,8 @@ mod tests {
     #[tokio::test]
     async fn reports_protocol_query_failures_with_context() {
         let db = setup_db("scan-comparator-protocol-query-error").await;
-        let crate::db::connection::DatabasePool::Sqlite(pool) = db.pool() else {
-            panic!("test database should use SQLite");
-        };
-        sqlx::query("DROP TABLE protocols")
-            .execute(pool)
+        db.pool()
+            .execute("DROP TABLE protocols", Vec::new())
             .await
             .expect("test should remove the protocols table");
 
@@ -179,6 +176,26 @@ mod tests {
             .expect_err("missing protocol table should fail the comparison");
 
         assert!(error.to_string().contains("Failed to fetch protocols"));
+    }
+
+    #[cfg(feature = "db-postgres")]
+    #[test]
+    fn postgres_protocol_comparison_skips_without_database_configuration() {
+        let status = std::process::Command::new(
+            std::env::current_exe().expect("test executable path should be available"),
+        )
+        .args([
+            "--exact",
+            "db::analytics::scan_comparator::protocols::tests::compares_protocols_from_postgres",
+        ])
+        .env_remove("CIPHERRUN_TEST_POSTGRES_URL")
+        .status()
+        .expect("test subprocess should start");
+
+        assert!(
+            status.success(),
+            "PostgreSQL protocol test should skip without its URL"
+        );
     }
 
     #[cfg(feature = "db-postgres")]

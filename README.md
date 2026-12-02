@@ -678,6 +678,8 @@ Additional change-tracker tests preserve contextual SQLite failures for scan, le
 
 Protocol diff sets are derived from the same identity maps used to resolve display names, so their lookups now use direct map access instead of untestable `filter_map` fallbacks; existing tests cover added, removed, unchanged, normalized, and preferred protocol outcomes.
 
+The protocol comparator uses the database-pool abstraction for its SQLite error fixture, and a subprocess test verifies that the optional PostgreSQL integration test skips cleanly when its URL is absent.
+
 Both public protocol parsers now test the documented separator normalization with mixed whitespace, hyphens, and underscores, keeping the duplicate crate and application parser behavior aligned.
 
 Adaptive-controller tests also cover the non-retryable error transition and the minimum concurrency clamp when configured with zero workers.
