@@ -584,7 +584,7 @@ cargo tree --all-features --target all --locked -e features -i rsa -q
 cargo audit --ignore RUSTSEC-2023-0071
 cargo deny check
 cargo +nightly udeps
-cargo llvm-cov --workspace --all-features --all-targets --locked --fail-under-lines 93.27 --summary-only
+cargo llvm-cov --workspace --all-features --all-targets --locked --fail-under-lines 93.29 --summary-only
 cargo bench
 cargo fuzz list
 cargo fuzz build parsed_input
@@ -874,7 +874,7 @@ Scan-request validation now exercises 14 additional invalid combinations, includ
 
 PagerDuty event formatting now covers certificate changes, expiry warnings, validation failures, and optional serial/issuer/expiry details without contacting the external API. The full local all-workspace/all-features/all-targets LLVM run passes at 93.270668% (121,056/129,790); `src/monitor/alerts/pagerduty.rs` measures 96.32% line coverage (157/163). The remaining uncovered lines are the fixed-endpoint HTTP send/test-connection methods and defensive builder/object branches; they are not exercised with external credentials or network access.
 
-Runtime API credential persistence now has a Linux CI test for write and sync failures through `/dev/full` and `/dev/null`. The coverage floor is raised to 93.27% based on the latest complete local workspace measurement; the Linux coverage job exercises the device-specific failures.
+Runtime API credential persistence now has a Linux CI test for write and sync failures through `/dev/full` and `/dev/null`. Linux CI run `46964851509` measured 93.290053% workspace line coverage (121,139/129,852), so the workspace gate is raised to 93.29%; the Linux coverage job exercises the device-specific failures.
 
 Certificate inventory list serialization now has an explicit JSON encoding test. The fallback error path was removed because `serde_json::to_string` cannot fail for `String` values; the full all-workspace/all-features/all-targets run passes with 4,288 main-crate tests at 93.276780% line coverage (121,063/129,789).
 
@@ -882,5 +882,5 @@ Certificate persistence now also has a deterministic SQLite race fixture: a `BEF
 
 WebSocket progress serialization no longer catches a serialization error that cannot occur for `ProgressMessage`'s `String`, integer, and `DateTime` fields. Existing progress-stream tests pass (10 unit tests and 5 integration tests); the full workspace run passes at 93.289531% (121,115/129,827).
 
-Scan presentation tests also cover the stored-results notice when no export is produced, ensuring export-only spacing is omitted. The focused LLVM-instrumented test passes; the full-workspace coverage result for this addition is pending CI.
+Scan presentation tests also cover the stored-results notice when no export is produced, ensuring export-only spacing is omitted. The new focused test passes, and the full local all-workspace/all-features/all-targets run passes with 4,290 main-crate tests at 93.290922% line coverage (121,128/129,839). CI for this change is running.
 
