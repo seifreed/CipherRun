@@ -187,7 +187,7 @@ mod tests {
         let output_path = directory.path().join("scan.json");
         let mut args = Args::default();
         args.output.json = Some(output_path.clone());
-        let report = report(protocol_results(), None);
+        let report = report(protocol_results(), Some(42));
 
         let exit = ScanPresenter::new(&args).present(&report).unwrap();
 

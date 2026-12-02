@@ -611,6 +611,8 @@ The focused error test suite passes 24 tests, and `src/error.rs` measures 100% l
 
 Error conversion tests also verify CSV, template, and TOML conversion prefixes, OpenSSL handshake failures, cancelled task joins, and failed CSV finalization retain actionable context and map to stable telemetry codes.
 
+Scan presenter export coverage now also uses a stored scan ID, exercising the user notice and spacing shown after a successful JSON export.
+
 PostgreSQL scan-lookup tests launch a filtered child test without the optional database URL, verifying that local runs skip the integration path cleanly while CI runs it against PostgreSQL.
 
 Rating-change tests insert fixture scans and ratings through the database pool abstraction, avoiding an unreachable SQLite-only downcast while exercising the same insert path used by the storage layer.
