@@ -135,6 +135,9 @@ mod tests {
     use super::ScanPresenter;
     use crate::Args;
     use crate::application::{ScanExecutionReport, ScanResults};
+    use crate::compliance::{
+        ComplianceFramework, ComplianceReport, RequirementResult, RequirementStatus, Severity,
+    };
     use crate::protocols::{Protocol, ProtocolTestResult};
 
     fn report(results: ScanResults, stored_scan_id: Option<i64>) -> ScanExecutionReport {
@@ -158,6 +161,33 @@ mod tests {
             }],
             ..Default::default()
         }
+    }
+
+    fn compliance_report(failing: bool) -> ComplianceReport {
+        let framework = ComplianceFramework {
+            id: "test".to_string(),
+            name: "Test".to_string(),
+            version: "1".to_string(),
+            description: String::new(),
+            organization: String::new(),
+            effective_date: None,
+            requirements: Vec::new(),
+        };
+        let mut report = ComplianceReport::new(&framework, "example.com:443".to_string());
+        if failing {
+            report.add_requirement_result(RequirementResult {
+                requirement_id: "TEST-1".to_string(),
+                name: "Test requirement".to_string(),
+                description: String::new(),
+                category: "protocols".to_string(),
+                severity: Severity::High,
+                status: RequirementStatus::Fail,
+                violations: Vec::new(),
+                remediation: "Review the protocol configuration".to_string(),
+            });
+        }
+        report.finalize();
+        report
     }
 
     #[test]
@@ -195,5 +225,29 @@ mod tests {
         let exported: serde_json::Value =
             serde_json::from_slice(&std::fs::read(output_path).unwrap()).unwrap();
         assert_eq!(exported["target"], "example.com:443");
+    }
+
+    #[test]
+    fn present_renders_compliance_and_returns_policy_failure_for_failed_report() {
+        let mut args = Args::default();
+        args.compliance.format = "terminal".to_string();
+        let passing = ScanExecutionReport::new(
+            ScanResults::default(),
+            Some(compliance_report(false)),
+            None,
+            None,
+        );
+        let failing = ScanExecutionReport::new(
+            ScanResults::default(),
+            Some(compliance_report(true)),
+            None,
+            None,
+        );
+
+        let success = ScanPresenter::new(&args).present(&passing).unwrap();
+        let failure = ScanPresenter::new(&args).present(&failing).unwrap();
+
+        assert!(success.is_success());
+        assert_eq!(failure.code(), 3);
     }
 }
