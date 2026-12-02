@@ -225,6 +225,40 @@ mod tests {
     }
 
     #[test]
+    fn test_chain_expiration_accepts_valid_intermediate_and_ignores_root_expiry() {
+        use crate::certificates::parser::CertificateChain;
+
+        let leaf = base_cert(
+            "2024-01-01 00:00:00 +0000".to_string(),
+            "2099-01-01 00:00:00 +0000".to_string(),
+        );
+        let mut intermediate = base_cert(
+            "2020-01-01 00:00:00 +0000".to_string(),
+            "2030-01-01 00:00:00 +0000".to_string(),
+        );
+        intermediate.subject = "CN=Intermediate CA".to_string();
+        intermediate.issuer = "CN=Root CA".to_string();
+        let mut root = base_cert(
+            "2020-01-01 00:00:00 +0000".to_string(),
+            "2021-01-01 00:00:00 +0000".to_string(),
+        );
+        root.subject = "CN=Root CA".to_string();
+        root.issuer = "CN=Root CA".to_string();
+        let chain = CertificateChain {
+            certificates: vec![leaf, intermediate, root],
+            chain_length: 3,
+            chain_size_bytes: 0,
+        };
+        let mut issues = Vec::new();
+
+        assert!(
+            CertificateValidator::new("example.com".to_string())
+                .check_chain_expiration(&chain, &mut issues)
+        );
+        assert!(issues.is_empty());
+    }
+
+    #[test]
     fn test_expiration_with_invalid_dates_returns_false() {
         let validator = CertificateValidator::new("example.com".to_string());
         let mut issues = Vec::new();

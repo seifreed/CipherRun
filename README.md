@@ -610,8 +610,9 @@ containing TLS record when extracting or checking a session ticket.
 Scanner summary tests cover response-only targets, probe status, batched warnings,
 certificate validity, JA3 threat levels, ratings, and absent or negative CDN/LB results.
 Certificate expiration tests cover independently invalid dates, near-expiry warnings,
-warning suppression, and invalid or not-yet-valid intermediate certificates.
-The focused Rust coverage run passed all 6 expiration tests and measured
+warning suppression, invalid or not-yet-valid intermediates, and a valid
+intermediate with an expired self-signed root.
+The focused Rust coverage run passed all 6 prior expiration tests and measured
 `src/certificates/validator/expiration.rs` at 99.60% (246/247 LCOV lines); one
 closing-brace source-mapping line remains uncovered.
 ClientHello capture tests exercise the public fingerprint path and oversized
