@@ -390,14 +390,16 @@ mod tests {
             status
         }
 
+        async fn serve(listener: TcpListener, app: Router) {
+            axum::serve(listener, app).await.unwrap();
+        }
+
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let app = Router::new()
             .route("/webhook", post(respond))
             .with_state(status);
-        let server = tokio::spawn(async move {
-            axum::serve(listener, app).await.unwrap();
-        });
+        let server = tokio::spawn(serve(listener, app));
         (format!("http://{address}/webhook"), server)
     }
 
