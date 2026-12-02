@@ -79,6 +79,15 @@ impl HstsPreloadChecker {
 
     /// Check if domain is in HSTS preload lists
     pub async fn check_preload_status(&self, domain: &str) -> Result<PreloadStatus, String> {
+        self.check_preload_status_from(domain, "https://hstspreload.org")
+            .await
+    }
+
+    async fn check_preload_status_from(
+        &self,
+        domain: &str,
+        api_base_url: &str,
+    ) -> Result<PreloadStatus, String> {
         if domain.contains("://") {
             let url = url::Url::parse(domain)
                 .map_err(|error| format!("Invalid HSTS preload lookup target: {error}"))?;
@@ -137,7 +146,7 @@ impl HstsPreloadChecker {
         self.wait_for_rate_limit().await;
 
         // Try API query
-        match self.query_api(&normalized).await {
+        match Self::query_api_from(&normalized, api_base_url).await {
             Ok(status) => {
                 tracing::debug!(
                     event_name = "hsts_preload.lookup.completed",
@@ -167,11 +176,6 @@ impl HstsPreloadChecker {
                 Ok(status)
             }
         }
-    }
-
-    /// Query hstspreload.org API
-    async fn query_api(&self, domain: &str) -> Result<PreloadStatus, String> {
-        Self::query_api_from(domain, "https://hstspreload.org").await
     }
 
     async fn query_api_from(domain: &str, api_base_url: &str) -> Result<PreloadStatus, String> {
@@ -713,6 +717,38 @@ mod tests {
             .await
             .expect_err("invalid HSTS API URLs should become request errors");
         assert!(error.contains("API request failed"));
+    }
+
+    #[tokio::test]
+    async fn test_check_preload_status_queries_api_caches_success_and_falls_back_on_failure() {
+        let (api, server) = serve_api_response(StatusCode::OK, r#"{"status":"preloaded"}"#).await;
+        let mut checker = HstsPreloadChecker::new();
+        checker.rate_limit_duration = Duration::ZERO;
+        let status = checker
+            .check_preload_status_from("WWW.Example.com", &api)
+            .await
+            .expect("valid domain lookup should succeed");
+        assert_eq!(status.source, PreloadSource::Api);
+        assert!(status.in_chrome);
+
+        let cached = checker
+            .check_preload_status_from("example.com", &api)
+            .await
+            .expect("repeated lookup should use cache");
+        assert_eq!(cached.source, PreloadSource::Cache);
+        server.abort();
+
+        let (api, server) = serve_api_response(StatusCode::BAD_GATEWAY, "gateway failure").await;
+        let mut checker = HstsPreloadChecker::new();
+        checker.rate_limit_duration = Duration::ZERO;
+        let status = checker
+            .check_preload_status_from("example.org", &api)
+            .await
+            .expect("API failures should return an unknown fallback status");
+        assert_eq!(status.chromium_status.as_deref(), Some("unknown"));
+        assert!(matches!(status.source, PreloadSource::Error(_)));
+        assert!(!status.in_chrome);
+        server.abort();
     }
 
     #[test]
