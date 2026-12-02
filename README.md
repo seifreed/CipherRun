@@ -866,3 +866,5 @@ Path sanitization regression coverage now explicitly rejects backslash-prefixed 
 
 SSL grade contract tests now cover display labels, serialization, ordering, ranks, colors, descriptions, and score caps for every grade. The full local workspace LLVM run passes at 93.191854% (120,717/129,536); `src/rating/grader.rs` measures 100% line coverage (219/219).
 
+Cipher preference analyzer tests now cover client/server classification, incomplete probe results, mixed choices, and preference-order deduplication. The full local all-workspace/all-features/all-targets LLVM run passes at 93.214850% (120,895/129,695); `src/ciphers/tester/preference.rs` measures 99.26% line coverage (268/270). Its two uncovered source lines are static `tracing` event metadata/message fields and do not represent unexecuted behavior. The Linux CI workspace coverage gate is raised to 93.20%.
+

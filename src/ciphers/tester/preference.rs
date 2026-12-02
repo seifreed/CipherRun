@@ -1,5 +1,14 @@
 use crate::ciphers::CipherSuite;
 
+fn log_preference_classification(outcome: &str, reason: &str) {
+    tracing::debug!(
+        event_name = "cipher.preference.classified",
+        outcome,
+        reason,
+        "Cipher preference classified"
+    );
+}
+
 pub(crate) struct CipherPreferenceAnalyzer {
     first_choice: Option<u16>,
     second_choice: Option<u16>,
@@ -76,41 +85,24 @@ impl CipherPreferenceAnalyzer {
 
     pub(crate) fn is_server_preference(&self) -> bool {
         if self.is_client_preference() {
-            tracing::debug!(
-                event_name = "cipher.preference.classified",
-                outcome = "client_preference",
-                reason = "selected_first_offered",
-                "Cipher preference classified"
-            );
+            log_preference_classification("client_preference", "selected_first_offered");
             return false;
         }
 
         if self.all_choices_same() {
-            tracing::debug!(
-                event_name = "cipher.preference.classified",
-                outcome = "server_preference",
-                reason = "same_cipher_across_orders",
-                "Cipher preference classified"
-            );
+            log_preference_classification("server_preference", "same_cipher_across_orders");
             return true;
         }
 
         if self.mostly_same_different_positions() {
-            tracing::debug!(
-                event_name = "cipher.preference.classified",
-                outcome = "server_preference",
-                reason = "same_choice_from_different_positions",
-                "Cipher preference classified"
+            log_preference_classification(
+                "server_preference",
+                "same_choice_from_different_positions",
             );
             return true;
         }
 
-        tracing::debug!(
-            event_name = "cipher.preference.classified",
-            outcome = "unknown",
-            reason = "mixed_choices",
-            "Cipher preference classified"
-        );
+        log_preference_classification("unknown", "mixed_choices");
         false
     }
 
@@ -152,5 +144,209 @@ impl CipherPreferenceAnalyzer {
         }
 
         preference_order
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CipherPreferenceAnalyzer;
+    use crate::ciphers::CipherSuite;
+
+    fn analyzer(
+        first: Option<u16>,
+        second: Option<u16>,
+        third: Option<u16>,
+        offered: &[u16],
+        reversed: &[u16],
+        rotated: Option<&[u16]>,
+    ) -> CipherPreferenceAnalyzer {
+        CipherPreferenceAnalyzer::new(
+            first,
+            second,
+            third,
+            offered.to_vec(),
+            reversed.to_vec(),
+            rotated.map(<[u16]>::to_vec),
+        )
+    }
+
+    fn cipher(hexcode: &str) -> CipherSuite {
+        CipherSuite {
+            hexcode: hexcode.to_string(),
+            openssl_name: String::new(),
+            iana_name: String::new(),
+            protocol: String::new(),
+            key_exchange: String::new(),
+            authentication: String::new(),
+            encryption: String::new(),
+            mac: String::new(),
+            bits: 0,
+            export: false,
+        }
+    }
+
+    #[test]
+    fn client_preference_requires_every_performed_order_to_match() {
+        assert!(
+            analyzer(
+                Some(0x002f),
+                Some(0x003c),
+                Some(0x0035),
+                &[0x002f, 0x0035, 0x003c],
+                &[0x003c, 0x0035, 0x002f],
+                Some(&[0x0035, 0x003c, 0x002f]),
+            )
+            .is_client_preference()
+        );
+
+        assert!(
+            analyzer(
+                Some(0x002f),
+                Some(0x0035),
+                None,
+                &[0x002f, 0x0035],
+                &[0x0035, 0x002f],
+                None,
+            )
+            .is_client_preference()
+        );
+
+        assert!(
+            !analyzer(
+                Some(0x002f),
+                Some(0x0035),
+                None,
+                &[0x002f, 0x0035],
+                &[0x0035, 0x002f],
+                Some(&[0x0035, 0x002f]),
+            )
+            .is_client_preference()
+        );
+        assert!(
+            !analyzer(
+                Some(0x0035),
+                Some(0x003c),
+                Some(0x002f),
+                &[0x002f, 0x0035, 0x003c],
+                &[0x003c, 0x0035, 0x002f],
+                Some(&[0x002f, 0x003c, 0x0035]),
+            )
+            .is_client_preference()
+        );
+        assert!(
+            !analyzer(
+                Some(0x002f),
+                Some(0x002f),
+                Some(0x0035),
+                &[0x002f, 0x0035, 0x003c],
+                &[0x003c, 0x0035, 0x002f],
+                Some(&[0x0035, 0x003c, 0x002f]),
+            )
+            .is_client_preference()
+        );
+        assert!(
+            !analyzer(
+                Some(0x002f),
+                Some(0x0035),
+                Some(0x0035),
+                &[0x002f, 0x0035],
+                &[0x0035, 0x002f],
+                None,
+            )
+            .is_client_preference()
+        );
+    }
+
+    #[test]
+    fn preference_choice_helpers_classify_equal_and_positioned_choices() {
+        assert!(analyzer(Some(7), Some(7), Some(7), &[1, 7], &[2, 7], None).all_choices_same());
+        assert!(analyzer(Some(7), Some(7), None, &[1, 7], &[2, 7], None).all_choices_same());
+        assert!(!analyzer(None, Some(7), None, &[1, 7], &[2, 7], None).all_choices_same());
+        assert!(!analyzer(Some(7), None, None, &[1, 7], &[2, 7], None).all_choices_same());
+        assert!(!analyzer(Some(7), Some(7), Some(8), &[1, 7], &[2, 7], None).all_choices_same());
+
+        assert!(
+            analyzer(Some(1), Some(7), Some(7), &[1, 7], &[2, 7], Some(&[7, 2]))
+                .mostly_same_different_positions()
+        );
+        assert!(
+            !analyzer(Some(1), Some(7), Some(7), &[1, 7], &[2, 7], Some(&[2, 7]))
+                .mostly_same_different_positions()
+        );
+        assert!(
+            !analyzer(Some(1), Some(7), Some(8), &[1, 7], &[2, 7], Some(&[7, 2]))
+                .mostly_same_different_positions()
+        );
+        assert!(
+            !analyzer(Some(1), Some(7), None, &[1, 7], &[2, 7], Some(&[7, 2]))
+                .mostly_same_different_positions()
+        );
+        assert!(
+            !analyzer(Some(1), Some(7), Some(7), &[1, 7], &[2, 7], None)
+                .mostly_same_different_positions()
+        );
+        assert!(
+            !analyzer(Some(1), Some(7), Some(7), &[1, 7], &[2], Some(&[7]))
+                .mostly_same_different_positions()
+        );
+    }
+
+    #[test]
+    fn server_preference_uses_stable_choices_and_builds_a_deduplicated_order() {
+        let client = analyzer(
+            Some(1),
+            Some(3),
+            Some(2),
+            &[1, 2, 3],
+            &[3, 2, 1],
+            Some(&[2, 1, 3]),
+        );
+        assert!(!client.is_server_preference());
+
+        let stable = analyzer(
+            Some(2),
+            Some(2),
+            Some(2),
+            &[1, 2, 3],
+            &[3, 2, 1],
+            Some(&[1, 2, 3]),
+        );
+        assert!(stable.is_server_preference());
+        assert_eq!(
+            stable.build_preference_order(&[cipher("0002"), cipher("0003")]),
+            ["0002", "0003"]
+        );
+
+        let positioned = analyzer(
+            Some(1),
+            Some(2),
+            Some(2),
+            &[1, 2, 3],
+            &[3, 2, 1],
+            Some(&[2, 3, 1]),
+        );
+        assert!(positioned.is_server_preference());
+
+        let mixed = analyzer(
+            Some(1),
+            Some(2),
+            Some(3),
+            &[1, 2, 3],
+            &[3, 2, 1],
+            Some(&[2, 1, 3]),
+        );
+        assert!(!mixed.is_server_preference());
+
+        let order = analyzer(Some(0x002f), Some(0x002f), Some(0x0035), &[], &[], None)
+            .build_preference_order(&[cipher("002F"), cipher("c02b")]);
+        assert_eq!(order, ["002f", "0035", "c02b"]);
+
+        let sparse = analyzer(None, Some(0x0035), None, &[], &[], None)
+            .build_preference_order(&[cipher("0035"), cipher("c02b")]);
+        assert_eq!(sparse, ["0035", "c02b"]);
+
+        let client_only =
+            analyzer(None, None, None, &[], &[], None).build_preference_order(&[cipher("c02b")]);
+        assert_eq!(client_only, ["c02b"]);
     }
 }
