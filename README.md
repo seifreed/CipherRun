@@ -890,3 +890,5 @@ Worker retention validation now has a SQLite-backed test for values outside Chro
 
 Finding evidence tests now cover configuration-inference, timing-analysis, heuristic, protocol-negotiation, and not-applicable results, including their confidence, limitations, intrusion flag, and CVE/CWE references. The full local workspace run passes with 4,293 main-crate tests and 18 `main_cli` integration tests at 93.343384% (121,352/130,006); network-dependent integration suites remain ignored by their existing annotations.
 
+Linux CI run `46975770940` measured 93.336052% line coverage (121,321/129,983), and its quality-gates step passed the previous 93.29% floor. The CI minimum is raised to 93.33%; the latest local full-workspace run remains at 93.343384% (121,352/130,006).
+
