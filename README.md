@@ -619,6 +619,8 @@ Scan presenter tests also exercise both passing and failing compliance reports t
 
 ServerHello parser tests reject non-handshake records, unrelated handshake messages, oversized declared handshake lengths, and truncated session IDs, cipher suites, or compression fields. The focused all-features LLVM run passes all 22 ServerHello-related tests.
 
+Monitor daemon tests also verify certificate retrieval failures do not send scan-failure alerts when every alert threshold is disabled, while the enabled-threshold path continues to emit its alert.
+
 PostgreSQL scan-lookup tests launch a filtered child test without the optional database URL, verifying that local runs skip the integration path cleanly while CI runs it against PostgreSQL.
 
 Rating-change tests insert fixture scans and ratings through the database pool abstraction, avoiding an unreachable SQLite-only downcast while exercising the same insert path used by the storage layer.

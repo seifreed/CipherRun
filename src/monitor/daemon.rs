@@ -990,6 +990,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn monitored_scan_fetch_failure_skips_alert_when_all_thresholds_are_disabled() {
+        let mut domain = MonitoredDomain::new("example.com".to_string(), 443);
+        domain.alert_thresholds = crate::monitor::types::AlertThresholds {
+            expiry_30d: false,
+            expiry_14d: false,
+            expiry_7d: false,
+            expiry_1d: false,
+            on_change: false,
+        };
+        let inventory = Arc::new(Mutex::new(CertificateInventory::new()));
+        let channel = RecordingChannel::default();
+        let recorded_alerts = Arc::clone(&channel.alerts);
+        let mut alert_manager = AlertManager::new(1).expect("valid dedup window");
+        alert_manager.add_channel(Box::new(channel));
+
+        MonitorDaemon::scan_domain_with_fetcher(
+            &domain,
+            inventory,
+            Arc::new(alert_manager),
+            Arc::new(ChangeDetector::new()),
+            &FixedCertificateClient {
+                parse_error: false,
+                certificate: None,
+            },
+        )
+        .await
+        .expect("certificate retrieval failure should remain a handled outcome");
+
+        assert!(recorded_alerts.lock().await.is_empty());
+    }
+
+    #[tokio::test]
     async fn monitored_scan_target_parse_failure_sends_safe_failure_alert() {
         let domain = MonitoredDomain::new("example.com".to_string(), 443);
         let mut inventory = CertificateInventory::new();
