@@ -212,6 +212,23 @@ mod tests {
     }
 
     #[test]
+    fn test_validate_propagates_invalid_policy_format() {
+        let args = ComplianceArgs {
+            format: "terminal".to_string(),
+            policy_format: "xml".to_string(),
+            ..Default::default()
+        };
+
+        let error = args
+            .validate()
+            .expect_err("unsupported policy format must fail");
+        assert!(matches!(
+            error,
+            TlsError::InvalidInput { message } if message.contains("policy format")
+        ));
+    }
+
+    #[test]
     fn test_minimum_severity_rejects_unknown_value() {
         let args = ComplianceArgs {
             severity: Some("info".to_string()),

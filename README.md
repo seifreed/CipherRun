@@ -595,6 +595,8 @@ Linux CI installs `cargo-audit`, `cargo-deny`, and `cargo-semver-checks` from ch
 
 CI measures line coverage across every Rust workspace crate, feature, and target using `cargo-llvm-cov` 0.9.2.
 
+Compliance argument validation tests set a supported compliance output format before asserting that invalid policy output formats are rejected, so the policy-format validation path is reached directly.
+
 Ticketbleed ServerHello parser tests cover non-handshake and unrelated handshake records, marker-length classification, truncated record/handshake headers, and incomplete session IDs. Its fixed-width length reads now rely on the enclosing header bounds, removing impossible "length truncated" errors while malformed and truncated input still returns parse errors.
 
 Target URL parsing treats a successfully parsed HTTP(S) URL's hostname as a URL-parser invariant; the existing target parsing test exercises that access without retaining an unreachable missing-host error branch.
