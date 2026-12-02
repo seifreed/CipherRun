@@ -618,6 +618,7 @@ Scan-history numeric normalization now uses validated casts after range checks; 
 Change-tracker integration coverage now exercises empty and single-scan history, multi-scan protocol additions/removals and preference transitions, plus missing-scan errors through the public history comparison path.
 
 Certificate inventory tests also run the list and detail queries against SQLite, covering hostname, expiry, principal and tenant filters, ordering, pagination, normalized fingerprints, aggregated hostnames, missing records, and owner isolation.
+They also assert count, list, detail, and row-decoding failures retain their database error context.
 
 Additional change-tracker tests preserve contextual SQLite failures for scan, leaf-certificate, and every scan data-source query; they also verify deterministic ordering when event descriptions and severities tie.
 

@@ -801,6 +801,81 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sqlite_inventory_queries_report_database_and_decode_errors() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("in-memory SQLite should connect");
+        let database = DatabasePool::Sqlite(pool.clone());
+        let query = CertificateInventoryQuery {
+            limit: 10,
+            offset: 0,
+            sort: CertificateInventorySort::ExpiryAsc,
+            hostname: None,
+            expiring_within_days: None,
+            principal_id: None,
+            tenant_id: None,
+        };
+
+        let error = list_certificates(&database, &query)
+            .await
+            .err()
+            .expect("counting without the certificates table should fail");
+        assert!(error.to_string().contains("Failed to count certificates"));
+
+        sqlx::query("CREATE TABLE certificates (cert_id INTEGER PRIMARY KEY)")
+            .execute(&pool)
+            .await
+            .expect("minimal test certificates table should be created");
+        let error = list_certificates(&database, &query)
+            .await
+            .err()
+            .expect("listing with missing columns should fail");
+        assert!(error.to_string().contains("Failed to fetch certificates"));
+        let error = get_certificate(&database, "AA:BB")
+            .await
+            .err()
+            .expect("detail query without related tables should fail");
+        assert!(error.to_string().contains("Failed to fetch certificate"));
+
+        sqlx::query("DROP TABLE certificates")
+            .execute(&pool)
+            .await
+            .expect("minimal test certificates table should be dropped");
+        sqlx::query(
+            "CREATE TABLE certificates (cert_id INTEGER PRIMARY KEY, fingerprint_sha256 TEXT, subject TEXT, issuer TEXT, not_before TEXT, not_after TEXT, san_domains TEXT)",
+        )
+        .execute(&pool)
+        .await
+        .expect("full test certificates table should be created");
+        sqlx::query("CREATE TABLE scans (scan_id INTEGER, target_hostname TEXT)")
+            .execute(&pool)
+            .await
+            .expect("test scans table should be created");
+        sqlx::query("CREATE TABLE scan_certificates (scan_id INTEGER, cert_id INTEGER)")
+            .execute(&pool)
+            .await
+            .expect("test scan certificates table should be created");
+        sqlx::query(
+            "INSERT INTO certificates VALUES (1, 'AA:BB', 'subject', 'issuer', 'not-a-date', '2026-01-01T00:00:00Z', NULL)",
+        )
+        .execute(&pool)
+        .await
+        .expect("malformed test certificate should insert");
+        let error = get_certificate(&database, "AA:BB")
+            .await
+            .err()
+            .expect("invalid date fields should fail row decoding");
+        assert!(
+            error
+                .to_string()
+                .contains("Invalid certificate field not_before")
+        );
+        pool.close().await;
+    }
+
+    #[tokio::test]
     #[cfg(feature = "db-postgres")]
     async fn postgres_inventory_queries_cover_filters_ordering_and_owner_scope() {
         use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
