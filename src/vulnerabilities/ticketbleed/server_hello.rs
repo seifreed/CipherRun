@@ -13,23 +13,14 @@ pub(super) fn detect_memory_leak(response: &[u8]) -> Result<bool> {
 fn extract_session_id(response: &[u8]) -> Result<Option<&[u8]>> {
     let mut offset = 0usize;
     while let Some(header_end) = offset.checked_add(5).filter(|&end| end <= response.len()) {
-        let record_len_offset =
-            offset
-                .checked_add(3)
-                .ok_or_else(|| crate::TlsError::ParseError {
-                    message: "Ticketbleed ServerHello record length offset overflow".to_string(),
-                })?;
+        let record_len_offset = offset + 3;
         let record_len = read_u16_at(response, record_len_offset)
             .map(usize::from)
             .ok_or_else(|| crate::TlsError::ParseError {
                 message: "Ticketbleed ServerHello record length truncated".to_string(),
             })?;
-        let record_end =
-            header_end
-                .checked_add(record_len)
-                .ok_or_else(|| crate::TlsError::ParseError {
-                    message: "Ticketbleed ServerHello record length overflow".to_string(),
-                })?;
+        // The record length is a 16-bit field and header_end is within response.
+        let record_end = header_end + record_len;
         if record_end > response.len() {
             return Err(crate::TlsError::ParseError {
                 message: "Ticketbleed ServerHello record length exceeds available data".to_string(),
@@ -37,18 +28,15 @@ fn extract_session_id(response: &[u8]) -> Result<Option<&[u8]>> {
         }
         if response.get(offset) == Some(&CONTENT_TYPE_HANDSHAKE) {
             let mut hs_start = header_end;
-            while let Some(hs_body_start) = hs_start.checked_add(4).filter(|&end| end <= record_end)
-            {
+            while hs_start + 4 <= record_end {
+                let hs_body_start = hs_start + 4;
                 let hs_len = read_u24_at(response, hs_start + 1).ok_or_else(|| {
                     crate::TlsError::ParseError {
                         message: "Ticketbleed ServerHello handshake length truncated".to_string(),
                     }
                 })?;
-                let hs_end = hs_body_start.checked_add(hs_len).ok_or_else(|| {
-                    crate::TlsError::ParseError {
-                        message: "Ticketbleed ServerHello handshake length overflow".to_string(),
-                    }
-                })?;
+                // Handshake length is bounded by the 24-bit TLS wire field.
+                let hs_end = hs_body_start + hs_len;
                 if hs_end > record_end {
                     return Err(crate::TlsError::ParseError {
                         message: "Ticketbleed ServerHello handshake length exceeds record"
@@ -60,11 +48,7 @@ fn extract_session_id(response: &[u8]) -> Result<Option<&[u8]>> {
                     continue;
                 }
 
-                let session_id_len_pos = hs_body_start.checked_add(2 + 32).ok_or_else(|| {
-                    crate::TlsError::ParseError {
-                        message: "Ticketbleed ServerHello session ID offset overflow".to_string(),
-                    }
-                })?;
+                let session_id_len_pos = hs_body_start + 2 + 32;
                 let session_id_len = response
                     .get(session_id_len_pos)
                     .copied()
@@ -72,27 +56,10 @@ fn extract_session_id(response: &[u8]) -> Result<Option<&[u8]>> {
                     .ok_or_else(|| crate::TlsError::ParseError {
                         message: "Ticketbleed ServerHello session ID length truncated".to_string(),
                     })?;
-                let session_id_start = session_id_len_pos.checked_add(1).ok_or_else(|| {
-                    crate::TlsError::ParseError {
-                        message: "Ticketbleed ServerHello session ID start overflow".to_string(),
-                    }
-                })?;
-                let session_id_end =
-                    session_id_start
-                        .checked_add(session_id_len)
-                        .ok_or_else(|| crate::TlsError::ParseError {
-                            message: "Ticketbleed ServerHello session ID length overflow"
-                                .to_string(),
-                        })?;
+                let session_id_start = session_id_len_pos + 1;
+                let session_id_end = session_id_start + session_id_len;
                 if session_id_end <= hs_end {
-                    return response.get(session_id_start..session_id_end).map_or_else(
-                        || {
-                            Err(crate::TlsError::ParseError {
-                                message: "Ticketbleed ServerHello session ID truncated".to_string(),
-                            })
-                        },
-                        |session_id| Ok(Some(session_id)),
-                    );
+                    return Ok(Some(&response[session_id_start..session_id_end]));
                 }
                 return Err(crate::TlsError::ParseError {
                     message: "Ticketbleed ServerHello session ID exceeds handshake".to_string(),
