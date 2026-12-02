@@ -337,6 +337,50 @@ mod tests {
         assert!(result.details.contains("inconclusive"), "{result:?}");
     }
 
+    #[tokio::test]
+    async fn test_winshock_successful_non_schannel_handshake_is_not_vulnerable() {
+        let _ = crate::utils::rustls_provider::install_default();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test listener should bind");
+        let port = listener.local_addr().expect("listener address").port();
+        let generated = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
+            .expect("test certificate should generate");
+        let server_config = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![generated.cert.der().clone()],
+                rustls::pki_types::PrivateKeyDer::Pkcs8(
+                    rustls::pki_types::PrivatePkcs8KeyDer::from(
+                        generated.signing_key.serialize_der(),
+                    ),
+                ),
+            )
+            .expect("test server config should build");
+        let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(server_config));
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener
+                .accept()
+                .await
+                .expect("Winshock probe should connect");
+            acceptor
+                .accept(stream)
+                .await
+                .expect("TLS handshake should complete");
+        });
+
+        let result = WinshockTester::new(localhost_target(port))
+            .test()
+            .await
+            .expect("successful TLS should produce a classification");
+        server.await.expect("test TLS server should complete");
+
+        assert!(!result.vulnerable);
+        assert!(!result.inconclusive, "{result:?}");
+        assert!(!result.schannel_detected, "{result:?}");
+        assert!(result.details.contains("Schannel not detected"));
+    }
+
     #[cfg_attr(windows, ignore = "TCP reset semantics differ on Windows")]
     #[tokio::test]
     async fn test_winshock_read_complete_tls_record_handles_fragmented_response() {
