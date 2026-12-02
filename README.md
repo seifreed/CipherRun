@@ -870,3 +870,5 @@ Cipher preference analyzer tests now cover client/server classification, incompl
 
 Certificate-phase STARTTLS flag mapping now has table-driven coverage for SMTP, POP3, IMAP, FTP, XMPP, LDAP, IRC, PostgreSQL, MySQL, NNTP, Sieve, and LMTP, plus no-protocol behavior. The full local all-workspace/all-features/all-targets LLVM run passes at 93.228609% (120,952/129,737); `src/scanner/phases/certificate_phase.rs` measures 82.83% line coverage (415/501).
 
+Scan-request validation now exercises 14 additional invalid combinations, including conflicting IP modes, malformed proxy/resolver inputs, invalid timeouts, conflicting vulnerability modes, and unsupported STARTTLS settings, with assertions on diagnostic reasons. The full local all-workspace/all-features/all-targets LLVM run passes at 93.259440% (120,992/129,737); `src/application/scan_request/validation.rs` measures 98.79% line coverage (244/247).
+

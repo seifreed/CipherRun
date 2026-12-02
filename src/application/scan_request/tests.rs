@@ -6,11 +6,103 @@ use std::ffi::OsString;
 #[cfg(unix)]
 use std::os::unix::ffi::OsStringExt;
 
+type ConfigureScanRequest = fn(&mut ScanRequest);
+
 fn assert_common_error_contains(request: ScanRequest, expected: &str) {
     let err = request
         .validate_common()
         .expect_err("request should fail validation");
     assert!(err.to_string().contains(expected));
+}
+
+#[test]
+fn rejects_conflicting_scan_configuration_with_specific_diagnostics() {
+    let cases: [(ConfigureScanRequest, &str); 14] = [
+        (
+            |request| {
+                request.network.test_all_ips = true;
+                request.network.first_ip_only = true;
+            },
+            "--test-all-ips and --first-ip-only",
+        ),
+        (
+            |request| {
+                request.ip = Some("8.8.8.8".to_string());
+                request.network.first_ip_only = true;
+            },
+            "--ip with --first-ip-only",
+        ),
+        (
+            |request| request.network.proxy = Some("http://proxy.example.com/path".into()),
+            "Invalid proxy configuration",
+        ),
+        (
+            |request| request.network.resolvers = vec!["not-an-ip".to_string()],
+            "Invalid custom resolver list",
+        ),
+        (
+            |request| request.connection.connect_timeout = Some(0),
+            "Connect timeout must be greater than 0",
+        ),
+        (
+            |request| request.tls.openssl_timeout = Some(0),
+            "OpenSSL timeout must be greater than 0",
+        ),
+        (
+            |request| {
+                request.tls.ech = true;
+                request.tls.client_key = Some("client.key".into());
+                request.tls.client_certs = Some("client.crt".into());
+            },
+            "Cannot combine --ech with client certificate authentication",
+        ),
+        (
+            |request| request.starttls.protocol = Some("unknown".to_string()),
+            "Unsupported STARTTLS protocol",
+        ),
+        (
+            |request| {
+                request.scan.vulns.heartbleed = true;
+                request.scan.vulns.no_heartbleed = true;
+            },
+            "Cannot combine Heartbleed testing",
+        ),
+        (
+            |request| {
+                request.scan.vulns.fallback = true;
+                request.scan.vulns.no_fallback = true;
+            },
+            "Cannot combine TLS fallback testing",
+        ),
+        (
+            |request| {
+                request.scan.vulns.renegotiation = true;
+                request.scan.vulns.no_renegotiation = true;
+            },
+            "Cannot combine renegotiation testing",
+        ),
+        (
+            |request| {
+                request.scan.vulns.crime = true;
+                request.scan.vulns.no_compression = true;
+            },
+            "Cannot combine CRIME testing",
+        ),
+        (
+            |request| request.tls.openssl_path = Some("/usr/bin/openssl".into()),
+            "only used with --ssl-native or --local",
+        ),
+        (
+            |request| request.connection.retry_backoff_ms = request.connection.max_backoff_ms + 1,
+            "Retry backoff cannot be greater than max backoff",
+        ),
+    ];
+
+    for (configure, expected) in cases {
+        let mut request = ScanRequest::default();
+        configure(&mut request);
+        assert_common_error_contains(request, expected);
+    }
 }
 
 #[test]
