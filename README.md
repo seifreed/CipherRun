@@ -597,6 +597,10 @@ CI measures line coverage across every Rust workspace crate, feature, and target
 
 Linux CI run 46870821725 measured 92.902523% workspace line coverage (119,468/128,595), providing evidence for raising the gate to 92.90%; that run itself enforced the prior 92.83% threshold. A local full-workspace run with the PostgreSQL fixture and Winshock loopback handshake test measured 92.928060% (119,525/128,621).
 
+At the current source revision, a full-workspace run with all features, targets, PostgreSQL fixtures, and serialized Rust tests passed and measured 93.009884% line coverage (119,700/128,696). The 4,253 main-crate unit tests and enabled workspace tests passed; network-dependent integration suites remain ignored by their existing test annotations.
+
+Cipher probe tests exercise clean peer closure, truncated TLS record headers, oversized record rejection, and the public single-cipher success path using local TCP fixtures.
+
 Linux CI run 46862339198 for commit `5571eaec` measured 92.83767578763764% workspace line coverage (119,224/128,422) and passed the 92.81% gate. A focused LLVM run measured `src/error.rs` at 100% (308/308) with its 24 focused tests; the workspace gate is raised to 92.83% based on that CI artifact.
 
 Compliance argument validation tests set a supported compliance output format before asserting invalid policy formats and severities, so each validation path is reached directly.

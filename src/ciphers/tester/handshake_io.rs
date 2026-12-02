@@ -259,6 +259,102 @@ impl CipherTester {
 mod tests {
     use super::*;
     use crate::constants::BUFFER_SIZE_DEFAULT;
+    use std::net::IpAddr;
+
+    async fn read_response_from_peer(response: Option<&'static [u8]>) -> Result<Vec<u8>> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let addr = listener.local_addr().expect("local addr should exist");
+
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept should succeed");
+            if let Some(response) = response {
+                socket.write_all(response).await.expect("write response");
+            }
+        });
+
+        let mut stream = TcpStream::connect(addr)
+            .await
+            .expect("connect should succeed");
+        CipherTester::read_cipher_probe_response(&mut stream).await
+    }
+
+    async fn spawn_probe_response(response: &'static [u8]) -> std::net::SocketAddr {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let addr = listener.local_addr().expect("local addr should exist");
+
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept should succeed");
+            let mut client_hello = [0u8; 1024];
+            let _ = socket.read(&mut client_hello).await;
+            socket.write_all(response).await.expect("write response");
+        });
+
+        addr
+    }
+
+    #[tokio::test]
+    async fn test_read_cipher_probe_response_rejects_empty_peer() {
+        let error = read_response_from_peer(None)
+            .await
+            .expect_err("empty peer must be reported as closed");
+
+        assert!(matches!(error, crate::TlsError::ConnectionClosed { .. }));
+    }
+
+    #[tokio::test]
+    async fn test_read_cipher_probe_response_preserves_partial_header_at_eof() {
+        let response = read_response_from_peer(Some(&[0x16, 0x03, 0x03]))
+            .await
+            .expect("partial response should be returned for caller classification");
+
+        assert_eq!(response, [0x16, 0x03, 0x03]);
+    }
+
+    #[tokio::test]
+    async fn test_read_cipher_probe_response_rejects_oversized_record() {
+        let error = read_response_from_peer(Some(&[0x16, 0x03, 0x03, 0xff, 0xff]))
+            .await
+            .expect_err("oversized record must be rejected");
+
+        assert!(matches!(error, crate::TlsError::UnexpectedResponse { .. }));
+    }
+
+    #[tokio::test]
+    async fn test_test_single_cipher_reports_server_hello_support() {
+        let addr = spawn_probe_response(&[0x16, 0x03, 0x03, 0x00, 0x01, 0x02]).await;
+        let target = crate::utils::network::Target::with_ips(
+            "localhost".to_string(),
+            addr.port(),
+            vec![IpAddr::from([127, 0, 0, 1])],
+        )
+        .expect("target should build");
+        let cipher = CipherSuite {
+            hexcode: "c02f".to_string(),
+            openssl_name: "TEST-CIPHER".to_string(),
+            iana_name: "TLS_TEST_CIPHER".to_string(),
+            protocol: "TLSv1.2".to_string(),
+            key_exchange: "ECDHE".to_string(),
+            authentication: "RSA".to_string(),
+            encryption: "AESGCM".to_string(),
+            mac: "AEAD".to_string(),
+            bits: 128,
+            export: false,
+        };
+
+        let result = CipherTester::new(target)
+            .with_connect_timeout(std::time::Duration::from_secs(1))
+            .with_read_timeout(std::time::Duration::from_secs(1))
+            .test_single_cipher(&cipher, Protocol::TLS12)
+            .await
+            .expect("cipher probe should succeed");
+
+        assert!(result.supported);
+        assert_eq!(result.cipher.hexcode, "c02f");
+    }
 
     #[tokio::test]
     async fn test_read_cipher_probe_response_accepts_record_above_default_buffer() {
