@@ -288,6 +288,7 @@ impl ScanComparator {
 mod tests {
     use super::*;
     use crate::db::DatabaseConfig;
+    use crate::db::analytics::test_support::{insert_scan, setup_db};
     use std::path::PathBuf;
 
     #[test]
@@ -301,6 +302,94 @@ mod tests {
 
         assert_eq!(cipher.name, "TLS_AES_256_GCM_SHA384");
         assert!(cipher.forward_secrecy);
+    }
+
+    #[tokio::test]
+    async fn compare_latest_requires_two_scans_then_compares_the_latest_pair() {
+        let db = setup_db("scan-comparator-latest").await;
+        let comparator = ScanComparator::new(db.clone());
+
+        assert!(
+            comparator
+                .compare_latest("latest.example", 443)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("Not enough scans")
+        );
+
+        let older = insert_scan(
+            &db,
+            "latest.example",
+            443,
+            Utc::now() - chrono::Duration::seconds(60),
+            Some("A"),
+            Some(95),
+        )
+        .await;
+        assert!(
+            comparator
+                .compare_latest("latest.example", 443)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("Not enough scans")
+        );
+
+        let newer = insert_scan(&db, "latest.example", 443, Utc::now(), Some("A"), Some(95)).await;
+        let comparison = comparator
+            .compare_latest("latest.example", 443)
+            .await
+            .expect("the latest two scans should compare");
+
+        assert_eq!(comparison.scan_1.scan_id, Some(older));
+        assert_eq!(comparison.scan_2.scan_id, Some(newer));
+        assert_eq!(comparison.summary.total_changes, 0);
+        assert!(comparison.protocol_diff.added.is_empty());
+        assert!(comparison.cipher_diff.changed.is_empty());
+        assert!(comparison.certificate_diff.scan_1_cert.is_none());
+        assert!(comparison.vulnerability_diff.unchanged.is_empty());
+        assert!(!comparison.rating_diff.overall_changed);
+        assert_eq!(comparison.summary.time_between_scans, 60);
+    }
+
+    #[tokio::test]
+    async fn compare_scans_rejects_missing_records_and_invalid_ports() {
+        let db = setup_db("scan-comparator-invalid").await;
+        let comparator = ScanComparator::new(db.clone());
+        let missing = comparator
+            .compare_scans(1, 2)
+            .await
+            .expect_err("missing scan should fail comparison");
+        assert!(missing.to_string().contains("Scan 1 not found"));
+
+        let scan_id = insert_scan(&db, "invalid-port.example", 443, Utc::now(), None, None).await;
+        let missing = comparator
+            .compare_scans(scan_id, scan_id + 1)
+            .await
+            .expect_err("missing second scan should fail comparison");
+        assert!(missing.to_string().contains("Scan 2 not found"));
+
+        db.pool()
+            .execute(
+                "INSERT INTO scans (target_hostname, target_port, scan_timestamp) VALUES (?, ?, ?)",
+                vec![
+                    crate::db::BindValue::String("invalid-port.example".to_string()),
+                    crate::db::BindValue::Int32(70_000),
+                    crate::db::BindValue::DateTime(Utc::now()),
+                ],
+            )
+            .await
+            .expect("SQLite should accept an invalid stored port for validation coverage");
+        let invalid = comparator
+            .compare_scans(scan_id, scan_id + 1)
+            .await
+            .expect_err("out-of-range stored port should fail comparison");
+        assert!(
+            invalid
+                .to_string()
+                .contains("Invalid scan field target_port")
+        );
     }
 
     #[tokio::test]
