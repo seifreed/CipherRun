@@ -5,6 +5,14 @@ use crate::utils::result_byte_parse as parse_bytes;
 
 pub struct ServerHelloParser;
 
+fn checked_end(start: usize, len: usize, message: &'static str) -> Result<usize> {
+    start
+        .checked_add(len)
+        .ok_or_else(|| crate::TlsError::ParseError {
+            message: message.to_string(),
+        })
+}
+
 impl ServerHelloParser {
     fn protocol_from_server_hello_version(value: u16) -> Result<Protocol> {
         match value {
@@ -43,17 +51,8 @@ impl ServerHelloParser {
             crate::tls_bail!("Not a ServerHello");
         }
         let hs_len = parse_bytes::read_u24_at(record, offset + 1, "Handshake message length")?;
-        let hs_body_start = offset
-            .checked_add(4)
-            .ok_or_else(|| crate::TlsError::ParseError {
-                message: "Handshake body offset overflow".to_string(),
-            })?;
-        let hs_end =
-            hs_body_start
-                .checked_add(hs_len)
-                .ok_or_else(|| crate::TlsError::ParseError {
-                    message: "Handshake message length overflow".to_string(),
-                })?;
+        let hs_body_start = checked_end(offset, 4, "Handshake body offset overflow")?;
+        let hs_end = checked_end(hs_body_start, hs_len, "Handshake message length overflow")?;
         if hs_end > record.len() {
             crate::tls_bail!("ServerHello handshake length exceeds record length");
         }
@@ -84,12 +83,11 @@ impl ServerHelloParser {
         offset += 1;
 
         // Validate session_id_len before using it
-        let session_id_end =
-            offset
-                .checked_add(session_id_len)
-                .ok_or_else(|| crate::TlsError::ParseError {
-                    message: "ServerHello session_id length overflow".to_string(),
-                })?;
+        let session_id_end = checked_end(
+            offset,
+            session_id_len,
+            "ServerHello session_id length overflow",
+        )?;
         if session_id_end > record.len() {
             crate::tls_bail!("ServerHello session_id extends beyond data");
         }
@@ -99,11 +97,7 @@ impl ServerHelloParser {
         offset = session_id_end;
 
         // Cipher suite (2 bytes)
-        let cipher_end = offset
-            .checked_add(2)
-            .ok_or_else(|| crate::TlsError::ParseError {
-                message: "ServerHello cipher_suite offset overflow".to_string(),
-            })?;
+        let cipher_end = checked_end(offset, 2, "ServerHello cipher_suite offset overflow")?;
         if cipher_end > record.len() {
             crate::tls_bail!("ServerHello truncated before cipher_suite");
         }
@@ -136,12 +130,7 @@ impl ServerHelloParser {
                 parse_bytes::read_u16_at(record, offset, "ServerHello extensions length")? as usize;
             offset = ext_len_end;
 
-            let ext_end =
-                offset
-                    .checked_add(ext_len)
-                    .ok_or_else(|| crate::TlsError::ParseError {
-                        message: "ServerHello extensions length overflow".to_string(),
-                    })?;
+            let ext_end = checked_end(offset, ext_len, "ServerHello extensions length overflow")?;
             if ext_end > record.len() {
                 crate::tls_bail!("ServerHello extension block extends beyond declared length");
             }
@@ -155,22 +144,18 @@ impl ServerHelloParser {
                 };
                 let ext_type =
                     parse_bytes::read_u16_at(record, offset, "ServerHello extension type")?;
-                offset = offset
-                    .checked_add(2)
-                    .ok_or_else(|| crate::TlsError::ParseError {
-                        message: "ServerHello extension type offset overflow".to_string(),
-                    })?;
+                offset = checked_end(offset, 2, "ServerHello extension type offset overflow")?;
 
                 let ext_data_len =
                     parse_bytes::read_u16_at(record, offset, "ServerHello extension length")?
                         as usize;
                 offset = ext_header_end;
 
-                let ext_data_end = offset.checked_add(ext_data_len).ok_or_else(|| {
-                    crate::TlsError::ParseError {
-                        message: "ServerHello extension length overflow".to_string(),
-                    }
-                })?;
+                let ext_data_end = checked_end(
+                    offset,
+                    ext_data_len,
+                    "ServerHello extension length overflow",
+                )?;
 
                 if ext_data_end <= ext_end {
                     let ext_data = parse_bytes::slice_range(
@@ -282,6 +267,12 @@ impl ServerHello {
 mod tests {
     use super::*;
 
+    #[test]
+    fn test_server_hello_checked_end_preserves_overflow_errors() {
+        let error = checked_end(usize::MAX, 1, "test offset overflow").unwrap_err();
+        assert!(error.to_string().contains("test offset overflow"));
+    }
+
     fn patch_lengths(server_hello: &mut [u8]) {
         let record_len = (server_hello.len() - 5) as u16;
         server_hello[3] = (record_len >> 8) as u8;
@@ -314,6 +305,7 @@ mod tests {
         assert_eq!(parsed.ocsp_stapling_detected, Some(true));
         assert!(parsed.supports_ocsp_stapling().unwrap());
         assert!(parsed.has_extension(0x0005));
+        assert_eq!(parsed.cipher_hex(), "c02f");
     }
 
     #[test]
@@ -326,6 +318,7 @@ mod tests {
         assert_eq!(parsed.ocsp_stapling_detected, Some(false));
         assert!(!parsed.supports_ocsp_stapling().unwrap());
         assert!(!parsed.has_extension(0x0005));
+        assert_eq!(parsed.supports_secure_renegotiation(), Some(false));
     }
 
     #[test]
@@ -598,6 +591,16 @@ mod tests {
 
     #[test]
     fn test_server_hello_rejects_truncated_session_id_cipher_and_compression() {
+        let mut truncated_session_id_length = server_hello_with_tail(&[]);
+        truncated_session_id_length.truncate(43);
+        patch_lengths(&mut truncated_session_id_length);
+        assert!(
+            ServerHelloParser::parse(&truncated_session_id_length)
+                .unwrap_err()
+                .to_string()
+                .contains("truncated before session_id_len")
+        );
+
         let mut truncated_session_id = server_hello_with_tail(&[]);
         truncated_session_id[43] = u8::MAX;
         assert!(
@@ -626,5 +629,25 @@ mod tests {
                 .to_string()
                 .contains("truncated before compression")
         );
+    }
+
+    #[test]
+    fn test_server_hello_reports_tls_11_legacy_version() {
+        let mut server_hello = server_hello_with_tail(&[]);
+        server_hello[9..11].copy_from_slice(&0x0302u16.to_be_bytes());
+
+        let parsed = ServerHelloParser::parse(&server_hello).expect("ServerHello should parse");
+
+        assert_eq!(parsed.version, Protocol::TLS11);
+    }
+
+    #[test]
+    fn test_server_hello_detects_secure_renegotiation() {
+        let server_hello = server_hello_with_tail(&[0x00, 0x05, 0xff, 0x01, 0x00, 0x01, 0x00]);
+
+        let parsed = ServerHelloParser::parse(&server_hello).expect("ServerHello should parse");
+
+        assert_eq!(parsed.supports_secure_renegotiation(), Some(true));
+        assert!(parsed.has_extension(0xff01));
     }
 }

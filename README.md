@@ -617,7 +617,7 @@ Scan presenter export coverage now also uses a stored scan ID, exercising the us
 
 Scan presenter tests also exercise both passing and failing compliance reports through the public presentation path, including the policy failure exit code.
 
-ServerHello parser tests reject non-handshake records, unrelated handshake messages, oversized declared handshake lengths, and truncated session IDs, cipher suites, or compression fields. The focused all-features LLVM run passes all 22 ServerHello-related tests.
+ServerHello parser tests reject malformed record/handshake types, oversized declared lengths, and truncated fields; they also verify TLS 1.1 parsing and secure renegotiation. A shared checked-offset helper preserves overflow errors and has a direct overflow test. The focused all-features LLVM run passes all 25 ServerHello-related tests.
 
 Monitor daemon tests also verify certificate retrieval failures do not send scan-failure alerts when every alert threshold is disabled, while the enabled-threshold path continues to emit its alert.
 
