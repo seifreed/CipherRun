@@ -49,17 +49,8 @@ async fn websocket_handler(socket: WebSocket, state: Arc<WsState>) {
                     match progress {
                         Ok(progress) => {
                             // Serialize progress message to JSON
-                            let json = match serde_json::to_string(&progress) {
-                                Ok(j) => j,
-                                Err(_) => {
-                                    error!(
-                                        event_name = "websocket.progress.serialize.failed",
-                                        error_type = "serialization",
-                                        "Failed to serialize progress message"
-                                    );
-                                    continue;
-                                }
-                            };
+                            let json = serde_json::to_string(&progress)
+                                .expect("ProgressMessage fields are serializable");
 
                             // Send as text message
                             if sender.send(Message::Text(json.into())).await.is_err() {
@@ -233,17 +224,8 @@ pub async fn scan_websocket_handler(socket: WebSocket, scan_id: String, state: A
                             }
 
                             // Serialize progress message to JSON
-                            let json = match serde_json::to_string(&progress) {
-                                Ok(j) => j,
-                                Err(_) => {
-                                    error!(
-                                        event_name = "websocket.progress.serialize.failed",
-                                        error_type = "serialization",
-                                        "Failed to serialize progress message"
-                                    );
-                                    continue;
-                                }
-                            };
+                            let json = serde_json::to_string(&progress)
+                                .expect("ProgressMessage fields are serializable");
 
                             // Send as text message
                             if sender.send(Message::Text(json.into())).await.is_err() {

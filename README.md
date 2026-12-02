@@ -880,3 +880,5 @@ Certificate inventory list serialization now has an explicit JSON encoding test.
 
 Certificate persistence now also has a deterministic SQLite race fixture: a `BEFORE INSERT` trigger inserts the same fingerprint and ignores the outer insert, exercising the conflict-recovery lookup. The focused test passes, and the full all-workspace/all-features/all-targets run passes with 4,289 main-crate tests at 93.281576% line coverage (121,114/129,837). Linux CI for commit `4971343c` measured 93.276534% and passed the 93.27% floor.
 
+WebSocket progress serialization no longer catches a serialization error that cannot occur for `ProgressMessage`'s `String`, integer, and `DateTime` fields. Existing progress-stream tests pass (10 unit tests and 5 integration tests); the full workspace run passes at 93.289531% (121,115/129,827).
+
