@@ -214,8 +214,6 @@ pub fn generate_html_report(results: &ScanResults) -> Result<String> {
             let grade_class = match grade_str.as_str() {
                 "A+" => "A-plus",
                 "A-" => "A-minus",
-                "B+" => "B-plus",
-                "B-" => "B-minus",
                 other => other,
             };
             json!({
@@ -373,7 +371,9 @@ pub fn write_html_file(results: &ScanResults, path: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::certificates::revocation::{RevocationMethod, RevocationResult, RevocationStatus};
+    use crate::certificates::revocation::{
+        OcspStaplingResult, RevocationMethod, RevocationResult, RevocationStatus,
+    };
     use crate::certificates::{
         parser::CertificateChain, parser::CertificateInfo, validator::ValidationResult,
     };
@@ -417,7 +417,7 @@ mod tests {
 
     #[test]
     fn test_html_generation_includes_certificate_section() {
-        let results = ScanResults {
+        let mut results = ScanResults {
             scan_time_ms: 5000,
             certificate_chain: Some(crate::scanner::CertificateAnalysisResult {
                 chain: CertificateChain {
@@ -479,11 +479,47 @@ mod tests {
         assert!(html.contains("OCSP check via https://ocsp.example.com"));
         assert!(html.contains("<tr><th>Stapling Supported</th><td>N/A</td></tr>"));
         assert!(html.contains("<tr><th>Stapled Response Present</th><td>N/A</td></tr>"));
+
+        {
+            let certificate = results.certificate_chain.as_mut().unwrap();
+            certificate.chain.certificates[0].public_key_size = None;
+            certificate
+                .revocation
+                .as_mut()
+                .unwrap()
+                .ocsp_stapling_details = Some(OcspStaplingResult {
+                stapling_supported: true,
+                stapled_response_present: false,
+                stapled_response_valid: None,
+                details: "Stapled response was absent".to_string(),
+            });
+        }
+        let html =
+            generate_html_report(&results).expect("report with stapling details should render");
+        assert!(html.contains("<tr><th>Public Key</th><td>RSA N/A</td></tr>"));
+        assert!(html.contains("<tr><th>Stapling Supported</th><td>true</td></tr>"));
+        assert!(html.contains("<tr><th>Stapled Response Present</th><td>false</td></tr>"));
+        assert!(html.contains("<tr><th>Stapled Response Valid</th><td>N/A</td></tr>"));
+        assert!(html.contains("Stapled response was absent"));
+
+        results
+            .certificate_chain
+            .as_mut()
+            .unwrap()
+            .revocation
+            .as_mut()
+            .unwrap()
+            .ocsp_stapling_details
+            .as_mut()
+            .unwrap()
+            .stapled_response_valid = Some(true);
+        let html = generate_html_report(&results).expect("valid stapling status should render");
+        assert!(html.contains("<tr><th>Stapled Response Valid</th><td>true</td></tr>"));
     }
 
     #[test]
     fn test_html_generation_includes_fingerprint_sections() {
-        let results = ScanResults {
+        let mut results = ScanResults {
             scan_time_ms: 5000,
             advanced: Some(AdvancedResults {
                 cdn_detection: Some(CdnDetection {
@@ -508,6 +544,17 @@ mod tests {
         assert!(html.contains("<h2>Load Balancer</h2>"));
         assert!(html.contains("Cloudflare"));
         assert!(html.contains("AWS ALB"));
+
+        let advanced = results.advanced.as_mut().unwrap();
+        advanced.cdn_detection.as_mut().unwrap().indicators.clear();
+        advanced
+            .load_balancer_info
+            .as_mut()
+            .unwrap()
+            .indicators
+            .clear();
+        let html = generate_html_report(&results).expect("empty indicators should render");
+        assert!(html.contains("<tr><th>Indicators</th><td>N/A</td></tr>"));
     }
 
     #[test]
@@ -515,18 +562,12 @@ mod tests {
         // Grades T (certificate not trusted) and M (hostname mismatch) are failure
         // grades and must render with a red grade-box class, matching Grade::color()
         // (F/T/M -> red). Previously the CSS only coloured F, leaving T/M unstyled.
-        for grade in [Grade::T, Grade::M] {
+        for (grade, expected_class) in [(Grade::T, "grade-T"), (Grade::M, "grade-M")] {
             let results = ScanResults {
                 rating: Some(rating_results(grade, 0)),
                 ..scan_results()
             };
             let html = generate_html_report(&results).expect("test assertion should succeed");
-            // The grade-box must carry the matching red class.
-            let expected_class = match grade {
-                Grade::T => "grade-T",
-                Grade::M => "grade-M",
-                _ => unreachable!(),
-            };
             assert!(
                 html.contains(expected_class),
                 "grade {grade:?} must emit class {expected_class}"
@@ -545,6 +586,13 @@ mod tests {
         let html = generate_html_report(&results).expect("test assertion should succeed");
         assert!(html.contains("grade-A-plus"));
         assert!(html.contains(">A+<"));
+
+        let results = ScanResults {
+            rating: Some(rating_results(Grade::AMinus, 80)),
+            ..scan_results()
+        };
+        let html = generate_html_report(&results).expect("A- grade report should render");
+        assert!(html.contains("grade-A-minus"));
     }
 
     #[test]
@@ -634,6 +682,30 @@ mod tests {
             !html.contains("Not Supported"),
             "an inconclusive protocol must not be rendered as a definitive Not Supported"
         );
+    }
+
+    #[test]
+    fn test_html_protocol_optional_statuses_render_supported_and_unsupported() {
+        let results = ScanResults {
+            protocols: vec![crate::protocols::ProtocolTestResult {
+                protocol: crate::protocols::Protocol::TLS12,
+                supported: true,
+                inconclusive: false,
+                preferred: false,
+                ciphers_count: 0,
+                handshake_time_ms: None,
+                heartbeat_enabled: None,
+                session_resumption_caching: Some(false),
+                session_resumption_tickets: Some(true),
+                secure_renegotiation: Some(true),
+            }],
+            ..scan_results()
+        };
+
+        let html = generate_html_report(&results).expect("protocol statuses should render");
+        assert!(html.contains("status-success\">Supported</span>"));
+        assert!(html.contains("status-fail\">No (IDs empty)</span>"));
+        assert!(html.contains("status-success\">Yes</span>"));
     }
 
     #[test]
