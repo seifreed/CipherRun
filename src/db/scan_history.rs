@@ -919,6 +919,62 @@ mod tests {
             assert!(error.to_string().contains(field), "{error}");
         }
 
+        for principal_id in [None, Some("alice".to_string())] {
+            let error = service
+                .get_history(&ScanHistoryQuery {
+                    hostname: "example.com".to_string(),
+                    port: 443,
+                    limit: usize::MAX,
+                    principal_id: principal_id.clone(),
+                    tenant_id: None,
+                })
+                .await
+                .expect_err("oversized history limit should fail on PostgreSQL");
+            assert!(error.to_string().contains("Invalid scan history limit"));
+        }
+
+        sqlx::query("DROP TABLE scans")
+            .execute(&pool)
+            .await
+            .expect("test should remove the PostgreSQL scans table");
+        for principal_id in [None, Some("alice".to_string())] {
+            let error = service
+                .get_history(&ScanHistoryQuery {
+                    hostname: "example.com".to_string(),
+                    port: 443,
+                    limit: 10,
+                    principal_id,
+                    tenant_id: None,
+                })
+                .await
+                .expect_err("missing table should fail while counting PostgreSQL history");
+            assert!(
+                error
+                    .to_string()
+                    .contains("Failed to query scan history count")
+            );
+        }
+
+        sqlx::query(
+            "CREATE TABLE scans (target_hostname TEXT, target_port INTEGER, principal_id TEXT, tenant_id TEXT)",
+        )
+        .execute(&pool)
+        .await
+        .expect("partial table should permit counting but fail page selection");
+        for principal_id in [None, Some("alice".to_string())] {
+            let error = service
+                .get_history(&ScanHistoryQuery {
+                    hostname: "example.com".to_string(),
+                    port: 443,
+                    limit: 10,
+                    principal_id,
+                    tenant_id: None,
+                })
+                .await
+                .expect_err("missing selected fields should fail PostgreSQL page selection");
+            assert!(error.to_string().contains("Failed to query scan history"));
+        }
+
         pool.close().await;
         sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
             .execute(&admin)

@@ -611,6 +611,8 @@ Scan-history SQLite tests verify that failures in both count queries and page qu
 
 Additional SQLite boundary fixtures verify malformed stored types are reported against the correct scan-history field before invalid rows reach API consumers.
 
+The PostgreSQL scan-history fixture also covers oversized limits and both count/page query failures with and without owner scope; these paths require the PostgreSQL-backed CI job.
+
 Scan-history numeric normalization now uses validated casts after range checks; boundary tests cover the largest accepted scan ID and duration and both score limits without retaining unreachable conversion-error branches.
 
 Change-tracker integration coverage now exercises empty and single-scan history, multi-scan protocol additions/removals and preference transitions, plus missing-scan errors through the public history comparison path.
