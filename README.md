@@ -872,3 +872,5 @@ Certificate-phase STARTTLS flag mapping now has table-driven coverage for SMTP, 
 
 Scan-request validation now exercises 14 additional invalid combinations, including conflicting IP modes, malformed proxy/resolver inputs, invalid timeouts, conflicting vulnerability modes, and unsupported STARTTLS settings, with assertions on diagnostic reasons. The full local all-workspace/all-features/all-targets LLVM run passes at 93.259440% (120,992/129,737); `src/application/scan_request/validation.rs` measures 98.79% line coverage (244/247).
 
+PagerDuty event formatting now covers certificate changes, expiry warnings, validation failures, and optional serial/issuer/expiry details without contacting the external API. The full local all-workspace/all-features/all-targets LLVM run passes at 93.270668% (121,056/129,790); `src/monitor/alerts/pagerduty.rs` measures 96.32% line coverage (157/163). The remaining uncovered lines are the fixed-endpoint HTTP send/test-connection methods and defensive builder/object branches; they are not exercised with external credentials or network access.
+

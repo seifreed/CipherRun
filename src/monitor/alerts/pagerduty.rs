@@ -177,6 +177,17 @@ impl AlertChannel for PagerDutyChannel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::monitor::detector::{ChangeEvent, ChangeType};
+
+    fn test_details() -> crate::monitor::alerts::AlertDetails {
+        crate::monitor::alerts::AlertDetails {
+            certificate_serial: Some("serial-123".to_string()),
+            certificate_issuer: Some("Test CA".to_string()),
+            certificate_expiry: Some("2030-01-01T00:00:00Z".to_string()),
+            previous_serial: None,
+            scan_time: chrono::Utc::now(),
+        }
+    }
 
     fn create_test_config() -> PagerDutyConfig {
         PagerDutyConfig {
@@ -235,6 +246,57 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .contains("example.com")
+        );
+    }
+
+    #[test]
+    fn format_event_includes_alert_specific_and_certificate_details() {
+        let channel = PagerDutyChannel::new(create_test_config())
+            .expect("test channel construction should succeed");
+        let change = ChangeEvent {
+            change_type: ChangeType::Renewal,
+            severity: ChangeSeverity::High,
+            description: "certificate renewed".to_string(),
+            previous_value: None,
+            current_value: None,
+            detected_at: chrono::Utc::now(),
+        };
+        let alerts = [
+            (
+                Alert::certificate_change("example.com".to_string(), vec![change], test_details()),
+                "change_count",
+                json!(1),
+            ),
+            (
+                Alert::expiry_warning("example.com".to_string(), 3, test_details()),
+                "days_remaining",
+                json!(3),
+            ),
+            (
+                Alert::validation_failure(
+                    "example.com".to_string(),
+                    "untrusted issuer".to_string(),
+                    test_details(),
+                ),
+                "validation_failure",
+                json!("untrusted issuer"),
+            ),
+        ];
+
+        for (alert, detail_key, expected) in &alerts {
+            let event = channel.format_event(alert);
+            let details = &event["payload"]["custom_details"];
+
+            assert_eq!(details[detail_key], expected.clone());
+            assert_eq!(details["certificate_serial"], "serial-123");
+            assert_eq!(details["certificate_issuer"], "Test CA");
+            assert_eq!(details["certificate_expiry"], "2030-01-01T00:00:00Z");
+        }
+
+        let change_event = channel.format_event(&alerts[0].0);
+        assert_eq!(
+            change_event["payload"]["custom_details"]["changes"],
+            "Renewal: certificate renewed"
         );
     }
 }
