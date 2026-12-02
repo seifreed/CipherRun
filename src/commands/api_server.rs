@@ -164,6 +164,39 @@ active = true
         assert_eq!(cmd.name(), "ApiServerCommand");
     }
 
+    #[tokio::test]
+    async fn test_load_db_pool_enables_sqlite_persistence_and_migrations() {
+        let dir = tempfile::tempdir().expect("temporary database directory should be created");
+        let config_path = dir.path().join("db.toml");
+        let database_path = dir.path().join("scans.db");
+        std::fs::write(
+            &config_path,
+            format!(
+                "[database]\ntype = \"sqlite\"\npath = {:?}\n",
+                database_path.to_string_lossy()
+            ),
+        )
+        .expect("database config should be written");
+
+        let args = Args {
+            database: crate::cli::DatabaseArgs {
+                config: Some(config_path),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let command = ApiServerCommand::new(args);
+
+        let pool = command
+            .load_db_pool()
+            .await
+            .expect("SQLite database should initialize and migrate")
+            .expect("configured database should enable persistence");
+
+        assert!(database_path.exists());
+        assert!(matches!(pool.as_ref(), crate::db::DatabasePool::Sqlite(_)));
+    }
+
     #[test]
     fn test_config_file_host_port_preserved_when_no_cli_flags() {
         let mut config = crate::api::ApiConfig {

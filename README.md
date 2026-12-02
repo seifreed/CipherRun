@@ -601,6 +601,8 @@ Authentication middleware integration tests also send malformed percent-encoded 
 
 Vulnerability CSV generation writes to an in-memory byte vector, so its writer invariant is explicit instead of carrying an unreachable I/O error return path.
 
+API server command tests load a temporary SQLite configuration, run migrations, and assert that configured persistence returns a SQLite pool.
+
 Ticketbleed ServerHello parser tests cover non-handshake and unrelated handshake records, marker-length classification, truncated record/handshake headers, and incomplete session IDs. Its fixed-width length reads now rely on the enclosing header bounds, removing impossible "length truncated" errors while malformed and truncated input still returns parse errors.
 
 Target URL parsing treats a successfully parsed HTTP(S) URL's hostname as a URL-parser invariant; the existing target parsing test exercises that access without retaining an unreachable missing-host error branch.
