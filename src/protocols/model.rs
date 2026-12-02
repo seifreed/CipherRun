@@ -227,7 +227,7 @@ mod tests {
             ("TLS12", Protocol::TLS12),
             ("TLSv1.3", Protocol::TLS13),
             ("TLS13", Protocol::TLS13),
-            (" \tTLS-1_2 \n", Protocol::TLS12),
+            (" \tTLS - 1_2 \n", Protocol::TLS12),
             ("QUIC", Protocol::QUIC),
         ] {
             assert_eq!(name.parse::<Protocol>().unwrap(), expected, "{name}");
