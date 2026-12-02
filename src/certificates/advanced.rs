@@ -1326,6 +1326,10 @@ mod tests {
                 "list length does not match payload",
             ),
             (
+                certificate_message(&[1, 0, 0, 0]),
+                "truncated before certificate list",
+            ),
+            (
                 certificate_message(&[0, 0, 0, 1, 0]),
                 "truncated before certificate length",
             ),
@@ -1336,6 +1340,10 @@ mod tests {
             (
                 certificate_message(&[0, 0, 0, 10, 0, 0, 0, 0, 5, 0, 1, 0, 2, 0xff]),
                 "extension data is truncated",
+            ),
+            (
+                certificate_message(&[0, 0, 0, 6, 0, 0, 0, 0, 1, 0xaa]),
+                "extension is truncated before its length",
             ),
         ];
 
