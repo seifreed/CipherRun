@@ -601,6 +601,8 @@ At the current source revision, a full-workspace run with all features, targets,
 
 Cipher probe tests exercise clean peer closure, truncated TLS record headers, oversized record rejection, and the public single-cipher success path using local TCP fixtures.
 
+The certificate formatter fixture now exercises certificate transparency and expiry output, per-certificate trust, trusted and untrusted platform states, OCSP stapling details, and OCSP/CRL/none revocation methods across all revocation statuses. Its focused LLVM run measured 248/284 source lines (87.32%); remaining uncovered lines are reported in the full workspace CI artifact.
+
 Linux CI run 46862339198 for commit `5571eaec` measured 92.83767578763764% workspace line coverage (119,224/128,422) and passed the 92.81% gate. A focused LLVM run measured `src/error.rs` at 100% (308/308) with its 24 focused tests; the workspace gate is raised to 92.83% based on that CI artifact.
 
 Compliance argument validation tests set a supported compliance output format before asserting invalid policy formats and severities, so each validation path is reached directly.

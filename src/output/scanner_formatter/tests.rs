@@ -631,6 +631,7 @@ fn test_display_sections_smoke() {
     let args = Args {
         scan: crate::cli::ScanArgs {
             show_certificates: true,
+            ocsp: true,
             ..Default::default()
         },
         ..Default::default()
@@ -643,6 +644,7 @@ fn test_display_sections_smoke() {
         serial_number: "01".to_string(),
         not_before: "2025-01-01".to_string(),
         not_after: "2026-01-01".to_string(),
+        expiry_countdown: Some("expires in 2 months".to_string()),
         signature_algorithm: "sha256WithRSAEncryption".to_string(),
         public_key_algorithm: "RSA".to_string(),
         public_key_size: Some(2048),
@@ -658,6 +660,7 @@ fn test_display_sections_smoke() {
         fingerprint_sha256: Some("AA:BB".to_string()),
         pin_sha256: Some("pin".to_string()),
         aia_url: Some("http://ca.example.com".to_string()),
+        certificate_transparency: Some("Yes (certificate)".to_string()),
         der_bytes: vec![0u8; 4],
         ..Default::default()
     };
@@ -710,13 +713,43 @@ fn test_display_sections_smoke() {
             },
         },
     );
+    platform_status.insert(
+        TrustStore::Apple,
+        PlatformTrustStatus {
+            platform: TrustStore::Apple,
+            trusted: true,
+            trusted_root: None,
+            message: "Trusted without root details".to_string(),
+            details: ValidationDetails {
+                chain_verified: true,
+                root_in_store: true,
+                signatures_valid: true,
+                trust_anchor: None,
+            },
+        },
+    );
 
     let platform_trust = TrustValidationResult {
         platform_status,
         overall_trusted: true,
-        trusted_count: 1,
-        total_platforms: 2,
-        per_certificate: Vec::new(),
+        trusted_count: 2,
+        total_platforms: 3,
+        per_certificate: vec![
+            crate::certificates::trust_stores::CertificateValidation {
+                subject: "CN=example.com".to_string(),
+                issuer: "CN=Test CA".to_string(),
+                role: crate::certificates::trust_stores::CertificateRole::Leaf,
+                in_trust_stores: true,
+                platforms: vec![TrustStore::Mozilla],
+            },
+            crate::certificates::trust_stores::CertificateValidation {
+                subject: "CN=Test CA".to_string(),
+                issuer: "CN=Root".to_string(),
+                role: crate::certificates::trust_stores::CertificateRole::Intermediate,
+                in_trust_stores: false,
+                platforms: Vec::new(),
+            },
+        ],
     };
 
     let validation = ValidationResult {
@@ -739,16 +772,47 @@ fn test_display_sections_smoke() {
         method: RevocationMethod::OCSP,
         details: "Revoked".to_string(),
         ocsp_stapling: true,
-        ocsp_stapling_details: None,
+        ocsp_stapling_details: Some(crate::certificates::revocation::OcspStaplingResult {
+            stapling_supported: false,
+            stapled_response_present: true,
+            stapled_response_valid: Some(false),
+            details: "invalid response".to_string(),
+        }),
         must_staple: false,
     };
 
-    let cert_result = crate::scanner::CertificateAnalysisResult {
+    let mut cert_result = crate::scanner::CertificateAnalysisResult {
         chain,
         validation,
         revocation: Some(revocation),
     };
     formatter.display_certificate_results(&cert_result);
+
+    for status in [
+        RevocationStatus::Good,
+        RevocationStatus::Unknown,
+        RevocationStatus::Error,
+        RevocationStatus::NotChecked,
+    ] {
+        cert_result
+            .revocation
+            .as_mut()
+            .expect("revocation fixture should exist")
+            .status = status;
+        formatter.display_certificate_results(&cert_result);
+    }
+    for method in [
+        RevocationMethod::CRL,
+        RevocationMethod::OCSPStapling,
+        RevocationMethod::None,
+    ] {
+        cert_result
+            .revocation
+            .as_mut()
+            .expect("revocation fixture should exist")
+            .method = method;
+        formatter.display_certificate_results(&cert_result);
+    }
 
     let protocol_results = vec![
         ProtocolTestResult {
