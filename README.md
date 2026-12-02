@@ -607,6 +607,8 @@ Stats route test fixtures insert rows through the database pool abstraction and 
 
 Anycast detection tests cover successful but incomplete scan evidence: missing certificate fingerprints, cipher preferences, and supported protocols remain an uncertain result instead of a false anycast classification.
 
+The `TlsError::observability_code()` test exercises all 28 error variants and verifies their stable, non-sensitive telemetry codes.
+
 PostgreSQL scan-lookup tests launch a filtered child test without the optional database URL, verifying that local runs skip the integration path cleanly while CI runs it against PostgreSQL.
 
 Rating-change tests insert fixture scans and ratings through the database pool abstraction, avoiding an unreachable SQLite-only downcast while exercising the same insert path used by the storage layer.

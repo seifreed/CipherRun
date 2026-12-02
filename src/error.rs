@@ -420,6 +420,118 @@ mod tests {
     }
 
     #[test]
+    fn observability_code_covers_every_error_variant() {
+        let errors = [
+            TlsError::ConnectionTimeout {
+                duration: Duration::from_secs(1),
+                addr: "127.0.0.1:443".parse().unwrap(),
+            },
+            TlsError::ConnectionRefused {
+                addr: "127.0.0.1:443".parse().unwrap(),
+            },
+            TlsError::DnsResolutionFailed {
+                hostname: "example.invalid".to_string(),
+                source: io::Error::other("not found"),
+            },
+            TlsError::ProtocolNotSupported {
+                protocol: "TLS 1.0".to_string(),
+            },
+            TlsError::InvalidHandshake {
+                details: "malformed handshake".to_string(),
+            },
+            TlsError::CertificateError(CertificateValidationError::SelfSigned),
+            TlsError::IoError {
+                source: io::Error::other("I/O failure"),
+            },
+            TlsError::HttpError {
+                status: 500,
+                details: "upstream failure".to_string(),
+            },
+            TlsError::ParseError {
+                message: "invalid input".to_string(),
+            },
+            TlsError::OpenSslError(openssl::error::ErrorStack::get()),
+            TlsError::RequestError(
+                reqwest::Client::new()
+                    .get("http://[::1")
+                    .build()
+                    .unwrap_err(),
+            ),
+            TlsError::UrlParseError(url::Url::parse("http://").unwrap_err()),
+            TlsError::StarttlsError {
+                protocol: "smtp".to_string(),
+                details: "upgrade failed".to_string(),
+            },
+            TlsError::CipherError {
+                message: "unsupported cipher".to_string(),
+            },
+            TlsError::ConfigError {
+                message: "invalid configuration".to_string(),
+            },
+            TlsError::Timeout {
+                duration: Some(Duration::from_secs(1)),
+            },
+            TlsError::DatabaseError("database failure".to_string()),
+            TlsError::UnexpectedResponse {
+                details: "unexpected response".to_string(),
+            },
+            TlsError::ConnectionClosed {
+                details: "peer closed".to_string(),
+            },
+            TlsError::InvalidInput {
+                message: "invalid input".to_string(),
+            },
+            TlsError::SerializationError(serde_json::from_str::<String>("!").unwrap_err()),
+            TlsError::Utf8Error(String::from_utf8(vec![0xff]).unwrap_err()),
+            TlsError::ParseIntError("invalid".parse::<u16>().unwrap_err()),
+            TlsError::FileSystemError {
+                path: "test.pem".to_string(),
+                source: io::Error::other("file failure"),
+            },
+            TlsError::MtlsError {
+                message: "invalid client identity".to_string(),
+            },
+            TlsError::PemError(pem::parse("not a PEM block").unwrap_err()),
+            TlsError::NoSocketAddresses,
+            TlsError::Other("unexpected failure".to_string()),
+        ];
+        let expected = [
+            "connection_timeout",
+            "connection_refused",
+            "dns_resolution_failed",
+            "protocol_not_supported",
+            "invalid_handshake",
+            "certificate_validation",
+            "io_error",
+            "http_error",
+            "parse_error",
+            "openssl_error",
+            "request_error",
+            "url_parse_error",
+            "starttls_error",
+            "cipher_error",
+            "configuration_error",
+            "timeout",
+            "database_error",
+            "unexpected_response",
+            "connection_closed",
+            "invalid_input",
+            "serialization_error",
+            "utf8_error",
+            "integer_parse_error",
+            "filesystem_error",
+            "mtls_error",
+            "pem_error",
+            "no_socket_addresses",
+            "other",
+        ];
+
+        for (error, expected_code) in errors.iter().zip(expected) {
+            assert_eq!(error.observability_code(), expected_code);
+        }
+    }
+
+    #[test]
     fn test_utf8_error_conversion() {
         let bytes = vec![0xFF];
         let err = std::str::from_utf8(&bytes).unwrap_err();
