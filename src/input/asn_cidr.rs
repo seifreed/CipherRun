@@ -13,10 +13,14 @@ impl AsnCidrParser {
     /// Parse ASN and expand to IP ranges
     /// Format: AS1449 or 1449
     pub async fn expand_asn(asn: &str) -> Result<Vec<IpNetwork>> {
+        Self::expand_asn_with_api(asn, "https://stat.ripe.net").await
+    }
+
+    async fn expand_asn_with_api(asn: &str, api_base_url: &str) -> Result<Vec<IpNetwork>> {
         let asn_number = Self::parse_asn_number(asn)?;
 
         // Query BGP tables via RIPEstat API
-        let prefixes = Self::query_ripestat_api(asn_number).await?;
+        let prefixes = Self::query_ripestat_api(asn_number, api_base_url).await?;
 
         Ok(prefixes)
     }
@@ -42,13 +46,10 @@ impl AsnCidrParser {
     }
 
     /// Query RIPEstat API for ASN prefixes
-    async fn query_ripestat_api(asn: u32) -> Result<Vec<IpNetwork>> {
+    async fn query_ripestat_api(asn: u32, api_base_url: &str) -> Result<Vec<IpNetwork>> {
         let started = std::time::Instant::now();
         let result = async {
-            let url = format!(
-                "https://stat.ripe.net/data/announced-prefixes/data.json?resource=AS{}",
-                asn
-            );
+            let url = format!("{api_base_url}/data/announced-prefixes/data.json?resource=AS{asn}");
 
             let client = reqwest::Client::builder()
                 .user_agent("CipherRun/1.0")
@@ -373,6 +374,30 @@ impl ExpandedInput {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::{Router, http::StatusCode, routing::get};
+    use tokio::net::TcpListener;
+
+    async fn serve_ripestat_response(
+        status: StatusCode,
+        body: &'static str,
+    ) -> (String, tokio::task::JoinHandle<()>) {
+        let app = Router::new().route(
+            "/data/announced-prefixes/data.json",
+            get(move || async move { (status, body) }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("local RIPEstat fixture should bind");
+        let address = listener
+            .local_addr()
+            .expect("local RIPEstat fixture should have an address");
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app)
+                .await
+                .expect("local RIPEstat server should run");
+        });
+        (format!("http://{address}"), server)
+    }
 
     fn expand_cidr(cidr: &str) -> CidrExpansion {
         AsnCidrParser::expand_cidr(cidr).expect("test assertion should succeed")
@@ -382,6 +407,59 @@ mod tests {
         ExpandedInput::Asn {
             asn: "AS64496".to_string(),
             networks,
+        }
+    }
+
+    #[tokio::test]
+    async fn test_expand_asn_uses_local_ripestat_and_reports_http_errors() {
+        let (api, server) = serve_ripestat_response(
+            StatusCode::OK,
+            r#"{"data":{"prefixes":[{"prefix":"192.0.2.0/24"},{"prefix":"2001:db8::/32"}]}}"#,
+        )
+        .await;
+        let prefixes = AsnCidrParser::expand_asn_with_api("AS64496", &api)
+            .await
+            .expect("valid RIPEstat response should expand the ASN");
+        assert_eq!(prefixes.len(), 2);
+        assert!(prefixes.contains(&"192.0.2.0/24".parse().unwrap()));
+        server.abort();
+
+        let (api, server) =
+            serve_ripestat_response(StatusCode::SERVICE_UNAVAILABLE, "temporarily unavailable")
+                .await;
+        let error = AsnCidrParser::expand_asn_with_api("AS64496", &api)
+            .await
+            .expect_err("RIPEstat HTTP failures should be surfaced");
+        assert!(error.to_string().contains("503"));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn test_expand_asn_reports_transport_and_response_parse_errors() {
+        let error = AsnCidrParser::expand_asn("AS")
+            .await
+            .expect_err("invalid ASNs should fail before any RIPEstat request");
+        assert!(error.to_string().contains("Invalid ASN format"));
+
+        let error = AsnCidrParser::expand_asn_with_api("AS64496", "not a URL")
+            .await
+            .expect_err("invalid API URLs should become request errors");
+        assert!(error.to_string().contains("RIPEstat API request failed"));
+
+        for body in [
+            "not json",
+            r#"{"data":{"prefixes":[{"missing":"prefix"}]}}"#,
+            r#"{"data":{"prefixes":[{"prefix":"not-a-prefix"}]}}"#,
+        ] {
+            let (api, server) = serve_ripestat_response(StatusCode::OK, body).await;
+            let error = AsnCidrParser::expand_asn_with_api("AS64496", &api)
+                .await
+                .expect_err("malformed RIPEstat responses should fail");
+            assert!(
+                error.to_string().contains("parse RIPEstat response")
+                    || error.to_string().contains("prefix")
+            );
+            server.abort();
         }
     }
 
