@@ -4,6 +4,7 @@ use crate::security::input_validation::{is_private_ip, looks_like_obfuscated_ip}
 use crate::security::url::raw_url_host;
 use crate::security::validate_hostname;
 use crate::utils::network::canonical_target;
+use std::future::Future;
 use std::net::SocketAddr;
 use std::time::Duration;
 
@@ -24,6 +25,20 @@ pub(crate) fn webhook_http_client(validated: &ValidatedWebhook) -> Result<reqwes
 }
 
 pub(crate) async fn validate_webhook_url(webhook_url: &str) -> Result<ValidatedWebhook> {
+    validate_webhook_url_with_resolver(webhook_url, |target| async move {
+        Ok(tokio::net::lookup_host(target).await?.collect())
+    })
+    .await
+}
+
+async fn validate_webhook_url_with_resolver<F, Fut>(
+    webhook_url: &str,
+    resolve: F,
+) -> Result<ValidatedWebhook>
+where
+    F: FnOnce(String) -> Fut,
+    Fut: Future<Output = std::io::Result<Vec<SocketAddr>>>,
+{
     if raw_url_host(webhook_url).is_some_and(looks_like_obfuscated_ip) {
         return Err(TlsError::InvalidInput {
             message: "Webhook URL uses obfuscated IP notation".to_string(),
@@ -98,14 +113,13 @@ pub(crate) async fn validate_webhook_url(webhook_url: &str) -> Result<ValidatedW
     }
 
     let lookup_target = webhook_lookup_target(&host, url.port_or_known_default().unwrap_or(80));
-    let resolved_addrs: Vec<_> = tokio::net::lookup_host(lookup_target)
+    let resolved_addrs = resolve(lookup_target)
         .await
         .map_err(|e| TlsError::InvalidInput {
             message: format!(
                 "Webhook DNS resolution failed for {host}: {e} (SSRF protection requires successful DNS resolution)"
             ),
-        })?
-        .collect();
+        })?;
 
     let resolved_addrs = validate_resolved_addrs(&host, &resolved_addrs, allow_loopback_only)?;
 
@@ -232,6 +246,22 @@ mod tests {
             .await
             .expect_err("hostnames with invalid characters should fail");
         assert!(invalid_hostname.to_string().contains("Invalid webhook URL"));
+    }
+
+    #[tokio::test]
+    async fn test_validate_webhook_url_fails_closed_when_dns_resolution_fails() {
+        let error = validate_webhook_url_with_resolver("https://example.com/callback", |_| async {
+            Err(std::io::Error::other("test DNS failure"))
+        })
+        .await
+        .expect_err("webhook validation must fail closed when DNS is unavailable");
+
+        assert!(
+            error
+                .to_string()
+                .contains("DNS resolution failed for example.com")
+        );
+        assert!(error.to_string().contains("test DNS failure"));
     }
 
     #[tokio::test]
