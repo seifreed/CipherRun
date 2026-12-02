@@ -393,6 +393,58 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn compare_latest_rejects_missing_ids_on_either_history_row() {
+        let sqlite = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("in-memory SQLite should connect");
+        sqlx::query(
+            "CREATE TABLE scans (scan_id INTEGER, target_hostname TEXT, target_port INTEGER, scan_timestamp TEXT, overall_grade TEXT, overall_score INTEGER, scan_duration_ms INTEGER, revocation_json TEXT, scanner_version TEXT, principal_id TEXT, tenant_id TEXT, created_by_key_id TEXT)",
+        )
+        .execute(&sqlite)
+        .await
+        .expect("test scan history table should be created");
+
+        let now = Utc::now();
+        for (hostname, scan_id, timestamp) in [
+            (
+                "missing-older-id.example",
+                None,
+                now - chrono::Duration::seconds(60),
+            ),
+            ("missing-older-id.example", Some(1_i64), now),
+            (
+                "missing-newer-id.example",
+                Some(1_i64),
+                now - chrono::Duration::seconds(60),
+            ),
+            ("missing-newer-id.example", None, now),
+        ] {
+            sqlx::query(
+                "INSERT INTO scans (scan_id, target_hostname, target_port, scan_timestamp) VALUES (?, ?, ?, ?)",
+            )
+            .bind(scan_id)
+            .bind(hostname)
+            .bind(443_i32)
+            .bind(timestamp)
+            .execute(&sqlite)
+            .await
+            .expect("test scan should be inserted");
+        }
+
+        let db = Arc::new(CipherRunDatabase::from_pool(DatabasePool::Sqlite(sqlite)));
+        let comparator = ScanComparator::new(db);
+        for hostname in ["missing-older-id.example", "missing-newer-id.example"] {
+            let error = comparator
+                .compare_latest(hostname, 443)
+                .await
+                .expect_err("comparison should reject scan history without IDs");
+            assert!(error.to_string().contains("Scan ID missing"));
+        }
+    }
+
+    #[tokio::test]
     async fn get_scan_by_id_preserves_sqlite_query_errors() {
         let database = CipherRunDatabase::new(&DatabaseConfig::sqlite(PathBuf::from(":memory:")))
             .await
