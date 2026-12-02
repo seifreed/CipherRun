@@ -824,3 +824,5 @@ Adaptive-controller unit tests also verify extreme duration arithmetic saturates
 
 CT streamer tests also verify a caught-up log source waits for its configured polling interval and does not request entries beyond the tree size.
 
+The CT source streaming fixture also verifies `start_from_beginning` selects index zero, emits the matching structured event, and delivers the entry.
+

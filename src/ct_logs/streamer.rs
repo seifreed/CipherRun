@@ -1124,13 +1124,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn valid_ct_log_entry_is_delivered_to_the_consumer() {
+    async fn start_from_beginning_delivers_entries_from_index_zero() {
         let state = valid_entry_state();
         let app = valid_entry_router(state.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let (tx, mut rx) = mpsc::channel(1);
+        let output = CapturedOutput(Arc::new(Mutex::new(Vec::new())));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .without_time()
+            .with_writer(output.clone())
+            .finish();
 
         CtStreamer::stream_source(
             "test-source".to_string(),
@@ -1141,10 +1147,11 @@ mod tests {
             StatsTracker::new(),
             Arc::clone(&state.shutdown),
             CtConfig {
-                custom_indices: HashMap::from([("test-source".to_string(), 0)]),
+                start_from_beginning: true,
                 ..CtConfig::default()
             },
         )
+        .with_subscriber(tracing::Dispatch::new(subscriber))
         .await;
 
         let entry = rx
@@ -1157,6 +1164,16 @@ mod tests {
             Some("ct-entry.example.test")
         );
         assert_eq!(state.entries_requests.load(Ordering::SeqCst), 1);
+        let output = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
+        let events: Vec<serde_json::Value> = output
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("events should be JSON"))
+            .collect();
+        assert!(events.iter().any(|event| {
+            event["fields"]["event_name"] == "ct_log.source.position.selected"
+                && event["fields"]["outcome"] == "beginning"
+                && event["fields"]["start_index"] == 0
+        }));
         server.abort();
     }
 
