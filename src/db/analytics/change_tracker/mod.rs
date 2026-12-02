@@ -786,8 +786,27 @@ mod tests {
 
     #[tokio::test]
     async fn database_change_sources_preserve_sqlite_query_failures() {
-        let db = setup_db("change-tracker-query-errors").await;
-        let tracker = ChangeTracker::new(db.clone());
+        let sqlite = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("in-memory SQLite should connect");
+        for table in [
+            "scans",
+            "protocols",
+            "cipher_suites",
+            "ratings",
+            "vulnerabilities",
+            "certificates",
+            "scan_certificates",
+        ] {
+            sqlx::query(&format!("CREATE TABLE {table} (scan_id INTEGER)"))
+                .execute(&sqlite)
+                .await
+                .expect("minimal test table should be created");
+        }
+        let db = Arc::new(CipherRunDatabase::from_pool(DatabasePool::Sqlite(sqlite)));
+        let tracker = ChangeTracker::new(Arc::clone(&db));
 
         for table in ["protocols", "cipher_suites", "ratings", "vulnerabilities"] {
             db.pool()
@@ -803,6 +822,26 @@ mod tests {
             };
             assert!(error.to_string().contains("Failed to fetch"));
         }
+
+        db.pool()
+            .execute("DROP TABLE certificates", Vec::new())
+            .await
+            .expect("test should remove the certificates table");
+        let error = tracker
+            .get_leaf_certificate(1)
+            .await
+            .expect_err("missing certificates table should fail the lookup");
+        assert!(error.to_string().contains("Failed to fetch certificate"));
+
+        db.pool()
+            .execute("DROP TABLE scans", Vec::new())
+            .await
+            .expect("test should remove the scans table");
+        let error = tracker
+            .get_scan_by_id(1)
+            .await
+            .expect_err("missing scans table should fail the scan lookup");
+        assert!(error.to_string().contains("Failed to fetch scan"));
     }
 
     #[cfg(feature = "db-postgres")]
@@ -930,6 +969,36 @@ mod tests {
             .await
             .expect("all PostgreSQL change sources should be readable");
         assert!(changes.is_empty());
+
+        sqlx::query("DROP TABLE protocols")
+            .execute(&pool)
+            .await
+            .expect("test should remove the protocols table");
+        let error = tracker
+            .get_protocols(1)
+            .await
+            .expect_err("missing PostgreSQL protocols table should fail lookup");
+        assert!(error.to_string().contains("Failed to fetch protocols"));
+
+        sqlx::query("DROP TABLE certificates")
+            .execute(&pool)
+            .await
+            .expect("test should remove the certificates table");
+        let error = tracker
+            .get_leaf_certificate(1)
+            .await
+            .expect_err("missing PostgreSQL certificates table should fail lookup");
+        assert!(error.to_string().contains("Failed to fetch certificate"));
+
+        sqlx::query("DROP TABLE scans")
+            .execute(&pool)
+            .await
+            .expect("test should remove the scans table");
+        let error = tracker
+            .get_scan_by_id(1)
+            .await
+            .expect_err("missing PostgreSQL scans table should fail lookup");
+        assert!(error.to_string().contains("Failed to fetch scan"));
 
         drop(pool);
         sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))

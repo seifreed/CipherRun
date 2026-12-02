@@ -613,7 +613,7 @@ Scan-history numeric normalization now uses validated casts after range checks; 
 
 Change-tracker integration coverage now exercises empty and single-scan history, multi-scan protocol additions/removals and preference transitions, plus missing-scan errors through the public history comparison path.
 
-Additional change-tracker tests preserve contextual SQLite failures for each scan data source and verify deterministic ordering when event descriptions and severities tie.
+Additional change-tracker tests preserve contextual SQLite failures for scan, leaf-certificate, and every scan data-source query; they also verify deterministic ordering when event descriptions and severities tie.
 
 Scan comparison integration tests cover the zero/one/two-scan `compare_latest` boundary, selection and ordering of the latest pair, empty comparison results, missing scan records, and out-of-range stored ports using in-memory SQLite.
 
