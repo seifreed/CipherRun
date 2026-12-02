@@ -85,6 +85,7 @@ fn mx_scan_failure_events_include_outcome_and_redact_host_and_error() {
         log_mx_server_scan(1, 3, 5, std::time::Duration::from_millis(8), &success);
         log_mx_server_scan(2, 3, 10, std::time::Duration::from_millis(12), &result);
         log_mx_scan_summary(3, 2, 123);
+        log_mx_scan_summary(1, 1, 7);
     });
 
     let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
@@ -96,6 +97,14 @@ fn mx_scan_failure_events_include_outcome_and_redact_host_and_error() {
     assert!(output.contains("dns.mx.scan.completed"), "{output}");
     assert!(output.contains("failed_scans=1"), "{output}");
     assert!(output.contains("partial_failure"), "{output}");
+    assert!(
+        output.lines().any(|line| {
+            line.contains("dns.mx.scan.completed")
+                && line.contains("successful_scans=1")
+                && line.contains("outcome=\"success\"")
+        }),
+        "{output}"
+    );
     assert!(!output.contains("mx.private.example"), "{output}");
     assert!(!output.contains("password=must-not-appear"), "{output}");
 }
