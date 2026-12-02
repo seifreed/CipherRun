@@ -105,6 +105,7 @@ mod tests {
         assert!(sanitize_path("./../etc/passwd", base).is_err());
 
         assert!(sanitize_path("/etc/passwd", base).is_err());
+        assert!(sanitize_path("\\etc\\passwd", base).is_err());
         assert!(sanitize_path("test\0.txt", base).is_err());
     }
 
