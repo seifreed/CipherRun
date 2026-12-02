@@ -583,6 +583,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sqlite_scan_history_maps_database_type_errors_to_the_field() {
+        let sqlite = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("in-memory SQLite should connect");
+        sqlx::query(
+            "CREATE TABLE scans (scan_id, target_hostname TEXT, target_port INTEGER, scan_timestamp, overall_grade, overall_score, scan_duration_ms)",
+        )
+        .execute(&sqlite)
+        .await
+        .expect("permissive table should allow invalid database types");
+        sqlx::query(
+            "INSERT INTO scans VALUES \
+             (x'FF', 'invalid-id-type.test', 443, '2026-01-01T00:00:00Z', 'A', 95, 100), \
+             (2, 'invalid-timestamp-type.test', 443, x'FF', 'A', 95, 100), \
+             (3, 'invalid-grade-type.test', 443, '2026-01-01T00:00:00Z', x'FF', 95, 100), \
+             (4, 'invalid-score-type.test', 443, '2026-01-01T00:00:00Z', 'A', x'FF', 100), \
+             (5, 'invalid-duration-type.test', 443, '2026-01-01T00:00:00Z', 'A', 95, x'FF')",
+        )
+        .execute(&sqlite)
+        .await
+        .expect("malformed field types should insert");
+
+        let pool = DatabasePool::Sqlite(sqlite);
+        for (hostname, field) in [
+            ("invalid-id-type.test", "scan_id"),
+            ("invalid-timestamp-type.test", "scan_timestamp"),
+            ("invalid-grade-type.test", "overall_grade"),
+            ("invalid-score-type.test", "overall_score"),
+            ("invalid-duration-type.test", "scan_duration_ms"),
+        ] {
+            let error = ScanHistoryService::new(&pool)
+                .get_history(&ScanHistoryQuery {
+                    hostname: hostname.to_string(),
+                    port: 443,
+                    limit: 10,
+                    principal_id: None,
+                    tenant_id: None,
+                })
+                .await
+                .expect_err("invalid field type should be rejected");
+            assert!(error.to_string().contains(field), "{error}");
+        }
+    }
+
+    #[tokio::test]
     async fn sqlite_scan_history_rejects_limit_overflow_after_counting() {
         let pool = sqlite_pool().await;
 
