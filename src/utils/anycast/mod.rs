@@ -959,6 +959,51 @@ mod tests {
     }
 
     #[test]
+    fn test_anycast_detection_uncertain_with_incomplete_results() {
+        let incomplete_scan = || {
+            let mut results = build_scan_with_fingerprint(
+                "unused",
+                "TLS_AES_128_GCM_SHA256",
+                vec![Protocol::TLS12],
+            );
+            results
+                .certificate_chain
+                .as_mut()
+                .unwrap()
+                .chain
+                .certificates[0]
+                .fingerprint_sha256 = None;
+            for cipher in results.ciphers.values_mut() {
+                cipher.preferred_cipher = None;
+            }
+            for protocol in &mut results.protocols {
+                protocol.supported = false;
+            }
+            results
+        };
+        let results = vec![
+            IpScanResult {
+                ip: "1.1.1.1".parse().unwrap(),
+                results: incomplete_scan(),
+                error: None,
+            },
+            IpScanResult {
+                ip: "2.2.2.2".parse().unwrap(),
+                results: incomplete_scan(),
+                error: None,
+            },
+        ];
+
+        let detection = AnycastScanner::detect_anycast(&results);
+
+        assert!(!detection.is_anycast);
+        assert_eq!(detection.confidence, 0.5);
+        assert!(detection.certificate_fingerprints.is_empty());
+        assert!(detection.cipher_preferences.is_empty());
+        assert!(detection.protocol_support.values().all(Vec::is_empty));
+    }
+
+    #[test]
     fn test_anycast_detection_full_confidence() {
         let results = vec![
             IpScanResult {

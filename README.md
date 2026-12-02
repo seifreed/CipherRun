@@ -605,6 +605,8 @@ API server command tests load a temporary SQLite configuration, run migrations, 
 
 Stats route test fixtures insert rows through the database pool abstraction and its backend-aware bind values, avoiding SQLite-only pool downcasts. The focused stats route suite passes all 7 tests with all features enabled; focused LLVM coverage measures 273/277 lines (98.56%), with the four missed source locations belonging to the executed tracing span field macro.
 
+Anycast detection tests cover successful but incomplete scan evidence: missing certificate fingerprints, cipher preferences, and supported protocols remain an uncertain result instead of a false anycast classification.
+
 PostgreSQL scan-lookup tests launch a filtered child test without the optional database URL, verifying that local runs skip the integration path cleanly while CI runs it against PostgreSQL.
 
 Rating-change tests insert fixture scans and ratings through the database pool abstraction, avoiding an unreachable SQLite-only downcast while exercising the same insert path used by the storage layer.
