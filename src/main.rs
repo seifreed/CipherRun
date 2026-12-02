@@ -458,4 +458,31 @@ mod tests {
                 .expect("STARTTLS result is valid JSON");
         assert_eq!(result["starttls_supported"], false);
     }
+
+    #[tokio::test]
+    async fn starttls_only_resolves_target_and_writes_pretty_json() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind local port");
+        let port = listener.local_addr().expect("read local port").port();
+        drop(listener);
+
+        let directory = tempfile::tempdir().expect("create output directory");
+        let output_path = directory.path().join("starttls.json");
+        let mut args = Args::default();
+        args.starttls.smtp = true;
+        args.target = Some(format!("127.0.0.1:{port}"));
+        args.network.allow_private = true;
+        args.output.json_pretty = true;
+        args.output.json = Some(output_path.clone());
+
+        let exit = run_starttls_only(&args)
+            .await
+            .expect("connection failure is represented as a scan result");
+
+        assert!(!exit.is_success());
+        let output = std::fs::read_to_string(output_path).expect("read STARTTLS JSON output");
+        assert!(output.contains("\n  \"starttls_supported\""));
+        let result: serde_json::Value =
+            serde_json::from_str(&output).expect("pretty STARTTLS result is valid JSON");
+        assert_eq!(result["starttls_supported"], false);
+    }
 }
