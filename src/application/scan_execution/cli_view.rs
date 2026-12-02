@@ -460,6 +460,28 @@ mod tests {
     }
 
     #[test]
+    fn artifact_notice_accessors_reflect_post_processing_and_artifact_context() {
+        let results = ScanResults::default();
+        let post_processing = ScanPostProcessingView {
+            compliance_report: None,
+            policy_result: None,
+            stored_scan_id: Some(456),
+            should_fail_exit: true,
+        };
+        let view = ScanCliView {
+            results: &results,
+            post_processing,
+        };
+
+        assert!(view.post_processing().should_fail_exit());
+        assert!(view.should_fail_exit());
+        assert!(view.should_render_storage_notice());
+        assert!(view.should_render_artifact_notices());
+        assert!(view.should_render_artifact_notices_for(true));
+        assert!(!view.should_render_artifact_notices_for(false));
+    }
+
+    #[test]
     fn test_should_render_post_scan_notices_for_without_storage_id_requires_artifacts_context() {
         let results = ScanResults::default();
         let post_processing = ScanPostProcessingView {
