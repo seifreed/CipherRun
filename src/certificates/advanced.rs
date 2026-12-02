@@ -1295,6 +1295,25 @@ mod tests {
     }
 
     #[test]
+    fn delegated_credential_signature_schemes_select_supported_digests() {
+        for scheme in [
+            0x0401, 0x0403, 0x0804, 0x0809, 0x0501, 0x0503, 0x0805, 0x080a, 0x0601, 0x0603, 0x0806,
+            0x080b,
+        ] {
+            assert!(
+                digest_for_signature_scheme(scheme).is_some(),
+                "{scheme:#06x}"
+            );
+        }
+        for scheme in [0x0000, 0x0807, 0xffff] {
+            assert!(
+                digest_for_signature_scheme(scheme).is_none(),
+                "{scheme:#06x}"
+            );
+        }
+    }
+
+    #[test]
     fn handshake_parser_rejects_truncated_records_and_messages() {
         for (input, expected) in [
             (&[22, 3, 3, 0, 1][..], "TLS record is truncated"),
