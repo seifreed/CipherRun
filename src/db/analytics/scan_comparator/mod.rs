@@ -564,4 +564,105 @@ mod tests {
             .await
             .expect("test schema should be removed");
     }
+
+    #[cfg(feature = "db-postgres")]
+    #[test]
+    fn postgres_vulnerability_comparison_skips_without_database_configuration() {
+        let status = std::process::Command::new(
+            std::env::current_exe().expect("test executable path should be available"),
+        )
+        .args([
+            "--exact",
+            "db::analytics::scan_comparator::tests::compare_vulnerabilities_reads_postgres_and_preserves_query_errors",
+        ])
+        .env_remove("CIPHERRUN_TEST_POSTGRES_URL")
+        .status()
+        .expect("test subprocess should start");
+
+        assert!(
+            status.success(),
+            "PostgreSQL vulnerability comparison test should skip without its URL"
+        );
+    }
+
+    #[cfg(feature = "db-postgres")]
+    #[tokio::test]
+    async fn compare_vulnerabilities_reads_postgres_and_preserves_query_errors() {
+        use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+        use std::str::FromStr;
+
+        let Ok(url) = std::env::var("CIPHERRUN_TEST_POSTGRES_URL") else {
+            return;
+        };
+        let admin = PgPoolOptions::new()
+            .connect_with(PgConnectOptions::from_str(&url).expect("test URL should be valid"))
+            .await
+            .expect("test PostgreSQL should accept connections");
+        let schema = format!("cipherrun_vuln_compare_{}", uuid::Uuid::new_v4().simple());
+        sqlx::query(&format!("CREATE SCHEMA {schema}"))
+            .execute(&admin)
+            .await
+            .expect("test schema should be created");
+
+        let options = PgConnectOptions::from_str(&url)
+            .expect("test URL should be valid")
+            .options([("search_path", schema.as_str())]);
+        let pool = PgPoolOptions::new()
+            .connect_with(options)
+            .await
+            .expect("test PostgreSQL schema should accept connections");
+        sqlx::query(
+            "CREATE TABLE vulnerabilities (
+                vuln_id BIGSERIAL PRIMARY KEY,
+                scan_id BIGINT NOT NULL,
+                vulnerability_type TEXT NOT NULL,
+                severity TEXT NOT NULL,
+                description TEXT,
+                cve_id TEXT,
+                affected_component TEXT
+            )",
+        )
+        .execute(&pool)
+        .await
+        .expect("test vulnerabilities table should be created");
+        sqlx::query(
+            "INSERT INTO vulnerabilities (scan_id, vulnerability_type, severity) \
+             VALUES (1, 'TLS downgrade', 'high')",
+        )
+        .execute(&pool)
+        .await
+        .expect("test vulnerability should be inserted");
+
+        let database = Arc::new(CipherRunDatabase::from_pool(DatabasePool::Postgres(
+            pool.clone(),
+        )));
+        let comparator = ScanComparator::new(database);
+        let diff = comparator
+            .compare_vulnerabilities(1, 2)
+            .await
+            .expect("PostgreSQL vulnerability comparison should succeed");
+        assert_eq!(diff.resolved.len(), 1);
+        assert!(diff.new.is_empty());
+
+        sqlx::query("DROP TABLE vulnerabilities")
+            .execute(&pool)
+            .await
+            .expect("test should remove the vulnerabilities table");
+        let error = match comparator.compare_vulnerabilities(1, 2).await {
+            Ok(_) => panic!("a missing PostgreSQL vulnerabilities table should fail lookup"),
+            Err(error) => error,
+        };
+        assert!(
+            error
+                .to_string()
+                .contains("Failed to fetch vulnerabilities")
+        );
+
+        drop(comparator);
+        drop(pool);
+        sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+            .execute(&admin)
+            .await
+            .expect("test schema should be removed");
+    }
 }

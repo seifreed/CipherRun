@@ -609,6 +609,8 @@ Mass-scan command tests also exercise serial and parallel error reporting and ve
 
 Certificate monitor tests verify CT discovery from allowlisted SANs when the certificate has no common name, including normalization of suffix and DNS-name casing and rejection of an IP SAN.
 
+Scan comparison tests exercise vulnerability fetch success and safe database error mapping through the PostgreSQL backend using an isolated temporary schema.
+
 Windows TCP tests drain complete TLS request records before fixture shutdown, and the Winshock malformed-handshake fixture keeps its socket open until the client consumes the TLS alert. This avoids reset timing hiding the expected classification.
 
 Linux CI run 46862339198 for commit `5571eaec` measured 92.83767578763764% workspace line coverage (119,224/128,422) and passed the 92.81% gate. A focused LLVM run measured `src/error.rs` at 100% (308/308) with its 24 focused tests; the workspace gate is raised to 92.83% based on that CI artifact.
