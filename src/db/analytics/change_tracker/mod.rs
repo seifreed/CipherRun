@@ -698,6 +698,34 @@ mod tests {
         assert!(report.find("a-first").unwrap() < report.find("z-last").unwrap());
     }
 
+    #[test]
+    fn change_event_sorting_uses_optional_value_tie_breakers() {
+        let timestamp = Utc::now();
+        let event = |previous_value, current_value| ChangeEvent {
+            change_type: ChangeType::Rating,
+            severity: ChangeSeverity::Info,
+            description: "same event".to_string(),
+            previous_value,
+            current_value,
+            timestamp,
+        };
+
+        assert_eq!(
+            compare_change_events(
+                &event(Some("a".to_string()), None),
+                &event(Some("b".to_string()), None)
+            ),
+            Ordering::Less
+        );
+        assert_eq!(
+            compare_change_events(
+                &event(Some("same".to_string()), Some("a".to_string())),
+                &event(Some("same".to_string()), Some("b".to_string()))
+            ),
+            Ordering::Less
+        );
+    }
+
     #[tokio::test]
     async fn detect_changes_compares_scan_history_and_reports_protocol_transitions() {
         let db = setup_db("change-tracker-history").await;
@@ -754,6 +782,27 @@ mod tests {
             .await
             .expect_err("comparison with a missing scan should fail");
         assert!(error.to_string().contains("One or both scans not found"));
+    }
+
+    #[tokio::test]
+    async fn database_change_sources_preserve_sqlite_query_failures() {
+        let db = setup_db("change-tracker-query-errors").await;
+        let tracker = ChangeTracker::new(db.clone());
+
+        for table in ["protocols", "cipher_suites", "ratings", "vulnerabilities"] {
+            db.pool()
+                .execute(&format!("DROP TABLE {table}"), Vec::new())
+                .await
+                .expect("test should remove a change-source table");
+            let error = match table {
+                "protocols" => tracker.get_protocols(1).await.unwrap_err(),
+                "cipher_suites" => tracker.get_ciphers(1).await.unwrap_err(),
+                "ratings" => tracker.get_ratings(1).await.unwrap_err(),
+                "vulnerabilities" => tracker.get_vulnerabilities(1).await.unwrap_err(),
+                _ => unreachable!(),
+            };
+            assert!(error.to_string().contains("Failed to fetch"));
+        }
     }
 
     #[cfg(feature = "db-postgres")]
