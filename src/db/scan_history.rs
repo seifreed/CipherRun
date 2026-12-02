@@ -233,7 +233,7 @@ fn normalize_scan_id(id: i64) -> crate::Result<u64> {
             id
         )));
     }
-    u64::try_from(id).map_err(|e| scan_history_field_error("scan_id", e))
+    Ok(id as u64)
 }
 
 fn normalize_score(score: i32) -> crate::Result<u8> {
@@ -243,7 +243,7 @@ fn normalize_score(score: i32) -> crate::Result<u8> {
             score
         )));
     }
-    u8::try_from(score).map_err(|e| scan_history_field_error("overall_score", e))
+    Ok(score as u8)
 }
 
 fn normalize_duration(duration_ms: i64) -> crate::Result<u64> {
@@ -253,7 +253,7 @@ fn normalize_duration(duration_ms: i64) -> crate::Result<u64> {
             duration_ms
         )));
     }
-    u64::try_from(duration_ms).map_err(|e| scan_history_field_error("scan_duration_ms", e))
+    Ok(duration_ms as u64)
 }
 
 fn collect_page<T, F>(
@@ -337,6 +337,20 @@ fn scan_history_entry_from_sqlite_row(row: SqliteRow) -> crate::Result<ScanHisto
 mod tests {
     use super::*;
     use crate::db::{DatabaseConfig, DatabasePool, run_migrations};
+
+    #[test]
+    fn normalize_numeric_fields_accepts_valid_type_boundaries() {
+        assert_eq!(
+            normalize_scan_id(i64::MAX).unwrap(),
+            9_223_372_036_854_775_807
+        );
+        assert_eq!(normalize_score(0).unwrap(), 0);
+        assert_eq!(normalize_score(100).unwrap(), 100);
+        assert_eq!(
+            normalize_duration(i64::MAX).unwrap(),
+            9_223_372_036_854_775_807
+        );
+    }
 
     async fn sqlite_pool() -> DatabasePool {
         let config = DatabaseConfig::sqlite(std::path::PathBuf::from(":memory:"));
