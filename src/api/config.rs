@@ -1052,6 +1052,23 @@ mod tests {
     }
 
     #[test]
+    fn test_create_example_removes_token_when_config_path_cannot_be_opened() {
+        let dir = tempfile::tempdir().expect("tempdir should be created");
+        let config_path = dir.path().join("api.toml");
+        let token_path = config_path.with_extension("token");
+        std::fs::create_dir(&config_path).expect("config path should be occupied by a directory");
+
+        ApiConfig::create_example(&config_path)
+            .expect_err("opening a directory as the config file should fail");
+
+        assert!(config_path.is_dir());
+        assert!(
+            !token_path.exists(),
+            "partial bootstrap token must be removed"
+        );
+    }
+
+    #[test]
     fn test_create_example_write_failures_drop_handles_and_remove_partial_files() {
         use std::io::{self, Write};
 
