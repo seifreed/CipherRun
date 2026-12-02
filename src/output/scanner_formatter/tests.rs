@@ -814,6 +814,112 @@ fn test_display_sections_smoke() {
         formatter.display_certificate_results(&cert_result);
     }
 
+    let revocation = cert_result
+        .revocation
+        .as_mut()
+        .expect("revocation fixture should exist");
+    revocation.status = RevocationStatus::Good;
+    revocation.method = RevocationMethod::OCSP;
+    revocation.must_staple = true;
+    revocation.ocsp_stapling_details = Some(crate::certificates::revocation::OcspStaplingResult {
+        stapling_supported: true,
+        stapled_response_present: false,
+        stapled_response_valid: Some(true),
+        details: "not present".to_string(),
+    });
+    formatter.display_certificate_results(&cert_result);
+    cert_result
+        .revocation
+        .as_mut()
+        .expect("revocation fixture should exist")
+        .ocsp_stapling_details = None;
+    formatter.display_certificate_results(&cert_result);
+
+    let mut minimal_args = Args::default();
+    minimal_args.scan.show_certificates = true;
+    minimal_args.scan.ocsp = true;
+    minimal_args.output.warnings = Some("off".to_string());
+    let minimal_formatter = ScannerFormatter::new(&minimal_args);
+    let mut minimal_result = crate::scanner::CertificateAnalysisResult {
+        chain: CertificateChain {
+            certificates: vec![CertificateInfo::default()],
+            chain_length: 1,
+            chain_size_bytes: 0,
+        },
+        validation: ValidationResult {
+            valid: true,
+            issues: Vec::new(),
+            trust_chain_valid: true,
+            hostname_match: true,
+            not_expired: true,
+            signature_valid: true,
+            trusted_ca: None,
+            platform_trust: None,
+        },
+        revocation: None,
+    };
+    minimal_formatter.display_certificate_results(&minimal_result);
+
+    minimal_result.chain.certificates.clear();
+    minimal_result.chain.chain_length = 0;
+    minimal_formatter.display_certificate_results(&minimal_result);
+
+    let ca_args = Args::default();
+    let ca_formatter = ScannerFormatter::new(&ca_args);
+    ca_formatter.display_certificate_results(&crate::scanner::CertificateAnalysisResult {
+        chain: CertificateChain {
+            certificates: vec![CertificateInfo {
+                subject: "CN=Root".to_string(),
+                issuer: "CN=Root".to_string(),
+                is_ca: true,
+                debian_weak_key: Some(false),
+                ..Default::default()
+            }],
+            chain_length: 1,
+            chain_size_bytes: 0,
+        },
+        validation: ValidationResult {
+            valid: true,
+            issues: Vec::new(),
+            trust_chain_valid: true,
+            hostname_match: true,
+            not_expired: true,
+            signature_valid: true,
+            trusted_ca: None,
+            platform_trust: None,
+        },
+        revocation: None,
+    });
+
+    minimal_formatter.display_platform_trust_breakdown(&TrustValidationResult {
+        platform_status: BTreeMap::new(),
+        overall_trusted: true,
+        trusted_count: 2,
+        total_platforms: 2,
+        per_certificate: Vec::new(),
+    });
+    minimal_formatter.display_platform_trust_breakdown(&TrustValidationResult {
+        platform_status: BTreeMap::from([(
+            TrustStore::Windows,
+            PlatformTrustStatus {
+                platform: TrustStore::Windows,
+                trusted: false,
+                trusted_root: None,
+                message: "not trusted".to_string(),
+                details: ValidationDetails {
+                    chain_verified: false,
+                    root_in_store: false,
+                    signatures_valid: false,
+                    trust_anchor: None,
+                },
+            },
+        )]),
+        overall_trusted: false,
+        trusted_count: 0,
+        total_platforms: 1,
+        per_certificate: Vec::new(),
+    });
+
     let protocol_results = vec![
         ProtocolTestResult {
             protocol: Protocol::TLS12,

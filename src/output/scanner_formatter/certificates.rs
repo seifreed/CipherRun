@@ -148,11 +148,7 @@ impl<'a> ScannerFormatter<'a> {
             println!("     Valid From: {}", cert.not_before);
             println!("     Valid To:   {}", cert.not_after);
             for line in certificate_key_info_lines(cert) {
-                if let Some(stripped) = line.strip_prefix("  ") {
-                    println!("     {}", stripped);
-                } else {
-                    println!("     {}", line);
-                }
+                println!("     {}", line.trim_start());
             }
             println!("     Signature:  {}", cert.signature_algorithm);
         }

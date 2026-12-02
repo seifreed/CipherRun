@@ -601,7 +601,7 @@ At the current source revision, a full-workspace run with all features, targets,
 
 Cipher probe tests exercise clean peer closure, truncated TLS record headers, oversized record rejection, and the public single-cipher success path using local TCP fixtures.
 
-The certificate formatter fixture now exercises certificate transparency and expiry output, per-certificate trust, trusted and untrusted platform states, OCSP stapling details, and OCSP/CRL/none revocation methods across all revocation statuses. Its focused LLVM run measured 248/284 source lines (87.32%); remaining uncovered lines are reported in the full workspace CI artifact.
+The certificate formatter tests exercise certificate transparency and expiry output, per-certificate trust, empty and complete chains, trusted and untrusted platform states, OCSP stapling details, and OCSP/CRL/none revocation methods across all revocation statuses. Use the full workspace CI artifact for aggregate coverage; a single-test focused report is not representative of the file's overall coverage.
 
 Windows TCP tests now drain complete TLS request records before the fixture closes, so unread ClientHello or malformed ClientKeyExchange data cannot reset the connection and hide the expected TLS alert.
 
