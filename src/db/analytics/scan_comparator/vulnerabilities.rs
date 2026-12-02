@@ -109,12 +109,8 @@ impl ScanComparator {
                     continue;
                 }
 
-                if let Some(used) = old_used.get_mut(candidate.old_index) {
-                    *used = true;
-                }
-                if let Some(used) = new_used.get_mut(candidate.new_index) {
-                    *used = true;
-                }
+                old_used[candidate.old_index] = true;
+                new_used[candidate.new_index] = true;
 
                 if vulnerability_record_changed(candidate.old, candidate.new) {
                     changed.push(to_vuln_info(candidate.new));

@@ -463,6 +463,28 @@ mod tests {
         assert!(error.to_string().contains("Failed to fetch scan"));
     }
 
+    #[tokio::test]
+    async fn compare_vulnerabilities_preserves_sqlite_query_errors() {
+        let database = CipherRunDatabase::new(&DatabaseConfig::sqlite(PathBuf::from(":memory:")))
+            .await
+            .expect("in-memory SQLite database should initialize");
+        database
+            .pool()
+            .execute("DROP TABLE vulnerabilities", Vec::new())
+            .await
+            .expect("test should remove the vulnerabilities table");
+
+        let error = ScanComparator::new(Arc::new(database))
+            .compare_vulnerabilities(1, 2)
+            .await
+            .expect_err("missing vulnerabilities table should fail the comparison");
+        assert!(
+            error
+                .to_string()
+                .contains("Failed to fetch vulnerabilities")
+        );
+    }
+
     #[cfg(feature = "db-postgres")]
     #[test]
     fn postgres_scan_lookup_test_skips_without_database_configuration() {
