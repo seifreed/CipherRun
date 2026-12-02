@@ -89,10 +89,7 @@ impl<'a> ScanPresenter<'a> {
         }
 
         let notices = ScanNoticePresenter::new();
-
-        if let Some(scan_id) = cli_view.stored_scan_id_for_artifact_notices() {
-            notices.render_storage_notice(Some(scan_id));
-        }
+        notices.render_storage_notice(cli_view.stored_scan_id_for_artifact_notices());
 
         if cli_view.should_render_post_scan_export_spacing(artifacts.export_outcome.exported()) {
             notices.render_export_spacing(true);

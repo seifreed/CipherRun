@@ -882,5 +882,5 @@ Certificate persistence now also has a deterministic SQLite race fixture: a `BEF
 
 WebSocket progress serialization no longer catches a serialization error that cannot occur for `ProgressMessage`'s `String`, integer, and `DateTime` fields. Existing progress-stream tests pass (10 unit tests and 5 integration tests); the full workspace run passes at 93.289531% (121,115/129,827).
 
-Scan presentation tests also cover the stored-results notice when no export is produced, ensuring export-only spacing is omitted. The new focused test passes, and the full local all-workspace/all-features/all-targets run passes with 4,290 main-crate tests at 93.290922% line coverage (121,128/129,839). CI for this change is running.
+Scan presentation tests also cover the stored-results notice when no export is produced, ensuring export-only spacing is omitted. The presenter now passes the optional stored scan ID directly to the notice renderer after its presence gate, removing a redundant branch. The new focused test passes, and the full local all-workspace/all-features/all-targets run before this simplification passed with 4,290 main-crate tests at 93.290922% line coverage (121,128/129,839). CI for this change is running.
 
