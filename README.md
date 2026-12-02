@@ -603,6 +603,8 @@ Cipher probe tests exercise clean peer closure, truncated TLS record headers, ov
 
 The certificate formatter tests exercise certificate transparency and expiry output, per-certificate trust, empty and complete chains, trusted and untrusted platform states, OCSP stapling details, and OCSP/CRL/none revocation methods across all revocation statuses. The 35-test formatter suite measures `src/output/scanner_formatter/certificates.rs` at 282/282 lines (100%) with LLVM.
 
+Mass-scan command tests also exercise serial and parallel error reporting and verify that failed per-target results are written to compact and pretty JSON exports.
+
 Windows TCP tests now drain complete TLS request records before the fixture closes, so unread ClientHello or malformed ClientKeyExchange data cannot reset the connection and hide the expected TLS alert.
 
 Linux CI run 46862339198 for commit `5571eaec` measured 92.83767578763764% workspace line coverage (119,224/128,422) and passed the 92.81% gate. A focused LLVM run measured `src/error.rs` at 100% (308/308) with its 24 focused tests; the workspace gate is raised to 92.83% based on that CI artifact.

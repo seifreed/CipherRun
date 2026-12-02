@@ -386,6 +386,47 @@ mod tests {
         assert!(format!("{err}").contains("requires --file, --asn, or --cidr"));
     }
 
+    #[tokio::test]
+    async fn test_execute_exports_failed_targets_as_json_in_serial_and_parallel_modes() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let targets_path = directory.path().join("targets.txt");
+        std::fs::write(&targets_path, "https://example.test/path\n")
+            .expect("target file should be written");
+
+        for (parallel, pretty) in [(false, false), (true, true)] {
+            let json_path = directory.path().join(format!("mass-scan-{parallel}.json"));
+            let mut args = Args {
+                input_file: Some(targets_path.clone()),
+                ..Default::default()
+            };
+            args.network.parallel = parallel;
+            args.output.json = Some(json_path.clone());
+            args.output.json_pretty = pretty;
+            args.output.quiet = true;
+
+            let exit = MassScanCommand::new(args)
+                .execute()
+                .await
+                .expect("per-target errors should be reported in the result list");
+            assert!(!exit.is_success());
+
+            let json: serde_json::Value = serde_json::from_slice(
+                &std::fs::read(&json_path).expect("JSON export should be written"),
+            )
+            .expect("JSON export should be valid");
+            assert_eq!(json["scan_type"], "mass_scan");
+            assert_eq!(json["total_targets"], 1);
+            assert_eq!(json["successful_scans"], 0);
+            assert_eq!(json["failed_scans"], 1);
+            assert_eq!(json["results"][0]["success"], false);
+            assert!(
+                json["results"][0]["error"]
+                    .as_str()
+                    .is_some_and(|s| !s.is_empty())
+            );
+        }
+    }
+
     #[test]
     fn test_format_ip_target_brackets_ipv6_only() {
         let v4: IpAddr = "192.0.2.7".parse().expect("valid v4");
