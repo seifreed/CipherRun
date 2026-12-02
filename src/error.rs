@@ -540,18 +540,11 @@ mod tests {
         assert!(tls_err.to_string().contains("UTF-8 string error"));
     }
 
-    // Virtual time (start_paused) makes the timeout deterministic: tokio advances
-    // to the 1ms timeout deadline before the 10ms inner sleep completes. Under real
-    // time, CPU starvation could let the first poll happen after both deadlines, so
-    // the inner sleep would already be Ready and the timeout would NOT elapse.
     #[tokio::test(start_paused = true)]
     async fn test_timeout_conversion_to_timeout() {
-        let result = tokio::time::timeout(Duration::from_millis(1), async {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        })
-        .await;
-
-        let err = result.expect_err("timeout should occur");
+        let err = tokio::time::timeout(Duration::from_millis(1), std::future::pending::<()>())
+            .await
+            .expect_err("timeout should occur");
         let tls_err: TlsError = err.into();
         assert!(matches!(tls_err, TlsError::Timeout { .. }));
     }
@@ -568,5 +561,74 @@ mod tests {
             duration: Some(Duration::from_secs(5)),
         };
         assert_eq!(err.to_string(), "Operation timed out after 5s");
+    }
+
+    #[test]
+    fn handshake_error_conversion_preserves_diagnostic_context() {
+        let error: TlsError =
+            openssl::ssl::HandshakeError::<()>::SetupFailure(openssl::error::ErrorStack::get())
+                .into();
+
+        assert_eq!(error.observability_code(), "invalid_handshake");
+        assert!(error.to_string().contains("SSL handshake error"));
+    }
+
+    #[tokio::test]
+    async fn task_join_error_conversion_preserves_diagnostic_context() {
+        let task = tokio::spawn(std::future::pending::<()>());
+        task.abort();
+        let error: TlsError = task.await.unwrap_err().into();
+
+        assert_eq!(error.observability_code(), "io_error");
+        assert!(error.to_string().contains("Task join error"));
+    }
+
+    #[test]
+    fn csv_into_inner_error_conversion_preserves_io_failure() {
+        #[derive(Debug)]
+        struct FailingWriter;
+
+        impl io::Write for FailingWriter {
+            fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+                Ok(buffer.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Err(io::Error::other("fixture flush failure"))
+            }
+        }
+
+        let mut writer = csv::Writer::from_writer(FailingWriter);
+        writer
+            .write_record(["buffered until finish"])
+            .expect("record should be buffered before final flush");
+        let error: TlsError = writer.into_inner().unwrap_err().into();
+
+        assert_eq!(error.observability_code(), "io_error");
+        assert!(error.to_string().contains("CSV writer error"));
+    }
+
+    #[test]
+    fn simple_error_conversions_add_context() {
+        let csv_error: TlsError = csv::Error::from(io::Error::other("fixture CSV failure")).into();
+        let template_error: TlsError = handlebars::Handlebars::new()
+            .render_template("{{#if}}", &serde_json::Value::Null)
+            .unwrap_err()
+            .into();
+        let toml_de_error: TlsError = toml::from_str::<toml::Value>("value = [")
+            .unwrap_err()
+            .into();
+        let toml_ser_error: TlsError = toml::to_string(&42).unwrap_err().into();
+
+        for (error, expected_prefix) in [
+            (csv_error, "CSV error:"),
+            (template_error, "Template render error:"),
+            (toml_de_error, "TOML deserialization error:"),
+            (toml_ser_error, "TOML serialization error:"),
+        ] {
+            assert!(
+                matches!(error, TlsError::Other(message) if message.starts_with(expected_prefix))
+            );
+        }
     }
 }

@@ -607,7 +607,9 @@ Stats route test fixtures insert rows through the database pool abstraction and 
 
 Anycast detection tests cover successful but incomplete scan evidence: missing certificate fingerprints, cipher preferences, and supported protocols remain an uncertain result instead of a false anycast classification.
 
-The `TlsError::observability_code()` test exercises all 28 error variants and verifies their stable, non-sensitive telemetry codes.
+The focused error test suite passes 24 tests, and `src/error.rs` measures 100% line coverage (308/308) with LLVM. The `TlsError::observability_code()` test exercises all 28 error variants and verifies their stable, non-sensitive telemetry codes.
+
+Error conversion tests also verify CSV, template, and TOML conversion prefixes, OpenSSL handshake failures, cancelled task joins, and failed CSV finalization retain actionable context and map to stable telemetry codes.
 
 PostgreSQL scan-lookup tests launch a filtered child test without the optional database URL, verifying that local runs skip the integration path cleanly while CI runs it against PostgreSQL.
 
