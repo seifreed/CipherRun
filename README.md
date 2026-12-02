@@ -584,7 +584,7 @@ cargo tree --all-features --target all --locked -e features -i rsa -q
 cargo audit --ignore RUSTSEC-2023-0071
 cargo deny check
 cargo +nightly udeps
-cargo llvm-cov --workspace --all-features --all-targets --locked --fail-under-lines 93.29 --summary-only
+cargo llvm-cov --workspace --all-features --all-targets --locked --fail-under-lines 93.40 --summary-only
 cargo bench
 cargo fuzz list
 cargo fuzz build parsed_input
@@ -910,6 +910,8 @@ Certificate insert race tests now cover both recovery of a concurrently created 
 
 XML report coverage now includes OCSP stapling details when the response is absent and when its validity is known, including the optional validity element. The full all-workspace/all-features/all-targets run passes with 4,298 main-crate tests (4,287 passed, 11 ignored) and 18 CLI integration tests at 93.405395% line coverage (121,583/130,167); `src/output/xml.rs` measures 96.49% (549/569). Its remaining reported lines are branch-closing source locations even though the corresponding branch bodies are exercised; the line-level report therefore does not justify a full-coverage claim for that file. Linux CI coverage for this source is pending.
 
-Policy result coverage now verifies that warning and informational findings are counted and rendered without making the policy fail. The full all-workspace/all-features/all-targets run passes with 4,299 main-crate tests (4,288 passed, 11 ignored) and 18 CLI integration tests at 93.409986% line coverage (121,617/130,197); `src/policy/mod.rs` measures 98.12% (313/319). `cargo clippy --workspace --all-features --all-targets --locked -- -D warnings` and `cargo fmt --all --check` pass. The run for this change is queued in Linux CI; the Rust CI floor remains 93.34% until Linux produces coverage evidence for a higher gate.
+Policy result coverage now verifies that warning and informational findings are counted and rendered without making the policy fail. The full all-workspace/all-features/all-targets run passes with 4,299 main-crate tests (4,288 passed, 11 ignored) and 18 CLI integration tests at 93.409986% line coverage (121,617/130,197); `src/policy/mod.rs` measures 98.12% (313/319). `cargo clippy --workspace --all-features --all-targets --locked -- -D warnings` and `cargo fmt --all --check` pass. At this commit the Rust CI floor was 93.34%, pending the next Linux coverage artifact.
 
-Cipher probe tests now exercise aggregation of supported, rejected, and inconclusive suite results, plus the no-address path that must remain inconclusive. The full all-workspace/all-features/all-targets run passes with 4,301 main-crate tests (4,290 passed, 11 ignored) and 18 CLI integration tests at 93.413891% line coverage (121,680/130,259); `src/vulnerabilities/cipher_probe.rs` measures 97.34% (402/413). Clippy and formatting checks pass. Linux CI coverage for this source is pending; the 93.34% floor remains unchanged until CI verifies a higher threshold.
+Cipher probe tests now exercise aggregation of supported, rejected, and inconclusive suite results, plus the no-address path that must remain inconclusive. The full all-workspace/all-features/all-targets run passes with 4,301 main-crate tests (4,290 passed, 11 ignored) and 18 CLI integration tests at 93.413891% line coverage (121,680/130,259); `src/vulnerabilities/cipher_probe.rs` measures 97.34% (402/413). Clippy and formatting checks pass. Linux CI coverage for this commit is pending; the later 93.40% floor is based on the verified Linux artifact documented below.
+
+Linux CI run `46993800848` measured 93.405893% Rust workspace line coverage (121,607/130,192) for commit `3004e813`, and its Ubuntu/PostgreSQL build, tests, and coverage job passed. Based on that artifact, the CI minimum is now 93.40%; that run enforced the prior 93.34% gate. Coverage for the later cipher-probe tests is pending in CI run `46997709664`.
