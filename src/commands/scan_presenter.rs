@@ -58,9 +58,7 @@ impl<'a> ScanPresenter<'a> {
         if self.args.output.quiet {
             return;
         }
-        if cli_view.should_render_results() {
-            ScanResultsPresenter::new(self.args).render(cli_view);
-        }
+        ScanResultsPresenter::new(self.args).render(cli_view);
     }
 
     fn render_post_processing(&self, cli_view: &ScanCliView<'_>) -> Result<CommandExit> {

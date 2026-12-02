@@ -886,3 +886,5 @@ Scan CLI tests cover the stored-results notice when no export is produced, `--st
 
 Worker retention validation now has a SQLite-backed test for values outside Chrono's supported range, including confirmation that migrations ran before queue setup failed. The full local all-workspace/all-features/all-targets LLVM run passes with 4,292 main-crate tests and 18 `main_cli` integration tests at 93.335539% line coverage (121,297/129,958); `src/commands/worker.rs` measures 95.39% (290/304). Network-dependent integration suites remain ignored by their existing annotations.
 
+`ScanPresenter` no longer checks a render predicate that is defined as the union of detailed results and summary-only results; non-quiet presentation always renders one of those views. Its eight focused tests pass, and the full local workspace run passes at 93.335437% (121,295/129,956); `src/commands/scan_presenter.rs` now measures 100% line coverage (204/204).
+
