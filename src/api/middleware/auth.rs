@@ -525,6 +525,15 @@ mod tests {
             StatusCode::BAD_REQUEST
         );
 
+        for uri in ["/protected?api_key=%FF", "/protected?ticket=%FF"] {
+            let malformed_query = HttpRequest::builder().uri(uri).body(Body::empty()).unwrap();
+            assert_eq!(
+                send_auth_request(&app, malformed_query).await,
+                StatusCode::BAD_REQUEST,
+                "malformed credential query should be rejected: {uri}"
+            );
+        }
+
         let conflicting_headers = HttpRequest::builder()
             .uri("/protected")
             .header("X-API-Key", "valid-key")
