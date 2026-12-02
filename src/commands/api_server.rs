@@ -82,10 +82,9 @@ impl ApiServerCommand {
         let pool = crate::db::DatabasePool::new(&config.database).await?;
         crate::db::run_migrations(&pool).await?;
 
-        info!(
-            event_name = "api_server.persistence.enabled",
-            "API server database persistence enabled"
-        );
+        let event_name = "api_server.persistence.enabled";
+        let message = "API server database persistence enabled";
+        info!(event_name, "{message}");
 
         Ok(Some(std::sync::Arc::new(pool)))
     }
@@ -240,10 +239,13 @@ active = true
             .lines()
             .map(|line| serde_json::from_str(line).expect("log event should be valid JSON"))
             .collect();
-        assert!(
-            events
-                .iter()
-                .any(|event| { event["fields"]["event_name"] == "api_server.persistence.enabled" })
+        let event = events
+            .iter()
+            .find(|event| event["fields"]["event_name"] == "api_server.persistence.enabled")
+            .expect("persistence startup event should be captured");
+        assert_eq!(
+            event["fields"]["message"],
+            "API server database persistence enabled"
         );
     }
 
