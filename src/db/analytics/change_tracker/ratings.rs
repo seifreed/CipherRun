@@ -320,4 +320,30 @@ mod tests {
         assert_eq!(overall.previous_value.as_deref(), Some("A (95)"));
         assert_eq!(overall.current_value.as_deref(), Some("B (85)"));
     }
+
+    #[tokio::test]
+    async fn detect_rating_changes_marks_improved_overall_score_as_low_severity() {
+        let db = CipherRunDatabase::new(&DatabaseConfig::sqlite(PathBuf::from(":memory:")))
+            .await
+            .unwrap();
+        let tracker = ChangeTracker::new(Arc::new(db));
+        let mut old_scan = ScanRecord::new("ratings.example".to_string(), 443);
+        old_scan.scan_id = Some(1);
+        old_scan.overall_grade = Some("B".to_string());
+        old_scan.overall_score = Some(85);
+        let mut new_scan = ScanRecord::new("ratings.example".to_string(), 443);
+        new_scan.scan_id = Some(2);
+        new_scan.overall_grade = Some("A".to_string());
+        new_scan.overall_score = Some(95);
+
+        let changes = tracker
+            .detect_rating_changes(&old_scan, &new_scan, Utc::now())
+            .await
+            .unwrap();
+
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].severity, ChangeSeverity::Low);
+        assert_eq!(changes[0].previous_value.as_deref(), Some("B (85)"));
+        assert_eq!(changes[0].current_value.as_deref(), Some("A (95)"));
+    }
 }

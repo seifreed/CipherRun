@@ -842,3 +842,5 @@ API TLS configuration tests also reject a PEM client CA whose DER bytes are inva
 
 The API TLS listener has a loopback test proving it logs and rejects a malformed handshake, then accepts a trusted TLS client.
 
+Rating-change coverage now verifies that an improved overall score produces a low-severity change. The latest local macOS LLVM run passed the all-workspace/all-target suite and measured 93.144668677% line coverage (120,464/129,330); `src/db/analytics/change_tracker/ratings.rs` measured 99.275362319% (274/276).
+
