@@ -282,6 +282,63 @@ mod tests {
     }
 
     #[test]
+    fn finding_confidence_and_evidence_cover_each_detection_method() {
+        let cases = [
+            (
+                VulnerabilityType::EarlyDataReplay,
+                FindingConfidence::Medium,
+                "Configuration exposure does not prove practical exploitability.",
+                false,
+            ),
+            (
+                VulnerabilityType::LUCKY13,
+                FindingConfidence::Medium,
+                "Remote timing analysis is sensitive to latency and network jitter.",
+                false,
+            ),
+            (
+                VulnerabilityType::BREACH,
+                FindingConfidence::Medium,
+                "Observed prerequisites do not demonstrate practical exploitability.",
+                false,
+            ),
+            (
+                VulnerabilityType::GREASE,
+                FindingConfidence::High,
+                "Negotiated support does not identify the server implementation.",
+                false,
+            ),
+        ];
+
+        for (vuln_type, confidence, limitation, potentially_intrusive) in cases {
+            let result = VulnerabilityResult {
+                vuln_type,
+                vulnerable: vuln_type != VulnerabilityType::GREASE,
+                inconclusive: false,
+                details: "observed by test".to_string(),
+                cve: Some("CVE-2026-0001".to_string()),
+                cwe: Some("CWE-9999".to_string()),
+                severity: Severity::High,
+            };
+
+            assert_eq!(result.confidence(), confidence);
+            let evidence = result.evidence();
+            assert_eq!(evidence.limitations, [limitation]);
+            assert_eq!(evidence.potentially_intrusive, potentially_intrusive);
+            assert!(
+                evidence
+                    .references
+                    .contains(&"https://nvd.nist.gov/vuln/detail/CVE-2026-0001".to_string())
+            );
+            assert!(
+                evidence
+                    .references
+                    .contains(&"https://cwe.mitre.org/data/definitions/9999.html".to_string())
+            );
+        }
+    }
+
+    #[test]
     fn test_severity_display_info() {
         let display = Severity::Info.colored_display().to_string();
         assert!(display.contains("INFO"));

@@ -888,3 +888,5 @@ Worker retention validation now has a SQLite-backed test for values outside Chro
 
 `ScanPresenter` no longer checks a render predicate that is defined as the union of detailed results and summary-only results; non-quiet presentation always renders one of those views. Its eight focused tests pass, and the full local workspace run passes at 93.335437% (121,295/129,956); `src/commands/scan_presenter.rs` now measures 100% line coverage (204/204).
 
+Finding evidence tests now cover configuration-inference, timing-analysis, heuristic, protocol-negotiation, and not-applicable results, including their confidence, limitations, intrusion flag, and CVE/CWE references. The full local workspace run passes with 4,293 main-crate tests and 18 `main_cli` integration tests at 93.343384% (121,352/130,006); network-dependent integration suites remain ignored by their existing annotations.
+
