@@ -199,10 +199,12 @@ mod tests {
                 ..Default::default()
             },
             ComplianceArgs {
+                format: "terminal".to_string(),
                 policy_format: "xml".to_string(),
                 ..Default::default()
             },
             ComplianceArgs {
+                format: "terminal".to_string(),
                 severity: Some("info".to_string()),
                 ..Default::default()
             },

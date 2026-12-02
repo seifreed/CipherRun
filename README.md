@@ -595,7 +595,7 @@ Linux CI installs `cargo-audit`, `cargo-deny`, and `cargo-semver-checks` from ch
 
 CI measures line coverage across every Rust workspace crate, feature, and target using `cargo-llvm-cov` 0.9.2.
 
-Compliance argument validation tests set a supported compliance output format before asserting that invalid policy output formats are rejected, so the policy-format validation path is reached directly.
+Compliance argument validation tests set a supported compliance output format before asserting invalid policy formats and severities, so each validation path is reached directly.
 
 Authentication middleware integration tests also send malformed percent-encoded API-key and stream-ticket queries through the protected route and verify that both fail with `400 Bad Request`.
 
