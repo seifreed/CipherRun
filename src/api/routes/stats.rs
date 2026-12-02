@@ -142,7 +142,9 @@ mod tests {
     use crate::api::middleware::AuthExtension;
     use crate::api::state::AppState;
     use crate::api::test_support::build_test_state;
-    use crate::db::{DatabaseConfig, DatabasePool, create_unique_test_db_path, run_migrations};
+    use crate::db::{
+        BindValue, DatabaseConfig, DatabasePool, create_unique_test_db_path, run_migrations,
+    };
     use axum::{extract::State, response::IntoResponse};
     use chrono::Utc;
     use std::{
@@ -199,23 +201,31 @@ mod tests {
         Arc::new(state)
     }
 
-    async fn insert_scan(pool: &DatabasePool, hostname: &str) {
+    async fn insert_scan(pool: &DatabasePool, hostname: &str, principal: Option<&str>) {
         let now = Utc::now();
-        if let DatabasePool::Sqlite(sqlite) = pool {
-            sqlx::query(
-                r#"
-                INSERT INTO scans (target_hostname, target_port, scan_timestamp)
-                VALUES (?, ?, ?)
-                "#,
+        if let Some(principal) = principal {
+            pool.execute(
+                "INSERT INTO scans (target_hostname, target_port, scan_timestamp, principal_id) VALUES ($1, $2, $3, $4)",
+                vec![
+                    BindValue::String(hostname.to_string()),
+                    BindValue::Int32(443),
+                    BindValue::DateTime(now),
+                    BindValue::String(principal.to_string()),
+                ],
             )
-            .bind(hostname)
-            .bind(443_i32)
-            .bind(now)
-            .execute(sqlite)
             .await
             .expect("test assertion should succeed");
         } else {
-            panic!("expected sqlite pool");
+            pool.execute(
+                "INSERT INTO scans (target_hostname, target_port, scan_timestamp) VALUES ($1, $2, $3)",
+                vec![
+                    BindValue::String(hostname.to_string()),
+                    BindValue::Int32(443),
+                    BindValue::DateTime(now),
+                ],
+            )
+            .await
+            .expect("test assertion should succeed");
         }
     }
 
@@ -242,9 +252,9 @@ mod tests {
         let state = build_state_with_db().await;
         let pool = state.db_pool.as_ref().unwrap().clone();
 
-        insert_scan(&pool, "alpha.example").await;
-        insert_scan(&pool, "alpha.example").await;
-        insert_scan(&pool, "beta.example").await;
+        insert_scan(&pool, "alpha.example", None).await;
+        insert_scan(&pool, "alpha.example", None).await;
+        insert_scan(&pool, "beta.example", None).await;
 
         let response = get_stats(State(state)).await.unwrap().0;
         assert!(response.top_domains.len() >= 2);
@@ -256,22 +266,8 @@ mod tests {
     async fn test_user_stats_scope_top_domains_and_counters() {
         let state = build_state_with_db().await;
         let pool = state.db_pool.as_ref().unwrap().clone();
-        let sqlite = match pool.as_ref() {
-            DatabasePool::Sqlite(sqlite) => sqlite,
-            DatabasePool::Postgres(_) => panic!("expected sqlite pool"),
-        };
-        let now = Utc::now();
         for (domain, principal) in [("owned.example", "alice"), ("other.example", "bob")] {
-            sqlx::query(
-                "INSERT INTO scans (target_hostname, target_port, scan_timestamp, principal_id) VALUES (?, ?, ?, ?)",
-            )
-            .bind(domain)
-            .bind(443_i32)
-            .bind(now)
-            .bind(principal)
-            .execute(sqlite)
-            .await
-            .expect("owned scan should insert");
+            insert_scan(&pool, domain, Some(principal)).await;
         }
         {
             let mut stats = state.stats.write().await;
