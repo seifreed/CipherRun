@@ -333,6 +333,34 @@ fn schema_subcommand_runs_through_cli_router_and_logs_completion() {
 }
 
 #[test]
+fn routed_cli_failure_emits_only_one_command_error_event() {
+    let directory = tempdir().expect("temporary directory should be created");
+    let schema_path = directory.path().join("missing").join("schema.json");
+    let output = Command::new(env!("CARGO_BIN_EXE_cipherrun"))
+        .args(["schema", "--output"])
+        .arg(schema_path)
+        .env("CIPHERRUN_LOG_FORMAT", "json")
+        .env("RUST_LOG", "info")
+        .output()
+        .expect("CLI should execute the schema subcommand");
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr).expect("diagnostics should be UTF-8");
+    let events = stderr
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("event should be JSON"))
+        .collect::<Vec<_>>();
+    let failures = events
+        .iter()
+        .filter(|event| event["fields"]["event_name"] == "cli.command.failed")
+        .collect::<Vec<_>>();
+    assert_eq!(failures.len(), 1, "{stderr}");
+    assert_eq!(failures[0]["fields"]["operation"], "SchemaCommand");
+    assert_eq!(failures[0]["fields"]["outcome"], "error");
+    assert!(!stderr.contains("\"event_name\":\"cli.failed\""));
+}
+
+#[test]
 fn test_main_show_ciphers_output() {
     let exe = env!("CARGO_BIN_EXE_cipherrun");
     let output = Command::new(exe)
