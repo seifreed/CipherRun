@@ -400,13 +400,59 @@ mod tests {
 
         assert!(scan_id > 0);
 
-        // Fetch scan
         let fetched = repo
             .get_scan_by_id(scan_id)
             .await
             .expect("test assertion should succeed");
-        assert!(fetched.is_some());
-        assert_eq!(fetched.unwrap().target_hostname, "example.com");
+        assert_eq!(
+            fetched.expect("inserted scan should exist").target_hostname,
+            "example.com"
+        );
+        assert_eq!(
+            repo.get_latest_scan("example.com", 443)
+                .await
+                .expect("latest scan query should succeed")
+                .expect("inserted scan should be latest")
+                .scan_id,
+            Some(scan_id)
+        );
+        assert_eq!(
+            repo.get_scans_by_hostname_since(
+                "example.com",
+                443,
+                chrono::Utc::now() - chrono::Duration::minutes(1),
+            )
+            .await
+            .expect("time-bounded scan query should succeed")
+            .len(),
+            1
+        );
+        repo.update_scan_rating(scan_id, "A", 95)
+            .await
+            .expect("scan rating should update");
+        let updated = repo
+            .get_scan_by_id(scan_id)
+            .await
+            .expect("updated scan query should succeed")
+            .expect("updated scan should exist");
+        assert_eq!(updated.overall_grade.as_deref(), Some("A"));
+        assert_eq!(updated.overall_score, Some(95));
+        assert_eq!(repo.delete_old_scans(30).await.unwrap(), 0);
+
+        let mut old_scan = ScanRecord::new("old.example.com".to_string(), 443);
+        old_scan.scan_timestamp = chrono::Utc::now() - chrono::Duration::days(31);
+        repo.create_scan(&old_scan)
+            .await
+            .expect("old scan should insert");
+        assert_eq!(repo.delete_old_scans(30).await.unwrap(), 1);
+
+        repo.delete_scan(scan_id).await.expect("scan should delete");
+        assert!(
+            repo.get_scan_by_id(scan_id)
+                .await
+                .expect("deleted scan query should succeed")
+                .is_none()
+        );
 
         pool.close().await;
     }
