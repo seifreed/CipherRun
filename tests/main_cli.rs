@@ -300,6 +300,39 @@ fn test_main_list_compliance_output() {
 }
 
 #[test]
+fn schema_subcommand_runs_through_cli_router_and_logs_completion() {
+    let directory = tempdir().expect("temporary directory should be created");
+    let schema_path = directory.path().join("scan-results.schema.json");
+    let output = Command::new(env!("CARGO_BIN_EXE_cipherrun"))
+        .args(["schema", "--output"])
+        .arg(&schema_path)
+        .env("CIPHERRUN_LOG_FORMAT", "json")
+        .env("RUST_LOG", "info")
+        .output()
+        .expect("CLI should execute the schema subcommand");
+
+    assert!(output.status.success());
+    let schema: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(schema_path).expect("schema should be written"))
+            .expect("schema should be valid JSON");
+    assert_eq!(schema["title"], "CipherRun Scan Results");
+
+    let stderr = String::from_utf8(output.stderr).expect("diagnostics should be UTF-8");
+    let events = stderr
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("event should be JSON"))
+        .collect::<Vec<_>>();
+    let completed = events
+        .iter()
+        .find(|event| event["fields"]["event_name"] == "cli.command.finished")
+        .expect("routed CLI command should log completion");
+    assert_eq!(completed["fields"]["operation"], "SchemaCommand");
+    assert_eq!(completed["fields"]["outcome"], "complete");
+    assert_eq!(completed["fields"]["exit_code"], 0);
+    assert!(completed["fields"]["duration_ms"].is_number());
+}
+
+#[test]
 fn test_main_show_ciphers_output() {
     let exe = env!("CARGO_BIN_EXE_cipherrun");
     let output = Command::new(exe)
