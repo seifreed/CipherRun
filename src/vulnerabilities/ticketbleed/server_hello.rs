@@ -15,10 +15,8 @@ fn extract_session_id(response: &[u8]) -> Result<Option<&[u8]>> {
     while let Some(header_end) = offset.checked_add(5).filter(|&end| end <= response.len()) {
         let record_len_offset = offset + 3;
         let record_len = read_u16_at(response, record_len_offset)
-            .map(usize::from)
-            .ok_or_else(|| crate::TlsError::ParseError {
-                message: "Ticketbleed ServerHello record length truncated".to_string(),
-            })?;
+            .expect("record length is present after validating the TLS record header")
+            as usize;
         // The record length is a 16-bit field and header_end is within response.
         let record_end = header_end + record_len;
         if record_end > response.len() {
@@ -30,11 +28,8 @@ fn extract_session_id(response: &[u8]) -> Result<Option<&[u8]>> {
             let mut hs_start = header_end;
             while hs_start + 4 <= record_end {
                 let hs_body_start = hs_start + 4;
-                let hs_len = read_u24_at(response, hs_start + 1).ok_or_else(|| {
-                    crate::TlsError::ParseError {
-                        message: "Ticketbleed ServerHello handshake length truncated".to_string(),
-                    }
-                })?;
+                let hs_len = read_u24_at(response, hs_start + 1)
+                    .expect("handshake length is present after validating the handshake header");
                 // Handshake length is bounded by the 24-bit TLS wire field.
                 let hs_end = hs_body_start + hs_len;
                 if hs_end > record_end {
