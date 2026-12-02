@@ -219,6 +219,11 @@ mod tests {
             ..Default::default()
         };
         response_formatter.display_results_summary(&response_results);
+        let invalid_response_results = crate::scanner::ScanResults {
+            target: "example.com:not-a-port".to_string(),
+            ..Default::default()
+        };
+        response_formatter.display_results_summary(&invalid_response_results);
 
         let mut batch_args = crate::Args::default();
         batch_args.output.warnings = Some("batch".to_string());
@@ -227,6 +232,27 @@ mod tests {
         let mut warning_results = crate::scanner::ScanResults::default();
         warning_results.scan_metadata.human_warnings = vec!["fixture warning".to_string()];
         batch_formatter.display_results_summary(&warning_results);
+
+        let cdn_results = crate::scanner::ScanResults {
+            advanced: Some(crate::scanner::AdvancedResults {
+                cdn_detection: Some(CdnDetection {
+                    is_cdn: true,
+                    cdn_provider: Some("Cloudflare".to_string()),
+                    confidence: 0.95,
+                    indicators: vec!["cf-ray".to_string()],
+                }),
+                load_balancer_info: Some(LoadBalancerInfo {
+                    detected: true,
+                    lb_type: Some("AWS ALB".to_string()),
+                    sticky_sessions: true,
+                    indicators: vec!["sticky sessions".to_string()],
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let cdn_args = crate::Args::default();
+        ScannerFormatter::new(&cdn_args).display_results_summary(&cdn_results);
     }
 
     #[test]

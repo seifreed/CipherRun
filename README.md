@@ -611,6 +611,8 @@ Certificate inventory routes collect presenter results through one helper; a mal
 
 Teams webhook tests run the loopback Axum server through a named async task and stop it with graceful shutdown, covering request serving and task completion alongside successful and failed delivery outcomes.
 
+Scanner summary tests cover response-only target fallback for malformed host/port input and emit CDN/load-balancer summary rows through the full summary formatter.
+
 Ticketbleed ServerHello parser tests cover non-handshake and unrelated handshake records, marker-length classification, truncated record/handshake headers, and incomplete session IDs. Its fixed-width length reads now rely on the enclosing header bounds, removing impossible "length truncated" errors while malformed and truncated input still returns parse errors.
 
 Target URL parsing treats a successfully parsed HTTP(S) URL's hostname as a URL-parser invariant; the existing target parsing test exercises that access without retaining an unreachable missing-host error branch.
