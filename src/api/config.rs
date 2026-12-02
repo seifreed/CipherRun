@@ -435,35 +435,17 @@ impl ApiConfig {
             message: format!("Failed to serialize API config: {e}"),
         })?;
 
-        let mut token_file = open_owner_only_new(&token_path)?;
-        let mut config_file = match open_owner_only_new(path) {
+        let token_file = open_owner_only_new(&token_path)?;
+        let config_file = match open_owner_only_new(path) {
             Ok(file) => file,
             Err(error) => {
+                drop(token_file);
                 remove_example_file(&token_path, "bootstrap_token");
                 return Err(error);
             }
         };
 
-        let write_result = (|| {
-            config_file
-                .write_all(toml.as_bytes())
-                .map_err(|source| TlsError::FileSystemError {
-                    path: path.display().to_string(),
-                    source,
-                })?;
-            token_file
-                .write_all(secret.as_bytes())
-                .map_err(|source| TlsError::FileSystemError {
-                    path: token_path.display().to_string(),
-                    source,
-                })
-        })();
-
-        if let Err(error) = write_result {
-            remove_example_file(path, "api_config");
-            remove_example_file(&token_path, "bootstrap_token");
-            return Err(error);
-        }
+        write_example_files(config_file, token_file, path, &token_path, &toml, &secret)?;
 
         Ok(token_path)
     }
@@ -675,6 +657,39 @@ fn remove_example_file(path: &Path, file_kind: &'static str) {
             "Failed to remove partially created API configuration file"
         );
     }
+}
+
+fn write_example_files(
+    mut config_file: impl Write,
+    mut token_file: impl Write,
+    config_path: &Path,
+    token_path: &Path,
+    config_contents: &str,
+    token: &str,
+) -> Result<()> {
+    let write_result = (|| {
+        config_file
+            .write_all(config_contents.as_bytes())
+            .map_err(|source| TlsError::FileSystemError {
+                path: config_path.display().to_string(),
+                source,
+            })?;
+        token_file
+            .write_all(token.as_bytes())
+            .map_err(|source| TlsError::FileSystemError {
+                path: token_path.display().to_string(),
+                source,
+            })
+    })();
+
+    drop(config_file);
+    drop(token_file);
+    if let Err(error) = write_result {
+        remove_example_file(config_path, "api_config");
+        remove_example_file(token_path, "bootstrap_token");
+        return Err(error);
+    }
+    Ok(())
 }
 
 fn key_id(secret: &str) -> String {
@@ -1034,6 +1049,63 @@ mod tests {
             .expect("bootstrap token should authenticate");
         assert_eq!(authenticated.key_id, "bootstrap-admin");
         assert_eq!(authenticated.tenant_id.as_deref(), Some("default"));
+    }
+
+    #[test]
+    fn test_create_example_write_failures_drop_handles_and_remove_partial_files() {
+        use std::io::{self, Write};
+
+        struct FailingWriter(std::fs::File);
+
+        impl Write for FailingWriter {
+            fn write(&mut self, _buffer: &[u8]) -> io::Result<usize> {
+                Err(io::Error::other("injected write failure"))
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                self.0.flush()
+            }
+        }
+
+        for fail_config_write in [true, false] {
+            let directory = tempfile::tempdir().expect("tempdir should be created");
+            let config_path = directory.path().join("api.toml");
+            let token_path = directory.path().join("api.token");
+            let config_file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&config_path)
+                .expect("config file should be created");
+            let token_file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&token_path)
+                .expect("token file should be created");
+            let config_writer: Box<dyn Write> = if fail_config_write {
+                Box::new(FailingWriter(config_file))
+            } else {
+                Box::new(config_file)
+            };
+            let token_writer: Box<dyn Write> = if fail_config_write {
+                Box::new(token_file)
+            } else {
+                Box::new(FailingWriter(token_file))
+            };
+
+            let error = write_example_files(
+                config_writer,
+                token_writer,
+                &config_path,
+                &token_path,
+                "config",
+                "secret",
+            )
+            .expect_err("injected write failure should be returned");
+
+            assert!(matches!(error, TlsError::FileSystemError { .. }));
+            assert!(!config_path.exists(), "partial config must be removed");
+            assert!(!token_path.exists(), "partial token must be removed");
+        }
     }
 
     #[test]
