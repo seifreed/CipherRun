@@ -672,6 +672,57 @@ mod tests {
         assert_eq!(page.scans.len(), 1);
     }
 
+    #[tokio::test]
+    async fn sqlite_scan_history_preserves_count_and_row_query_errors() {
+        let pool = sqlite_pool().await;
+        let DatabasePool::Sqlite(sqlite) = &pool else {
+            panic!("expected sqlite pool");
+        };
+        sqlx::query("DROP TABLE scans")
+            .execute(sqlite)
+            .await
+            .expect("test should remove the scans table");
+
+        for principal_id in [None, Some("alice".to_string())] {
+            let error = ScanHistoryService::new(&pool)
+                .get_history(&ScanHistoryQuery {
+                    hostname: "history-errors.test".to_string(),
+                    port: 443,
+                    limit: 10,
+                    principal_id,
+                    tenant_id: None,
+                })
+                .await
+                .expect_err("missing table should fail while counting scan history");
+            assert!(
+                error
+                    .to_string()
+                    .contains("Failed to query scan history count")
+            );
+        }
+
+        sqlx::query(
+            "CREATE TABLE scans (target_hostname TEXT, target_port INTEGER, principal_id TEXT, tenant_id TEXT)",
+        )
+        .execute(sqlite)
+        .await
+        .expect("partial table should permit counting but fail page selection");
+
+        for principal_id in [None, Some("alice".to_string())] {
+            let error = ScanHistoryService::new(&pool)
+                .get_history(&ScanHistoryQuery {
+                    hostname: "history-errors.test".to_string(),
+                    port: 443,
+                    limit: 10,
+                    principal_id,
+                    tenant_id: None,
+                })
+                .await
+                .expect_err("missing selected fields should fail scan history loading");
+            assert!(error.to_string().contains("Failed to query scan history"));
+        }
+    }
+
     #[cfg(feature = "db-postgres")]
     #[tokio::test]
     async fn postgres_scan_history_filters_owners_and_maps_rows() {

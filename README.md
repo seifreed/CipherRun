@@ -605,6 +605,8 @@ Recent coverage cases also verify signed webhook retries through the production 
 
 Cipher strength trend analysis reports a database error for persisted scan history rows without an ID instead of silently omitting them.
 
+Scan-history SQLite tests verify that failures in both count queries and page queries retain diagnostic context for owner-scoped and unscoped requests.
+
 Change-tracker integration coverage now exercises empty and single-scan history, multi-scan protocol additions/removals and preference transitions, plus missing-scan errors through the public history comparison path.
 
 Scan comparison integration tests cover the zero/one/two-scan `compare_latest` boundary, selection and ordering of the latest pair, empty comparison results, missing scan records, and out-of-range stored ports using in-memory SQLite.
