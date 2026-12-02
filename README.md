@@ -127,6 +127,9 @@ Top-domain counts come directly from SQL `COUNT(*)`, whose result is non-negativ
 the repository no longer carries an unreachable negative-aggregate error branch.
 The same CI workflow runs weekly so moving Rust, Python, PostgreSQL, and runner
 aliases are revalidated even when the repository has no new commits.
+Main-branch runs are allowed to finish after newer pushes so their coverage
+reports and validation results remain available; superseded pull-request and
+other branch runs are cancelled.
 
 Database backends are explicit features: `db-sqlite` and `db-postgres` are
 enabled by default, and a disabled backend is rejected before opening a pool.
