@@ -567,6 +567,16 @@ mod tests {
                 .contains("Failed to parse API TLS client CA")
         );
 
+        let invalid_der_ca = directory.path().join("invalid-der-ca.pem");
+        std::fs::write(
+            &invalid_der_ca,
+            "-----BEGIN CERTIFICATE-----\nAQID\n-----END CERTIFICATE-----\n",
+        )
+        .expect("invalid DER CA fixture should be written");
+        let error = load_api_tls_config(&cert_path, &key_path, Some(&invalid_der_ca))
+            .expect_err("invalid client CA DER must fail");
+        assert!(error.to_string().contains("Invalid API TLS client CA"));
+
         let key_as_ca = directory.path().join("key-as-ca.pem");
         std::fs::write(&key_as_ca, std::fs::read(&key_path).unwrap())
             .expect("key fixture should be copied");

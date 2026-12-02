@@ -826,3 +826,5 @@ CT streamer tests also verify a caught-up log source waits for its configured po
 
 The CT source streaming fixture also verifies `start_from_beginning` selects index zero, emits the matching structured event, and delivers the entry.
 
+API TLS configuration tests also reject a PEM client CA whose DER bytes are invalid before starting the listener.
+
