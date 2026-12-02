@@ -676,6 +676,8 @@ SQLite scan-repository tests cover latest and time-bounded reads, rating updates
 
 Additional change-tracker tests preserve contextual SQLite failures for scan, leaf-certificate, and every scan data-source query; they also verify deterministic ordering when event descriptions and severities tie.
 
+Protocol diff sets are derived from the same identity maps used to resolve display names, so their lookups now use direct map access instead of untestable `filter_map` fallbacks; existing tests cover added, removed, unchanged, normalized, and preferred protocol outcomes.
+
 Scan comparison integration tests cover the zero/one/two-scan `compare_latest` boundary, selection and ordering of the latest pair, empty comparison results, missing scan records, and out-of-range stored ports using in-memory SQLite.
 
 Comparator fixtures also verify missing scan IDs on both history rows are rejected before either record reaches the comparison query.

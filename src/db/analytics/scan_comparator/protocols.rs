@@ -34,15 +34,15 @@ impl ScanComparator {
 
         let mut added: Vec<String> = set2
             .difference(&set1)
-            .filter_map(|identity| protocol_names2.get(identity).cloned())
+            .map(|identity| protocol_names2[identity].clone())
             .collect();
         let mut removed: Vec<String> = set1
             .difference(&set2)
-            .filter_map(|identity| protocol_names1.get(identity).cloned())
+            .map(|identity| protocol_names1[identity].clone())
             .collect();
         let mut unchanged: Vec<String> = set1
             .intersection(&set2)
-            .filter_map(|identity| protocol_names2.get(identity).cloned())
+            .map(|identity| protocol_names2[identity].clone())
             .collect();
 
         sort_protocol_names(&mut added);
