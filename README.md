@@ -329,7 +329,8 @@ Set `CIPHERRUN_LOG_FORMAT=json` to emit newline-delimited JSON; text is the
 default. This setting applies to both the CLI and standalone worker.
 Text output escapes control characters in event fields and messages so
 untrusted CR, LF, and terminal escape sequences cannot inject log lines or
-terminal control sequences; JSON output uses JSON escaping.
+terminal control sequences; JSON output uses JSON escaping. Tests cover both
+record-ending newlines and escaped interior newlines.
 Log writes use a bounded background writer and flush on process shutdown. If its
 queue fills, low-priority log events may be dropped rather than blocking scans;
 the writer guard remains alive for the full command/worker lifetime.

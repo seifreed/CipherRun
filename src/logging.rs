@@ -608,12 +608,14 @@ fn format_dropped_log_event(dropped_lines: usize, json: bool, timestamp: &str) -
 #[cfg(test)]
 mod tests {
     use super::{
-        LogWriter, SafeTextFormat, format_dropped_log_event, format_log_file_fallback_event,
-        format_log_file_write_fallback_event, install_safe_panic_hook, is_sqlx_query,
-        join_drop_monitor, json_logs_enabled, monitor_dropped_log_lines,
-        report_drop_monitor_start_failure, report_panic, report_subscriber_initialized,
-        report_subscriber_reused, resolve_log_filter, rolling_log_file, write_to_destinations,
+        LogWriter, SafeTextFormat, SanitizingWriter, format_dropped_log_event,
+        format_log_file_fallback_event, format_log_file_write_fallback_event,
+        install_safe_panic_hook, is_sqlx_query, join_drop_monitor, json_logs_enabled,
+        monitor_dropped_log_lines, report_drop_monitor_start_failure, report_panic,
+        report_subscriber_initialized, report_subscriber_reused, resolve_log_filter,
+        rolling_log_file, write_to_destinations,
     };
+    use std::fmt::Write as FmtWrite;
     use std::io::Write;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Barrier, Mutex, mpsc};
@@ -1089,6 +1091,30 @@ mod tests {
         assert!(content.contains("\\n"), "{serialized:?}");
         assert!(content.contains("\\r"), "{serialized:?}");
         assert!(content.contains("\\u{1b}"), "{serialized:?}");
+    }
+
+    #[test]
+    fn text_sanitizer_preserves_record_terminators_and_escapes_interior_newlines() {
+        let mut output = String::new();
+        {
+            let mut writer = SanitizingWriter {
+                output: tracing_subscriber::fmt::format::Writer::new(&mut output),
+                pending_newline: false,
+            };
+            writer.write_str("record\n").unwrap();
+            writer.finish().unwrap();
+        }
+        assert_eq!(output, "record\n");
+
+        let mut output = String::new();
+        let mut writer = SanitizingWriter {
+            output: tracing_subscriber::fmt::format::Writer::new(&mut output),
+            pending_newline: false,
+        };
+        writer.write_str("record\n").unwrap();
+        writer.write_str("injected").unwrap();
+        writer.finish().unwrap();
+        assert_eq!(output, "record\\ninjected");
     }
 
     #[test]
