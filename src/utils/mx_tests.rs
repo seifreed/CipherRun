@@ -303,7 +303,7 @@ async fn custom_mx_resolver_without_records_emits_terminal_failure() {
 }
 
 #[tokio::test]
-async fn serial_mx_scan_keeps_per_host_resolution_failure_and_logs_partial_outcome() {
+async fn serial_and_parallel_mx_scans_keep_host_failures_and_log_partial_outcomes() {
     use tracing::instrument::WithSubscriber;
 
     let socket = tokio::net::UdpSocket::bind("127.0.0.1:0")
@@ -372,28 +372,42 @@ async fn serial_mx_scan_keeps_per_host_resolution_failure_and_logs_partial_outco
         .with_max_level(tracing::Level::INFO)
         .with_writer(CapturedLog(output.clone()))
         .finish();
-    let results = tester
-        .scan_all_mx(&request, false, 1)
-        .with_subscriber(tracing::Dispatch::new(subscriber))
-        .await
-        .expect("MX fan-out should retain the per-host failure");
+    let dispatch = tracing::Dispatch::new(subscriber);
+    let mut scan_results = Vec::new();
+    for parallel in [false, true] {
+        scan_results.push(
+            tester
+                .scan_all_mx(&request, parallel, 2)
+                .with_subscriber(dispatch.clone())
+                .await
+                .expect("MX fan-out should retain the per-host failure"),
+        );
+    }
     finished_tx.send(()).expect("DNS fixture should still run");
     server.await.expect("DNS fixture should stop cleanly");
 
-    assert_eq!(results.len(), 1);
-    assert_eq!(results[0].0.hostname, "mx.example.test");
-    assert!(results[0].1.is_err());
+    for results in &scan_results {
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].0.hostname, "mx.example.test");
+        assert!(results[0].1.is_err());
+    }
 
     let logs = String::from_utf8(output.lock().unwrap().clone()).unwrap();
     let events: Vec<serde_json::Value> = logs
         .lines()
         .map(|line| serde_json::from_str(line).expect("MX scan logs should be JSON"))
         .collect();
-    assert!(events.iter().any(|event| {
-        event["fields"]["event_name"] == "dns.mx.scan.completed"
-            && event["fields"]["outcome"] == "partial_failure"
-            && event["fields"]["failed_scans"] == 1
-    }));
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| {
+                event["fields"]["event_name"] == "dns.mx.scan.completed"
+                    && event["fields"]["outcome"] == "partial_failure"
+                    && event["fields"]["failed_scans"] == 1
+            })
+            .count(),
+        2
+    );
 }
 
 #[test]

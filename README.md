@@ -384,8 +384,8 @@ the outcome and record count.
 Empty MX answers emit a terminal failure event with a stable error code.
 MX server scan summaries emit the same `dns.mx.scan.completed` event for full
 success and partial failure, with counts and duration but no hostnames.
-The serial fan-out test uses a loopback DNS responder to preserve a host-level
-resolution error and verify the partial-failure summary without external DNS.
+Serial and parallel fan-out tests use a loopback DNS responder to preserve a
+host-level resolution error and verify partial-failure summaries without external DNS.
 CT stream shutdown events include elapsed time and a terminal outcome, both for
 the overall stream and each source. Signal, output, and stats tasks inherit the
 current command span; each source task has its own `ct_log.source` span. Dropping
