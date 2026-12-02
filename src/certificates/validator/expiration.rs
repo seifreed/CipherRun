@@ -241,4 +241,97 @@ mod tests {
                     && i.description.contains("could not be parsed"))
         );
     }
+
+    #[test]
+    fn test_expiration_warns_soon_but_skip_warnings_suppresses_warning() {
+        let soon = (Utc::now() + chrono::Duration::days(15))
+            .format("%Y-%m-%d %H:%M:%S +0000")
+            .to_string();
+        let valid = (Utc::now() - chrono::Duration::days(365))
+            .format("%Y-%m-%d %H:%M:%S +0000")
+            .to_string();
+        let cert = base_cert(valid, soon);
+
+        let mut issues = Vec::new();
+        assert!(
+            CertificateValidator::new("example.com".to_string())
+                .check_expiration(&cert, &mut issues)
+        );
+        assert!(
+            issues
+                .iter()
+                .any(|issue| issue.issue_type == IssueType::ExpiringSoon)
+        );
+
+        let mut issues = Vec::new();
+        assert!(
+            CertificateValidator::with_skip_warnings("example.com".to_string(), true)
+                .check_expiration(&cert, &mut issues)
+        );
+        assert!(issues.is_empty());
+    }
+
+    #[test]
+    fn test_expiration_reports_each_unparseable_date_independently() {
+        let validator = CertificateValidator::new("example.com".to_string());
+        let valid_start = (Utc::now() - chrono::Duration::days(365))
+            .format("%Y-%m-%d %H:%M:%S +0000")
+            .to_string();
+        let valid_end = (Utc::now() + chrono::Duration::days(365))
+            .format("%Y-%m-%d %H:%M:%S +0000")
+            .to_string();
+
+        for cert in [
+            base_cert("invalid".to_string(), valid_end),
+            base_cert(valid_start, "invalid".to_string()),
+        ] {
+            let mut issues = Vec::new();
+            assert!(!validator.check_expiration(&cert, &mut issues));
+            assert_eq!(issues.len(), 1);
+            assert_eq!(issues[0].issue_type, IssueType::InvalidDate);
+        }
+    }
+
+    #[test]
+    fn test_chain_expiration_rejects_unparseable_and_future_intermediates() {
+        use crate::certificates::parser::CertificateChain;
+
+        let leaf = base_cert(
+            "2024-01-01 00:00:00 +0000".to_string(),
+            "2099-01-01 00:00:00 +0000".to_string(),
+        );
+        let mut invalid = base_cert(
+            "invalid".to_string(),
+            "2099-01-01 00:00:00 +0000".to_string(),
+        );
+        invalid.subject = "CN=Invalid Intermediate".to_string();
+        invalid.issuer = "CN=Root CA".to_string();
+        let mut future = base_cert(
+            "2099-01-01 00:00:00 +0000".to_string(),
+            "2100-01-01 00:00:00 +0000".to_string(),
+        );
+        future.subject = "CN=Future Intermediate".to_string();
+        future.issuer = "CN=Root CA".to_string();
+
+        let chain = CertificateChain {
+            certificates: vec![leaf, invalid, future],
+            chain_length: 3,
+            chain_size_bytes: 0,
+        };
+        let mut issues = Vec::new();
+        assert!(
+            !CertificateValidator::new("example.com".to_string())
+                .check_chain_expiration(&chain, &mut issues)
+        );
+        assert!(
+            issues
+                .iter()
+                .any(|issue| issue.issue_type == IssueType::InvalidDate)
+        );
+        assert!(
+            issues
+                .iter()
+                .any(|issue| issue.issue_type == IssueType::NotYetValid)
+        );
+    }
 }
