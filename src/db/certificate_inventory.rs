@@ -887,6 +887,26 @@ mod tests {
             .execute(&pool)
             .await
             .expect("test scan certificates table should be created");
+        for (limit, offset, expected_field) in
+            [(usize::MAX, 0, "limit"), (10, usize::MAX, "offset")]
+        {
+            let error = list_certificates(
+                &database,
+                &CertificateInventoryQuery {
+                    limit,
+                    offset,
+                    ..query.clone()
+                },
+            )
+            .await
+            .err()
+            .expect("query bounds outside the database range should fail");
+            assert!(
+                error
+                    .to_string()
+                    .contains(&format!("certificate query {expected_field}"))
+            );
+        }
         sqlx::query(
             "INSERT INTO certificates VALUES (1, 'AA:BB', 'subject', 'issuer', 'not-a-date', '2026-01-01T00:00:00Z', NULL)",
         )

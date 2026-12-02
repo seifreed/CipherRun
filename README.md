@@ -621,7 +621,7 @@ Cipher-change classification tests cover strength upgrades and regressions, key-
 The latest local macOS all-workspace/all-target LLVM run passed 4,179 library tests (11 ignored) and measured 91.382281429% line coverage (116,135/127,087); PostgreSQL fixtures skipped because `CIPHERRUN_TEST_POSTGRES_URL` is unset. `src/db/analytics/change_tracker/ciphers.rs` now has 100% line coverage (258/258).
 
 Certificate inventory tests also run the list and detail queries against SQLite, covering hostname, expiry, principal and tenant filters, ordering, pagination, normalized fingerprints, aggregated hostnames, missing records, and owner isolation.
-They also assert count, list, detail, and row-decoding failures retain their database error context.
+They also assert count, list, detail, row-decoding, and out-of-range pagination failures retain their database error context.
 The service facade tests execute all three repository delegations and preserve their database errors.
 
 SQLite scan-repository tests cover latest and time-bounded reads, rating updates, single-scan deletion, and retention deletion of expired history.
