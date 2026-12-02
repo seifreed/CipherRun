@@ -648,10 +648,10 @@ mod tests {
             .execute(&pool)
             .await
             .expect("test should remove the vulnerabilities table");
-        let error = match comparator.compare_vulnerabilities(1, 2).await {
-            Ok(_) => panic!("a missing PostgreSQL vulnerabilities table should fail lookup"),
-            Err(error) => error,
-        };
+        let error = comparator
+            .compare_vulnerabilities(1, 2)
+            .await
+            .expect_err("a missing PostgreSQL vulnerabilities table should fail lookup");
         assert!(
             error
                 .to_string()
