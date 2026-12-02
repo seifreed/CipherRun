@@ -605,6 +605,8 @@ Recent coverage cases also verify signed webhook retries through the production 
 
 Cipher strength trend analysis reports a database error for persisted scan history rows without an ID instead of silently omitting them.
 
+Change-tracker integration coverage now exercises empty and single-scan history, multi-scan protocol additions/removals and preference transitions, plus missing-scan errors through the public history comparison path.
+
 Scan comparison integration tests cover the zero/one/two-scan `compare_latest` boundary, selection and ordering of the latest pair, empty comparison results, missing scan records, and out-of-range stored ports using in-memory SQLite.
 
 The webhook retry integration test exercises the production URL validation and pinned HTTP client before verifying signed delivery, retry count, and redacted structured success logging against a local loopback server. Dedicated policy tests also reject empty, private, and mixed loopback/public DNS answers. Additional URL tests reject malformed URLs and hostnames before DNS lookup.

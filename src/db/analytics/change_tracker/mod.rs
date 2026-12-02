@@ -568,6 +568,7 @@ impl ChangeTracker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::analytics::test_support::{insert_protocol, insert_scan, setup_db};
 
     #[test]
     fn test_change_severity_ordering() {
@@ -695,6 +696,64 @@ mod tests {
         assert!(report.contains("Previous: disabled"));
         assert!(report.contains("Current:  new-cipher"));
         assert!(report.find("a-first").unwrap() < report.find("z-last").unwrap());
+    }
+
+    #[tokio::test]
+    async fn detect_changes_compares_scan_history_and_reports_protocol_transitions() {
+        let db = setup_db("change-tracker-history").await;
+        let tracker = ChangeTracker::new(db.clone());
+        assert!(
+            tracker
+                .detect_changes("history.example", 443, 10)
+                .await
+                .expect("empty history should be a valid result")
+                .is_empty()
+        );
+
+        let older = insert_scan(
+            &db,
+            "history.example",
+            443,
+            Utc::now() - chrono::Duration::seconds(60),
+            None,
+            None,
+        )
+        .await;
+        assert!(
+            tracker
+                .detect_changes("history.example", 443, 10)
+                .await
+                .expect("single-scan history should be a valid result")
+                .is_empty()
+        );
+
+        let newer = insert_scan(&db, "history.example", 443, Utc::now(), None, None).await;
+        insert_protocol(&db, older, "TLS 1.2", true, true).await;
+        insert_protocol(&db, newer, "TLS 1.3", true, true).await;
+
+        let changes = tracker
+            .detect_changes("history.example", 443, 10)
+            .await
+            .expect("two scans should be compared");
+        assert!(changes.iter().any(|change| {
+            change.description == "Protocol removed: TLS 1.2"
+                && change.severity == ChangeSeverity::Medium
+        }));
+        assert!(changes.iter().any(|change| {
+            change.description == "Protocol added: TLS 1.3"
+                && change.severity == ChangeSeverity::Info
+        }));
+        assert!(
+            changes
+                .iter()
+                .any(|change| change.description == "Preferred protocol changed")
+        );
+
+        let error = tracker
+            .detect_changes_between(older, newer + 1)
+            .await
+            .expect_err("comparison with a missing scan should fail");
+        assert!(error.to_string().contains("One or both scans not found"));
     }
 
     #[cfg(feature = "db-postgres")]
