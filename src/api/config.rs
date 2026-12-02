@@ -1379,4 +1379,17 @@ enable_swagger = true
             "serialization fails before opening the file"
         );
     }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn runtime_config_persistence_reports_device_write_and_sync_failures() {
+        let config = ApiConfig::default();
+
+        for path in [Path::new("/dev/full"), Path::new("/dev/null")] {
+            let error = persist_runtime_config(&config, Some(path))
+                .expect_err("device write or sync failure should be reported");
+            assert!(matches!(error, TlsError::FileSystemError { .. }));
+            assert!(error.to_string().contains(&path.display().to_string()));
+        }
+    }
 }
