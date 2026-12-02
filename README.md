@@ -878,3 +878,5 @@ Runtime API credential persistence now has a Linux CI test for write and sync fa
 
 Certificate inventory list serialization now has an explicit JSON encoding test. The fallback error path was removed because `serde_json::to_string` cannot fail for `String` values; the full all-workspace/all-features/all-targets run passes with 4,288 main-crate tests at 93.276780% line coverage (121,063/129,789).
 
+Certificate persistence now also has a deterministic SQLite race fixture: a `BEFORE INSERT` trigger inserts the same fingerprint and ignores the outer insert, exercising the conflict-recovery lookup. The focused test passes, and the full all-workspace/all-features/all-targets run passes with 4,289 main-crate tests at 93.281576% line coverage (121,114/129,837). Linux CI for commit `4971343c` measured 93.276534% and passed the 93.27% floor.
+

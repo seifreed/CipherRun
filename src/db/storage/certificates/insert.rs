@@ -114,7 +114,17 @@ impl CipherRunDatabase {
 
 #[cfg(test)]
 mod tests {
-    use super::CipherRunDatabase;
+    use super::{CertificateInsertParams, CipherRunDatabase};
+    use crate::db::DatabaseConfig;
+
+    async fn test_database() -> (CipherRunDatabase, tempfile::TempDir) {
+        let directory = tempfile::tempdir().expect("temporary directory should be created");
+        let config = DatabaseConfig::sqlite(directory.path().join("certificates.db"));
+        let database = CipherRunDatabase::new(&config)
+            .await
+            .expect("test database should initialize");
+        (database, directory)
+    }
 
     #[test]
     fn certificate_lists_are_json_encoded() {
@@ -124,5 +134,46 @@ mod tests {
             CipherRunDatabase::serialize_certificate_list(&values),
             r#"["CN=Example, Inc.","*.example.test"]"#
         );
+    }
+
+    #[tokio::test]
+    async fn insert_conflict_recovers_the_row_created_before_upsert() {
+        let (database, _directory) = test_database().await;
+        database
+            .pool
+            .execute(
+                "CREATE TRIGGER simulate_concurrent_certificate_insert BEFORE INSERT ON certificates
+                 BEGIN
+                    INSERT INTO certificates (fingerprint_sha256, subject, issuer, not_before, not_after)
+                    VALUES ('racing-fingerprint', 'CN=racing.test', 'CN=Example CA', '2025-01-01', '2026-01-01');
+                    SELECT RAISE(IGNORE);
+                 END",
+                vec![],
+            )
+            .await
+            .expect("race fixture trigger should be created");
+        let params = CertificateInsertParams {
+            fingerprint: "racing-fingerprint",
+            subject: "CN=racing.test",
+            issuer: "CN=Example CA",
+            serial_number: None,
+            not_before: chrono::Utc::now(),
+            not_after: chrono::Utc::now() + chrono::Duration::days(1),
+            signature_algorithm: None,
+            public_key_algorithm: None,
+            public_key_size: None,
+            san_domains: &[],
+            is_ca: false,
+            key_usage: &[],
+            extended_key_usage: &[],
+            der_bytes: None,
+        };
+
+        let cert_id = database
+            .insert_or_get_certificate_direct(&params)
+            .await
+            .expect("conflict should resolve to the row inserted by the competing writer");
+
+        assert!(cert_id > 0);
     }
 }
