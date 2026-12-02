@@ -618,7 +618,7 @@ Scan-history numeric normalization now uses validated casts after range checks; 
 
 Change-tracker integration coverage now exercises empty and single-scan history, multi-scan protocol additions/removals and preference transitions, plus missing-scan errors through the public history comparison path.
 Cipher-change classification tests cover strength upgrades and regressions, key-size increases, decreases and unknown transitions, forward-secrecy changes, metadata changes, normalized protocol identity, and optional detail formatting; an impossible empty-set match arm was removed from the comparison loop.
-The latest local macOS all-workspace/all-target LLVM run passed 4,179 library tests (11 ignored) and measured 91.382281429% line coverage (116,135/127,087); PostgreSQL fixtures skipped because `CIPHERRUN_TEST_POSTGRES_URL` is unset. `src/db/analytics/change_tracker/ciphers.rs` now has 100% line coverage (258/258).
+The latest local macOS all-workspace/all-target LLVM run passed 4,180 library tests (11 ignored) and measured 91.390457613% line coverage (116,192/127,138); PostgreSQL fixtures skipped because `CIPHERRUN_TEST_POSTGRES_URL` is unset. The Python SDK coverage command passed 110 tests on Python 3.15.2 with 100% statement coverage (3,574/3,574). `src/db/analytics/change_tracker/ciphers.rs` now has 100% line coverage (258/258).
 
 Certificate inventory tests also run the list and detail queries against SQLite, covering hostname, expiry, principal and tenant filters, ordering, pagination, normalized fingerprints, aggregated hostnames, missing records, and owner isolation.
 They also assert count, list, detail, row-decoding, and out-of-range pagination failures retain their database error context.
