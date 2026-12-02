@@ -820,3 +820,5 @@ This project is licensed under **GPL-3.0-or-later** - see the [LICENSE](LICENSE)
   <sub>Made with dedication for the security community</sub>
 </p>
 
+Adaptive-controller unit tests also verify extreme duration arithmetic saturates safely instead of overflowing.
+

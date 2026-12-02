@@ -368,6 +368,19 @@ mod tests {
     }
 
     #[test]
+    fn duration_helpers_saturate_extreme_values() {
+        assert_eq!(
+            add_duration(Duration::MAX, Duration::MAX),
+            Duration::from_millis(u64::MAX)
+        );
+        assert_eq!(
+            mul_duration(Duration::MAX, 4),
+            Duration::from_nanos(u64::MAX)
+        );
+        assert_eq!(u128_to_u64_saturated(u128::MAX), u64::MAX);
+    }
+
+    #[test]
     fn test_min_duration_upper_bound_and_writer_flush() {
         assert_eq!(
             min_duration(Duration::from_millis(10), Duration::from_millis(5)),
