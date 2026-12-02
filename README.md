@@ -601,6 +601,8 @@ At commit `18ab1b45`, a full-workspace run with all features, targets, PostgreSQ
 
 Commit `e94ca065` passed the same local all-workspace LLVM run with 4,254 main-crate tests and measured 93.080179% line coverage (119,864/128,775). Linux CI run `46886108622` measured 93.073328% (119,871/128,792), so the workspace coverage gate is raised to 93.00%; that run itself enforced the prior 92.90% gate.
 
+A local all-workspace/all-features/all-targets LLVM run with the PostgreSQL fixture passed at commit `1ccea588` and measured 93.111438% line coverage (120,151/129,040). The follow-up lease-renewal failure test verifies the structured warning event and safe queue error code while a scan continues. The refreshed run after that test measured 93.116613% (120,248/129,137); coverage reports are retained locally under `/tmp/cipherrun-post-lease-error.*`.
+
 Cipher probe tests exercise clean peer closure, truncated TLS record headers, oversized record rejection, and the public single-cipher success path using local TCP fixtures.
 
 The certificate formatter tests exercise certificate transparency and expiry output, per-certificate trust, empty and complete chains, trusted and untrusted platform states, OCSP stapling details, and OCSP/CRL/none revocation methods across all revocation statuses. The 35-test formatter suite measures `src/output/scanner_formatter/certificates.rs` at 282/282 lines (100%) with LLVM.

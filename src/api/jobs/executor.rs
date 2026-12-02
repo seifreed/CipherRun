@@ -1233,6 +1233,7 @@ mod tests {
             cancelled_job: job,
             entered: tokio::sync::Mutex::new(None),
             release: tokio::sync::Mutex::new(None),
+            renew_lease_error: false,
             dequeue_error: false,
             get_job_error: false,
             get_job_panics: false,
@@ -1336,6 +1337,7 @@ mod tests {
             cancelled_job: ScanJob::new("example.com".to_string(), ScanOptions::full(), None),
             entered: tokio::sync::Mutex::new(None),
             release: tokio::sync::Mutex::new(None),
+            renew_lease_error: false,
             dequeue_error: false,
             get_job_error: true,
             get_job_panics: false,
@@ -1388,6 +1390,7 @@ mod tests {
             cancelled_job: job.clone(),
             entered: tokio::sync::Mutex::new(None),
             release: tokio::sync::Mutex::new(None),
+            renew_lease_error: false,
             dequeue_error: false,
             get_job_error: false,
             get_job_panics: false,
@@ -1437,6 +1440,7 @@ mod tests {
             cancelled_job: ScanJob::new("unused.example".to_string(), ScanOptions::full(), None),
             entered: tokio::sync::Mutex::new(None),
             release: tokio::sync::Mutex::new(None),
+            renew_lease_error: false,
             dequeue_error: false,
             get_job_error: false,
             get_job_panics: false,
@@ -1682,6 +1686,7 @@ mod tests {
             cancelled_job: job.clone(),
             entered: tokio::sync::Mutex::new(None),
             release: tokio::sync::Mutex::new(None),
+            renew_lease_error: false,
             dequeue_error: false,
             get_job_error: false,
             get_job_panics: false,
@@ -1752,6 +1757,84 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn executor_reports_lease_renewal_errors_while_scan_runs() {
+        use tracing::instrument::WithSubscriber;
+
+        let mut job = ScanJob::new("example.com:443".to_string(), ScanOptions::full(), None);
+        job.mark_queued();
+        let queue = Arc::new(GatedJobQueue {
+            job: tokio::sync::Mutex::new(None),
+            cancelled_job: job.clone(),
+            entered: tokio::sync::Mutex::new(None),
+            release: tokio::sync::Mutex::new(None),
+            renew_lease_error: true,
+            dequeue_error: false,
+            get_job_error: false,
+            get_job_panics: false,
+            cancel_on_get: false,
+            final_update_cancelled: false,
+            final_update_error: false,
+            retry_result: Ok(RetryDisposition::DeadLettered),
+            dequeue_calls: AtomicUsize::new(0),
+        });
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let release = Arc::new(Notify::new());
+        let factory: Arc<dyn ScanSessionFactory> = Arc::new(BlockingScanSessionFactory {
+            started: Arc::new(tokio::sync::Mutex::new(Some(started_tx))),
+            release: Arc::clone(&release),
+        });
+        let executor = ScanExecutor::new(queue.clone(), 1);
+        let output = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log_changed = Arc::new(Notify::new());
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(CapturedOutputWithNotify(
+                output.clone(),
+                log_changed.clone(),
+            ))
+            .finish();
+        let worker = tokio::spawn(async move {
+            executor
+                .execute_scan_with_factory(queue, job, factory)
+                .with_subscriber(tracing::Dispatch::new(subscriber))
+                .await;
+        });
+
+        tokio::time::timeout(Duration::from_secs(1), started_rx)
+            .await
+            .expect("injected scan should start")
+            .expect("scan should signal its start");
+        tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                if String::from_utf8(output.lock().unwrap().clone())
+                    .expect("captured logs should be UTF-8")
+                    .contains("scan_job.lease_renewal.failed")
+                {
+                    break;
+                }
+                let notified = log_changed.notified();
+                tokio::select! {
+                    _ = notified => {},
+                    _ = tokio::task::yield_now() => {},
+                }
+            }
+        })
+        .await
+        .expect("executor should renew the lease while the scan runs");
+
+        release.notify_one();
+        tokio::time::timeout(Duration::from_secs(1), worker)
+            .await
+            .expect("executor should finish after the scan is released")
+            .expect("executor task should join");
+
+        let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        assert!(output.contains("scan_job.lease_renewal.failed"), "{output}");
+        assert!(output.contains("queue"), "{output}");
+    }
+
+    #[tokio::test]
     async fn running_status_poll_failures_are_reported_once_per_failure_streak() {
         use tracing::instrument::WithSubscriber;
 
@@ -1762,6 +1845,7 @@ mod tests {
             cancelled_job: job.clone(),
             entered: tokio::sync::Mutex::new(None),
             release: tokio::sync::Mutex::new(None),
+            renew_lease_error: false,
             dequeue_error: false,
             get_job_error: true,
             get_job_panics: false,
@@ -1959,6 +2043,7 @@ mod tests {
             cancelled_job: job.clone(),
             entered: tokio::sync::Mutex::new(None),
             release: tokio::sync::Mutex::new(None),
+            renew_lease_error: false,
             dequeue_error: false,
             get_job_error: false,
             get_job_panics: false,
@@ -1988,6 +2073,7 @@ mod tests {
             cancelled_job: job.clone(),
             entered: tokio::sync::Mutex::new(None),
             release: tokio::sync::Mutex::new(None),
+            renew_lease_error: false,
             dequeue_error: false,
             get_job_error: false,
             get_job_panics: false,
@@ -2029,6 +2115,7 @@ mod tests {
             cancelled_job: job.clone(),
             entered: tokio::sync::Mutex::new(None),
             release: tokio::sync::Mutex::new(None),
+            renew_lease_error: false,
             dequeue_error: false,
             get_job_error: false,
             get_job_panics: false,
@@ -2068,6 +2155,7 @@ mod tests {
             cancelled_job: job.clone(),
             entered: tokio::sync::Mutex::new(None),
             release: tokio::sync::Mutex::new(None),
+            renew_lease_error: false,
             dequeue_error: false,
             get_job_error: false,
             get_job_panics: false,
@@ -2128,6 +2216,7 @@ mod tests {
             cancelled_job: job.clone(),
             entered: tokio::sync::Mutex::new(None),
             release: tokio::sync::Mutex::new(None),
+            renew_lease_error: false,
             dequeue_error: false,
             get_job_error: false,
             get_job_panics: false,
@@ -2193,6 +2282,7 @@ mod tests {
             cancelled_job: job.clone(),
             entered: tokio::sync::Mutex::new(None),
             release: tokio::sync::Mutex::new(None),
+            renew_lease_error: false,
             dequeue_error: false,
             get_job_error: true,
             get_job_panics: false,
@@ -2233,6 +2323,7 @@ mod tests {
             cancelled_job: job,
             entered: tokio::sync::Mutex::new(None),
             release: tokio::sync::Mutex::new(None),
+            renew_lease_error: false,
             dequeue_error: false,
             get_job_error: false,
             get_job_panics: false,
@@ -2281,6 +2372,7 @@ mod tests {
             cancelled_job: job,
             entered: tokio::sync::Mutex::new(None),
             release: tokio::sync::Mutex::new(None),
+            renew_lease_error: false,
             dequeue_error: false,
             get_job_error: false,
             get_job_panics: true,
@@ -2535,6 +2627,7 @@ mod tests {
             cancelled_job: job.clone(),
             entered: tokio::sync::Mutex::new(None),
             release: tokio::sync::Mutex::new(None),
+            renew_lease_error: false,
             dequeue_error: false,
             get_job_error: false,
             get_job_panics: false,
@@ -2570,6 +2663,7 @@ mod tests {
             cancelled_job: job.clone(),
             entered: tokio::sync::Mutex::new(None),
             release: tokio::sync::Mutex::new(None),
+            renew_lease_error: false,
             dequeue_error: false,
             get_job_error: false,
             get_job_panics: false,
@@ -2618,6 +2712,7 @@ mod tests {
             cancelled_job: job.clone(),
             entered: tokio::sync::Mutex::new(None),
             release: tokio::sync::Mutex::new(None),
+            renew_lease_error: false,
             dequeue_error: false,
             get_job_error: false,
             get_job_panics: false,
@@ -2713,6 +2808,7 @@ mod tests {
         entered: tokio::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
         release: tokio::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
         dequeue_error: bool,
+        renew_lease_error: bool,
         get_job_error: bool,
         get_job_panics: bool,
         cancel_on_get: bool,
@@ -2760,6 +2856,13 @@ mod tests {
 
         async fn update_job(&self, _job: &ScanJob) -> Result<()> {
             Ok(())
+        }
+
+        async fn renew_lease(&self, _id: &str) -> Result<bool> {
+            if self.renew_lease_error {
+                return Err(TlsError::Other("queue unavailable".into()));
+            }
+            Ok(false)
         }
 
         async fn update_job_preserving_cancelled(&self, job: &ScanJob) -> Result<bool> {
@@ -2816,6 +2919,7 @@ mod tests {
             cancelled_job,
             entered: tokio::sync::Mutex::new(Some(entered_tx)),
             release: tokio::sync::Mutex::new(Some(release_rx)),
+            renew_lease_error: false,
             dequeue_error: false,
             get_job_error: false,
             get_job_panics: false,
@@ -2854,6 +2958,7 @@ mod tests {
             cancelled_job: ScanJob::new("unused.example".to_string(), ScanOptions::full(), None),
             entered: tokio::sync::Mutex::new(None),
             release: tokio::sync::Mutex::new(None),
+            renew_lease_error: false,
             dequeue_error: false,
             get_job_error: false,
             get_job_panics: false,
@@ -2887,6 +2992,7 @@ mod tests {
             cancelled_job: ScanJob::new("unused.example".to_string(), ScanOptions::full(), None),
             entered: tokio::sync::Mutex::new(None),
             release: tokio::sync::Mutex::new(None),
+            renew_lease_error: false,
             dequeue_error: false,
             get_job_error: false,
             get_job_panics: false,
@@ -2956,6 +3062,7 @@ mod tests {
             cancelled_job: job,
             entered: tokio::sync::Mutex::new(None),
             release: tokio::sync::Mutex::new(None),
+            renew_lease_error: false,
             dequeue_error: false,
             get_job_error: false,
             get_job_panics: false,
@@ -3011,6 +3118,7 @@ mod tests {
             cancelled_job: job,
             entered: tokio::sync::Mutex::new(None),
             release: tokio::sync::Mutex::new(None),
+            renew_lease_error: false,
             dequeue_error: false,
             get_job_error: false,
             get_job_panics: false,
@@ -3069,6 +3177,7 @@ mod tests {
             cancelled_job: ScanJob::new("unused.example".to_string(), ScanOptions::full(), None),
             entered: tokio::sync::Mutex::new(None),
             release: tokio::sync::Mutex::new(None),
+            renew_lease_error: false,
             dequeue_error: false,
             get_job_error: false,
             get_job_panics: false,
@@ -3167,6 +3276,7 @@ mod tests {
             cancelled_job: job,
             entered: tokio::sync::Mutex::new(None),
             release: tokio::sync::Mutex::new(None),
+            renew_lease_error: false,
             dequeue_error: true,
             get_job_error: false,
             get_job_panics: false,
