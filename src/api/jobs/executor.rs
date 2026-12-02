@@ -3376,6 +3376,7 @@ mod tests {
         attempts: AtomicUsize,
         signature_valid: AtomicBool,
         secret: Vec<u8>,
+        event: std::sync::Mutex<Option<String>>,
     }
 
     async fn retrying_webhook(
@@ -3383,6 +3384,10 @@ mod tests {
         headers: HeaderMap,
         body: Bytes,
     ) -> StatusCode {
+        *state.event.lock().unwrap() = headers
+            .get("X-CipherRun-Event")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
         let timestamp = headers
             .get("X-CipherRun-Timestamp")
             .and_then(|value| value.to_str().ok())
@@ -3428,6 +3433,7 @@ mod tests {
             attempts: AtomicUsize::new(0),
             signature_valid: AtomicBool::new(true),
             secret: vec![b's'; 32],
+            event: std::sync::Mutex::new(None),
         });
         let app = Router::new()
             .route("/hook", post(retrying_webhook))
@@ -3444,6 +3450,40 @@ mod tests {
             .unwrap();
 
         assert_eq!(state.attempts.load(Ordering::SeqCst), 3);
+        assert!(state.signature_valid.load(Ordering::SeqCst));
+        assert_eq!(
+            *state.event.lock().unwrap(),
+            Some("scan.completed".to_string())
+        );
+
+        let mut failed_job = ScanJob::new("example.com:443".to_string(), ScanOptions::full(), None);
+        failed_job.mark_failed("fixture failure");
+        ScanExecutor::send_webhook(
+            &format!("http://{address}/hook"),
+            &failed_job,
+            &state.secret,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            *state.event.lock().unwrap(),
+            Some("scan.failed".to_string())
+        );
+
+        let mut cancelled_job =
+            ScanJob::new("example.com:443".to_string(), ScanOptions::full(), None);
+        cancelled_job.mark_cancelled();
+        ScanExecutor::send_webhook(
+            &format!("http://{address}/hook"),
+            &cancelled_job,
+            &state.secret,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            *state.event.lock().unwrap(),
+            Some("scan.finished".to_string())
+        );
         assert!(state.signature_valid.load(Ordering::SeqCst));
         let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
         let event = output
@@ -3464,6 +3504,7 @@ mod tests {
             attempts: AtomicUsize::new(2),
             signature_valid: AtomicBool::new(true),
             secret: vec![b's'; 32],
+            event: std::sync::Mutex::new(None),
         });
         let app = Router::new()
             .route("/hook", post(retrying_webhook))
@@ -3549,6 +3590,7 @@ mod tests {
             attempts: AtomicUsize::new(0),
             signature_valid: AtomicBool::new(true),
             secret: vec![b's'; 32],
+            event: std::sync::Mutex::new(None),
         });
         let app = Router::new()
             .route("/hook", post(rejecting_webhook))

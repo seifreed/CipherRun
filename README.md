@@ -850,3 +850,5 @@ Rating-change coverage now verifies that an improved overall score produces a lo
 
 Runtime API configuration persistence now tests that a non-UTF-8 path fails TOML serialization before creating the destination file. The latest local macOS LLVM run passed 4,271 library tests and the workspace integration targets, measuring 93.146745013% line coverage (120,476/129,340); `src/api/config.rs` measured 97.2% (972/1,000).
 
+Webhook tests now verify the signed event names for completed, failed, and cancelled scan outcomes. The full local workspace run passes and measures 93.151341% line coverage (120,522/129,383); executor coverage rises to 93.34% (2,789/2,988 lines).
+
