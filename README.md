@@ -854,3 +854,5 @@ Webhook tests now verify the signed event names for completed, failed, and cance
 
 Webhook URL validation now rejects parser-normalized non-authority and Unicode IP spellings before DNS resolution, closing an SSRF validation bypass. Regression tests also cover private IP literals. The full local macOS all-workspace/all-features/all-targets LLVM run passes at 93.154792% (120,560/129,419); `src/security/webhook.rs` measures 97.89% line coverage. CI now enforces a 93.14% workspace floor, above the 93.141620% Linux result recorded at commit `3941f25c`.
 
+A direct presenter test exercises rendering the summary path when quiet mode is disabled. The latest full local macOS all-workspace/all-features/all-targets LLVM run passes at 93.155935% (120,568/129,426), including 4,275 main-crate unit tests (11 ignored).
+

@@ -200,6 +200,16 @@ mod tests {
     }
 
     #[test]
+    fn render_scan_results_displays_summary_when_not_quiet() {
+        let args = Args::default();
+        let report = report(ScanResults::default(), None);
+        let cli_view = report.cli_view(args.compliance.enforce);
+
+        assert!(cli_view.should_render_results());
+        ScanPresenter::new(&args).render_scan_results(&cli_view);
+    }
+
+    #[test]
     fn present_exports_results_to_the_requested_json_file() {
         let directory = tempfile::tempdir().unwrap();
         let output_path = directory.path().join("scan.json");
