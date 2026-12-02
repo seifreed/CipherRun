@@ -64,9 +64,7 @@ where
 
     let host = url
         .host_str()
-        .ok_or_else(|| TlsError::InvalidInput {
-            message: "Revocation URL must include a host".to_string(),
-        })?
+        .expect("HTTP(S) URLs parsed by url::Url always include a host")
         .to_string();
     if let Ok(ip) = host.parse::<std::net::IpAddr>() {
         if is_private_ip(&ip) {
@@ -91,9 +89,7 @@ where
 
     let port = url
         .port_or_known_default()
-        .ok_or_else(|| TlsError::InvalidInput {
-            message: "Revocation URL must include a valid port".to_string(),
-        })?;
+        .expect("HTTP(S) URLs always have a known default port");
     let addrs = resolve(host.clone(), port).await?;
     validate_resolved_revocation_http_url(url, &host, timeout, addrs)
 }

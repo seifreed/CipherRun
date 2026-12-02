@@ -892,3 +892,5 @@ Finding evidence tests now cover configuration-inference, timing-analysis, heuri
 
 Linux CI run `46975770940` measured 93.336052% line coverage (121,321/129,983), and its quality-gates step passed the previous 93.29% floor. The CI minimum is raised to 93.33%; the latest local full-workspace run remains at 93.343384% (121,352/130,006).
 
+Revocation URL validation now relies on `url::Url`'s guarantees for host and default port after restricting schemes to HTTP(S), removing unreachable fallback errors. Its 13 focused tests pass; the full local workspace run passes at 93.347846% (121,355/130,003). The revocation HTTP module remains at 99.67% because the production system-DNS adapter's resolver-error branch is not exercised by deterministic tests.
+
