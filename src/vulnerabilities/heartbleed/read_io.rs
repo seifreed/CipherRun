@@ -16,12 +16,7 @@ pub(super) async fn complete_tls_record(
         if total >= response.len() {
             break;
         }
-        let read_buf = response.get_mut(total..).ok_or_else(|| {
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "heartbeat response read offset exceeded buffer",
-            )
-        })?;
+        let read_buf = &mut response[total..];
         let n = match timeout(read_timeout, stream.read(read_buf)).await {
             Ok(read) => read?,
             Err(_) => {
@@ -37,14 +32,7 @@ pub(super) async fn complete_tls_record(
         total += n;
         if total >= TLS_RECORD_HEADER_SIZE {
             let record_len = u16::from_be_bytes([response[3], response[4]]) as usize;
-            let record_total = TLS_RECORD_HEADER_SIZE
-                .checked_add(record_len)
-                .ok_or_else(|| {
-                    std::io::Error::new(
-                        std::io::ErrorKind::InvalidData,
-                        "heartbeat response record length overflow",
-                    )
-                })?;
+            let record_total = TLS_RECORD_HEADER_SIZE + record_len;
             if record_total > response.len() {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::InvalidData,

@@ -858,3 +858,5 @@ A direct presenter test exercises rendering the summary path when quiet mode is 
 
 POODLE response and timing probes now accumulate successful samples directly from `Result`, preserving the existing behavior of ignoring individual probe failures; a scripted backend test verifies failures produce an inconclusive verdict. The full local workspace LLVM run passes at 93.157935% (120,565/129,420), and `src/vulnerabilities/poodle/mod.rs` measures 100% line coverage (424/424).
 
+Heartbleed TLS-record reads now use the already-bounded buffer offset directly and compute the maximum TLS record size without an unreachable overflow branch. The full local all-workspace/all-features/all-targets LLVM run passes at 93.167188% (120,563/129,405); `src/vulnerabilities/heartbleed/read_io.rs` measures 100% line coverage (116/116).
+
