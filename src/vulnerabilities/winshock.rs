@@ -387,6 +387,7 @@ mod tests {
             .await
             .expect("test listener should bind");
         let addr = listener.local_addr().expect("listener address");
+        let cke_remaining_len = messages::malformed_client_key_exchange().len() - 6;
         let server = tokio::spawn(async move {
             let (mut stream, _) = listener
                 .accept()
@@ -420,6 +421,11 @@ mod tests {
                 .read_exact(&mut cke_message_type)
                 .await
                 .expect("ClientKeyExchange message type should arrive");
+            let mut cke_remaining = vec![0u8; cke_remaining_len];
+            stream
+                .read_exact(&mut cke_remaining)
+                .await
+                .expect("malformed ClientKeyExchange body should arrive");
             assert_eq!(cke_header[0], 0x16);
             assert_eq!(cke_header[3..], [0xff, 0xff]);
             assert_eq!(cke_message_type[0], 0x10);

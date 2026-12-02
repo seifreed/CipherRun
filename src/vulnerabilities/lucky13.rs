@@ -372,8 +372,12 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let server = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.unwrap();
-            let mut client_hello_start = [0];
-            socket.read_exact(&mut client_hello_start).await.unwrap();
+            let mut client_hello_header = [0u8; 5];
+            socket.read_exact(&mut client_hello_header).await.unwrap();
+            let client_hello_len =
+                u16::from_be_bytes([client_hello_header[3], client_hello_header[4]]) as usize;
+            let mut client_hello_body = vec![0u8; client_hello_len];
+            socket.read_exact(&mut client_hello_body).await.unwrap();
             socket
                 .write_all(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28])
                 .await
