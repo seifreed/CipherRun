@@ -219,4 +219,45 @@ mod tests {
         assert!(!ja3.ja3_hash.is_empty());
         assert_eq!(ja3.ja3_hash.len(), 32); // MD5 is 32 hex chars
     }
+
+    #[tokio::test]
+    async fn capture_and_fingerprint_returns_client_hello_and_ja3() {
+        let target = Target::with_ips(
+            "example.com".to_string(),
+            443,
+            vec!["93.184.216.34".parse().unwrap()],
+        )
+        .unwrap();
+
+        let (client_hello, fingerprint) = ClientHelloNetworkCapture::new(target)
+            .capture_and_fingerprint()
+            .await
+            .unwrap();
+
+        assert_eq!(client_hello.version, 0x0303);
+        assert_eq!(fingerprint.ja3_hash.len(), 32);
+    }
+
+    #[test]
+    fn extension_builders_reject_lengths_that_do_not_fit_wire_fields() {
+        assert!(ClientHelloNetworkCapture::build_supported_groups_extension(&[29, 23]).is_ok());
+        assert!(
+            ClientHelloNetworkCapture::build_supported_groups_extension(&vec![29; 32_768]).is_err()
+        );
+
+        assert!(ClientHelloNetworkCapture::build_signature_algorithms_extension(&[0x0403]).is_ok());
+        assert!(
+            ClientHelloNetworkCapture::build_signature_algorithms_extension(&vec![0x0403; 32_768])
+                .is_err()
+        );
+
+        assert!(ClientHelloNetworkCapture::build_alpn_extension(&["h2", "http/1.1"]).is_ok());
+        assert!(
+            ClientHelloNetworkCapture::build_alpn_extension(&["x".repeat(256).as_str()]).is_err()
+        );
+
+        let protocols = vec!["x".repeat(255); 257];
+        let protocols: Vec<_> = protocols.iter().map(String::as_str).collect();
+        assert!(ClientHelloNetworkCapture::build_alpn_extension(&protocols).is_err());
+    }
 }
