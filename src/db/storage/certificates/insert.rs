@@ -21,14 +21,7 @@ pub(crate) struct CertificateInsertParams<'a> {
 
 impl CipherRunDatabase {
     fn serialize_certificate_list(values: &[String]) -> String {
-        serde_json::to_string(values).unwrap_or_else(|_| {
-            tracing::error!(
-                event_name = "certificate_inventory.serialize.failed",
-                error_type = "serialization",
-                "Failed to serialize certificate list"
-            );
-            "[]".to_string()
-        })
+        serde_json::to_string(values).expect("String values are always serializable")
     }
 
     fn build_certificate_insert_columns() -> [&'static str; 14] {
@@ -116,5 +109,20 @@ impl CipherRunDatabase {
                     })
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CipherRunDatabase;
+
+    #[test]
+    fn certificate_lists_are_json_encoded() {
+        let values = ["CN=Example, Inc.".to_string(), "*.example.test".to_string()];
+
+        assert_eq!(
+            CipherRunDatabase::serialize_certificate_list(&values),
+            r#"["CN=Example, Inc.","*.example.test"]"#
+        );
     }
 }

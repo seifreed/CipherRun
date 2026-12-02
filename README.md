@@ -876,3 +876,5 @@ PagerDuty event formatting now covers certificate changes, expiry warnings, vali
 
 Runtime API credential persistence now has a Linux CI test for write and sync failures through `/dev/full` and `/dev/null`. The coverage floor is raised to 93.27% based on the latest complete local workspace measurement; the Linux coverage job exercises the device-specific failures.
 
+Certificate inventory list serialization now has an explicit JSON encoding test. The fallback error path was removed because `serde_json::to_string` cannot fail for `String` values; the full all-workspace/all-features/all-targets run passes with 4,288 main-crate tests at 93.276780% line coverage (121,063/129,789).
+
