@@ -298,6 +298,52 @@ mod tests {
         );
     }
 
+    #[test]
+    fn test_padding_oracle_status_merge_covers_all_outcomes() {
+        use CbcSupportStatus::{Inconclusive, NotSupported, Supported};
+
+        for (left, right, expected) in [
+            (Supported, Supported, Supported),
+            (Supported, NotSupported, Supported),
+            (Supported, Inconclusive, Supported),
+            (NotSupported, Supported, Supported),
+            (NotSupported, NotSupported, NotSupported),
+            (NotSupported, Inconclusive, Inconclusive),
+            (Inconclusive, Supported, Supported),
+            (Inconclusive, NotSupported, Inconclusive),
+            (Inconclusive, Inconclusive, Inconclusive),
+        ] {
+            assert_eq!(left.merge(right), expected);
+        }
+    }
+
+    #[test]
+    fn test_padding_oracle_handshake_error_classification() {
+        assert_eq!(
+            classify_cbc_handshake_error_string("connection reset by peer"),
+            CbcSupportStatus::Inconclusive
+        );
+        assert_eq!(
+            classify_cbc_handshake_error_string("no shared cipher"),
+            CbcSupportStatus::NotSupported
+        );
+    }
+
+    #[tokio::test]
+    async fn test_padding_oracle_timing_analysis_reports_its_limitation() {
+        let target = two_ip_example_target(443);
+        let result = PaddingOracle2016Tester::new(&target)
+            .perform_timing_analysis()
+            .await
+            .expect("the timing-analysis limitation should be a valid result");
+
+        assert!(result.inconclusive);
+        assert!(!result.oracle_detected);
+        assert_eq!(result.valid_avg_ms, 0.0);
+        assert_eq!(result.invalid_avg_ms, 0.0);
+        assert!(result.details.contains("session key access"));
+    }
+
     #[tokio::test]
     async fn test_padding_oracle_inactive_target_is_inconclusive() {
         let addr = spawn_dummy_server(1).await;
