@@ -680,6 +680,8 @@ Protocol diff sets are derived from the same identity maps used to resolve displ
 
 Both public protocol parsers now test the documented separator normalization with mixed whitespace, hyphens, and underscores, keeping the duplicate crate and application parser behavior aligned.
 
+Adaptive-controller tests also cover the non-retryable error transition and the minimum concurrency clamp when configured with zero workers.
+
 Scan comparison integration tests cover the zero/one/two-scan `compare_latest` boundary, selection and ordering of the latest pair, empty comparison results, missing scan records, and out-of-range stored ports using in-memory SQLite.
 
 Comparator fixtures also verify missing scan IDs on both history rows are rejected before either record reaches the comparison query.

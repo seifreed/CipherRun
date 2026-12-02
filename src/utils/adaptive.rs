@@ -402,6 +402,31 @@ mod tests {
     }
 
     #[test]
+    fn non_retryable_errors_reset_success_streak_and_keep_minimum_concurrency() {
+        let controller = AdaptiveController::new(
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+            Duration::from_millis(100),
+            Duration::from_secs(2),
+            3,
+            0,
+        );
+        assert_eq!(controller.max_concurrency(), 1);
+
+        controller.on_success();
+        let before_error = controller.snapshot();
+        controller.on_non_retryable_error();
+
+        assert_eq!(
+            controller.snapshot().max_concurrency,
+            before_error.max_concurrency
+        );
+        let state = lock_mutex(&controller.state);
+        assert_eq!(state.consecutive_failures, 1);
+        assert_eq!(state.success_streak, 0);
+    }
+
+    #[test]
     fn poisoned_mutex_recovers_the_inner_state() {
         let mutex = Mutex::new(42);
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
