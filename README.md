@@ -868,3 +868,5 @@ SSL grade contract tests now cover display labels, serialization, ordering, rank
 
 Cipher preference analyzer tests now cover client/server classification, incomplete probe results, mixed choices, and preference-order deduplication. The full local all-workspace/all-features/all-targets LLVM run passes at 93.214850% (120,895/129,695); `src/ciphers/tester/preference.rs` measures 99.26% line coverage (268/270). Its two uncovered source lines are static `tracing` event metadata/message fields and do not represent unexecuted behavior. The Linux CI workspace coverage gate is raised to 93.20%.
 
+Certificate-phase STARTTLS flag mapping now has table-driven coverage for SMTP, POP3, IMAP, FTP, XMPP, LDAP, IRC, PostgreSQL, MySQL, NNTP, Sieve, and LMTP, plus no-protocol behavior. The full local all-workspace/all-features/all-targets LLVM run passes at 93.228609% (120,952/129,737); `src/scanner/phases/certificate_phase.rs` measures 82.83% line coverage (415/501).
+

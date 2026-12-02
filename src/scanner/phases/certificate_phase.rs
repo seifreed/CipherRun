@@ -385,6 +385,8 @@ mod tests {
     use crate::utils::test_support::example_com_target;
     use std::sync::Arc;
 
+    type StarttlsFlag = fn(&mut ScanRequest);
+
     #[cfg(unix)]
     fn openssl_stub(output: &str, exit_code: i32) -> (tempfile::TempDir, std::path::PathBuf) {
         use std::{fs, os::unix::fs::PermissionsExt};
@@ -664,6 +666,45 @@ mod tests {
                 "protocol {input:?}"
             );
         }
+    }
+
+    #[test]
+    fn openssl_starttls_maps_protocol_flags() {
+        let cases: [(StarttlsFlag, &str); 13] = [
+            (|args| args.starttls.smtp = true, "smtp"),
+            (|args| args.starttls.pop3 = true, "pop3"),
+            (|args| args.starttls.imap = true, "imap"),
+            (|args| args.starttls.ftp = true, "ftp"),
+            (|args| args.starttls.xmpp = true, "xmpp"),
+            (|args| args.starttls.xmpp_server = true, "xmpp-server"),
+            (|args| args.starttls.ldap = true, "ldap"),
+            (|args| args.starttls.irc = true, "irc"),
+            (|args| args.starttls.psql = true, "postgres"),
+            (|args| args.starttls.mysql = true, "mysql"),
+            (|args| args.starttls.nntp = true, "nntp"),
+            (|args| args.starttls.sieve = true, "sieve"),
+            (|args| args.starttls.lmtp = true, "lmtp"),
+        ];
+
+        for (configure, expected) in cases {
+            let mut args = ScanRequest::default();
+            configure(&mut args);
+            let context =
+                ScanContext::new(example_com_loopback_target(443), Arc::new(args), None, None);
+
+            assert_eq!(
+                CertificatePhase::openssl_starttls(&context).as_deref(),
+                Some(expected)
+            );
+        }
+
+        let context = ScanContext::new(
+            example_com_loopback_target(443),
+            Arc::new(ScanRequest::default()),
+            None,
+            None,
+        );
+        assert_eq!(CertificatePhase::openssl_starttls(&context), None);
     }
 
     #[tokio::test]
