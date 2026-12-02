@@ -385,13 +385,28 @@ mod tests {
         }
     }
 
-    async fn webhook_server(status: StatusCode) -> (String, tokio::task::JoinHandle<()>) {
+    async fn webhook_server(
+        status: StatusCode,
+    ) -> (
+        String,
+        tokio::task::JoinHandle<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
         async fn respond(State(status): State<StatusCode>) -> StatusCode {
             status
         }
 
-        async fn serve(listener: TcpListener, app: Router) {
-            axum::serve(listener, app).await.unwrap();
+        async fn serve(
+            listener: TcpListener,
+            app: Router,
+            shutdown: tokio::sync::oneshot::Receiver<()>,
+        ) {
+            axum::serve(listener, app)
+                .with_graceful_shutdown(async {
+                    let _ = shutdown.await;
+                })
+                .await
+                .unwrap();
         }
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -399,13 +414,14 @@ mod tests {
         let app = Router::new()
             .route("/webhook", post(respond))
             .with_state(status);
-        let server = tokio::spawn(serve(listener, app));
-        (format!("http://{address}/webhook"), server)
+        let (shutdown, shutdown_rx) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(serve(listener, app, shutdown_rx));
+        (format!("http://{address}/webhook"), server, shutdown)
     }
 
     #[tokio::test]
     async fn send_alert_posts_adaptive_card_to_validated_loopback_webhook() {
-        let (url, server) = webhook_server(StatusCode::NO_CONTENT).await;
+        let (url, server, shutdown) = webhook_server(StatusCode::NO_CONTENT).await;
         let channel = TeamsChannel::new(TeamsConfig {
             enabled: true,
             webhook_url: url,
@@ -419,12 +435,13 @@ mod tests {
             ))
             .await
             .unwrap();
-        server.abort();
+        shutdown.send(()).expect("server should await shutdown");
+        server.await.expect("server should stop cleanly");
     }
 
     #[tokio::test]
     async fn send_alert_returns_webhook_status_for_failed_delivery() {
-        let (url, server) = webhook_server(StatusCode::SERVICE_UNAVAILABLE).await;
+        let (url, server, shutdown) = webhook_server(StatusCode::SERVICE_UNAVAILABLE).await;
         let channel = TeamsChannel::new(TeamsConfig {
             enabled: true,
             webhook_url: url,
@@ -439,12 +456,13 @@ mod tests {
             .await
             .expect_err("failed webhook status should be returned");
         assert!(matches!(error, TlsError::HttpError { status: 503, .. }));
-        server.abort();
+        shutdown.send(()).expect("server should await shutdown");
+        server.await.expect("server should stop cleanly");
     }
 
     #[tokio::test]
     async fn test_connection_reports_non_success_webhook_status() {
-        let (url, server) = webhook_server(StatusCode::BAD_REQUEST).await;
+        let (url, server, shutdown) = webhook_server(StatusCode::BAD_REQUEST).await;
         let channel = TeamsChannel::new(TeamsConfig {
             enabled: true,
             webhook_url: url,
@@ -456,12 +474,13 @@ mod tests {
             .await
             .expect_err("non-success connection test should fail");
         assert!(matches!(error, TlsError::HttpError { status: 400, .. }));
-        server.abort();
+        shutdown.send(()).expect("server should await shutdown");
+        server.await.expect("server should stop cleanly");
     }
 
     #[tokio::test]
     async fn test_connection_succeeds_for_reachable_webhook() {
-        let (url, server) = webhook_server(StatusCode::NO_CONTENT).await;
+        let (url, server, shutdown) = webhook_server(StatusCode::NO_CONTENT).await;
         let channel = TeamsChannel::new(TeamsConfig {
             enabled: true,
             webhook_url: url,
@@ -472,6 +491,7 @@ mod tests {
             .test_connection()
             .await
             .expect("successful webhook response should pass the connection test");
-        server.abort();
+        shutdown.send(()).expect("server should await shutdown");
+        server.await.expect("server should stop cleanly");
     }
 }
