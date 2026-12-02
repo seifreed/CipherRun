@@ -231,6 +231,9 @@ active = true
 
         assert!(database_path.exists());
         assert!(matches!(pool.as_ref(), crate::db::DatabasePool::Sqlite(_)));
+        CapturedWriter(output.clone())
+            .flush()
+            .expect("captured logs should flush");
         let output = String::from_utf8(output.lock().unwrap().clone())
             .expect("captured logs should be valid UTF-8");
         let events: Vec<serde_json::Value> = output

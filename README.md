@@ -601,7 +601,7 @@ Authentication middleware integration tests also send malformed percent-encoded 
 
 Vulnerability CSV generation writes to an in-memory byte vector, so its writer invariant is explicit instead of carrying an unreachable I/O error return path.
 
-API server command tests load a temporary SQLite configuration, run migrations, and assert that configured persistence returns a SQLite pool.
+API server command tests load a temporary SQLite configuration, run migrations, assert that configured persistence returns a SQLite pool, and verify the structured `api_server.persistence.enabled` event.
 
 PostgreSQL scan-lookup tests launch a filtered child test without the optional database URL, verifying that local runs skip the integration path cleanly while CI runs it against PostgreSQL.
 
