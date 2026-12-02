@@ -231,6 +231,18 @@ mod tests {
     }
 
     #[test]
+    fn test_validate_target_rejects_zero_port_and_repeated_trailing_dots() {
+        assert!(matches!(
+            validate_target("example.com:0", true),
+            Err(ValidationError::InvalidPort(_))
+        ));
+        assert!(matches!(
+            validate_target("example.com..", true),
+            Err(ValidationError::InvalidHostname(_))
+        ));
+    }
+
+    #[test]
     fn test_validate_target_private_ipv6() {
         assert!(validate_target("fc00::1", false).is_err());
         assert!(validate_target("fc00::1", true).is_ok());
