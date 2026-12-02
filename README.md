@@ -617,6 +617,8 @@ Scan presenter export coverage now also uses a stored scan ID, exercising the us
 
 Scan presenter tests also exercise both passing and failing compliance reports through the public presentation path, including the policy failure exit code.
 
+ServerHello parser tests reject non-handshake records, unrelated handshake messages, oversized declared handshake lengths, and truncated session IDs, cipher suites, or compression fields. The focused all-features LLVM run passes all 22 ServerHello-related tests.
+
 PostgreSQL scan-lookup tests launch a filtered child test without the optional database URL, verifying that local runs skip the integration path cleanly while CI runs it against PostgreSQL.
 
 Rating-change tests insert fixture scans and ratings through the database pool abstraction, avoiding an unreachable SQLite-only downcast while exercising the same insert path used by the storage layer.

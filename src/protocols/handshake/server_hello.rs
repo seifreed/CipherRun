@@ -559,4 +559,72 @@ mod tests {
         let err = ServerHelloParser::parse(&server_hello).unwrap_err();
         assert!(format!("{err}").contains("record length exceeds available data"));
     }
+
+    #[test]
+    fn test_server_hello_rejects_wrong_record_and_handshake_types() {
+        let valid = server_hello_with_tail(&[]);
+
+        let mut wrong_record = valid.clone();
+        wrong_record[0] = 0x15;
+        assert!(
+            ServerHelloParser::parse(&wrong_record)
+                .unwrap_err()
+                .to_string()
+                .contains("Not a handshake record")
+        );
+
+        let mut wrong_handshake = valid;
+        wrong_handshake[5] = 0x01;
+        assert!(
+            ServerHelloParser::parse(&wrong_handshake)
+                .unwrap_err()
+                .to_string()
+                .contains("Not a ServerHello")
+        );
+    }
+
+    #[test]
+    fn test_server_hello_rejects_handshake_length_beyond_record() {
+        let mut server_hello = server_hello_with_tail(&[]);
+        server_hello[6..9].copy_from_slice(&[0x00, 0xff, 0xff]);
+
+        assert!(
+            ServerHelloParser::parse(&server_hello)
+                .unwrap_err()
+                .to_string()
+                .contains("handshake length exceeds record length")
+        );
+    }
+
+    #[test]
+    fn test_server_hello_rejects_truncated_session_id_cipher_and_compression() {
+        let mut truncated_session_id = server_hello_with_tail(&[]);
+        truncated_session_id[43] = u8::MAX;
+        assert!(
+            ServerHelloParser::parse(&truncated_session_id)
+                .unwrap_err()
+                .to_string()
+                .contains("session_id extends beyond data")
+        );
+
+        let mut truncated_cipher = server_hello_with_tail(&[]);
+        truncated_cipher.truncate(44);
+        patch_lengths(&mut truncated_cipher);
+        assert!(
+            ServerHelloParser::parse(&truncated_cipher)
+                .unwrap_err()
+                .to_string()
+                .contains("truncated before cipher_suite")
+        );
+
+        let mut truncated_compression = server_hello_with_tail(&[]);
+        truncated_compression.truncate(46);
+        patch_lengths(&mut truncated_compression);
+        assert!(
+            ServerHelloParser::parse(&truncated_compression)
+                .unwrap_err()
+                .to_string()
+                .contains("truncated before compression")
+        );
+    }
 }
