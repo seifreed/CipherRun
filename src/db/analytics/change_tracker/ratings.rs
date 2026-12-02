@@ -146,7 +146,7 @@ impl ChangeTracker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::DatabaseConfig;
+    use crate::db::{DatabaseConfig, connection::BindValue};
     use std::path::PathBuf;
 
     #[tokio::test]
@@ -212,24 +212,24 @@ mod tests {
         let db = CipherRunDatabase::new(&DatabaseConfig::sqlite(PathBuf::from(":memory:")))
             .await
             .unwrap();
-        let DatabasePool::Sqlite(pool) = db.pool() else {
-            unreachable!("test database uses SQLite");
-        };
+        let pool = db.pool();
         let timestamp = Utc::now();
         let mut scan_ids = Vec::new();
         for (grade, score) in [("A", 95_i32), ("B", 85_i32)] {
-            let result = sqlx::query(
-                "INSERT INTO scans (target_hostname, target_port, scan_timestamp, overall_grade, overall_score) VALUES (?, ?, ?, ?, ?)",
-            )
-            .bind("ratings.example")
-            .bind(443_i32)
-            .bind(timestamp)
-            .bind(grade)
-            .bind(score)
-            .execute(pool)
+            let scan_id = pool
+                .execute_insert_returning(
+                    "INSERT INTO scans (target_hostname, target_port, scan_timestamp, overall_grade, overall_score) VALUES (?, ?, ?, ?, ?)",
+                    vec![
+                        BindValue::String("ratings.example".to_string()),
+                        BindValue::Int32(443),
+                        BindValue::DateTime(timestamp),
+                        BindValue::String(grade.to_string()),
+                        BindValue::Int32(score),
+                    ],
+                )
             .await
             .unwrap();
-            scan_ids.push(result.last_insert_rowid());
+            scan_ids.push(scan_id);
         }
 
         for (scan_id, category, score, grade) in [
@@ -242,14 +242,15 @@ mod tests {
             (scan_ids[1], "key_exchange", 70_i32, Some("B")),
             (scan_ids[1], "new_category", 88_i32, Some("A")),
         ] {
-            sqlx::query(
+            pool.execute(
                 "INSERT INTO ratings (scan_id, category, score, grade) VALUES (?, ?, ?, ?)",
+                vec![
+                    BindValue::Int64(scan_id),
+                    BindValue::String(category.to_string()),
+                    BindValue::Int32(score),
+                    BindValue::OptString(grade.map(str::to_string)),
+                ],
             )
-            .bind(scan_id)
-            .bind(category)
-            .bind(score)
-            .bind(grade)
-            .execute(pool)
             .await
             .unwrap();
         }
