@@ -828,3 +828,5 @@ The CT source streaming fixture also verifies `start_from_beginning` selects ind
 
 API TLS configuration tests also reject a PEM client CA whose DER bytes are invalid before starting the listener.
 
+The API TLS listener has a loopback test proving it logs and rejects a malformed handshake, then accepts a trusted TLS client.
+

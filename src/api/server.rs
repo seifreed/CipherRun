@@ -526,6 +526,30 @@ mod tests {
         (cert_path, key_path, certificate)
     }
 
+    #[derive(Clone)]
+    struct TlsListenerOutput(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    struct TlsListenerWriter(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for TlsListenerWriter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for TlsListenerOutput {
+        type Writer = TlsListenerWriter;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            TlsListenerWriter(self.0.clone())
+        }
+    }
+
     #[test]
     fn api_tls_config_validates_server_material_and_client_ca() {
         let directory = tempfile::tempdir().expect("test directory should be created");
@@ -592,6 +616,84 @@ mod tests {
         let error = load_api_tls_config(&cert_path, &other_key_path, None)
             .expect_err("mismatched server certificate and key must fail");
         assert!(error.to_string().contains("Invalid API TLS material"));
+    }
+
+    #[tokio::test]
+    async fn tls_listener_rejects_bad_handshake_and_accepts_next_client() {
+        use axum::serve::Listener;
+        use tracing::instrument::WithSubscriber;
+
+        let directory = tempfile::tempdir().expect("test directory should be created");
+        let (cert_path, key_path, certificate) = write_test_tls_pair(directory.path(), "listener");
+        let acceptor = TlsAcceptor::from(Arc::new(
+            load_api_tls_config(&cert_path, &key_path, None)
+                .expect("test TLS server configuration should load"),
+        ));
+        let mut roots = rustls::RootCertStore::empty();
+        roots
+            .add(rustls::pki_types::CertificateDer::from(
+                pem::parse(certificate)
+                    .expect("test PEM should parse")
+                    .into_contents(),
+            ))
+            .expect("test certificate should be trusted by the client");
+        let connector = tokio_rustls::TlsConnector::from(Arc::new(
+            rustls::ClientConfig::builder_with_provider(Arc::new(
+                rustls::crypto::ring::default_provider(),
+            ))
+            .with_safe_default_protocol_versions()
+            .expect("test TLS protocol versions should be supported")
+            .with_root_certificates(roots)
+            .with_no_client_auth(),
+        ));
+        let server_name = rustls::pki_types::ServerName::try_from("localhost".to_string())
+            .expect("test hostname should be valid");
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("TLS listener fixture should bind");
+        let address = listener
+            .local_addr()
+            .expect("TLS listener fixture should have an address");
+        let output = TlsListenerOutput(Arc::new(std::sync::Mutex::new(Vec::new())));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .with_writer(output.clone())
+            .finish();
+        let mut tls_listener = TlsListener { listener, acceptor };
+        let accept_task = tokio::spawn(
+            async move { tls_listener.accept().await }
+                .with_subscriber(tracing::Dispatch::new(subscriber)),
+        );
+
+        drop(
+            TcpStream::connect(address)
+                .await
+                .expect("malformed client should connect"),
+        );
+
+        let client_stream = TcpStream::connect(address)
+            .await
+            .expect("valid client should connect after the rejected handshake");
+        let client = tokio::time::timeout(
+            Duration::from_secs(2),
+            connector.connect(server_name, client_stream),
+        )
+        .await
+        .expect("TLS client handshake should complete")
+        .expect("TLS listener should accept a valid client after a bad handshake");
+        let (_server_stream, peer) = tokio::time::timeout(Duration::from_secs(2), accept_task)
+            .await
+            .expect("TLS listener should return the valid connection")
+            .expect("TLS listener task should not panic");
+
+        assert_eq!(peer, client.get_ref().0.local_addr().unwrap());
+        let output = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
+        assert!(
+            output.contains("api.tls_listener.handshake_rejected"),
+            "{output}"
+        );
     }
 
     #[test]
