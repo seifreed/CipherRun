@@ -1826,6 +1826,71 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn production_scan_session_delegates_init_and_probe_only_run() {
+        let socket = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("bind local DNS fixture");
+        let resolver = socket.local_addr().expect("read local DNS address");
+        let (finished_tx, finished_rx) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let mut finished_rx = finished_rx;
+            loop {
+                let mut query = [0u8; 2048];
+                tokio::select! {
+                    _ = &mut finished_rx => break,
+                    received = socket.recv_from(&mut query) => {
+                        let (length, peer) = received.expect("receive DNS query");
+                        let query = &query[..length];
+                        let mut question_end = 12;
+                        loop {
+                            let label_length = usize::from(query[question_end]);
+                            question_end += 1;
+                            if label_length == 0 {
+                                break;
+                            }
+                            question_end += label_length;
+                        }
+                        question_end += 4;
+                        let mut response = query[..question_end].to_vec();
+                        response[2] |= 0x80;
+                        response[3] |= 0x83;
+                        response[6..12].fill(0);
+                        socket.send_to(&response, peer).await.expect("send DNS response");
+                    }
+                }
+            }
+        });
+        let request = ScanRequest {
+            target: Some("scan.example.test".to_string()),
+            network: crate::application::scan_request::ScanRequestNetwork {
+                resolvers: vec![resolver.to_string()],
+                ..Default::default()
+            },
+            scan: crate::application::scan_request::ScanRequestScan {
+                prefs: crate::application::scan_request::ScanRequestPrefs {
+                    probe_status: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let session = DefaultScanSessionFactory
+            .create(request)
+            .expect("production scanner should be constructed without network access");
+
+        assert!(session.initialize().await.is_err());
+        let results = session
+            .run()
+            .await
+            .expect("probe-status mode should return initialization failures as results");
+        finished_tx.send(()).expect("DNS fixture should still run");
+        server.await.expect("DNS fixture should stop cleanly");
+        assert_eq!(results.target, "scan.example.test:443");
+        assert!(!results.scan_metadata.probe_status.success);
+    }
+
+    #[tokio::test]
     async fn invalid_scan_target_is_dead_lettered_and_broadcast_as_failed() {
         let mut job = ScanJob::new(
             "invalid target with spaces".to_string(),
