@@ -334,6 +334,42 @@ mod tests {
     }
 
     #[test]
+    fn warning_and_info_actions_are_counted_and_rendered_without_failing_policy() {
+        let violations = vec![
+            PolicyViolation::new(
+                "protocols.deprecated",
+                "Deprecated protocol",
+                PolicyAction::Warn,
+                "A deprecated protocol is available",
+            ),
+            PolicyViolation::new(
+                "scan.context",
+                "Scan context",
+                PolicyAction::Info,
+                "Additional scan context",
+            ),
+        ];
+
+        let result = PolicyResult::new(test_policy("Advisory Policy"), violations);
+
+        assert_eq!(result.summary.overall_result, PolicyOverallResult::Warning);
+        assert_eq!(result.summary.total_checks, 2);
+        assert_eq!(result.summary.passed, 0);
+        assert_eq!(result.summary.failed, 0);
+        assert_eq!(result.summary.warnings, 1);
+        assert_eq!(result.summary.info, 1);
+        assert!(!result.has_violations());
+
+        let terminal = result
+            .format("terminal")
+            .expect("warning and info results should render");
+        assert!(terminal.contains("Result: WARNING"));
+        assert!(terminal.contains("[WARN] protocols.deprecated"));
+        assert!(terminal.contains("[INFO] scan.context"));
+        assert!(terminal.contains("None"));
+    }
+
+    #[test]
     fn test_policy_result_formatters() {
         let violations = vec![
             PolicyViolation::new(
