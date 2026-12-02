@@ -713,8 +713,7 @@ mod tests {
             service
                 .list_certificates(&query)
                 .await
-                .err()
-                .expect("list should report its database failure")
+                .expect_err("list should report its database failure")
                 .to_string()
                 .contains("Failed to count certificates")
         );
@@ -722,8 +721,7 @@ mod tests {
             service
                 .get_certificate("AA:BB")
                 .await
-                .err()
-                .expect("detail should report its database failure")
+                .expect_err("detail should report its database failure")
                 .to_string()
                 .contains("Failed to fetch certificate")
         );
@@ -731,8 +729,7 @@ mod tests {
             service
                 .get_certificate_for_owner("AA:BB", Some("owner"), None)
                 .await
-                .err()
-                .expect("owner detail should report its database failure")
+                .expect_err("owner detail should report its database failure")
                 .to_string()
                 .contains("Failed to fetch certificate")
         );
@@ -891,8 +888,7 @@ mod tests {
 
         let error = list_certificates(&database, &query)
             .await
-            .err()
-            .expect("counting without the certificates table should fail");
+            .expect_err("counting without the certificates table should fail");
         assert!(error.to_string().contains("Failed to count certificates"));
 
         sqlx::query("CREATE TABLE certificates (cert_id INTEGER PRIMARY KEY)")
@@ -901,13 +897,11 @@ mod tests {
             .expect("minimal test certificates table should be created");
         let error = list_certificates(&database, &query)
             .await
-            .err()
-            .expect("listing with missing columns should fail");
+            .expect_err("listing with missing columns should fail");
         assert!(error.to_string().contains("Failed to fetch certificates"));
         let error = get_certificate(&database, "AA:BB")
             .await
-            .err()
-            .expect("detail query without related tables should fail");
+            .expect_err("detail query without related tables should fail");
         assert!(error.to_string().contains("Failed to fetch certificate"));
 
         sqlx::query("DROP TABLE certificates")
@@ -940,8 +934,7 @@ mod tests {
                 },
             )
             .await
-            .err()
-            .expect("query bounds outside the database range should fail");
+            .expect_err("query bounds outside the database range should fail");
             assert!(
                 error
                     .to_string()
@@ -956,8 +949,7 @@ mod tests {
         .expect("malformed test certificate should insert");
         let error = get_certificate(&database, "AA:BB")
             .await
-            .err()
-            .expect("invalid date fields should fail row decoding");
+            .expect_err("invalid date fields should fail row decoding");
         assert!(
             error
                 .to_string()
