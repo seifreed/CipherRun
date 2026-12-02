@@ -377,6 +377,74 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn probe_supported_suites_keeps_supported_names_and_reports_inconclusive_probes() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            for response in [
+                server_hello_record(Protocol::TLS12),
+                vec![CONTENT_TYPE_ALERT, 0x03, 0x03, 0x00, 0x02, 0x02, 0x46],
+                Vec::new(),
+            ] {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut client_hello = [0u8; 4096];
+                let _ = socket.read(&mut client_hello).await.unwrap();
+                socket.write_all(&response).await.unwrap();
+            }
+        });
+
+        let target =
+            Target::with_ips("example.test".to_string(), addr.port(), vec![addr.ip()]).unwrap();
+        let (supported, saw_inconclusive) = probe_supported_suites(
+            &target,
+            &[
+                (0x1301, "TLS_AES_128_GCM_SHA256"),
+                (0x1302, "TLS_AES_256_GCM_SHA384"),
+                (0x1303, "TLS_CHACHA20_POLY1305_SHA256"),
+            ],
+            &[Protocol::TLS12],
+            CipherProbeOptions {
+                starttls: None,
+                sni_override: None,
+                starttls_hostname: None,
+                starttls_server_mode: false,
+                test_all_ips: false,
+            },
+        )
+        .await;
+
+        assert_eq!(supported, ["TLS_AES_128_GCM_SHA256"]);
+        assert!(saw_inconclusive);
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn probe_cipher_at_protocol_without_addresses_is_inconclusive() {
+        let target = Target {
+            hostname: "example.test".to_string(),
+            port: 443,
+            ip_addresses: Vec::new(),
+        };
+
+        let status = probe_cipher_at_protocol(
+            &target,
+            0x1301,
+            Protocol::TLS12,
+            CipherProbeOptions {
+                starttls: None,
+                sni_override: None,
+                starttls_hostname: None,
+                starttls_server_mode: false,
+                test_all_ips: false,
+            },
+        )
+        .await;
+
+        assert_eq!(status, CipherProbeStatus::Inconclusive);
+    }
+
+    #[tokio::test]
     async fn test_probe_cipher_at_protocol_reads_fragmented_serverhello() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
