@@ -45,18 +45,12 @@ pub fn sanitize_path(path: &str, base_dir: &Path) -> std::result::Result<PathBuf
     let canonical_path = match full_path.canonicalize() {
         Ok(path) => path,
         Err(path_error) => {
-            let parent = full_path.parent().ok_or_else(|| {
-                ValidationError::InvalidPath(format!(
-                    "Cannot determine parent for path: {}",
-                    full_path.display()
-                ))
-            })?;
-            let filename = full_path.file_name().ok_or_else(|| {
-                ValidationError::InvalidPath(format!(
-                    "Cannot determine filename for path: {}",
-                    full_path.display()
-                ))
-            })?;
+            let parent = full_path
+                .parent()
+                .expect("a non-canonical relative path always has a parent");
+            let filename = full_path
+                .file_name()
+                .expect("a non-canonical relative path always has a filename");
             let canonical_parent = parent.canonicalize().map_err(|parent_error| {
                 ValidationError::InvalidPath(format!(
                     "Cannot canonicalize path: {}; parent error: {}",
