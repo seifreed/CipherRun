@@ -149,6 +149,24 @@ mod tests {
     use crate::db::{DatabaseConfig, connection::BindValue};
     use std::path::PathBuf;
 
+    #[test]
+    fn rating_details_format_optional_fields() {
+        let rating = RatingRecord {
+            rating_id: None,
+            scan_id: 1,
+            category: "certificate".to_string(),
+            score: 90,
+            grade: None,
+            rationale: Some("Strong certificate".to_string()),
+        };
+
+        assert_eq!(
+            ChangeTracker::rating_detail(&rating),
+            "score=90, grade=N/A, rationale=Strong certificate"
+        );
+        assert_eq!(ChangeTracker::overall_rating_detail("A", None), "A (N/A)");
+    }
+
     #[tokio::test]
     async fn detect_rating_changes_rejects_scans_without_ids() {
         let db = CipherRunDatabase::new(&DatabaseConfig::sqlite(PathBuf::from(":memory:")))

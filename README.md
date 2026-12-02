@@ -670,6 +670,8 @@ HSTS preload checks use a loopback API fixture to cover validation, successful s
 
 Linux CI run 46845537563 (commit `ce582e71`) measured `src/policy/evaluator.rs` at 99.86% (703/704). Follow-up tests cover a present rating without a grade threshold, propagate invalid framework-rule errors through the existing `ComplianceFrameworkSource` interface, and accept a passing framework with `require_all`; focused local LLVM coverage now reports 100% (722/722) for this file.
 
+Rating formatting tests also cover an absent grade, a present rationale, and an absent overall score; the focused Rust 1.100.1 LLVM run measured `src/db/analytics/change_tracker/ratings.rs` at 98.43% (250/254).
+
 SQLite scan-repository tests cover latest and time-bounded reads, rating updates, single-scan deletion, and retention deletion of expired history.
 
 Additional change-tracker tests preserve contextual SQLite failures for scan, leaf-certificate, and every scan data-source query; they also verify deterministic ordering when event descriptions and severities tie.
