@@ -388,6 +388,7 @@ mod tests {
             .expect("test listener should bind");
         let addr = listener.local_addr().expect("listener address");
         let cke_remaining_len = messages::malformed_client_key_exchange().len() - 6;
+        let (close_server, wait_for_client) = tokio::sync::oneshot::channel();
         let server = tokio::spawn(async move {
             let (mut stream, _) = listener
                 .accept()
@@ -434,6 +435,7 @@ mod tests {
                 .write_all(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28])
                 .await
                 .expect("TLS alert should be sent");
+            let _ = wait_for_client.await;
         });
 
         let tester = WinshockTester::new(
@@ -444,6 +446,9 @@ mod tests {
             .test_malformed_handshake()
             .await
             .expect("valid alert response should be classified");
+        close_server
+            .send(())
+            .expect("test server should still be waiting for client read");
         server.await.expect("test server should complete");
 
         assert_eq!(status, MalformedHandshakeStatus::Handled);

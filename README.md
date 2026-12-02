@@ -605,7 +605,7 @@ The certificate formatter tests exercise certificate transparency and expiry out
 
 Mass-scan command tests also exercise serial and parallel error reporting and verify that failed per-target results are written to compact and pretty JSON exports.
 
-Windows TCP tests now drain complete TLS request records before the fixture closes, so unread ClientHello or malformed ClientKeyExchange data cannot reset the connection and hide the expected TLS alert.
+Windows TCP tests drain complete TLS request records before fixture shutdown, and the Winshock malformed-handshake fixture keeps its socket open until the client consumes the TLS alert. This avoids reset timing hiding the expected classification.
 
 Linux CI run 46862339198 for commit `5571eaec` measured 92.83767578763764% workspace line coverage (119,224/128,422) and passed the 92.81% gate. A focused LLVM run measured `src/error.rs` at 100% (308/308) with its 24 focused tests; the workspace gate is raised to 92.83% based on that CI artifact.
 
