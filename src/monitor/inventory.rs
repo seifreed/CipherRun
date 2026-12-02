@@ -37,6 +37,10 @@ pub(crate) fn canonical_inventory_key(hostname: &str, port: u16) -> String {
 }
 
 pub(crate) fn validate_monitor_interval_seconds(interval_seconds: u64) -> Result<()> {
+    monitor_interval_duration(interval_seconds).map(|_| ())
+}
+
+pub(crate) fn monitor_interval_duration(interval_seconds: u64) -> Result<Duration> {
     if interval_seconds == 0 {
         return Err(TlsError::InvalidInput {
             message: "Monitored domain interval must be greater than 0 seconds".to_string(),
@@ -59,7 +63,7 @@ pub(crate) fn validate_monitor_interval_seconds(interval_seconds: u64) -> Result
         });
     }
 
-    Ok(())
+    Ok(duration)
 }
 
 /// Monitored domain configuration

@@ -2,7 +2,7 @@
 
 use crate::Result;
 use crate::monitor::inventory::{
-    MonitoredDomain, canonical_inventory_key, validate_monitor_interval_seconds,
+    MonitoredDomain, canonical_inventory_key, monitor_interval_duration,
 };
 use crate::security::validate_hostname;
 use crate::utils::network::split_target_host_port;
@@ -88,16 +88,8 @@ impl SchedulingEngine {
         identifier: &str,
         interval_seconds: u64,
     ) -> Result<()> {
-        validate_monitor_interval_seconds(interval_seconds)?;
+        let interval = monitor_interval_duration(interval_seconds)?;
         let identifier = try_canonical_schedule_key(identifier)?;
-        let seconds =
-            i64::try_from(interval_seconds).map_err(|_| crate::TlsError::InvalidInput {
-                message: "Monitored domain interval is too large".to_string(),
-            })?;
-        let interval =
-            Duration::try_seconds(seconds).ok_or_else(|| crate::TlsError::InvalidInput {
-                message: "Monitored domain interval is too large".to_string(),
-            })?;
         let interval_with_jitter = self.add_jitter(interval);
         let next_scan = Self::checked_next_scan(Utc::now(), interval_with_jitter)?;
 
