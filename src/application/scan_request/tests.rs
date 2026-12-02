@@ -203,6 +203,25 @@ fn starttls_protocol_supports_telnet() {
 }
 
 #[test]
+fn validate_common_accepts_valid_sni_ech_and_xmpp_host() {
+    let request = ScanRequest {
+        tls: ScanRequestTls {
+            sni_name: Some("tls.example.com".to_string()),
+            ech: true,
+            ..Default::default()
+        },
+        starttls: ScanRequestStarttls {
+            protocol: Some("xmpp-server".to_string()),
+            xmpphost: Some("chat.example.com".to_string()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    assert!(request.validate_common().is_ok());
+}
+
+#[test]
 fn rejects_rdp_with_string_starttls_protocol() {
     let request = ScanRequest {
         starttls: ScanRequestStarttls {
