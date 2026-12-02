@@ -1460,6 +1460,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ct_discovery_uses_allowlisted_sans_without_common_name() {
+        let mut config = MonitorConfig::default();
+        config.monitor.ct_discovery_suffixes = vec!["Example.COM.".to_string()];
+        let daemon = MonitorDaemon::new(config)
+            .await
+            .expect("daemon should initialize");
+        let entry = ct_entry(None, &["API.Example.com.", "192.0.2.1", "outside.test"]);
+
+        assert_eq!(
+            daemon
+                .ingest_ct_entry(&entry)
+                .await
+                .expect("allowlisted SAN should be ingested"),
+            1
+        );
+        assert_eq!(daemon.stats().await.total_domains, 1);
+    }
+
+    #[tokio::test]
     async fn test_load_domains_updates_stats() -> Result<()> {
         let config = MonitorConfig::default();
         let daemon = MonitorDaemon::new(config)
