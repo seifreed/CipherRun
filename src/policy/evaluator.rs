@@ -584,7 +584,7 @@ mod tests {
     fn test_rating_min_score_violation() {
         let policy = Policy {
             rating: Some(crate::policy::RatingPolicy {
-                min_grade: None,
+                min_grade: Some("A".to_string()),
                 min_score: Some(90),
                 action: PolicyAction::Fail,
             }),
@@ -616,6 +616,12 @@ mod tests {
                 .violations
                 .iter()
                 .any(|v| v.rule_path == "rating.min_score")
+        );
+        assert!(
+            result
+                .violations
+                .iter()
+                .any(|v| v.rule_path == "rating.min_grade")
         );
     }
 
@@ -723,7 +729,15 @@ mod tests {
     #[test]
     fn test_parse_grade_valid() {
         let evaluator = PolicyEvaluator::new(base_policy());
-        let grade = evaluator.parse_grade("A+").expect("grade should parse");
-        assert_eq!(grade, Grade::APlus);
+        for grade in ["A+", "A", "A-", "B", "C", "D", "E", "F", "T", "M"] {
+            assert!(
+                evaluator.parse_grade(grade).is_ok(),
+                "grade {grade} should parse"
+            );
+        }
+        assert_eq!(
+            evaluator.parse_grade("A+").expect("A+ should parse"),
+            Grade::APlus
+        );
     }
 }

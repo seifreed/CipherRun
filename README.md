@@ -618,7 +618,7 @@ Scan-history numeric normalization now uses validated casts after range checks; 
 
 Change-tracker integration coverage now exercises empty and single-scan history, multi-scan protocol additions/removals and preference transitions, plus missing-scan errors through the public history comparison path.
 Cipher-change classification tests cover strength upgrades and regressions, key-size increases, decreases and unknown transitions, forward-secrecy changes, metadata changes, normalized protocol identity, and optional detail formatting; an impossible empty-set match arm was removed from the comparison loop.
-The latest local macOS all-workspace/all-target LLVM run used an isolated PostgreSQL 19.0 database, passed 4,711 tests (63 ignored), and measured 92.618407332% line coverage (118,132/127,547). The Python SDK coverage command passed 110 tests on Python 3.15.2 with 100% statement coverage (3,574/3,574). `src/db/analytics/change_tracker/ciphers.rs` now has 100% line coverage (258/258).
+The latest local macOS all-workspace/all-target LLVM run used an isolated PostgreSQL 19.0 database, passed 4,711 tests (63 ignored), and measured 92.637743422% line coverage (118,165/127,556). The Python SDK coverage command passed 110 tests on Python 3.15.2 with 100% statement coverage (3,574/3,574). `src/db/analytics/change_tracker/ciphers.rs` now has 100% line coverage (258/258).
 
 Certificate inventory tests also run the list and detail queries against SQLite, covering hostname, expiry, principal and tenant filters, ordering, pagination, normalized fingerprints, aggregated hostnames, missing records, and owner isolation.
 They also assert count, list, detail, row-decoding, and out-of-range pagination failures retain their database error context.
@@ -631,7 +631,7 @@ ASN expansion tests use a loopback RIPEstat fixture to cover valid IPv4/IPv6 pre
 
 HSTS preload checks use a loopback API fixture to cover validation, successful status conversion, caching, HTTP failures, malformed JSON, request errors, the unknown-status fallback, cache expiration and pruning, rate limiting, and structured success/cache/failure events; `src/http/hsts_preload.rs` now has 95.66% line coverage (595/622).
 
-Policy evaluator tests exercise configured cipher, certificate, and vulnerability checks alongside protocol, rating, and compliance checks; `src/policy/evaluator.rs` now has 91.44% line coverage (513/561).
+Policy evaluator tests exercise configured cipher, certificate, and vulnerability checks alongside protocol, rating, compliance checks, every supported grade, and minimum-grade failures; `src/policy/evaluator.rs` now has 96.67% line coverage (551/570).
 
 SQLite scan-repository tests cover latest and time-bounded reads, rating updates, single-scan deletion, and retention deletion of expired history.
 
