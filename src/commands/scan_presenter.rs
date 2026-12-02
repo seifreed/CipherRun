@@ -240,6 +240,21 @@ mod tests {
     }
 
     #[test]
+    fn scan_notices_skip_export_spacing_when_nothing_was_exported() {
+        let args = Args::default();
+        let report = report(ScanResults::default(), Some(42));
+        let cli_view = report.cli_view(args.compliance.enforce);
+        let artifacts = super::ScanArtifactsOutcome {
+            export_outcome: super::ScanExportOutcome::none(),
+        };
+
+        assert!(cli_view.should_render_post_scan_notices());
+        assert_eq!(cli_view.stored_scan_id_for_artifact_notices(), Some(42));
+        assert!(!cli_view.should_render_post_scan_export_spacing_for(true, false));
+        ScanPresenter::new(&args).render_post_scan_notices(&cli_view, &artifacts);
+    }
+
+    #[test]
     fn export_results_without_configured_targets_is_a_noop() {
         let args = Args::default();
         let report = report(protocol_results(), None);

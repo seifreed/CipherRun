@@ -882,3 +882,5 @@ Certificate persistence now also has a deterministic SQLite race fixture: a `BEF
 
 WebSocket progress serialization no longer catches a serialization error that cannot occur for `ProgressMessage`'s `String`, integer, and `DateTime` fields. Existing progress-stream tests pass (10 unit tests and 5 integration tests); the full workspace run passes at 93.289531% (121,115/129,827).
 
+Scan presentation tests also cover the stored-results notice when no export is produced, ensuring export-only spacing is omitted. The focused LLVM-instrumented test passes; the full-workspace coverage result for this addition is pending CI.
+
