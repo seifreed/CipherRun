@@ -82,6 +82,35 @@ impl AlpnTester {
 
     /// Test ALPN support with various protocols
     pub async fn test_alpn(&self) -> Result<AlpnResult> {
+        // List of common protocols tested over TLS/TCP. HTTP/3 is probed
+        // separately with a real QUIC request below.
+        let _protocols_to_test = [
+            vec![b"h2".to_vec()],                       // HTTP/2
+            vec![b"http/1.1".to_vec()],                 // HTTP/1.1
+            vec![b"h2".to_vec(), b"http/1.1".to_vec()], // HTTP/2 with fallback
+        ];
+
+        // Test HTTP/2 first
+        let http2 = self.test_protocol(vec![b"h2".to_vec()]).await?;
+        // Test HTTP/1.1
+        let http11 = self.test_protocol(vec![b"http/1.1".to_vec()]).await?;
+        let http3 = self.test_http3().await?;
+        // Test with both protocols to see preference
+        let preferred = self
+            .test_protocol(vec![b"h2".to_vec(), b"http/1.1".to_vec()])
+            .await?;
+
+        Ok(Self::result_from_probe_outcomes(
+            http2, http11, http3, preferred,
+        ))
+    }
+
+    fn result_from_probe_outcomes(
+        http2: AlpnProbeOutcome,
+        http11: AlpnProbeOutcome,
+        http3: AlpnProbeOutcome,
+        preferred: AlpnProbeOutcome,
+    ) -> AlpnResult {
         let mut result = AlpnResult {
             supported_protocols: Vec::new(),
             http2_supported: false,
@@ -92,16 +121,7 @@ impl AlpnTester {
         };
         let mut saw_inconclusive_probe = false;
 
-        // List of common protocols tested over TLS/TCP. HTTP/3 is probed
-        // separately with a real QUIC request below.
-        let _protocols_to_test = [
-            vec![b"h2".to_vec()],                       // HTTP/2
-            vec![b"http/1.1".to_vec()],                 // HTTP/1.1
-            vec![b"h2".to_vec(), b"http/1.1".to_vec()], // HTTP/2 with fallback
-        ];
-
-        // Test HTTP/2 first
-        match self.test_protocol(vec![b"h2".to_vec()]).await? {
+        match http2 {
             AlpnProbeOutcome::Negotiated(proto) if proto == "h2" => {
                 result.http2_supported = true;
                 result.supported_protocols.push("h2".to_string());
@@ -113,8 +133,7 @@ impl AlpnTester {
             AlpnProbeOutcome::Negotiated(_) | AlpnProbeOutcome::NotNegotiated => {}
         }
 
-        // Test HTTP/1.1
-        match self.test_protocol(vec![b"http/1.1".to_vec()]).await? {
+        match http11 {
             AlpnProbeOutcome::Negotiated(proto) if proto == "http/1.1" => {
                 result.supported_protocols.push("http/1.1".to_string());
                 result.details.push("✓ HTTP/1.1 is supported".to_string());
@@ -123,7 +142,7 @@ impl AlpnTester {
             AlpnProbeOutcome::Negotiated(_) | AlpnProbeOutcome::NotNegotiated => {}
         }
 
-        match self.test_http3().await? {
+        match http3 {
             AlpnProbeOutcome::Negotiated(protocol) if protocol == "h3" => {
                 result.http3_supported = true;
                 result.supported_protocols.push(protocol);
@@ -144,11 +163,7 @@ impl AlpnTester {
             }
         }
 
-        // Test with both protocols to see preference
-        match self
-            .test_protocol(vec![b"h2".to_vec(), b"http/1.1".to_vec()])
-            .await?
-        {
+        match preferred {
             AlpnProbeOutcome::Negotiated(proto) => {
                 result.negotiated_protocol = Some(proto.clone());
                 result.details.push(format!("Server prefers: {}", proto));
@@ -169,7 +184,7 @@ impl AlpnTester {
                 .push("No ALPN protocols supported or ALPN not enabled".to_string());
         }
 
-        Ok(result)
+        result
     }
 
     /// Probe HTTP/3 with a real QUIC request. Unlike a TCP ALPN probe, this
@@ -449,6 +464,108 @@ mod tests {
 
         let tester = AlpnTester::new(target);
         assert_eq!(tester.target.hostname, "example.com");
+    }
+
+    #[test]
+    fn probe_outcomes_report_negotiated_protocol_support_and_preference() {
+        let result = AlpnTester::result_from_probe_outcomes(
+            AlpnProbeOutcome::Negotiated("h2".to_string()),
+            AlpnProbeOutcome::Negotiated("http/1.1".to_string()),
+            AlpnProbeOutcome::Negotiated("h3".to_string()),
+            AlpnProbeOutcome::Negotiated("h2".to_string()),
+        );
+
+        assert!(result.http2_supported);
+        assert!(result.http3_supported);
+        assert!(!result.inconclusive);
+        assert_eq!(result.supported_protocols, ["h2", "http/1.1", "h3"]);
+        assert_eq!(result.negotiated_protocol.as_deref(), Some("h2"));
+        assert!(
+            result
+                .details
+                .iter()
+                .any(|detail| detail.contains("HTTP/2"))
+        );
+        assert!(
+            result
+                .details
+                .iter()
+                .any(|detail| detail.contains("HTTP/1.1"))
+        );
+        assert!(
+            result
+                .details
+                .iter()
+                .any(|detail| detail.contains("HTTP/3"))
+        );
+        assert!(
+            result
+                .details
+                .iter()
+                .any(|detail| detail.contains("prefers"))
+        );
+    }
+
+    #[test]
+    fn probe_outcomes_report_unsupported_protocols_without_inconclusive_status() {
+        let result = AlpnTester::result_from_probe_outcomes(
+            AlpnProbeOutcome::Negotiated("spdy/3".to_string()),
+            AlpnProbeOutcome::Negotiated("spdy/3".to_string()),
+            AlpnProbeOutcome::NotNegotiated,
+            AlpnProbeOutcome::NotNegotiated,
+        );
+
+        assert!(!result.http2_supported);
+        assert!(!result.http3_supported);
+        assert!(result.supported_protocols.is_empty());
+        assert!(result.negotiated_protocol.is_none());
+        assert!(!result.inconclusive);
+        assert!(
+            result
+                .details
+                .iter()
+                .any(|detail| detail.contains("was not negotiated"))
+        );
+        assert!(
+            result
+                .details
+                .iter()
+                .any(|detail| detail.contains("not enabled"))
+        );
+    }
+
+    #[test]
+    fn probe_outcomes_are_only_inconclusive_when_no_protocol_succeeded() {
+        let result = AlpnTester::result_from_probe_outcomes(
+            AlpnProbeOutcome::Inconclusive,
+            AlpnProbeOutcome::NotNegotiated,
+            AlpnProbeOutcome::Inconclusive,
+            AlpnProbeOutcome::Inconclusive,
+        );
+
+        assert!(result.inconclusive);
+        assert!(result.supported_protocols.is_empty());
+        assert!(
+            result
+                .details
+                .iter()
+                .any(|detail| detail.contains("HTTP/3 probe inconclusive"))
+        );
+        assert!(
+            result
+                .details
+                .iter()
+                .any(|detail| detail.contains("ALPN support inconclusive"))
+        );
+
+        let partial = AlpnTester::result_from_probe_outcomes(
+            AlpnProbeOutcome::Negotiated("h2".to_string()),
+            AlpnProbeOutcome::Inconclusive,
+            AlpnProbeOutcome::NotNegotiated,
+            AlpnProbeOutcome::NotNegotiated,
+        );
+        assert!(!partial.inconclusive);
+        assert_eq!(partial.supported_protocols, ["h2"]);
     }
 
     #[test]
