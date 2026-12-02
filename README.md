@@ -617,6 +617,8 @@ Scan comparison integration tests cover the zero/one/two-scan `compare_latest` b
 
 Comparator fixtures also verify missing scan IDs on both history rows are rejected before either record reaches the comparison query.
 
+The monitor's default certificate client is exercised against a loopback peer that closes during TLS setup, covering its production fetch adapter without external network access.
+
 The webhook retry integration test exercises the production URL validation and pinned HTTP client before verifying signed delivery, retry count, and redacted structured success logging against a local loopback server. Dedicated policy tests also reject empty, private, and mixed loopback/public DNS answers. Additional URL tests reject malformed URLs and hostnames before DNS lookup.
 
 CI artifact upload and release download use the Node 24-compatible, SHA-pinned `upload-artifact` 7.0.2 and `download-artifact` 8.0.2 actions.

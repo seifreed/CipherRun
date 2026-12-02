@@ -878,6 +878,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn default_certificate_client_reports_local_handshake_failure() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("loopback listener should bind");
+        let address = listener
+            .local_addr()
+            .expect("listener should have an address");
+        let peer = tokio::spawn(async move {
+            let (stream, _) = listener
+                .accept()
+                .await
+                .expect("default certificate client should connect");
+            drop(stream);
+        });
+
+        let client = DefaultMonitoredCertificateClient;
+        let target = Target {
+            hostname: "127.0.0.1".to_string(),
+            port: address.port(),
+            ip_addresses: vec![std::net::Ipv4Addr::LOCALHOST.into()],
+        };
+        let error = client
+            .fetch_leaf_certificate(target)
+            .await
+            .expect_err("closed TLS handshake should fail certificate retrieval");
+        peer.await.expect("loopback peer should finish");
+        assert!(!error.to_string().is_empty());
+    }
+
+    #[tokio::test]
     async fn monitored_scan_with_injected_certificate_updates_inventory() {
         let domain = MonitoredDomain::new("example.com".to_string(), 443);
         let mut inventory = CertificateInventory::new();
