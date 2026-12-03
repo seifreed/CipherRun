@@ -109,30 +109,18 @@ impl RevocationChecker {
 
         // Parse through the handshake data looking for ServerHello
         let mut offset = 0usize;
-        while let Some(header_end) = offset
-            .checked_add(5)
-            .filter(|&end| end <= tls_handshake_data.len())
-        {
+        while offset + 5 <= tls_handshake_data.len() {
+            let header_end = offset + 5;
             // TLS record header: type (1) + version (2) + length (2)
             let record_type =
                 result_byte_parse::read_u8_at(tls_handshake_data, offset, "TLS record header")?;
-            let record_len_offset =
-                offset
-                    .checked_add(3)
-                    .ok_or_else(|| crate::TlsError::ParseError {
-                        message: "TLS record length offset overflow".to_string(),
-                    })?;
+            let record_len_offset = offset + 3;
             let record_len = result_byte_parse::read_u16_at(
                 tls_handshake_data,
                 record_len_offset,
                 "TLS record length",
             )? as usize;
-            let record_end =
-                header_end
-                    .checked_add(record_len)
-                    .ok_or_else(|| crate::TlsError::ParseError {
-                        message: "TLS record length overflow".to_string(),
-                    })?;
+            let record_end = header_end + record_len;
 
             // Skip non-handshake records by reading their full record header and length
             if record_type != 0x16 {
@@ -164,32 +152,21 @@ impl RevocationChecker {
 
             // Parse handshake messages within this record
             let mut msg_offset = 0usize;
-            while let Some(msg_body_start) = msg_offset
-                .checked_add(4)
-                .filter(|&end| end <= handshake_data.len())
-            {
+            while msg_offset + 4 <= handshake_data.len() {
+                let msg_body_start = msg_offset + 4;
                 let msg_type = result_byte_parse::read_u8_at(
                     handshake_data,
                     msg_offset,
                     "Handshake message type",
                 )?;
-                let msg_len_offset =
-                    msg_offset
-                        .checked_add(1)
-                        .ok_or_else(|| crate::TlsError::ParseError {
-                            message: "Handshake length offset overflow".to_string(),
-                        })?;
+                let msg_len_offset = msg_offset + 1;
                 let msg_len = result_byte_parse::read_u24_at(
                     handshake_data,
                     msg_len_offset,
                     "Handshake message length",
                 )?;
 
-                let msg_end = msg_body_start.checked_add(msg_len).ok_or_else(|| {
-                    crate::TlsError::ParseError {
-                        message: "Handshake message length overflow".to_string(),
-                    }
-                })?;
+                let msg_end = msg_body_start + msg_len;
                 if msg_end > handshake_data.len() {
                     return Err(crate::TlsError::ParseError {
                         message: "Handshake message length exceeds available data".to_string(),
@@ -226,12 +203,7 @@ impl RevocationChecker {
                         // Body starts at msg_offset + 4 (after 4-byte handshake header)
                         if msg_len >= 4 && msg_end <= handshake_data.len() {
                             // Skip status_type (1 byte at msg_offset+4), read response_length (3 bytes at msg_offset+5..8)
-                            let response_len_offset =
-                                msg_offset.checked_add(5).ok_or_else(|| {
-                                    crate::TlsError::ParseError {
-                                        message: "OCSP response length offset overflow".to_string(),
-                                    }
-                                })?;
+                            let response_len_offset = msg_offset + 5;
                             let response_len = result_byte_parse::read_u24_at(
                                 handshake_data,
                                 response_len_offset,
@@ -299,14 +271,11 @@ impl RevocationChecker {
         // session_id (variable) + cipher_suites_len (2) + cipher_suites (variable) +
         // compression_method (1) + extensions_len (2) + extensions (variable)
 
+        // Offsets remain within the input slice; wire lengths are at most 16 bits.
         let mut offset = 0usize;
 
         // Version (2 bytes)
-        let mut end = offset
-            .checked_add(2)
-            .ok_or_else(|| crate::TlsError::ParseError {
-                message: "ServerHello version offset overflow".to_string(),
-            })?;
+        let mut end = offset + 2;
         if end > server_hello.len() {
             return Err(crate::TlsError::ParseError {
                 message: "ServerHello truncated before version".to_string(),
@@ -315,11 +284,7 @@ impl RevocationChecker {
         offset = end;
 
         // Random (32 bytes)
-        end = offset
-            .checked_add(32)
-            .ok_or_else(|| crate::TlsError::ParseError {
-                message: "ServerHello random offset overflow".to_string(),
-            })?;
+        end = offset + 32;
         if end > server_hello.len() {
             return Err(crate::TlsError::ParseError {
                 message: "ServerHello truncated before random".to_string(),
@@ -328,11 +293,7 @@ impl RevocationChecker {
         offset = end;
 
         // Session ID length
-        end = offset
-            .checked_add(1)
-            .ok_or_else(|| crate::TlsError::ParseError {
-                message: "ServerHello session ID length offset overflow".to_string(),
-            })?;
+        end = offset + 1;
         if end > server_hello.len() {
             return Err(crate::TlsError::ParseError {
                 message: "ServerHello truncated before session ID length".to_string(),
@@ -344,11 +305,7 @@ impl RevocationChecker {
         offset = end;
 
         // Session ID
-        end = offset
-            .checked_add(session_id_len)
-            .ok_or_else(|| crate::TlsError::ParseError {
-                message: "ServerHello session ID length overflow".to_string(),
-            })?;
+        end = offset + session_id_len;
         if end > server_hello.len() {
             return Err(crate::TlsError::ParseError {
                 message: "ServerHello truncated before session ID".to_string(),
@@ -357,11 +314,7 @@ impl RevocationChecker {
         offset = end;
 
         // Cipher suite (2 bytes)
-        end = offset
-            .checked_add(2)
-            .ok_or_else(|| crate::TlsError::ParseError {
-                message: "ServerHello cipher suite offset overflow".to_string(),
-            })?;
+        end = offset + 2;
         if end > server_hello.len() {
             return Err(crate::TlsError::ParseError {
                 message: "ServerHello truncated before cipher suite".to_string(),
@@ -370,11 +323,7 @@ impl RevocationChecker {
         offset = end;
 
         // Compression method (1 byte)
-        end = offset
-            .checked_add(1)
-            .ok_or_else(|| crate::TlsError::ParseError {
-                message: "ServerHello compression offset overflow".to_string(),
-            })?;
+        end = offset + 1;
         if end > server_hello.len() {
             return Err(crate::TlsError::ParseError {
                 message: "ServerHello truncated before compression".to_string(),
@@ -387,11 +336,7 @@ impl RevocationChecker {
         }
 
         // Extensions length (2 bytes)
-        end = offset
-            .checked_add(2)
-            .ok_or_else(|| crate::TlsError::ParseError {
-                message: "ServerHello extensions length offset overflow".to_string(),
-            })?;
+        end = offset + 2;
         if end > server_hello.len() {
             return Err(crate::TlsError::ParseError {
                 message: "ServerHello truncated before extensions length".to_string(),
@@ -403,12 +348,7 @@ impl RevocationChecker {
         offset = end;
 
         // Parse extensions
-        let extensions_end =
-            offset
-                .checked_add(extensions_len)
-                .ok_or_else(|| crate::TlsError::ParseError {
-                    message: "ServerHello extensions length overflow".to_string(),
-                })?;
+        let extensions_end = offset + extensions_len;
         if extensions_end > server_hello.len() {
             return Err(crate::TlsError::ParseError {
                 message: "ServerHello truncated in extensions".to_string(),
@@ -420,16 +360,11 @@ impl RevocationChecker {
             });
         }
 
-        while let Some(ext_header_end) = offset.checked_add(4).filter(|&end| end <= extensions_end)
-        {
+        while offset + 4 <= extensions_end {
+            let ext_header_end = offset + 4;
             let ext_type =
                 result_byte_parse::read_u16_at(server_hello, offset, "ServerHello extension type")?;
-            let ext_len_offset =
-                offset
-                    .checked_add(2)
-                    .ok_or_else(|| crate::TlsError::ParseError {
-                        message: "ServerHello extension length offset overflow".to_string(),
-                    })?;
+            let ext_len_offset = offset + 2;
             let ext_len = result_byte_parse::read_u16_at(
                 server_hello,
                 ext_len_offset,
@@ -440,12 +375,7 @@ impl RevocationChecker {
                 return Ok(Some(true));
             }
 
-            let ext_end =
-                ext_header_end
-                    .checked_add(ext_len)
-                    .ok_or_else(|| crate::TlsError::ParseError {
-                        message: "ServerHello extension data length overflow".to_string(),
-                    })?;
+            let ext_end = ext_header_end + ext_len;
             if ext_end > extensions_end {
                 return Err(crate::TlsError::ParseError {
                     message: "ServerHello truncated in extension data".to_string(),
@@ -796,6 +726,14 @@ mod tests {
             der_bytes: vec![],
             ..Default::default()
         };
+        assert!(!checker.check_must_staple(&cert).unwrap());
+    }
+
+    #[test]
+    fn test_check_must_staple_returns_false_without_tls_feature_extension() {
+        let checker = RevocationChecker::new(false);
+        let cert = cert_with_raw_extension_der("1.2.3.4", b"\x05\x00");
+
         assert!(!checker.check_must_staple(&cert).unwrap());
     }
 
