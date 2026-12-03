@@ -502,6 +502,93 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn group_enumeration_records_a_successful_handshake() {
+        use openssl::asn1::Asn1Time;
+        use openssl::hash::MessageDigest;
+        use openssl::pkey::PKey;
+        use openssl::rsa::Rsa;
+        use openssl::ssl::{SslAcceptor, SslMethod};
+        use openssl::x509::{X509Builder, X509NameBuilder};
+        use std::time::Duration;
+
+        let key = PKey::from_rsa(Rsa::generate(2048).expect("test RSA key should generate"))
+            .expect("test key should build");
+        let mut name = X509NameBuilder::new().expect("test certificate name should build");
+        name.append_entry_by_text("CN", "example.com")
+            .expect("test common name should be set");
+        let name = name.build();
+        let mut certificate = X509Builder::new().expect("test certificate should build");
+        certificate.set_version(2).expect("version should be set");
+        let serial = openssl::bn::BigNum::from_u32(1)
+            .expect("serial should build")
+            .to_asn1_integer()
+            .expect("serial should convert");
+        certificate
+            .set_serial_number(&serial)
+            .expect("serial should be set");
+        certificate
+            .set_subject_name(&name)
+            .expect("subject should be set");
+        certificate
+            .set_issuer_name(&name)
+            .expect("issuer should be set");
+        certificate.set_pubkey(&key).expect("key should be set");
+        certificate
+            .set_not_before(&Asn1Time::days_from_now(0).expect("start time should build"))
+            .expect("start time should be set");
+        certificate
+            .set_not_after(&Asn1Time::days_from_now(1).expect("end time should build"))
+            .expect("end time should be set");
+        certificate
+            .sign(&key, MessageDigest::sha256())
+            .expect("test certificate should be signed");
+
+        let mut acceptor =
+            SslAcceptor::mozilla_intermediate(SslMethod::tls()).expect("acceptor should build");
+        acceptor
+            .set_private_key(&key)
+            .expect("server key should be set");
+        acceptor
+            .set_certificate(&certificate.build())
+            .expect("server certificate should be set");
+        let acceptor = acceptor.build();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("loopback listener should bind");
+        let address = listener
+            .local_addr()
+            .expect("listener address should exist");
+        let server = tokio::spawn(async move {
+            let (socket, _) = tokio::time::timeout(Duration::from_secs(3), listener.accept())
+                .await
+                .expect("group probe should connect")
+                .expect("listener should accept the group probe");
+            let stream = socket.into_std().expect("socket should become blocking");
+            stream
+                .set_nonblocking(false)
+                .expect("TLS server socket should be blocking");
+            acceptor
+                .accept(stream)
+                .expect("client should negotiate the P-256 group");
+        });
+        let target = Target::with_ips(
+            "example.com".to_string(),
+            address.port(),
+            vec![address.ip()],
+        )
+        .expect("loopback target should be valid");
+
+        let result = GroupTester::new(target)
+            .enumerate_groups()
+            .await
+            .expect("group enumeration should return its probe outcomes");
+        server.await.expect("TLS test server should finish");
+
+        assert!(result.measured);
+        assert!(result.details.contains("Supported key exchange groups"));
+    }
+
+    #[tokio::test]
     async fn test_group_enumeration_unreachable_target_is_not_measured() {
         let target = Target::with_ips(
             "localhost".to_string(),
