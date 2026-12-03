@@ -385,4 +385,55 @@ mod tests {
         assert_eq!(header[2], 0x00);
         assert_eq!(header[3], 9);
     }
+
+    #[tokio::test]
+    async fn test_mysql_read_packet_rejects_truncated_header_and_payload() {
+        for response in [&[0x01, 0x00][..], &[0x03, 0x00, 0x00, 0x00, 0xaa, 0xbb][..]] {
+            let (listener, addr) = local_listener().await;
+            let response = response.to_vec();
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                socket.write_all(&response).await.unwrap();
+            });
+
+            let mut stream = TcpStream::connect(addr).await.unwrap();
+            assert!(MysqlNegotiator::read_packet(&mut stream).await.is_err());
+            server.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn test_mysql_negotiate_starttls_rejects_malformed_handshakes() {
+        for handshake in [vec![], vec![0x0a, b'5'], vec![0x0a, b'5', 0]] {
+            let (listener, addr) = local_listener().await;
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                MysqlNegotiator::send_packet(&mut socket, &handshake, 0)
+                    .await
+                    .unwrap();
+            });
+
+            let mut stream = TcpStream::connect(addr).await.unwrap();
+            assert!(
+                MysqlNegotiator::new()
+                    .negotiate_starttls(&mut stream)
+                    .await
+                    .is_err()
+            );
+            server.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn test_mysql_send_packet_rejects_payload_over_wire_limit() {
+        let (_listener, addr) = local_listener().await;
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        let payload = vec![0; 0x0100_0000];
+
+        assert!(
+            MysqlNegotiator::send_packet(&mut stream, &payload, 0)
+                .await
+                .is_err()
+        );
+    }
 }
