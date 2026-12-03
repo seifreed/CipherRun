@@ -812,6 +812,40 @@ mod tests {
     use super::*;
     use crate::db::{DatabaseConfig, DatabasePool};
 
+    #[test]
+    fn status_name_maps_every_scan_state_for_persistence() {
+        for (status, expected) in [
+            (ScanStatus::Queued, "queued"),
+            (ScanStatus::Running, "running"),
+            (ScanStatus::Completed, "completed"),
+            (ScanStatus::Failed, "failed"),
+            (ScanStatus::Cancelled, "cancelled"),
+        ] {
+            assert_eq!(status_name(status), expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn sqlite_queue_reports_closed_database_pool_errors() {
+        let directory = tempfile::tempdir().expect("test directory should be created");
+        let pool = Arc::new(
+            DatabasePool::new(&DatabaseConfig::sqlite(directory.path().join("jobs.db")))
+                .await
+                .expect("SQLite pool should open"),
+        );
+        let queue = DatabaseJobQueue::new(pool, 10, None);
+
+        if let DatabasePool::Sqlite(pool) = queue.pool.as_ref() {
+            pool.close().await;
+        }
+
+        let error = queue
+            .queue_length()
+            .await
+            .expect_err("closed database pool should return an error");
+        assert!(matches!(error, crate::TlsError::DatabaseError(_)));
+    }
+
     #[tokio::test]
     async fn sqlite_database_queue_persists_and_recovers_jobs() {
         use std::io::Write;
