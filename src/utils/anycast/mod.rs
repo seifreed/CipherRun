@@ -772,6 +772,46 @@ mod tests {
         }));
     }
 
+    #[tokio::test]
+    async fn scan_resolved_ips_scans_loopback_without_external_network_access() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("loopback listener should bind");
+        let port = listener.local_addr().expect("listener address").port();
+        let server = tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                drop(socket);
+            }
+        });
+        let scanner = AnycastScanner::new("example.com".to_string(), port, Args::default());
+
+        let result = scanner
+            .scan_resolved_ips(
+                vec!["127.0.0.1".parse().unwrap()],
+                Instant::now(),
+                Instant::now(),
+            )
+            .await
+            .expect("single-address transport failures should be aggregated");
+        server.abort();
+
+        assert_eq!(result.total_ips, 1);
+        assert_eq!(result.ip_results.len(), 1);
+        assert!(result.ip_results[0].ip.is_loopback());
+        assert_eq!(
+            result.successful_scans,
+            usize::from(result.ip_results[0].error.is_none())
+        );
+        assert!(!result.anycast_detection.is_anycast);
+        assert!(
+            result
+                .anycast_detection
+                .reasons
+                .iter()
+                .any(|reason| reason.contains("Insufficient"))
+        );
+    }
+
     #[test]
     fn test_anycast_scanner_normalizes_rooted_hostname() {
         let scanner = AnycastScanner::new("example.com.".to_string(), 443, Args::default());
