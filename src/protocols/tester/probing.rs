@@ -905,6 +905,39 @@ mod legacy_probe_tests {
         );
     }
 
+    #[tokio::test]
+    async fn quic_probe_detects_loopback_version_negotiation() {
+        let socket = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("test UDP socket should bind");
+        let addr = socket
+            .local_addr()
+            .expect("test UDP socket should have an address");
+        let server = tokio::spawn(async move {
+            let mut request = [0; 64];
+            let (length, peer) = socket
+                .recv_from(&mut request)
+                .await
+                .expect("QUIC discovery packet should arrive");
+            assert_eq!(request[..length], quic_version_probe());
+            socket
+                .send_to(&[0xc0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], peer)
+                .await
+                .expect("version-negotiation response should be sent");
+        });
+        let tester = ProtocolTester::new(example_target_for_addr(addr))
+            .with_read_timeout(Duration::from_secs(1));
+
+        assert_eq!(
+            tester
+                .test_quic_on_ip(addr)
+                .await
+                .expect("loopback QUIC response should be classified"),
+            ProtocolProbeOutcome::Supported
+        );
+        server.await.expect("mock QUIC server should finish");
+    }
+
     #[test]
     fn quic_malformed_response_is_inconclusive() {
         assert_eq!(
