@@ -545,6 +545,43 @@ mod tests {
     }
 
     #[test]
+    fn empty_database_queries_return_empty_results() {
+        let db = ClientDatabase::empty();
+
+        assert_eq!(db.count(), 0);
+        assert!(db.get_by_id("missing").is_none());
+        assert!(db.latest_by_family("missing").is_none());
+        assert!(db.current_clients().is_empty());
+        assert!(db.compatibility_profiles().is_empty());
+        assert!(db.by_service("http").is_empty());
+    }
+
+    #[test]
+    fn parser_unescapes_quoted_values_and_classifies_quic_as_metadata_only() {
+        let data = r#"
+names+=("Client \"A\" \\ # marker")
+short+=("test_1")
+protos+=("QUIC")
+service+=(HTTP # trailing comment
+)
+"#;
+
+        let db = ClientDatabase::parse(data).expect("escaped profile should parse");
+        let profile = db.get_by_id("test_1").expect("profile should exist");
+        assert_eq!(profile.name, "Client \"A\" \\ # marker");
+        assert_eq!(profile.services, ["HTTP"]);
+
+        let compatibility = profile.compatibility_profile();
+        assert_eq!(compatibility.simulation_support, "metadata_only");
+        assert!(
+            compatibility
+                .limitations
+                .iter()
+                .any(|limitation| limitation.contains("QUIC transport"))
+        );
+    }
+
+    #[test]
     fn test_current_clients_filter() {
         let db = client_db().expect("embedded client database should load");
         let current = db.current_clients();
