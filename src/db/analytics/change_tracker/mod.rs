@@ -808,20 +808,20 @@ mod tests {
         let db = Arc::new(CipherRunDatabase::from_pool(DatabasePool::Sqlite(sqlite)));
         let tracker = ChangeTracker::new(Arc::clone(&db));
 
-        for table in ["protocols", "cipher_suites", "ratings", "vulnerabilities"] {
-            db.pool()
-                .execute(&format!("DROP TABLE {table}"), Vec::new())
-                .await
-                .expect("test should remove a change-source table");
-            let error = match table {
-                "protocols" => tracker.get_protocols(1).await.unwrap_err(),
-                "cipher_suites" => tracker.get_ciphers(1).await.unwrap_err(),
-                "ratings" => tracker.get_ratings(1).await.unwrap_err(),
-                "vulnerabilities" => tracker.get_vulnerabilities(1).await.unwrap_err(),
-                _ => unreachable!(),
-            };
-            assert!(error.to_string().contains("Failed to fetch"));
+        macro_rules! assert_query_failure {
+            ($table:literal, $query:expr) => {{
+                db.pool()
+                    .execute(concat!("DROP TABLE ", $table), Vec::new())
+                    .await
+                    .expect("test should remove a change-source table");
+                let error = $query.await.unwrap_err();
+                assert!(error.to_string().contains("Failed to fetch"));
+            }};
         }
+        assert_query_failure!("protocols", tracker.get_protocols(1));
+        assert_query_failure!("cipher_suites", tracker.get_ciphers(1));
+        assert_query_failure!("ratings", tracker.get_ratings(1));
+        assert_query_failure!("vulnerabilities", tracker.get_vulnerabilities(1));
 
         db.pool()
             .execute("DROP TABLE certificates", Vec::new())
@@ -894,6 +894,7 @@ mod tests {
             ("signature_algorithm", "X'00'"),
             ("public_key_algorithm", "X'00'"),
             ("public_key_size", "'not-an-integer'"),
+            ("der_bytes", "1"),
         ] {
             sqlx::query(
                 "UPDATE certificates SET cert_id = 1, fingerprint_sha256 = 'fingerprint', subject = 'subject', issuer = 'issuer', serial_number = 'serial', not_before = '2026-01-01T00:00:00Z', not_after = '2027-01-01T00:00:00Z', signature_algorithm = 'signature', public_key_algorithm = 'key', public_key_size = 2048, san_domains = '[]', is_ca = 0, key_usage = '[]', extended_key_usage = '[]', der_bytes = X'3000', created_at = '2026-01-01T00:00:00Z'",
@@ -911,15 +912,45 @@ mod tests {
                 .expect_err(&format!("malformed {field} should fail decoding"));
             assert!(error.to_string().contains(field), "{field}: {error}");
         }
+
+        sqlx::query("UPDATE certificates SET cert_id = 'not-an-integer'")
+            .execute(&pool)
+            .await
+            .expect("malformed certificate id should be stored");
+        sqlx::query("UPDATE scan_certificates SET cert_id = 'not-an-integer'")
+            .execute(&pool)
+            .await
+            .expect("malformed certificate id should still join to its scan");
+        let error = tracker
+            .get_leaf_certificate(1)
+            .await
+            .expect_err("malformed certificate id should fail decoding");
+        assert!(error.to_string().contains("cert_id"), "{error}");
     }
 
     #[cfg(feature = "db-postgres")]
     #[tokio::test]
     async fn detect_changes_between_reads_all_postgres_change_sources() {
+        detect_changes_between_reads_all_postgres_change_sources_with_url(
+            std::env::var("CIPHERRUN_TEST_POSTGRES_URL").ok(),
+        )
+        .await;
+    }
+
+    #[cfg(feature = "db-postgres")]
+    #[tokio::test]
+    async fn postgres_change_source_test_skips_without_database_url() {
+        detect_changes_between_reads_all_postgres_change_sources_with_url(None).await;
+    }
+
+    #[cfg(feature = "db-postgres")]
+    async fn detect_changes_between_reads_all_postgres_change_sources_with_url(
+        url: Option<String>,
+    ) {
         use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
         use std::str::FromStr;
 
-        let Ok(url) = std::env::var("CIPHERRUN_TEST_POSTGRES_URL") else {
+        let Some(url) = url else {
             return;
         };
         let admin = PgPoolOptions::new()
