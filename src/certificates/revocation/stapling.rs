@@ -647,6 +647,35 @@ mod tests {
     }
 
     #[test]
+    fn ocsp_stapling_skips_complete_non_handshake_records_and_rejects_partial_headers() {
+        let checker = RevocationChecker::new(false);
+        let result = checker
+            .check_ocsp_stapling(&[0x15, 0x03, 0x03, 0x00, 0x00])
+            .expect("a complete alert record should be skipped");
+        assert!(result.details.contains("No OCSP stapling"));
+
+        let error = checker
+            .check_ocsp_stapling(&[0x16, 0x03, 0x03])
+            .expect_err("a partial TLS record header must fail");
+        assert!(error.to_string().contains("TLS record header truncated"));
+    }
+
+    #[test]
+    fn server_hello_extension_parser_rejects_truncated_unknown_extension_payload() {
+        let error = RevocationChecker::parse_server_hello_extensions(
+            &server_hello_body(&[0x00, 0x0a, 0x00, 0x02]),
+            0x0005,
+        )
+        .expect_err("extension data must fit inside the declared extension block");
+
+        assert!(
+            error
+                .to_string()
+                .contains("ServerHello truncated in extension data")
+        );
+    }
+
+    #[test]
     fn test_check_ocsp_stapling_rejects_truncated_server_hello_extension() {
         let checker = RevocationChecker::new(true);
         let mut data = vec![
