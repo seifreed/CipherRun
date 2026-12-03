@@ -310,6 +310,47 @@ mod tests {
     use super::*;
     use crate::utils::test_support::example_com_target;
 
+    #[tokio::test]
+    async fn test_scsv_all_ips_without_addresses_is_inconclusive() {
+        let target = crate::utils::network::Target {
+            hostname: "example.com".to_string(),
+            port: 443,
+            ip_addresses: Vec::new(),
+        };
+        let result = FallbackScsvTester::new(&target)
+            .test_scsv_all_ips(0x0301)
+            .await
+            .expect("an empty address list should produce an inconclusive result");
+
+        assert!(result.inconclusive);
+        assert!(!result.supported);
+        assert!(!result.vulnerable);
+    }
+
+    #[tokio::test]
+    async fn test_scsv_connection_refusal_is_inconclusive() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let addr = listener.local_addr().expect("local addr should exist");
+        drop(listener);
+
+        let target = crate::utils::network::Target::with_ips(
+            "example.com".to_string(),
+            addr.port(),
+            vec![addr.ip()],
+        )
+        .expect("test target should be valid");
+        let result = FallbackScsvTester::new(&target)
+            .test_scsv_on_ip(0x0301, addr)
+            .await
+            .expect("connection refusal should not fail the probe");
+
+        assert!(result.inconclusive);
+        assert!(!result.supported);
+        assert!(!result.vulnerable);
+    }
+
     #[test]
     fn test_aggregate_scsv_inconclusive_wins_over_not_supported() {
         // Regression test for S5: a single inconclusive probe must not be
