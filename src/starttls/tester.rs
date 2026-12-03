@@ -257,6 +257,55 @@ mod tests {
         assert!(result.error.is_some());
     }
 
+    #[tokio::test]
+    async fn test_common_and_all_protocol_sweeps_report_unresolved_targets() {
+        let target = Target {
+            hostname: "example.com".to_string(),
+            port: 25,
+            ip_addresses: Vec::new(),
+        };
+        let tester = StarttlsTester::new(target);
+
+        let common = tester.test_common_protocols().await;
+        assert_eq!(common.len(), 5);
+        assert!(common.iter().all(|result| !result.starttls_supported));
+        assert!(common.iter().all(|result| result.error.is_some()));
+
+        let all = tester.test_all_protocols().await;
+        assert_eq!(all.len(), 13);
+        assert!(all.iter().all(|result| !result.starttls_supported));
+        assert!(all.iter().all(|result| result.error.is_some()));
+    }
+
+    #[tokio::test]
+    async fn test_protocol_reports_supported_after_smtp_negotiation() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            socket.write_all(b"220 ready\r\n").await.unwrap();
+            let mut ehlo = [0; 18];
+            socket.read_exact(&mut ehlo).await.unwrap();
+            socket
+                .write_all(b"250-localhost\r\n250-STARTTLS\r\n250 OK\r\n")
+                .await
+                .unwrap();
+            let mut starttls = [0; 10];
+            socket.read_exact(&mut starttls).await.unwrap();
+            socket.write_all(b"220 begin TLS\r\n").await.unwrap();
+        });
+        let tester = StarttlsTester::new(loopback_target("example.com", port));
+
+        let result = tester.test_protocol(StarttlsProtocol::SMTP).await;
+        server.await.unwrap();
+
+        assert!(result.starttls_supported);
+        assert!(result.error.is_none());
+        assert_eq!(result.protocol, StarttlsProtocol::SMTP);
+    }
+
     #[test]
     fn test_all_protocols_includes_every_explicit_starttls_negotiator() {
         let protocols = StarttlsTester::all_starttls_protocols();
