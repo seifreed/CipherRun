@@ -989,3 +989,5 @@ Pre-handshake parsing now also tests short Certificate messages and confirms lat
 Stream-ticket retention now has a mixed-state test proving issuance removes expired entries while preserving an active one. The locked all-workspace/all-features/all-targets LLVM run passes all 4,338 main-crate tests at 93.738651% (122,867/131,074); `src/api/ws/tickets.rs` measures 99.63% (271/272). At that revision, CI still enforced the previously Linux-validated 93.58% floor.
 
 Linux CI run `47038561684` passed every job and its archived Rust coverage artifact measured 93.726664% (122,751/130,967) at commit `6de5e1b2`. The Rust workspace gate is raised to 93.72%; the current local measurement remains 93.738651%, and 100% coverage is still the project goal.
+
+Executor finalization now has a regression test for a scan failure racing with cancellation: cancellation remains authoritative and does not increment failed-scan stats. All 4,339 main-crate tests pass in the locked all-workspace LLVM run at 93.743374% (122,906/131,109); `src/api/jobs/executor.rs` measures 93.55% (2,828/3,023). The Linux-validated CI gate is 93.72% pending validation of this newer revision.

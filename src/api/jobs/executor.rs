@@ -2213,6 +2213,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn finalizing_scan_failure_after_cancellation_preserves_cancelled_outcome() {
+        let mut job = ScanJob::new("example.com:443".to_string(), ScanOptions::full(), None);
+        job.mark_started();
+        let mut cancelled_job = job.clone();
+        cancelled_job.mark_cancelled();
+        let queue = Arc::new(GatedJobQueue {
+            job: tokio::sync::Mutex::new(None),
+            cancelled_job,
+            entered: tokio::sync::Mutex::new(None),
+            release: tokio::sync::Mutex::new(None),
+            renew_lease_error: false,
+            dequeue_error: false,
+            get_job_error: false,
+            get_job_panics: false,
+            cancel_on_get: false,
+            final_update_cancelled: false,
+            final_update_error: false,
+            retry_result: Ok(RetryDisposition::DeadLettered),
+            dequeue_calls: AtomicUsize::new(0),
+        });
+        let stats = Arc::new(RwLock::new(ApiStats::default()));
+        let executor = ScanExecutor::new(queue.clone(), 1).with_stats(stats.clone());
+        let mut progress = executor.subscribe_progress();
+
+        executor
+            .finalize_scan(queue, job, Err(TlsError::Other("scan failed".to_string())))
+            .await;
+
+        let message = progress
+            .try_recv()
+            .expect("cancellation should remain the authoritative outcome");
+        assert_eq!(message.msg_type, "cancelled");
+        assert_eq!(stats.read().await.completed_scans, 0);
+        assert_eq!(stats.read().await.failed_scans, 0);
+    }
+
+    #[tokio::test]
     async fn final_status_persistence_failure_suppresses_terminal_progress_and_webhook() {
         use tracing::instrument::WithSubscriber;
 
