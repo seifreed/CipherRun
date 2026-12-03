@@ -588,6 +588,65 @@ mod tests {
     }
 
     #[test]
+    fn ocsp_stapling_rejects_truncated_handshake_structures() {
+        let checker = RevocationChecker::new(false);
+        let cases = [
+            (
+                &[0x02, 0x00, 0x00][..],
+                "Handshake message header truncated",
+            ),
+            (
+                &[0x02, 0x00, 0x00, 0x01][..],
+                "Handshake message length exceeds available data",
+            ),
+            (
+                &[0xfe, 0x00, 0x00, 0x00, 0x00, 0x00][..],
+                "Handshake message header truncated",
+            ),
+        ];
+
+        for (payload, expected) in cases {
+            let mut record = vec![0x16, 0x03, 0x03];
+            record.extend_from_slice(&u16::try_from(payload.len()).unwrap().to_be_bytes());
+            record.extend_from_slice(payload);
+
+            let error = checker
+                .check_ocsp_stapling(&record)
+                .expect_err("malformed handshake structures must be rejected");
+            assert!(error.to_string().contains(expected));
+        }
+    }
+
+    #[test]
+    fn ocsp_stapling_reports_supported_without_response_and_short_status_messages() {
+        let checker = RevocationChecker::new(false);
+        let body = server_hello_body(&[0x00, 0x05, 0x00, 0x00]);
+        let mut server_hello = vec![0x02];
+        let body_len = u32::try_from(body.len()).unwrap().to_be_bytes();
+        server_hello.extend_from_slice(&body_len[1..]);
+        server_hello.extend_from_slice(&body);
+        let mut record = vec![0x16, 0x03, 0x03];
+        record.extend_from_slice(&u16::try_from(server_hello.len()).unwrap().to_be_bytes());
+        record.extend_from_slice(&server_hello);
+
+        let result = checker.check_ocsp_stapling(&record).unwrap();
+        assert!(result.stapling_supported);
+        assert!(!result.stapled_response_present);
+        assert!(result.details.contains("did not provide stapled response"));
+
+        let mut short_status = vec![0x16, 0x03, 0x03, 0x00, 0x07, 0x16, 0x00, 0x00, 0x03];
+        short_status.extend_from_slice(&[0x01, 0x00, 0x00]);
+        let result = checker.check_ocsp_stapling(&short_status).unwrap();
+        assert!(result.stapled_response_present);
+        assert_eq!(result.stapled_response_valid, None);
+
+        let mut empty_status = vec![0x16, 0x03, 0x03, 0x00, 0x08, 0x16, 0x00, 0x00, 0x04];
+        empty_status.extend_from_slice(&[0x01, 0x00, 0x00, 0x00]);
+        let result = checker.check_ocsp_stapling(&empty_status).unwrap();
+        assert_eq!(result.stapled_response_valid, Some(false));
+    }
+
+    #[test]
     fn test_check_ocsp_stapling_rejects_truncated_server_hello_extension() {
         let checker = RevocationChecker::new(true);
         let mut data = vec![
