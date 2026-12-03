@@ -506,6 +506,30 @@ mod tests {
     }
 
     #[test]
+    fn test_extract_dn_fields_rejects_der_lengths_larger_than_usize() {
+        let tester = ClientCAsTester::new(
+            Target::with_ips(
+                "example.test".to_string(),
+                443,
+                vec!["127.0.0.1".parse().expect("valid IP")],
+            )
+            .expect("test assertion should succeed"),
+        );
+        let mut dn = vec![0x06, 0x03, 0x55, 0x04, 0x03, 0x0c, 0x89, 0x01];
+        dn.extend_from_slice(&[0; 8]);
+
+        let error = tester
+            .extract_dn_fields(&dn)
+            .expect_err("DER lengths larger than usize should be rejected");
+
+        assert!(
+            error
+                .to_string()
+                .contains("CertificateRequest DN value length overflow")
+        );
+    }
+
+    #[test]
     fn test_parse_certificate_request() {
         let tester = ClientCAsTester::new(
             Target::with_ips(

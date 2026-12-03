@@ -10,33 +10,24 @@ impl ClientCAsTester {
         let mut pos = 0usize;
         let mut handshake_bytes = Vec::new();
 
-        while let Some(header_end) = pos.checked_add(5).filter(|&end| end <= data.len()) {
-            let record_len_offset =
-                pos.checked_add(3)
-                    .ok_or_else(|| crate::TlsError::ParseError {
-                        message: "TLS record length offset overflow".to_string(),
-                    })?;
+        while data.len() - pos >= 5 {
+            let record_type = parse_bytes::read_u8_at(data, pos, "TLS record type")?;
+            let record_len_offset = pos + 3;
             let record_len =
                 parse_bytes::read_u16_at(data, record_len_offset, "TLS record length")? as usize;
-            let record_end =
-                header_end
-                    .checked_add(record_len)
-                    .ok_or_else(|| crate::TlsError::ParseError {
-                        message: "TLS record length overflow".to_string(),
-                    })?;
-            if record_end > data.len() {
+            pos += 5;
+            if record_len > data.len() - pos {
                 return Err(crate::TlsError::ParseError {
                     message: "TLS record length exceeds available data".to_string(),
                 });
             }
+            let record_end = pos + record_len;
 
-            if parse_bytes::read_u8_at(data, pos, "TLS record type")? != 0x16 {
+            if record_type != 0x16 {
                 // Skip non-handshake records by reading the full record header + length
                 pos = record_end;
                 continue;
             }
-
-            pos = header_end;
 
             handshake_bytes.extend_from_slice(parse_bytes::slice_range(
                 data,
@@ -53,35 +44,22 @@ impl ClientCAsTester {
         }
 
         let mut msg_pos = 0usize;
-        while let Some(msg_body_start) = msg_pos
-            .checked_add(4)
-            .filter(|&end| end <= handshake_bytes.len())
-        {
+        while handshake_bytes.len() - msg_pos >= 4 {
             let msg_type =
                 parse_bytes::read_u8_at(&handshake_bytes, msg_pos, "Handshake message type")?;
-            let msg_len_offset =
-                msg_pos
-                    .checked_add(1)
-                    .ok_or_else(|| crate::TlsError::ParseError {
-                        message: "Handshake message length offset overflow".to_string(),
-                    })?;
+            let msg_len_offset = msg_pos + 1;
             let msg_len = parse_bytes::read_u24_at(
                 &handshake_bytes,
                 msg_len_offset,
                 "Handshake message length",
             )?;
-            let msg_end =
-                msg_body_start
-                    .checked_add(msg_len)
-                    .ok_or_else(|| crate::TlsError::ParseError {
-                        message: "Handshake message length overflow".to_string(),
-                    })?;
-
-            if msg_end > handshake_bytes.len() {
+            let msg_body_start = msg_pos + 4;
+            if msg_len > handshake_bytes.len() - msg_body_start {
                 return Err(crate::TlsError::ParseError {
                     message: "Handshake message length exceeds available data".to_string(),
                 });
             }
+            let msg_end = msg_body_start + msg_len;
 
             if msg_type == 13 {
                 cert_request = Some(self.parse_ca_list(parse_bytes::slice_range(
@@ -125,20 +103,15 @@ impl ClientCAsTester {
         let cert_types_len =
             parse_bytes::read_u8_at(data, pos, "CertificateRequest certificate types")? as usize;
         pos += 1;
-        let cert_types_end =
-            pos.checked_add(cert_types_len)
-                .ok_or_else(|| crate::TlsError::ParseError {
-                    message: "CertificateRequest certificate types length exceeds message"
-                        .to_string(),
-                })?;
-        if cert_types_end > data.len() {
+        if cert_types_len > data.len() - pos {
             return Err(crate::TlsError::ParseError {
                 message: "CertificateRequest certificate types length exceeds message".to_string(),
             });
         }
+        let cert_types_end = pos + cert_types_len;
         pos = cert_types_end;
 
-        if pos + 2 > data.len() {
+        if data.len() - pos < 2 {
             return Err(crate::TlsError::ParseError {
                 message: "CertificateRequest truncated before signature algorithms".to_string(),
             });
@@ -147,21 +120,16 @@ impl ClientCAsTester {
             parse_bytes::read_u16_at(data, pos, "CertificateRequest signature algorithms length")?
                 as usize;
         pos += 2;
-        let sig_algs_end =
-            pos.checked_add(sig_algs_len)
-                .ok_or_else(|| crate::TlsError::ParseError {
-                    message: "CertificateRequest signature algorithms length exceeds message"
-                        .to_string(),
-                })?;
-        if sig_algs_end > data.len() {
+        if sig_algs_len > data.len() - pos {
             return Err(crate::TlsError::ParseError {
                 message: "CertificateRequest signature algorithms length exceeds message"
                     .to_string(),
             });
         }
+        let sig_algs_end = pos + sig_algs_len;
         pos = sig_algs_end;
 
-        if pos + 2 > data.len() {
+        if data.len() - pos < 2 {
             return Err(crate::TlsError::ParseError {
                 message: "CertificateRequest truncated before CA list".to_string(),
             });
@@ -171,16 +139,12 @@ impl ClientCAsTester {
             parse_bytes::read_u16_at(data, pos, "CertificateRequest CA list length")? as usize;
         pos += 2;
 
-        let ca_list_end =
-            pos.checked_add(ca_list_len)
-                .ok_or_else(|| crate::TlsError::ParseError {
-                    message: "CertificateRequest CA list length exceeds message".to_string(),
-                })?;
-        if ca_list_end > data.len() {
+        if ca_list_len > data.len() - pos {
             return Err(crate::TlsError::ParseError {
                 message: "CertificateRequest CA list length exceeds message".to_string(),
             });
         }
+        let ca_list_end = pos + ca_list_len;
         if ca_list_end != data.len() {
             return Err(crate::TlsError::ParseError {
                 message: "CertificateRequest contains trailing bytes after CA list".to_string(),
@@ -192,23 +156,20 @@ impl ClientCAsTester {
             parse_bytes::slice_range(data, pos, ca_list_len, "CertificateRequest CA list")?;
         let mut ca_pos = 0usize;
 
-        while let Some(dn_len_end) = ca_pos.checked_add(2).filter(|&end| end <= ca_data.len()) {
+        while ca_data.len() - ca_pos >= 2 {
             let dn_len =
                 parse_bytes::read_u16_at(ca_data, ca_pos, "CertificateRequest CA DN length")?
                     as usize;
+            let dn_len_end = ca_pos + 2;
             ca_pos = dn_len_end;
 
-            let dn_end = ca_pos
-                .checked_add(dn_len)
-                .ok_or_else(|| crate::TlsError::ParseError {
-                    message: "CertificateRequest CA distinguished name length overflow".to_string(),
-                })?;
-            if dn_end > ca_data.len() {
+            if dn_len > ca_data.len() - ca_pos {
                 return Err(crate::TlsError::ParseError {
                     message: "CertificateRequest CA distinguished name length exceeds list"
                         .to_string(),
                 });
             }
+            let dn_end = ca_pos + dn_len;
 
             let dn_data =
                 parse_bytes::slice_range(ca_data, ca_pos, dn_len, "CertificateRequest CA DN")?;
@@ -245,12 +206,8 @@ impl ClientCAsTester {
         }
 
         for i in 0..=dn_data.len() - 7 {
-            let Some(oid_mid) = i.checked_add(3) else {
-                break;
-            };
-            let Some(oid_end) = i.checked_add(6) else {
-                break;
-            };
+            let oid_mid = i + 3;
+            let oid_end = i + 6;
             let oid_prefix = dn_data.get(i..oid_mid);
             let oid_type = dn_data.get(oid_mid..oid_end);
 
@@ -289,11 +246,7 @@ impl ClientCAsTester {
 
     fn read_der_length(data: &[u8], offset: usize) -> crate::Result<(usize, usize)> {
         let first = parse_bytes::read_u8_at(data, offset, "CertificateRequest DN value length")?;
-        let value_start = offset
-            .checked_add(1)
-            .ok_or_else(|| crate::TlsError::ParseError {
-                message: "CertificateRequest DN value length offset overflow".to_string(),
-            })?;
+        let value_start = offset + 1;
 
         if first & 0x80 == 0 {
             return Ok((first as usize, value_start));
@@ -305,12 +258,12 @@ impl ClientCAsTester {
                 message: "CertificateRequest DN indefinite length is not valid DER".to_string(),
             });
         }
-        let len_end =
-            value_start
-                .checked_add(len_len)
-                .ok_or_else(|| crate::TlsError::ParseError {
-                    message: "CertificateRequest DN value length overflow".to_string(),
-                })?;
+        if len_len > data.len() - value_start {
+            return Err(crate::TlsError::ParseError {
+                message: "CertificateRequest DN value length truncated".to_string(),
+            });
+        }
+        let len_end = value_start + len_len;
         let len_bytes =
             data.get(value_start..len_end)
                 .ok_or_else(|| crate::TlsError::ParseError {
