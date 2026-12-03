@@ -301,6 +301,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_validate_webhook_url_rejects_private_dns_answers() {
+        let error = validate_webhook_url_with_resolver("https://example.com/callback", |_| async {
+            Ok(vec![
+                "10.0.0.1:443".parse().expect("socket address should parse"),
+            ])
+        })
+        .await
+        .expect_err("public webhook hosts must not resolve to private addresses");
+
+        assert!(
+            error
+                .to_string()
+                .contains("resolves to private/internal IP")
+        );
+    }
+
+    #[tokio::test]
     async fn test_validate_webhook_url_rejects_zero_port() {
         let err = validate_webhook_url("https://example.com:0/callback")
             .await
