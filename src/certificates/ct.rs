@@ -90,19 +90,16 @@ impl CtVerifier {
                         CtLogLookup::NotFound => "not_found",
                         CtLogLookup::Inconclusive(_) => "inconclusive",
                     };
-                    tracing::debug!(
-                        event_name = "certificate.ct.lookup.completed",
-                        outcome,
-                        duration_ms,
-                        "Certificate Transparency lookup completed"
-                    );
+                    let event_name = "certificate.ct.lookup.completed";
+                    let message = "Certificate Transparency lookup completed";
+                    tracing::debug!(event_name, outcome, duration_ms, message);
                 }
-                Err(_) => tracing::warn!(
-                    event_name = "certificate.ct.lookup.failed",
-                    error_type = "external_lookup",
-                    duration_ms,
-                    "Certificate Transparency lookup failed"
-                ),
+                Err(_) => {
+                    let event_name = "certificate.ct.lookup.failed";
+                    let error_type = "external_lookup";
+                    let message = "Certificate Transparency lookup failed";
+                    tracing::warn!(event_name, error_type, duration_ms, message);
+                }
             }
 
             match lookup {
@@ -385,8 +382,35 @@ pub struct CtPolicyCompliance {
 mod tests {
     use super::*;
     use crate::certificates::revocation::cert_with_raw_extension_der;
+    use std::{
+        io::Write,
+        sync::{Arc, Mutex},
+    };
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+    use tracing_subscriber::fmt::MakeWriter;
+
+    struct Output(Arc<Mutex<Vec<u8>>>);
+    struct Writer(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Writer {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> MakeWriter<'a> for Output {
+        type Writer = Writer;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            Writer(self.0.clone())
+        }
+    }
 
     async fn mock_ct_endpoint(status: u16, body: &'static [u8]) -> String {
         let listener = TcpListener::bind("127.0.0.1:0")
@@ -790,9 +814,12 @@ mod tests {
             .enable_all()
             .build()
             .expect("test runtime should build");
+        let output = Arc::new(Mutex::new(Vec::new()));
         let subscriber = tracing_subscriber::fmt()
+            .json()
+            .without_time()
             .with_max_level(tracing::Level::DEBUG)
-            .with_writer(std::io::sink)
+            .with_writer(Output(output.clone()))
             .finish();
 
         tracing::subscriber::with_default(subscriber, || {
@@ -839,6 +866,42 @@ mod tests {
                 }
             });
         });
+
+        let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        let events: Vec<serde_json::Value> = output
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        let completed: Vec<_> = events
+            .iter()
+            .filter(|event| event["fields"]["event_name"] == "certificate.ct.lookup.completed")
+            .collect();
+        assert_eq!(completed.len(), 2);
+        assert!(
+            completed
+                .iter()
+                .any(|event| event["fields"]["outcome"] == "found")
+        );
+        assert!(
+            completed
+                .iter()
+                .any(|event| event["fields"]["outcome"] == "not_found")
+        );
+        assert!(completed.iter().all(|event| {
+            event["fields"]["duration_ms"].is_number()
+                && event["fields"]["message"] == "Certificate Transparency lookup completed"
+        }));
+        let failed: Vec<_> = events
+            .iter()
+            .filter(|event| event["fields"]["event_name"] == "certificate.ct.lookup.failed")
+            .collect();
+        assert_eq!(failed.len(), 3);
+        assert!(failed.iter().all(|event| {
+            event["level"] == "WARN"
+                && event["fields"]["error_type"] == "external_lookup"
+                && event["fields"]["duration_ms"].is_number()
+                && event["fields"]["message"] == "Certificate Transparency lookup failed"
+        }));
     }
 
     #[tokio::test]
