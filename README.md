@@ -1006,7 +1006,7 @@ If persisting a queue claim fails, the in-memory queue now restores the job to i
 
 Queue progress also has a deterministic assertion for the successful ETA calculation from a known elapsed time, alongside existing clock-skew and out-of-range cases. The full locked all-workspace/all-features/all-targets LLVM run passes all 4,344 main-crate tests at 93.751285% line coverage (123,102/131,307); `src/api/jobs/queue.rs` measures 92.13% (855/928). Network-dependent and manual soak tests remain intentionally ignored, and CI's 93.72% floor remains pending an artifact for this revision.
 
-The Python SDK coverage gate also passes locally on Python 3.15.2: 110 tests cover all 3,574 measured statements at 100%. Rust workspace coverage remains a separate 93.764948% measurement; both gates are enforced independently in CI.
+The Python SDK coverage gate also passes locally on Python 3.15.2: 110 tests cover all 3,574 measured statements at 100%. Rust workspace coverage remains a separate 93.768467% measurement; both gates are enforced independently in CI.
 
 Trend analyzer detail lookups now have SQLite-backed tests for reading vulnerability, protocol, and cipher rows and for reporting missing-table query failures through each helper's error mapping. Empty and single-point statistics inputs and a date-range overflow case are covered too. The full locked all-workspace/all-features/all-targets LLVM run passes at 93.764948% (123,104/131,290); `src/db/analytics/trend_analyzer.rs` measures 89.85% (239/266). Eleven network-dependent or manual tests remain ignored by their annotations.
 
@@ -1015,3 +1015,5 @@ Trend statistics now use the proven input-length and bounded-value invariants di
 Linux CI run `47051384801` completed successfully and its archived Rust coverage artifact measured 93.752475% (123,127/131,332). The Rust workspace coverage gate is raised to 93.75%; the latest local measurement is 93.764948% (123,104/131,290). Python SDK coverage remains at 100%, and 100% Rust coverage remains the project goal.
 
 In-memory queue pruning tests now cover aggregated storage failures both when expired jobs are removed by retention and when terminal history exceeds its cap. They assert stable event counts and confirm job IDs are absent from diagnostics; the focused test passes, with a full coverage refresh pending.
+
+The full locked all-workspace/all-features/all-targets LLVM run now measures 93.768467% (123,133/131,316); `src/api/jobs/queue.rs` measures 92.56% (883/954). The new pruning failure paths pass, and the 93.75% CI gate is awaiting its first run on the updated workflow.
