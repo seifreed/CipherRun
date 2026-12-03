@@ -716,6 +716,19 @@ mod tests {
     }
 
     #[test]
+    fn test_parse_signed_response_requires_issuer_certificate() {
+        let checker = RevocationChecker::new(false);
+        let (cert, _) = signed_response_certificates();
+        let response = include_bytes!("testdata/ocsp/good-response.der");
+
+        let error = checker
+            .parse_ocsp_response(response, &cert, None)
+            .expect_err("OCSP response validation requires the issuer certificate");
+
+        assert!(error.to_string().contains("Issuer certificate required"));
+    }
+
+    #[test]
     fn test_parse_signed_response_rejects_invalid_signature() {
         let checker = RevocationChecker::new(false);
         let (cert, issuer) = signed_response_certificates();
