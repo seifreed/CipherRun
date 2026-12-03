@@ -494,6 +494,35 @@ mod tests {
     }
 
     #[test]
+    fn test_parse_handshake_rejects_truncated_headers_and_server_hello_session_ids() {
+        assert_handshake_error(
+            &[0x16, 0x03, 0x03, 0x00, 0x01, 0x02],
+            "Handshake header truncated",
+        );
+
+        let short_server_hello = handshake_record(0x02, &server_hello_body(0x0304)[..37]);
+        let parsed = test_scanner()
+            .parse_handshake_response(&short_server_hello)
+            .unwrap();
+        assert!(parsed.protocol_version.is_none());
+
+        let mut invalid_session_id = server_hello_body(0x0304);
+        invalid_session_id[34] = u8::MAX;
+        assert_handshake_error(
+            &handshake_record(0x02, &invalid_session_id),
+            "ServerHello session ID extends beyond handshake",
+        );
+    }
+
+    #[test]
+    fn test_parse_handshake_rejects_truncated_certificate_entry_header() {
+        assert_handshake_error(
+            &handshake_record(0x0b, &[0x00, 0x00, 0x02, 0x00, 0x00]),
+            "Certificate entry header truncated",
+        );
+    }
+
+    #[test]
     fn test_parse_certificate_rejects_malformed_san() {
         let scanner = test_scanner();
         let der = cert_with_raw_extension_der("2.5.29.17", b"\x05\x00");
