@@ -549,6 +549,75 @@ mod tests {
         assert_eq!(attempts.load(Ordering::SeqCst), 3);
     }
 
+    #[tokio::test]
+    async fn adaptive_retry_updates_timeout_backoff_and_recovers_after_success() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let adaptive = Arc::new(AdaptiveController::new(
+            Duration::from_secs(2),
+            Duration::from_secs(2),
+            Duration::from_millis(1),
+            Duration::from_millis(5),
+            1,
+            8,
+        ));
+        let config =
+            RetryConfig::new(1, Duration::ZERO, Duration::ZERO).with_adaptive(adaptive.clone());
+        let attempts = AtomicUsize::new(0);
+
+        let result = retry_with_backoff(&config, || async {
+            if attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+                Err(TlsError::from(Error::new(ErrorKind::TimedOut, "timeout")))
+            } else {
+                Ok::<_, TlsError>(())
+            }
+        })
+        .await;
+
+        assert!(result.is_ok());
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+        let state = adaptive.snapshot();
+        assert_eq!(state.connect_timeout, Duration::from_secs(4));
+        assert_eq!(state.backoff, Duration::from_millis(2));
+        assert_eq!(state.max_concurrency, 8);
+    }
+
+    #[tokio::test]
+    async fn adaptive_retry_adjusts_transient_errors_and_records_permanent_failures() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let adaptive = Arc::new(AdaptiveController::new(
+            Duration::from_secs(2),
+            Duration::from_secs(2),
+            Duration::from_millis(1),
+            Duration::from_millis(10),
+            1,
+            8,
+        ));
+        let config =
+            RetryConfig::new(1, Duration::ZERO, Duration::ZERO).with_adaptive(adaptive.clone());
+        let attempts = AtomicUsize::new(0);
+        let result = retry_with_backoff(&config, || async {
+            if attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+                Err(TlsError::Other("Network unreachable".to_string()))
+            } else {
+                Ok::<_, TlsError>(())
+            }
+        })
+        .await;
+
+        assert!(result.is_ok());
+        assert_eq!(adaptive.backoff(), Duration::from_millis(10));
+
+        let error = retry_with_backoff(&config, || async {
+            Err::<(), _>(TlsError::Other("Connection refused".to_string()))
+        })
+        .await
+        .expect_err("permanent errors should fail without retrying");
+        assert!(error.to_string().contains("Connection refused"));
+        assert_eq!(adaptive.backoff(), Duration::from_millis(10));
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn retry_events_are_structured_and_exclude_raw_errors() {
         use std::io::Write;
