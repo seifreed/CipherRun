@@ -156,6 +156,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn successful_insert_returns_the_existing_id_on_repeat() {
+        let (database, _directory) = test_database().await;
+        let params = certificate_params("reused-fingerprint");
+
+        let inserted_id = database
+            .insert_or_get_certificate_direct(&params)
+            .await
+            .expect("certificate should be inserted");
+        let existing_id = database
+            .insert_or_get_certificate_direct(&params)
+            .await
+            .expect("repeat insert should return the existing certificate");
+
+        assert!(inserted_id > 0);
+        assert_eq!(existing_id, inserted_id);
+    }
+
+    #[tokio::test]
     async fn insert_conflict_recovers_the_row_created_before_upsert() {
         let (database, _directory) = test_database().await;
         database
