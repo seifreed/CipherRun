@@ -821,6 +821,18 @@ mod tests {
     }
 
     #[test]
+    fn test_check_must_staple_rejects_truncated_sequence_and_non_integer_features() {
+        let checker = RevocationChecker::new(false);
+        for value in [b"\x30\x80".as_slice(), b"\x30\x02\x05\x00"] {
+            let cert = cert_with_raw_extension_der("1.3.6.1.5.5.7.1.24", value);
+            let error = checker
+                .check_must_staple(&cert)
+                .expect_err("malformed TLS Feature values must fail");
+            assert!(error.to_string().contains("TLS Feature extension"));
+        }
+    }
+
+    #[test]
     fn test_check_must_staple_rejects_trailing_tls_feature_bytes() {
         let checker = RevocationChecker::new(false);
         let cert = cert_with_raw_extension_der("1.3.6.1.5.5.7.1.24", b"\x30\x03\x02\x01\x05\x00");
