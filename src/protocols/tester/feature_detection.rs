@@ -527,6 +527,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn session_resumption_is_unknown_after_connection_failure() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test listener should bind");
+        let addr = listener
+            .local_addr()
+            .expect("test listener should have an address");
+        drop(listener);
+        let target = crate::utils::network::Target::with_ips(
+            "localhost".to_string(),
+            addr.port(),
+            vec![addr.ip()],
+        )
+        .expect("test target should be valid");
+        let tester =
+            ProtocolTester::new(target).with_connect_timeout(std::time::Duration::from_millis(100));
+
+        assert_eq!(
+            tester
+                .detect_session_resumption(Protocol::TLS12)
+                .await
+                .expect("connection failure should not abort feature detection"),
+            (None, None)
+        );
+    }
+
+    #[tokio::test]
+    async fn session_resumption_all_ips_is_unknown_when_connections_fail() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test listener should bind");
+        let addr = listener
+            .local_addr()
+            .expect("test listener should have an address");
+        drop(listener);
+        let target = crate::utils::network::Target::with_ips(
+            "localhost".to_string(),
+            addr.port(),
+            vec!["127.0.0.2".parse().unwrap(), addr.ip()],
+        )
+        .expect("test target should be valid");
+        let tester = ProtocolTester::new(target)
+            .with_connect_timeout(std::time::Duration::from_millis(100))
+            .with_test_all_ips(true);
+
+        assert_eq!(
+            tester
+                .detect_session_resumption(Protocol::TLS12)
+                .await
+                .expect("failed addresses should leave the aggregate unknown"),
+            (None, None)
+        );
+    }
+
+    #[tokio::test]
     async fn all_ips_feature_detection_continues_after_connection_failure() {
         let (addr, server) = local_server(valid_server_hello()).await;
         let target = crate::utils::network::Target::with_ips(
