@@ -12,7 +12,13 @@ pub const CLIENT_COMPATIBILITY_PROFILE_SCHEMA_VERSION: &str = "1.0";
 /// Returns the database if already initialized, or initializes it on first call.
 /// Returns an error if the embedded database is malformed.
 pub fn client_db() -> Result<Arc<ClientDatabase>> {
-    CLIENT_DB
+    client_db_from(&CLIENT_DB)
+}
+
+fn client_db_from(
+    database: &std::result::Result<Arc<ClientDatabase>, String>,
+) -> Result<Arc<ClientDatabase>> {
+    database
         .as_ref()
         .map(Arc::clone)
         .map_err(|e| TlsError::Other(e.clone()))
@@ -20,11 +26,15 @@ pub fn client_db() -> Result<Arc<ClientDatabase>> {
 
 /// Cached embedded client database.
 pub static CLIENT_DB: std::sync::LazyLock<std::result::Result<Arc<ClientDatabase>, String>> =
-    std::sync::LazyLock::new(|| {
-        ClientDatabase::load()
-            .map(Arc::new)
-            .map_err(|e| format!("Failed to load embedded client database: {e}"))
-    });
+    std::sync::LazyLock::new(|| cache_client_database(ClientDatabase::load()));
+
+fn cache_client_database(
+    database: Result<ClientDatabase>,
+) -> std::result::Result<Arc<ClientDatabase>, String> {
+    database
+        .map(Arc::new)
+        .map_err(|e| format!("Failed to load embedded client database: {e}"))
+}
 
 /// Client handshake profile
 #[derive(Debug, Clone)]
@@ -542,6 +552,25 @@ mod tests {
 
         let db = db.expect("test assertion should succeed");
         assert!(db.count() > 0);
+    }
+
+    #[test]
+    fn cached_client_database_reports_parse_errors() {
+        let error = cache_client_database(ClientDatabase::parse("unexpected input"))
+            .err()
+            .expect("failed database initialization should remain an error");
+
+        assert!(error.contains("Failed to load embedded client database"));
+        assert!(error.contains("Unexpected client data line"));
+
+        let client_error = client_db_from(&Err(error))
+            .err()
+            .expect("cached database failures should become application errors");
+        assert!(
+            client_error
+                .to_string()
+                .contains("Failed to load embedded client database")
+        );
     }
 
     #[test]
