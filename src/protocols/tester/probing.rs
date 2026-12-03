@@ -777,6 +777,20 @@ mod legacy_probe_tests {
         addr
     }
 
+    #[tokio::test]
+    async fn test_protocol_rejects_targets_without_socket_addresses() {
+        let tester = ProtocolTester::new(Target {
+            hostname: "example.test".to_string(),
+            port: 443,
+            ip_addresses: Vec::new(),
+        });
+
+        assert!(matches!(
+            tester.test_protocol(Protocol::TLS12).await,
+            Err(crate::TlsError::NoSocketAddresses)
+        ));
+    }
+
     #[test]
     fn test_legacy_serverhello_matching_version_is_supported() {
         let record = server_hello_record(0x0301);

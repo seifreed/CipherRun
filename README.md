@@ -595,7 +595,7 @@ Linux CI installs `cargo-audit`, `cargo-deny`, and `cargo-semver-checks` from ch
 
 CI measures line coverage across every Rust workspace crate, feature, and target using `cargo-llvm-cov` 0.9.2. Its 14-day coverage artifact includes JSON and LCOV data plus a text report with uncovered source-line locations.
 
-Coverage runs with nightly Rust and excludes inline test-harness code from the denominator. The current CI floor is 87.95% production-source line coverage. The full workspace/all-features/all-targets run at `d22a25e2`, with the CI PostgreSQL test URL and one test thread, passed 4,381 main-crate tests (4,370 passed, 11 ignored) and measured 87.967436% (52,623/59,821 lines). Earlier entries below preserve historical mixed-source measurements and are not comparable to this production-source metric.
+Coverage runs with nightly Rust and excludes inline test-harness code from the denominator. The current CI floor is 87.95% production-source line coverage. With the CI PostgreSQL test URL and one test thread, the latest full workspace/all-features/all-targets run passed 4,382 main-crate tests (4,371 passed, 11 ignored) and measured 87.965765% (52,622/59,821 lines). A protocol-probe test now verifies that an empty target address list fails before any network access. Earlier entries below preserve historical mixed-source measurements and are not comparable to this production-source metric.
 
 Linux CI run 46870821725 measured 92.902523% workspace line coverage (119,468/128,595), providing evidence for raising the gate to 92.90%; that run itself enforced the prior 92.83% threshold. A local full-workspace run with the PostgreSQL fixture and Winshock loopback handshake test measured 92.928060% (119,525/128,621).
 
