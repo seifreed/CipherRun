@@ -14,6 +14,7 @@ pub(crate) fn slice_range(data: &[u8], start: usize, len: usize) -> Option<&[u8]
     data.get(start..start.checked_add(len)?)
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::{read_u16_at, read_u24_at, slice_range};

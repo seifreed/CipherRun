@@ -29,6 +29,7 @@ pub mod response_only;
 // Re-export ScannerFormatter for easy access
 pub use scanner_formatter::ScannerFormatter;
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

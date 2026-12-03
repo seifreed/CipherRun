@@ -403,6 +403,7 @@ pub async fn websocket_handler(
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -481,6 +481,7 @@ pub fn is_in_static_list(domain: &str) -> bool {
     KNOWN_PRELOADED_DOMAINS.contains(&normalized.as_str())
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

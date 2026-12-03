@@ -36,6 +36,7 @@ fn line_has_ascii_token(line: &str, token: &str) -> bool {
         .any(|part| part.eq_ignore_ascii_case(token))
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

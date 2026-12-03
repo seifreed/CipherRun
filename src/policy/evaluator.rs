@@ -418,6 +418,7 @@ impl crate::application::PolicyEvaluatorPort for DefaultPolicyEvaluator {
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

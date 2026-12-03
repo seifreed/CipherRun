@@ -59,6 +59,7 @@ fn details_for_status(status: OpossumStatus) -> String {
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

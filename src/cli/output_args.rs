@@ -149,6 +149,7 @@ pub struct OutputArgs {
     pub warnings: Option<String>,
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

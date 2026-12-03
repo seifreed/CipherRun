@@ -401,6 +401,7 @@ fn is_io_error_retriable(error: &std::io::Error) -> bool {
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -51,6 +51,7 @@ impl<'a> PoodleTester<'a> {
         }
     }
 
+    #[cfg_attr(coverage_nightly, coverage(off))]
     #[cfg(test)]
     fn with_probe_backend(mut self, probe_backend: Arc<dyn network_probes::ProbeBackend>) -> Self {
         self.probe_backend = probe_backend;
@@ -632,6 +633,7 @@ pub(crate) struct ServerResponse {
     pub shows_differential_behavior: bool,
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 #[path = "tests.rs"]
 mod tests;

@@ -127,6 +127,7 @@ fn content_difference_count(left: &[u8], right: &[u8]) -> usize {
         .count()
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

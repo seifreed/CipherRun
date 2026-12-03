@@ -333,6 +333,7 @@ fn scan_history_entry_from_sqlite_row(row: SqliteRow) -> crate::Result<ScanHisto
     })
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

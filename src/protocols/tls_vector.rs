@@ -43,6 +43,7 @@ pub(crate) fn sni_extension_data(server_name: &[u8]) -> Result<Vec<u8>> {
     Ok(sni)
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

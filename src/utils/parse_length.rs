@@ -28,6 +28,7 @@ pub(crate) fn u24_len(len: usize, context: &str) -> Result<[u8; 3]> {
     Ok([bytes[1], bytes[2], bytes[3]])
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::{u8_len, u16_byte_len, u16_len, u24_len};

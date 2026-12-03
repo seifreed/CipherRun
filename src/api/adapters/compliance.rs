@@ -51,6 +51,7 @@ pub async fn run_compliance_check(
     Ok((assessment, report))
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

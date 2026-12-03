@@ -15,6 +15,7 @@ pub use rating::RatingRecord;
 pub use scan::ScanRecord;
 pub use vulnerability::VulnerabilityRecord;
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

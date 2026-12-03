@@ -1,3 +1,4 @@
+#![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
 //! Stable, dependency-light contracts shared by CipherRun consumers.
 
 use serde::{Deserialize, Serialize};
@@ -192,6 +193,7 @@ pub struct FindingEvidence {
     pub potentially_intrusive: bool,
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::{DetectionMethod, FindingStatus, VulnerabilityType};

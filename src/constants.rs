@@ -634,6 +634,7 @@ pub fn protocol_version_name(version: u16) -> &'static str {
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

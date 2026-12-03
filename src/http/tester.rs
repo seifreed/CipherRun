@@ -118,12 +118,14 @@ impl HeaderAnalyzer {
     }
 
     /// Configured user agent (test introspection only).
+    #[cfg_attr(coverage_nightly, coverage(off))]
     #[cfg(test)]
     pub(crate) fn user_agent_for_test(&self) -> &str {
         &self.user_agent
     }
 
     /// Configured custom headers (test introspection only).
+    #[cfg_attr(coverage_nightly, coverage(off))]
     #[cfg(test)]
     pub(crate) fn custom_headers_for_test(&self) -> &[(String, String)] {
         &self.custom_headers
@@ -385,6 +387,7 @@ impl SecurityGrade {
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

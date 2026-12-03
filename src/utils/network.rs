@@ -856,6 +856,7 @@ pub(crate) fn openssl_hostname_and_sni(
     (hostname, sni_hostname.is_some())
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 #[path = "network_tests.rs"]
 mod tests;

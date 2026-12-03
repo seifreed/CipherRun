@@ -281,6 +281,7 @@ fn signature_algorithm_matches(signature_algorithm: &str, prohibited: &str) -> b
         .any(|alias| alias == &prohibited)
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

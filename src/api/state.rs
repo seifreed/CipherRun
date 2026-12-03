@@ -961,6 +961,7 @@ pub(crate) fn load_webhook_signing_secret(path: &std::path::Path) -> Result<Vec<
     Ok(secret)
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

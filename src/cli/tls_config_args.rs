@@ -79,6 +79,7 @@ pub struct TlsConfigArgs {
     pub reverse_ptr_sni: bool,
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

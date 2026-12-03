@@ -14,6 +14,7 @@ pub mod validator;
 // MEDIUM PRIORITY Features (11-15)
 pub mod revocation_strict;
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::status::CertificateStatus;

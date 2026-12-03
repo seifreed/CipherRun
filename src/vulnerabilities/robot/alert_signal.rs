@@ -50,6 +50,7 @@ pub(super) fn classify(per_vector: &[Vec<Vec<u8>>], confirmation_rounds: usize) 
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

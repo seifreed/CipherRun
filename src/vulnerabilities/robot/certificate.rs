@@ -137,6 +137,7 @@ fn rsa_key_len_from_certificate(
     })
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

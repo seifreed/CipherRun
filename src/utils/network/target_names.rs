@@ -200,6 +200,7 @@ fn unbracket_host(hostname: &str) -> &str {
         .unwrap_or(hostname)
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::split_target_host_port;

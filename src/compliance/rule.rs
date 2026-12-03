@@ -194,6 +194,7 @@ fn list_contains_normalized(list: &[String], value: &str) -> bool {
         .any(|configured| configured.trim().eq_ignore_ascii_case(value))
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -605,6 +605,7 @@ fn format_dropped_log_event(dropped_lines: usize, json: bool, timestamp: &str) -
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::{

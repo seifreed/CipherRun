@@ -235,6 +235,7 @@ pub fn is_debian_weak_key(cert: &X509) -> Result<bool, String> {
     detector.is_weak_key(cert)
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

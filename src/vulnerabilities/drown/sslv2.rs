@@ -156,6 +156,7 @@ fn build_client_hello(cipher_specs: &[[u8; 3]], challenge_multiplier: u8) -> Vec
     hello
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

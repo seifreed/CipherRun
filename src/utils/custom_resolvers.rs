@@ -320,6 +320,7 @@ fn validate_custom_resolved_ips(hostname: &str, ips: &[IpAddr]) -> Result<()> {
     })
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

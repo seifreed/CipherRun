@@ -183,6 +183,7 @@ pub(crate) fn extract_aia_url(cert: &X509Certificate) -> Result<Option<String>> 
     Ok(None)
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

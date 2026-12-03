@@ -52,6 +52,7 @@ pub trait Command: Send + Sync {
     fn name(&self) -> &'static str;
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

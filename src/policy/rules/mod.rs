@@ -14,6 +14,7 @@ pub trait PolicyRule {
     fn evaluate(&self, target: &str) -> Result<Vec<PolicyViolation>>;
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

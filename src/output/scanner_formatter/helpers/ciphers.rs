@@ -50,6 +50,7 @@ fn cipher_feature_percentage(feature_count: usize, total: usize) -> usize {
     percentage.min(100) as usize
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

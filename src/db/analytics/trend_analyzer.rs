@@ -531,6 +531,7 @@ fn severity_sort_rank(severity: &str) -> usize {
     severity_label_rank(severity)
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 #[path = "trend_analyzer_tests.rs"]
 mod tests;

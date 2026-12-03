@@ -186,6 +186,7 @@ fn mark_inconclusive(result: &mut IntoleranceTestResult, key: &str) {
     );
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::{

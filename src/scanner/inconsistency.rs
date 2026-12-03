@@ -627,6 +627,7 @@ impl InconsistencyDetector {
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 #[path = "inconsistency_tests.rs"]
 mod tests;

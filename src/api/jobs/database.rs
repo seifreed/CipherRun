@@ -806,6 +806,7 @@ fn db_error(error: sqlx::Error) -> crate::TlsError {
     crate::TlsError::DatabaseError(format!("Database job queue error: {error}"))
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

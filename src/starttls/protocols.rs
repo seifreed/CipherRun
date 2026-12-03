@@ -108,6 +108,7 @@ impl std::fmt::Display for StarttlsProtocol {
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests_extra {
     use super::*;
@@ -220,6 +221,7 @@ pub struct StarttlsTestResult {
     pub error: Option<String>,
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

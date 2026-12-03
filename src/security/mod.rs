@@ -31,6 +31,7 @@ pub use input_validation::{
     validate_port, validate_starttls_protocol, validate_target,
 };
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

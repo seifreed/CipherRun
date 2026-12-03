@@ -85,6 +85,7 @@ pub(crate) async fn read_until_server_hello_done(
     total
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

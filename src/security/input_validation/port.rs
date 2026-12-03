@@ -14,6 +14,7 @@ pub fn validate_port(port: u16) -> std::result::Result<(), ValidationError> {
     Ok(())
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

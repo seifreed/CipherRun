@@ -109,6 +109,7 @@ fn detect_vpn_type(content: &str) -> String {
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -92,6 +92,7 @@ fn performance_improvement(avg_full: f64, avg_resumed: f64) -> f64 {
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::{measure_performance_gain_with, performance_improvement};

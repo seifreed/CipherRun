@@ -205,6 +205,7 @@ fn proof_tls_version_parsing() {
     let _hex = protocol.as_hex();
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

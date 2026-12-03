@@ -8,6 +8,7 @@ pub use cvss::{CvssCalculator, CvssScore, CvssSeverity, TlsVulnerabilityCvss};
 pub use grader::Grade;
 pub use scoring::{RatingCalculator, RatingResult};
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

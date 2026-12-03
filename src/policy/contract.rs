@@ -143,6 +143,7 @@ pub struct PolicyException {
     pub ticket: Option<String>,
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::PolicyAction;

@@ -366,6 +366,7 @@ impl ScanRepository for ScanRepositoryImpl {
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

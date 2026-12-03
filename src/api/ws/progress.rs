@@ -426,6 +426,7 @@ pub async fn scan_websocket_handler(socket: WebSocket, scan_id: String, state: A
     );
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

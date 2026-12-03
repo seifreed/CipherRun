@@ -28,6 +28,7 @@ pub(super) fn classify_negotiated_version(
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -130,6 +130,7 @@ pub(super) fn is_present(response: &[u8]) -> Result<bool> {
     Ok(false)
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

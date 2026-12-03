@@ -730,6 +730,7 @@ impl VulnerabilityScanner {
         self.test_null_ciphers().await
     }
 
+    #[cfg_attr(coverage_nightly, coverage(off))]
     #[cfg(test)]
     pub(super) async fn test_export_ciphers_cached(
         &self,
@@ -775,6 +776,7 @@ impl VulnerabilityScanner {
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod logging_tests {
     use super::*;

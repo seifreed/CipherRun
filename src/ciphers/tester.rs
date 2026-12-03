@@ -36,6 +36,7 @@ use preference::CipherPreferenceAnalyzer;
 
 type CipherBatchResult = Vec<(CipherSuite, Result<(bool, Option<u64>)>)>;
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod test_support {
     use super::CipherSuite;
@@ -201,6 +202,7 @@ impl CipherTestable for CipherTester {
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::test_support::make_cipher;

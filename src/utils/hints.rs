@@ -193,6 +193,7 @@ pub fn format_hint(hint: &Hint) -> String {
     output
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

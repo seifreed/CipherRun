@@ -187,6 +187,7 @@ pub fn global_cache() -> &'static DnsCache {
     DNS_CACHE.get_or_init(DnsCache::default)
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

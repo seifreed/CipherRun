@@ -361,6 +361,7 @@ pub struct AnycastDetection {
     pub protocol_support: HashMap<IpAddr, Vec<String>>,
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

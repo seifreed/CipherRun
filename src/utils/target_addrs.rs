@@ -19,6 +19,7 @@ pub(crate) fn socket_addrs_for_probe(
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

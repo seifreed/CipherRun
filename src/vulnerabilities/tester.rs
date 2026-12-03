@@ -317,6 +317,7 @@ impl std::fmt::Display for VulnerabilitySummary {
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

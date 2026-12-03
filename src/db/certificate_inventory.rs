@@ -537,6 +537,7 @@ async fn fetch_certificate_detail_sqlite(
     row.map(certificate_record_from_sqlite_row).transpose()
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

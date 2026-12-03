@@ -79,6 +79,7 @@ pub(super) fn finished() -> Vec<u8> {
     ]
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::{finished, invalid_client_key_exchange};

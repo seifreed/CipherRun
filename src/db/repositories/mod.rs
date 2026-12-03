@@ -9,6 +9,7 @@ pub use scan_repository::ScanRepositoryImpl;
 // Note: Other repositories follow the same pattern as scan_repository
 // They are implemented inline in the database.rs module for brevity
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

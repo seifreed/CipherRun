@@ -593,6 +593,7 @@ fn connect_authority(host: &str, port: u16) -> String {
     canonical_target(host, port)
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

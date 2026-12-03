@@ -158,6 +158,7 @@ pub fn randomize_order<T>(items: &mut [T]) {
     items.shuffle(&mut rng);
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

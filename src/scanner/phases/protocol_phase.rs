@@ -150,6 +150,7 @@ impl ScanPhase for ProtocolPhase {
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

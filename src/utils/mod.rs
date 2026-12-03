@@ -27,6 +27,7 @@ pub mod sneaky;
 pub mod sni_generator;
 pub(crate) mod target_addrs;
 pub(crate) mod task;
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 pub(crate) mod test_support;
 pub mod timing;
@@ -44,6 +45,7 @@ pub use network::{
     test_vuln_ssl_connection_outcome, try_vuln_ssl_connection,
 };
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::PathExt;

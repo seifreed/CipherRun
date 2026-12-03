@@ -357,6 +357,7 @@ fn classify_grease_response(response: &[u8]) -> GreaseTestOutcome {
     ))
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

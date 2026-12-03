@@ -372,6 +372,7 @@ pub(super) async fn measure_response_time(
     Ok(response.response_time_ms)
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

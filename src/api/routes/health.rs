@@ -90,6 +90,7 @@ async fn check_database_health(db: &crate::db::connection::DatabasePool) -> crat
     db.health_check().await
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

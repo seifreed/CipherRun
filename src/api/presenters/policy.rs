@@ -31,6 +31,7 @@ pub fn present_policy_evaluation(
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -80,6 +80,7 @@ impl ScanPhase for IntolerancePhase {
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -56,6 +56,7 @@ fn sanitize_metadata_value(value: &str) -> String {
         .to_string()
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 pub(super) fn build_policy_content(request: &PolicyRequest, now: chrono::DateTime<Utc>) -> String {
     build_policy_content_with_owner(request, now, None)
@@ -215,6 +216,7 @@ pub(super) fn read_policy_with_metadata(
     ))
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

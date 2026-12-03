@@ -92,6 +92,7 @@ fn telemetry_resource(
     Resource::builder().with_service_name(service_name).build()
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::{

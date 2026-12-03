@@ -32,6 +32,7 @@ use crate::application::ScanResultsStore;
 use async_trait::async_trait;
 use repositories::ScanRepositoryImpl;
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 pub(crate) fn create_unique_test_db_path(prefix: &str) -> std::path::PathBuf {
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -209,6 +210,7 @@ impl CipherRunDatabase {
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

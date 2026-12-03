@@ -97,6 +97,7 @@ pub mod tester;
 
 pub use tester::{CipherTestable, CipherTester, ProtocolCipherSummary};
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

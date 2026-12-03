@@ -76,6 +76,7 @@ pub(crate) fn check_certificate_transparency(
     Ok(Some("No".to_string()))
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -205,6 +205,7 @@ impl Default for SchedulingEngine {
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

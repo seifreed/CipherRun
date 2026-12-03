@@ -174,6 +174,7 @@ fn classify_cbc_handshake_error(error: &str) -> CbcCipherSupportStatus {
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

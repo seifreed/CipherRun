@@ -27,6 +27,7 @@ pub mod certificate_parsing;
 #[cfg(kani)]
 pub mod protocol_conversion;
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     #[test]

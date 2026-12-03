@@ -115,6 +115,7 @@ impl Command for RemediationCommand {
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

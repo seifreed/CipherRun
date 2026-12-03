@@ -1166,6 +1166,7 @@ fn extract_certificate_info(cert: &X509) -> Result<CertificateInfo> {
     })
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

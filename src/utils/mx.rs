@@ -728,6 +728,7 @@ fn log_mx_scan_summary(total_records: usize, successful_scans: usize, duration_m
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 #[path = "mx_tests.rs"]
 mod tests;

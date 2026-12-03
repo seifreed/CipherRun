@@ -190,6 +190,7 @@ fn has_alg_component(value: &str, component: &str) -> bool {
     })
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

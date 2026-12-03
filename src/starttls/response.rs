@@ -163,6 +163,7 @@ where
     Ok((first_code, full_response))
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

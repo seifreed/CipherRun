@@ -76,6 +76,7 @@ fn details(bytes_received: usize, valid_heartbeat_response: bool, vulnerable: bo
     )
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -509,6 +509,7 @@ fn directive_value<'a>(part: &'a str, name: &str) -> Option<&'a str> {
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

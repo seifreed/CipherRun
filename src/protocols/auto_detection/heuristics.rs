@@ -135,6 +135,7 @@ pub(super) fn requires_starttls(protocol: ApplicationProtocol) -> bool {
     )
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -93,6 +93,7 @@ pub(super) async fn read_complete_record(
     Ok(response)
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

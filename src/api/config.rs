@@ -732,6 +732,7 @@ fn open_owner_only_new(path: &Path) -> Result<std::fs::File> {
         })
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

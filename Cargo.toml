@@ -54,8 +54,11 @@ resolver = "2"
 sqlx-sqlite = { path = "vendor/sqlx-sqlite" }
 tracing-appender = { path = "vendor/tracing-appender" }
 
-[lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)", "cfg(coverage)"] }
+[workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)", "cfg(coverage)", "cfg(coverage_nightly)"] }
+
+[lints]
+workspace = true
 
 [features]
 default = [

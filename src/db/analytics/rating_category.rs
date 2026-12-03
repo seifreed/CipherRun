@@ -8,6 +8,7 @@ pub(crate) fn rating_category_rank(category: &str) -> usize {
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::rating_category_rank;

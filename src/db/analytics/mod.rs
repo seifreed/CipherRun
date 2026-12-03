@@ -16,6 +16,7 @@ pub(crate) mod rating_category;
 pub(crate) mod severity_label;
 pub(crate) mod vulnerability_matching;
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 pub(crate) mod test_support;
 
@@ -33,6 +34,7 @@ pub use trend_analyzer::{
     VulnerabilityTrend,
 };
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

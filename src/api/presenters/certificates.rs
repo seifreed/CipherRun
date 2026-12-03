@@ -77,6 +77,7 @@ fn extract_cn_from_subject(subject: &str) -> String {
         .to_string()
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

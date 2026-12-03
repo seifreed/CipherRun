@@ -294,6 +294,7 @@ fn sanitize_filename(name: &str) -> String {
         .to_lowercase()
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -134,6 +134,7 @@ fn top_domain_row_to_stats(
     })
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

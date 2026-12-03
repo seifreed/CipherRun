@@ -49,6 +49,7 @@ impl StarttlsNegotiator for Pop3Negotiator {
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -26,6 +26,7 @@ pub trait CtEntrySink: Send + Sync {
 /// Result type for CT logs operations
 pub type Result<T> = std::result::Result<T, TlsError>;
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

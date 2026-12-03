@@ -1,3 +1,4 @@
+#![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
 use cipherrun::{Args, commands::run_worker as execute_worker};
 use std::process::ExitCode;
 
@@ -55,6 +56,7 @@ fn finish_worker(result: cipherrun::Result<()>, duration: std::time::Duration) -
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

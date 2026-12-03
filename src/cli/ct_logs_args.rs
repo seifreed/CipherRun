@@ -53,6 +53,7 @@ pub struct CtLogsArgs {
     pub monitor_config: Option<PathBuf>,
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

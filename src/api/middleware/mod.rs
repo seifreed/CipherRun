@@ -14,6 +14,7 @@ pub use cors::cors_layer_with_origins;
 pub use metrics::metrics;
 pub use rate_limit::{PerKeyRateLimiter, rate_limit};
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -47,6 +47,7 @@ impl StarttlsNegotiator for NntpNegotiator {
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

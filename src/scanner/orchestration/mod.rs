@@ -18,6 +18,7 @@ fn collect_scanned_ips(
     per_ip_results
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::collect_scanned_ips;

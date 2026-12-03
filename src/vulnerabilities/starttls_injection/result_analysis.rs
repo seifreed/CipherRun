@@ -102,6 +102,7 @@ fn mark_protocol_vulnerable(
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -31,6 +31,7 @@ pub fn present_scan_status(job: ScanJob) -> ScanStatusResponse {
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

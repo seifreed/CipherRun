@@ -61,12 +61,14 @@ pub mod rdp;
 pub mod renegotiation;
 pub mod session_resumption;
 pub mod signatures;
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 pub(crate) mod test_support;
 pub mod tester;
 
 pub use tester::{ProtocolTestable, ProtocolTester};
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

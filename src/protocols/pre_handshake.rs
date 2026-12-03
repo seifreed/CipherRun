@@ -119,6 +119,7 @@ struct HandshakeParseResult {
     compression_method: Option<u8>,
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -317,6 +317,7 @@ impl CertificateValidator {
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::super::test_support::base_cert;

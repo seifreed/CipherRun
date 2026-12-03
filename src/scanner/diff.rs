@@ -194,6 +194,7 @@ fn rating_label(rating: Option<&RatingSnapshot>) -> String {
         .unwrap_or_else(|| "missing".to_string())
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

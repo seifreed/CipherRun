@@ -33,8 +33,10 @@ pub use service::Scanner;
 // Re-export progress reporter types for dependency injection
 pub use phases::{ScanProgressReporter, SilentProgressReporter, TerminalProgressReporter};
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 pub(crate) mod test_support;
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests;

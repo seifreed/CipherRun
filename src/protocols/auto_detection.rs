@@ -17,6 +17,7 @@ pub struct ProtocolDetector;
 
 const MAX_HTTP_STATUS_LINE_LEN: usize = 8192;
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 fn protocol_read_timeout() -> Duration {
     Duration::from_millis(500)
@@ -228,6 +229,7 @@ impl ProtocolDetector {
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

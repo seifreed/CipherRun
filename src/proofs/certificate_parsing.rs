@@ -290,6 +290,7 @@ fn proof_ct_extension_detection() {
     kani::assert(!ct_status.is_empty(), "CT status should not be empty");
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     #[test]

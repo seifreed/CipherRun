@@ -1,9 +1,11 @@
+#![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
 //! Dependency-light TLS protocol contracts shared by CipherRun consumers.
 
 mod model;
 
 pub use model::{Protocol, ProtocolTestResult};
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::Protocol;

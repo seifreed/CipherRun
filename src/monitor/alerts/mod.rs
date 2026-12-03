@@ -370,6 +370,7 @@ impl Alert {
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests_extra {
     use super::*;
@@ -770,6 +771,7 @@ impl AlertManager {
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -74,6 +74,7 @@ pub trait PolicyEvaluatorPort: Send + Sync {
     ) -> crate::Result<crate::policy::PolicyResult>;
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::{CertificateInventoryPage, CertificateInventoryPort, CertificateInventoryQuery};

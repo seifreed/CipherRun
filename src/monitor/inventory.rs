@@ -456,6 +456,7 @@ fn parse_interval(interval_str: &str) -> Result<u64> {
     Ok(seconds)
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

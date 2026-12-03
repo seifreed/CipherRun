@@ -64,6 +64,7 @@ fn build(include_renegotiation_info: bool) -> Vec<u8> {
     hello
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

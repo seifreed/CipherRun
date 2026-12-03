@@ -20,6 +20,7 @@ pub(crate) fn severity_label_rank(severity: &str) -> usize {
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::{normalized_severity_label, severity_label_rank};

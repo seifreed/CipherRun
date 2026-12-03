@@ -54,6 +54,7 @@ pub struct FingerprintArgs {
     pub export_hello: Option<String>,
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

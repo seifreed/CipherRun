@@ -226,6 +226,7 @@ impl ScanPhase for CipherPhase {
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

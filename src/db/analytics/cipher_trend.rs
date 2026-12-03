@@ -77,6 +77,7 @@ impl TrendAnalyzer {
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::super::test_support::{insert_cipher, insert_scan, setup_db};

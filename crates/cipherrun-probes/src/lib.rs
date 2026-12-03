@@ -1,3 +1,4 @@
+#![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
 //! Dependency-light probe result contracts shared by CipherRun consumers.
 
 use serde::{Deserialize, Serialize};
@@ -90,6 +91,7 @@ impl ErrorType {
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::{ErrorType, ProbeStatus};

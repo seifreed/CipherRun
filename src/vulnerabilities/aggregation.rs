@@ -121,6 +121,7 @@ pub fn merge_vulnerability_result_with_error(
     merge_vulnerability_result(existing, &new_with_warning);
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

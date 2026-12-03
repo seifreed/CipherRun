@@ -327,6 +327,7 @@ pub async fn test_proxy(proxy: &ProxyConfig) -> Result<bool> {
     Ok(true)
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

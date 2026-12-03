@@ -23,6 +23,7 @@ pub async fn get_scan(queue: &dyn JobQueue, id: &str) -> Result<ScanJob, ApiErro
         .ok_or_else(|| ApiError::NotFound(format!("Scan {} not found", id)))
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::enqueue_scan;

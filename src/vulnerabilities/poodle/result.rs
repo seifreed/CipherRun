@@ -152,6 +152,7 @@ pub struct TimingData {
     pub samples_collected: usize,
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

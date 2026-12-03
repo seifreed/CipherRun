@@ -258,6 +258,7 @@ fn compile_cipher_pattern(pattern: &str) -> std::result::Result<regex::Regex, re
     RegexBuilder::new(pattern).case_insensitive(true).build()
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

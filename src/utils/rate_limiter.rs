@@ -202,6 +202,7 @@ pub fn parse_delay(s: &str) -> Result<Duration> {
     Ok(Duration::from_millis(ms))
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

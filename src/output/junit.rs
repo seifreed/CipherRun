@@ -54,6 +54,7 @@ pub fn generate_junit_report(results: &ScanResults) -> String {
     xml
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

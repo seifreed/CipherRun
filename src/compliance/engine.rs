@@ -109,6 +109,7 @@ impl crate::application::ComplianceEvaluatorPort for DefaultComplianceEvaluator 
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

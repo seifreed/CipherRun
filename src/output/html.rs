@@ -368,6 +368,7 @@ pub fn write_html_file(results: &ScanResults, path: &str) -> Result<()> {
     Ok(())
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

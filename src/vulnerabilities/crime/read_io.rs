@@ -63,6 +63,7 @@ async fn complete_tls_record_with_timeout(
     Ok(total)
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

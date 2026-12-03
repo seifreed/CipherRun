@@ -70,6 +70,7 @@ pub struct RenegotiationTestResult {
     pub details: String,
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::{

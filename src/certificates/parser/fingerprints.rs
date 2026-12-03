@@ -162,6 +162,7 @@ pub(crate) fn format_expiry_countdown(not_after_str: &str) -> Option<String> {
     Some(format_time_phrase(years, months, days, is_expired))
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

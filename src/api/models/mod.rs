@@ -8,6 +8,7 @@ pub use error::{ApiError, ApiErrorResponse};
 pub use request::{PolicyRequest, ScanOptions, ScanRequest};
 pub use response::{HealthResponse, ScanResponse, ScanStatusResponse, StatsResponse};
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

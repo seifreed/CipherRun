@@ -178,6 +178,7 @@ fn ordered_resolved_addrs(addrs: &[SocketAddr]) -> Vec<SocketAddr> {
     addrs
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -110,6 +110,7 @@ impl MassScanProgressCallback for SilentMassProgress {
     fn on_all_scans_complete(&self) {}
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::{

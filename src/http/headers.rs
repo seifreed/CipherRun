@@ -595,6 +595,7 @@ impl SecurityHeaderChecker {
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 #[path = "headers_tests.rs"]
 mod tests;

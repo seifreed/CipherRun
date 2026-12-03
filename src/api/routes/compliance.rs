@@ -273,6 +273,7 @@ async fn check_compliance_with_runner(
     Ok(format.render(&framework, &report, query.detailed))
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

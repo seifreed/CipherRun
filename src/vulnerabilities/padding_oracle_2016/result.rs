@@ -75,6 +75,7 @@ fn timing_details(timing_result: &PaddingOracleTimingResult) -> String {
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

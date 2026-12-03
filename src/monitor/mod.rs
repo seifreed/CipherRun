@@ -24,6 +24,7 @@ pub use inventory::{AlertThresholds, CertificateInventory, MonitoredDomain};
 pub use scheduler::SchedulingEngine;
 pub use types::{ScanHistory, ScanStatus};
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

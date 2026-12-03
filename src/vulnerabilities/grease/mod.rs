@@ -345,6 +345,7 @@ pub struct GreaseReport {
     pub recommendations: Vec<String>,
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 #[path = "tests.rs"]
 mod tests;

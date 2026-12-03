@@ -437,6 +437,7 @@ pub fn generate_vulnerabilities_csv(results: &ScanResults) -> Result<String> {
     Ok(String::from_utf8(data)?)
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

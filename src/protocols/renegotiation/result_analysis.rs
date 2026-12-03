@@ -87,6 +87,7 @@ fn vulnerable_details() -> String {
     "VULNERABLE: Insecure renegotiation enabled (CVE-2009-3555)".to_string()
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

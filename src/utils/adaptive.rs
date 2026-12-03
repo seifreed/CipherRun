@@ -259,6 +259,7 @@ fn max_duration(a: Duration, b: Duration) -> Duration {
     if a >= b { a } else { b }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -714,6 +714,7 @@ impl ScanExecutor {
     }
 
     /// Run the actual scan
+    #[cfg_attr(coverage_nightly, coverage(off))]
     #[cfg(test)]
     async fn run_scan(
         job: &ScanJob,
@@ -1058,6 +1059,7 @@ impl Clone for ScanExecutor {
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

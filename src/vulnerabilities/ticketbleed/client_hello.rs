@@ -36,6 +36,7 @@ pub(super) fn with_received_ticket(
     builder.build()
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::{SESSION_ID_MARKER, with_empty_session_ticket, with_received_ticket};

@@ -26,6 +26,7 @@ where
     })
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::{spawn_blocking_with_current_span, spawn_with_current_span};

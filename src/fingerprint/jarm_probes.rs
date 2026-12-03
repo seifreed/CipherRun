@@ -209,6 +209,7 @@ pub fn get_probes(hostname: &str, port: u16) -> Result<Vec<JarmProbe>> {
     ])
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests_extra {
     use super::*;
@@ -663,6 +664,7 @@ fn u16_to_bytes(val: u16) -> [u8; 2] {
     val.to_be_bytes()
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

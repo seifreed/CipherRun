@@ -34,6 +34,7 @@ pub(super) fn total_len(header: &[u8; TLS_RECORD_HEADER_SIZE]) -> std::io::Resul
     Ok(Some(total_len))
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::{read_tls_record, total_len};

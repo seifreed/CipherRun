@@ -661,6 +661,7 @@ fn aggregate_protocol_probe_results(
     (outcome, inconsistent)
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod legacy_probe_tests {
     use super::*;

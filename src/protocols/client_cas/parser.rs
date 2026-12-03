@@ -104,6 +104,7 @@ impl ClientCAsTester {
         Ok(cert_request)
     }
 
+    #[cfg_attr(coverage_nightly, coverage(off))]
     #[cfg(test)]
     pub(super) fn parse_certificate_request(&self, data: &[u8]) -> Vec<ClientCA> {
         self.find_certificate_request(data)

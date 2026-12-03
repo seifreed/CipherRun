@@ -1,3 +1,4 @@
+#![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
 // CipherRun - A fast, modular, and scalable TLS/SSL security scanner
 // Copyright (C) 2025 Marc Rivero (@seifreed)
 // Licensed under GPL-3.0
@@ -397,6 +398,7 @@ fn apply_output_preferences(args: &Args) {
     control::set_override(color_output_enabled(args.output.color));
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::{color_output_enabled, run_starttls_only};

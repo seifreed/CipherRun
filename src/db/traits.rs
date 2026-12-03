@@ -159,6 +159,7 @@ pub trait Database: Send + Sync {
     fn ratings(&self) -> &dyn RatingRepository;
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

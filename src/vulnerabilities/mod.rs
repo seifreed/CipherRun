@@ -204,12 +204,14 @@ pub mod poodle;
 pub mod robot;
 pub mod starttls_injection;
 pub mod sweet32;
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 pub(crate) mod test_support;
 pub mod tester;
 pub mod ticketbleed;
 pub mod winshock;
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

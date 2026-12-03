@@ -79,6 +79,7 @@ fn extract_session_id(response: &[u8]) -> Result<Option<&[u8]>> {
     Ok(None)
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -71,6 +71,7 @@ pub(super) fn is_valid(response: &[u8]) -> bool {
     true
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

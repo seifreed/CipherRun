@@ -184,6 +184,7 @@ fn parse_host_port(target: &str) -> std::result::Result<(String, Option<u16>), V
     Ok((hostname.to_string(), Some(port)))
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

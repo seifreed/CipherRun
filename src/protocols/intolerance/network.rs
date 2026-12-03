@@ -203,6 +203,7 @@ fn build_dh_prime_connector_builder() -> Result<openssl::ssl::SslConnectorBuilde
     Ok(builder)
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -92,6 +92,7 @@ impl SourceManager {
         }
     }
 
+    #[cfg_attr(coverage_nightly, coverage(off))]
     #[cfg(test)]
     pub(crate) fn with_test_sources(sources: impl IntoIterator<Item = LogSource>) -> Self {
         let mut manager = Self::new();
@@ -399,6 +400,7 @@ struct UsableState {
     // Empty struct used as marker - presence indicates log is usable
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

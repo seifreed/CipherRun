@@ -142,6 +142,7 @@ pub fn full_scan_request_from_target(target: &str) -> Result<ScanRequest, ApiErr
     scan_request_from_target_and_options(target, &ScanOptions::full())
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

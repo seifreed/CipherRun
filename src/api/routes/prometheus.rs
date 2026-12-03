@@ -140,6 +140,7 @@ cipherrun_scan_queue_metrics_available {}",
     )
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

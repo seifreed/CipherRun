@@ -129,6 +129,7 @@ fn truncate_to_boundary(s: &str, max_bytes: usize) -> &str {
     s.get(..boundary).unwrap_or_default()
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

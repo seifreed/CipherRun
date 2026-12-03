@@ -150,6 +150,7 @@ fn has_alg_prefix(value: &str, prefix: &str) -> bool {
         .is_none_or(|byte| !byte.is_ascii_alphabetic())
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

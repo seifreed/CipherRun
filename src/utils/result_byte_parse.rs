@@ -59,6 +59,7 @@ pub(crate) fn slice_range<'a>(
         .ok_or_else(|| parse_error(context, "truncated"))
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod reader_tests {
     use super::*;

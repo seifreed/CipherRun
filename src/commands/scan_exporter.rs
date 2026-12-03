@@ -476,6 +476,7 @@ fn sanitize_target_filename(target: &str) -> String {
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

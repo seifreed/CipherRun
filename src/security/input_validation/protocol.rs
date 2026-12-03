@@ -38,6 +38,7 @@ pub fn validate_starttls_protocol(protocol: &str) -> std::result::Result<(), Val
     Ok(())
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

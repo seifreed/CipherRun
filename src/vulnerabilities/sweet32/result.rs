@@ -36,6 +36,7 @@ fn details_for_des3_probe(des3_ciphers: &[String], vulnerable: bool, inconclusiv
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

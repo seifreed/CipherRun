@@ -416,6 +416,7 @@ impl Default for PhaseOrchestrator {
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 pub(crate) fn test_scan_context(args: ScanRequest) -> ScanContext {
     let target = Target::with_ips(
@@ -427,6 +428,7 @@ pub(crate) fn test_scan_context(args: ScanRequest) -> ScanContext {
     ScanContext::new(target, Arc::new(args), None, None)
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

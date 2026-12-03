@@ -190,6 +190,7 @@ impl StarttlsArgs {
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

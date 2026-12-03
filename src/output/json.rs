@@ -109,6 +109,7 @@ pub fn write_multi_ip_json_file(
     Ok(())
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

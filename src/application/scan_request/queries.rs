@@ -232,6 +232,7 @@ impl ScanRequest {
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod extra_tests {
     use super::*;

@@ -305,6 +305,7 @@ fn certificate_details_html(details: &AlertDetails) -> String {
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

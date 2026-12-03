@@ -30,6 +30,7 @@ fn classify_failure(code: openssl::ssl::ErrorCode, details: &str) -> ProtocolPro
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::{ProtocolProbeOutcome as Outcome, classify_failure, classify_handshake_error};

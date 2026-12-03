@@ -59,6 +59,7 @@ pub fn bytes_to_hex(bytes: &[u8], uppercase: bool) -> String {
         .join("")
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

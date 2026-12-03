@@ -192,6 +192,7 @@ pub struct FindingEvidence {
     pub potentially_intrusive: bool,
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::{DetectionMethod, FindingStatus, VulnerabilityType};

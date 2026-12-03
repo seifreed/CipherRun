@@ -27,6 +27,7 @@ pub fn client_ip<B>(request: &Request<B>, state: &Arc<AppState>) -> Option<IpAdd
         .or(Some(peer))
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

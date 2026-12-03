@@ -53,6 +53,7 @@ pub fn inventory_service_from_state(
     Ok(CertificateInventoryService::new(db_pool))
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

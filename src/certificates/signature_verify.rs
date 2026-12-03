@@ -40,6 +40,7 @@ pub(crate) fn verify_cert_signature(cert_der: &[u8], issuer_der: &[u8]) -> crate
     Ok(cert.verify(&issuer_pkey)?)
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

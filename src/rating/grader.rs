@@ -137,6 +137,7 @@ impl std::fmt::Display for Grade {
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests_extra {
     use super::*;
@@ -245,6 +246,7 @@ mod tests_extra {
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

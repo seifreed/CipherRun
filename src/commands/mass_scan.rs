@@ -311,6 +311,7 @@ fn log_mass_scan_summary(
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

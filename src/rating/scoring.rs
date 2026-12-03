@@ -439,6 +439,7 @@ fn percentage(numerator: usize, denominator: usize) -> Option<usize> {
     Some(usize::try_from(percentage.min(100)).expect("percentage is capped at 100"))
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 #[path = "scoring_tests.rs"]
 mod tests;

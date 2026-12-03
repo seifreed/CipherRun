@@ -21,6 +21,7 @@ pub mod xmpp;
 pub use protocols::{StarttlsNegotiator, StarttlsProtocol, StarttlsTestResult};
 pub use tester::StarttlsTester;
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

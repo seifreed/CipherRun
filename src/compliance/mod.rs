@@ -11,6 +11,7 @@ pub mod loader;
 pub mod reporter;
 pub mod rule;
 pub mod source;
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 pub(crate) mod test_support;
 
@@ -255,6 +256,7 @@ impl ComplianceReport {
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

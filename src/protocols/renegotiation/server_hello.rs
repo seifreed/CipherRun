@@ -128,6 +128,7 @@ pub(super) fn has_renegotiation_info_extension(response: &[u8]) -> Result<bool> 
     Ok(false)
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::has_renegotiation_info_extension;

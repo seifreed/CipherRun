@@ -5,6 +5,7 @@ pub mod asn_cidr;
 
 pub use asn_cidr::{AsnCidrParser, CidrExpansion, ExpandedInput, InputType};
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

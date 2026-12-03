@@ -9,3 +9,6 @@ repository = "https://github.com/seifreed/cipherrun"
 
 [dependencies]
 serde = { version = "1.0", features = ["derive"] }
+
+[lints]
+workspace = true

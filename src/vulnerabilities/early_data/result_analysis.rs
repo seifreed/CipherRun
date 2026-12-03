@@ -105,6 +105,7 @@ fn details(early_data_info: &EarlyDataSizeInfo, replay_result: &ReplayTestResult
     "Server supports 0-RTT but appears to have anti-replay protection enabled".to_string()
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

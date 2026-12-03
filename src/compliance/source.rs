@@ -214,6 +214,7 @@ impl ComplianceFrameworkSource for BuiltinFrameworkSource {
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

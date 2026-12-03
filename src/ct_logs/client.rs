@@ -376,6 +376,7 @@ pub struct CtLogEntryResponse {
     pub extra_data: String,
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

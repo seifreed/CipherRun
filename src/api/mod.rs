@@ -11,6 +11,7 @@ pub mod presenters;
 pub mod routes;
 pub mod server;
 pub mod state;
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 pub(crate) mod test_support;
 pub mod ws;
@@ -24,6 +25,7 @@ pub use state::AppState;
 pub const API_VERSION: &str = "1.0.0";
 
 /// API module tests
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

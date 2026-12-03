@@ -504,6 +504,7 @@ impl ComplianceChecker {
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 #[path = "checker_tests.rs"]
 mod tests;

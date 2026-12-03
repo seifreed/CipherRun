@@ -246,6 +246,7 @@ fn classify_probe_response(response: &[u8], n: usize) -> CipherProbeStatus {
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

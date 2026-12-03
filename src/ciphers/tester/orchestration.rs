@@ -446,6 +446,7 @@ fn average_handshake_time(handshake_times: &[u64]) -> Option<u64> {
     )
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::super::test_support::make_cipher;

@@ -14,6 +14,7 @@ pub use client_data::{
 };
 pub use curves::{CURVES_DB, CurvesDatabase, EllipticCurve, curves_db};
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

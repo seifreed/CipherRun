@@ -375,6 +375,7 @@ fn escape_html(s: &str) -> String {
     out
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

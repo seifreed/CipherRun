@@ -26,6 +26,7 @@ pub fn present_stats_response(params: StatsParams) -> StatsResponse {
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

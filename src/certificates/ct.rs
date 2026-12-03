@@ -380,6 +380,7 @@ pub struct CtPolicyCompliance {
     pub actual_scts: usize,
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

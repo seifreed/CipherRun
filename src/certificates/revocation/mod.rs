@@ -34,11 +34,13 @@ fn parse_x509_der_exact<'a>(der: &'a [u8], context: &str) -> Result<X509Certific
     Ok(cert)
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 pub(crate) fn cert_with_raw_extension_der(oid: &str, contents: &[u8]) -> CertificateInfo {
     cert_with_raw_extensions_der(&[(oid, contents)])
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 pub(crate) fn cert_with_raw_extensions_der(extensions: &[(&str, &[u8])]) -> CertificateInfo {
     use openssl::asn1::{Asn1Object, Asn1OctetString, Asn1Time};
@@ -272,6 +274,7 @@ impl RevocationResult {
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

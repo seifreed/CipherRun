@@ -72,6 +72,7 @@ pub fn sanitize_path(path: &str, base_dir: &Path) -> std::result::Result<PathBuf
     Ok(canonical_path)
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

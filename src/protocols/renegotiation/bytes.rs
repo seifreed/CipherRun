@@ -25,6 +25,7 @@ pub(super) fn read_u24_at(data: &[u8], offset: usize, context: &str) -> Result<u
     Ok(u32::from_be_bytes([0, high, mid, low]) as usize)
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 pub(super) fn write_u16_at(
     data: &mut [u8],
@@ -40,6 +41,7 @@ pub(super) fn write_u16_at(
     Ok(())
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 pub(super) fn write_u24_at(
     data: &mut [u8],
@@ -59,6 +61,7 @@ pub(super) fn write_u24_at(
     Ok(())
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

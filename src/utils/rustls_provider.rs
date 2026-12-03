@@ -40,6 +40,7 @@ pub(crate) mod cipher_suite {
     pub(crate) use rustls::crypto::aws_lc_rs::cipher_suite::*;
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     #[test]

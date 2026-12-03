@@ -257,6 +257,7 @@ pub fn get_auth_extension(req: &Request) -> Option<AuthExtension> {
     req.extensions().get::<AuthExtension>().cloned()
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

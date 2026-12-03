@@ -180,6 +180,7 @@ impl StarttlsNegotiator for MysqlNegotiator {
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

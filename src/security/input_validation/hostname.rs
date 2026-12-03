@@ -96,6 +96,7 @@ pub fn validate_hostname(hostname: &str) -> std::result::Result<(), ValidationEr
     Ok(())
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

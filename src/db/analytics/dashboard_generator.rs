@@ -516,6 +516,7 @@ fn canonical_protocol_label(protocol: &str) -> String {
         .unwrap_or_else(|_| protocol.to_string())
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

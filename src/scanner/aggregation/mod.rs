@@ -115,6 +115,7 @@ impl ConservativeAggregator {
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 #[path = "tests.rs"]
 mod tests;

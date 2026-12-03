@@ -235,6 +235,9 @@ jobs:
           RUST_TEST_THREADS: "1"
         run: cargo test --all --locked
 
+      - name: Install nightly coverage toolchain
+        run: rustup toolchain install nightly --profile minimal --component llvm-tools-preview
+
       - name: Install cargo-llvm-cov
         uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8, cargo-llvm-cov 0.9.2
         with:
@@ -247,13 +250,13 @@ jobs:
           OTEL_RESOURCE_ATTRIBUTES: service.name=cipherrun-sdk-test
           RUST_TEST_THREADS: "1"
         run: |
-          cargo llvm-cov --workspace --all-features --all-targets --locked --lcov --output-path lcov.info
-          cargo llvm-cov --workspace report --json --output-path coverage.json
-          cargo llvm-cov --workspace report --text --show-missing-lines --output-path coverage-missing-lines.txt
+          cargo +nightly llvm-cov --workspace --all-features --all-targets --locked --lcov --output-path lcov.info
+          cargo +nightly llvm-cov --workspace report --json --output-path coverage.json
+          cargo +nightly llvm-cov --workspace report --text --show-missing-lines --output-path coverage-missing-lines.txt
           coverage_percent="$(jq -r '.data[0].totals.lines.percent' coverage.json)"
-          printf '### Rust workspace line coverage\n\nMeasured: %s%% (gate: 93.96%%)\n' "$coverage_percent" >> "$GITHUB_STEP_SUMMARY"
-          if ! awk -v coverage="$coverage_percent" 'BEGIN { exit (coverage >= 93.96) ? 0 : 1 }'; then
-            echo "::error::Rust workspace line coverage ${coverage_percent}% is below the 93.96% gate"
+          printf '### Rust production-source line coverage\n\nMeasured: %s%% (gate: 87.80%%)\n' "$coverage_percent" >> "$GITHUB_STEP_SUMMARY"
+          if ! awk -v coverage="$coverage_percent" 'BEGIN { exit (coverage >= 87.80) ? 0 : 1 }'; then
+            echo "::error::Rust production-source line coverage ${coverage_percent}% is below the 87.80% gate"
             exit 1
           fi
 

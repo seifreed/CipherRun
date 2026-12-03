@@ -85,6 +85,7 @@ fn details(sslv2_status: Sslv2Status, sslv2_export: bool) -> String {
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

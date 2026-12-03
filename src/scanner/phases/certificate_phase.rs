@@ -377,6 +377,7 @@ fn has_pem_certificates(output: &str) -> bool {
     output.contains("-----BEGIN CERTIFICATE-----")
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

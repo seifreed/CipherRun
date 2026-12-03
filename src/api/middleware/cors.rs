@@ -50,6 +50,7 @@ pub fn cors_layer_with_origins(origins: Vec<String>) -> crate::Result<CorsLayer>
         ]))
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

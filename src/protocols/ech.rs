@@ -70,6 +70,7 @@ fn client_config_with_ech(
         .with_no_client_auth())
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

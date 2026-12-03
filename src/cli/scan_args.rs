@@ -254,6 +254,7 @@ pub struct ScanArgs {
     pub probe_status: bool,
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

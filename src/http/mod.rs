@@ -5,6 +5,7 @@ pub mod headers_advanced;
 pub mod hsts_preload;
 pub mod tester;
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::headers::IssueSeverity;

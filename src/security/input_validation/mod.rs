@@ -104,6 +104,7 @@ pub fn looks_like_dotted_ip_literal(hostname: &str) -> bool {
         .is_some_and(|candidate| candidate.parse::<std::net::IpAddr>().is_ok())
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::{looks_like_dotted_ip_literal, looks_like_obfuscated_ip};

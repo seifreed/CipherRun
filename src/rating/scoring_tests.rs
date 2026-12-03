@@ -396,6 +396,7 @@ fn test_cipher_strength_score_handles_extreme_weak_counts() {
 }
 
 /// Build a supported `ProtocolTestResult` for the given protocol.
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 fn supported_protocol(protocol: Protocol) -> ProtocolTestResult {
     protocol_result(protocol, false, 0)

@@ -381,6 +381,7 @@ fn proof_handshake_length_encoding() {
     kani::assert(decoded == length, "Handshake length roundtrip should match");
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

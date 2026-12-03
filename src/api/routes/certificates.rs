@@ -229,6 +229,7 @@ pub async fn get_certificate_for_auth(
     Ok(Json(present_inventory_record(cert)?))
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::{

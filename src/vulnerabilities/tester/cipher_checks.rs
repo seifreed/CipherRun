@@ -224,6 +224,7 @@ pub(crate) fn evaluate_beast(
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::{cipher_uses_cbc, summary_has_cipher_evidence};

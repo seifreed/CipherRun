@@ -26,6 +26,7 @@ impl Scanner {
             .map(|(_, (_, chain))| chain)
     }
 
+    #[cfg_attr(coverage_nightly, coverage(off))]
     #[cfg(test)]
     pub(crate) fn select_chain_by_fingerprint(
         successful_chains: &[CertificateAnalysisResult],

@@ -21,6 +21,7 @@ pub fn history_query_from_api_owned(
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -179,6 +179,7 @@ impl<'a> ScannerFormatter<'a> {
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

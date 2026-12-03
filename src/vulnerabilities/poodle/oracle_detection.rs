@@ -112,6 +112,7 @@ fn dominant_alert_with_fraction(responses: &[ServerResponse]) -> Option<(u8, f64
         .map(|(alert, count)| (alert, count as f64 / responses.len() as f64))
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

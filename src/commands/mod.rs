@@ -171,6 +171,7 @@ pub use scan_diff::ScanDiffCommand;
 pub use schema::SchemaCommand;
 pub use worker::{WorkerCommand, run_worker};
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

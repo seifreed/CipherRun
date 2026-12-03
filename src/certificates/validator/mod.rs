@@ -4,6 +4,7 @@ mod expiration;
 mod hostname_match;
 mod key_strength;
 mod signature;
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod test_support;
 mod trust_chain;
@@ -394,6 +395,7 @@ impl ValidationResult {
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

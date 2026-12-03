@@ -817,6 +817,7 @@ impl VulnerabilityScanner {
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 #[path = "checks_tests.rs"]
 mod tests;

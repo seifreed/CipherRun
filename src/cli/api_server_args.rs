@@ -48,6 +48,7 @@ pub struct ApiServerArgs {
     pub config_example: Option<PathBuf>,
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

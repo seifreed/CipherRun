@@ -45,6 +45,7 @@ pub fn severity_emoji(severity: &ChangeSeverity) -> &'static str {
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::{escape_html, severity_color, severity_emoji};

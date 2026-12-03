@@ -47,6 +47,7 @@ pub async fn read_response_body_capped(
     Ok(body)
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::read_response_body_capped;

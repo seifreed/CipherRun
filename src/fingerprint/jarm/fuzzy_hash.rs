@@ -153,6 +153,7 @@ fn extract_version_byte(version_hex: &str) -> String {
         .unwrap_or_else(|| "0".to_string())
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

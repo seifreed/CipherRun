@@ -301,6 +301,7 @@ fn log_caa_check_failure(error: &TlsError, duration_ms: u64) {
     );
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

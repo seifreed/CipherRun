@@ -43,6 +43,7 @@ pub async fn run_policy_check_with_defaults(
     run_policy_check(&scanner, &evaluator, policy, request).await
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

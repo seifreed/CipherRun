@@ -5,6 +5,7 @@ pub mod tickets;
 
 pub use progress::handle_websocket;
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

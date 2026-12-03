@@ -53,6 +53,7 @@ pub(super) fn inconclusive_with_size(info: &EarlyDataSizeInfo) -> ReplayTestResu
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

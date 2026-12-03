@@ -90,6 +90,7 @@ pub(super) fn has_heartbeat_extension(data: &[u8]) -> Result<bool> {
     Ok(false)
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -18,6 +18,7 @@ pub fn current_proxy() -> Option<ProxyConfig> {
     TASK_PROXY.try_with(|proxy| proxy.clone()).ok().flatten()
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

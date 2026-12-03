@@ -154,6 +154,7 @@ fn compare_cipher_records(ciphers1: &[CipherRecord], ciphers2: &[CipherRecord]) 
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;

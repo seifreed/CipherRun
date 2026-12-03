@@ -174,6 +174,7 @@ fn npn_has_spdy(data: &[u8], mut proto_pos: usize, proto_end: usize) -> bool {
     false
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;
