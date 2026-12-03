@@ -185,12 +185,10 @@ impl PreHandshakeScanner {
                         }
                     }
                     _ => {
-                        trace!(
-                            event_name = "protocol.handshake.message.skipped",
-                            handshake_type,
-                            reason = "unhandled_message_type",
-                            "Skipping unhandled handshake message"
-                        );
+                        let event_name = "protocol.handshake.message.skipped";
+                        let reason = "unhandled_message_type";
+                        let message = "Skipping unhandled handshake message";
+                        trace!(event_name, handshake_type, reason, message);
                     }
                 }
 
@@ -395,21 +393,70 @@ mod tests {
 
     #[test]
     fn test_parse_handshake_skips_non_handshake_records_and_unknown_messages() {
+        use std::{
+            io::Write,
+            sync::{Arc, Mutex},
+        };
+        use tracing_subscriber::fmt::MakeWriter;
+
+        struct Output(Arc<Mutex<Vec<u8>>>);
+        struct Writer(Arc<Mutex<Vec<u8>>>);
+
+        impl Write for Writer {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        impl<'a> MakeWriter<'a> for Output {
+            type Writer = Writer;
+
+            fn make_writer(&'a self) -> Self::Writer {
+                Writer(self.0.clone())
+            }
+        }
+
         let scanner = test_scanner();
         let non_handshake_record = [0x15, 0x03, 0x03, 0x00, 0x02, 0x01, 0x00];
         let unknown_handshake = handshake_record(0xff, &[]);
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .without_time()
+            .with_max_level(tracing::Level::TRACE)
+            .with_writer(Output(output.clone()))
+            .finish();
 
-        let parsed = scanner
-            .parse_handshake_response(
+        let parsed = tracing::subscriber::with_default(subscriber, || {
+            scanner.parse_handshake_response(
                 &[non_handshake_record.as_slice(), &unknown_handshake].concat(),
             )
-            .unwrap();
+        })
+        .unwrap();
+        let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        let event: serde_json::Value = serde_json::from_str(output.trim()).unwrap();
 
         assert!(parsed.certificate_data.is_none());
         assert!(parsed.server_hello_data.is_none());
         assert!(parsed.protocol_version.is_none());
         assert!(parsed.cipher_suite.is_none());
         assert!(parsed.compression_method.is_none());
+        assert_eq!(event["level"], "TRACE");
+        assert_eq!(
+            event["fields"]["event_name"],
+            "protocol.handshake.message.skipped"
+        );
+        assert_eq!(event["fields"]["handshake_type"], 0xff);
+        assert_eq!(event["fields"]["reason"], "unhandled_message_type");
+        assert_eq!(
+            event["fields"]["message"],
+            "Skipping unhandled handshake message"
+        );
     }
 
     #[test]
