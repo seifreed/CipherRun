@@ -259,9 +259,6 @@ impl MonitorDaemon {
         let mut tick_interval = interval(crate::constants::MONITOR_POLL_INTERVAL);
 
         loop {
-            if !self.running.load(Ordering::SeqCst) {
-                break;
-            }
             tokio::select! {
                 _ = tick_interval.tick() => {}
                 _ = self.shutdown_notify.notified() => {}
