@@ -660,7 +660,7 @@ mod tests {
 
         let preload = parse_hsts(&hsts_header(
             "strict-transport-security",
-            "max-age=31536000; preload",
+            "max-age=31536000; preload; ignored=directive",
         ));
         assert!(preload.preload);
     }
@@ -689,10 +689,17 @@ mod tests {
 
         let no_pins = parse_hpkp(&hsts_header(
             "public-key-pins",
-            "max-age=86400; includeSubDomains",
+            "max-age=86400; includeSubDomains; ignored=directive",
         ));
         assert_eq!(no_pins.max_age, Some(86400));
         assert!(no_pins.pins.is_empty());
+
+        let invalid_age = parse_hpkp(&hsts_header(
+            "public-key-pins",
+            "max-age=invalid; ignored=directive",
+        ));
+        assert!(invalid_age.max_age.is_none());
+        assert!(invalid_age.pins.is_empty());
     }
 
     #[test]
@@ -808,6 +815,8 @@ mod tests {
         let headers = HashMap::new();
         let hsts = parse_hsts(&headers);
         assert!(!hsts.enabled);
+        assert!(!hsts.include_subdomains);
+        assert!(!hsts.preload);
         assert_eq!(hsts.grade, Grade::F);
         assert!(hsts.details.contains("HSTS not enabled"));
     }
