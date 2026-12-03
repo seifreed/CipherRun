@@ -48,6 +48,15 @@ impl CtVerifier {
 
     /// Verify Certificate Transparency for a certificate
     pub async fn verify(&self, cert: &CertificateInfo) -> Result<CtVerificationResult> {
+        self.verify_with_ct_log_endpoint(cert, "https://crt.sh")
+            .await
+    }
+
+    async fn verify_with_ct_log_endpoint(
+        &self,
+        cert: &CertificateInfo,
+        endpoint: &str,
+    ) -> Result<CtVerificationResult> {
         let mut result = CtVerificationResult {
             has_sct: false,
             sct_count: 0,
@@ -70,7 +79,7 @@ impl CtVerifier {
         // Check if certificate is in CT logs (requires network access)
         if self.phone_out {
             let started = std::time::Instant::now();
-            let lookup = self.check_ct_logs(cert, "https://crt.sh").await;
+            let lookup = self.check_ct_logs(cert, endpoint).await;
             let duration_ms = started.elapsed().as_millis() as u64;
             match &lookup {
                 Ok(outcome) => {
@@ -749,6 +758,44 @@ mod tests {
                 Some(expected) => assert_eq!(result.expect("CT response should parse"), expected),
                 None => assert!(result.is_err(), "unexpected response result: {result:?}"),
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn test_verify_reports_ct_lookup_outcomes_from_local_http_responses() {
+        let verifier = CtVerifier::new(true);
+        let certificate = rcgen::generate_simple_self_signed(["example.com".to_string()])
+            .expect("test certificate should generate");
+        let cert = CertificateInfo {
+            fingerprint_sha256: Some("aa:bb".to_string()),
+            ..cert_info_with_der(certificate.cert.der().as_ref().to_vec())
+        };
+
+        for (status, body, expected_detail, inconclusive) in [
+            (
+                200,
+                b"[{\"id\":1}]".as_slice(),
+                "found in public CT logs",
+                false,
+            ),
+            (200, b"[]".as_slice(), "NOT found in public CT logs", false),
+            (200, b"{}".as_slice(), "CT log lookup inconclusive", true),
+            (503, b"[]".as_slice(), "CT log lookup inconclusive", true),
+        ] {
+            let endpoint = mock_ct_endpoint(status, body).await;
+            let result = verifier
+                .verify_with_ct_log_endpoint(&cert, &endpoint)
+                .await
+                .expect("external lookup failures are reported as inconclusive results");
+            assert_eq!(result.log_lookup_inconclusive, inconclusive);
+            assert!(
+                result
+                    .details
+                    .iter()
+                    .any(|detail| detail.contains(expected_detail)),
+                "unexpected CT details: {:?}",
+                result.details
+            );
         }
     }
 }
