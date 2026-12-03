@@ -584,7 +584,7 @@ cargo tree --all-features --target all --locked -e features -i rsa -q
 cargo audit --ignore RUSTSEC-2023-0071
 cargo deny check
 cargo +nightly udeps
-cargo llvm-cov --workspace --all-features --all-targets --locked --fail-under-lines 93.54 --summary-only
+cargo llvm-cov --workspace --all-features --all-targets --locked --fail-under-lines 93.58 --summary-only
 cargo bench
 cargo fuzz list
 cargo fuzz build parsed_input
@@ -967,3 +967,5 @@ Additional SQLite cases cover non-text storage classes in SAN, key-usage, and ex
 The SQLite change-tracker fixture now also exercises malformed certificate IDs through the join, invalid DER storage, and the PostgreSQL test's no-URL skip path; a fixed test-table list removes an unreachable fallback. All 4,321 main-crate tests pass in the locked all-workspace LLVM run at 93.672620% (122,417/130,686); `change_tracker/mod.rs` measures 99.88% (818/819). Linux CI evidence is pending before raising its 93.54% floor.
 
 The change-tracker query-failure test now uses explicit fixture cases, and its PostgreSQL integration test separately verifies the no-database skip branch. The full locked LLVM run passes all 4,321 main-crate tests at 93.672620% (122,417/130,686); `change_tracker/mod.rs` measures 99.88% (818/819), with one source region still uncovered. Four zero-count locations remain in the protocol module's tracing macro expansion even though the WARN event output is verified. Linux CI coverage evidence is pending.
+
+Key-exchange group tests now cover targets without resolved addresses and OpenSSL builds that cannot offer a requested group. The full locked Rust workspace run passes 4,323 main-crate tests at 93.693728% (122,483/130,727); `src/protocols/groups.rs` measures 89.08% (310/348). Linux CI run `47025197436` uploaded 93.580812% (122,239/130,624), so the Rust coverage floor is raised from 93.54% to 93.58%.

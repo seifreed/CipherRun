@@ -422,6 +422,49 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn group_probe_without_addresses_is_inconclusive() {
+        let tester = GroupTester::new(Target {
+            hostname: "example.com".to_string(),
+            port: 443,
+            ip_addresses: Vec::new(),
+        });
+
+        assert_eq!(
+            tester.probe_group("P-256").await,
+            GroupProbeOutcome::Inconclusive
+        );
+    }
+
+    #[tokio::test]
+    async fn group_probe_reports_locally_unavailable_groups() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("loopback listener should bind");
+        let address = listener
+            .local_addr()
+            .expect("listener address should exist");
+        let target = Target::with_ips(
+            "example.com".to_string(),
+            address.port(),
+            vec![address.ip()],
+        )
+        .expect("loopback target should be valid");
+        let (release, wait) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (_stream, _) = listener.accept().await.expect("probe should connect");
+            let _ = wait.await;
+        });
+
+        let outcome = GroupTester::new(target)
+            .probe_group("not-a-valid-openssl-group")
+            .await;
+        let _ = release.send(());
+        server.await.expect("loopback server should finish");
+
+        assert_eq!(outcome, GroupProbeOutcome::Unprobeable);
+    }
+
+    #[tokio::test]
     async fn test_group_enumeration_unreachable_target_is_not_measured() {
         let target = Target::with_ips(
             "localhost".to_string(),
