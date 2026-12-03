@@ -847,6 +847,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sqlite_queue_reports_a_job_deleted_after_claim() {
+        let directory = tempfile::tempdir().expect("test directory should be created");
+        let pool = Arc::new(
+            DatabasePool::new(&DatabaseConfig::sqlite(directory.path().join("jobs.db")))
+                .await
+                .expect("SQLite pool should open"),
+        );
+        let queue = DatabaseJobQueue::new(pool.clone(), 10, None);
+        queue
+            .enqueue(ScanJob::new(
+                "deleted-after-claim.example:443".to_string(),
+                Default::default(),
+                None,
+            ))
+            .await
+            .expect("job should enqueue");
+
+        let DatabasePool::Sqlite(sqlite) = pool.as_ref() else {
+            unreachable!("test config creates a SQLite pool")
+        };
+        sqlx::query(
+            "CREATE TRIGGER delete_claimed_job AFTER UPDATE OF status ON cipherrun_jobs \
+             WHEN NEW.status = 'running' BEGIN \
+             DELETE FROM cipherrun_jobs WHERE id = NEW.id; END",
+        )
+        .execute(sqlite)
+        .await
+        .expect("test trigger should install");
+
+        let error = queue
+            .dequeue()
+            .await
+            .expect_err("queue should report a claimed job deleted by another writer");
+        assert!(matches!(
+            error,
+            crate::TlsError::DatabaseError(message) if message == "Claimed job disappeared"
+        ));
+    }
+
+    #[tokio::test]
     async fn sqlite_database_queue_persists_and_recovers_jobs() {
         use std::io::Write;
         use std::sync::Mutex as StdMutex;
