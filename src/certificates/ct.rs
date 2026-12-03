@@ -70,7 +70,7 @@ impl CtVerifier {
         // Check if certificate is in CT logs (requires network access)
         if self.phone_out {
             let started = std::time::Instant::now();
-            let lookup = self.check_ct_logs(cert).await;
+            let lookup = self.check_ct_logs(cert, "https://crt.sh").await;
             let duration_ms = started.elapsed().as_millis() as u64;
             match &lookup {
                 Ok(outcome) => {
@@ -284,7 +284,7 @@ impl CtVerifier {
     }
 
     /// Check if certificate appears in public CT logs
-    async fn check_ct_logs(&self, cert: &CertificateInfo) -> Result<CtLogLookup> {
+    async fn check_ct_logs(&self, cert: &CertificateInfo, endpoint: &str) -> Result<CtLogLookup> {
         if !self.phone_out {
             return Ok(CtLogLookup::Inconclusive(
                 "phone-out CT lookup disabled".to_string(),
@@ -301,7 +301,11 @@ impl CtVerifier {
                 ));
             }
         };
-        let url = format!("https://crt.sh/?q={}&output=json", fingerprint);
+        let url = format!(
+            "{}/?q={}&output=json",
+            endpoint.trim_end_matches('/'),
+            fingerprint
+        );
 
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(10))
@@ -391,6 +395,45 @@ pub struct CtPolicyCompliance {
 mod tests {
     use super::*;
     use crate::certificates::revocation::cert_with_raw_extension_der;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    async fn mock_ct_endpoint(status: u16, body: &'static [u8]) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test CT endpoint should bind");
+        let address = listener
+            .local_addr()
+            .expect("test CT endpoint should resolve");
+        tokio::spawn(async move {
+            let (mut stream, _) = listener
+                .accept()
+                .await
+                .expect("test CT request should arrive");
+            let mut request = [0; 1024];
+            let _ = stream.read(&mut request).await;
+            let reason = if (200..300).contains(&status) {
+                "OK"
+            } else {
+                "Unavailable"
+            };
+            stream
+                .write_all(
+                    format!(
+                        "HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .expect("test CT response headers should send");
+            stream
+                .write_all(body)
+                .await
+                .expect("test CT response body should send");
+        });
+        format!("http://{address}")
+    }
 
     fn cert_info_with_der(der_bytes: Vec<u8>) -> CertificateInfo {
         CertificateInfo {
@@ -684,5 +727,28 @@ mod tests {
             .expect_err("invalid UTF-8 response should fail");
 
         assert!(err.to_string().contains("not valid UTF-8"));
+    }
+
+    #[tokio::test]
+    async fn test_ct_log_lookup_handles_found_empty_invalid_and_http_error_responses() {
+        let verifier = CtVerifier::new(true);
+        let cert = CertificateInfo {
+            fingerprint_sha256: Some("aa:bb".to_string()),
+            ..cert_info_with_der(vec![])
+        };
+
+        for (status, body, expected) in [
+            (200, b"[{\"id\":1}]".as_slice(), Some(CtLogLookup::Found)),
+            (200, b"[]".as_slice(), Some(CtLogLookup::NotFound)),
+            (200, b"{}".as_slice(), None),
+            (503, b"[]".as_slice(), None),
+        ] {
+            let endpoint = mock_ct_endpoint(status, body).await;
+            let result = verifier.check_ct_logs(&cert, &endpoint).await;
+            match expected {
+                Some(expected) => assert_eq!(result.expect("CT response should parse"), expected),
+                None => assert!(result.is_err(), "unexpected response result: {result:?}"),
+            }
+        }
     }
 }
