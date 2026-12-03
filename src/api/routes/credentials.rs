@@ -349,4 +349,143 @@ mod tests {
             assert!(matches!(error, ApiError::BadRequest(_)));
         }
     }
+
+    #[tokio::test]
+    async fn credential_lifecycle_returns_one_time_secrets_and_updates_store() {
+        let state = build_test_state();
+        let auth = Extension(AuthExtension {
+            permission: Permission::Admin,
+            key_id: "admin-key".to_string(),
+            principal_id: "admin".to_string(),
+            tenant_id: None,
+        });
+        let (status, Json(created)) = create_credential(
+            State(state.clone()),
+            auth.clone(),
+            Json(CreateCredentialRequest {
+                key_id: "worker-key".to_string(),
+                principal_id: "worker".to_string(),
+                tenant_id: Some("tenant-1".to_string()),
+                permission: Permission::User,
+                expires_at: Some(Utc::now() + chrono::Duration::days(1)),
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(status, StatusCode::CREATED);
+        assert!(!created.secret.is_empty());
+        assert_eq!(created.credential.key_id, "worker-key");
+        assert!(created.credential.active);
+
+        let Json(rotated_without_expiry) = rotate_credential(
+            State(state.clone()),
+            auth.clone(),
+            Path("worker-key".to_string()),
+            Json(RotateCredentialRequest { expires_at: None }),
+        )
+        .await
+        .unwrap();
+        assert_ne!(rotated_without_expiry.secret, created.secret);
+        assert_eq!(rotated_without_expiry.credential.expires_at, None);
+
+        let expiry = Utc::now() + chrono::Duration::days(2);
+        let Json(rotated_with_expiry) = rotate_credential(
+            State(state.clone()),
+            auth.clone(),
+            Path("worker-key".to_string()),
+            Json(RotateCredentialRequest {
+                expires_at: Some(expiry),
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(rotated_with_expiry.credential.expires_at, Some(expiry));
+
+        let Json(revoked) =
+            revoke_credential(State(state.clone()), auth, Path("worker-key".to_string()))
+                .await
+                .unwrap();
+        assert!(!revoked.active);
+        assert_eq!(state.credential_store.list().await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn credential_routes_reject_invalid_identifiers_expiry_and_duplicate_ids() {
+        let state = build_test_state();
+        let auth = Extension(AuthExtension {
+            permission: Permission::Admin,
+            key_id: "admin-key".to_string(),
+            principal_id: "admin".to_string(),
+            tenant_id: None,
+        });
+
+        for request in [
+            CreateCredentialRequest {
+                key_id: "".to_string(),
+                principal_id: "worker".to_string(),
+                tenant_id: None,
+                permission: Permission::User,
+                expires_at: None,
+            },
+            CreateCredentialRequest {
+                key_id: "worker-key".to_string(),
+                principal_id: "worker name".to_string(),
+                tenant_id: None,
+                permission: Permission::User,
+                expires_at: None,
+            },
+            CreateCredentialRequest {
+                key_id: "worker-key".to_string(),
+                principal_id: "worker".to_string(),
+                tenant_id: Some("tenant id".to_string()),
+                permission: Permission::User,
+                expires_at: None,
+            },
+            CreateCredentialRequest {
+                key_id: "worker-key".to_string(),
+                principal_id: "worker".to_string(),
+                tenant_id: None,
+                permission: Permission::User,
+                expires_at: Some(Utc::now() - chrono::Duration::seconds(1)),
+            },
+        ] {
+            assert!(matches!(
+                create_credential(State(state.clone()), auth.clone(), Json(request)).await,
+                Err(ApiError::BadRequest(_))
+            ));
+        }
+
+        let request = CreateCredentialRequest {
+            key_id: "worker-key".to_string(),
+            principal_id: "worker".to_string(),
+            tenant_id: None,
+            permission: Permission::User,
+            expires_at: None,
+        };
+        let (_, Json(created)) =
+            create_credential(State(state.clone()), auth.clone(), Json(request))
+                .await
+                .unwrap();
+        assert_eq!(created.credential.key_id, "worker-key");
+        assert!(matches!(
+            create_credential(
+                State(state.clone()),
+                auth.clone(),
+                Json(CreateCredentialRequest {
+                    key_id: "worker-key".to_string(),
+                    principal_id: "worker".to_string(),
+                    tenant_id: None,
+                    permission: Permission::User,
+                    expires_at: None,
+                }),
+            )
+            .await,
+            Err(ApiError::Conflict(_))
+        ));
+
+        assert!(matches!(
+            revoke_credential(State(state), auth, Path("missing-key".to_string())).await,
+            Err(ApiError::BadRequest(_))
+        ));
+    }
 }
