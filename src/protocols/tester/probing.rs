@@ -975,6 +975,29 @@ mod legacy_probe_tests {
         );
     }
 
+    #[test]
+    fn quic_classifier_handles_unlisted_versions_and_truncated_ids() {
+        assert_eq!(
+            classify_quic_response(&[0xc0, 0, 0, 0, 1, 0, 0]).expect("response should classify"),
+            ProtocolProbeOutcome::Supported
+        );
+        assert_eq!(
+            classify_quic_response(&[0xc0, 0, 0, 0, 0, 2, 0])
+                .expect("truncated destination ID should classify"),
+            ProtocolProbeOutcome::Inconclusive
+        );
+        assert_eq!(
+            classify_quic_response(&[0xc0, 0, 0, 0, 0, 0, 8])
+                .expect("truncated source ID should classify"),
+            ProtocolProbeOutcome::Inconclusive
+        );
+        assert_eq!(
+            classify_quic_response(&[0xc0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3])
+                .expect("unsupported version list should classify"),
+            ProtocolProbeOutcome::Inconclusive
+        );
+    }
+
     #[cfg_attr(windows, ignore = "TCP reset semantics differ on Windows")]
     #[tokio::test]
     async fn test_tls_legacy_raw_probe_handles_fragmented_server_hello() {
