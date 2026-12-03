@@ -584,7 +584,7 @@ cargo tree --all-features --target all --locked -e features -i rsa -q
 cargo audit --ignore RUSTSEC-2023-0071
 cargo deny check
 cargo +nightly udeps
-cargo llvm-cov --workspace --all-features --all-targets --locked --fail-under-lines 93.58 --summary-only
+cargo llvm-cov --workspace --all-features --all-targets --locked --fail-under-lines 93.72 --summary-only
 cargo bench
 cargo fuzz list
 cargo fuzz build parsed_input
@@ -986,4 +986,6 @@ A valid SAN certificate test now verifies DNS names are retained and IP SANs are
 
 Pre-handshake parsing now also tests short Certificate messages and confirms later Certificate handshake messages cannot replace the first leaf certificate. All 4,338 main-crate tests pass in the locked all-workspace LLVM run at 93.738508% (122,864/131,071); parser coverage reaches 86.63% (447/516). The Linux-validated CI floor remains 93.58% until this revision produces a successful coverage artifact.
 
-Stream-ticket retention now has a mixed-state test proving issuance removes expired entries while preserving an active one. The locked all-workspace/all-features/all-targets LLVM run passes all 4,338 main-crate tests at 93.738651% (122,867/131,074); `src/api/ws/tickets.rs` measures 99.63% (271/272). The current workflow still enforces the Linux-validated 93.58% floor and is queued behind older long-running jobs.
+Stream-ticket retention now has a mixed-state test proving issuance removes expired entries while preserving an active one. The locked all-workspace/all-features/all-targets LLVM run passes all 4,338 main-crate tests at 93.738651% (122,867/131,074); `src/api/ws/tickets.rs` measures 99.63% (271/272). At that revision, CI still enforced the previously Linux-validated 93.58% floor.
+
+Linux CI run `47038561684` passed every job and its archived Rust coverage artifact measured 93.726664% (122,751/130,967) at commit `6de5e1b2`. The Rust workspace gate is raised to 93.72%; the current local measurement remains 93.738651%, and 100% coverage is still the project goal.
