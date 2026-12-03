@@ -781,6 +781,18 @@ mod tests {
     }
 
     #[test]
+    fn test_banner_detects_versioned_powered_by_header() {
+        let detection = detect_banners(&HashMap::from([(
+            "x-powered-by".to_string(),
+            "Express/4.18".to_string(),
+        )]));
+
+        assert_eq!(detection.grade, Grade::F);
+        assert!(detection.version_exposed);
+        assert_eq!(detection.powered_by.as_deref(), Some("Express/4.18"));
+    }
+
+    #[test]
     fn test_reverse_proxy_classification_handles_known_and_generic_headers() {
         for (via, expected) in [
             ("1.1 apache", "Apache"),
