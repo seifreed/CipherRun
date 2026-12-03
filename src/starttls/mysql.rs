@@ -60,11 +60,7 @@ impl MysqlNegotiator {
                 details: format!("Packet too large to send: {} bytes", payload.len()),
             });
         }
-        let length =
-            u32::try_from(payload.len()).map_err(|_| crate::error::TlsError::StarttlsError {
-                protocol: "MySQL".to_string(),
-                details: format!("Packet too large to send: {} bytes", payload.len()),
-            })?;
+        let length = payload.len() as u32;
         let header = packet_header(length, sequence);
 
         stream.write_all(&header).await?;
@@ -114,20 +110,7 @@ impl StarttlsNegotiator for MysqlNegotiator {
             });
         }
 
-        let cap_bytes = handshake.get(cap_offset..cap_offset + 2).ok_or_else(|| {
-            crate::error::TlsError::StarttlsError {
-                protocol: "MySQL".to_string(),
-                details: "Handshake packet too short for capability flags".to_string(),
-            }
-        })?;
-        let cap_bytes: [u8; 2] =
-            cap_bytes
-                .try_into()
-                .map_err(|_| crate::error::TlsError::StarttlsError {
-                    protocol: "MySQL".to_string(),
-                    details: "Handshake packet too short for capability flags".to_string(),
-                })?;
-        let capabilities = u16::from_le_bytes(cap_bytes);
+        let capabilities = u16::from_le_bytes([handshake[cap_offset], handshake[cap_offset + 1]]);
         const CLIENT_SSL: u16 = 0x0800;
 
         if capabilities & CLIENT_SSL == 0 {
@@ -138,34 +121,17 @@ impl StarttlsNegotiator for MysqlNegotiator {
         }
 
         // Send SSL request (handshake response with CLIENT_SSL capability)
-        let mut ssl_request = vec![0u8; 32];
+        let mut ssl_request = [0u8; 32];
 
         // Client capabilities (4 bytes) - include CLIENT_SSL
         let client_caps: u32 = 0x0000A685 | (CLIENT_SSL as u32);
-        ssl_request
-            .get_mut(0..4)
-            .ok_or_else(|| crate::error::TlsError::StarttlsError {
-                protocol: "MySQL".to_string(),
-                details: "SSL request missing capability field".to_string(),
-            })?
-            .copy_from_slice(&client_caps.to_le_bytes());
+        ssl_request[0..4].copy_from_slice(&client_caps.to_le_bytes());
 
         // Max packet size (4 bytes)
-        ssl_request
-            .get_mut(4..8)
-            .ok_or_else(|| crate::error::TlsError::StarttlsError {
-                protocol: "MySQL".to_string(),
-                details: "SSL request missing max packet size field".to_string(),
-            })?
-            .copy_from_slice(&0x01000000u32.to_le_bytes());
+        ssl_request[4..8].copy_from_slice(&0x01000000u32.to_le_bytes());
 
         // Character set (1 byte) - utf8mb4
-        *ssl_request
-            .get_mut(8)
-            .ok_or_else(|| crate::error::TlsError::StarttlsError {
-                protocol: "MySQL".to_string(),
-                details: "SSL request missing character set field".to_string(),
-            })? = 45;
+        ssl_request[8] = 45;
 
         // Reserved (23 bytes of zeros already in vec)
 
