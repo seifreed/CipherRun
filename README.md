@@ -1007,3 +1007,5 @@ If persisting a queue claim fails, the in-memory queue now restores the job to i
 Queue progress also has a deterministic assertion for the successful ETA calculation from a known elapsed time, alongside existing clock-skew and out-of-range cases. The full locked all-workspace/all-features/all-targets LLVM run passes all 4,344 main-crate tests at 93.751285% line coverage (123,102/131,307); `src/api/jobs/queue.rs` measures 92.13% (855/928). Network-dependent and manual soak tests remain intentionally ignored, and CI's 93.72% floor remains pending an artifact for this revision.
 
 The Python SDK coverage gate also passes locally on Python 3.15.2: 110 tests cover all 3,574 measured statements at 100%. Rust workspace coverage remains a separate 93.751285% measurement; both gates are enforced independently in CI.
+
+Trend analyzer detail lookups now have a SQLite-backed test that inserts and reads vulnerability, protocol, and cipher rows through their dedicated query methods. The focused test passes; full-workspace coverage measurement for this addition is pending.

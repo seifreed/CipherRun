@@ -295,3 +295,20 @@ async fn test_trend_analyzer_with_database_data() {
     assert!(high_pos < medium_pos);
     assert!(medium_pos < low_pos);
 }
+
+#[tokio::test]
+async fn trend_detail_queries_read_all_scan_data_tables() {
+    let db = setup_db("trend-details").await;
+    let scan_id = insert_scan(&db, "details.example", 443, Utc::now(), Some("A"), Some(90)).await;
+    insert_protocol(&db, scan_id, "TLS 1.3", true, true).await;
+    insert_cipher(&db, scan_id, "TLS 1.3", "TLS_AES_128_GCM_SHA256", "strong").await;
+    insert_vulnerability(&db, scan_id, "ROBOT", "high").await;
+
+    let analyzer = TrendAnalyzer::new(db);
+    assert_eq!(
+        analyzer.get_vulnerabilities(scan_id).await.unwrap().len(),
+        1
+    );
+    assert_eq!(analyzer.get_protocols(scan_id).await.unwrap().len(), 1);
+    assert_eq!(analyzer.get_ciphers(scan_id).await.unwrap().len(), 1);
+}
