@@ -228,12 +228,7 @@ impl ProtocolTester {
             handshake.extend_from_slice(&payload[..payload.len().min(remaining)]);
         }
 
-        let record_len = u16::try_from(handshake.len()).map_err(|_| {
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "ServerHello handshake length exceeds TLS record size",
-            )
-        })?;
+        let record_len = handshake.len() as u16;
         let mut response = Vec::with_capacity(5 + handshake.len());
         response.extend_from_slice(&first_record[..3]);
         response.extend_from_slice(&record_len.to_be_bytes());
@@ -405,6 +400,13 @@ mod tests {
     fn probe_aggregate_reports_unknown_when_no_signal() {
         let aggregate = ProbeAggregate::default();
         assert_eq!(aggregate.result(), None);
+    }
+
+    #[test]
+    fn probe_aggregate_reports_rejection_without_unknowns() {
+        let mut aggregate = ProbeAggregate::default();
+        aggregate.record(Some(false));
+        assert_eq!(aggregate.result(), Some(false));
     }
 
     #[tokio::test]
@@ -675,8 +677,6 @@ mod tests {
 
     #[tokio::test]
     async fn fetch_server_hello_addr_treats_alert_and_connect_errors_as_unknown() {
-        use tokio::net::TcpListener;
-
         let (alert_addr, alert_server) = local_server(tls_record(21, &[2, 40])).await;
         let alert_target = crate::utils::network::Target::with_ips(
             "localhost".to_string(),
@@ -694,7 +694,7 @@ mod tests {
         alert_server.await.expect("mock server should finish");
         assert!(alert_result.is_none());
 
-        let listener = TcpListener::bind("127.0.0.1:0")
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("listener should bind");
         let addr = listener.local_addr().expect("local address should exist");
@@ -714,6 +714,40 @@ mod tests {
                 .await
                 .expect("connect failure should be inconclusive")
                 .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn feature_detection_wrappers_return_unknown_on_connection_failure() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test listener should bind");
+        let addr = listener
+            .local_addr()
+            .expect("test listener should have an address");
+        drop(listener);
+        let target = crate::utils::network::Target::with_ips(
+            "localhost".to_string(),
+            addr.port(),
+            vec![addr.ip()],
+        )
+        .expect("test target should be valid");
+        let tester =
+            ProtocolTester::new(target).with_connect_timeout(std::time::Duration::from_millis(100));
+
+        assert_eq!(
+            tester
+                .detect_heartbeat_extension(Protocol::TLS12)
+                .await
+                .expect("connection failure should leave heartbeat unknown"),
+            None
+        );
+        assert_eq!(
+            tester
+                .detect_secure_renegotiation(Protocol::TLS12)
+                .await
+                .expect("connection failure should leave renegotiation unknown"),
+            None
         );
     }
 }
