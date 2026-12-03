@@ -1190,4 +1190,41 @@ mod legacy_probe_tests {
         );
         server.await.expect("test server should finish");
     }
+
+    #[tokio::test]
+    async fn tls12_and_tls13_probes_are_inconclusive_when_starttls_fails() {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test listener should bind");
+        let addr = listener
+            .local_addr()
+            .expect("test listener should have an address");
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept().await.expect("test server should accept");
+                socket
+                    .write_all(b"invalid SMTP greeting\r\n")
+                    .await
+                    .expect("test server should send its greeting");
+            }
+        });
+        let tester =
+            short_timeout_tester(addr).with_starttls(Some(crate::starttls::StarttlsProtocol::SMTP));
+
+        assert_eq!(
+            tester
+                .test_tls12_with_openssl_on_ip(addr)
+                .await
+                .expect("TLS 1.2 should treat STARTTLS failure as inconclusive"),
+            ProtocolProbeOutcome::Inconclusive
+        );
+        assert_eq!(
+            tester
+                .test_tls13_on_ip(addr)
+                .await
+                .expect("TLS 1.3 should treat STARTTLS failure as inconclusive"),
+            ProtocolProbeOutcome::Inconclusive
+        );
+        server.await.expect("test server should finish");
+    }
 }
