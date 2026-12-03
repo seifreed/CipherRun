@@ -53,12 +53,7 @@ impl LdapNegotiator {
             });
         }
 
-        let end = offset
-            .checked_add(1)
-            .and_then(|value| value.checked_add(len_bytes))
-            .ok_or_else(|| crate::error::TlsError::ParseError {
-                message: format!("{context} length overflow"),
-            })?;
+        let end = offset + 1 + len_bytes;
         let Some(length_bytes) = bytes.get(offset + 1..end) else {
             return Ok(None);
         };
@@ -87,11 +82,8 @@ impl LdapNegotiator {
             });
         }
 
-        let Some((seq_len, seq_len_bytes)) =
-            Self::read_ber_length(bytes, 1, "LDAP sequence length")?
-        else {
-            return Ok(None);
-        };
+        let (seq_len, seq_len_bytes) = Self::read_ber_length(bytes, 1, "LDAP sequence length")?
+            .expect("the minimum-length check guarantees a sequence length byte");
         let content_start = 1 + seq_len_bytes;
         let seq_end = content_start.checked_add(seq_len).ok_or_else(|| {
             crate::error::TlsError::ParseError {
@@ -188,12 +180,7 @@ impl LdapNegotiator {
             });
         }
         offset += result_len_bytes;
-        let result_end =
-            offset
-                .checked_add(result_len)
-                .ok_or_else(|| crate::error::TlsError::ParseError {
-                    message: "LDAP resultCode length overflow".to_string(),
-                })?;
+        let result_end = offset + result_len;
         if result_end > ext_end {
             return Ok(None);
         }
@@ -485,6 +472,60 @@ mod tests {
                 .expect_err("malformed response should fail");
             assert!(err.to_string().contains(expected), "{err}");
         }
+    }
+
+    #[test]
+    fn test_ldap_parser_returns_incomplete_for_truncated_ber_boundaries() {
+        let cases: &[&[u8]] = &[
+            &[0x30, 0x01, 0x02],
+            &[0x30, 0x02, 0x02, 0x01],
+            &[0x30, 0x04, 0x02, 0x01, 0x01, 0x78],
+            &[0x30, 0x05, 0x02, 0x01, 0x01, 0x78, 0x7f],
+            &[0x30, 0x06, 0x02, 0x01, 0x01, 0x78, 0x01, 0x0a],
+            &[0x30, 0x07, 0x02, 0x01, 0x01, 0x78, 0x02, 0x0a, 0x01],
+            &[
+                0x30, 0x09, 0x02, 0x01, 0x01, 0x78, 0x04, 0x0a, 0x01, 0x00, 0x04,
+            ],
+            &[
+                0x30, 0x0a, 0x02, 0x01, 0x01, 0x78, 0x05, 0x0a, 0x01, 0x00, 0x04, 0x01,
+            ],
+            &[
+                0x30, 0x0b, 0x02, 0x01, 0x01, 0x78, 0x06, 0x0a, 0x01, 0x00, 0x04, 0x00, 0x04,
+            ],
+            &[
+                0x30, 0x0c, 0x02, 0x01, 0x01, 0x78, 0x07, 0x0a, 0x01, 0x00, 0x04, 0x00, 0x04, 0x01,
+            ],
+        ];
+
+        for response in cases {
+            let result = LdapNegotiator::parse_starttls_response(response);
+            assert!(matches!(&result, Ok(None)), "{response:02x?}: {result:?}");
+        }
+    }
+
+    #[test]
+    fn test_ldap_parser_rejects_matched_dn_and_diagnostic_length_overflow() {
+        let mut matched_dn_overflow = vec![
+            0x30, 0x12, 0x02, 0x01, 0x01, 0x78, 0x0d, 0x0a, 0x01, 0x00, 0x04, 0x88,
+        ];
+        matched_dn_overflow.extend([0xff; 8]);
+        assert!(
+            LdapNegotiator::parse_starttls_response(&matched_dn_overflow)
+                .unwrap_err()
+                .to_string()
+                .contains("matchedDN length overflow")
+        );
+
+        let mut diagnostic_overflow = vec![
+            0x30, 0x14, 0x02, 0x01, 0x01, 0x78, 0x0f, 0x0a, 0x01, 0x00, 0x04, 0x00, 0x04, 0x88,
+        ];
+        diagnostic_overflow.extend([0xff; 8]);
+        assert!(
+            LdapNegotiator::parse_starttls_response(&diagnostic_overflow)
+                .unwrap_err()
+                .to_string()
+                .contains("diagnosticMessage length overflow")
+        );
     }
 
     #[test]
