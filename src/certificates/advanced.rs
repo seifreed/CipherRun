@@ -300,18 +300,16 @@ fn parse_tls_certificate_message(message: &[u8]) -> Result<Vec<TlsCertificateEnt
     }
 
     let body = &message[4..];
+    // The handshake, certificate, and list lengths are 24-bit fields; extension
+    // lengths are 16-bit. Their offsets stay below 2^25, even on 32-bit targets.
     if body.is_empty() {
         return Err(delegated_credential_parse_error(
             "TLS Certificate message is missing request context",
         ));
     }
     let context_length = usize::from(body[0]);
-    let list_length_start = 1usize
-        .checked_add(context_length)
-        .ok_or_else(|| delegated_credential_parse_error("certificate context overflows"))?;
-    let list_length_end = list_length_start
-        .checked_add(3)
-        .ok_or_else(|| delegated_credential_parse_error("certificate list length overflows"))?;
+    let list_length_start = 1 + context_length;
+    let list_length_end = list_length_start + 3;
     if list_length_end > body.len() {
         return Err(delegated_credential_parse_error(
             "TLS Certificate message is truncated before certificate list",
@@ -321,9 +319,7 @@ fn parse_tls_certificate_message(message: &[u8]) -> Result<Vec<TlsCertificateEnt
         | (usize::from(body[list_length_start + 1]) << 8)
         | usize::from(body[list_length_start + 2]);
     let list_start = list_length_end;
-    let list_end = list_start
-        .checked_add(list_length)
-        .ok_or_else(|| delegated_credential_parse_error("certificate list length overflows"))?;
+    let list_end = list_start + list_length;
     if list_end != body.len() {
         return Err(delegated_credential_parse_error(
             "TLS Certificate list length does not match payload",
@@ -333,9 +329,7 @@ fn parse_tls_certificate_message(message: &[u8]) -> Result<Vec<TlsCertificateEnt
     let mut entries = Vec::new();
     let mut cursor = list_start;
     while cursor < list_end {
-        let certificate_length_end = cursor
-            .checked_add(3)
-            .ok_or_else(|| delegated_credential_parse_error("certificate length overflows"))?;
+        let certificate_length_end = cursor + 3;
         if certificate_length_end > list_end {
             return Err(delegated_credential_parse_error(
                 "TLS Certificate entry is truncated before certificate length",
@@ -345,12 +339,8 @@ fn parse_tls_certificate_message(message: &[u8]) -> Result<Vec<TlsCertificateEnt
             | (usize::from(body[cursor + 1]) << 8)
             | usize::from(body[cursor + 2]);
         let certificate_start = certificate_length_end;
-        let certificate_end = certificate_start
-            .checked_add(certificate_length)
-            .ok_or_else(|| delegated_credential_parse_error("certificate length overflows"))?;
-        let extensions_length_end = certificate_end
-            .checked_add(2)
-            .ok_or_else(|| delegated_credential_parse_error("certificate extensions overflow"))?;
+        let certificate_end = certificate_start + certificate_length;
+        let extensions_length_end = certificate_end + 2;
         if extensions_length_end > list_end {
             return Err(delegated_credential_parse_error(
                 "TLS Certificate entry is truncated before extensions",
@@ -361,9 +351,7 @@ fn parse_tls_certificate_message(message: &[u8]) -> Result<Vec<TlsCertificateEnt
             body[certificate_end + 1],
         ]));
         let extensions_start = extensions_length_end;
-        let extensions_end = extensions_start
-            .checked_add(extensions_length)
-            .ok_or_else(|| delegated_credential_parse_error("certificate extensions overflow"))?;
+        let extensions_end = extensions_start + extensions_length;
         if extensions_end > list_end {
             return Err(delegated_credential_parse_error(
                 "TLS Certificate extensions are truncated",
@@ -373,9 +361,7 @@ fn parse_tls_certificate_message(message: &[u8]) -> Result<Vec<TlsCertificateEnt
         let mut extensions = Vec::new();
         let mut extension_cursor = extensions_start;
         while extension_cursor < extensions_end {
-            let header_end = extension_cursor.checked_add(4).ok_or_else(|| {
-                delegated_credential_parse_error("certificate extension overflows")
-            })?;
+            let header_end = extension_cursor + 4;
             if header_end > extensions_end {
                 return Err(delegated_credential_parse_error(
                     "TLS Certificate extension is truncated before its length",
@@ -388,11 +374,7 @@ fn parse_tls_certificate_message(message: &[u8]) -> Result<Vec<TlsCertificateEnt
                 body[extension_cursor + 3],
             ]));
             let extension_data_start = header_end;
-            let extension_data_end = extension_data_start
-                .checked_add(extension_length)
-                .ok_or_else(|| {
-                    delegated_credential_parse_error("certificate extension overflows")
-                })?;
+            let extension_data_end = extension_data_start + extension_length;
             if extension_data_end > extensions_end {
                 return Err(delegated_credential_parse_error(
                     "TLS Certificate extension data is truncated",
@@ -1342,6 +1324,10 @@ mod tests {
             (
                 certificate_message(&[0, 0, 0, 1, 0]),
                 "truncated before certificate length",
+            ),
+            (
+                certificate_message(&[0, 0, 0, 4, 0xff, 0xff, 0xff, 0]),
+                "truncated before extensions",
             ),
             (
                 certificate_message(&[0, 0, 0, 4, 0, 0, 1, 0]),
