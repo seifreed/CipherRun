@@ -844,6 +844,72 @@ mod tests {
         assert!(error.to_string().contains("Failed to fetch scan"));
     }
 
+    #[tokio::test]
+    async fn sqlite_leaf_certificate_decode_errors_name_the_invalid_field() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("in-memory SQLite should connect");
+        sqlx::query(
+            "CREATE TABLE certificates (cert_id, fingerprint_sha256, subject, issuer, serial_number, not_before, not_after, signature_algorithm, public_key_algorithm, public_key_size, san_domains, is_ca, key_usage, extended_key_usage, der_bytes, created_at)",
+        )
+        .execute(&pool)
+        .await
+        .expect("test certificates table should be created");
+        sqlx::query("CREATE TABLE scan_certificates (scan_id, cert_id, chain_position)")
+            .execute(&pool)
+            .await
+            .expect("test scan-certificate table should be created");
+        sqlx::query(
+            "INSERT INTO certificates VALUES (1, 'fingerprint', 'subject', 'issuer', 'serial', '2026-01-01T00:00:00Z', '2027-01-01T00:00:00Z', 'signature', 'key', 2048, '[]', 0, '[]', '[]', X'3000', '2026-01-01T00:00:00Z')",
+        )
+        .execute(&pool)
+        .await
+        .expect("valid test certificate should be inserted");
+        sqlx::query("INSERT INTO scan_certificates VALUES (1, 1, 0)")
+            .execute(&pool)
+            .await
+            .expect("test certificate should be linked to the scan");
+        let db = Arc::new(CipherRunDatabase::from_pool(DatabasePool::Sqlite(
+            pool.clone(),
+        )));
+        let tracker = ChangeTracker::new(db);
+
+        for (field, invalid_sql) in [
+            ("fingerprint_sha256", "X'00'"),
+            ("subject", "X'00'"),
+            ("issuer", "X'00'"),
+            ("not_before", "'not-a-date'"),
+            ("not_after", "'not-a-date'"),
+            ("is_ca", "'not-a-boolean'"),
+            ("created_at", "'not-a-date'"),
+            ("san_domains", "'not-json'"),
+            ("key_usage", "'not-json'"),
+            ("extended_key_usage", "'not-json'"),
+            ("serial_number", "X'00'"),
+            ("signature_algorithm", "X'00'"),
+            ("public_key_algorithm", "X'00'"),
+            ("public_key_size", "'not-an-integer'"),
+        ] {
+            sqlx::query(
+                "UPDATE certificates SET cert_id = 1, fingerprint_sha256 = 'fingerprint', subject = 'subject', issuer = 'issuer', serial_number = 'serial', not_before = '2026-01-01T00:00:00Z', not_after = '2027-01-01T00:00:00Z', signature_algorithm = 'signature', public_key_algorithm = 'key', public_key_size = 2048, san_domains = '[]', is_ca = 0, key_usage = '[]', extended_key_usage = '[]', der_bytes = X'3000', created_at = '2026-01-01T00:00:00Z'",
+            )
+            .execute(&pool)
+            .await
+            .expect("certificate should be reset before each decode case");
+            sqlx::query(&format!("UPDATE certificates SET {field} = {invalid_sql}"))
+                .execute(&pool)
+                .await
+                .expect("malformed field should be stored for the decode test");
+            let error = tracker
+                .get_leaf_certificate(1)
+                .await
+                .expect_err(&format!("malformed {field} should fail decoding"));
+            assert!(error.to_string().contains(field), "{field}: {error}");
+        }
+    }
+
     #[cfg(feature = "db-postgres")]
     #[tokio::test]
     async fn detect_changes_between_reads_all_postgres_change_sources() {
