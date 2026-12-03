@@ -15,6 +15,7 @@ const PAGERDUTY_EVENTS_URL: &str = "https://events.pagerduty.com/v2/enqueue";
 pub struct PagerDutyChannel {
     config: PagerDutyConfig,
     client: reqwest::Client,
+    events_url: String,
 }
 
 impl PagerDutyChannel {
@@ -29,7 +30,11 @@ impl PagerDutyChannel {
             .timeout(ALERT_SEND_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
             .build()?;
-        Ok(Self { config, client })
+        Ok(Self {
+            config,
+            client,
+            events_url: PAGERDUTY_EVENTS_URL.to_string(),
+        })
     }
 
     /// Convert severity to PagerDuty severity
@@ -116,7 +121,7 @@ impl AlertChannel for PagerDutyChannel {
 
         let response = self
             .client
-            .post(PAGERDUTY_EVENTS_URL)
+            .post(&self.events_url)
             .json(&event)
             .send()
             .await?;
@@ -158,7 +163,7 @@ impl AlertChannel for PagerDutyChannel {
 
         let response = self
             .client
-            .post(PAGERDUTY_EVENTS_URL)
+            .post(&self.events_url)
             .json(&test_event)
             .send()
             .await?;
@@ -178,6 +183,26 @@ impl AlertChannel for PagerDutyChannel {
 mod tests {
     use super::*;
     use crate::monitor::detector::{ChangeEvent, ChangeType};
+    use axum::{Router, http::StatusCode, routing::post};
+    use tokio::net::TcpListener;
+
+    async fn test_channel(status: StatusCode, body: &'static str) -> PagerDutyChannel {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test listener should bind");
+        let address = listener
+            .local_addr()
+            .expect("test listener should have an address");
+        let app = Router::new().route("/v2/enqueue", post(move || async move { (status, body) }));
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let mut channel = PagerDutyChannel::new(create_test_config())
+            .expect("test channel construction should succeed");
+        channel.events_url = format!("http://{address}/v2/enqueue");
+        channel
+    }
 
     fn test_details() -> crate::monitor::alerts::AlertDetails {
         crate::monitor::alerts::AlertDetails {
@@ -298,5 +323,39 @@ mod tests {
             change_event["payload"]["custom_details"]["changes"],
             "Renewal: certificate renewed"
         );
+    }
+
+    #[tokio::test]
+    async fn send_alert_handles_success_and_api_error() {
+        let alert =
+            Alert::scan_failure("example.com".to_string(), "connection refused".to_string());
+        let channel = test_channel(StatusCode::ACCEPTED, "").await;
+        channel
+            .send_alert(&alert)
+            .await
+            .expect("successful PagerDuty response should be accepted");
+
+        let channel = test_channel(StatusCode::BAD_REQUEST, "invalid routing key").await;
+        let error = channel
+            .send_alert(&alert)
+            .await
+            .expect_err("PagerDuty API errors should be returned");
+        assert!(error.to_string().contains("invalid routing key"));
+    }
+
+    #[tokio::test]
+    async fn test_connection_handles_success_and_api_error() {
+        let channel = test_channel(StatusCode::OK, "").await;
+        channel
+            .test_connection()
+            .await
+            .expect("successful PagerDuty test response should be accepted");
+
+        let channel = test_channel(StatusCode::UNAUTHORIZED, "").await;
+        let error = channel
+            .test_connection()
+            .await
+            .expect_err("failed PagerDuty test response should be returned");
+        assert!(error.to_string().contains("PagerDuty test failed"));
     }
 }
