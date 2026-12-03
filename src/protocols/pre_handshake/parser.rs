@@ -483,6 +483,18 @@ mod tests {
     }
 
     #[test]
+    fn test_parse_handshake_rejects_server_hello_without_compression_method() {
+        let mut body = 0x0304u16.to_be_bytes().to_vec();
+        body.extend([0xA5; 32]);
+        body.extend_from_slice(&[0x01, 0xA5, 0x13, 0x01]);
+
+        assert_handshake_error(
+            &handshake_record(0x02, &body),
+            "ServerHello truncated before compression",
+        );
+    }
+
+    #[test]
     fn test_parse_handshake_rejects_truncated_certificate_entry_header() {
         assert_handshake_error(
             &handshake_record(0x0b, &[0x00, 0x00, 0x02, 0x00, 0x00]),
