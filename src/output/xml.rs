@@ -565,7 +565,7 @@ mod tests {
 
     #[test]
     fn test_xml_handles_absent_optional_certificate_and_finding_fields() {
-        let results = ScanResults {
+        let mut results = ScanResults {
             certificate_chain: Some(crate::scanner::CertificateAnalysisResult {
                 chain: crate::certificates::parser::CertificateChain {
                     certificates: Vec::new(),
@@ -624,6 +624,23 @@ mod tests {
         assert!(!xml.contains("<indicators>"));
         assert!(xml.contains("<load_balancer_info>"));
         assert!(!xml.contains("<type>AWS ALB</type>"));
+
+        results
+            .certificate_chain
+            .as_mut()
+            .expect("certificate analysis should be present")
+            .revocation = Some(RevocationResult {
+            status: RevocationStatus::Unknown,
+            method: RevocationMethod::OCSP,
+            details: "No stapled response was provided".to_string(),
+            ocsp_stapling: false,
+            ocsp_stapling_details: None,
+            must_staple: false,
+        });
+        let xml =
+            generate_xml_report(&results).expect("revocation without stapling should serialize");
+        assert!(xml.contains("<status>Unknown</status>"));
+        assert!(!xml.contains("<ocsp_stapling_details>"));
     }
 
     #[test]
