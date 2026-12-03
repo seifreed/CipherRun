@@ -404,11 +404,28 @@ mod tests {
             }
 
             if let Some(response) = response {
-                stream
-                    .get_mut()
-                    .write_all(response)
-                    .await
-                    .expect("OCSP response should be writable");
+                if response.starts_with(b"HTTP/1.") {
+                    stream
+                        .get_mut()
+                        .write_all(response)
+                        .await
+                        .expect("OCSP response should be writable");
+                } else {
+                    let headers = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        response.len()
+                    );
+                    stream
+                        .get_mut()
+                        .write_all(headers.as_bytes())
+                        .await
+                        .expect("OCSP response headers should be writable");
+                    stream
+                        .get_mut()
+                        .write_all(response)
+                        .await
+                        .expect("OCSP response body should be writable");
+                }
             }
         });
         let url = Url::parse(&format!("http://{address}/ocsp")).expect("loopback URL should parse");
@@ -825,6 +842,23 @@ mod tests {
             .await
             .expect_err("malformed OCSP response body should fail parsing");
         assert!(error.to_string().contains("Failed to parse OCSP response"));
+        responder.await.expect("responder task should finish");
+    }
+
+    #[tokio::test]
+    async fn test_check_ocsp_with_validated_http_accepts_signed_response() {
+        let checker = RevocationChecker::new(false);
+        let (validated, responder) =
+            local_ocsp_responder(Some(include_bytes!("testdata/ocsp/good-response.der"))).await;
+        let (cert, issuer) = signed_response_certificates();
+
+        assert_eq!(
+            checker
+                .check_ocsp_with_validated_http(&cert, Some(&issuer), validated)
+                .await
+                .expect("valid signed response should be parsed after HTTP delivery"),
+            RevocationStatus::Good
+        );
         responder.await.expect("responder task should finish");
     }
 
