@@ -228,6 +228,60 @@ mod tests {
         assert_eq!(payload["alert"]["type"], "scan_failure");
     }
 
+    #[test]
+    fn test_format_payload_supports_each_alert_type() {
+        let channel = WebhookChannel::new(create_test_config()).unwrap();
+        let details = || crate::monitor::alerts::AlertDetails {
+            certificate_serial: None,
+            certificate_issuer: None,
+            certificate_expiry: None,
+            previous_serial: None,
+            scan_time: chrono::Utc::now(),
+        };
+        let alerts = [
+            Alert::certificate_change("example.com".to_string(), vec![], details()),
+            Alert::expiry_warning("example.com".to_string(), 7, details()),
+            Alert::validation_failure("example.com".to_string(), "invalid".to_string(), details()),
+            Alert::scan_failure("example.com".to_string(), "unreachable".to_string()),
+        ];
+        let expected = [
+            "certificate_change",
+            "expiry_warning",
+            "validation_failure",
+            "scan_failure",
+        ];
+
+        for (alert, expected_type) in alerts.iter().zip(expected) {
+            assert_eq!(
+                channel.format_payload(alert)["alert"]["type"],
+                expected_type
+            );
+        }
+    }
+
+    #[test]
+    fn test_webhook_channel_rejects_invalid_urls_and_header_values() {
+        for url in [
+            "not a URL",
+            "ftp://webhook.example.com/alerts",
+            "https://webhook.example.com:0/alerts",
+            "https://invalid_host/alerts",
+        ] {
+            let mut config = create_test_config();
+            config.url = url.to_string();
+            assert!(
+                WebhookChannel::new(config).is_err(),
+                "URL should be rejected: {url}"
+            );
+        }
+
+        let mut config = create_test_config();
+        config
+            .headers
+            .insert("X-Test".to_string(), "invalid\nvalue".to_string());
+        assert!(WebhookChannel::new(config).is_err());
+    }
+
     #[tokio::test]
     async fn test_send_alert_preserves_error_response_body() {
         let listener = TcpListener::bind("127.0.0.1:0")
