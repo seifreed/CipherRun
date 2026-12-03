@@ -107,6 +107,24 @@ mod tests {
         }
     }
 
+    struct PendingAfterPrefix(bool);
+
+    impl AsyncRead for PendingAfterPrefix {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            buffer: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            if self.0 {
+                Poll::Pending
+            } else {
+                self.0 = true;
+                buffer.put_slice(&[0x80]);
+                Poll::Ready(Ok(()))
+            }
+        }
+    }
+
     #[test]
     fn record_buffer_has_room_for_the_largest_ssl_v2_record() {
         let buffer = record_buffer();
@@ -266,6 +284,17 @@ mod tests {
         tokio::time::advance(Duration::from_secs(3)).await;
 
         assert_eq!(read.await.unwrap().unwrap(), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn partial_read_timeout_returns_received_bytes_without_waiting_for_real_time() {
+        let read = tokio::spawn(async {
+            read_complete_sslv2_record(&mut PendingAfterPrefix(false), &mut [0; 8]).await
+        });
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(3)).await;
+
+        assert_eq!(read.await.unwrap().unwrap(), 1);
     }
 
     #[tokio::test]
