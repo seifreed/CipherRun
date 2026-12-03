@@ -1541,7 +1541,7 @@ fn test_fingerprint_renderers_handle_missing_cdn_and_critical_jarm() {
 
     let jarm = JarmFingerprint {
         hash: "critical-signature".to_string(),
-        raw_responses: vec![],
+        raw_responses: vec!["successful-response".to_string(); 10],
         signature: Some(JarmSignature {
             hash: "critical-signature".to_string(),
             name: "Critical test signature".to_string(),
@@ -1551,6 +1551,83 @@ fn test_fingerprint_renderers_handle_missing_cdn_and_critical_jarm() {
         }),
     };
     formatter.display_jarm_results(&jarm);
+}
+
+#[test]
+fn test_fingerprint_renderers_handle_absent_optional_details() {
+    let args = Args::default();
+    let formatter = ScannerFormatter::new(&args);
+
+    let ja3 = Ja3Fingerprint {
+        ja3_string: "771,4865,0-10,23,0".to_string(),
+        ja3_hash: "deadbeefdeadbeefdeadbeefdeadbeef".to_string(),
+        ssl_version: 771,
+        ciphers: vec![4865],
+        extensions: vec![],
+        curves: vec![],
+        point_formats: vec![],
+    };
+    let ja3_signature = Ja3Signature {
+        name: "benign".to_string(),
+        category: "client".to_string(),
+        description: "known benign fingerprint".to_string(),
+        threat_level: "none".to_string(),
+    };
+    formatter.display_ja3_results(&ja3, Some(&ja3_signature));
+
+    let ja3s = Ja3sFingerprint {
+        ja3s_string: "771,4865,".to_string(),
+        ja3s_hash: "abcabcabcabcabcabcabcabcabcabcab".to_string(),
+        ssl_version: 771,
+        cipher: 4865,
+        extensions: vec![],
+    };
+    let ja3s_signature = Ja3sSignature {
+        name: "server".to_string(),
+        server_type: ServerType::WebServer,
+        description: "known server fingerprint".to_string(),
+        common_ports: vec![],
+        indicators: vec![],
+    };
+    formatter.display_ja3s_results(&ja3s, Some(&ja3s_signature));
+
+    let cdn = CdnDetection {
+        is_cdn: false,
+        cdn_provider: None,
+        confidence: 0.0,
+        indicators: vec![],
+    };
+    formatter.display_cdn_results(Some(&cdn), None);
+    formatter.display_cdn_results(
+        Some(&cdn),
+        Some(&LoadBalancerInfo {
+            detected: true,
+            lb_type: None,
+            sticky_sessions: false,
+            indicators: vec![],
+        }),
+    );
+    formatter.display_cdn_results(
+        None,
+        Some(&LoadBalancerInfo {
+            detected: false,
+            lb_type: None,
+            sticky_sessions: false,
+            indicators: vec![],
+        }),
+    );
+
+    formatter.display_jarm_results(&JarmFingerprint {
+        hash: "no-threat-level".to_string(),
+        raw_responses: vec!["successful-response".to_string(); 10],
+        signature: Some(JarmSignature {
+            hash: "no-threat-level".to_string(),
+            name: "unsigned threat classification".to_string(),
+            server_type: "server".to_string(),
+            description: None,
+            threat_level: None,
+        }),
+    });
 }
 
 #[test]
