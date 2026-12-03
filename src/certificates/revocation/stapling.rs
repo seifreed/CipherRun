@@ -528,6 +528,42 @@ mod tests {
     }
 
     #[test]
+    fn server_hello_extension_parser_rejects_truncated_required_fields() {
+        let mut missing_session_length = vec![0x03, 0x03];
+        missing_session_length.extend_from_slice(&[0; 32]);
+        let mut missing_session = missing_session_length.clone();
+        missing_session.push(1);
+        let mut missing_cipher = missing_session_length.clone();
+        missing_cipher.push(0);
+        let mut missing_compression = missing_cipher.clone();
+        missing_compression.extend_from_slice(&[0x00, 0x9c]);
+        let mut missing_extensions_length = missing_compression.clone();
+        missing_extensions_length.push(0);
+        missing_extensions_length.push(0);
+
+        let cases = [
+            (&[][..], "truncated before version"),
+            (&[0x03, 0x03][..], "truncated before random"),
+            (
+                &missing_session_length,
+                "truncated before session ID length",
+            ),
+            (&missing_session, "truncated before session ID"),
+            (&missing_cipher, "truncated before cipher suite"),
+            (&missing_compression, "truncated before compression"),
+            (
+                &missing_extensions_length,
+                "truncated before extensions length",
+            ),
+        ];
+        for (body, expected) in cases {
+            let error = RevocationChecker::parse_server_hello_extensions(body, 0x0005)
+                .expect_err("incomplete ServerHello fields must be rejected");
+            assert!(error.to_string().contains(expected));
+        }
+    }
+
+    #[test]
     fn ocsp_stapling_parses_valid_status_and_skips_unknown_handshake_messages() {
         let checker = RevocationChecker::new(false);
         let mut record = vec![0x16, 0x03, 0x03, 0x00, 0x0d];
