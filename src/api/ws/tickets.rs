@@ -320,12 +320,15 @@ mod tests {
                 let ticket = claims(&format!("expired-{index}"), now - 1);
                 issued.insert(ticket.nonce.clone(), ticket);
             }
+            let active_ticket = claims("still-active", now + 3600);
+            issued.insert(active_ticket.nonce.clone(), active_ticket);
         }
 
         manager.issue("scan-1", &auth()).await.unwrap();
         {
             let mut issued = manager.issued.lock().await;
-            assert_eq!(issued.len(), 1, "expired tickets should be pruned");
+            assert_eq!(issued.len(), 2, "expired tickets should be pruned");
+            assert!(issued.contains_key("still-active"));
             issued.clear();
             for index in 0..MAX_OUTSTANDING_TICKETS {
                 let ticket = claims(&format!("active-{index}"), now + 3600);
