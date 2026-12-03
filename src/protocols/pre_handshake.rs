@@ -11,10 +11,28 @@ use crate::error::TlsError;
 use crate::utils::network::Target;
 use crate::vulnerabilities::handshake_read;
 use std::time::{Duration, Instant};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncWrite, AsyncWriteExt};
 use tokio::time::timeout;
 
 const PRE_HANDSHAKE_RESPONSE_BUFFER_SIZE: usize = 32 * 1024;
+
+fn checked_response_data(buffer: &[u8], bytes_read: usize) -> Result<&[u8]> {
+    buffer
+        .get(..bytes_read)
+        .ok_or_else(|| TlsError::ParseError {
+            message: "Pre-handshake read length exceeded buffer".to_string(),
+        })
+}
+
+async fn write_client_hello<W: AsyncWrite + Unpin>(
+    stream: &mut W,
+    client_hello: &[u8],
+) -> Result<()> {
+    stream
+        .write_all(client_hello)
+        .await
+        .map_err(|source| TlsError::IoError { source })
+}
 
 /// Pre-handshake scanner for fast certificate retrieval
 pub struct PreHandshakeScanner {
@@ -48,10 +66,7 @@ impl PreHandshakeScanner {
                 .await?;
 
         let client_hello = self.build_client_hello()?;
-        stream
-            .write_all(&client_hello)
-            .await
-            .map_err(|e| TlsError::IoError { source: e })?;
+        write_client_hello(&mut stream, &client_hello).await?;
 
         let mut response_buffer = vec![0u8; PRE_HANDSHAKE_RESPONSE_BUFFER_SIZE];
         let bytes_read = timeout(
@@ -73,12 +88,7 @@ impl PreHandshakeScanner {
             });
         }
 
-        let response_data =
-            response_buffer
-                .get(..bytes_read)
-                .ok_or_else(|| TlsError::ParseError {
-                    message: "Pre-handshake read length exceeded buffer".to_string(),
-                })?;
+        let response_data = checked_response_data(&response_buffer, bytes_read)?;
         let parse_result = self.parse_handshake_response(response_data)?;
 
         drop(stream);
@@ -265,6 +275,25 @@ mod tests {
         assert_eq!(client_hello[1], 0x03);
         assert_eq!(client_hello[2], 0x01);
         assert_eq!(client_hello[5], 0x01);
+    }
+
+    #[test]
+    fn checked_response_data_rejects_lengths_beyond_the_buffer() {
+        let error = checked_response_data(&[0], 2).expect_err("oversized read length must fail");
+
+        assert!(error.to_string().contains("read length exceeded buffer"));
+    }
+
+    #[tokio::test]
+    async fn write_client_hello_preserves_io_errors() {
+        let (mut writer, reader) = tokio::io::duplex(1);
+        drop(reader);
+
+        let error = write_client_hello(&mut writer, &[0; 2])
+            .await
+            .expect_err("closed writer should fail");
+
+        assert!(matches!(error, TlsError::IoError { .. }));
     }
 
     #[test]
