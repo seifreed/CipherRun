@@ -1533,6 +1533,27 @@ fn test_cdn_section_renders_without_panic() {
 }
 
 #[test]
+fn test_fingerprint_renderers_handle_missing_cdn_and_critical_jarm() {
+    let args = Args::default();
+    let formatter = ScannerFormatter::new(&args);
+
+    formatter.display_cdn_results(None, None);
+
+    let jarm = JarmFingerprint {
+        hash: "critical-signature".to_string(),
+        raw_responses: vec![],
+        signature: Some(JarmSignature {
+            hash: "critical-signature".to_string(),
+            name: "Critical test signature".to_string(),
+            server_type: "server".to_string(),
+            description: None,
+            threat_level: Some("critical".to_string()),
+        }),
+    };
+    formatter.display_jarm_results(&jarm);
+}
+
+#[test]
 fn test_cdn_section_renders_sticky_sessions_without_lb_detection() {
     let args = Args::default();
     let formatter = ScannerFormatter::new(&args);
