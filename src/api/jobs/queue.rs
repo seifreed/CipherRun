@@ -1324,4 +1324,41 @@ mod tests {
         assert!(storage.load_job(&expired_id).unwrap().is_none());
         assert!(queue.get_job(&active_id).await.unwrap().is_some());
     }
+
+    #[tokio::test]
+    async fn prune_expired_reports_removed_jobs_and_preserves_recent_and_active_jobs() {
+        let mut queue = InMemoryJobQueue::new(4);
+        let mut expired = ScanJob::new(
+            "expired.example:443".to_string(),
+            ScanOptions::default(),
+            None,
+        );
+        let expired_id = expired.id.clone();
+        expired.mark_failed("expired fixture");
+        expired.completed_at = Some(Utc::now() - chrono::Duration::seconds(61));
+        queue.update_job(&expired).await.unwrap();
+
+        let mut recent = ScanJob::new(
+            "recent.example:443".to_string(),
+            ScanOptions::default(),
+            None,
+        );
+        let recent_id = recent.id.clone();
+        recent.mark_completed(ScanResults::default());
+        queue.update_job(&recent).await.unwrap();
+
+        let mut active = ScanJob::new(
+            "active.example:443".to_string(),
+            ScanOptions::default(),
+            None,
+        );
+        active.mark_queued();
+        let active_id = queue.enqueue(active).await.unwrap();
+        queue.retention = Some(chrono::Duration::seconds(60));
+
+        assert_eq!(queue.prune_expired().await.unwrap(), 1);
+        assert!(queue.get_job(&expired_id).await.unwrap().is_none());
+        assert!(queue.get_job(&recent_id).await.unwrap().is_some());
+        assert!(queue.get_job(&active_id).await.unwrap().is_some());
+    }
 }
