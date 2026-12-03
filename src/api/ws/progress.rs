@@ -634,6 +634,80 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn malformed_client_frames_are_logged_for_global_and_scan_streams() {
+        let (tx, _) = broadcast::channel(8);
+        let state = Arc::new(WsState {
+            progress_tx: tx,
+            ping_interval_seconds: 30,
+        });
+        let (url, shutdown) = start_test_server(state).await;
+        let address = url.strip_prefix("ws://").expect("test URL should use ws");
+        let log_start = TEST_LOGS
+            .get()
+            .expect("test log output should be installed")
+            .lock()
+            .expect("test log buffer should remain available")
+            .len();
+
+        for path in ["/", "/malformed-scan"] {
+            let mut socket = tokio::net::TcpStream::connect(address)
+                .await
+                .expect("websocket TCP connection should open");
+            socket
+                .write_all(
+                    format!(
+                        "GET {path} HTTP/1.1\r\nHost: {address}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .expect("websocket upgrade request should send");
+
+            let mut response = Vec::new();
+            while !response.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                socket
+                    .read_exact(&mut byte)
+                    .await
+                    .expect("websocket upgrade response should arrive");
+                response.push(byte[0]);
+            }
+            assert!(response.starts_with(b"HTTP/1.1 101"));
+
+            // RSV1 is invalid because the server did not negotiate compression.
+            socket
+                .write_all(&[0xC1, 0x80, 0, 0, 0, 0])
+                .await
+                .expect("malformed websocket frame should send");
+            let mut remaining = Vec::new();
+            tokio::time::timeout(Duration::from_secs(2), socket.read_to_end(&mut remaining))
+                .await
+                .expect("server should close after the protocol error")
+                .expect("websocket stream should close cleanly");
+        }
+
+        let logs = TEST_LOGS
+            .get()
+            .expect("test log output should be installed")
+            .lock()
+            .expect("test log buffer should remain available");
+        let events = String::from_utf8_lossy(&logs[log_start..])
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .collect::<Vec<_>>();
+        assert!(events.iter().any(|event| {
+            event["fields"]["event_name"] == "websocket.receive.failed"
+                && event["fields"]["scan_id"] == "malformed-scan"
+        }));
+        assert!(events.iter().any(|event| {
+            event["fields"]["event_name"] == "websocket.receive.failed"
+                && event["fields"]["error_type"] == "websocket_transport"
+        }));
+
+        let _ = shutdown.send(());
+    }
+
+    #[tokio::test]
     async fn test_websocket_sends_periodic_ping_without_progress_messages() {
         let (tx, _) = broadcast::channel(8);
         let state = Arc::new(WsState {

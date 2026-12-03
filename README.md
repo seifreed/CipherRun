@@ -619,6 +619,8 @@ The certificate formatter tests exercise certificate transparency and expiry out
 
 Mass-scan command tests also exercise serial and parallel error reporting and verify that failed per-target results are written to compact and pretty JSON exports.
 
+The latest local all-workspace/all-features/all-targets LLVM coverage run passed and measured 93.476378% line coverage (121,939/130,449). A raw TCP WebSocket integration test sends an invalid compressed-frame flag to both global and scan-specific streams, verifies clean closure, and checks their structured receive-failure events. CI runs this test in its existing workspace coverage job and continues to enforce its evidence-backed 93.47% floor.
+
 Certificate monitor tests verify CT discovery from allowlisted SANs when the certificate has no common name, including normalization of suffix and DNS-name casing and rejection of an IP SAN.
 
 Scan comparison tests exercise vulnerability fetch success and safe database error mapping through the PostgreSQL backend using an isolated temporary schema.
