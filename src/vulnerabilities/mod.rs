@@ -89,9 +89,7 @@ impl VulnerabilityResult {
             .and_then(|value| value.strip_prefix("CWE-"))
         {
             let reference = format!("https://cwe.mitre.org/data/definitions/{cwe}.html");
-            if !references.contains(&reference) {
-                references.push(reference);
-            }
+            references.push(reference);
         }
 
         FindingEvidence {
@@ -336,6 +334,26 @@ mod tests {
                     .contains(&"https://cwe.mitre.org/data/definitions/9999.html".to_string())
             );
         }
+    }
+
+    #[test]
+    fn finding_evidence_adds_unlisted_cwe_reference() {
+        let result = VulnerabilityResult {
+            vuln_type: VulnerabilityType::Heartbleed,
+            vulnerable: false,
+            inconclusive: false,
+            details: "checked by test".to_string(),
+            cve: None,
+            cwe: Some("CWE-424242".to_string()),
+            severity: Severity::Critical,
+        };
+
+        assert!(
+            result
+                .evidence()
+                .references
+                .contains(&"https://cwe.mitre.org/data/definitions/424242.html".to_string())
+        );
     }
 
     #[test]

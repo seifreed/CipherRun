@@ -584,7 +584,7 @@ cargo tree --all-features --target all --locked -e features -i rsa -q
 cargo audit --ignore RUSTSEC-2023-0071
 cargo deny check
 cargo +nightly udeps
-cargo llvm-cov --workspace --all-features --all-targets --locked --fail-under-lines 93.75 --summary-only
+cargo llvm-cov --workspace --all-features --all-targets --locked --fail-under-lines 93.80 --summary-only
 cargo bench
 cargo fuzz list
 cargo fuzz build parsed_input
@@ -1031,3 +1031,7 @@ CT tests also cover an unwrapped SCT-list value and run lookup outcomes with DEB
 CT parser validation now reads fixed-width `u16` fields directly after proving their enclosing ranges are present; unreachable conversion and overflow error paths were removed. Tests cover disabled phone-out, connection failure, and malformed JSON responses. The latest locked full workspace/all-features/all-targets run passes 4,353 main-crate unit tests and measures 93.837231% Rust line coverage (123,441/131,548); `src/certificates/ct.rs` measures 99.24% (649/654). Eleven network/manual tests remain ignored by their annotations.
 
 CT error-path tests now verify `verify` propagates invalid certificate/SCT errors and reports a response over the 16 MiB cap as inconclusive. The latest locked full workspace/all-features/all-targets run passes 4,355 main-crate unit tests and measures 93.838708% Rust line coverage (123,503/131,612); `src/certificates/ct.rs` measures 99.30% (713/718). Its remaining uncovered regions are static `tracing` macro fields and the uninjectable default `reqwest::ClientBuilder::build` error branch. Eleven network/manual tests remain ignored by their annotations.
+
+Vulnerability evidence generation now appends CWE references directly because the configured hint references contain no CWE URLs; this removes an unreachable duplicate-check branch. A regression test verifies the generated CWE link. The locked full workspace/all-features/all-targets LLVM run passes 4,356 main-crate unit tests and measures 93.841642% Rust line coverage (123,520/131,626); `src/vulnerabilities/mod.rs` reaches 100% (223/223). Eleven network/manual tests remain ignored by their annotations.
+
+The Rust workspace CI coverage floor is raised from 93.75% to 93.80%; the latest full local run clears it at 93.841642%. Linux CI must confirm this new floor on the pushed revision before it is treated as platform-validated.
