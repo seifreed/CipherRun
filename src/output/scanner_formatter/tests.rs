@@ -1646,6 +1646,74 @@ fn test_cdn_section_renders_sticky_sessions_without_lb_detection() {
 }
 
 #[test]
+fn test_advanced_header_formatter_covers_disabled_and_hidden_security_details() {
+    let args = Args::default();
+    let formatter = ScannerFormatter::new(&args);
+    let result = HeaderAnalysisResult {
+        headers: std::collections::HashMap::new(),
+        issues: vec![],
+        score: 100,
+        grade: SecurityGrade::A,
+        hsts_analysis: Some(HstsAnalysis {
+            enabled: false,
+            max_age: None,
+            include_subdomains: false,
+            preload: false,
+            details: "Strict-Transport-Security header missing".to_string(),
+            grade: HeaderGrade::F,
+        }),
+        hpkp_analysis: None,
+        cookie_analysis: Some(CookieAnalysis {
+            cookies: vec![CookieInfo {
+                name: "session".to_string(),
+                secure: false,
+                httponly: false,
+                samesite: None,
+                domain: None,
+                path: None,
+                expires: None,
+            }],
+            secure_count: 0,
+            httponly_count: 0,
+            samesite_count: 0,
+            insecure_count: 1,
+            details: "Session cookie lacks security attributes".to_string(),
+            grade: HeaderGrade::F,
+        }),
+        datetime_check: Some(DateTimeCheck {
+            server_date: Some("Wed, 01 Jan 2025 00:00:00 GMT".to_string()),
+            skew_seconds: None,
+            synchronized: false,
+            details: "Server clock differs from local time".to_string(),
+        }),
+        banner_detection: Some(BannerDetection {
+            server: None,
+            powered_by: None,
+            application: None,
+            framework: None,
+            version_exposed: false,
+            details: "Version headers are absent".to_string(),
+            grade: HeaderGrade::A,
+        }),
+        reverse_proxy_detection: Some(ReverseProxyDetection {
+            detected: true,
+            via_header: None,
+            x_forwarded_for: false,
+            x_real_ip: true,
+            x_forwarded_proto: false,
+            proxy_type: None,
+            details: "Reverse proxy header detected".to_string(),
+        }),
+        http_status_code: None,
+        redirect_location: None,
+        redirect_chain: vec![],
+        server_hostname: None,
+    };
+
+    formatter.display_advanced_header_analysis(&result);
+}
+
+#[test]
 fn test_certificate_key_info_lines_includes_rsa_exponent_without_key_size() {
     let cert = CertificateInfo {
         rsa_exponent: Some("e 3".to_string()),
