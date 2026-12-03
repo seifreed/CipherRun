@@ -1361,4 +1361,35 @@ mod tests {
         assert!(queue.get_job(&recent_id).await.unwrap().is_some());
         assert!(queue.get_job(&active_id).await.unwrap().is_some());
     }
+
+    #[tokio::test]
+    async fn options_constructor_without_storage_initializes_and_processes_jobs() {
+        let output = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::INFO)
+            .with_ansi(false)
+            .with_writer(CapturedOutput(output.clone()))
+            .finish();
+        let queue = tracing::subscriber::with_default(subscriber, || {
+            InMemoryJobQueue::with_options(2, None, None)
+        })
+        .expect("an in-memory-only queue should initialize");
+        let mut job = ScanJob::new(
+            "memory-only.example:443".to_string(),
+            ScanOptions::default(),
+            None,
+        );
+        job.mark_queued();
+        let id = queue.enqueue(job).await.expect("job should enqueue");
+
+        assert_eq!(queue.queue_length().await.unwrap(), 1);
+        assert_eq!(queue.dequeue().await.unwrap().unwrap().id, id);
+        let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        let event: serde_json::Value = serde_json::from_str(output.trim()).unwrap();
+        assert_eq!(event["fields"]["event_name"], "scan_jobs.initialized");
+        assert_eq!(event["fields"]["storage_enabled"], false);
+        assert_eq!(event["fields"]["loaded_jobs"], 0);
+        assert_eq!(event["fields"]["outcome"], "ready");
+    }
 }
