@@ -36,6 +36,11 @@ fn parse_x509_der_exact<'a>(der: &'a [u8], context: &str) -> Result<X509Certific
 
 #[cfg(test)]
 pub(crate) fn cert_with_raw_extension_der(oid: &str, contents: &[u8]) -> CertificateInfo {
+    cert_with_raw_extensions_der(&[(oid, contents)])
+}
+
+#[cfg(test)]
+pub(crate) fn cert_with_raw_extensions_der(extensions: &[(&str, &[u8])]) -> CertificateInfo {
     use openssl::asn1::{Asn1Object, Asn1OctetString, Asn1Time};
     use openssl::hash::MessageDigest as OpensslMessageDigest;
     use openssl::pkey::PKey;
@@ -59,10 +64,12 @@ pub(crate) fn cert_with_raw_extension_der(oid: &str, contents: &[u8]) -> Certifi
     builder
         .set_not_after(&Asn1Time::days_from_now(30).unwrap())
         .unwrap();
-    let oid = Asn1Object::from_str(oid).unwrap();
-    let contents = Asn1OctetString::new_from_bytes(contents).unwrap();
-    let extension = X509Extension::new_from_der(&oid, false, &contents).unwrap();
-    builder.append_extension(extension).unwrap();
+    for (oid, contents) in extensions {
+        let oid = Asn1Object::from_str(oid).unwrap();
+        let contents = Asn1OctetString::new_from_bytes(contents).unwrap();
+        let extension = X509Extension::new_from_der(&oid, false, &contents).unwrap();
+        builder.append_extension(extension).unwrap();
+    }
     builder.sign(&pkey, OpensslMessageDigest::sha256()).unwrap();
 
     CertificateInfo {

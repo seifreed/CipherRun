@@ -396,7 +396,9 @@ impl RevocationChecker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::certificates::revocation::cert_with_raw_extension_der;
+    use crate::certificates::revocation::{
+        cert_with_raw_extension_der, cert_with_raw_extensions_der,
+    };
 
     fn server_hello_body(extensions: &[u8]) -> Vec<u8> {
         let mut body = vec![0x03, 0x03];
@@ -735,6 +737,20 @@ mod tests {
         let cert = cert_with_raw_extension_der("1.2.3.4", b"\x05\x00");
 
         assert!(!checker.check_must_staple(&cert).unwrap());
+    }
+
+    #[test]
+    fn test_check_must_staple_rejects_duplicate_tls_feature_extensions() {
+        let checker = RevocationChecker::new(false);
+        let cert = cert_with_raw_extensions_der(&[
+            ("1.3.6.1.5.5.7.1.24", b"\x30\x03\x02\x01\x05"),
+            ("1.3.6.1.5.5.7.1.24", b"\x30\x03\x02\x01\x0a"),
+        ]);
+
+        let error = checker
+            .check_must_staple(&cert)
+            .expect_err("duplicate TLS Feature extensions must be rejected");
+        assert!(error.to_string().contains("TLS Feature extension"));
     }
 
     #[test]
