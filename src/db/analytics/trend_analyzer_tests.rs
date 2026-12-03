@@ -80,6 +80,9 @@ fn test_calculate_usize_median_even() {
     let mut values = vec![1usize, 4usize];
     let median = TrendAnalyzer::calculate_usize_median(&mut values);
     assert_eq!(median, 2);
+
+    let mut odd_values = vec![9usize, 3, 5];
+    assert_eq!(TrendAnalyzer::calculate_usize_median(&mut odd_values), 5);
 }
 
 #[test]
@@ -195,6 +198,12 @@ fn test_strong_cipher_trend_direction_higher_is_better() {
     assert_eq!(
         TrendAnalyzer::determine_usize_trend_direction_higher_is_better(&decreasing),
         TrendDirection::Degrading
+    );
+
+    let stable = vec![(base, 5usize), (base + Duration::minutes(1), 5usize)];
+    assert_eq!(
+        TrendAnalyzer::determine_usize_trend_direction_higher_is_better(&stable),
+        TrendDirection::Stable
     );
 }
 

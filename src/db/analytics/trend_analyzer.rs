@@ -156,11 +156,7 @@ impl TrendAnalyzer {
                 report.push_str("\nSeverity Distribution:\n");
                 let mut severity_distribution: Vec<_> =
                     vuln_trend.severity_distribution.iter().collect();
-                severity_distribution.sort_by(|(severity_a, _), (severity_b, _)| {
-                    severity_sort_rank(severity_a)
-                        .cmp(&severity_sort_rank(severity_b))
-                        .then_with(|| severity_a.cmp(severity_b))
-                });
+                severity_distribution.sort_by_key(|(severity, _)| severity_sort_rank(severity));
                 for (severity, count) in severity_distribution {
                     report.push_str(&format!("  {}: {}\n", severity, count));
                 }
@@ -241,11 +237,11 @@ impl TrendAnalyzer {
         values.sort_unstable();
         let mid = values.len() / 2;
         if values.len().is_multiple_of(2) {
-            let lower = values.get(mid - 1).copied().unwrap_or_default() as u16;
-            let upper = values.get(mid).copied().unwrap_or_default() as u16;
-            u8::try_from((lower + upper) / 2).unwrap_or(u8::MAX)
+            let lower = values[mid - 1] as u16;
+            let upper = values[mid] as u16;
+            ((lower + upper) / 2) as u8
         } else {
-            values.get(mid).copied().unwrap_or_default()
+            values[mid]
         }
     }
 
@@ -256,11 +252,11 @@ impl TrendAnalyzer {
         values.sort_unstable();
         let mid = values.len() / 2;
         if values.len().is_multiple_of(2) {
-            let lower = values.get(mid - 1).copied().unwrap_or_default() as u128;
-            let upper = values.get(mid).copied().unwrap_or_default() as u128;
+            let lower = values[mid - 1] as u128;
+            let upper = values[mid] as u128;
             ((lower + upper) / 2) as usize
         } else {
-            values.get(mid).copied().unwrap_or_default()
+            values[mid]
         }
     }
 
@@ -304,9 +300,6 @@ impl TrendAnalyzer {
 
         let numerator = n * sum_xy - sum_x * sum_y;
         let denominator = n * sum_x2 - sum_x * sum_x;
-        if denominator == 0.0 || !denominator.is_finite() {
-            return TrendDirection::Stable;
-        }
         let slope = numerator / denominator;
 
         if slope > 0.5 {
@@ -344,9 +337,6 @@ impl TrendAnalyzer {
 
         let numerator = n * sum_xy - sum_x * sum_y;
         let denominator = n * sum_x2 - sum_x * sum_x;
-        if denominator == 0.0 || !denominator.is_finite() {
-            return None;
-        }
         Some(numerator / denominator)
     }
 
@@ -411,21 +401,15 @@ impl TrendAnalyzer {
 
         let numerator = n * sum_xy - sum_x * sum_y;
         let denominator = n * sum_x2 - sum_x * sum_x;
-        if denominator == 0.0 || !denominator.is_finite() {
-            return None;
-        }
         let slope = numerator / denominator;
         let intercept = (sum_y - slope * sum_x) / n;
 
         // Forecast next point
         let next_x = data_points.len() as f64;
         let forecast = slope * next_x + intercept;
-        if !forecast.is_finite() {
-            return None;
-        }
 
         let forecast = forecast.clamp(0.0, 100.0).round();
-        (0..=100).find(|value| f64::from(*value) >= forecast)
+        Some(forecast as u8)
     }
 
     // Database helper methods
