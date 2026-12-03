@@ -10,6 +10,33 @@ fn test_cutoff_days_ago_rejects_invalid_days() {
     assert!(cutoff_days_ago(0).is_err());
     assert!(cutoff_days_ago(-1).is_err());
     assert!(cutoff_days_ago(i64::MAX).is_err());
+    assert!(cutoff_days_ago(100_000_000).is_err());
+}
+
+#[test]
+fn trend_statistics_return_neutral_values_for_empty_and_single_point_inputs() {
+    assert_eq!(TrendAnalyzer::calculate_mean(&[]), 0.0);
+    assert_eq!(TrendAnalyzer::calculate_median(&mut []), 0);
+    assert_eq!(TrendAnalyzer::calculate_usize_median(&mut []), 0);
+    assert_eq!(TrendAnalyzer::calculate_std_dev(&[], 0.0), 0.0);
+    assert_eq!(TrendAnalyzer::calculate_std_dev(&[42], 42.0), 0.0);
+
+    let one_rating = [(Utc::now(), 42)];
+    let one_count = [(Utc::now(), 42usize)];
+    assert_eq!(
+        TrendAnalyzer::determine_trend_direction(&one_rating),
+        TrendDirection::Stable
+    );
+    assert_eq!(
+        TrendAnalyzer::determine_usize_trend_direction(&one_count),
+        TrendDirection::Stable
+    );
+    assert_eq!(
+        TrendAnalyzer::determine_usize_trend_direction_higher_is_better(&one_count),
+        TrendDirection::Stable
+    );
+    assert_eq!(TrendAnalyzer::forecast_linear(&[]), None);
+    assert_eq!(TrendAnalyzer::forecast_linear(&one_rating), None);
 }
 
 #[test]

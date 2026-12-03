@@ -1009,3 +1009,5 @@ Queue progress also has a deterministic assertion for the successful ETA calcula
 The Python SDK coverage gate also passes locally on Python 3.15.2: 110 tests cover all 3,574 measured statements at 100%. Rust workspace coverage remains a separate 93.755093% measurement; both gates are enforced independently in CI.
 
 Trend analyzer detail lookups now have SQLite-backed tests for reading vulnerability, protocol, and cipher rows and for reporting missing-table query failures through each helper's error mapping. The full locked all-workspace/all-features/all-targets LLVM run passes all 4,346 main-crate tests at 93.755093% (123,107/131,307); `src/db/analytics/trend_analyzer.rs` measures 85.16% (241/283). Eleven network-dependent or manual tests remain ignored by their annotations.
+
+Trend statistics now verify neutral results for empty and single-point inputs, including the date-range overflow path for large but representable day counts. Both focused tests pass; the full-workspace coverage report will be refreshed after this addition.
