@@ -523,4 +523,123 @@ mod tests {
 
         assert!(format!("{err}").contains("exceeded"));
     }
+
+    async fn negotiate_response(config: &TextProtocolConfig, response: &[u8]) -> Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let addr = listener.local_addr().expect("listener should have addr");
+        let response = response.to_vec();
+        tokio::spawn(async move {
+            if let Ok((mut stream, _)) = listener.accept().await {
+                stream
+                    .write_all(&response)
+                    .await
+                    .expect("test server should write response");
+            }
+        });
+        let mut stream = TcpStream::connect(addr)
+            .await
+            .expect("test client should connect");
+        negotiate(config, "localhost", &mut stream).await
+    }
+
+    #[tokio::test]
+    async fn negotiation_rejects_invalid_greetings_capabilities_and_starttls_responses() {
+        let cases = [
+            (
+                TextProtocolConfig {
+                    protocol_name: "SMTP",
+                    protocol: StarttlsProtocol::SMTP,
+                    greeting: GreetingStyle::StatusCode(220),
+                    capability: None,
+                    starttls_command: b"STARTTLS\r\n",
+                    success: SuccessCheck::StatusCode(220),
+                },
+                &b"554 unavailable\r\n"[..],
+            ),
+            (
+                TextProtocolConfig {
+                    protocol_name: "NNTP",
+                    protocol: StarttlsProtocol::NNTP,
+                    greeting: GreetingStyle::StatusCodes(&[200, 201]),
+                    capability: None,
+                    starttls_command: b"STARTTLS\r\n",
+                    success: SuccessCheck::Prefix("382"),
+                },
+                &b"201 ready\r\n382 go\r\n"[..],
+            ),
+            (
+                TextProtocolConfig {
+                    protocol_name: "FTP",
+                    protocol: StarttlsProtocol::FTP,
+                    greeting: GreetingStyle::MultilineStatus(220),
+                    capability: None,
+                    starttls_command: b"AUTH TLS\r\n",
+                    success: SuccessCheck::StatusCode(234),
+                },
+                &b"221-closed\r\n221 bye\r\n"[..],
+            ),
+            (
+                TextProtocolConfig {
+                    protocol_name: "POP3",
+                    protocol: StarttlsProtocol::POP3,
+                    greeting: GreetingStyle::Prefix("+OK"),
+                    capability: Some(CapabilityConfig {
+                        command: CapabilityCommand::Static(b"CAPA\r\n"),
+                        starttls_marker: "STLS",
+                        response_style: CapabilityResponseStyle::DotTerminated {
+                            first_line_prefix: Some("+OK"),
+                            first_line_status: None,
+                        },
+                    }),
+                    starttls_command: b"STLS\r\n",
+                    success: SuccessCheck::Prefix("+OK"),
+                },
+                &b"+OK ready\r\n-ERR denied\r\n"[..],
+            ),
+            (
+                TextProtocolConfig {
+                    protocol_name: "SMTP",
+                    protocol: StarttlsProtocol::SMTP,
+                    greeting: GreetingStyle::StatusCode(220),
+                    capability: Some(CapabilityConfig {
+                        command: CapabilityCommand::WithHostname("EHLO {}\r\n"),
+                        starttls_marker: "STARTTLS",
+                        response_style: CapabilityResponseStyle::MultiLineStatus { code: 250 },
+                    }),
+                    starttls_command: b"STARTTLS\r\n",
+                    success: SuccessCheck::StatusCode(220),
+                },
+                &b"220 ready\r\n550 rejected\r\n"[..],
+            ),
+            (
+                TextProtocolConfig {
+                    protocol_name: "SIEVE",
+                    protocol: StarttlsProtocol::SIEVE,
+                    greeting: GreetingStyle::None,
+                    capability: Some(CapabilityConfig {
+                        command: CapabilityCommand::None,
+                        starttls_marker: "STARTTLS",
+                        response_style: CapabilityResponseStyle::UntilPrefix("OK"),
+                    }),
+                    starttls_command: b"STARTTLS\r\n",
+                    success: SuccessCheck::StatusCode(220),
+                },
+                &b"IMPLEMENTATION sample\r\nSASL PLAIN\r\nSTARTTLS\r\nOK ready\r\n221 denied\r\n"[..],
+            ),
+        ];
+
+        for (index, (config, response)) in cases.iter().enumerate() {
+            let result = negotiate_response(config, response).await;
+            if index == 1 {
+                assert!(
+                    result.is_ok(),
+                    "valid status-code negotiation failed: {result:?}"
+                );
+            } else {
+                assert!(result.is_err(), "invalid response {index} was accepted");
+            }
+        }
+    }
 }
