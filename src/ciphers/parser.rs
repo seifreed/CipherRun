@@ -266,8 +266,8 @@ impl CipherComparisonFormatter {
         output.push('\n');
 
         // Sort protocols
-        let mut protocols: Vec<_> = summaries.keys().collect();
-        protocols.sort_by_key(|p| match p {
+        let mut protocols: Vec<_> = summaries.iter().collect();
+        protocols.sort_by_key(|(protocol, _)| match protocol {
             Protocol::SSLv2 => 0,
             Protocol::SSLv3 => 1,
             Protocol::TLS10 => 2,
@@ -277,24 +277,22 @@ impl CipherComparisonFormatter {
             Protocol::QUIC => 6,
         });
 
-        for protocol in protocols {
-            if let Some(summary) = summaries.get(protocol) {
-                let proto_str = if colorize {
-                    protocol.to_string().cyan().to_string()
-                } else {
-                    protocol.to_string()
-                };
+        for (protocol, summary) in protocols {
+            let proto_str = if colorize {
+                protocol.to_string().cyan().to_string()
+            } else {
+                protocol.to_string()
+            };
 
-                output.push_str(&format!(
-                    "{:<10} {:>8} {:>8} {:>8} {:>8} {:>8}\n",
-                    proto_str,
-                    summary.counts.total,
-                    summary.counts.null_ciphers,
-                    summary.counts.export_ciphers,
-                    summary.counts.forward_secrecy,
-                    summary.counts.aead
-                ));
-            }
+            output.push_str(&format!(
+                "{:<10} {:>8} {:>8} {:>8} {:>8} {:>8}\n",
+                proto_str,
+                summary.counts.total,
+                summary.counts.null_ciphers,
+                summary.counts.export_ciphers,
+                summary.counts.forward_secrecy,
+                summary.counts.aead
+            ));
         }
 
         output
@@ -411,6 +409,23 @@ mod tests {
         assert!(colored.contains("TLS 1.2"));
         assert!(colored.contains("FS"));
         assert!(colored.contains("AEAD"));
+    }
+
+    #[test]
+    fn format_list_omits_marker_section_when_cipher_has_no_markers() {
+        let mut cipher = tls12_aes128_gcm_cipher();
+        cipher.openssl_name = "AES128-CBC-SHA256".to_string();
+        cipher.iana_name = "TLS_RSA_WITH_AES_128_CBC_SHA256".to_string();
+        cipher.key_exchange = "RSA".to_string();
+        cipher.encryption = "AES128-CBC".to_string();
+        cipher.mac = "SHA256".to_string();
+
+        let output = CipherListFormatter::format_list(&[cipher], Protocol::TLS12, false);
+
+        assert!(output.contains("AES128-CBC-SHA256"));
+        assert!(!output.contains(" FS"));
+        assert!(!output.contains(" AEAD"));
+        assert!(!output.contains(" EXPORT"));
     }
 
     #[test]
@@ -562,6 +577,11 @@ mod tests {
         ] {
             assert!(output.contains(section), "missing {section} in {output}");
         }
+
+        summary.server_ordered = true;
+        let output = summary.to_string();
+        assert!(output.contains("Server Cipher Order: YES"));
+        assert!(!output.contains("Preferred Cipher:"));
     }
 
     #[test]
