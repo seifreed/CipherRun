@@ -539,6 +539,21 @@ mod tests {
     }
 
     #[test]
+    fn test_parse_certificate_collects_dns_sans_and_ignores_ip_sans() {
+        let der = cert_with_raw_extension_der(
+            "2.5.29.17",
+            &[
+                0x30, 0x13, 0x82, 0x0b, b'f', b'o', b'o', b'.', b'e', b'x', b'a', b'm', b'p', b'l',
+                b'e', 0x87, 0x04, 127, 0, 0, 1,
+            ],
+        );
+
+        let certificate = test_scanner().parse_certificate(&der).unwrap();
+
+        assert_eq!(certificate.san, vec!["foo.example"]);
+    }
+
+    #[test]
     fn test_parse_handshake_rejects_certificate_list_beyond_message() {
         let record = handshake_record(0x0b, &[0x00, 0x00, 0x01]);
 
