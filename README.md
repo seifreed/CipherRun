@@ -1008,4 +1008,4 @@ Queue progress also has a deterministic assertion for the successful ETA calcula
 
 The Python SDK coverage gate also passes locally on Python 3.15.2: 110 tests cover all 3,574 measured statements at 100%. Rust workspace coverage remains a separate 93.751285% measurement; both gates are enforced independently in CI.
 
-Trend analyzer detail lookups now have a SQLite-backed test that inserts and reads vulnerability, protocol, and cipher rows through their dedicated query methods. The focused test passes; full-workspace coverage measurement for this addition is pending.
+Trend analyzer detail lookups now have SQLite-backed tests for reading vulnerability, protocol, and cipher rows and for reporting missing-table query failures through each helper's error mapping. Both focused tests pass; full-workspace coverage measurement for this addition is pending.

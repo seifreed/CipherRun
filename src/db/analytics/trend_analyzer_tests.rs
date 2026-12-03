@@ -312,3 +312,30 @@ async fn trend_detail_queries_read_all_scan_data_tables() {
     assert_eq!(analyzer.get_protocols(scan_id).await.unwrap().len(), 1);
     assert_eq!(analyzer.get_ciphers(scan_id).await.unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn trend_detail_queries_report_missing_table_errors() {
+    let db = setup_db("trend-missing-detail-tables").await;
+    let analyzer = TrendAnalyzer::new(db.clone());
+    let crate::db::DatabasePool::Sqlite(pool) = db.pool() else {
+        panic!("test database should use SQLite");
+    };
+
+    sqlx::query("DROP TABLE vulnerabilities")
+        .execute(pool)
+        .await
+        .unwrap();
+    assert!(analyzer.get_vulnerabilities(1).await.is_err());
+
+    sqlx::query("DROP TABLE protocols")
+        .execute(pool)
+        .await
+        .unwrap();
+    assert!(analyzer.get_protocols(1).await.is_err());
+
+    sqlx::query("DROP TABLE cipher_suites")
+        .execute(pool)
+        .await
+        .unwrap();
+    assert!(analyzer.get_ciphers(1).await.is_err());
+}
