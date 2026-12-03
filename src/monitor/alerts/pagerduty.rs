@@ -183,9 +183,12 @@ mod tests {
     use super::*;
     use crate::monitor::detector::{ChangeEvent, ChangeType};
     use axum::{Router, http::StatusCode, routing::post};
-    use tokio::net::TcpListener;
+    use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle};
 
-    async fn test_channel(status: StatusCode, body: &'static str) -> PagerDutyChannel {
+    async fn test_channel(
+        status: StatusCode,
+        body: &'static str,
+    ) -> (PagerDutyChannel, oneshot::Sender<()>, JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .expect("test listener should bind");
@@ -193,14 +196,19 @@ mod tests {
             .local_addr()
             .expect("test listener should have an address");
         let app = Router::new().route("/v2/enqueue", post(move || async move { (status, body) }));
-        tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
+        let (shutdown_tx, shutdown_rx) = oneshot::channel();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app)
+                .with_graceful_shutdown(async move {
+                    let _ = shutdown_rx.await;
+                })
+                .await;
         });
 
         let mut channel = PagerDutyChannel::new(create_test_config())
             .expect("test channel construction should succeed");
         channel.events_url = format!("http://{address}/v2/enqueue");
-        channel
+        (channel, shutdown_tx, server)
     }
 
     fn test_details() -> crate::monitor::alerts::AlertDetails {
@@ -328,33 +336,42 @@ mod tests {
     async fn send_alert_handles_success_and_api_error() {
         let alert =
             Alert::scan_failure("example.com".to_string(), "connection refused".to_string());
-        let channel = test_channel(StatusCode::ACCEPTED, "").await;
+        let (channel, shutdown, server) = test_channel(StatusCode::ACCEPTED, "").await;
         channel
             .send_alert(&alert)
             .await
             .expect("successful PagerDuty response should be accepted");
+        let _ = shutdown.send(());
+        server.await.expect("test server should shut down");
 
-        let channel = test_channel(StatusCode::BAD_REQUEST, "invalid routing key").await;
+        let (channel, shutdown, server) =
+            test_channel(StatusCode::BAD_REQUEST, "invalid routing key").await;
         let error = channel
             .send_alert(&alert)
             .await
             .expect_err("PagerDuty API errors should be returned");
         assert!(error.to_string().contains("invalid routing key"));
+        let _ = shutdown.send(());
+        server.await.expect("test server should shut down");
     }
 
     #[tokio::test]
     async fn test_connection_handles_success_and_api_error() {
-        let channel = test_channel(StatusCode::OK, "").await;
+        let (channel, shutdown, server) = test_channel(StatusCode::OK, "").await;
         channel
             .test_connection()
             .await
             .expect("successful PagerDuty test response should be accepted");
+        let _ = shutdown.send(());
+        server.await.expect("test server should shut down");
 
-        let channel = test_channel(StatusCode::UNAUTHORIZED, "").await;
+        let (channel, shutdown, server) = test_channel(StatusCode::UNAUTHORIZED, "").await;
         let error = channel
             .test_connection()
             .await
             .expect_err("failed PagerDuty test response should be returned");
         assert!(error.to_string().contains("PagerDuty test failed"));
+        let _ = shutdown.send(());
+        server.await.expect("test server should shut down");
     }
 }
