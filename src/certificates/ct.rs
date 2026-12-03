@@ -526,6 +526,19 @@ mod tests {
     }
 
     #[test]
+    fn test_count_scts_in_extension_value_accepts_unwrapped_sct_list() {
+        let verifier = CtVerifier::new(false);
+        let unwrapped_sct_list = [0x00, 0x04, 0x00, 0x02, 0xaa, 0xbb];
+
+        assert_eq!(
+            verifier
+                .count_scts_in_extension_value(&unwrapped_sct_list)
+                .expect("an unwrapped SCT list should be accepted"),
+            1
+        );
+    }
+
+    #[test]
     fn test_count_scts_in_extension_value_rejects_malformed_inputs() {
         let verifier = CtVerifier::new(false);
         for (ext_value, expected) in [
@@ -761,41 +774,54 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn test_verify_reports_ct_lookup_outcomes_from_local_http_responses() {
-        let verifier = CtVerifier::new(true);
-        let certificate = rcgen::generate_simple_self_signed(["example.com".to_string()])
-            .expect("test certificate should generate");
-        let cert = CertificateInfo {
-            fingerprint_sha256: Some("aa:bb".to_string()),
-            ..cert_info_with_der(certificate.cert.der().as_ref().to_vec())
-        };
+    #[test]
+    fn test_verify_reports_ct_lookup_outcomes_from_local_http_responses() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime should build");
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(std::io::sink)
+            .finish();
 
-        for (status, body, expected_detail, inconclusive) in [
-            (
-                200,
-                b"[{\"id\":1}]".as_slice(),
-                "found in public CT logs",
-                false,
-            ),
-            (200, b"[]".as_slice(), "NOT found in public CT logs", false),
-            (200, b"{}".as_slice(), "CT log lookup inconclusive", true),
-            (503, b"[]".as_slice(), "CT log lookup inconclusive", true),
-        ] {
-            let endpoint = mock_ct_endpoint(status, body).await;
-            let result = verifier
-                .verify_with_ct_log_endpoint(&cert, &endpoint)
-                .await
-                .expect("external lookup failures are reported as inconclusive results");
-            assert_eq!(result.log_lookup_inconclusive, inconclusive);
-            assert!(
-                result
-                    .details
-                    .iter()
-                    .any(|detail| detail.contains(expected_detail)),
-                "unexpected CT details: {:?}",
-                result.details
-            );
-        }
+        tracing::subscriber::with_default(subscriber, || {
+            runtime.block_on(async {
+                let verifier = CtVerifier::new(true);
+                let certificate = rcgen::generate_simple_self_signed(["example.com".to_string()])
+                    .expect("test certificate should generate");
+                let cert = CertificateInfo {
+                    fingerprint_sha256: Some("aa:bb".to_string()),
+                    ..cert_info_with_der(certificate.cert.der().as_ref().to_vec())
+                };
+
+                for (status, body, expected_detail, inconclusive) in [
+                    (
+                        200,
+                        b"[{\"id\":1}]".as_slice(),
+                        "found in public CT logs",
+                        false,
+                    ),
+                    (200, b"[]".as_slice(), "NOT found in public CT logs", false),
+                    (200, b"{}".as_slice(), "CT log lookup inconclusive", true),
+                    (503, b"[]".as_slice(), "CT log lookup inconclusive", true),
+                ] {
+                    let endpoint = mock_ct_endpoint(status, body).await;
+                    let result = verifier
+                        .verify_with_ct_log_endpoint(&cert, &endpoint)
+                        .await
+                        .expect("external lookup failures are reported as inconclusive results");
+                    assert_eq!(result.log_lookup_inconclusive, inconclusive);
+                    assert!(
+                        result
+                            .details
+                            .iter()
+                            .any(|detail| detail.contains(expected_detail)),
+                        "unexpected CT details: {:?}",
+                        result.details
+                    );
+                }
+            });
+        });
     }
 }
