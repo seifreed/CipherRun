@@ -564,6 +564,69 @@ mod tests {
     }
 
     #[test]
+    fn test_xml_handles_absent_optional_certificate_and_finding_fields() {
+        let results = ScanResults {
+            certificate_chain: Some(crate::scanner::CertificateAnalysisResult {
+                chain: crate::certificates::parser::CertificateChain {
+                    certificates: Vec::new(),
+                    chain_length: 0,
+                    chain_size_bytes: 0,
+                },
+                validation: crate::certificates::validator::ValidationResult {
+                    valid: false,
+                    issues: Vec::new(),
+                    trust_chain_valid: false,
+                    hostname_match: false,
+                    not_expired: false,
+                    signature_valid: false,
+                    trusted_ca: None,
+                    platform_trust: None,
+                },
+                revocation: None,
+            }),
+            vulnerabilities: vec![VulnerabilityResult {
+                vuln_type: VulnerabilityType::Heartbleed,
+                vulnerable: false,
+                inconclusive: true,
+                details: "not tested".to_string(),
+                cve: None,
+                cwe: None,
+                severity: Severity::High,
+            }],
+            advanced: Some(crate::scanner::AdvancedResults {
+                cdn_detection: Some(CdnDetection {
+                    is_cdn: false,
+                    cdn_provider: None,
+                    confidence: 0.0,
+                    indicators: Vec::new(),
+                }),
+                load_balancer_info: Some(LoadBalancerInfo {
+                    detected: false,
+                    lb_type: None,
+                    sticky_sessions: false,
+                    indicators: Vec::new(),
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+
+        let xml = generate_xml_report(&results).expect("optional fields should serialize");
+
+        assert!(xml.contains("<certificate>"));
+        assert!(xml.contains("<valid>false</valid>"));
+        assert!(!xml.contains("<subject>"));
+        assert!(!xml.contains("<revocation>"));
+        assert!(xml.contains("<finding_id>"));
+        assert!(!xml.contains("<cve>"));
+        assert!(xml.contains("<cdn_detection>"));
+        assert!(!xml.contains("<provider>"));
+        assert!(!xml.contains("<indicators>"));
+        assert!(xml.contains("<load_balancer_info>"));
+        assert!(!xml.contains("<type>AWS ALB</type>"));
+    }
+
+    #[test]
     fn test_xml_escape_quotes() {
         let escaped = escape_xml("a\"b'c");
         assert!(escaped.contains("&quot;"));
