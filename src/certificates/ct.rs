@@ -390,6 +390,7 @@ pub struct CtPolicyCompliance {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::certificates::revocation::cert_with_raw_extension_der;
 
     fn cert_info_with_der(der_bytes: Vec<u8>) -> CertificateInfo {
         CertificateInfo {
@@ -537,6 +538,45 @@ mod tests {
         assert_eq!(result.sct_count, 0);
         assert!(!result.compliant);
         assert!(!result.log_lookup_inconclusive);
+    }
+
+    #[tokio::test]
+    async fn test_verify_embedded_scts_reports_count_and_compliance() {
+        let verifier = CtVerifier::new(false);
+        for (extension_value, expected_count, expected_compliance) in [
+            (
+                &[0x04, 0x06, 0x00, 0x04, 0x00, 0x02, 0xaa, 0xbb][..],
+                1,
+                false,
+            ),
+            (
+                &[
+                    0x04, 0x0a, 0x00, 0x08, 0x00, 0x02, 0xaa, 0xbb, 0x00, 0x02, 0xcc, 0xdd,
+                ][..],
+                2,
+                true,
+            ),
+        ] {
+            let cert = cert_with_raw_extension_der("1.3.6.1.4.1.11129.2.4.2", extension_value);
+            let result = verifier
+                .verify(&cert)
+                .await
+                .expect("certificate with a valid SCT extension should verify");
+
+            assert!(result.has_sct);
+            assert_eq!(result.sct_count, expected_count);
+            assert_eq!(result.compliant, expected_compliance);
+            assert!(matches!(
+                result.sct_sources.as_slice(),
+                [SctSource::X509Extension]
+            ));
+            assert!(
+                result
+                    .details
+                    .iter()
+                    .any(|detail| detail.contains("SCT(s)"))
+            );
+        }
     }
 
     #[test]
