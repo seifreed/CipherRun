@@ -584,7 +584,7 @@ cargo tree --all-features --target all --locked -e features -i rsa -q
 cargo audit --ignore RUSTSEC-2023-0071
 cargo deny check
 cargo +nightly udeps
-cargo llvm-cov --workspace --all-features --all-targets --locked --fail-under-lines 93.40 --summary-only
+cargo llvm-cov --workspace --all-features --all-targets --locked --fail-under-lines 93.42 --summary-only
 cargo bench
 cargo fuzz list
 cargo fuzz build parsed_input
@@ -927,3 +927,5 @@ Cipher comparison coverage now checks sorted output across SSLv2, SSLv3, TLS 1.0
 Cipher formatter tests now cover colorized cipher-list and detailed output, including FS and AEAD markers. The full locked all-workspace/all-features/all-targets run passes with 4,304 main-crate tests (4,293 passed, 11 ignored) and 18 CLI integration tests at 93.451317% workspace line coverage (121,768/130,301); `src/ciphers/parser.rs` measures 98.80% (412/417).
 
 Cipher summary formatting now has regression coverage for failures writing its Forward Secrecy and AEAD fields. The full locked all-workspace/all-features/all-targets run passes with 4,305 main-crate tests (4,294 passed, 11 ignored) and 18 CLI integration tests at 93.453756% workspace line coverage (121,788/130,319); `src/ciphers/parser.rs` measures 99.31% (432/435), with its three missed line locations limited to closing braces.
+
+Linux CI run `46999511581` measured 93.427626% Rust workspace line coverage (121,739/130,303) for commit `9370bdd8`; its Ubuntu/PostgreSQL test and coverage job passed. Based on that artifact, the CI minimum is raised to 93.42%. The latest local full-workspace run measures 93.453756% (121,788/130,319); CI run `47005031622` for current `main` is queued and will verify the updated floor and commit.
