@@ -1182,7 +1182,7 @@ mod legacy_probe_tests {
     }
 
     #[tokio::test]
-    async fn tls12_openssl_probe_accepts_a_local_tls_server() {
+    async fn tls12_protocol_probe_runs_feature_detection_against_local_tls_server() {
         crate::utils::insecure_tls::ensure_ring_provider();
         let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
             .expect("test certificate should be generated");
@@ -1201,25 +1201,24 @@ mod legacy_probe_tests {
             .local_addr()
             .expect("test TLS listener should have an address");
         let server = tokio::spawn(async move {
-            let (stream, _) = listener
-                .accept()
-                .await
-                .expect("test TLS server should accept");
-            acceptor
-                .accept(stream)
-                .await
-                .expect("TLS 1.2 probe handshake should succeed");
+            for _ in 0..5 {
+                let (stream, _) = listener
+                    .accept()
+                    .await
+                    .expect("test TLS server should accept");
+                let _ = acceptor.accept(stream).await;
+            }
         });
         let tester = ProtocolTester::new(example_target_for_addr(addr))
             .with_connect_timeout(Duration::from_secs(1))
             .with_read_timeout(Duration::from_secs(1));
 
-        assert_eq!(
+        assert!(
             tester
-                .test_tls12_with_openssl_on_ip(addr)
+                .test_protocol(Protocol::TLS12)
                 .await
-                .expect("successful TLS 1.2 handshake should be supported"),
-            ProtocolProbeOutcome::Supported
+                .expect("successful TLS 1.2 protocol probe should be classified")
+                .supported
         );
         server.await.expect("test TLS server should finish");
     }
