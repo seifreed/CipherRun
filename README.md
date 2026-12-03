@@ -591,7 +591,7 @@ cargo fuzz build parsed_input
 cargo outdated
 ```
 
-Linux CI installs `cargo-audit`, `cargo-deny`, and `cargo-semver-checks` from checksummed release binaries through a SHA-pinned action, avoiding repeated source builds.
+Linux CI installs `cargo-audit`, `cargo-deny`, and `cargo-semver-checks` from checksummed release binaries through a SHA-pinned action, avoiding repeated source builds. Shared contract checks compare the source content while allowing the core crate's crate-root-only nightly coverage feature attribute.
 
 CI measures line coverage across every Rust workspace crate, feature, and target using `cargo-llvm-cov` 0.9.2. Its 14-day coverage artifact includes JSON and LCOV data plus a text report with uncovered source-line locations.
 
