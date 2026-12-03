@@ -606,6 +606,18 @@ mod tests {
             .expect("OCSP response should serialize")
     }
 
+    fn signed_response_certificates() -> (CertificateInfo, CertificateInfo) {
+        let issuer = CertificateInfo {
+            der_bytes: include_bytes!("testdata/ocsp/issuer.der").to_vec(),
+            ..Default::default()
+        };
+        let cert = CertificateInfo {
+            der_bytes: include_bytes!("testdata/ocsp/leaf.der").to_vec(),
+            ..Default::default()
+        };
+        (cert, issuer)
+    }
+
     #[test]
     fn test_parse_ocsp_response_rejects_responder_error_statuses() {
         let checker = RevocationChecker::new(false);
@@ -663,6 +675,20 @@ mod tests {
             .expect_err("successful response without body should fail");
 
         assert!(format!("{err}").contains("Failed to get basic OCSP response"));
+    }
+
+    #[test]
+    fn test_parse_signed_good_response_verifies_signature_and_freshness() {
+        let checker = RevocationChecker::new(false);
+        let (cert, issuer) = signed_response_certificates();
+        let response = include_bytes!("testdata/ocsp/good-response.der");
+
+        assert_eq!(
+            checker
+                .parse_ocsp_response(response, &cert, Some(&issuer))
+                .expect("trusted, fresh OCSP response should produce a verdict"),
+            RevocationStatus::Good
+        );
     }
 
     #[test]
