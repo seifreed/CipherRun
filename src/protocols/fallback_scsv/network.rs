@@ -606,6 +606,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_scsv_all_ips_reports_a_vulnerable_address() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let addr = listener.local_addr().expect("local addr should exist");
+
+        let server = tokio::spawn(async move {
+            for response in [
+                [0x16, 0x03, 0x03, 0x00, 0x01, 0x02].as_slice(),
+                [0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x56].as_slice(),
+                [0x16, 0x03, 0x03, 0x00, 0x01, 0x02].as_slice(),
+                [0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x00].as_slice(),
+            ] {
+                let (mut socket, _) = listener.accept().await.expect("accept should succeed");
+                FallbackScsvTester::read_tls_record(&mut socket)
+                    .await
+                    .expect("ClientHello read should succeed")
+                    .expect("ClientHello record should be complete");
+                socket
+                    .write_all(response)
+                    .await
+                    .expect("mock response should be sent");
+            }
+        });
+
+        let target = crate::utils::network::Target::with_ips(
+            "example.com".to_string(),
+            addr.port(),
+            vec![addr.ip(), addr.ip()],
+        )
+        .expect("test target should be valid");
+        let result = FallbackScsvTester::new(&target)
+            .test_scsv_all_ips(0x0301)
+            .await
+            .expect("all-address probe should return an aggregate result");
+        server.await.expect("mock server should finish");
+
+        assert!(result.vulnerable);
+        assert!(!result.inconclusive);
+        assert!(!result.supported);
+    }
+
+    #[tokio::test]
     async fn test_scsv_on_ip_reports_downgrade_when_server_accepts_fallback() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
