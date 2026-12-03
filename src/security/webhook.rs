@@ -73,9 +73,7 @@ where
 
     let host = url
         .host_str()
-        .ok_or_else(|| TlsError::InvalidInput {
-            message: "Webhook URL has no host".to_string(),
-        })?
+        .expect("HTTP(S) URLs parsed by url::Url always include a host")
         .to_string();
     let host = host
         .strip_prefix('[')
