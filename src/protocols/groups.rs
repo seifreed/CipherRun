@@ -465,6 +465,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn group_enumeration_records_protocol_rejections_as_measured() {
+        use tokio::io::AsyncWriteExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("loopback listener should bind");
+        let address = listener
+            .local_addr()
+            .expect("listener address should exist");
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    return;
+                };
+                let _ = stream
+                    .write_all(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28])
+                    .await;
+            }
+        });
+        let target = Target::with_ips(
+            "example.com".to_string(),
+            address.port(),
+            vec![address.ip()],
+        )
+        .expect("loopback target should be valid");
+
+        let result = GroupTester::new(target)
+            .enumerate_groups()
+            .await
+            .expect("group enumeration should return its probe outcomes");
+        server.abort();
+
+        assert!(result.measured);
+        assert!(result.details.contains("No configured key exchange group"));
+    }
+
+    #[tokio::test]
     async fn test_group_enumeration_unreachable_target_is_not_measured() {
         let target = Target::with_ips(
             "localhost".to_string(),
