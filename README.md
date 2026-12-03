@@ -584,7 +584,7 @@ cargo tree --all-features --target all --locked -e features -i rsa -q
 cargo audit --ignore RUSTSEC-2023-0071
 cargo deny check
 cargo +nightly udeps
-cargo llvm-cov --workspace --all-features --all-targets --locked --fail-under-lines 93.72 --summary-only
+cargo llvm-cov --workspace --all-features --all-targets --locked --fail-under-lines 93.75 --summary-only
 cargo bench
 cargo fuzz list
 cargo fuzz build parsed_input
@@ -1011,3 +1011,5 @@ The Python SDK coverage gate also passes locally on Python 3.15.2: 110 tests cov
 Trend analyzer detail lookups now have SQLite-backed tests for reading vulnerability, protocol, and cipher rows and for reporting missing-table query failures through each helper's error mapping. Empty and single-point statistics inputs and a date-range overflow case are covered too. The full locked all-workspace/all-features/all-targets LLVM run passes at 93.764948% (123,104/131,290); `src/db/analytics/trend_analyzer.rs` measures 89.85% (239/266). Eleven network-dependent or manual tests remain ignored by their annotations.
 
 Trend statistics now use the proven input-length and bounded-value invariants directly: non-empty median indexes are in range, regression denominators are finite and non-zero for two or more indexed points, and the clamped forecast fits in `u8`. This removes defensive branches that valid inputs cannot reach; the trend analyzer's 17 focused tests and full workspace run pass.
+
+Linux CI run `47051384801` completed successfully and its archived Rust coverage artifact measured 93.752475% (123,127/131,332). The Rust workspace coverage gate is raised to 93.75%; the latest local measurement is 93.764948% (123,104/131,290). Python SDK coverage remains at 100%, and 100% Rust coverage remains the project goal.
