@@ -305,16 +305,7 @@ pub fn parse_cookies(set_cookie_headers: &[String]) -> CookieAnalysis {
 fn parse_single_cookie(cookie_str: &str) -> CookieInfo {
     let parts: Vec<&str> = cookie_str.split(';').collect();
 
-    let name = if let Some(name_value) = parts.first() {
-        name_value
-            .split('=')
-            .next()
-            .unwrap_or("")
-            .trim()
-            .to_string()
-    } else {
-        "unknown".to_string()
-    };
+    let name = parts[0].split('=').next().unwrap_or("").trim().to_string();
 
     let mut secure = false;
     let mut httponly = false;
@@ -727,6 +718,8 @@ mod tests {
         assert_eq!(attributes.domain.as_deref(), Some("example.test"));
         assert_eq!(attributes.path.as_deref(), Some("/private"));
         assert!(attributes.expires.is_some());
+
+        assert_eq!(parse_single_cookie("").name, "");
 
         let empty = parse_cookies(&[]);
         assert_eq!(empty.grade, Grade::F);
