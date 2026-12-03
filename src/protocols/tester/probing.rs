@@ -791,6 +791,28 @@ mod legacy_probe_tests {
         ));
     }
 
+    #[tokio::test]
+    async fn test_all_protocols_preserves_failed_probe_as_inconclusive() {
+        let tester = ProtocolTester::new(Target {
+            hostname: "example.test".to_string(),
+            port: 443,
+            ip_addresses: Vec::new(),
+        })
+        .with_protocol_filter(Some(vec![Protocol::TLS12]));
+
+        let results = tester
+            .test_all_protocols()
+            .await
+            .expect("one failed protocol probe should not abort enumeration");
+
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].protocol, Protocol::TLS12);
+        assert!(!results[0].supported);
+        assert!(results[0].inconclusive);
+        assert_eq!(results[0].ciphers_count, 0);
+        assert_eq!(results[0].handshake_time_ms, None);
+    }
+
     #[test]
     fn test_legacy_serverhello_matching_version_is_supported() {
         let record = server_hello_record(0x0301);
