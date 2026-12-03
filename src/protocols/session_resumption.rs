@@ -500,6 +500,33 @@ mod tests {
     }
 
     #[test]
+    fn test_session_time_conversion_failures_and_zero_timeout() {
+        struct InvalidTimestamp;
+
+        impl TryFrom<InvalidTimestamp> for i64 {
+            type Error = ();
+
+            fn try_from(_: InvalidTimestamp) -> std::result::Result<Self, Self::Error> {
+                Err(())
+            }
+        }
+
+        assert!(!SessionResumptionTester::session_times_valid(
+            InvalidTimestamp,
+            60,
+            10
+        ));
+        assert!(!SessionResumptionTester::session_times_valid(
+            1,
+            InvalidTimestamp,
+            10
+        ));
+        assert!(!SessionResumptionTester::session_times_valid(10, 0, 9));
+        assert!(SessionResumptionTester::session_times_valid(10, 0, 10));
+        assert!(SessionResumptionTester::session_times_valid(10, 0, 11));
+    }
+
+    #[test]
     fn test_overflowing_session_expiry_is_invalid() {
         assert!(!SessionResumptionTester::session_times_valid(
             i64::MAX,
@@ -537,6 +564,21 @@ mod tests {
         assert!(tester.starttls_server_mode);
         assert_eq!(tester.sni_hostname.as_deref(), Some("tls.example.com"));
         assert_eq!(tester.connect_timeout, Duration::from_secs(7));
+    }
+
+    #[test]
+    fn test_retry_configuration_is_stored() {
+        let target = Target::with_ips(
+            "example.com".to_string(),
+            443,
+            vec![IpAddr::from([127, 0, 0, 1])],
+        )
+        .unwrap();
+        let retry = crate::utils::retry::RetryConfig::no_retry();
+
+        let tester = SessionResumptionTester::new(target).with_retry_config(Some(retry));
+
+        assert_eq!(tester.retry_config.unwrap().max_retries, 0);
     }
 
     async fn spawn_tls_server(max_accepts: usize) -> (SocketAddr, std::path::PathBuf) {
