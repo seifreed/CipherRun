@@ -792,6 +792,25 @@ mod legacy_probe_tests {
     }
 
     #[tokio::test]
+    async fn test_all_ips_protocol_probe_without_addresses_is_inconclusive() {
+        let tester = ProtocolTester::new(Target {
+            hostname: "example.test".to_string(),
+            port: 443,
+            ip_addresses: Vec::new(),
+        })
+        .with_test_all_ips(true);
+
+        let result = tester
+            .test_protocol(Protocol::TLS12)
+            .await
+            .expect("an empty all-address probe is inconclusive, not an error");
+
+        assert!(!result.supported);
+        assert!(result.inconclusive);
+        assert_eq!(result.handshake_time_ms, None);
+    }
+
+    #[tokio::test]
     async fn test_all_protocols_preserves_failed_probe_as_inconclusive() {
         let tester = ProtocolTester::new(Target {
             hostname: "example.test".to_string(),
