@@ -606,7 +606,7 @@ service+=(HTTP # trailing comment
         for family in ["chrome", "firefox", "safari", "edge", "android"] {
             let client = db
                 .latest_by_family(family)
-                .unwrap_or_else(|| panic!("no client found for family '{family}'"));
+                .expect("a bundled client should exist for each popular family");
             assert!(
                 client.short_id.starts_with(&format!("{family}_")),
                 "expected {family} short_id, got {}",
@@ -739,6 +739,24 @@ curves+=("X25519:secp256r1 secp384r1")
     }
 
     #[test]
+    fn parser_accepts_multiline_values_and_defaults_empty_optional_fields() {
+        let data = r#"
+names+=(ClientA
+)
+short+=(test_1)
+minDhBits+=("")
+current+=("")
+"#;
+
+        let db = ClientDatabase::parse(data).expect("multiline profile should parse");
+        let profile = db.get_by_id("test_1").expect("profile should exist");
+
+        assert_eq!(profile.name, "ClientA");
+        assert_eq!(profile.min_dh_bits, None);
+        assert!(profile.current, "empty current field uses the default");
+    }
+
+    #[test]
     fn test_parse_rejects_invalid_client_fields() {
         for (field, value) in [("minRsaBits", "not-a-number"), ("current", "maybe")] {
             let data = format!(
@@ -749,10 +767,9 @@ short+=("client_a")
 "#
             );
 
-            let err = match ClientDatabase::parse(&data) {
-                Ok(_) => panic!("invalid client field should fail"),
-                Err(err) => err,
-            };
+            let err = ClientDatabase::parse(&data)
+                .err()
+                .expect("invalid client field should fail");
             assert!(
                 err.to_string()
                     .contains(&format!("Invalid client data field {field}")),
@@ -768,10 +785,9 @@ names+=("Client A)
 short+=("client_a")
 "#;
 
-        let err = match ClientDatabase::parse(data) {
-            Ok(_) => panic!("unterminated quoted value should fail"),
-            Err(err) => err,
-        };
+        let err = ClientDatabase::parse(data)
+            .err()
+            .expect("unterminated quoted value should fail");
         assert!(
             err.to_string()
                 .contains("Unterminated quoted value in client data")
@@ -785,10 +801,9 @@ names=("Client A")
 short+=("client_a")
 "#;
 
-        let err = match ClientDatabase::parse(data) {
-            Ok(_) => panic!("unexpected line should fail"),
-            Err(err) => err,
-        };
+        let err = ClientDatabase::parse(data)
+            .err()
+            .expect("unexpected line should fail");
 
         assert!(err.to_string().contains("Unexpected client data line"));
     }
@@ -813,10 +828,9 @@ short+=("client_a" "client_a")
                 "Duplicate client data short id",
             ),
         ] {
-            let err = match ClientDatabase::parse(data) {
-                Ok(_) => panic!("invalid short id should fail"),
-                Err(err) => err,
-            };
+            let err = ClientDatabase::parse(data)
+                .err()
+                .expect("invalid short id should fail");
             assert!(err.to_string().contains(expected), "{case}");
         }
     }
@@ -829,10 +843,9 @@ short+=("client_a")
 requireseha2+=(true)
 "#;
 
-        let err = match ClientDatabase::parse(data) {
-            Ok(_) => panic!("unknown section should fail"),
-            Err(err) => err,
-        };
+        let err = ClientDatabase::parse(data)
+            .err()
+            .expect("unknown section should fail");
 
         assert!(err.to_string().contains("Unknown client data section"));
     }
