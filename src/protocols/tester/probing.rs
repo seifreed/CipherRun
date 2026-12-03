@@ -938,6 +938,35 @@ mod legacy_probe_tests {
         server.await.expect("mock QUIC server should finish");
     }
 
+    #[tokio::test]
+    async fn quic_probe_is_inconclusive_when_server_does_not_respond() {
+        let socket = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("test UDP socket should bind");
+        let addr = socket
+            .local_addr()
+            .expect("test UDP socket should have an address");
+        let server = tokio::spawn(async move {
+            let mut request = [0; 64];
+            socket
+                .recv_from(&mut request)
+                .await
+                .expect("QUIC discovery packet should arrive");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        });
+        let tester = ProtocolTester::new(example_target_for_addr(addr))
+            .with_read_timeout(Duration::from_millis(20));
+
+        assert_eq!(
+            tester
+                .test_quic_on_ip(addr)
+                .await
+                .expect("missing QUIC response should be inconclusive"),
+            ProtocolProbeOutcome::Inconclusive
+        );
+        server.await.expect("mock QUIC server should finish");
+    }
+
     #[test]
     fn quic_malformed_response_is_inconclusive() {
         assert_eq!(
