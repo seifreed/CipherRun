@@ -106,39 +106,14 @@ impl AnycastScanner {
             );
 
             let ip_scan_started = Instant::now();
-            match self.scan_single_ip(ip).await {
-                Ok(scan_result) => {
-                    log_anycast_ip_scan_completed(
-                        index + 1,
-                        ip_addresses.len(),
-                        u64::try_from(ip_scan_started.elapsed().as_millis()).unwrap_or(u64::MAX),
-                    );
-                    ip_results.push(IpScanResult {
-                        ip: *ip,
-                        results: scan_result,
-                        error: None,
-                    });
-                }
-                Err(e) => {
-                    debug!(
-                        event_name = "anycast.ip_scan.failed",
-                        operation = "scan_single_ip",
-                        scan_index = index + 1,
-                        total_ips = ip_addresses.len(),
-                        duration_ms = u64::try_from(ip_scan_started.elapsed().as_millis())
-                            .unwrap_or(u64::MAX),
-                        error_type = "scan",
-                        error_code = e.observability_code(),
-                        outcome = "partial_failure",
-                        "Anycast scan failed for one resolved address"
-                    );
-                    ip_results.push(IpScanResult {
-                        ip: *ip,
-                        results: ScanResults::default(),
-                        error: Some(e.to_string()),
-                    });
-                }
-            }
+            let scan_result = self.scan_single_ip(ip).await;
+            ip_results.push(ip_scan_result(
+                *ip,
+                index + 1,
+                ip_addresses.len(),
+                u64::try_from(ip_scan_started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                scan_result,
+            ));
         }
 
         // 3. Detect Anycast deployment
@@ -261,6 +236,43 @@ impl AnycastScanner {
         let scanner_args = self.scan_args_for_ip(ip)?;
         let scanner = crate::scanner::Scanner::new(scanner_args.to_scan_request()?)?;
         scanner.run().await
+    }
+}
+
+fn ip_scan_result(
+    ip: IpAddr,
+    scan_index: usize,
+    total_ips: usize,
+    duration_ms: u64,
+    result: Result<ScanResults>,
+) -> IpScanResult {
+    match result {
+        Ok(results) => {
+            log_anycast_ip_scan_completed(scan_index, total_ips, duration_ms);
+            IpScanResult {
+                ip,
+                results,
+                error: None,
+            }
+        }
+        Err(error) => {
+            debug!(
+                event_name = "anycast.ip_scan.failed",
+                operation = "scan_single_ip",
+                scan_index,
+                total_ips,
+                duration_ms,
+                error_type = "scan",
+                error_code = error.observability_code(),
+                outcome = "partial_failure",
+                "Anycast scan failed for one resolved address"
+            );
+            IpScanResult {
+                ip,
+                results: ScanResults::default(),
+                error: Some(error.to_string()),
+            }
+        }
     }
 }
 
@@ -503,6 +515,52 @@ mod tests {
         assert_eq!(events[1]["fields"]["outcome"], "success");
         assert!(!output.contains("example.com"));
         assert!(!output.contains("203.0.113.1"));
+    }
+
+    #[test]
+    fn per_ip_scan_results_preserve_both_outcomes_and_log_safely() {
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(CapturedLog(output.clone()))
+            .finish();
+        let success_ip = "192.0.2.1".parse().unwrap();
+        let failed_ip = "192.0.2.2".parse().unwrap();
+
+        let (success, failure) = tracing::subscriber::with_default(subscriber, || {
+            (
+                ip_scan_result(success_ip, 1, 2, 12, Ok(ScanResults::default())),
+                ip_scan_result(
+                    failed_ip,
+                    2,
+                    2,
+                    34,
+                    Err(TlsError::Other("connection refused".to_string())),
+                ),
+            )
+        });
+
+        assert!(success.error.is_none());
+        assert_eq!(success.ip, success_ip);
+        assert_eq!(failure.error.as_deref(), Some("connection refused"));
+        assert_eq!(failure.ip, failed_ip);
+        assert!(failure.results.protocols.is_empty());
+
+        let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        let events = output
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(events.len(), 2, "{output}");
+        assert_eq!(
+            events[0]["fields"]["event_name"],
+            "anycast.ip_scan.completed"
+        );
+        assert_eq!(events[0]["fields"]["outcome"], "success");
+        assert_eq!(events[1]["fields"]["event_name"], "anycast.ip_scan.failed");
+        assert_eq!(events[1]["fields"]["outcome"], "partial_failure");
+        assert!(!output.contains("192.0.2."));
     }
 
     fn build_scan_with_fingerprint(
