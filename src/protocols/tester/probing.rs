@@ -1129,4 +1129,32 @@ mod legacy_probe_tests {
 
         assert_eq!(outcome, ProtocolProbeOutcome::Inconclusive);
     }
+
+    #[tokio::test]
+    async fn sslv2_probe_is_inconclusive_when_starttls_negotiation_fails() {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test listener should bind");
+        let addr = listener
+            .local_addr()
+            .expect("test listener should have an address");
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("test server should accept");
+            socket
+                .write_all(b"invalid SMTP greeting\r\n")
+                .await
+                .expect("test server should send its greeting");
+        });
+        let tester =
+            short_timeout_tester(addr).with_starttls(Some(crate::starttls::StarttlsProtocol::SMTP));
+
+        assert_eq!(
+            tester
+                .test_sslv2_on_ip(addr)
+                .await
+                .expect("STARTTLS failure should remain inconclusive"),
+            ProtocolProbeOutcome::Inconclusive
+        );
+        server.await.expect("test server should finish");
+    }
 }
