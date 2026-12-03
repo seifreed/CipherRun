@@ -7,7 +7,7 @@ use crate::monitor::alerts::{Alert, AlertChannel, AlertType};
 use crate::monitor::config::PagerDutyConfig;
 use crate::monitor::detector::ChangeSeverity;
 use async_trait::async_trait;
-use serde_json::json;
+use serde_json::{Map, json};
 
 const PAGERDUTY_EVENTS_URL: &str = "https://events.pagerduty.com/v2/enqueue";
 
@@ -52,48 +52,47 @@ impl PagerDutyChannel {
     fn format_event(&self, alert: &Alert) -> serde_json::Value {
         let severity = self.severity_to_pd(&alert.severity);
 
-        let mut custom_details = json!({
-            "hostname": alert.hostname,
-            "severity": alert.severity.to_string(),
-            "timestamp": alert.timestamp.to_rfc3339(),
-        });
+        let mut custom_details = Map::from_iter(
+            [
+                ("hostname", json!(alert.hostname)),
+                ("severity", json!(alert.severity.to_string())),
+                ("timestamp", json!(alert.timestamp.to_rfc3339())),
+            ]
+            .map(|(key, value)| (key.to_string(), value)),
+        );
 
         // Add alert-type specific details
-        if let Some(details) = custom_details.as_object_mut() {
-            match &alert.alert_type {
-                AlertType::CertificateChange { changes } => {
-                    let changes_desc = changes
-                        .iter()
-                        .map(|c| format!("{:?}: {}", c.change_type, c.description))
-                        .collect::<Vec<_>>()
-                        .join(", ");
+        match &alert.alert_type {
+            AlertType::CertificateChange { changes } => {
+                let changes_desc = changes
+                    .iter()
+                    .map(|c| format!("{:?}: {}", c.change_type, c.description))
+                    .collect::<Vec<_>>()
+                    .join(", ");
 
-                    details.insert("change_count".to_string(), json!(changes.len()));
-                    details.insert("changes".to_string(), json!(changes_desc));
-                }
-                AlertType::ExpiryWarning { days_remaining } => {
-                    details.insert("days_remaining".to_string(), json!(days_remaining));
-                }
-                AlertType::ValidationFailure { reason } => {
-                    details.insert("validation_failure".to_string(), json!(reason));
-                }
-                AlertType::ScanFailure { error } => {
-                    details.insert("scan_error".to_string(), json!(error));
-                }
+                custom_details.insert("change_count".to_string(), json!(changes.len()));
+                custom_details.insert("changes".to_string(), json!(changes_desc));
+            }
+            AlertType::ExpiryWarning { days_remaining } => {
+                custom_details.insert("days_remaining".to_string(), json!(days_remaining));
+            }
+            AlertType::ValidationFailure { reason } => {
+                custom_details.insert("validation_failure".to_string(), json!(reason));
+            }
+            AlertType::ScanFailure { error } => {
+                custom_details.insert("scan_error".to_string(), json!(error));
             }
         }
 
         // Add certificate details
-        if let Some(details) = custom_details.as_object_mut() {
-            if let Some(ref serial) = alert.details.certificate_serial {
-                details.insert("certificate_serial".to_string(), json!(serial));
-            }
-            if let Some(ref issuer) = alert.details.certificate_issuer {
-                details.insert("certificate_issuer".to_string(), json!(issuer));
-            }
-            if let Some(ref expiry) = alert.details.certificate_expiry {
-                details.insert("certificate_expiry".to_string(), json!(expiry));
-            }
+        if let Some(ref serial) = alert.details.certificate_serial {
+            custom_details.insert("certificate_serial".to_string(), json!(serial));
+        }
+        if let Some(ref issuer) = alert.details.certificate_issuer {
+            custom_details.insert("certificate_issuer".to_string(), json!(issuer));
+        }
+        if let Some(ref expiry) = alert.details.certificate_expiry {
+            custom_details.insert("certificate_expiry".to_string(), json!(expiry));
         }
 
         json!({
