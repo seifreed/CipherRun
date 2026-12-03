@@ -692,6 +692,20 @@ mod tests {
     }
 
     #[test]
+    fn test_parse_signed_response_rejects_invalid_signature() {
+        let checker = RevocationChecker::new(false);
+        let (cert, issuer) = signed_response_certificates();
+        let response = include_bytes!("testdata/ocsp/bad-signature-response.der");
+
+        assert_eq!(
+            checker
+                .parse_ocsp_response(response, &cert, Some(&issuer))
+                .expect("an untrusted OCSP signature must not produce a verdict"),
+            RevocationStatus::Error
+        );
+    }
+
+    #[test]
     fn test_extract_ocsp_url_malformed_aia_returns_error() {
         let checker = RevocationChecker::new(false);
         let cert = cert_with_raw_extension_der("1.3.6.1.5.5.7.1.1", b"\x05\x00");
