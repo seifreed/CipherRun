@@ -294,15 +294,24 @@ mod tests {
         let port = listener.local_addr().expect("local addr").port();
         let server = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.expect("client should connect");
-            let mut client_hello_header = [0; 9];
+            let mut record_header = [0; 5];
             socket
-                .read_exact(&mut client_hello_header)
+                .read_exact(&mut record_header)
                 .await
                 .expect("server should read ClientHello");
+            let client_hello_len =
+                u16::from_be_bytes([record_header[3], record_header[4]]) as usize;
+            let mut client_hello = vec![0; client_hello_len];
+            socket
+                .read_exact(&mut client_hello)
+                .await
+                .expect("server should drain ClientHello before replying");
             socket
                 .write_all(&response)
                 .await
                 .expect("server should write handshake response");
+            let mut client_closed = [0];
+            let _ = socket.read(&mut client_closed).await;
         });
 
         let result = PreHandshakeScanner::new(loopback_target(port))
