@@ -282,6 +282,117 @@ mod tests {
         assert_eq!(handshake_len, client_hello.len() - 9);
     }
 
+    #[tokio::test]
+    async fn scan_pre_handshake_captures_server_hello_from_loopback() {
+        let server_hello_body = build_server_hello_body(0x03, 0x03, 0, 0x1301, 0x00);
+        let server_hello = build_handshake_message(0x02, &server_hello_body);
+        let response = build_handshake_record(&[server_hello, build_handshake_message(0x0e, &[])]);
+        let expected_response = response.clone();
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let port = listener.local_addr().expect("local addr").port();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("client should connect");
+            let mut client_hello_header = [0; 9];
+            socket
+                .read_exact(&mut client_hello_header)
+                .await
+                .expect("server should read ClientHello");
+            socket
+                .write_all(&response)
+                .await
+                .expect("server should write handshake response");
+        });
+
+        let result = PreHandshakeScanner::new(loopback_target(port))
+            .with_timeout(Duration::from_secs(2))
+            .scan_pre_handshake()
+            .await
+            .expect("pre-handshake scan should succeed");
+
+        assert!(result.success);
+        assert_eq!(result.handshake_data, expected_response);
+        assert!(result.server_hello_data.is_some());
+        assert_eq!(result.protocol_version.as_deref(), Some("TLS 1.2"));
+        assert_eq!(result.cipher_suite.as_deref(), Some("0x1301"));
+        assert_eq!(result.compression_method, Some(0));
+        assert!(result.certificate_data.is_none());
+        server.await.expect("server task should complete");
+    }
+
+    #[tokio::test]
+    async fn scan_pre_handshake_reports_peer_closed_before_server_hello() {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let port = listener.local_addr().expect("local addr").port();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("client should connect");
+            let mut client_hello_header = [0; 9];
+            socket
+                .read_exact(&mut client_hello_header)
+                .await
+                .expect("server should read ClientHello");
+        });
+
+        let error = PreHandshakeScanner::new(loopback_target(port))
+            .with_timeout(Duration::from_secs(2))
+            .scan_pre_handshake()
+            .await
+            .expect_err("closed peer should fail the scan");
+
+        assert!(matches!(error, TlsError::ConnectionClosed { .. }));
+        server.await.expect("server task should complete");
+    }
+
+    #[tokio::test]
+    async fn scan_pre_handshake_enforces_total_read_timeout() {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let port = listener.local_addr().expect("local addr").port();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("client should connect");
+            let mut client_hello_header = [0; 9];
+            socket
+                .read_exact(&mut client_hello_header)
+                .await
+                .expect("server should read ClientHello");
+            for _ in 0..20 {
+                if socket.write_all(&[0x16]).await.is_err() {
+                    break;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        });
+
+        let error = PreHandshakeScanner::new(loopback_target(port))
+            .with_timeout(Duration::from_millis(60))
+            .scan_pre_handshake()
+            .await
+            .expect_err("partial reads should still obey the total timeout");
+
+        assert!(matches!(error, TlsError::Timeout { .. }));
+        server.await.expect("server task should complete");
+    }
+
+    #[tokio::test]
+    async fn scan_pre_handshake_rejects_target_without_addresses() {
+        let target = Target {
+            hostname: "example.com".to_string(),
+            port: 443,
+            ip_addresses: Vec::new(),
+        };
+
+        let error = PreHandshakeScanner::new(target)
+            .scan_pre_handshake()
+            .await
+            .expect_err("target without addresses should fail before connecting");
+
+        assert!(matches!(error, TlsError::Other(_)));
+    }
+
     #[test]
     fn test_sni_extension() {
         let scanner = test_scanner();
