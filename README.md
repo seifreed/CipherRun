@@ -1087,3 +1087,6 @@ Client CertificateRequest parsing now reads TLS record types from the record hea
 
 
 Database queue row-count conversions now share a tested checked conversion; the negative-count boundary and both error descriptions are asserted while valid SQL `COUNT(*)` results remain unchanged. `src/api/jobs/database.rs` reaches 100% (106/106). The locked workspace/all-features/all-targets LLVM run passes 4,432 main-crate tests (11 ignored) at 88.860938% production-source line coverage (52,986/59,628). CI now gates at 88.85%; the project-wide 100% goal remains open.
+
+
+Cipher preference classification now exercises its DEBUG event path under an enabled subscriber; the event name remains `cipher.preference.classified` and the message is unchanged. `src/ciphers/tester/preference.rs` reaches 100% (103/103). The locked workspace/all-features/all-targets LLVM run passes 4,433 main-crate tests (11 ignored) at 88.864292% production-source line coverage (52,988/59,628). CI now gates at 88.86%; the project-wide 100% goal remains open.

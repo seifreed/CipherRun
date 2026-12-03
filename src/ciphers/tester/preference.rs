@@ -1,12 +1,9 @@
 use crate::ciphers::CipherSuite;
 
 fn log_preference_classification(outcome: &str, reason: &str) {
-    tracing::debug!(
-        event_name = "cipher.preference.classified",
-        outcome,
-        reason,
-        "Cipher preference classified"
-    );
+    let event_name = "cipher.preference.classified";
+    let message = "Cipher preference classified";
+    tracing::debug!(event_name = event_name, outcome, reason, "{message}");
 }
 
 pub(crate) struct CipherPreferenceAnalyzer {
@@ -349,5 +346,37 @@ mod tests {
         let client_only =
             analyzer(None, None, None, &[], &[], None).build_preference_order(&[cipher("c02b")]);
         assert_eq!(client_only, ["c02b"]);
+    }
+
+    #[test]
+    fn preference_classification_events_run_with_debug_enabled() {
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(std::io::sink)
+            .finish();
+
+        tracing::subscriber::with_default(subscriber, || {
+            assert!(
+                !analyzer(Some(1), Some(2), None, &[1, 2], &[2, 1], None).is_server_preference()
+            );
+            assert!(
+                analyzer(Some(2), Some(2), None, &[1, 2], &[2, 1], None).is_server_preference()
+            );
+            assert!(
+                analyzer(Some(1), Some(2), Some(2), &[1, 2], &[2, 1], Some(&[1, 2]),)
+                    .is_server_preference()
+            );
+            assert!(
+                !analyzer(
+                    Some(1),
+                    Some(2),
+                    Some(3),
+                    &[1, 2, 3],
+                    &[3, 2, 1],
+                    Some(&[2, 1, 3]),
+                )
+                .is_server_preference()
+            );
+        });
     }
 }
