@@ -666,6 +666,12 @@ mod tests {
                 expected
             );
         }
+
+        let preload = parse_hsts(&hsts_header(
+            "strict-transport-security",
+            "max-age=31536000; preload",
+        ));
+        assert!(preload.preload);
     }
 
     #[test]
@@ -689,6 +695,13 @@ mod tests {
         assert!(!missing.enabled);
         assert!(missing.pins.is_empty());
         assert!(missing.details.contains("deprecated"));
+
+        let no_pins = parse_hpkp(&hsts_header(
+            "public-key-pins",
+            "max-age=86400; includeSubDomains",
+        ));
+        assert_eq!(no_pins.max_age, Some(86400));
+        assert!(no_pins.pins.is_empty());
     }
 
     #[test]
@@ -707,6 +720,13 @@ mod tests {
             "b=2".to_string(),
         ]);
         assert_eq!(half_secure.grade, Grade::C);
+
+        let attributes = parse_single_cookie(
+            "session=redacted; Domain=example.test; Path=/private; Expires=Wed, 21 Oct 2030 07:28:00 GMT",
+        );
+        assert_eq!(attributes.domain.as_deref(), Some("example.test"));
+        assert_eq!(attributes.path.as_deref(), Some("/private"));
+        assert!(attributes.expires.is_some());
 
         let empty = parse_cookies(&[]);
         assert_eq!(empty.grade, Grade::F);
@@ -781,6 +801,13 @@ mod tests {
         );
         assert!(forwarded.details.contains("X-Forwarded-For"));
         assert!(!detect_reverse_proxy(&HashMap::new()).detected);
+
+        let forwarded = detect_reverse_proxy(&HashMap::from([
+            ("x-real-ip".to_string(), "192.0.2.1".to_string()),
+            ("x-forwarded-proto".to_string(), "https".to_string()),
+        ]));
+        assert!(forwarded.details.contains("X-Real-IP"));
+        assert!(forwarded.details.contains("X-Forwarded-Proto"));
     }
 
     #[test]
