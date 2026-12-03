@@ -487,6 +487,61 @@ mod tests {
         }
     }
 
+    #[test]
+    fn test_ldap_parser_rejects_length_overflow_and_missing_response_fields() {
+        let mut sequence_overflow = vec![0x30, 0x88];
+        sequence_overflow.extend([0xff; 8]);
+        assert!(
+            LdapNegotiator::parse_starttls_response(&sequence_overflow)
+                .unwrap_err()
+                .to_string()
+                .contains("sequence length overflow")
+        );
+
+        let mut message_id_overflow = vec![0x30, 0x0a, 0x02, 0x88];
+        message_id_overflow.extend([0xff; 8]);
+        assert!(
+            LdapNegotiator::parse_starttls_response(&message_id_overflow)
+                .unwrap_err()
+                .to_string()
+                .contains("messageID length overflow")
+        );
+
+        let mut extended_response_overflow = vec![0x30, 0x0d, 0x02, 0x01, 0x01, 0x78, 0x88];
+        extended_response_overflow.extend([0xff; 8]);
+        assert!(
+            LdapNegotiator::parse_starttls_response(&extended_response_overflow)
+                .unwrap_err()
+                .to_string()
+                .contains("extended response length overflow")
+        );
+
+        for (response, reason) in [
+            (
+                &[
+                    0x30, 0x0b, 0x02, 0x01, 0x01, 0x78, 0x06, 0x0a, 0x00, 0x04, 0x00, 0x04, 0x00,
+                ][..],
+                "resultCode has zero length",
+            ),
+            (
+                &[
+                    0x30, 0x0a, 0x02, 0x01, 0x01, 0x78, 0x05, 0x0a, 0x01, 0x00, 0x05, 0x00,
+                ][..],
+                "missing matchedDN",
+            ),
+            (
+                &[
+                    0x30, 0x0a, 0x02, 0x01, 0x01, 0x78, 0x05, 0x0a, 0x01, 0x00, 0x04, 0x00,
+                ][..],
+                "missing diagnosticMessage",
+            ),
+        ] {
+            let err = LdapNegotiator::parse_starttls_response(response)
+                .expect_err("malformed response should be rejected");
+            assert!(err.to_string().contains(reason), "{err}");
+        }
+    }
+
     #[tokio::test]
     async fn test_ldap_negotiate_starttls_succeeds_with_fragmented_response() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -542,6 +597,28 @@ mod tests {
             err_str
         );
 
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_ldap_negotiate_starttls_rejects_oversized_response() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = vec![0; 64];
+            let _ = stream.read(&mut request).await.unwrap();
+            let mut response = vec![0; 4097];
+            response[..4].copy_from_slice(&[0x30, 0x82, 0x10, 0x02]);
+            stream.write_all(&response).await.unwrap();
+        });
+
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        let err = LdapNegotiator::new()
+            .negotiate_starttls(&mut client)
+            .await
+            .expect_err("oversized response should be rejected");
+        assert!(err.to_string().contains("exceeds maximum length"));
         server.await.unwrap();
     }
 }
