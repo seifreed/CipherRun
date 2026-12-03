@@ -454,6 +454,8 @@ mod tests {
             (ErrorKind::ConnectionReset, "reset"),
             (ErrorKind::ConnectionAborted, "aborted"),
             (ErrorKind::BrokenPipe, "broken"),
+            (ErrorKind::Interrupted, "interrupted"),
+            (ErrorKind::WouldBlock, "would block"),
         ] {
             assert!(is_io_error_retriable(&Error::new(kind, message)));
         }
@@ -467,10 +469,24 @@ mod tests {
             (ErrorKind::ConnectionRefused, "refused"),
             (ErrorKind::NotFound, "not found"),
             (ErrorKind::PermissionDenied, "denied"),
+            (ErrorKind::AddrNotAvailable, "address unavailable"),
+            (ErrorKind::AddrInUse, "address in use"),
             (ErrorKind::InvalidInput, "invalid"),
+            (ErrorKind::InvalidData, "invalid data"),
         ] {
             assert!(!is_io_error_retriable(&Error::new(kind, message)));
         }
+
+        for message in [
+            "Network unreachable",
+            "Host unreachable",
+            "No route to host",
+        ] {
+            assert!(is_io_error_retriable(&Error::other(message)), "{message}");
+        }
+        assert!(!is_io_error_retriable(&Error::other(
+            "unclassified network error"
+        )));
     }
 
     #[test]
