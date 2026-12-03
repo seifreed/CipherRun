@@ -584,7 +584,7 @@ cargo tree --all-features --target all --locked -e features -i rsa -q
 cargo audit --ignore RUSTSEC-2023-0071
 cargo deny check
 cargo +nightly udeps
-cargo llvm-cov --workspace --all-features --all-targets --locked --fail-under-lines 93.47 --summary-only
+cargo llvm-cov --workspace --all-features --all-targets --locked --fail-under-lines 93.50 --summary-only
 cargo bench
 cargo fuzz list
 cargo fuzz build parsed_input
@@ -945,3 +945,5 @@ OCSP stapling coverage now checks truncated `ServerHello` fields at seven parsin
 OCSP stapling tests now also cover malformed handshake headers and body lengths, successful support advertisement without a response, and short/empty CertificateStatus bodies. The full locked all-workspace/all-features/all-targets LLVM run passes at 93.529790% (122,163/130,614); `src/certificates/revocation/stapling.rs` measures 86.52% (520/601). Formatting, Clippy with warnings denied, and whitespace checks pass. The coverage gate remains 93.47% until Linux CI reports a successful artifact for these changes.
 
 Additional OCSP parser tests verify that complete non-handshake records are skipped, partial TLS record headers are rejected, and unknown extension payload lengths stay within the declared block. The all-workspace LLVM run passes at 93.537004% (122,193/130,636); `src/certificates/revocation/stapling.rs` is now 88.44% covered (551/623). Formatting, Clippy with warnings denied, and diff checks pass. Linux CI evidence is still pending before raising the 93.47% floor.
+
+Linux CI run `47017340024` measured 93.503271% workspace line coverage (122,076/130,558) for commit `7b774866`; its Ubuntu/PostgreSQL test and coverage job passed. The minimum CI threshold is raised to 93.50% based on that artifact. The latest local full-workspace run measures 93.537004% (122,193/130,636).
