@@ -587,6 +587,14 @@ mod tests {
     }
 
     #[test]
+    fn parser_accepts_data_without_a_names_section_as_empty() {
+        let db = ClientDatabase::parse("# no client profiles\n")
+            .expect("a file without a names section should produce an empty database");
+
+        assert_eq!(db.count(), 0);
+    }
+
+    #[test]
     fn parser_unescapes_quoted_values_and_classifies_quic_as_metadata_only() {
         let data = r#"
 names+=("Client \"A\" \\ # marker")
