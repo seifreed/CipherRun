@@ -366,6 +366,34 @@ mod tests {
         record
     }
 
+    fn server_hello_body(version: u16) -> Vec<u8> {
+        let mut body = version.to_be_bytes().to_vec();
+        body.extend([0xA5; 32]);
+        body.extend_from_slice(&[0x00, 0x13, 0x01, 0x00]);
+        body
+    }
+
+    fn certificate_message(certificates: &[&[u8]]) -> Vec<u8> {
+        let mut entries = Vec::new();
+        for certificate in certificates {
+            let length = certificate.len() as u32;
+            entries.extend_from_slice(&[
+                ((length >> 16) & 0xff) as u8,
+                ((length >> 8) & 0xff) as u8,
+                (length & 0xff) as u8,
+            ]);
+            entries.extend_from_slice(certificate);
+        }
+        let list_length = entries.len() as u32;
+        let mut body = vec![
+            ((list_length >> 16) & 0xff) as u8,
+            ((list_length >> 8) & 0xff) as u8,
+            (list_length & 0xff) as u8,
+        ];
+        body.extend(entries);
+        handshake_record(0x0b, &body)
+    }
+
     fn cert_with_raw_extension_der(oid: &str, contents: &[u8]) -> Vec<u8> {
         let rsa = Rsa::generate(2048).unwrap();
         let pkey = PKey::from_rsa(rsa).unwrap();
@@ -400,6 +428,69 @@ mod tests {
             Err(error) => error,
         };
         assert!(error.to_string().contains(expected));
+    }
+
+    #[test]
+    fn test_parse_handshake_extracts_server_hello_fields_for_known_and_unknown_versions() {
+        let scanner = test_scanner();
+
+        for (version, expected) in [
+            (0x0002, "SSL 2.0"),
+            (0x0300, "SSL 3.0"),
+            (0x0301, "TLS 1.0"),
+            (0x0302, "TLS 1.1"),
+            (0x0303, "TLS 1.2"),
+            (0x0304, "TLS 1.3"),
+            (0x7f7f, "Unknown (0x7f7f)"),
+        ] {
+            let body = server_hello_body(version);
+            let parsed = scanner
+                .parse_handshake_response(&handshake_record(0x02, &body))
+                .unwrap();
+
+            assert_eq!(parsed.protocol_version.as_deref(), Some(expected));
+            assert_eq!(parsed.cipher_suite.as_deref(), Some("0x1301"));
+            assert_eq!(parsed.compression_method, Some(0));
+            assert_eq!(parsed.server_hello_data.as_deref(), Some(body.as_slice()));
+        }
+    }
+
+    #[test]
+    fn test_parse_handshake_skips_non_handshake_records_and_unknown_messages() {
+        let scanner = test_scanner();
+        let non_handshake_record = [0x15, 0x03, 0x03, 0x00, 0x02, 0x01, 0x00];
+        let unknown_handshake = handshake_record(0xff, &[]);
+
+        let parsed = scanner
+            .parse_handshake_response(
+                &[non_handshake_record.as_slice(), &unknown_handshake].concat(),
+            )
+            .unwrap();
+
+        assert!(parsed.certificate_data.is_none());
+        assert!(parsed.server_hello_data.is_none());
+        assert!(parsed.protocol_version.is_none());
+        assert!(parsed.cipher_suite.is_none());
+        assert!(parsed.compression_method.is_none());
+    }
+
+    #[test]
+    fn test_parse_handshake_extracts_leaf_certificate_and_skips_later_entries() {
+        let scanner = test_scanner();
+        let leaf = cert_with_raw_extension_der("1.2.3.4", b"\x05\x00");
+        let invalid_intermediate = [0xff, 0x00, 0x01];
+
+        let parsed = scanner
+            .parse_handshake_response(&certificate_message(&[&leaf, &invalid_intermediate]))
+            .unwrap();
+        let certificate = parsed.certificate_data.unwrap();
+
+        assert!(
+            certificate
+                .subject
+                .contains("malformed-extension.example.com")
+        );
+        assert!(certificate.public_key_size.is_some());
     }
 
     #[test]
