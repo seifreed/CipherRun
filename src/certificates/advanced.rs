@@ -148,20 +148,13 @@ fn parse_delegated_credential_extension(
         return Err("delegated credential is shorter than its fixed-width fields".to_string());
     }
 
-    let valid_time_seconds = u32::from_be_bytes(
-        extension[0..4]
-            .try_into()
-            .map_err(|_| "invalid valid_time field")?,
-    );
+    let valid_time_seconds =
+        u32::from_be_bytes([extension[0], extension[1], extension[2], extension[3]]);
     if valid_time_seconds == 0 {
         return Err("delegated credential valid_time must be greater than zero".to_string());
     }
 
-    let credential_signature_scheme = u16::from_be_bytes(
-        extension[4..6]
-            .try_into()
-            .map_err(|_| "invalid signature scheme field")?,
-    );
+    let credential_signature_scheme = u16::from_be_bytes([extension[4], extension[5]]);
     // RFC 9345 encodes ASN1_subjectPublicKeyInfo as opaque<1..2^24-1>,
     // therefore its vector length is three bytes, not two.
     let public_key_length = (usize::from(extension[6]) << 16)
@@ -171,36 +164,26 @@ fn parse_delegated_credential_extension(
         return Err("delegated credential public key must not be empty".to_string());
     }
 
-    let public_key_end = 9usize
-        .checked_add(public_key_length)
-        .ok_or_else(|| "delegated credential public-key length overflows".to_string())?;
-    let signature_scheme_end = public_key_end
-        .checked_add(2)
-        .ok_or_else(|| "delegated credential signature scheme overflows".to_string())?;
+    // Wire lengths are bounded to 24 and 16 bits, so these offsets cannot
+    // overflow even on 32-bit targets.
+    let public_key_end = 9 + public_key_length;
+    let signature_scheme_end = public_key_end + 2;
     let signature_length_start = signature_scheme_end;
-    let signature_length_end = signature_length_start
-        .checked_add(2)
-        .ok_or_else(|| "delegated credential signature length overflows".to_string())?;
+    let signature_length_end = signature_length_start + 2;
     if extension.len() < signature_length_end {
         return Err("delegated credential is truncated before signature length".to_string());
     }
 
-    let signature_scheme = u16::from_be_bytes(
-        extension[public_key_end..signature_scheme_end]
-            .try_into()
-            .map_err(|_| "invalid delegated signature scheme field")?,
-    );
-    let signature_length = usize::from(u16::from_be_bytes(
-        extension[signature_length_start..signature_length_end]
-            .try_into()
-            .map_err(|_| "invalid signature length field")?,
-    ));
+    let signature_scheme =
+        u16::from_be_bytes([extension[public_key_end], extension[public_key_end + 1]]);
+    let signature_length = usize::from(u16::from_be_bytes([
+        extension[signature_length_start],
+        extension[signature_length_start + 1],
+    ]));
     if signature_length == 0 {
         return Err("delegated credential signature must not be empty".to_string());
     }
-    let signature_end = signature_length_end
-        .checked_add(signature_length)
-        .ok_or_else(|| "delegated credential signature length overflows".to_string())?;
+    let signature_end = signature_length_end + signature_length;
     if extension.len() != signature_end {
         return Err(format!(
             "delegated credential has {} trailing bytes",
@@ -1266,6 +1249,9 @@ mod tests {
         let mut truncated_before_signature_length = zero_valid_time.clone();
         truncated_before_signature_length[0..4].copy_from_slice(&1u32.to_be_bytes());
         truncated_before_signature_length[8] = 10;
+        let mut maximum_public_key_length = zero_valid_time.clone();
+        maximum_public_key_length[0..4].copy_from_slice(&1u32.to_be_bytes());
+        maximum_public_key_length[6..9].copy_from_slice(&[0xff, 0xff, 0xff]);
         let mut empty_signature = zero_valid_time.clone();
         empty_signature[0..4].copy_from_slice(&1u32.to_be_bytes());
         empty_signature[8] = 1;
@@ -1282,6 +1268,10 @@ mod tests {
             (empty_public_key, "public key must not be empty"),
             (
                 truncated_before_signature_length,
+                "truncated before signature length",
+            ),
+            (
+                maximum_public_key_length,
                 "truncated before signature length",
             ),
             (empty_signature, "signature must not be empty"),
