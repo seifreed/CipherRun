@@ -579,9 +579,12 @@ impl JobQueue for InMemoryJobQueue {
                     // until the executor marks it started after awaiting a
                     // concurrency permit, leaving it counted by neither
                     // queue_length nor active_jobs_count during that window.
-                    let mut current_job = jobs.get(&job.id).cloned().unwrap_or(job);
+                    let mut current_job = jobs.get(&job.id).cloned().unwrap_or_else(|| job.clone());
                     current_job.mark_started();
-                    self.persist(&current_job)?;
+                    if let Err(error) = self.persist(&current_job) {
+                        queue.push_front(job);
+                        return Err(error);
+                    }
                     jobs.insert(current_job.id.clone(), current_job.clone());
                     return Ok(Some(current_job));
                 }
@@ -734,6 +737,54 @@ mod tests {
         fn make_writer(&'a self) -> Self::Writer {
             CapturedOutputWriter(self.0.clone())
         }
+    }
+
+    #[tokio::test]
+    async fn dequeue_storage_failure_keeps_job_queued_for_retry() {
+        struct FailNextSave(std::sync::atomic::AtomicBool);
+
+        impl JobStorage for FailNextSave {
+            fn save_job(&self, _: &ScanJob) -> crate::Result<()> {
+                if self.0.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                    return Err(crate::TlsError::Other("synthetic save failure".into()));
+                }
+                Ok(())
+            }
+
+            fn load_job(&self, _: &str) -> crate::Result<Option<ScanJob>> {
+                Ok(None)
+            }
+
+            fn load_all_jobs(&self) -> crate::Result<Vec<ScanJob>> {
+                Ok(Vec::new())
+            }
+
+            fn delete_job(&self, _: &str) -> crate::Result<()> {
+                Ok(())
+            }
+        }
+
+        let storage = Arc::new(FailNextSave(std::sync::atomic::AtomicBool::new(false)));
+        let queue = InMemoryJobQueue::with_storage(2, storage.clone()).unwrap();
+        let mut job = ScanJob::new(
+            "retry.example:443".to_string(),
+            ScanOptions::default(),
+            None,
+        );
+        job.mark_queued();
+        let id = queue.enqueue(job).await.unwrap();
+
+        storage.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(queue.dequeue().await.is_err());
+        assert_eq!(queue.queue_length().await.unwrap(), 1);
+        assert_eq!(
+            queue.get_job(&id).await.unwrap().unwrap().status,
+            ScanStatus::Queued
+        );
+
+        let retried = queue.dequeue().await.unwrap().unwrap();
+        assert_eq!(retried.id, id);
+        assert_eq!(retried.status, ScanStatus::Running);
     }
 
     #[test]
