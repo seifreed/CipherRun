@@ -765,4 +765,55 @@ mod tests {
         assert!(result.handshake_time_ms.is_some());
         assert!(result.certificate_type.is_some());
     }
+
+    #[tokio::test]
+    async fn all_and_popular_client_simulations_report_local_handshake_failures() {
+        let db = client_db().expect("embedded client database should load");
+        let all_clients = db.current_clients().len();
+        let popular_clients = POPULAR_CLIENT_FAMILIES
+            .iter()
+            .filter(|family| db.latest_by_family(family).is_some())
+            .count();
+        assert!(all_clients > 0);
+        assert!(popular_clients > 0);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test listener should bind");
+        let port = listener.local_addr().expect("listener address").port();
+        let server = tokio::spawn(async move {
+            for _ in 0..all_clients + popular_clients {
+                let (stream, _) = listener
+                    .accept()
+                    .await
+                    .expect("simulated client should connect to loopback");
+                drop(stream);
+            }
+        });
+        let target = Target::with_ips(
+            "localhost".to_string(),
+            port,
+            vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+        )
+        .expect("loopback target should be valid");
+        let simulator = ClientSimulator::new(target);
+
+        let all_results = simulator
+            .simulate_all_clients()
+            .await
+            .expect("all embedded profiles should be simulated");
+        assert_eq!(all_results.len(), all_clients);
+        assert!(all_results.iter().all(|result| !result.success));
+
+        let popular_results = simulator
+            .simulate_popular_clients()
+            .await
+            .expect("popular embedded profiles should be simulated");
+        assert_eq!(popular_results.len(), popular_clients);
+        assert!(popular_results.iter().all(|result| !result.success));
+
+        server
+            .await
+            .expect("loopback fixture should accept all clients");
+    }
 }
