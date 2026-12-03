@@ -276,6 +276,41 @@ mod tests {
     }
 
     #[test]
+    fn test_status_severity_display_and_requirement_filtering() {
+        assert_eq!(RequirementStatus::Warning.to_string(), "WARNING");
+        assert_eq!(RequirementStatus::NotApplicable.to_string(), "N/A");
+        assert_eq!(Severity::Info.to_string(), "INFO");
+        assert_eq!(Severity::Low.to_string(), "LOW");
+        assert_eq!(Severity::Medium.to_string(), "MEDIUM");
+        assert_eq!(Severity::High.to_string(), "HIGH");
+        assert_eq!(Severity::Critical.to_string(), "CRITICAL");
+
+        let framework = test_framework();
+        let mut report = ComplianceReport::new(&framework, "example.test:443".to_string());
+        for (requirement_id, severity) in [
+            ("REQ-INFO", Severity::Info),
+            ("REQ-MEDIUM", Severity::Medium),
+            ("REQ-CRITICAL", Severity::Critical),
+        ] {
+            report.add_requirement_result(RequirementResult {
+                requirement_id: requirement_id.to_string(),
+                name: requirement_id.to_string(),
+                description: String::new(),
+                category: "tests".to_string(),
+                severity,
+                status: RequirementStatus::Pass,
+                violations: Vec::new(),
+                remediation: String::new(),
+            });
+        }
+
+        let critical = report.requirements_by_severity(Severity::Critical);
+        assert_eq!(critical.len(), 1);
+        assert_eq!(critical[0].requirement_id, "REQ-CRITICAL");
+        assert!(report.requirements_by_severity(Severity::Low).is_empty());
+    }
+
+    #[test]
     fn test_compliance_report_summary() {
         let framework = test_framework();
 
