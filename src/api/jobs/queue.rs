@@ -1149,6 +1149,56 @@ mod tests {
         assert!(job.estimated_completion.is_none());
     }
 
+    #[test]
+    fn progress_eta_warnings_are_structured_and_do_not_change_progress() {
+        let output = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .with_writer(CapturedOutput(output.clone()))
+            .finish();
+
+        tracing::subscriber::with_default(subscriber, || {
+            let mut out_of_range =
+                ScanJob::new("example.com:443".to_string(), ScanOptions::default(), None);
+            out_of_range.update_progress(101, "invalid".to_string());
+            assert_eq!(out_of_range.progress, 0);
+
+            let mut clock_skewed =
+                ScanJob::new("example.com:443".to_string(), ScanOptions::default(), None);
+            clock_skewed.started_at = Some(Utc::now() + chrono::Duration::minutes(1));
+            clock_skewed.update_progress(50, "clock-skewed".to_string());
+            assert_eq!(clock_skewed.progress, 50);
+
+            let mut too_old =
+                ScanJob::new("example.com:443".to_string(), ScanOptions::default(), None);
+            too_old.started_at = Some(DateTime::<Utc>::MIN_UTC);
+            too_old.update_progress(1, "ancient".to_string());
+            assert_eq!(too_old.progress, 1);
+            assert!(too_old.eta_seconds.is_none());
+        });
+
+        let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        let events = output
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(events.len(), 3, "{output}");
+        assert_eq!(
+            events[0]["fields"]["event_name"],
+            "scan_job.progress.rejected"
+        );
+        assert_eq!(events[0]["fields"]["error_type"], "out_of_range");
+        assert_eq!(events[1]["fields"]["event_name"], "job.eta.unavailable");
+        assert_eq!(events[1]["fields"]["reason"], "start_time_in_future");
+        assert_eq!(events[2]["fields"]["event_name"], "job.eta.unavailable");
+        assert_eq!(
+            events[2]["fields"]["reason"],
+            "completion_time_out_of_range"
+        );
+    }
+
     #[tokio::test]
     async fn test_queue_capacity() {
         let queue = InMemoryJobQueue::new(2);
