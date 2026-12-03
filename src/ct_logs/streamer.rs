@@ -344,24 +344,29 @@ impl CtStreamer {
         }
 
         // Wait for stats reporter
-        if let Some(handle) = stats_handle
-            && let Err(error) = handle.await
-        {
-            error!(
-                event_name = "ct_log.stats_task.failed",
-                error_type = if error.is_panic() {
-                    "panic"
-                } else {
-                    "cancelled"
-                },
-                error_code = if error.is_panic() {
-                    "task_panicked"
-                } else {
-                    "task_cancelled"
-                },
-                outcome = "failed",
-                "CT log stats reporter failed"
-            );
+        if let Some(handle) = stats_handle {
+            // Source tasks own all live statistics; once they finish, stop the
+            // reporter instead of awaiting its next 30-second tick.
+            handle.abort();
+            if let Err(error) = handle.await
+                && !error.is_cancelled()
+            {
+                error!(
+                    event_name = "ct_log.stats_task.failed",
+                    error_type = if error.is_panic() {
+                        "panic"
+                    } else {
+                        "cancelled"
+                    },
+                    error_code = if error.is_panic() {
+                        "task_panicked"
+                    } else {
+                        "task_cancelled"
+                    },
+                    outcome = "failed",
+                    "CT log stats reporter failed"
+                );
+            }
         }
 
         if !signal_handle.is_finished() {
@@ -683,6 +688,13 @@ mod tests {
         Json(serde_json::json!({ "entries": [] }))
     }
 
+    async fn test_unavailable_tree_size(
+        State(state): State<Arc<EmptyEntriesState>>,
+    ) -> axum::http::StatusCode {
+        state.tree_size_requests.fetch_add(1, Ordering::SeqCst);
+        axum::http::StatusCode::SERVICE_UNAVAILABLE
+    }
+
     async fn test_unavailable_entries(
         State(state): State<Arc<EmptyEntriesState>>,
     ) -> axum::http::StatusCode {
@@ -994,6 +1006,43 @@ mod tests {
         assert_eq!(event["fields"]["outcome"], "source_stopped");
         assert!(event["fields"]["duration_ms"].as_u64().is_some());
         assert!(!String::from_utf8_lossy(&output).contains("sensitive-url"));
+    }
+
+    #[tokio::test]
+    async fn source_failure_does_not_wait_for_stats_reporter_interval() {
+        let state = Arc::new(EmptyEntriesState::default());
+        let app = Router::new()
+            .route("/ct/v1/get-sth", get(test_unavailable_tree_size))
+            .with_state(state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let source_manager = SourceManager::with_test_sources([super::super::sources::LogSource {
+            id: "test-source".to_string(),
+            description: "Local test CT log".to_string(),
+            operator: "test".to_string(),
+            url: format!("http://{address}"),
+            key: None,
+            mmd: None,
+            tree_size: 0,
+            usable: true,
+            last_error: None,
+            failure_count: 0,
+        }]);
+        let mut streamer = CtStreamer {
+            config: CtConfig::default(),
+            source_manager,
+            stats: StatsTracker::new(),
+            shutdown: Arc::new(AtomicBool::new(false)),
+        };
+
+        tokio::time::timeout(Duration::from_secs(3), streamer.start_with_sink(None))
+            .await
+            .expect("finished source tasks should stop the stats reporter promptly")
+            .expect("a source failure should not fail the streaming shutdown");
+
+        assert!(state.tree_size_requests.load(Ordering::SeqCst) >= 1);
+        server.abort();
     }
 
     #[tokio::test]
