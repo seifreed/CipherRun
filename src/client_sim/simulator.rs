@@ -510,6 +510,7 @@ impl ClientSimulationResult {
 mod tests {
     use super::*;
     use std::net::{IpAddr, Ipv4Addr};
+    use tokio::io::AsyncWriteExt;
 
     fn sample_profile(highest_protocol: Option<&str>) -> ClientProfile {
         ClientProfile {
@@ -815,5 +816,39 @@ mod tests {
         server
             .await
             .expect("loopback fixture should accept all clients");
+    }
+
+    #[tokio::test]
+    async fn starttls_negotiation_failure_is_returned_in_simulation_result() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test listener should bind");
+        let port = listener.local_addr().expect("listener address").port();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener
+                .accept()
+                .await
+                .expect("simulated client should connect");
+            stream
+                .write_all(b"500 SMTP unavailable\r\n")
+                .await
+                .expect("fixture should send its rejection");
+        });
+        let target = Target::with_ips(
+            "localhost".to_string(),
+            port,
+            vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+        )
+        .expect("loopback target should be valid");
+        let result = ClientSimulator::new(target)
+            .with_starttls(Some(crate::starttls::StarttlsProtocol::SMTP), None)
+            .simulate_client(&sample_profile(Some("tls1_3")))
+            .await;
+
+        server.await.expect("loopback fixture should finish");
+        assert!(!result.success);
+        assert!(result.error.as_deref().is_some_and(|error| {
+            error.contains("STARTTLS negotiation failed before client simulation")
+        }));
     }
 }
