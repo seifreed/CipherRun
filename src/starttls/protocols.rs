@@ -226,6 +226,27 @@ pub struct StarttlsTestResult {
 mod tests {
     use super::*;
 
+    struct PendingNegotiator;
+
+    #[async_trait]
+    impl StarttlsNegotiator for PendingNegotiator {
+        async fn negotiate_starttls(&self, _stream: &mut TcpStream) -> Result<()> {
+            std::future::pending().await
+        }
+
+        fn protocol(&self) -> StarttlsProtocol {
+            StarttlsProtocol::SMTP
+        }
+    }
+
+    async fn connected_stream() -> TcpStream {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (client, server) = tokio::join!(TcpStream::connect(address), listener.accept());
+        let (_peer, _) = server.unwrap();
+        client.unwrap()
+    }
+
     #[test]
     fn test_default_ports() {
         assert_eq!(StarttlsProtocol::SMTP.default_port(), 25);
@@ -247,6 +268,38 @@ mod tests {
     fn test_protocol_names() {
         assert_eq!(StarttlsProtocol::SMTP.name(), "SMTP");
         assert_eq!(StarttlsProtocol::POSTGRES.name(), "PostgreSQL");
+    }
+
+    #[test]
+    fn every_protocol_has_a_stable_display_name() {
+        let cases = [
+            (StarttlsProtocol::SMTP, "SMTP"),
+            (StarttlsProtocol::SMTPS, "SMTPS"),
+            (StarttlsProtocol::POP3, "POP3"),
+            (StarttlsProtocol::POP3S, "POP3S"),
+            (StarttlsProtocol::IMAP, "IMAP"),
+            (StarttlsProtocol::IMAPS, "IMAPS"),
+            (StarttlsProtocol::FTP, "FTP"),
+            (StarttlsProtocol::FTPS, "FTPS"),
+            (StarttlsProtocol::XMPP, "XMPP"),
+            (StarttlsProtocol::XMPPS, "XMPPS"),
+            (StarttlsProtocol::LDAP, "LDAP"),
+            (StarttlsProtocol::LDAPS, "LDAPS"),
+            (StarttlsProtocol::IRC, "IRC"),
+            (StarttlsProtocol::IRCS, "IRCS"),
+            (StarttlsProtocol::POSTGRES, "PostgreSQL"),
+            (StarttlsProtocol::MYSQL, "MySQL"),
+            (StarttlsProtocol::NNTP, "NNTP"),
+            (StarttlsProtocol::NNTPS, "NNTPS"),
+            (StarttlsProtocol::SIEVE, "SIEVE"),
+            (StarttlsProtocol::LMTP, "LMTP"),
+            (StarttlsProtocol::Telnet, "Telnet"),
+        ];
+
+        for (protocol, name) in cases {
+            assert_eq!(protocol.name(), name);
+            assert_eq!(protocol.to_string(), name);
+        }
     }
 
     #[test]
@@ -275,6 +328,35 @@ mod tests {
     fn test_get_negotiator_implicit_tls_returns_erroring_negotiator() {
         let negotiator = get_negotiator(StarttlsProtocol::SMTPS, "example.com".to_string(), false);
         assert_eq!(negotiator.protocol(), StarttlsProtocol::SMTPS);
+    }
+
+    #[tokio::test]
+    async fn implicit_tls_negotiator_returns_an_actionable_error() {
+        let negotiator = get_negotiator(StarttlsProtocol::SMTPS, "example.com".to_string(), false);
+        let error = negotiator
+            .negotiate_starttls(&mut connected_stream().await)
+            .await
+            .unwrap_err();
+
+        assert!(
+            matches!(error, crate::TlsError::StarttlsError { ref protocol, .. } if protocol == "SMTPS")
+        );
+        assert!(error.to_string().contains("Implicit TLS protocol"));
+    }
+
+    #[tokio::test]
+    async fn negotiate_starttls_timeout_preserves_the_requested_duration() {
+        let duration = Duration::from_millis(1);
+        assert_eq!(PendingNegotiator.protocol(), StarttlsProtocol::SMTP);
+        assert!(PendingNegotiator.expected_greeting().is_none());
+        let mut stream = connected_stream().await;
+        let error = negotiate_starttls_with_timeout(&PendingNegotiator, &mut stream, duration)
+            .await
+            .unwrap_err();
+
+        assert!(
+            matches!(error, crate::TlsError::Timeout { duration: Some(value) } if value == duration)
+        );
     }
 
     #[test]
