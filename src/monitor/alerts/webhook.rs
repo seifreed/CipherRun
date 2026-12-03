@@ -336,6 +336,55 @@ mod tests {
         assert!(err.to_string().contains("302"));
     }
 
+    #[tokio::test]
+    async fn test_connection_succeeds_for_reachable_webhook() {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test assertion should succeed");
+        let addr = listener
+            .local_addr()
+            .expect("test assertion should succeed");
+        let app = Router::new().route("/alerts", post(|| async { StatusCode::NO_CONTENT }));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let channel = WebhookChannel::new(WebhookConfig {
+            enabled: true,
+            url: format!("http://{addr}/alerts"),
+            headers: HashMap::new(),
+        })
+        .expect("loopback webhook configuration should be valid");
+
+        channel
+            .test_connection()
+            .await
+            .expect("successful webhook response should pass the connection test");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn test_connection_reports_non_success_webhook_status() {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test assertion should succeed");
+        let addr = listener
+            .local_addr()
+            .expect("test assertion should succeed");
+        let app = Router::new().route("/alerts", post(|| async { StatusCode::BAD_REQUEST }));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let channel = WebhookChannel::new(WebhookConfig {
+            enabled: true,
+            url: format!("http://{addr}/alerts"),
+            headers: HashMap::new(),
+        })
+        .expect("loopback webhook configuration should be valid");
+
+        let error = channel
+            .test_connection()
+            .await
+            .expect_err("non-success webhook response should fail the connection test");
+        assert!(error.to_string().contains("Webhook test failed"));
+        server.abort();
+    }
+
     #[test]
     fn test_webhook_channel_rejects_invalid_header() {
         let mut headers = HashMap::new();
