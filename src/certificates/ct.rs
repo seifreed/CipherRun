@@ -491,8 +491,20 @@ mod tests {
     #[test]
     fn test_count_scts_in_list_rejects_malformed_inputs() {
         let verifier = CtVerifier::new(false);
+        for sct_list in [vec![], vec![0x00]] {
+            let err = verifier
+                .count_scts_in_list(&sct_list)
+                .expect_err("truncated SCT list header should fail");
+            assert!(err.to_string().contains("too short"));
+        }
+
         for (sct_list, expected) in [
-            (vec![0x00, 0x04, 0x00, 0x05, 0x01], "Malformed SCT list"),
+            (vec![0x00, 0x04, 0x00, 0x05, 0x01], "declared length"),
+            (vec![0x00, 0x03, 0x00, 0x04, 0xaa], "extends past list end"),
+            (
+                vec![0x00, 0x04, 0x00, 0x01, 0xaa, 0xff],
+                "trailing bytes in SCT list",
+            ),
             (
                 vec![0x00, 0x05, 0x00, 0x03, 0x01, 0x02, 0x03, 0xff],
                 "trailing bytes",
@@ -544,6 +556,17 @@ mod tests {
             .check_x509_sct_extension(&cert_info)
             .expect_err("trailing DER bytes should fail");
         assert!(err.to_string().contains("trailing bytes"));
+    }
+
+    #[test]
+    fn test_check_x509_sct_extension_rejects_invalid_der() {
+        let verifier = CtVerifier::new(false);
+        let cert_info = cert_info_with_der(vec![]);
+
+        let err = verifier
+            .check_x509_sct_extension(&cert_info)
+            .expect_err("invalid certificate DER should fail");
+        assert!(err.to_string().contains("Failed to parse certificate"));
     }
 
     #[tokio::test]

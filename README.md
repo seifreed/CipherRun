@@ -1017,3 +1017,5 @@ Linux CI run `47051384801` completed successfully and its archived Rust coverage
 In-memory queue pruning tests now cover aggregated storage failures both when expired jobs are removed by retention and when terminal history exceeds its cap. They assert stable event counts and confirm job IDs are absent from diagnostics; the focused test passes, with a full coverage refresh pending.
 
 The full locked all-workspace/all-features/all-targets LLVM run now measures 93.768467% (123,133/131,316); `src/api/jobs/queue.rs` measures 92.56% (883/954). The new pruning failure paths pass, and the 93.75% CI gate is awaiting its first run on the updated workflow.
+
+Certificate Transparency SCT parsing now tests empty and truncated list headers, inconsistent declared lengths, SCT entries extending beyond the list, trailing entry bytes, and invalid certificate DER. The locked full workspace/all-features/all-targets run passes 4,348 main-crate unit tests and measures 93.777697% Rust line coverage (123,162/131,334); `src/certificates/ct.rs` measures 84.32% (371/440). Eleven network/manual tests remain ignored by their annotations.
