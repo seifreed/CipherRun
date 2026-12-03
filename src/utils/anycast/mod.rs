@@ -444,6 +444,28 @@ mod tests {
     }
 
     #[test]
+    fn scan_summary_logs_successful_outcome() {
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::INFO)
+            .with_ansi(false)
+            .with_writer(CapturedLog(output.clone()))
+            .finish();
+
+        tracing::subscriber::with_default(subscriber, || {
+            log_anycast_scan_summary(2, 2, true, 123);
+        });
+
+        let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        assert!(output.contains("anycast.scan.completed"), "{output}");
+        assert!(output.contains("successful_scans=2"), "{output}");
+        assert!(output.contains("failed_scans=0"), "{output}");
+        assert!(output.contains("is_anycast=true"), "{output}");
+        assert!(output.contains("outcome=\"success\""), "{output}");
+        assert!(output.contains("INFO"), "{output}");
+    }
+
+    #[test]
     fn dns_and_ip_outcomes_log_structured_timing_without_target_data() {
         let output = Arc::new(Mutex::new(Vec::new()));
         let subscriber = tracing_subscriber::fmt()
@@ -705,6 +727,17 @@ mod tests {
         let err = validate_anycast_resolved_ips("example.com", &ips)
             .expect_err("private anycast DNS answers should be blocked");
         assert!(err.to_string().contains("SSRF validation failed"));
+    }
+
+    #[test]
+    fn test_validate_anycast_resolved_ips_accepts_public_addresses() {
+        let ips = [
+            "1.1.1.1".parse().unwrap(),
+            "2606:4700:4700::1111".parse().unwrap(),
+        ];
+
+        validate_anycast_resolved_ips("example.com", &ips)
+            .expect("public IPv4 and IPv6 DNS answers should be accepted");
     }
 
     #[test]
