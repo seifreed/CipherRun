@@ -349,6 +349,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_read_until_tag_accepts_a_start_tag_match() {
+        let (mut client, mut server) = tokio::io::duplex(64);
+        let writer = tokio::spawn(async move {
+            server.write_all(b"<stream:features>").await.unwrap();
+        });
+
+        let result = XmppNegotiator::read_until_tag(&mut client, "<stream:features")
+            .await
+            .unwrap();
+        assert_eq!(result, "<stream:features>");
+        writer.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn test_read_until_tag_ignores_tag_inside_comment() {
         let (mut client, mut server) = tokio::io::duplex(1024);
         let writer = tokio::spawn(async move {
@@ -447,6 +461,28 @@ mod tests {
             .unwrap_err();
 
         assert!(format!("{err}").contains("Response too large"));
+    }
+
+    #[tokio::test]
+    async fn test_read_until_starttls_response_accepts_split_utf8_before_proceed() {
+        let mut client = OneByteReader::new("é<proceed/>".as_bytes());
+
+        let response = XmppNegotiator::read_until_starttls_response(&mut client)
+            .await
+            .expect("a split UTF-8 prefix should decode after the next read");
+
+        assert_eq!(response, "é<proceed");
+    }
+
+    #[tokio::test]
+    async fn test_read_until_starttls_response_connection_closed() {
+        let (mut client, server) = tokio::io::duplex(16);
+        drop(server);
+
+        let err = XmppNegotiator::read_until_starttls_response(&mut client)
+            .await
+            .unwrap_err();
+        assert!(format!("{err}").contains("Connection closed"));
     }
 
     #[tokio::test]
