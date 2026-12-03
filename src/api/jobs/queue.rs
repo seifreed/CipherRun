@@ -1081,6 +1081,19 @@ mod tests {
     }
 
     #[test]
+    fn test_update_progress_estimates_completion_from_elapsed_time() {
+        let mut job = ScanJob::new("example.com:443".to_string(), ScanOptions::default(), None);
+        job.started_at = Some(Utc::now() - chrono::Duration::seconds(10));
+
+        job.update_progress(50, "halfway".to_string());
+
+        assert_eq!(job.progress, 50);
+        assert_eq!(job.current_stage.as_deref(), Some("halfway"));
+        assert!(job.eta_seconds.is_some_and(|eta| (1..=15).contains(&eta)));
+        assert!(job.estimated_completion.is_some());
+    }
+
+    #[test]
     fn test_update_progress_skips_eta_beyond_datetime_range() {
         let mut job = ScanJob::new("example.com:443".to_string(), ScanOptions::default(), None);
         job.started_at = Some(DateTime::<Utc>::MIN_UTC);
