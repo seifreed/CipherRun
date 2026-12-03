@@ -1150,4 +1150,88 @@ mod tests {
         assert!(queue.get_job(&expired_id).await.unwrap().is_none());
         assert!(queue.get_job(&current_id).await.unwrap().is_some());
     }
+
+    #[tokio::test]
+    #[cfg(feature = "db-postgres")]
+    async fn postgres_queue_recovers_expired_leases_and_persisted_job_state() {
+        use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+        use std::str::FromStr;
+
+        let Ok(url) = std::env::var("CIPHERRUN_TEST_POSTGRES_URL") else {
+            return;
+        };
+        let options = PgConnectOptions::from_str(&url).expect("test URL should be valid");
+        let admin = PgPoolOptions::new()
+            .connect_with(options.clone())
+            .await
+            .expect("test PostgreSQL should accept connections");
+        let schema = format!("cipherrun_test_{}", uuid::Uuid::new_v4().simple());
+        sqlx::query(&format!("CREATE SCHEMA {schema}"))
+            .execute(&admin)
+            .await
+            .expect("isolated job queue schema should be created");
+        let pool = PgPoolOptions::new()
+            .connect_with(options.options([("search_path", schema.as_str())]))
+            .await
+            .expect("isolated job queue schema should accept connections");
+        let database_pool = Arc::new(DatabasePool::Postgres(pool.clone()));
+        let queue = DatabaseJobQueue::new(database_pool, 10, None);
+
+        let mut job = ScanJob::new(
+            "postgres-recovery.test:443".to_string(),
+            Default::default(),
+            None,
+        );
+        job.idempotency_key = Some("recover-expired-lease".to_string());
+        job.request_fingerprint = Some("same-scan-request".to_string());
+        let id = queue.enqueue(job.clone()).await.unwrap();
+        assert_eq!(queue.enqueue(job.clone()).await.unwrap(), id);
+        let mut conflicting = job;
+        conflicting.request_fingerprint = Some("different-scan-request".to_string());
+        assert!(matches!(
+            queue.enqueue(conflicting).await,
+            Err(crate::TlsError::InvalidInput { .. })
+        ));
+
+        let claimed = queue.dequeue().await.unwrap().unwrap();
+        assert_eq!(claimed.status, ScanStatus::Running);
+        assert!(queue.renew_lease(&id).await.unwrap());
+        sqlx::query(&format!(
+            "UPDATE {TABLE} SET lease_until = $1 WHERE id = $2"
+        ))
+        .bind(Utc::now() - Duration::seconds(LEASE_SECONDS + 1))
+        .bind(&id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let recovered = queue.get_job(&id).await.unwrap().unwrap();
+        assert_eq!(recovered.status, ScanStatus::Queued);
+        assert!(recovered.started_at.is_none());
+        let (status, json): (String, String) = sqlx::query_as(&format!(
+            "SELECT status, job_json FROM {TABLE} WHERE id = $1"
+        ))
+        .bind(&id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let persisted: ScanJob = serde_json::from_str(&json).unwrap();
+        assert_eq!(status, "queued");
+        assert_eq!(persisted.status, ScanStatus::Queued);
+        assert!(!queue.renew_lease(&id).await.unwrap());
+        assert!(queue.cancel_job(&id).await.unwrap());
+        assert!(
+            !queue
+                .update_job_preserving_cancelled(&recovered)
+                .await
+                .unwrap()
+        );
+
+        pool.close().await;
+        sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+            .execute(&admin)
+            .await
+            .expect("isolated job queue schema should be removed");
+        admin.close().await;
+    }
 }
