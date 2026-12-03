@@ -618,6 +618,13 @@ mod tests {
         (cert, issuer)
     }
 
+    fn unlisted_response_certificate() -> CertificateInfo {
+        CertificateInfo {
+            der_bytes: include_bytes!("testdata/ocsp/unlisted-leaf.der").to_vec(),
+            ..Default::default()
+        }
+    }
+
     #[test]
     fn test_parse_ocsp_response_rejects_responder_error_statuses() {
         let checker = RevocationChecker::new(false);
@@ -702,6 +709,35 @@ mod tests {
                 .parse_ocsp_response(response, &cert, Some(&issuer))
                 .expect("an untrusted OCSP signature must not produce a verdict"),
             RevocationStatus::Error
+        );
+    }
+
+    #[test]
+    fn test_parse_signed_revoked_response_returns_revoked() {
+        let checker = RevocationChecker::new(false);
+        let (cert, issuer) = signed_response_certificates();
+        let response = include_bytes!("testdata/ocsp/revoked-response.der");
+
+        assert_eq!(
+            checker
+                .parse_ocsp_response(response, &cert, Some(&issuer))
+                .expect("trusted, fresh OCSP revocation response should produce a verdict"),
+            RevocationStatus::Revoked
+        );
+    }
+
+    #[test]
+    fn test_parse_signed_response_without_certificate_status_returns_unknown() {
+        let checker = RevocationChecker::new(false);
+        let (_, issuer) = signed_response_certificates();
+        let unlisted_cert = unlisted_response_certificate();
+        let response = include_bytes!("testdata/ocsp/good-response.der");
+
+        assert_eq!(
+            checker
+                .parse_ocsp_response(response, &unlisted_cert, Some(&issuer))
+                .expect("a valid response without this certificate status is unknown"),
+            RevocationStatus::Unknown
         );
     }
 
