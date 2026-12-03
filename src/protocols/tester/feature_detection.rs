@@ -551,6 +551,74 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn feature_detection_is_inconclusive_when_rdp_preamble_fails() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test listener should bind");
+        let addr = listener
+            .local_addr()
+            .expect("test listener should have an address");
+        let server = tokio::spawn(async move {
+            let _ = listener.accept().await.expect("test server should accept");
+        });
+        let target = crate::utils::network::Target::with_ips(
+            "localhost".to_string(),
+            addr.port(),
+            vec![addr.ip()],
+        )
+        .expect("test target should be valid");
+        let tester = ProtocolTester::new(target)
+            .with_rdp(true)
+            .with_connect_timeout(std::time::Duration::from_secs(1))
+            .with_read_timeout(std::time::Duration::from_secs(1));
+
+        assert!(
+            tester
+                .fetch_server_hello_addr(Protocol::TLS12, addr)
+                .await
+                .expect("RDP negotiation failure should not abort feature detection")
+                .is_none()
+        );
+        server.await.expect("mock server should finish");
+    }
+
+    #[tokio::test]
+    async fn feature_detection_is_inconclusive_when_starttls_negotiation_fails() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test listener should bind");
+        let addr = listener
+            .local_addr()
+            .expect("test listener should have an address");
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("test server should accept");
+            socket
+                .write_all(b"invalid SMTP greeting\r\n")
+                .await
+                .expect("test server should send its greeting");
+        });
+        let target = crate::utils::network::Target::with_ips(
+            "localhost".to_string(),
+            addr.port(),
+            vec![addr.ip()],
+        )
+        .expect("test target should be valid");
+        let tester = ProtocolTester::new(target)
+            .with_starttls(Some(crate::starttls::StarttlsProtocol::SMTP))
+            .with_connect_timeout(std::time::Duration::from_secs(1))
+            .with_read_timeout(std::time::Duration::from_secs(1));
+
+        assert!(
+            tester
+                .fetch_server_hello_addr(Protocol::TLS12, addr)
+                .await
+                .expect("STARTTLS negotiation failure should not abort feature detection")
+                .is_none()
+        );
+        server.await.expect("mock server should finish");
+    }
+
+    #[tokio::test]
     async fn fetch_server_hello_addr_treats_alert_and_connect_errors_as_unknown() {
         use tokio::net::TcpListener;
 
