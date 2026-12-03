@@ -584,7 +584,7 @@ cargo tree --all-features --target all --locked -e features -i rsa -q
 cargo audit --ignore RUSTSEC-2023-0071
 cargo deny check
 cargo +nightly udeps
-cargo llvm-cov --workspace --all-features --all-targets --locked --fail-under-lines 93.42 --summary-only
+cargo llvm-cov --workspace --all-features --all-targets --locked --fail-under-lines 93.47 --summary-only
 cargo bench
 cargo fuzz list
 cargo fuzz build parsed_input
@@ -928,7 +928,7 @@ Cipher formatter tests now cover colorized cipher-list and detailed output, incl
 
 Cipher summary formatting now has regression coverage for failures writing its Forward Secrecy and AEAD fields. The full locked all-workspace/all-features/all-targets run passes with 4,305 main-crate tests (4,294 passed, 11 ignored) and 18 CLI integration tests at 93.453756% workspace line coverage (121,788/130,319); `src/ciphers/parser.rs` measures 99.31% (432/435), with its three missed line locations limited to closing braces.
 
-Linux CI run `46999511581` measured 93.427626% Rust workspace line coverage (121,739/130,303) for commit `9370bdd8`; its Ubuntu/PostgreSQL test and coverage job passed. Based on that artifact, the CI minimum is raised to 93.42%. The latest local full-workspace run measures 93.453756% (121,788/130,319); CI run `47005031622` for current `main` is queued and will verify the updated floor and commit.
+Linux CI run `47008737985` measured 93.471576% Rust workspace line coverage (121,886/130,399) for commit `b41ffaaf`; its Ubuntu/PostgreSQL build, tests, and coverage steps passed. Based on this artifact, the CI minimum is raised to 93.47%. The current local full-workspace run measures 93.471491% (121,870/130,382); its coverage report passes the updated floor.
 
 Advanced HTTP-header formatting now exercises disabled HSTS, unflagged session cookies, unsynchronized server time, hidden version details, and reverse-proxy `X-Real-IP` output. The full locked all-workspace/all-features/all-targets run passes with 4,306 main-crate tests (4,295 passed, 11 ignored) and 18 CLI integration tests at 93.465266% workspace line coverage (121,803/130,319); `src/output/scanner_formatter/http_headers/advanced.rs` measures 97.69% (127/130), with its remaining locations limited to closing braces.
 
