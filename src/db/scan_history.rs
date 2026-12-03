@@ -170,8 +170,7 @@ async fn count_history_postgres(
         })?
     };
 
-    usize::try_from(count)
-        .map_err(|e| crate::TlsError::DatabaseError(format!("Invalid scan history count: {}", e)))
+    scan_history_count_to_usize(count)
 }
 
 async fn count_history_sqlite(
@@ -212,8 +211,13 @@ async fn count_history_sqlite(
         })?
     };
 
-    usize::try_from(count)
-        .map_err(|e| crate::TlsError::DatabaseError(format!("Invalid scan history count: {}", e)))
+    scan_history_count_to_usize(count)
+}
+
+fn scan_history_count_to_usize(count: i64) -> crate::Result<usize> {
+    usize::try_from(count).map_err(|error| {
+        crate::TlsError::DatabaseError(format!("Invalid scan history count: {error}"))
+    })
 }
 
 fn scan_history_field_error(field: &str, error: impl std::fmt::Display) -> crate::TlsError {
@@ -351,6 +355,15 @@ mod tests {
             normalize_duration(i64::MAX).unwrap(),
             9_223_372_036_854_775_807
         );
+    }
+
+    #[test]
+    fn scan_history_count_conversion_rejects_negative_counts() {
+        assert_eq!(scan_history_count_to_usize(0).unwrap(), 0);
+        assert!(matches!(
+            scan_history_count_to_usize(-1),
+            Err(crate::TlsError::DatabaseError(message)) if message.starts_with("Invalid scan history count:")
+        ));
     }
 
     async fn sqlite_pool() -> DatabasePool {
@@ -917,6 +930,23 @@ mod tests {
                 .expect("malformed typed row should be queryable");
             let error = scan_history_entry_from_pg_row(row)
                 .expect_err("invalid history field type should be rejected");
+            assert!(error.to_string().contains(field), "{error}");
+        }
+
+        for (score, duration, field) in [
+            (101_i32, 100_i64, "overall_score"),
+            (90_i32, -1_i64, "scan_duration_ms"),
+        ] {
+            let row = sqlx::query(
+                "SELECT 1::BIGINT AS scan_id, TIMESTAMPTZ '2026-01-01 00:00:00+00' AS scan_timestamp, 'A'::TEXT AS overall_grade, $1::INTEGER AS overall_score, $2::BIGINT AS scan_duration_ms",
+            )
+            .bind(score)
+            .bind(duration)
+            .fetch_one(&pool)
+            .await
+            .expect("out-of-range numeric fields should be queryable");
+            let error = scan_history_entry_from_pg_row(row)
+                .expect_err("out-of-range history fields should be rejected");
             assert!(error.to_string().contains(field), "{error}");
         }
 

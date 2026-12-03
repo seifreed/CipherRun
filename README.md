@@ -1090,3 +1090,6 @@ Database queue row-count conversions now share a tested checked conversion; the 
 
 
 Cipher preference classification now exercises its DEBUG event path under an enabled subscriber; the event name remains `cipher.preference.classified` and the message is unchanged. `src/ciphers/tester/preference.rs` reaches 100% (103/103). The locked workspace/all-features/all-targets LLVM run passes 4,433 main-crate tests (11 ignored) at 88.864292% production-source line coverage (52,988/59,628). CI now gates at 88.86%; the project-wide 100% goal remains open.
+
+
+PostgreSQL scan history now rejects an out-of-range score and negative duration through the real row mapper; shared checked conversion also covers invalid scan counts while preserving the database error. `src/db/scan_history.rs` reaches 100% (308/308). The locked workspace/all-features/all-targets LLVM run passes 4,434 main-crate tests (11 ignored) at 88.871747% production-source line coverage (52,996/59,632). CI now gates at 88.87%; the project-wide 100% goal remains open.
