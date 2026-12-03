@@ -31,7 +31,7 @@ pub(super) fn analyze_response(data: &[u8]) -> Result<Sslv2Status> {
     let Some((header_len, record_len, record_total)) = record_shape(data) else {
         return Ok(Sslv2Status::NotSupported);
     };
-    let is_reasonable_length = record_len > 0 && record_len <= 32767;
+    let is_reasonable_length = record_len > 0;
     let has_enough_data = data.len() > header_len && data.len() >= record_total;
 
     if !is_reasonable_length || !has_enough_data {
@@ -51,10 +51,7 @@ pub(super) fn analyze_response(data: &[u8]) -> Result<Sslv2Status> {
         return Ok(Sslv2Status::Suspicious);
     }
 
-    let Some(&msg_type) = data.get(header_len) else {
-        return Ok(Sslv2Status::Suspicious);
-    };
-
+    let msg_type = data[header_len];
     match msg_type {
         0x04 => {
             tracing::debug!(
@@ -223,6 +220,17 @@ mod tests {
         assert_eq!(
             analyze_with_debug_logging(&[0x80, 0x00, 0x04]).unwrap(),
             Sslv2Status::Suspicious
+        );
+        assert_eq!(
+            analyze_with_debug_logging(&[0x80, 0x04]).unwrap(),
+            Sslv2Status::Suspicious
+        );
+        let mut maximum_length_record = vec![0; 2 + 0x7fff];
+        maximum_length_record[..2].copy_from_slice(&[0xff, 0xff]);
+        maximum_length_record[2] = 0x04;
+        assert_eq!(
+            analyze_with_debug_logging(&maximum_length_record).unwrap(),
+            Sslv2Status::Confirmed
         );
         assert_eq!(
             analyze_with_debug_logging(&[0x16, 0x03, 0x01]).unwrap(),
