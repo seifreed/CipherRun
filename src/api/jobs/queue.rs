@@ -579,7 +579,7 @@ impl JobQueue for InMemoryJobQueue {
                     // until the executor marks it started after awaiting a
                     // concurrency permit, leaving it counted by neither
                     // queue_length nor active_jobs_count during that window.
-                    let mut current_job = jobs.get(&job.id).cloned().unwrap_or_else(|| job.clone());
+                    let mut current_job = jobs[&job.id].clone();
                     current_job.mark_started();
                     if let Err(error) = self.persist(&current_job) {
                         queue.push_front(job);
