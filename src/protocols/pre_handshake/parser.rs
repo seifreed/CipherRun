@@ -15,34 +15,24 @@ impl PreHandshakeScanner {
         let mut compression_method = None;
 
         while offset < data.len() {
-            let header_end = offset.checked_add(5).ok_or_else(|| TlsError::ParseError {
-                message: "TLS record header length overflow".to_string(),
-            })?;
-            if header_end > data.len() {
+            if data.len() - offset < 5 {
                 return Err(TlsError::ParseError {
                     message: "TLS record header truncated".to_string(),
                 });
             }
 
             let content_type = parse_bytes::read_u8_at(data, offset, "TLS record type")?;
-            let record_len_offset = offset.checked_add(3).ok_or_else(|| TlsError::ParseError {
-                message: "TLS record length offset overflow".to_string(),
-            })?;
+            let record_len_offset = offset + 3;
             let record_length =
                 parse_bytes::read_u16_at(data, record_len_offset, "TLS record length")? as usize;
-            offset = header_end;
+            offset += 5;
 
-            let record_end =
-                offset
-                    .checked_add(record_length)
-                    .ok_or_else(|| TlsError::ParseError {
-                        message: "TLS record length overflow".to_string(),
-                    })?;
-            if record_end > data.len() {
+            if record_length > data.len() - offset {
                 return Err(TlsError::ParseError {
                     message: "TLS record length exceeds available data".to_string(),
                 });
             }
+            let record_end = offset + record_length;
 
             if content_type != 0x16 {
                 offset += record_length;
@@ -50,36 +40,24 @@ impl PreHandshakeScanner {
             }
 
             while offset < record_end {
-                let handshake_body_start =
-                    offset.checked_add(4).ok_or_else(|| TlsError::ParseError {
-                        message: "Handshake header length overflow".to_string(),
-                    })?;
-                if handshake_body_start > record_end {
+                if record_end - offset < 4 {
                     return Err(TlsError::ParseError {
                         message: "Handshake header truncated".to_string(),
                     });
                 }
 
                 let handshake_type = parse_bytes::read_u8_at(data, offset, "Handshake type")?;
-                let handshake_len_offset =
-                    offset.checked_add(1).ok_or_else(|| TlsError::ParseError {
-                        message: "Handshake length offset overflow".to_string(),
-                    })?;
+                let handshake_len_offset = offset + 1;
                 let handshake_length =
                     parse_bytes::read_u24_at(data, handshake_len_offset, "Handshake length")?;
 
-                offset = handshake_body_start;
-                let handshake_end =
-                    offset
-                        .checked_add(handshake_length)
-                        .ok_or_else(|| TlsError::ParseError {
-                            message: "Handshake length overflow".to_string(),
-                        })?;
-                if handshake_end > record_end {
+                offset += 4;
+                if handshake_length > record_end - offset {
                     return Err(TlsError::ParseError {
                         message: "Handshake length exceeds available data".to_string(),
                     });
                 }
+                let handshake_end = offset + handshake_length;
 
                 match handshake_type {
                     0x02 => {
@@ -104,38 +82,20 @@ impl PreHandshakeScanner {
                             // session_id(sid_len) + cipher(2) + compression(1).
                             // Cipher lives at `offset + 35 + session_id_len`, not the
                             // fixed `offset + 34` (which skips the sid_len byte).
-                            let sid_len_at =
-                                offset.checked_add(34).ok_or_else(|| TlsError::ParseError {
-                                    message: "ServerHello session ID offset overflow".to_string(),
-                                })?;
-                            if sid_len_at >= handshake_end {
-                                return Err(TlsError::ParseError {
-                                    message: "ServerHello truncated before session_id_len"
-                                        .to_string(),
-                                });
-                            }
+                            let sid_len_at = offset + 34;
                             let session_id_len = parse_bytes::read_u8_at(
                                 data,
                                 sid_len_at,
                                 "ServerHello session ID",
                             )? as usize;
-                            let cipher_offset = offset
-                                .checked_add(35)
-                                .and_then(|base| base.checked_add(session_id_len))
-                                .ok_or_else(|| TlsError::ParseError {
-                                    message: "ServerHello cipher offset overflow".to_string(),
-                                })?;
-                            let cipher_end = cipher_offset.checked_add(2).ok_or_else(|| {
-                                TlsError::ParseError {
-                                    message: "ServerHello cipher length overflow".to_string(),
-                                }
-                            })?;
-                            if cipher_end > handshake_end {
+                            let cipher_start = offset + 35;
+                            if session_id_len > handshake_end - cipher_start - 2 {
                                 return Err(TlsError::ParseError {
                                     message: "ServerHello session ID extends beyond handshake"
                                         .to_string(),
                                 });
                             }
+                            let cipher_offset = cipher_start + session_id_len;
                             let cipher = parse_bytes::read_u16_at(
                                 data,
                                 cipher_offset,
@@ -143,13 +103,7 @@ impl PreHandshakeScanner {
                             )?;
                             cipher_suite = Some(format!("0x{:04x}", cipher));
 
-                            let compression_offset =
-                                cipher_offset.checked_add(2).ok_or_else(|| {
-                                    TlsError::ParseError {
-                                        message: "ServerHello compression offset overflow"
-                                            .to_string(),
-                                    }
-                                })?;
+                            let compression_offset = cipher_offset + 2;
                             if compression_offset >= handshake_end {
                                 return Err(TlsError::ParseError {
                                     message: "ServerHello truncated before compression".to_string(),
@@ -185,17 +139,9 @@ impl PreHandshakeScanner {
                                 });
                             }
 
-                            let certs_start =
-                                offset.checked_add(3).ok_or_else(|| TlsError::ParseError {
-                                    message: "Certificate list offset overflow".to_string(),
-                                })?;
+                            let certs_start = offset + 3;
                             let mut cert_offset = certs_start;
-                            let certs_end =
-                                certs_start.checked_add(certs_length).ok_or_else(|| {
-                                    TlsError::ParseError {
-                                        message: "Certificate list length overflow".to_string(),
-                                    }
-                                })?;
+                            let certs_end = certs_start + certs_length;
 
                             if certs_end != handshake_end {
                                 return Err(TlsError::ParseError {
@@ -206,7 +152,7 @@ impl PreHandshakeScanner {
 
                             let mut parse_leaf = certificate_data.is_none();
                             while cert_offset < certs_end {
-                                if cert_offset.checked_add(3).is_none_or(|end| end > certs_end) {
+                                if certs_end - cert_offset < 3 {
                                     return Err(TlsError::ParseError {
                                         message: "Certificate entry header truncated".to_string(),
                                     });
@@ -216,23 +162,14 @@ impl PreHandshakeScanner {
                                     cert_offset,
                                     "Certificate length",
                                 )?;
-                                cert_offset = cert_offset.checked_add(3).ok_or_else(|| {
-                                    TlsError::ParseError {
-                                        message: "Certificate offset overflow".to_string(),
-                                    }
-                                })?;
+                                cert_offset += 3;
 
-                                let cert_end =
-                                    cert_offset.checked_add(cert_length).ok_or_else(|| {
-                                        TlsError::ParseError {
-                                            message: "Certificate length overflow".to_string(),
-                                        }
-                                    })?;
-                                if cert_end > certs_end {
+                                if cert_length > certs_end - cert_offset {
                                     return Err(TlsError::ParseError {
                                         message: "Certificate length exceeds list".to_string(),
                                     });
                                 }
+                                let cert_end = cert_offset + cert_length;
                                 let cert_der = parse_bytes::slice_range(
                                     data,
                                     cert_offset,
