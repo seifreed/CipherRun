@@ -279,6 +279,15 @@ mod tests {
     #[cfg(feature = "api")]
     #[tokio::test]
     async fn worker_starts_and_shuts_down_with_a_local_sqlite_queue() {
+        let output = CapturedOutput(Arc::new(Mutex::new(Vec::new())));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::INFO)
+            .with_ansi(false)
+            .with_writer(output.clone())
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
         let directory = tempfile::tempdir().expect("test directory should be created");
         let api_path = directory.path().join("api.toml");
         crate::api::ApiConfig::create_example(&api_path)
@@ -319,6 +328,19 @@ mod tests {
         run_worker_with_shutdown(&args, std::future::ready(Ok("test")))
             .await
             .expect("worker should initialize SQLite, start, and shut down cleanly");
+
+        let events = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
+        let events = events
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .collect::<Vec<_>>();
+        let event_names = events
+            .iter()
+            .map(|event| event["fields"]["event_name"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert!(event_names.contains(&"worker.local_executor.enabled"));
+        assert!(event_names.contains(&"worker.started"));
+        assert!(event_names.contains(&"worker.shutdown.requested"));
     }
 
     #[cfg(feature = "api")]
