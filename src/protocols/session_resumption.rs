@@ -666,6 +666,28 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn test_quick_probe_against_local_tls_reports_a_reachable_verdict() {
+        crate::utils::insecure_tls::ensure_ring_provider();
+        let (addr, cert_path) = spawn_tls_server(2).await;
+        let target = Target::with_ips(
+            "localhost".to_string(),
+            addr.port(),
+            vec![IpAddr::from([127, 0, 0, 1])],
+        )
+        .unwrap();
+
+        let outcome = SessionResumptionTester::new(target).quick_probe().await;
+
+        assert_eq!(outcome.0, Some(false));
+        assert!(outcome.1.is_some());
+        let _ = std::fs::remove_file(cert_path);
+        #[allow(unsafe_code)]
+        unsafe {
+            std::env::remove_var("SSL_CERT_FILE");
+        }
+    }
+
     #[test]
     fn test_session_resumption_result_defaults() {
         let result = SessionResumptionResult {
