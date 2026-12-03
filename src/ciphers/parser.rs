@@ -393,6 +393,12 @@ mod tests {
         let output = CipherListFormatter::format_list(&[cipher], Protocol::TLS12, false);
         assert!(output.contains("FS"));
         assert!(output.contains("AEAD"));
+
+        let colored =
+            CipherListFormatter::format_list(&[tls12_aes128_gcm_cipher()], Protocol::TLS12, true);
+        assert!(colored.contains("TLS 1.2"));
+        assert!(colored.contains("FS"));
+        assert!(colored.contains("AEAD"));
     }
 
     #[test]
@@ -423,6 +429,11 @@ mod tests {
         assert!(formatted.contains("128bits"));
         assert!(formatted.contains("FS"));
         assert!(formatted.contains("AEAD"));
+
+        let colored = CipherFormatter::format_cipher_detailed(&cipher, true);
+        assert!(colored.contains("128bits"));
+        assert!(colored.contains("FS"));
+        assert!(colored.contains("AEAD"));
     }
 
     #[test]
