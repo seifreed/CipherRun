@@ -648,6 +648,142 @@ mod tests {
     }
 
     #[test]
+    fn test_grade_labels_and_hsts_boundaries() {
+        assert_eq!(Grade::A.as_str(), "A");
+        assert_eq!(Grade::B.as_str(), "B");
+        assert_eq!(Grade::C.as_str(), "C");
+        assert_eq!(Grade::D.as_str(), "D");
+        assert_eq!(Grade::F.as_str(), "F");
+
+        for (header, expected) in [
+            ("max-age=31536000; includeSubDomains", Grade::B),
+            ("max-age=15768000", Grade::C),
+            ("max-age=1", Grade::D),
+            ("max-age=invalid", Grade::F),
+        ] {
+            assert_eq!(
+                parse_hsts(&hsts_header("strict-transport-security", header)).grade,
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn test_parse_hpkp_report_only_with_backup_pins_and_missing_header() {
+        let headers = hsts_header(
+            "public-key-pins-report-only",
+            "max-age=86400; includeSubDomains; pin-sha256=first; pin-sha256=backup; report-uri=\"https://example.test/report\"",
+        );
+        let analysis = parse_hpkp(&headers);
+        assert!(analysis.enabled);
+        assert_eq!(analysis.max_age, Some(86400));
+        assert!(analysis.include_subdomains);
+        assert_eq!(
+            analysis.report_uri.as_deref(),
+            Some("https://example.test/report")
+        );
+        assert_eq!(analysis.pins, ["first"]);
+        assert_eq!(analysis.backup_pins, ["backup"]);
+
+        let missing = parse_hpkp(&HashMap::new());
+        assert!(!missing.enabled);
+        assert!(missing.pins.is_empty());
+        assert!(missing.details.contains("deprecated"));
+    }
+
+    #[test]
+    fn test_cookie_analysis_grades_mixed_and_empty_sets() {
+        let mostly_secure = parse_cookies(&[
+            "a=1; Secure; HttpOnly; SameSite=Lax".to_string(),
+            "b=2; Secure; HttpOnly; SameSite=Strict".to_string(),
+            "c=3".to_string(),
+            "d=4; Secure; HttpOnly; SameSite=None".to_string(),
+        ]);
+        assert_eq!(mostly_secure.grade, Grade::B);
+        assert_eq!(mostly_secure.insecure_count, 1);
+
+        let half_secure = parse_cookies(&[
+            "a=1; Secure; HttpOnly; SameSite=Lax".to_string(),
+            "b=2".to_string(),
+        ]);
+        assert_eq!(half_secure.grade, Grade::C);
+
+        let empty = parse_cookies(&[]);
+        assert_eq!(empty.grade, Grade::F);
+        assert!(empty.cookies.is_empty());
+    }
+
+    #[test]
+    fn test_datetime_checks_valid_stale_invalid_and_missing_dates() {
+        let recent = HashMap::from([("Date".to_string(), chrono::Utc::now().to_rfc2822())]);
+        let synchronized = check_datetime(&recent);
+        assert!(synchronized.synchronized);
+        assert!(synchronized.skew_seconds.is_some_and(|skew| skew < 300));
+
+        let stale = HashMap::from([(
+            "date".to_string(),
+            "Mon, 01 Jan 2001 00:00:00 +0000".to_string(),
+        )]);
+        let unsynchronized = check_datetime(&stale);
+        assert!(!unsynchronized.synchronized);
+        assert!(unsynchronized.details.contains("NOT synchronized"));
+
+        let invalid = HashMap::from([("date".to_string(), "not a date".to_string())]);
+        assert!(check_datetime(&invalid).server_date.is_none());
+        assert!(
+            check_datetime(&HashMap::new())
+                .details
+                .contains("No Date header")
+        );
+    }
+
+    #[test]
+    fn test_banner_grades_disclosure_levels() {
+        let hidden = detect_banners(&HashMap::new());
+        assert_eq!(hidden.grade, Grade::A);
+        assert!(!hidden.version_exposed);
+
+        let generic = detect_banners(&HashMap::from([(
+            "server".to_string(),
+            "nginx".to_string(),
+        )]));
+        assert_eq!(generic.grade, Grade::B);
+
+        let exposed = detect_banners(&HashMap::from([
+            ("server".to_string(), "nginx/1.2".to_string()),
+            ("x-aspnet-version".to_string(), "4.0".to_string()),
+            ("x-framework".to_string(), "ASP.NET".to_string()),
+        ]));
+        assert_eq!(exposed.grade, Grade::F);
+        assert!(exposed.version_exposed);
+        assert_eq!(exposed.framework.as_deref(), Some("ASP.NET"));
+    }
+
+    #[test]
+    fn test_reverse_proxy_classification_handles_known_and_generic_headers() {
+        for (via, expected) in [
+            ("1.1 apache", "Apache"),
+            ("1.1 haproxy", "HAProxy"),
+            ("1.1 mystery", "Unknown"),
+        ] {
+            let detection =
+                detect_reverse_proxy(&HashMap::from([("via".to_string(), via.to_string())]));
+            assert_eq!(detection.proxy_type.as_deref(), Some(expected));
+        }
+
+        let forwarded = detect_reverse_proxy(&HashMap::from([(
+            "x-forwarded-for".to_string(),
+            "192.0.2.1".to_string(),
+        )]));
+        assert_eq!(
+            forwarded.proxy_type.as_deref(),
+            Some("Generic reverse proxy")
+        );
+        assert!(forwarded.details.contains("X-Forwarded-For"));
+        assert!(!detect_reverse_proxy(&HashMap::new()).detected);
+    }
+
+    #[test]
     fn test_parse_hsts_missing_header() {
         let headers = HashMap::new();
         let hsts = parse_hsts(&headers);
