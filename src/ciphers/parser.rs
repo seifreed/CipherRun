@@ -527,7 +527,15 @@ mod tests {
     #[test]
     fn comparison_formatter_sorts_protocols_and_handles_empty_summaries() {
         let mut summaries = std::collections::HashMap::new();
-        for protocol in [Protocol::TLS13, Protocol::SSLv2, Protocol::TLS12] {
+        for protocol in [
+            Protocol::TLS13,
+            Protocol::TLS10,
+            Protocol::SSLv2,
+            Protocol::TLS12,
+            Protocol::SSLv3,
+            Protocol::TLS11,
+            Protocol::QUIC,
+        ] {
             summaries.insert(
                 protocol,
                 ProtocolCipherSummary {
@@ -543,8 +551,21 @@ mod tests {
         }
 
         let output = CipherComparisonFormatter::format_comparison(&summaries, false);
-        assert!(output.find("SSLv2").unwrap() < output.find("TLS 1.2").unwrap());
-        assert!(output.find("TLS 1.2").unwrap() < output.find("TLS 1.3").unwrap());
+        let protocol_order = [
+            "SSLv2", "SSLv3", "TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3", "QUIC",
+        ];
+        for pair in protocol_order.windows(2) {
+            assert!(
+                output.find(pair[0]).unwrap() < output.find(pair[1]).unwrap(),
+                "{} should appear before {} in {output}",
+                pair[0],
+                pair[1]
+            );
+        }
+        assert!(
+            CipherComparisonFormatter::format_comparison(&summaries, true)
+                .contains("Cipher Support Across Protocols")
+        );
         assert!(
             CipherComparisonFormatter::format_comparison(&std::collections::HashMap::new(), false)
                 .contains("Cipher Support Across Protocols")
