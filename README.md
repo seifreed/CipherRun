@@ -584,7 +584,7 @@ cargo tree --all-features --target all --locked -e features -i rsa -q
 cargo audit --ignore RUSTSEC-2023-0071
 cargo deny check
 cargo +nightly udeps
-cargo llvm-cov --workspace --all-features --all-targets --locked --fail-under-lines 93.50 --summary-only
+cargo llvm-cov --workspace --all-features --all-targets --locked --fail-under-lines 93.54 --summary-only
 cargo bench
 cargo fuzz list
 cargo fuzz build parsed_input
@@ -955,3 +955,5 @@ Must-Staple checks now reject both a truncated ASN.1 sequence and non-integer fe
 Local Python SDK verification on Python 3.15.2 passes all 110 pytest cases with 100.00% statement coverage (3,574 statements) across `cipherrun` and `cipherrun_client`, matching the CI command and its 100% floor. The current Rust workspace measurement is 93.540511%; Rust remains the uncovered part of the project-wide goal.
 
 The stapling parser now relies on its slice-bound and fixed-width wire-length invariants instead of redundant checked-add error branches, while retaining explicit truncation and declared-range checks. A test also confirms that certificates without the TLS Feature extension are not marked Must-Staple. All 23 stapling unit tests and the full locked workspace run pass at 93.577314% (122,197/130,584); stapling reaches 97.02% (554/571). Formatting, Clippy with warnings denied, and diff checks pass. The remaining uncovered Rust lines include an invalid-constant-OID branch, duplicate-extension parsing, a guaranteed sequence cast, and trace macro source locations.
+
+Linux CI run `47022208146` measured 93.540981% workspace line coverage (122,230/130,670) for commit `84fbc11f`; its Ubuntu/PostgreSQL tests and coverage job passed with the previous 93.50% gate. Based on that artifact, the CI minimum is raised to 93.54%. The latest local run measures 93.577314%; the subsequent bounded-offset refactor is pending its own Linux artifact.
