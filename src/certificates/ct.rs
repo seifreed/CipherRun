@@ -6,6 +6,8 @@ use crate::certificates::parser::CertificateInfo;
 use serde::{Deserialize, Serialize};
 use x509_parser::prelude::*;
 
+const MAX_CRT_SH_BYTES: u64 = 16 * 1024 * 1024;
+
 /// Certificate Transparency verification result
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CtVerificationResult {
@@ -304,7 +306,6 @@ impl CtVerifier {
                 if response.status().is_success() {
                     // Cap the body to avoid an unbounded read from a MITM'd or
                     // misbehaving crt.sh; a per-fingerprint query is small JSON.
-                    const MAX_CRT_SH_BYTES: u64 = 16 * 1024 * 1024;
                     let body = crate::utils::http::read_response_body_capped(
                         response,
                         MAX_CRT_SH_BYTES,
@@ -419,6 +420,34 @@ mod tests {
                 .write_all(body)
                 .await
                 .expect("test CT response body should send");
+        });
+        format!("http://{address}")
+    }
+
+    async fn oversized_ct_endpoint() -> String {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test CT endpoint should bind");
+        let address = listener
+            .local_addr()
+            .expect("test CT endpoint should resolve");
+        tokio::spawn(async move {
+            let (mut stream, _) = listener
+                .accept()
+                .await
+                .expect("test CT request should arrive");
+            let mut request = [0; 1024];
+            let _ = stream.read(&mut request).await;
+            stream
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        MAX_CRT_SH_BYTES + 1
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .expect("test CT response headers should send");
         });
         format!("http://{address}")
     }
@@ -836,5 +865,39 @@ mod tests {
             .check_ct_logs(&cert, &format!("http://{address}"))
             .await;
         assert!(result.is_err(), "connection close should be observable");
+    }
+
+    #[tokio::test]
+    async fn test_verify_propagates_invalid_certificate_and_sct_extension_errors() {
+        let verifier = CtVerifier::new(false);
+        assert!(verifier.verify(&cert_info_with_der(vec![])).await.is_err());
+
+        let malformed_extension =
+            cert_with_raw_extension_der("1.3.6.1.4.1.11129.2.4.2", &[0x04, 0x82, 0x00]);
+        assert!(verifier.verify(&malformed_extension).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn test_verify_reports_oversized_ct_log_response_as_inconclusive() {
+        let verifier = CtVerifier::new(true);
+        let certificate = rcgen::generate_simple_self_signed(["example.com".to_string()])
+            .expect("test certificate should generate");
+        let cert = CertificateInfo {
+            fingerprint_sha256: Some("aa:bb".to_string()),
+            ..cert_info_with_der(certificate.cert.der().as_ref().to_vec())
+        };
+        let endpoint = oversized_ct_endpoint().await;
+
+        let result = verifier
+            .verify_with_ct_log_endpoint(&cert, &endpoint)
+            .await
+            .expect("oversized external responses should not fail certificate verification");
+        assert!(result.log_lookup_inconclusive);
+        assert!(
+            result
+                .details
+                .iter()
+                .any(|detail| { detail.contains("CT log lookup inconclusive") })
+        );
     }
 }
