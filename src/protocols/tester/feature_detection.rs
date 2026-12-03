@@ -527,6 +527,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn all_ips_feature_detection_continues_after_connection_failure() {
+        let (addr, server) = local_server(valid_server_hello()).await;
+        let target = crate::utils::network::Target::with_ips(
+            "localhost".to_string(),
+            addr.port(),
+            vec!["127.0.0.2".parse().unwrap(), addr.ip()],
+        )
+        .expect("test target should be valid");
+        let tester = ProtocolTester::new(target)
+            .with_connect_timeout(std::time::Duration::from_secs(1))
+            .with_read_timeout(std::time::Duration::from_secs(1))
+            .with_test_all_ips(true);
+
+        assert_eq!(
+            tester
+                .detect_secure_renegotiation(Protocol::TLS12)
+                .await
+                .expect("connection failure at one address should not stop probing"),
+            None
+        );
+        server.await.expect("mock server should finish");
+    }
+
+    #[tokio::test]
     async fn fetch_server_hello_addr_treats_alert_and_connect_errors_as_unknown() {
         use tokio::net::TcpListener;
 
