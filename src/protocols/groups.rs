@@ -436,6 +436,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn group_probe_can_attempt_every_resolved_address() {
+        use std::time::Duration;
+        use tokio::io::AsyncWriteExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("loopback listener should bind");
+        let port = listener
+            .local_addr()
+            .expect("listener address should exist")
+            .port();
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut stream, _) =
+                    tokio::time::timeout(Duration::from_secs(3), listener.accept())
+                        .await
+                        .expect("each resolved address should be tried")
+                        .expect("listener should accept the probe");
+                stream
+                    .write_all(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28])
+                    .await
+                    .expect("server should send a TLS rejection");
+            }
+        });
+        let target = Target::with_ips(
+            "example.com".to_string(),
+            port,
+            vec!["127.0.0.1".parse().unwrap(), "127.0.0.1".parse().unwrap()],
+        )
+        .expect("loopback target should be valid");
+
+        let outcome = GroupTester::new(target)
+            .with_test_all_ips(true)
+            .probe_group("P-256")
+            .await;
+        server.await.expect("loopback test server should finish");
+
+        assert_eq!(outcome, GroupProbeOutcome::NotSupported);
+    }
+
+    #[tokio::test]
     async fn group_probe_reports_locally_unavailable_groups() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
