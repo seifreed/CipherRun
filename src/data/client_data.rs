@@ -755,6 +755,14 @@ ch_sni+=("SNI")
     }
 
     #[test]
+    fn array_value_parser_ignores_opening_parentheses() {
+        assert_eq!(
+            ClientDatabase::extract_array_values("(alpha \"two words\")").unwrap(),
+            ["alpha", "two words"]
+        );
+    }
+
+    #[test]
     fn test_parse_splits_curves_on_colons_and_whitespace() {
         let data = r#"
 names+=("Client A")
