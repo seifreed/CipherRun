@@ -617,6 +617,18 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn local_dns_answers_are_rejected_before_anycast_scanning() {
+        let scanner = AnycastScanner::new("localhost".to_string(), 443, Args::default());
+
+        let error = scanner
+            .scan_all_ips()
+            .await
+            .expect_err("loopback DNS answers must be blocked before scanning");
+
+        assert!(error.to_string().contains("SSRF validation failed"));
+    }
+
+    #[tokio::test]
     async fn scan_resolved_ips_rejects_an_empty_address_list() {
         let scanner = AnycastScanner::new("example.com".to_string(), 443, Args::default());
 
