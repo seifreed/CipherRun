@@ -833,7 +833,8 @@ mod tests {
             }
         }
 
-        let queue = InMemoryJobQueue::with_storage(1, Arc::new(FailingDeleteStorage)).unwrap();
+        let mut queue = InMemoryJobQueue::with_storage(1, Arc::new(FailingDeleteStorage)).unwrap();
+        queue.retention = Some(chrono::Duration::seconds(60));
         let mut jobs = HashMap::new();
         let mut job_ids = Vec::new();
         for index in 0..4 {
@@ -846,6 +847,27 @@ mod tests {
             job_ids.push(job.id.clone());
             jobs.insert(job.id.clone(), job);
         }
+        let mut expired = ScanJob::new(
+            "expired-target.example:443".to_string(),
+            ScanOptions::default(),
+            None,
+        );
+        expired.mark_completed(ScanResults::default());
+        expired.completed_at = Some(Utc::now() - chrono::Duration::seconds(61));
+        job_ids.push(expired.id.clone());
+        jobs.insert(expired.id.clone(), expired);
+
+        let mut retention_only = HashMap::new();
+        let mut second_expired = ScanJob::new(
+            "second-expired.example:443".to_string(),
+            ScanOptions::default(),
+            None,
+        );
+        second_expired.mark_completed(ScanResults::default());
+        second_expired.completed_at = Some(Utc::now() - chrono::Duration::seconds(61));
+        job_ids.push(second_expired.id.clone());
+        retention_only.insert(second_expired.id.clone(), second_expired);
+
         let output = Arc::new(std::sync::Mutex::new(Vec::new()));
         let subscriber = tracing_subscriber::fmt()
             .json()
@@ -854,20 +876,27 @@ mod tests {
             .finish();
         tracing::subscriber::with_default(subscriber, || {
             queue.prune_terminal_jobs(&mut jobs);
+            queue.prune_terminal_jobs(&mut retention_only);
         });
 
         assert_eq!(jobs.len(), 1);
+        assert!(retention_only.is_empty());
         let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
         let events = output
             .lines()
             .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
             .collect::<Vec<_>>();
-        assert_eq!(events.len(), 1);
+        assert_eq!(events.len(), 2);
         assert_eq!(
             events[0]["fields"]["event_name"],
             "scan_jobs.prune_storage_failed"
         );
-        assert_eq!(events[0]["fields"]["failure_count"], 3);
+        assert_eq!(events[0]["fields"]["failure_count"], 4);
+        assert_eq!(
+            events[1]["fields"]["event_name"],
+            "scan_jobs.prune_storage_failed"
+        );
+        assert_eq!(events[1]["fields"]["failure_count"], 1);
         assert!(job_ids.iter().all(|id| !output.contains(id)));
     }
 

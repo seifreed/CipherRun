@@ -1013,3 +1013,5 @@ Trend analyzer detail lookups now have SQLite-backed tests for reading vulnerabi
 Trend statistics now use the proven input-length and bounded-value invariants directly: non-empty median indexes are in range, regression denominators are finite and non-zero for two or more indexed points, and the clamped forecast fits in `u8`. This removes defensive branches that valid inputs cannot reach; the trend analyzer's 17 focused tests and full workspace run pass.
 
 Linux CI run `47051384801` completed successfully and its archived Rust coverage artifact measured 93.752475% (123,127/131,332). The Rust workspace coverage gate is raised to 93.75%; the latest local measurement is 93.764948% (123,104/131,290). Python SDK coverage remains at 100%, and 100% Rust coverage remains the project goal.
+
+In-memory queue pruning tests now cover aggregated storage failures both when expired jobs are removed by retention and when terminal history exceeds its cap. They assert stable event counts and confirm job IDs are absent from diagnostics; the focused test passes, with a full coverage refresh pending.
