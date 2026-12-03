@@ -243,20 +243,22 @@ impl AnycastScanner {
     }
 
     /// Scan a single IP address with SNI=hostname
-    async fn scan_single_ip(&self, ip: &IpAddr) -> Result<ScanResults> {
-        // Create target with specific IP (unused but kept for potential future use)
+    fn scan_args_for_ip(&self, ip: &IpAddr) -> Result<Args> {
+        // Validate the resolved endpoint before constructing scanner arguments.
         let _target = Target::with_ips(self.hostname.clone(), self.port, vec![*ip])?;
 
-        // Create scanner with modified args (use IP directly)
         let mut scanner_args = self.args.clone();
         scanner_args.target = Some(anycast_target_for_ip(ip, self.port));
 
-        // Override SNI to use original hostname
         if scanner_args.tls.sni_name.is_none() {
             scanner_args.tls.sni_name = Some(self.hostname.clone());
         }
 
-        // Create and run scanner
+        Ok(scanner_args)
+    }
+
+    async fn scan_single_ip(&self, ip: &IpAddr) -> Result<ScanResults> {
+        let scanner_args = self.scan_args_for_ip(ip)?;
         let scanner = crate::scanner::Scanner::new(scanner_args.to_scan_request()?)?;
         scanner.run().await
     }
@@ -591,6 +593,33 @@ mod tests {
     fn test_anycast_target_for_ip_keeps_ipv4_plain() {
         let ip: IpAddr = "192.0.2.10".parse().unwrap();
         assert_eq!(anycast_target_for_ip(&ip, 443), "192.0.2.10:443");
+    }
+
+    #[test]
+    fn scan_args_for_ip_uses_resolved_address_and_defaults_sni_to_hostname() {
+        let scanner = AnycastScanner::new("Example.com.".to_string(), 443, Args::default());
+        let ip: IpAddr = "2001:db8::1".parse().unwrap();
+
+        let args = scanner
+            .scan_args_for_ip(&ip)
+            .expect("a valid resolved target should produce scan arguments");
+
+        assert_eq!(args.target.as_deref(), Some("[2001:db8::1]:443"));
+        assert_eq!(args.tls.sni_name.as_deref(), Some("Example.com"));
+    }
+
+    #[test]
+    fn scan_args_for_ip_preserves_an_explicit_sni_name() {
+        let mut args = Args::default();
+        args.tls.sni_name = Some("probe.example.net".to_string());
+        let scanner = AnycastScanner::new("example.com".to_string(), 443, args);
+
+        let args = scanner
+            .scan_args_for_ip(&"192.0.2.10".parse().unwrap())
+            .expect("a valid resolved target should produce scan arguments");
+
+        assert_eq!(args.target.as_deref(), Some("192.0.2.10:443"));
+        assert_eq!(args.tls.sni_name.as_deref(), Some("probe.example.net"));
     }
 
     #[tokio::test]
