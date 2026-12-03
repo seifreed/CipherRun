@@ -305,6 +305,18 @@ impl CipherComparisonFormatter {
 mod tests {
     use super::*;
 
+    struct FailsWhenWritten(&'static str);
+
+    impl fmt::Write for FailsWhenWritten {
+        fn write_str(&mut self, value: &str) -> fmt::Result {
+            if value.contains(self.0) {
+                Err(fmt::Error)
+            } else {
+                Ok(())
+            }
+        }
+    }
+
     fn tls12_aes256_gcm_cipher() -> CipherSuite {
         CipherSuite {
             hexcode: "c030".to_string(),
@@ -418,6 +430,23 @@ mod tests {
 
         let output = summary.to_string();
         assert!(output.contains("Server Cipher Order: YES"));
+    }
+
+    #[test]
+    fn protocol_cipher_summary_propagates_feature_write_failures() {
+        let summary = ProtocolCipherSummary {
+            protocol: Protocol::TLS12,
+            supported_ciphers: Vec::new(),
+            server_ordered: false,
+            server_preference: Vec::new(),
+            preferred_cipher: None,
+            counts: Default::default(),
+            avg_handshake_time_ms: None,
+        };
+
+        for field in ["Forward Secrecy", "AEAD:"] {
+            assert!(fmt::write(&mut FailsWhenWritten(field), format_args!("{summary}")).is_err());
+        }
     }
 
     #[test]
