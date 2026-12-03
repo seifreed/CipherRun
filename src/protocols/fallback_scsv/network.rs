@@ -563,4 +563,72 @@ mod tests {
         assert!(!result.inconclusive);
         assert!(!result.vulnerable);
     }
+
+    #[tokio::test]
+    async fn test_scsv_on_ip_reports_downgrade_when_server_accepts_fallback() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let addr = listener.local_addr().expect("local addr should exist");
+        let server = tokio::spawn(async move {
+            let accepted_record = [0x16, 0x03, 0x03, 0x00, 0x01, 0x02];
+            for response in [accepted_record.as_slice(), accepted_record.as_slice()] {
+                let (mut socket, _) = listener.accept().await.expect("accept should succeed");
+                FallbackScsvTester::read_tls_record(&mut socket)
+                    .await
+                    .expect("ClientHello read should succeed")
+                    .expect("ClientHello should be complete");
+                socket
+                    .write_all(response)
+                    .await
+                    .expect("server response should send");
+            }
+        });
+        let target = crate::utils::network::Target::with_ips(
+            "example.com".to_string(),
+            addr.port(),
+            vec![addr.ip()],
+        )
+        .expect("test target should be valid");
+
+        let result = FallbackScsvTester::new(&target)
+            .test_scsv_on_ip(0x0301, addr)
+            .await
+            .expect("probe should return a result");
+        server.await.expect("mock server should finish");
+
+        assert!(result.vulnerable);
+        assert!(result.accepts_downgrade);
+        assert!(!result.inconclusive);
+    }
+
+    #[tokio::test]
+    async fn test_scsv_on_ip_is_inconclusive_when_baseline_peer_closes() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let addr = listener.local_addr().expect("local addr should exist");
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept should succeed");
+            FallbackScsvTester::read_tls_record(&mut socket)
+                .await
+                .expect("ClientHello read should succeed")
+                .expect("ClientHello should be complete");
+        });
+        let target = crate::utils::network::Target::with_ips(
+            "example.com".to_string(),
+            addr.port(),
+            vec![addr.ip()],
+        )
+        .expect("test target should be valid");
+
+        let result = FallbackScsvTester::new(&target)
+            .test_scsv_on_ip(0x0301, addr)
+            .await
+            .expect("failed baseline should be inconclusive");
+        server.await.expect("mock server should finish");
+
+        assert!(result.inconclusive);
+        assert!(!result.vulnerable);
+    }
 }
