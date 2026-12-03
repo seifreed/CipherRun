@@ -494,6 +494,36 @@ mod tests {
     }
 
     #[test]
+    fn test_parse_handshake_ignores_short_certificate_messages() {
+        let parsed = test_scanner()
+            .parse_handshake_response(&handshake_record(0x0b, &[0x00, 0x00]))
+            .unwrap();
+
+        assert!(parsed.certificate_data.is_none());
+    }
+
+    #[test]
+    fn test_parse_handshake_uses_first_certificate_across_messages() {
+        let leaf = cert_with_raw_extension_der("1.2.3.4", b"\x05\x00");
+        let invalid_later_certificate = [0xff, 0x00, 0x01];
+        let records = [
+            certificate_message(&[&leaf]),
+            certificate_message(&[&invalid_later_certificate]),
+        ]
+        .concat();
+
+        let parsed = test_scanner().parse_handshake_response(&records).unwrap();
+
+        assert!(
+            parsed
+                .certificate_data
+                .unwrap()
+                .subject
+                .contains("malformed-extension.example.com")
+        );
+    }
+
+    #[test]
     fn test_parse_handshake_rejects_truncated_headers_and_server_hello_session_ids() {
         assert_handshake_error(
             &[0x16, 0x03, 0x03, 0x00, 0x01, 0x02],
