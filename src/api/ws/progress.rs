@@ -737,6 +737,7 @@ mod tests {
             .send(ClientMessage::Close(None))
             .await
             .expect("close frame should send");
+
         let _ = shutdown.send(());
     }
 
@@ -821,6 +822,12 @@ mod tests {
             ping_interval_seconds: 30,
         });
         let (url, shutdown) = start_test_server(state).await;
+        let log_start = TEST_LOGS
+            .get()
+            .expect("test log output should be installed")
+            .lock()
+            .expect("test log buffer should remain available")
+            .len();
         let (mut socket, _) = tokio_tungstenite::connect_async(&url)
             .await
             .expect("websocket should connect");
@@ -844,6 +851,23 @@ mod tests {
             .send(ClientMessage::Close(None))
             .await
             .expect("close frame should send");
+        let logs = TEST_LOGS
+            .get()
+            .expect("test log output should be installed")
+            .lock()
+            .expect("test log buffer should remain available");
+        let events = String::from_utf8_lossy(&logs[log_start..])
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .collect::<Vec<_>>();
+        assert!(events.iter().any(|event| {
+            event["fields"]["event_name"] == "websocket.progress.lagged"
+                && event["fields"]["outcome"] == "continuing"
+                && event["fields"]["skipped_messages"]
+                    .as_u64()
+                    .unwrap_or_default()
+                    > 0
+        }));
         let _ = shutdown.send(());
     }
 
