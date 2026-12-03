@@ -691,8 +691,7 @@ impl JobQueue for DatabaseJobQueue {
             DatabasePool::Postgres(pool) => sqlx::query_scalar(&query).fetch_one(pool).await,
         }
         .map_err(db_error)?;
-        usize::try_from(count)
-            .map_err(|_| crate::TlsError::DatabaseError("Invalid queue count".to_string()))
+        db_count_to_usize(count, "queue count")
     }
 
     #[tracing::instrument(
@@ -736,8 +735,7 @@ impl JobQueue for DatabaseJobQueue {
     async fn active_jobs_count(&self) -> Result<usize> {
         self.ensure_schema().await?;
         let count = self.active_count().await?;
-        usize::try_from(count)
-            .map_err(|_| crate::TlsError::DatabaseError("Invalid active count".to_string()))
+        db_count_to_usize(count, "active count")
     }
 
     #[tracing::instrument(
@@ -806,6 +804,11 @@ fn db_error(error: sqlx::Error) -> crate::TlsError {
     crate::TlsError::DatabaseError(format!("Database job queue error: {error}"))
 }
 
+fn db_count_to_usize(count: i64, description: &str) -> Result<usize> {
+    usize::try_from(count)
+        .map_err(|_| crate::TlsError::DatabaseError(format!("Invalid {description}")))
+}
+
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
@@ -823,6 +826,19 @@ mod tests {
         ] {
             assert_eq!(status_name(status), expected);
         }
+    }
+
+    #[test]
+    fn database_count_conversion_rejects_negative_counts() {
+        assert_eq!(db_count_to_usize(0, "queue count").unwrap(), 0);
+        assert!(matches!(
+            db_count_to_usize(-1, "queue count"),
+            Err(crate::TlsError::DatabaseError(message)) if message == "Invalid queue count"
+        ));
+        assert!(matches!(
+            db_count_to_usize(-1, "active count"),
+            Err(crate::TlsError::DatabaseError(message)) if message == "Invalid active count"
+        ));
     }
 
     #[tokio::test]

@@ -1084,3 +1084,6 @@ OCSP parsing now has checked-in signed `good` and `revoked` responses, a respons
 
 
 Client CertificateRequest parsing now reads TLS record types from the record header before advancing the cursor, preserving handshake reassembly and malformed/truncated-input errors while using remaining-slice bounds for length checks. A DER long-form length overflow regression test was added. The 28 focused `client_cas` tests pass, and the locked workspace/all-features/all-targets LLVM run passes 4,431 main-crate tests (11 ignored) at 88.857210% production-source line coverage (52,982/59,626). CI now gates at 88.84%; the project-wide 100% goal remains open.
+
+
+Database queue row-count conversions now share a tested checked conversion; the negative-count boundary and both error descriptions are asserted while valid SQL `COUNT(*)` results remain unchanged. `src/api/jobs/database.rs` reaches 100% (106/106). The locked workspace/all-features/all-targets LLVM run passes 4,432 main-crate tests (11 ignored) at 88.860938% production-source line coverage (52,986/59,628). CI now gates at 88.85%; the project-wide 100% goal remains open.
