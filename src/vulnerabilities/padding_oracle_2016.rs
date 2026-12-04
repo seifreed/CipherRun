@@ -336,15 +336,13 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn test_reports_documented_timing_limit_after_a_cbc_handshake() {
+    fn local_tls_acceptor(cipher_list: &str) -> openssl::ssl::SslAcceptor {
         use openssl::asn1::Asn1Time;
         use openssl::hash::MessageDigest;
         use openssl::pkey::PKey;
         use openssl::rsa::Rsa;
         use openssl::ssl::{SslAcceptor, SslMethod, SslVersion};
         use openssl::x509::{X509Builder, X509NameBuilder};
-        use std::time::Duration;
 
         let key = PKey::from_rsa(Rsa::generate(2048).expect("test key should generate"))
             .expect("test key should build");
@@ -389,15 +387,22 @@ mod tests {
             .set_certificate(&certificate.build())
             .expect("test certificate should be set");
         acceptor
-            .set_cipher_list("AES128-SHA:@SECLEVEL=0")
-            .expect("test server should offer its CBC cipher");
+            .set_cipher_list(cipher_list)
+            .expect("test server cipher list should be valid");
         acceptor
             .set_min_proto_version(Some(SslVersion::TLS1_2))
             .expect("TLS 1.2 minimum should be set");
         acceptor
             .set_max_proto_version(Some(SslVersion::TLS1_2))
             .expect("TLS 1.2 maximum should be set");
-        let acceptor = acceptor.build();
+        acceptor.build()
+    }
+
+    #[tokio::test]
+    async fn test_reports_documented_timing_limit_after_a_cbc_handshake() {
+        use std::time::Duration;
+
+        let acceptor = local_tls_acceptor("AES128-SHA:@SECLEVEL=0");
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -434,6 +439,47 @@ mod tests {
         assert!(!result.vulnerable);
         assert!(result.inconclusive);
         assert!(result.details.contains("session key access"));
+    }
+
+    #[tokio::test]
+    async fn test_only_aead_server_is_classified_as_not_supporting_cbc() {
+        use std::time::Duration;
+
+        let acceptor = local_tls_acceptor("ECDHE-RSA-AES128-GCM-SHA256:@SECLEVEL=0");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("loopback listener should bind");
+        let address = listener
+            .local_addr()
+            .expect("listener address should exist");
+        let server = tokio::spawn(async move {
+            let (socket, _) = tokio::time::timeout(Duration::from_secs(3), listener.accept())
+                .await
+                .expect("CBC probe should connect")
+                .expect("listener should accept the probe");
+            let stream = socket.into_std().expect("socket should become blocking");
+            stream
+                .set_nonblocking(false)
+                .expect("server socket should become blocking");
+            assert!(acceptor.accept(stream).is_err());
+        });
+        let target = Target::with_ips(
+            "example.com".to_string(),
+            address.port(),
+            vec![address.ip()],
+        )
+        .expect("loopback target should be valid");
+
+        let result = PaddingOracle2016Tester::new(&target)
+            .test()
+            .await
+            .expect("AEAD-only server should return a clean classification");
+        server.await.expect("test TLS server should finish");
+
+        assert!(!result.vulnerable);
+        assert!(!result.inconclusive);
+        assert!(!result.cbc_supported);
+        assert!(result.details.contains("does not support AES-CBC"));
     }
 
     #[tokio::test]
