@@ -400,7 +400,7 @@ path = {}\n",
         );
 
         let mut json_args = Args::default();
-        json_args.database.config = Some(config);
+        json_args.database.config = Some(config.clone());
         json_args.compare = Some("1:2".to_string());
         json_args.output.json_pretty = true;
         assert!(
@@ -408,6 +408,29 @@ path = {}\n",
                 .execute()
                 .await
                 .expect("JSON comparison should succeed")
+                .is_success()
+        );
+
+        let mut trends_args = Args::default();
+        trends_args.database.config = Some(config.clone());
+        trends_args.trends = Some("example.com:443:7".to_string());
+        trends_args.output.json_pretty = true;
+        assert!(
+            AnalyticsCommand::new(trends_args)
+                .execute()
+                .await
+                .expect("JSON trends should succeed when scan history exists")
+                .is_success()
+        );
+
+        let mut dashboard_args = Args::default();
+        dashboard_args.database.config = Some(config);
+        dashboard_args.dashboard = Some("example.com:443:7".to_string());
+        assert!(
+            AnalyticsCommand::new(dashboard_args)
+                .execute()
+                .await
+                .expect("dashboard should succeed when scan history exists")
                 .is_success()
         );
     }
