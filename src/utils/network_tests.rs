@@ -1,5 +1,37 @@
 use super::*;
 
+async fn spawn_self_signed_tls_server(max_accepts: usize) -> SocketAddr {
+    crate::utils::insecure_tls::ensure_ring_provider();
+    let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
+        .expect("test certificate should generate");
+    let cert_der = cert.cert.der().clone();
+    let key_der = rustls::pki_types::PrivateKeyDer::Pkcs8(
+        rustls::pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()),
+    );
+    let config = rustls::ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(vec![cert_der], key_der)
+        .expect("test certificate should configure");
+    let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(config));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("TLS listener should bind");
+    let addr = listener
+        .local_addr()
+        .expect("TLS listener address should exist");
+
+    tokio::spawn(async move {
+        for _ in 0..max_accepts {
+            if let Ok(Ok((stream, _))) =
+                tokio::time::timeout(Duration::from_secs(2), listener.accept()).await
+            {
+                let _ = tokio::time::timeout(Duration::from_secs(2), acceptor.accept(stream)).await;
+            }
+        }
+    });
+    addr
+}
+
 #[tokio::test]
 async fn dns_cache_hit_diagnostics_are_trace_only_and_redacted() {
     use std::{
@@ -764,6 +796,31 @@ async fn test_vuln_ssl_connection_outcome_tls_alert_is_inconclusive() {
     accept_task.await.expect("test assertion should succeed");
 
     assert_eq!(outcome, None);
+}
+
+#[tokio::test]
+async fn successful_loopback_tls_handshake_reports_cipher_support() {
+    let addr = spawn_self_signed_tls_server(2).await;
+    let target = Target::with_ips(
+        "localhost".to_string(),
+        addr.port(),
+        vec![IpAddr::from([127, 0, 0, 1])],
+    )
+    .expect("test target should be valid");
+    let config = VulnSslConfig::with_ciphers("AES128-GCM-SHA256").with_timeout(2);
+
+    assert_eq!(
+        test_vuln_ssl_connection_outcome(&target, config)
+            .await
+            .expect("TLS probe should complete"),
+        Some(true)
+    );
+    assert_eq!(
+        test_cipher_support_outcome(&target, "AES128-GCM-SHA256", false, 2)
+            .await
+            .expect("cipher probe should complete"),
+        CipherSupportOutcome::Supported
+    );
 }
 
 #[tokio::test]
