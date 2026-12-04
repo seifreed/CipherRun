@@ -219,6 +219,17 @@ mod tests {
             .with_read_timeout(Duration::from_millis(200))
     }
 
+    #[test]
+    fn starttls_negotiation_uses_override_or_target_hostname() {
+        let target = example_target();
+        let target_hostname = target.hostname.clone();
+        let tester = CipherTester::new(target);
+        assert_eq!(tester.starttls_negotiation_hostname(), target_hostname);
+
+        let tester = tester.with_starttls_hostname(Some("tls.example.com".to_string()));
+        assert_eq!(tester.starttls_negotiation_hostname(), "tls.example.com");
+    }
+
     fn build_fake_server_hello(cipher: u16, session_id_len: usize) -> Vec<u8> {
         let mut body = Vec::new();
         body.push(0x02);
@@ -841,8 +852,7 @@ mod tests {
             .with_max_concurrent_tests(4)
             .with_connection_pool_size(0);
 
-        let results = tester
-            .test_all_protocols()
+        let results = CipherTestable::test_all_protocols(&tester)
             .await
             .expect("test assertion should succeed");
 
