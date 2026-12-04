@@ -211,23 +211,15 @@ impl IntoResponse for ApiError {
                 _ => "internal",
             };
             if status == StatusCode::SERVICE_UNAVAILABLE {
-                tracing::warn!(
-                    event_name = "api.error.response",
-                    status_code = status.as_u16(),
-                    error_code,
-                    error_type,
-                    outcome = "error",
-                    "API request failed"
-                );
+                let event_name = "api.error.response";
+                let outcome = "error";
+                #[rustfmt::skip]
+                tracing::warn!(event_name, status_code = status.as_u16(), error_code, error_type, outcome, "API request failed");
             } else {
-                tracing::error!(
-                    event_name = "api.error.response",
-                    status_code = status.as_u16(),
-                    error_code,
-                    error_type,
-                    outcome = "error",
-                    "API request failed"
-                );
+                let event_name = "api.error.response";
+                let outcome = "error";
+                #[rustfmt::skip]
+                tracing::error!(event_name, status_code = status.as_u16(), error_code, error_type, outcome, "API request failed");
             }
         }
         let message = self.response_message();
