@@ -316,6 +316,8 @@ mod tests {
     fn test_cipher_phase_name() {
         let phase = CipherPhase::new();
         assert_eq!(phase.name(), "Testing Cipher Suites");
+        let default_phase = <CipherPhase as Default>::default();
+        assert_eq!(default_phase.name(), "Testing Cipher Suites");
     }
 
     #[tokio::test]
