@@ -455,6 +455,67 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn group_probe_attempts_tls_after_starttls_negotiation_succeeds() {
+        use std::time::Duration;
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("loopback listener should bind");
+        let address = listener
+            .local_addr()
+            .expect("listener address should exist");
+        let server = tokio::spawn(async move {
+            let (socket, _) = tokio::time::timeout(Duration::from_secs(3), listener.accept())
+                .await
+                .expect("STARTTLS probe should connect")
+                .expect("listener should accept the probe");
+            let mut socket = BufReader::new(socket);
+            socket
+                .get_mut()
+                .write_all(b"220 ready\r\n")
+                .await
+                .expect("server should send its SMTP greeting");
+            let mut command = String::new();
+            socket
+                .read_line(&mut command)
+                .await
+                .expect("server should receive EHLO");
+            socket
+                .get_mut()
+                .write_all(b"250-localhost\r\n250-STARTTLS\r\n250 OK\r\n")
+                .await
+                .expect("server should advertise STARTTLS");
+            command.clear();
+            socket
+                .read_line(&mut command)
+                .await
+                .expect("server should receive STARTTLS");
+            socket
+                .get_mut()
+                .write_all(b"220 begin TLS\r\n")
+                .await
+                .expect("server should accept STARTTLS");
+            let mut client_hello = [0; 1];
+            let _ = socket.read_exact(&mut client_hello).await;
+        });
+        let target = Target::with_ips(
+            "example.com".to_string(),
+            address.port(),
+            vec![address.ip()],
+        )
+        .expect("loopback target should be valid");
+
+        let outcome = GroupTester::new(target)
+            .with_starttls(Some(crate::starttls::StarttlsProtocol::SMTP), None)
+            .probe_group("P-256")
+            .await;
+        server.await.expect("SMTP test server should finish");
+
+        assert_eq!(outcome, GroupProbeOutcome::Inconclusive);
+    }
+
+    #[tokio::test]
     async fn group_probe_can_attempt_every_resolved_address() {
         use std::time::Duration;
         use tokio::io::AsyncWriteExt;
