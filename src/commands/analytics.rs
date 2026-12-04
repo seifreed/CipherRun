@@ -219,6 +219,17 @@ mod tests {
         assert_eq!(cmd.name(), "AnalyticsCommand");
     }
 
+    #[test]
+    fn analytics_json_uses_compact_format_by_default() {
+        let command = AnalyticsCommand::new(Args::default());
+        assert_eq!(
+            command
+                .to_json(&serde_json::json!({"ok": true}))
+                .expect("JSON serialization should succeed"),
+            r#"{"ok":true}"#
+        );
+    }
+
     static DB_COUNTER: AtomicU64 = AtomicU64::new(0);
 
     fn create_temp_db_config() -> PathBuf {
