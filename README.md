@@ -1296,4 +1296,8 @@ After the quick-probe classifier, the latest local macOS locked workspace/all-fe
 
 The session resumption STARTTLS setup now has a loopback SMTP failure test that verifies negotiation errors are returned with the protocol context rather than silently downgraded or misreported as an ordinary TLS handshake.
 
+After the empty-address preflight test and removal of the unreachable QUIC filter, the latest local macOS locked workspace/all-features/all-targets LLVM run passes 4,540 main-crate tests (11 ignored), integrations, and benchmark harnesses at 91.02% line coverage (54,000/59,326). `src/vulnerabilities/tester/checks.rs` measures 86.49% (512/592). The Rust CI floor is still 90.93%; its Linux run for the current work is pending. Project-wide 100% remains open.
+
+Cipher-summary collection now relies on `Protocol::all()`'s TCP/TLS-only contract rather than retaining an unreachable QUIC filter. The vulnerability scanner's TCP preflight also has a direct test for a target with no resolved addresses.
+
 After the STARTTLS failure test, the latest local macOS locked workspace/all-features/all-targets LLVM run passes 4,539 main-crate tests (11 ignored), integrations, and benchmark harnesses at 91.02% line coverage (54,001/59,329). The 90.93% Rust CI floor remains based on the last verified Linux measurement; the current Linux run is pending. Project-wide 100% remains open.

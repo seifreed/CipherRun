@@ -721,10 +721,6 @@ impl VulnerabilityScanner {
     ) -> Result<Vec<(Protocol, crate::ciphers::tester::ProtocolCipherSummary)>> {
         let mut summaries = Vec::new();
         for protocol in Protocol::all() {
-            if matches!(protocol, Protocol::QUIC) {
-                continue;
-            }
-
             let cipher_summary = self.cipher_tester.test_protocol_ciphers(protocol).await?;
             summaries.push((protocol, cipher_summary));
         }

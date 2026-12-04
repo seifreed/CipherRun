@@ -109,6 +109,21 @@ async fn test_target_accepts_tcp_all_ips_uses_any_reachable_ip() {
     assert!(scanner.target_accepts_tcp().await.unwrap());
 }
 
+#[tokio::test]
+async fn test_target_accepts_tcp_rejects_empty_ip_list() {
+    let target = Target {
+        hostname: "example.com".to_string(),
+        port: 443,
+        ip_addresses: Vec::new(),
+    };
+    let scanner = super::VulnerabilityScanner::new(target);
+
+    assert!(matches!(
+        scanner.target_accepts_tcp().await,
+        Err(crate::TlsError::NoSocketAddresses)
+    ));
+}
+
 // --- test_renegotiation ---
 
 #[tokio::test]
