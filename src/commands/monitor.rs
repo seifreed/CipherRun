@@ -93,22 +93,30 @@ impl MonitorCommand {
         Ok(())
     }
 
-    async fn handle_monitor_start(
+    async fn prepare_monitor(
         &self,
         monitor_config: crate::monitor::MonitorConfig,
-    ) -> Result<CommandExit> {
+    ) -> Result<crate::monitor::MonitorDaemon> {
         use crate::monitor::MonitorDaemon;
-
-        info!(
-            event_name = "monitor.command.started",
-            "Starting certificate monitoring daemon"
-        );
 
         let default_interval_seconds = monitor_config.monitor.default_interval_seconds;
         let daemon = MonitorDaemon::new(monitor_config).await?;
         self.load_domains_from_file(&daemon).await?;
         self.add_single_domain(&daemon, default_interval_seconds)
             .await?;
+        Ok(daemon)
+    }
+
+    async fn handle_monitor_start(
+        &self,
+        monitor_config: crate::monitor::MonitorConfig,
+    ) -> Result<CommandExit> {
+        info!(
+            event_name = "monitor.command.started",
+            "Starting certificate monitoring daemon"
+        );
+
+        let daemon = self.prepare_monitor(monitor_config).await?;
         daemon.start().await?;
 
         Ok(CommandExit::success())
@@ -193,13 +201,6 @@ mod tests {
 
     #[tokio::test]
     async fn domain_sources_load_from_file_and_command_line() {
-        let daemon = crate::monitor::MonitorDaemon::new(crate::monitor::MonitorConfig::default())
-            .await
-            .unwrap();
-        let empty = MonitorCommand::new(Args::default());
-        empty.load_domains_from_file(&daemon).await.unwrap();
-        empty.add_single_domain(&daemon, 600).await.unwrap();
-
         let directory = tempfile::tempdir().unwrap();
         let domains_file = directory.path().join("domains.txt");
         std::fs::write(&domains_file, "mail.example.net 5m\n").unwrap();
@@ -207,28 +208,35 @@ mod tests {
         args.monitoring.domains_file = Some(domains_file);
         args.monitoring.domain = Some("example.com:8443".to_string());
         let command = MonitorCommand::new(args);
-        command.load_domains_from_file(&daemon).await.unwrap();
-        command.add_single_domain(&daemon, 600).await.unwrap();
+        let daemon = command
+            .prepare_monitor(crate::monitor::MonitorConfig::default())
+            .await
+            .unwrap();
 
         assert_eq!(daemon.stats().await.total_domains, 2);
     }
 
     #[tokio::test]
     async fn domain_sources_propagate_file_and_input_errors() {
-        let daemon = crate::monitor::MonitorDaemon::new(crate::monitor::MonitorConfig::default())
-            .await
-            .expect("default monitor config should initialize");
-
         let mut args = Args::default();
         args.monitoring.domains_file = Some(std::path::PathBuf::from("missing-domains.txt"));
         let command = MonitorCommand::new(args);
-        assert!(command.load_domains_from_file(&daemon).await.is_err());
+        assert!(
+            command
+                .prepare_monitor(crate::monitor::MonitorConfig::default())
+                .await
+                .is_err()
+        );
 
         let mut args = Args::default();
         args.monitoring.domain = Some("invalid host".to_string());
         let command = MonitorCommand::new(args);
-        assert!(command.add_single_domain(&daemon, 600).await.is_err());
-        assert_eq!(daemon.stats().await.total_domains, 0);
+        let err = command
+            .prepare_monitor(crate::monitor::MonitorConfig::default())
+            .await
+            .err()
+            .expect("invalid domain input should fail preparation");
+        assert!(err.to_string().contains("Invalid"));
     }
 
     #[test]
