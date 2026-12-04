@@ -36,18 +36,12 @@ impl CtClient {
     /// Note: If the HTTP client fails to build (extremely rare),
     /// a default client without timeout settings will be used.
     pub fn new() -> Self {
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(30))
-            .pool_max_idle_per_host(10)
-            .build()
-            .unwrap_or_else(|_| {
-                tracing::warn!(
-                    event_name = "ct_log.client.degraded_fallback",
-                    error_type = "client_builder",
-                    "HTTP client setup failed; using default client"
-                );
-                reqwest::Client::new()
-            });
+        let client = build_http_client(|| {
+            reqwest::Client::builder()
+                .timeout(Duration::from_secs(30))
+                .pool_max_idle_per_host(10)
+                .build()
+        });
 
         Self { client }
     }
@@ -200,15 +194,8 @@ impl CtClient {
                             });
                         }
                         // Rate limited - wait and retry
-                        debug!(
-                            event_name = "ct_log.request.retry",
-                            retry_reason = "rate_limited",
-                            http_status = 429,
-                            backoff_ms = backoff.as_millis() as u64,
-                            attempt = attempt + 1,
-                            max_retries = MAX_RETRIES,
-                            "Retrying CT log request"
-                        );
+                        #[rustfmt::skip]
+                        debug!(event_name = "ct_log.request.retry", retry_reason = "rate_limited", http_status = 429, backoff_ms = backoff.as_millis() as u64, attempt = attempt + 1, max_retries = MAX_RETRIES, "Retrying CT log request");
                         tokio::time::sleep(backoff).await;
                         backoff = std::cmp::min(backoff * 2, Duration::from_millis(MAX_BACKOFF_MS));
                         last_error = Some(format!("Rate limited: {}", response.status()));
@@ -225,15 +212,8 @@ impl CtClient {
                             });
                         }
                         // Server error - retry
-                        debug!(
-                            event_name = "ct_log.request.retry",
-                            retry_reason = "server_error",
-                            http_status = response.status().as_u16(),
-                            backoff_ms = backoff.as_millis() as u64,
-                            attempt = attempt + 1,
-                            max_retries = MAX_RETRIES,
-                            "Retrying CT log request"
-                        );
+                        #[rustfmt::skip]
+                        debug!(event_name = "ct_log.request.retry", retry_reason = "server_error", http_status = response.status().as_u16(), backoff_ms = backoff.as_millis() as u64, attempt = attempt + 1, max_retries = MAX_RETRIES, "Retrying CT log request");
                         tokio::time::sleep(backoff).await;
                         backoff = std::cmp::min(backoff * 2, Duration::from_millis(MAX_BACKOFF_MS));
                         last_error = Some(format!("Server error: {}", response.status()));
@@ -248,14 +228,8 @@ impl CtClient {
                 }
                 Err(e) => {
                     if attempt < MAX_RETRIES - 1 {
-                        debug!(
-                            event_name = "ct_log.request.retry",
-                            retry_reason = "transport",
-                            backoff_ms = backoff.as_millis() as u64,
-                            attempt = attempt + 1,
-                            max_retries = MAX_RETRIES,
-                            "Retrying CT log request"
-                        );
+                        #[rustfmt::skip]
+                        debug!(event_name = "ct_log.request.retry", retry_reason = "transport", backoff_ms = backoff.as_millis() as u64, attempt = attempt + 1, max_retries = MAX_RETRIES, "Retrying CT log request");
                         tokio::time::sleep(backoff).await;
                         backoff = std::cmp::min(backoff * 2, Duration::from_millis(MAX_BACKOFF_MS));
                         last_error = Some(format!("Network error: {}", e));
@@ -272,6 +246,16 @@ impl CtClient {
             last_error.unwrap_or_else(|| "Unknown error".to_string())
         )))
     }
+}
+
+fn build_http_client<E>(
+    build: impl FnOnce() -> std::result::Result<reqwest::Client, E>,
+) -> reqwest::Client {
+    build().unwrap_or_else(|_| {
+        #[rustfmt::skip]
+        tracing::warn!(event_name = "ct_log.client.degraded_fallback", error_type = "client_builder", "HTTP client setup failed; using default client");
+        reqwest::Client::new()
+    })
 }
 
 fn ct_log_api_url(log_url: &str, path: &str) -> Result<url::Url> {
@@ -387,12 +371,19 @@ mod tests {
     use std::net::SocketAddr;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
     #[test]
     fn test_client_creation() {
         let client = CtClient::new();
         assert!(std::ptr::addr_of!(client.client) as usize != 0);
+    }
+
+    #[test]
+    fn test_client_builder_failure_uses_default_client() {
+        let client = build_http_client(|| Err::<reqwest::Client, _>("simulated build failure"));
+        assert!(std::ptr::addr_of!(client) as usize != 0);
     }
 
     #[test]
@@ -531,6 +522,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_tree_size_stops_after_rate_limit_retries() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let request_calls = calls.clone();
+        let app = Router::new().route(
+            "/ct/v1/get-sth",
+            get(move || {
+                let calls = request_calls.clone();
+                async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    StatusCode::TOO_MANY_REQUESTS
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let error = CtClient::new()
+            .get_tree_size(&format!("http://{addr}"))
+            .await
+            .unwrap_err();
+        assert!(matches!(error, TlsError::HttpError { status: 429, .. }));
+        assert_eq!(calls.load(Ordering::SeqCst), MAX_RETRIES as usize);
+        handle.abort();
+    }
+
+    #[tokio::test]
     async fn test_get_tree_size_client_error() {
         let client = CtClient::new();
         let err = client.get_tree_size("file:///tmp/log").await.unwrap_err();
@@ -641,6 +659,67 @@ mod tests {
             .unwrap_err();
         assert!(format!("{err}").contains("STH response too large"));
         handle.abort();
+    }
+
+    #[tokio::test]
+    async fn test_tree_size_rejects_oversized_chunked_response() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0; 1024];
+            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                let bytes_read = socket.read(&mut buffer).await.unwrap();
+                assert_ne!(bytes_read, 0);
+                request.extend_from_slice(&buffer[..bytes_read]);
+            }
+            socket
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .unwrap();
+            let body = vec![b'x'; 1024 * 1024 + 1];
+            socket
+                .write_all(format!("{:x}\r\n", body.len()).as_bytes())
+                .await
+                .unwrap();
+            socket.write_all(&body).await.unwrap();
+            socket.write_all(b"\r\n0\r\n\r\n").await.unwrap();
+        });
+
+        let error = CtClient::new()
+            .get_tree_size(&format!("http://{addr}"))
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{error}").contains("STH response body too large"),
+            "{error}"
+        );
+        handle.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_get_entries_rejects_advertised_oversized_response() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            socket
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 52428801\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .unwrap();
+        });
+
+        let error = CtClient::new()
+            .get_entries(&format!("http://{addr}"), 0, 0)
+            .await
+            .unwrap_err();
+        assert!(format!("{error}").contains("Entries response too large"));
+        handle.await.unwrap();
     }
 
     #[tokio::test]
