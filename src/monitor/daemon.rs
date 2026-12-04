@@ -53,44 +53,24 @@ impl MonitoredCertificateClient for DefaultMonitoredCertificateClient {
 
 impl MonitorDaemon {
     fn log_certificate_fetch_failed(error: &crate::TlsError, duration_ms: u64) {
-        tracing::error!(
-            event_name = "monitor.certificate_fetch.failed",
-            error_type = "TlsError",
-            error_code = error.observability_code(),
-            duration_ms,
-            outcome = "failed",
-            "Failed to fetch monitored certificate"
-        );
+        #[rustfmt::skip]
+        tracing::error!(event_name = "monitor.certificate_fetch.failed", error_type = "TlsError", error_code = error.observability_code(), duration_ms, outcome = "failed", "Failed to fetch monitored certificate");
     }
 
     /// Create new monitoring daemon
     pub async fn new(config: MonitorConfig) -> Result<Self> {
         let started = Instant::now();
         if let Err(error) = config.validate() {
-            tracing::warn!(
-                event_name = "monitor.initialization.failed",
-                stage = "configuration_validation",
-                duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-                error_type = "TlsError",
-                error_code = error.observability_code(),
-                outcome = "failed",
-                "Monitoring daemon initialization failed"
-            );
+            #[rustfmt::skip]
+            tracing::warn!(event_name = "monitor.initialization.failed", stage = "configuration_validation", duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX), error_type = "TlsError", error_code = error.observability_code(), outcome = "failed", "Monitoring daemon initialization failed");
             return Err(error);
         }
         let max_concurrent = config.monitor.max_concurrent_scans;
         let alert_manager = match AlertManager::from_config(&config).await {
             Ok(alert_manager) => Arc::new(alert_manager),
             Err(error) => {
-                tracing::warn!(
-                    event_name = "monitor.initialization.failed",
-                    stage = "alert_manager",
-                    duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-                    error_type = "TlsError",
-                    error_code = error.observability_code(),
-                    outcome = "failed",
-                    "Monitoring daemon initialization failed"
-                );
+                #[rustfmt::skip]
+                tracing::warn!(event_name = "monitor.initialization.failed", stage = "alert_manager", duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX), error_type = "TlsError", error_code = error.observability_code(), outcome = "failed", "Monitoring daemon initialization failed");
                 return Err(error);
             }
         };
@@ -115,11 +95,8 @@ impl MonitorDaemon {
         // The file format has no per-domain thresholds, so apply the configured
         // ones; otherwise the [thresholds] config section would be ignored.
         inventory.apply_default_thresholds(&(&self.config.monitor.thresholds).into());
-        tracing::info!(
-            event_name = "monitor.inventory.loaded",
-            domains = inventory.len(),
-            "Monitoring inventory loaded"
-        );
+        #[rustfmt::skip]
+        tracing::info!(event_name = "monitor.inventory.loaded", domains = inventory.len(), "Monitoring inventory loaded");
         Ok(())
     }
 
@@ -132,14 +109,8 @@ impl MonitorDaemon {
         let inventory_domains = inventory.len();
         drop(inventory);
 
-        tracing::info!(
-            event_name = "monitor.inventory.domain_added",
-            operation = "add_monitored_domain",
-            inventory_domains,
-            duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-            outcome = "added",
-            "Monitored domain added to inventory"
-        );
+        #[rustfmt::skip]
+        tracing::info!(event_name = "monitor.inventory.domain_added", operation = "add_monitored_domain", inventory_domains, duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX), outcome = "added", "Monitored domain added to inventory");
         Ok(())
     }
 
@@ -194,14 +165,8 @@ impl MonitorDaemon {
         }
 
         if added > 0 {
-            tracing::info!(
-                event_name = "monitor.inventory.ct_discovered",
-                operation = "allowlisted_ct_entry",
-                added,
-                duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-                outcome = "updated",
-                "Allowlisted CT names added to monitoring inventory"
-            );
+            #[rustfmt::skip]
+            tracing::info!(event_name = "monitor.inventory.ct_discovered", operation = "allowlisted_ct_entry", added, duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX), outcome = "updated", "Allowlisted CT names added to monitoring inventory");
         }
 
         Ok(added)
@@ -209,10 +174,8 @@ impl MonitorDaemon {
 
     /// Start the monitoring daemon
     pub async fn start(&self) -> Result<()> {
-        tracing::info!(
-            event_name = "monitor.starting",
-            "Certificate monitoring daemon starting"
-        );
+        #[rustfmt::skip]
+        tracing::info!(event_name = "monitor.starting", "Certificate monitoring daemon starting");
 
         self.running.store(true, Ordering::SeqCst);
 
@@ -220,15 +183,8 @@ impl MonitorDaemon {
         let started = Instant::now();
         if let Err(error) = self.setup_signal_handlers() {
             self.running.store(false, Ordering::SeqCst);
-            tracing::error!(
-                event_name = "monitor.start.failed",
-                operation = "register_signal_handlers",
-                duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-                error_type = "TlsError",
-                error_code = error.observability_code(),
-                outcome = "failed",
-                "Certificate monitoring daemon failed to start"
-            );
+            #[rustfmt::skip]
+            tracing::error!(event_name = "monitor.start.failed", operation = "register_signal_handlers", duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX), error_type = "TlsError", error_code = error.observability_code(), outcome = "failed", "Certificate monitoring daemon failed to start");
             return Err(error);
         }
 
@@ -237,23 +193,16 @@ impl MonitorDaemon {
         let enabled_count = inventory.enabled_domains().len();
         drop(inventory);
 
-        tracing::info!(
-            event_name = "monitor.inventory.ready",
-            domains = enabled_count,
-            "Monitoring inventory ready"
-        );
+        #[rustfmt::skip]
+        tracing::info!(event_name = "monitor.inventory.ready", domains = enabled_count, "Monitoring inventory ready");
         tracing::info!(
             event_name = "monitor.configuration.loaded",
             alert_channels = ?self.config.enabled_channels(),
             concurrency = self.config.monitor.max_concurrent_scans,
             "Monitoring configuration loaded"
         );
-        tracing::info!(
-            event_name = "monitor.started",
-            duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-            outcome = "running",
-            "Certificate monitoring daemon started"
-        );
+        #[rustfmt::skip]
+        tracing::info!(event_name = "monitor.started", duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX), outcome = "running", "Certificate monitoring daemon started");
 
         // Main monitoring loop
         let mut tick_interval = interval(crate::constants::MONITOR_POLL_INTERVAL);
@@ -279,12 +228,8 @@ impl MonitorDaemon {
             }
         }
 
-        tracing::info!(
-            event_name = "monitor.stopped",
-            duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-            outcome = "stopped",
-            "Certificate monitoring daemon stopped"
-        );
+        #[rustfmt::skip]
+        tracing::info!(event_name = "monitor.stopped", duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX), outcome = "stopped", "Certificate monitoring daemon stopped");
         Ok(())
     }
 
@@ -326,11 +271,8 @@ impl MonitorDaemon {
             return Ok(());
         }
 
-        tracing::info!(
-            event_name = "monitor.scan_cycle.started",
-            domains = due_count,
-            "Monitoring scan cycle started"
-        );
+        #[rustfmt::skip]
+        tracing::info!(event_name = "monitor.scan_cycle.started", domains = due_count, "Monitoring scan cycle started");
 
         // Scan domains concurrently (limited by semaphore)
         // Acquire permits BEFORE spawning tasks to truly limit concurrency.
@@ -403,13 +345,8 @@ impl MonitorDaemon {
             scheduler.mark_scan_completed(domain)?;
         }
 
-        tracing::info!(
-            event_name = "monitor.scan_cycle.completed",
-            domains = due_count,
-            duration_ms = u64::try_from(cycle_started.elapsed().as_millis()).unwrap_or(u64::MAX),
-            outcome = "complete",
-            "Monitoring scan cycle completed"
-        );
+        #[rustfmt::skip]
+        tracing::info!(event_name = "monitor.scan_cycle.completed", domains = due_count, duration_ms = u64::try_from(cycle_started.elapsed().as_millis()).unwrap_or(u64::MAX), outcome = "complete", "Monitoring scan cycle completed");
 
         Ok(())
     }
@@ -1167,13 +1104,32 @@ mod tests {
     async fn test_daemon_rejects_invalid_direct_config() {
         let mut config = MonitorConfig::default();
         config.monitor.max_concurrent_scans = 0;
+        let output = CapturedOutput(Arc::new(StdMutex::new(Vec::new())));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(output.clone())
+            .finish();
 
-        let err = match MonitorDaemon::new(config).await {
+        let err = match MonitorDaemon::new(config)
+            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .await
+        {
             Ok(_) => panic!("invalid direct config should fail"),
             Err(err) => err,
         };
 
         assert!(err.to_string().contains("max_concurrent_scans"));
+        let output = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
+        let event: serde_json::Value = serde_json::from_str(output.trim()).unwrap();
+        assert_eq!(
+            event["fields"]["event_name"],
+            "monitor.initialization.failed"
+        );
+        assert_eq!(event["fields"]["stage"], "configuration_validation");
+        assert_eq!(event["fields"]["outcome"], "failed");
+        assert!(event["fields"]["error_code"].is_string());
+        assert!(event["fields"]["duration_ms"].is_number());
     }
 
     #[tokio::test]
