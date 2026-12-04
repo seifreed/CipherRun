@@ -21,12 +21,18 @@ pub(crate) fn webhook_http_client(validated: &ValidatedWebhook) -> Result<reqwes
     for addr in ordered_resolved_addrs(&validated.resolved_addrs) {
         client_builder = client_builder.resolve(&validated.host, addr);
     }
-    Ok(client_builder.build()?)
+    build_webhook_http_client(client_builder)
+}
+
+fn build_webhook_http_client(builder: reqwest::ClientBuilder) -> Result<reqwest::Client> {
+    Ok(builder.build()?)
 }
 
 pub(crate) async fn validate_webhook_url(webhook_url: &str) -> Result<ValidatedWebhook> {
     validate_webhook_url_with_resolver(webhook_url, |target| async move {
-        Ok(tokio::net::lookup_host(target).await?.collect())
+        tokio::net::lookup_host(target)
+            .await
+            .map(|addresses| addresses.collect())
     })
     .await
 }
@@ -317,6 +323,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_validate_webhook_url_uses_system_resolver_for_ip_literals() {
+        let validated = validate_webhook_url("https://8.8.8.8/callback")
+            .await
+            .expect("public IP literals should resolve without external DNS");
+
+        assert_eq!(validated.host, "8.8.8.8");
+        assert_eq!(
+            validated.resolved_addrs,
+            vec!["8.8.8.8:443".parse().unwrap()]
+        );
+    }
+
+    #[tokio::test]
     async fn test_validate_webhook_url_rejects_zero_port() {
         let err = validate_webhook_url("https://example.com:0/callback")
             .await
@@ -373,6 +392,13 @@ mod tests {
 
         assert_eq!(response.status(), reqwest::StatusCode::FOUND);
         server.await.expect("server task should finish");
+    }
+
+    #[test]
+    fn test_webhook_client_surfaces_builder_failures() {
+        let builder = reqwest::Client::builder().use_preconfigured_tls(());
+
+        assert!(build_webhook_http_client(builder).is_err());
     }
 
     #[test]
