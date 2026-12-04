@@ -27,10 +27,8 @@ pub async fn handle_websocket(ws: WebSocketUpgrade, State(state): State<Arc<WsSt
 
 /// WebSocket handler
 async fn websocket_handler(socket: WebSocket, state: Arc<WsState>) {
-    info!(
-        event_name = "websocket.connection.established",
-        "WebSocket connection established"
-    );
+    #[rustfmt::skip]
+    info!(event_name = "websocket.connection.established", "WebSocket connection established");
 
     let (mut sender, mut receiver) = socket.split();
 
@@ -60,12 +58,8 @@ async fn websocket_handler(socket: WebSocket, state: Arc<WsState>) {
                         }
                         Err(broadcast::error::RecvError::Lagged(skipped)) => {
                             // Receiver fell behind; newer messages are still available
-                            warn!(
-                                event_name = "websocket.progress.lagged",
-                                skipped_messages = skipped,
-                                outcome = "continuing",
-                                "WebSocket progress receiver lagged"
-                            );
+                            #[rustfmt::skip]
+                            warn!(event_name = "websocket.progress.lagged", skipped_messages = skipped, outcome = "continuing", "WebSocket progress receiver lagged");
                             continue;
                         }
                         Err(broadcast::error::RecvError::Closed) => break,
@@ -86,46 +80,32 @@ async fn websocket_handler(socket: WebSocket, state: Arc<WsState>) {
         while let Some(msg) = receiver.next().await {
             match msg {
                 Ok(Message::Close(_)) => {
-                    debug!(
-                        event_name = "websocket.close.received",
-                        "WebSocket client sent close"
-                    );
+                    #[rustfmt::skip]
+                    debug!(event_name = "websocket.close.received", "WebSocket client sent close");
                     break;
                 }
                 Ok(Message::Ping(_data)) => {
-                    trace!(
-                        event_name = "websocket.ping.received",
-                        "WebSocket ping received"
-                    );
+                    #[rustfmt::skip]
+                    trace!(event_name = "websocket.ping.received", "WebSocket ping received");
                     // Axum automatically handles pong responses
                 }
                 Ok(Message::Pong(_)) => {
-                    trace!(
-                        event_name = "websocket.pong.received",
-                        "WebSocket pong received"
-                    );
+                    #[rustfmt::skip]
+                    trace!(event_name = "websocket.pong.received", "WebSocket pong received");
                 }
                 Ok(Message::Text(text)) => {
-                    trace!(
-                        event_name = "websocket.text.received",
-                        message_bytes = text.len(),
-                        "Received WebSocket text message"
-                    );
+                    #[rustfmt::skip]
+                    trace!(event_name = "websocket.text.received", message_bytes = text.len(), "Received WebSocket text message");
                     // Could handle client commands here
                 }
                 Err(_) => {
-                    error!(
-                        event_name = "websocket.receive.failed",
-                        error_type = "websocket_transport",
-                        "WebSocket connection failed"
-                    );
+                    #[rustfmt::skip]
+                    error!(event_name = "websocket.receive.failed", error_type = "websocket_transport", "WebSocket connection failed");
                     break;
                 }
                 Ok(Message::Binary(_)) => {
-                    trace!(
-                        event_name = "websocket.binary.received",
-                        "WebSocket binary frame received"
-                    );
+                    #[rustfmt::skip]
+                    trace!(event_name = "websocket.binary.received", "WebSocket binary frame received");
                 }
             }
         }
@@ -157,10 +137,8 @@ async fn websocket_handler(socket: WebSocket, state: Arc<WsState>) {
         }
     }
 
-    info!(
-        event_name = "websocket.connection.closed",
-        "WebSocket connection closed"
-    );
+    #[rustfmt::skip]
+    info!(event_name = "websocket.connection.closed", "WebSocket connection closed");
 }
 
 /// Handle WebSocket for specific scan
@@ -175,11 +153,8 @@ pub async fn handle_scan_websocket(
 
 /// WebSocket handler for specific scan
 pub async fn scan_websocket_handler(socket: WebSocket, scan_id: String, state: Arc<WsState>) {
-    info!(
-        event_name = "websocket.scan.connection.established",
-        scan_id = %scan_id,
-        "WebSocket connection established for scan"
-    );
+    #[rustfmt::skip]
+    info!(event_name = "websocket.scan.connection.established", scan_id = %scan_id, "WebSocket connection established for scan");
 
     let (mut sender, mut receiver) = socket.split();
 
@@ -331,33 +306,29 @@ pub async fn scan_websocket_handler(socket: WebSocket, scan_id: String, state: A
         while let Some(msg) = receiver.next().await {
             match msg {
                 Ok(Message::Close(_)) => {
+                    #[rustfmt::skip]
                     debug!(event_name = "websocket.scan.close.received", scan_id = %scan_id_recv, "WebSocket client closed scan stream");
                     break;
                 }
                 Ok(Message::Ping(_)) => {
+                    #[rustfmt::skip]
                     trace!(event_name = "websocket.scan.ping.received", scan_id = %scan_id_recv, "WebSocket ping received");
                 }
                 Ok(Message::Pong(_)) => {
+                    #[rustfmt::skip]
                     trace!(event_name = "websocket.scan.pong.received", scan_id = %scan_id_recv, "WebSocket pong received");
                 }
                 Ok(Message::Text(text)) => {
-                    trace!(
-                        event_name = "websocket.scan.text.received",
-                        scan_id = %scan_id_recv,
-                        message_bytes = text.len(),
-                        "Received WebSocket text message"
-                    );
+                    #[rustfmt::skip]
+                    trace!(event_name = "websocket.scan.text.received", scan_id = %scan_id_recv, message_bytes = text.len(), "Received WebSocket text message");
                 }
                 Err(_) => {
-                    error!(
-                        event_name = "websocket.receive.failed",
-                        scan_id = %scan_id_recv,
-                        error_type = "websocket_transport",
-                        "WebSocket receive failed"
-                    );
+                    #[rustfmt::skip]
+                    error!(event_name = "websocket.receive.failed", scan_id = %scan_id_recv, error_type = "websocket_transport", "WebSocket receive failed");
                     break;
                 }
                 Ok(Message::Binary(_)) => {
+                    #[rustfmt::skip]
                     trace!(event_name = "websocket.scan.binary.received", scan_id = %scan_id_recv, "WebSocket binary frame received");
                 }
             }
@@ -419,11 +390,8 @@ pub async fn scan_websocket_handler(socket: WebSocket, scan_id: String, state: A
         }
     }
 
-    info!(
-        event_name = "websocket.scan.connection.closed",
-        scan_id = %scan_id,
-        "WebSocket connection closed for scan"
-    );
+    #[rustfmt::skip]
+    info!(event_name = "websocket.scan.connection.closed", scan_id = %scan_id, "WebSocket connection closed for scan");
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -532,6 +500,18 @@ mod tests {
         serde_json::from_str(&text).expect("websocket frame should contain JSON")
     }
 
+    fn events_since(log_start: usize) -> Vec<serde_json::Value> {
+        let logs = TEST_LOGS
+            .get()
+            .expect("test log output should be installed")
+            .lock()
+            .expect("test log buffer should remain available");
+        String::from_utf8_lossy(&logs[log_start..])
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect()
+    }
+
     #[tokio::test]
     async fn test_ws_state_broadcast_sends_progress() {
         let (tx, mut rx) = broadcast::channel(8);
@@ -557,6 +537,12 @@ mod tests {
             ping_interval_seconds: 30,
         });
         let (url, shutdown) = start_test_server(state).await;
+        let log_start = TEST_LOGS
+            .get()
+            .expect("test log output should be installed")
+            .lock()
+            .expect("test log buffer should remain available")
+            .len();
         let (mut socket, _) = tokio_tungstenite::connect_async(&url)
             .await
             .expect("websocket should connect");
@@ -608,18 +594,7 @@ mod tests {
         .await
         .expect("websocket should stop after the client closes");
 
-        let logs = String::from_utf8_lossy(
-            &TEST_LOGS
-                .get()
-                .expect("test log output should be installed")
-                .lock()
-                .expect("test log buffer should remain available"),
-        )
-        .into_owned();
-        let events = logs
-            .lines()
-            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
-            .collect::<Vec<_>>();
+        let events = events_since(log_start);
         assert!(
             events.iter().any(|event| {
                 event["fields"]["event_name"] == "websocket.connection.established"
@@ -630,6 +605,20 @@ mod tests {
                 .iter()
                 .any(|event| event["fields"]["event_name"] == "websocket.connection.closed")
         );
+        for event_name in [
+            "websocket.ping.received",
+            "websocket.pong.received",
+            "websocket.text.received",
+            "websocket.binary.received",
+            "websocket.close.received",
+        ] {
+            assert!(
+                events
+                    .iter()
+                    .any(|event| event["fields"]["event_name"] == event_name),
+                "{event_name} event missing"
+            );
+        }
 
         let _ = shutdown.send(());
     }
@@ -780,6 +769,12 @@ mod tests {
             ping_interval_seconds: 30,
         });
         let (url, shutdown) = start_test_server(state).await;
+        let log_start = TEST_LOGS
+            .get()
+            .expect("test log output should be installed")
+            .lock()
+            .expect("test log buffer should remain available")
+            .len();
         let (mut socket, _) = tokio_tungstenite::connect_async(format!("{url}/scan-input"))
             .await
             .expect("scan websocket should connect");
@@ -812,6 +807,22 @@ mod tests {
         })
         .await
         .expect("handler should stop after processing the client close");
+        let events = events_since(log_start);
+        for event_name in [
+            "websocket.scan.ping.received",
+            "websocket.scan.pong.received",
+            "websocket.scan.text.received",
+            "websocket.scan.binary.received",
+            "websocket.scan.close.received",
+        ] {
+            assert!(
+                events.iter().any(|event| {
+                    event["fields"]["event_name"] == event_name
+                        && event["fields"]["scan_id"] == "scan-input"
+                }),
+                "{event_name} event missing"
+            );
+        }
         let _ = shutdown.send(());
     }
 
