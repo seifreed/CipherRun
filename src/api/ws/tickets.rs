@@ -34,8 +34,7 @@ impl StreamTicketManager {
     fn new_with_random(
         fill_random: impl FnOnce(&mut [u8]) -> std::result::Result<(), ring::error::Unspecified>,
     ) -> crate::Result<Self> {
-        let signing_key = Self::signing_key_from_random(fill_random)?;
-        Ok(Self {
+        Self::signing_key_from_random(fill_random).map(|signing_key| Self {
             signing_key,
             issued: Mutex::new(HashMap::new()),
         })
@@ -45,7 +44,15 @@ impl StreamTicketManager {
         fill_random: impl FnOnce(&mut [u8]) -> std::result::Result<(), ring::error::Unspecified>,
     ) -> crate::Result<hmac::Key> {
         let mut key = [0u8; 32];
-        fill_random(&mut key)
+        let result = fill_random(&mut key);
+        Self::signing_key_from_random_result(key, result)
+    }
+
+    fn signing_key_from_random_result(
+        key: [u8; 32],
+        result: std::result::Result<(), ring::error::Unspecified>,
+    ) -> crate::Result<hmac::Key> {
+        result
             .map_err(|_| crate::TlsError::Other("Failed to generate stream ticket key".into()))?;
         Ok(hmac::Key::new(hmac::HMAC_SHA256, &key))
     }
@@ -248,6 +255,13 @@ mod tests {
     fn initialization_and_claim_serialization_fail_safely() {
         assert!(matches!(
             StreamTicketManager::new_with_random(|_| Err(ring::error::Unspecified)),
+            Err(crate::TlsError::Other(message)) if message == "Failed to generate stream ticket key"
+        ));
+        assert!(matches!(
+            StreamTicketManager::signing_key_from_random_result(
+                [0; 32],
+                Err(ring::error::Unspecified),
+            ),
             Err(crate::TlsError::Other(message)) if message == "Failed to generate stream ticket key"
         ));
         assert!(matches!(
