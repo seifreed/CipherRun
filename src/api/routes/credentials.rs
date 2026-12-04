@@ -84,12 +84,16 @@ fn audit_credential_transition(
     actor: Permission,
     credential: &ApiCredential,
 ) {
+    let actor_permission = tracing::field::debug(&actor);
+    let credential_permission = tracing::field::debug(&credential.permission);
+    let tenant_scoped = credential.tenant_id.is_some();
+    let message = "API credential access state changed";
     tracing::info!(
         event_name,
-        actor_permission = ?actor,
-        credential_permission = ?credential.permission,
-        tenant_scoped = credential.tenant_id.is_some(),
-        "API credential access state changed"
+        actor_permission,
+        credential_permission,
+        tenant_scoped,
+        message
     );
 }
 

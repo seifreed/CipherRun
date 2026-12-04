@@ -28,12 +28,10 @@ impl CvssSeverity {
     pub fn from_score(score: f64) -> Self {
         match score {
             s if s < 0.0 => {
-                tracing::warn!(
-                    event_name = "rating.cvss.score.invalid",
-                    score = s,
-                    fallback = "none",
-                    "Negative CVSS score treated as None"
-                );
+                let event_name = "rating.cvss.score.invalid";
+                let fallback = "none";
+                let message = "Negative CVSS score treated as None";
+                tracing::warn!(event_name, score = s, fallback, message);
                 CvssSeverity::None
             }
             0.0 => CvssSeverity::None,

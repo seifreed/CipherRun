@@ -20,11 +20,10 @@ pub fn lock_mutex<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         Err(poisoned) => {
             // Mutex is poisoned - recover the guard anyway (data is still valid)
             // The panic that caused poisoning already propagated its error
-            tracing::warn!(
-                event_name = "adaptive_controller.mutex.poisoned",
-                outcome = "recovered",
-                "Adaptive controller recovered a poisoned mutex"
-            );
+            let event_name = "adaptive_controller.mutex.poisoned";
+            let outcome = "recovered";
+            let message = "Adaptive controller recovered a poisoned mutex";
+            tracing::warn!(event_name, outcome, message);
             poisoned.into_inner()
         }
     }
