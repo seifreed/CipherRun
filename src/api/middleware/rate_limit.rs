@@ -217,13 +217,14 @@ impl PerKeyRateLimiter {
             }
             Err(_) => {
                 if !self.cleanup_failure_reported.swap(true, Ordering::Relaxed) {
+                    let event_name = "api.rate_limit.cleanup_failed";
+                    let operation = "cleanup";
+                    let error_type = "lock_poisoned";
+                    let error_code = "access_index_unavailable";
+                    let outcome = "skipped";
+                    let message = "Rate limit entry cleanup skipped";
                     tracing::warn!(
-                        event_name = "api.rate_limit.cleanup_failed",
-                        operation = "cleanup",
-                        error_type = "lock_poisoned",
-                        error_code = "access_index_unavailable",
-                        outcome = "skipped",
-                        "Rate limit entry cleanup skipped"
+                        event_name, operation, error_type, error_code, outcome, message
                     );
                 }
                 return;
@@ -279,12 +280,11 @@ impl PerKeyRateLimiter {
         }
         index.retain(|_, keys| !keys.is_empty());
 
-        tracing::info!(
-            event_name = "api.rate_limit.entries_evicted",
-            removed = victims.len(),
-            remaining = self.limiters.len(),
-            "Rate limiter LRU cleanup completed"
-        );
+        let event_name = "api.rate_limit.entries_evicted";
+        let removed = victims.len();
+        let remaining = self.limiters.len();
+        let message = "Rate limiter LRU cleanup completed";
+        tracing::info!(event_name, removed, remaining, message);
     }
 
     fn rebuild_access_index(
@@ -337,22 +337,27 @@ fn log_rate_limit_result(scope_type: &str, result: &RateLimitResult) {
     match result {
         RateLimitResult::Allowed {
             limit, remaining, ..
-        } => tracing::debug!(
-            event_name = "api.rate_limit.allowed",
-            quota_scope_type = scope_type,
-            limit,
-            remaining,
-            "Rate limit check passed"
-        ),
+        } => {
+            let event_name = "api.rate_limit.allowed";
+            let quota_scope_type = scope_type;
+            let message = "Rate limit check passed";
+            tracing::debug!(event_name, quota_scope_type, limit, remaining, message);
+        }
         RateLimitResult::Limited {
             limit, retry_after, ..
-        } => tracing::warn!(
-            event_name = "api.rate_limit.exceeded",
-            quota_scope_type = scope_type,
-            limit,
-            retry_after_seconds = retry_after,
-            "Rate limit exceeded"
-        ),
+        } => {
+            let event_name = "api.rate_limit.exceeded";
+            let quota_scope_type = scope_type;
+            let retry_after_seconds = retry_after;
+            let message = "Rate limit exceeded";
+            tracing::warn!(
+                event_name,
+                quota_scope_type,
+                limit,
+                retry_after_seconds,
+                message
+            );
+        }
     }
 }
 
@@ -381,10 +386,9 @@ pub async fn rate_limit(
     if let Some(auth) = auth_ext {
         // Check if user is Admin - admins bypass rate limiting
         if auth.permission == Permission::Admin {
-            tracing::debug!(
-                event_name = "api.rate_limit.admin_bypass",
-                "Administrator credential bypassed rate limiting"
-            );
+            let event_name = "api.rate_limit.admin_bypass";
+            let message = "Administrator credential bypassed rate limiting";
+            tracing::debug!(event_name, message);
             return Ok(next.run(req).await);
         }
 
@@ -455,18 +459,16 @@ pub async fn rate_limit(
             }
         }
     } else if is_stream_path(req.uri().path()) {
-        tracing::debug!(
-            event_name = "api.rate_limit.stream_ticket",
-            "One-use stream ticket request bypassed per-key rate limiting"
-        );
+        let event_name = "api.rate_limit.stream_ticket";
+        let message = "One-use stream ticket request bypassed per-key rate limiting";
+        tracing::debug!(event_name, message);
         Ok(next.run(req).await)
     } else {
         // No authentication - this shouldn't happen as auth middleware runs first
         // except for one-use stream tickets.
-        tracing::warn!(
-            event_name = "api.rate_limit.auth_missing",
-            "Rate limit middleware has no auth extension"
-        );
+        let event_name = "api.rate_limit.auth_missing";
+        let message = "Rate limit middleware has no auth extension";
+        tracing::warn!(event_name, message);
         Ok(next.run(req).await)
     }
 }
