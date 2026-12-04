@@ -522,6 +522,15 @@ mod tests {
             .await
             .expect("matching AAAA record should validate")
         );
+        assert!(
+            !ReversePtrLookup::validate_ptr_forward_match_with_resolver(
+                &"2001:db8::2".parse().expect("valid IPv6 address"),
+                &hostname,
+                &resolver
+            )
+            .await
+            .expect("non-matching forward IPv6 address should be rejected")
+        );
     }
 
     // Note: Actual PTR lookups require network access and working DNS
