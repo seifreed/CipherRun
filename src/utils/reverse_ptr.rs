@@ -146,10 +146,25 @@ impl ReversePtrLookup {
 
     /// Batch lookup multiple IPs
     pub async fn lookup_batch(ips: &[IpAddr]) -> Vec<(IpAddr, Option<String>)> {
-        let mut results = Vec::new();
+        if ips.is_empty() {
+            return Vec::new();
+        }
+
+        let Ok(resolver) = build_system_resolver() else {
+            return ips.iter().map(|ip| (*ip, None)).collect();
+        };
+
+        Self::lookup_batch_with_resolver(ips, &resolver).await
+    }
+
+    async fn lookup_batch_with_resolver(
+        ips: &[IpAddr],
+        resolver: &TokioResolver,
+    ) -> Vec<(IpAddr, Option<String>)> {
+        let mut results = Vec::with_capacity(ips.len());
 
         for ip in ips {
-            let hostname = Self::lookup_ptr(ip).await.ok();
+            let hostname = Self::lookup_ptr_with_resolver(resolver, ip).await.ok();
             results.push((*ip, hostname));
         }
 
@@ -530,6 +545,25 @@ mod tests {
             )
             .await
             .expect("non-matching forward IPv6 address should be rejected")
+        );
+    }
+
+    #[tokio::test]
+    async fn batch_lookup_reuses_resolver_for_ipv4_and_ipv6() {
+        let ipv4 = Ipv4Addr::new(192, 0, 2, 1);
+        let ipv6: Ipv6Addr = "2001:db8::1".parse().expect("valid IPv6 address");
+        let resolver = local_resolver_for(Some("ptr.example.com."), ipv4, ipv6).await;
+        let ips = [IpAddr::V4(ipv4), IpAddr::V6(ipv6)];
+
+        let results = ReversePtrLookup::lookup_batch_with_resolver(&ips, &resolver).await;
+        assert_eq!(
+            results,
+            ips.map(|ip| (ip, Some("ptr.example.com".to_string())))
+        );
+        assert!(
+            ReversePtrLookup::lookup_batch_with_resolver(&[], &resolver)
+                .await
+                .is_empty()
         );
     }
 
