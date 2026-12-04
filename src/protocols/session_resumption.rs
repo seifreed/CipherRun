@@ -120,18 +120,11 @@ impl SessionResumptionTester {
         let inconclusive = (session_id.inconclusive || session_ticket.inconclusive)
             && !session_id.reuse_successful
             && !session_ticket.reuse_successful;
-
-        let resumption_support = if session_id.reuse_successful && session_ticket.reuse_successful {
-            ResumptionSupport::Full
-        } else if session_id.reuse_successful {
-            ResumptionSupport::SessionIdOnly
-        } else if session_ticket.reuse_successful {
-            ResumptionSupport::TicketOnly
-        } else if inconclusive {
-            ResumptionSupport::Unknown
-        } else {
-            ResumptionSupport::None
-        };
+        let resumption_support = classify_resumption_support(
+            session_id.reuse_successful,
+            session_ticket.reuse_successful,
+            inconclusive,
+        );
 
         let (performance_gain, performance_note) =
             if session_id.reuse_successful || session_ticket.reuse_successful {
@@ -434,6 +427,24 @@ impl SessionResumptionTester {
     }
 }
 
+fn classify_resumption_support(
+    session_id_reuse: bool,
+    session_ticket_reuse: bool,
+    inconclusive: bool,
+) -> ResumptionSupport {
+    if session_id_reuse && session_ticket_reuse {
+        ResumptionSupport::Full
+    } else if session_id_reuse {
+        ResumptionSupport::SessionIdOnly
+    } else if session_ticket_reuse {
+        ResumptionSupport::TicketOnly
+    } else if inconclusive {
+        ResumptionSupport::Unknown
+    } else {
+        ResumptionSupport::None
+    }
+}
+
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
@@ -459,6 +470,25 @@ mod tests {
             ResumptionSupport::Unknown.as_str(),
             "Unknown (test inconclusive)"
         );
+    }
+
+    #[test]
+    fn test_resumption_support_classifies_all_probe_outcomes() {
+        let cases = [
+            (true, true, false, ResumptionSupport::Full),
+            (true, false, false, ResumptionSupport::SessionIdOnly),
+            (false, true, false, ResumptionSupport::TicketOnly),
+            (false, false, true, ResumptionSupport::Unknown),
+            (false, false, false, ResumptionSupport::None),
+            (true, false, true, ResumptionSupport::SessionIdOnly),
+        ];
+
+        for (session_id, ticket, inconclusive, expected) in cases {
+            assert_eq!(
+                classify_resumption_support(session_id, ticket, inconclusive),
+                expected
+            );
+        }
     }
 
     #[test]
