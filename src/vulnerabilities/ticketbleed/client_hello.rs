@@ -21,8 +21,11 @@ pub(super) fn with_received_ticket(
     server_response: &[u8],
     extract_ticket: impl FnOnce(&[u8]) -> Result<Option<Vec<u8>>>,
 ) -> Result<Vec<u8>> {
-    let ticket = extract_ticket(server_response)?;
+    with_ticket_result(extract_ticket(server_response))
+}
 
+fn with_ticket_result(ticket: Result<Option<Vec<u8>>>) -> Result<Vec<u8>> {
+    let ticket = ticket?;
     let mut builder = ClientHelloBuilder::new(Protocol::TLS12);
     builder.for_vulnerability_testing();
 
