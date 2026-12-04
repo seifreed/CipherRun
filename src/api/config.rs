@@ -317,10 +317,9 @@ impl Default for ApiConfig {
         api_keys.insert(random_key.clone(), Permission::User);
 
         // In production, users should set their own keys via config file.
-        tracing::warn!(
-            event_name = "api.config.generated_key",
-            "Generated a temporary API key; configure persistent keys for production"
-        );
+        let event_name = "api.config.generated_key";
+        let message = "Generated a temporary API key; configure persistent keys for production";
+        tracing::warn!(event_name, message);
 
         Self {
             // SECURITY: Bind to localhost by default to prevent external access
@@ -648,13 +647,13 @@ impl ApiConfig {
 
 fn remove_example_file(path: &Path, file_kind: &'static str) {
     if std::fs::remove_file(path).is_err() {
+        let event_name = "api.config.example.cleanup_failed";
+        let error_type = "filesystem";
+        let error_code = "io";
+        let outcome = "file_may_remain";
+        let message = "Failed to remove partially created API configuration file";
         tracing::error!(
-            event_name = "api.config.example.cleanup_failed",
-            file_kind,
-            error_type = "filesystem",
-            error_code = "io",
-            outcome = "file_may_remain",
-            "Failed to remove partially created API configuration file"
+            event_name, file_kind, error_type, error_code, outcome, message
         );
     }
 }
@@ -797,12 +796,29 @@ mod tests {
 
     #[test]
     fn test_default_config_generates_key() {
-        let config = ApiConfig::default();
+        let output = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .without_time()
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(CapturedOutput(output.clone()))
+            .finish();
+        let config = tracing::subscriber::with_default(subscriber, ApiConfig::default);
         assert!(!config.api_keys.is_empty());
 
         let (key, permission) = config.api_keys.iter().next().unwrap();
         assert_eq!(*permission, Permission::User);
         assert_eq!(config.validate_key(key), Some(Permission::User));
+
+        let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        let event: serde_json::Value =
+            serde_json::from_str(output.trim()).expect("generated-key event should be JSON");
+        assert_eq!(event["fields"]["event_name"], "api.config.generated_key");
+        assert_eq!(
+            event["fields"]["message"],
+            "Generated a temporary API key; configure persistent keys for production"
+        );
+        assert!(!output.contains(key));
     }
 
     #[test]
