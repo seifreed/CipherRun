@@ -21,6 +21,12 @@ pub(crate) async fn validate_revocation_http_url(
 }
 
 async fn resolve_revocation_host(host: String, port: u16) -> std::io::Result<Vec<SocketAddr>> {
+    if host.is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "revocation host must not be empty",
+        ));
+    }
     Ok(lookup_host((host.as_str(), port)).await?.collect())
 }
 
@@ -159,9 +165,10 @@ mod tests {
 
     #[tokio::test]
     async fn system_resolver_rejects_an_empty_host_without_dns() {
-        resolve_revocation_host(String::new(), 80)
+        let error = resolve_revocation_host(String::new(), 80)
             .await
             .expect_err("empty host should fail before a DNS lookup");
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
     }
 
     #[tokio::test]
