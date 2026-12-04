@@ -22,7 +22,7 @@ pub(super) async fn read_complete_sslv2_record<R: AsyncRead + Unpin>(
                 total += n;
                 if total >= 2 {
                     let Some((header_len, _record_len, record_total)) =
-                        sslv2::record_shape(buffer.get(..total).unwrap_or(&[]))
+                        sslv2::record_shape(&buffer[..total])
                     else {
                         continue;
                     };
@@ -308,14 +308,16 @@ mod tests {
             0
         );
 
-        let mut empty_timeout =
-            ScriptedReader(VecDeque::from([Err(io::Error::from(ErrorKind::TimedOut))]));
-        assert_eq!(
-            read_complete_sslv2_record(&mut empty_timeout, &mut [0; 8])
-                .await
-                .unwrap(),
-            0
-        );
+        for kind in [ErrorKind::TimedOut, ErrorKind::WouldBlock] {
+            let mut empty_timeout = ScriptedReader(VecDeque::from([Err(io::Error::from(kind))]));
+            assert_eq!(
+                read_complete_sslv2_record(&mut empty_timeout, &mut [0; 8])
+                    .await
+                    .unwrap(),
+                0,
+                "an empty {kind:?} read should be treated as a timeout"
+            );
+        }
 
         let mut partial_eof = ScriptedReader(VecDeque::from([
             Ok(vec![0x80]),
