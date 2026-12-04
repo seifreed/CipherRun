@@ -117,9 +117,9 @@ fn single_private_key(
     if keys.len() > 1 {
         crate::tls_bail!("Multiple private keys found in {}", source);
     }
-    keys.pop().ok_or_else(|| crate::error::TlsError::MtlsError {
-        message: format!("No private key found in {source} (should have been caught earlier)"),
-    })
+    Ok(keys
+        .pop()
+        .expect("private key presence and count are checked above"))
 }
 
 impl MtlsConfig {
@@ -227,10 +227,101 @@ KHvHJKYnrKyB
 -----END PRIVATE KEY-----"#;
 
         let temp_file = pem_file(pem_data);
-        let result = MtlsConfig::from_pem_file(temp_file.path());
-        if let Ok(config) = result {
-            assert!(!config.cert_chain.is_empty());
-        }
+        let config = MtlsConfig::from_pem_file(temp_file.path())
+            .expect("certificate and matching key fixture should parse");
+        assert!(!config.cert_chain.is_empty());
+    }
+
+    #[test]
+    fn build_tls_connector_accepts_a_valid_self_signed_client_identity() {
+        let identity = rcgen::generate_simple_self_signed(vec!["example.com".to_string()])
+            .expect("test identity should generate");
+        let config = MtlsConfig {
+            cert_chain: vec![CertificateDer::from(identity.cert.der().as_ref().to_vec())],
+            private_key: PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
+                identity.signing_key.serialize_der(),
+            )),
+        };
+
+        config
+            .build_tls_connector()
+            .expect("valid client identity should build TLS connector");
+    }
+
+    #[test]
+    fn malformed_pem_and_missing_files_are_reported() {
+        assert!(
+            parse_certs(b"-----BEGIN CERTIFICATE-----\n%%%\n-----END CERTIFICATE-----").is_err()
+        );
+        assert!(
+            parse_keys(
+                b"-----BEGIN PRIVATE KEY-----\n%%%\n-----END PRIVATE KEY-----",
+                None
+            )
+            .is_err()
+        );
+
+        let directory = tempfile::tempdir().expect("temporary directory should be created");
+        let err = MtlsConfig::from_pem_file(directory.path().join("missing.pem"))
+            .err()
+            .expect("missing PEM file should fail");
+        assert!(err.to_string().contains("Failed to open mTLS PEM file"));
+
+        let err = MtlsConfig::from_pem_file(directory.path())
+            .err()
+            .expect("reading a directory as a PEM file should fail");
+        assert!(err.to_string().contains("Failed to open mTLS PEM file"));
+    }
+
+    #[test]
+    fn unsupported_pem_items_are_skipped_while_parsing_keys() {
+        let cert = rcgen::generate_simple_self_signed(vec!["example.com".to_string()])
+            .expect("test certificate should generate");
+        let pem = cert.cert.pem();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::WARN)
+            .finish();
+
+        tracing::subscriber::with_default(subscriber, || {
+            assert!(
+                parse_keys(pem.as_bytes(), None)
+                    .expect("certificate PEM should be skipped when parsing keys")
+                    .is_empty()
+            );
+        });
+    }
+
+    #[test]
+    fn unencrypted_rsa_and_ec_keys_are_classified_by_pem_type() {
+        let rsa_pem = openssl::rsa::Rsa::generate(1024)
+            .expect("RSA key should generate")
+            .private_key_to_pem()
+            .expect("RSA key should serialize");
+        let rsa_keys = parse_keys(&rsa_pem, None).expect("RSA key should parse");
+        assert!(matches!(rsa_keys.as_slice(), [PrivateKeyDer::Pkcs1(_)]));
+
+        let group = openssl::ec::EcGroup::from_curve_name(openssl::nid::Nid::X9_62_PRIME256V1)
+            .expect("P-256 group should exist");
+        let ec_pem = openssl::ec::EcKey::generate(&group)
+            .expect("EC key should generate")
+            .private_key_to_pem()
+            .expect("EC key should serialize");
+        let ec_keys = parse_keys(&ec_pem, None).expect("EC key should parse");
+        assert!(matches!(ec_keys.as_slice(), [PrivateKeyDer::Sec1(_)]));
+    }
+
+    #[test]
+    fn encrypted_keys_require_a_correct_password() {
+        use openssl::rsa::Rsa;
+        use openssl::symm::Cipher;
+
+        let pem = Rsa::generate(2048)
+            .expect("RSA key should generate")
+            .private_key_to_pem_passphrase(Cipher::aes_256_cbc(), b"secret")
+            .expect("encrypted key should serialize");
+
+        assert!(parse_keys(&pem, None).is_err());
+        assert!(parse_keys(&pem, Some("wrong password")).is_err());
     }
 
     #[test]
