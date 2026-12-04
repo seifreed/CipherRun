@@ -73,10 +73,9 @@ async fn run_worker_with_shutdown(
     );
 
     if api_config.local_executor {
-        warn!(
-            event_name = "worker.local_executor.enabled",
-            "worker started with local_executor=true; disable it on the API server only when external workers should own all queue execution"
-        );
+        let event_name = "worker.local_executor.enabled";
+        let message = "worker started with local_executor=true; disable it on the API server only when external workers should own all queue execution";
+        warn!(event_name, message);
     }
     log_worker_started(
         u64::try_from(startup_started.elapsed().as_millis()).unwrap_or(u64::MAX),
@@ -103,10 +102,9 @@ async fn run_worker_with_shutdown(
 
 #[cfg(feature = "api")]
 fn log_worker_started(startup_duration_ms: u64, concurrency: usize) {
-    info!(
-        event_name = "worker.started",
-        startup_duration_ms, concurrency, "Starting standalone scan worker"
-    );
+    let event_name = "worker.started";
+    let message = "Starting standalone scan worker";
+    info!(event_name, startup_duration_ms, concurrency, message);
 }
 
 #[cfg(not(feature = "api"))]
@@ -341,6 +339,25 @@ mod tests {
         assert!(event_names.contains(&"worker.local_executor.enabled"));
         assert!(event_names.contains(&"worker.started"));
         assert!(event_names.contains(&"worker.shutdown.requested"));
+        let local_executor_event = events
+            .iter()
+            .find(|event| event["fields"]["event_name"] == "worker.local_executor.enabled")
+            .unwrap();
+        assert_eq!(local_executor_event["level"], "WARN");
+        assert_eq!(
+            local_executor_event["fields"]["message"],
+            "worker started with local_executor=true; disable it on the API server only when external workers should own all queue execution"
+        );
+        let started_event = events
+            .iter()
+            .find(|event| event["fields"]["event_name"] == "worker.started")
+            .unwrap();
+        assert_eq!(
+            started_event["fields"]["message"],
+            "Starting standalone scan worker"
+        );
+        assert!(started_event["fields"]["startup_duration_ms"].is_number());
+        assert!(started_event["fields"]["concurrency"].is_number());
     }
 
     #[cfg(feature = "api")]
