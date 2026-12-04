@@ -513,6 +513,50 @@ mod tests {
     }
 
     #[test]
+    fn medium_and_low_strength_thresholds_count_only_weaker_ciphers() {
+        for (threshold, counts, expected) in [
+            (
+                "MEDIUM",
+                CipherCounts {
+                    total: 10,
+                    null_ciphers: 1,
+                    export_ciphers: 1,
+                    low_strength: 2,
+                    medium_strength: 3,
+                    high_strength: 3,
+                    ..Default::default()
+                },
+                4,
+            ),
+            (
+                "LOW",
+                CipherCounts {
+                    total: 10,
+                    null_ciphers: 2,
+                    export_ciphers: 1,
+                    ..Default::default()
+                },
+                3,
+            ),
+        ] {
+            let policy = CipherPolicy {
+                min_strength: Some(threshold.to_string()),
+                ..base_policy()
+            };
+            let results = tls12_results(test_summary(vec![], counts));
+
+            let violations = violations(&policy, &results);
+
+            assert_eq!(violations.len(), 1, "{threshold}");
+            assert!(
+                violations[0]
+                    .description
+                    .contains(&format!("{expected} cipher(s)"))
+            );
+        }
+    }
+
+    #[test]
     fn test_require_forward_secrecy_violation() {
         let policy = CipherPolicy {
             require_forward_secrecy: Some(true),
@@ -552,6 +596,26 @@ mod tests {
         let violations = violations(&policy, &results);
 
         assert_eq!(violations[0].rule_path, "ciphers.require_aead");
+    }
+
+    #[test]
+    fn cipher_requirements_pass_when_all_ciphers_meet_forward_secrecy_and_aead() {
+        let policy = CipherPolicy {
+            require_forward_secrecy: Some(true),
+            require_aead: Some(true),
+            ..base_policy()
+        };
+        let results = tls12_results(test_summary(
+            vec![],
+            CipherCounts {
+                total: 4,
+                forward_secrecy: 4,
+                aead: 4,
+                ..Default::default()
+            },
+        ));
+
+        assert!(violations(&policy, &results).is_empty());
     }
 
     #[test]
