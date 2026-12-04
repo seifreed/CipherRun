@@ -472,6 +472,64 @@ mod tests {
     }
 
     #[test]
+    fn terminal_report_renders_warning_na_and_every_failure_severity() {
+        let framework = test_framework();
+        let mut warning_report = ComplianceReport::new(&framework, "test.com:443".to_string());
+        warning_report.add_requirement_result(RequirementResult {
+            requirement_id: "REQ-WARN".to_string(),
+            name: "Warning requirement".to_string(),
+            description: String::new(),
+            category: "Protocol Security".to_string(),
+            severity: Severity::Medium,
+            status: RequirementStatus::Warning,
+            violations: vec![Violation {
+                violation_type: "Partial support".to_string(),
+                description: "A check was inconclusive".to_string(),
+                evidence: "probe timed out".to_string(),
+                severity: Severity::Medium,
+            }],
+            remediation: String::new(),
+        });
+        warning_report.finalize();
+        let warning_output = Reporter::to_terminal(&warning_report);
+        assert!(warning_output.contains("Overall Status: WARNING"));
+        assert!(warning_output.contains("Requirements with Warnings:"));
+
+        let mut report = ComplianceReport::new(&framework, "test.com:443".to_string());
+        for (requirement_id, status, severity) in [
+            ("REQ-NA", RequirementStatus::NotApplicable, Severity::Info),
+            ("REQ-CRITICAL", RequirementStatus::Fail, Severity::Critical),
+            ("REQ-LOW", RequirementStatus::Fail, Severity::Low),
+            ("REQ-INFO", RequirementStatus::Fail, Severity::Info),
+            ("REQ-PASS-1", RequirementStatus::Pass, Severity::Low),
+            ("REQ-PASS-2", RequirementStatus::Pass, Severity::Low),
+            ("REQ-PASS-3", RequirementStatus::Pass, Severity::Low),
+            ("REQ-PASS-4", RequirementStatus::Pass, Severity::Low),
+            ("REQ-PASS-5", RequirementStatus::Pass, Severity::Low),
+            ("REQ-PASS-6", RequirementStatus::Pass, Severity::Low),
+        ] {
+            report.add_requirement_result(RequirementResult {
+                requirement_id: requirement_id.to_string(),
+                name: requirement_id.to_string(),
+                description: String::new(),
+                category: "Protocol Security".to_string(),
+                severity,
+                status,
+                violations: Vec::new(),
+                remediation: String::new(),
+            });
+        }
+        report.finalize();
+
+        let output = Reporter::to_terminal(&report);
+        assert!(output.contains("N/A:"));
+        assert!(output.contains("CRITICAL"));
+        assert!(output.contains("LOW"));
+        assert!(output.contains("INFO"));
+        assert!(output.contains("... and 1 more"));
+    }
+
+    #[test]
     fn test_escape_html_encodes_all_dangerous_characters() {
         assert_eq!(
             escape_html("<a href=\"x\" data='y'>&"),
