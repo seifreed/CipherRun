@@ -327,6 +327,14 @@ fn evaluate_beast_no_summary() {
     assert_eq!(result.severity, Severity::Info);
 }
 
+#[test]
+fn tls_fallback_severity_reflects_vulnerability_and_protocol_support() {
+    assert_eq!(super::tls_fallback_severity(false, false), Severity::Info);
+    assert_eq!(super::tls_fallback_severity(false, true), Severity::Info);
+    assert_eq!(super::tls_fallback_severity(true, false), Severity::High);
+    assert_eq!(super::tls_fallback_severity(true, true), Severity::Medium);
+}
+
 #[tokio::test]
 async fn test_beast_inactive_target_is_inconclusive() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();

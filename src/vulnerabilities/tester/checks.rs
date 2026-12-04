@@ -324,16 +324,6 @@ impl VulnerabilityScanner {
             );
         let result = tester.test().await?;
 
-        let severity = if result.vulnerable {
-            if result.has_tls13_or_higher {
-                Severity::Medium
-            } else {
-                Severity::High
-            }
-        } else {
-            Severity::Info
-        };
-
         Ok(VulnerabilityResult {
             vuln_type: VulnerabilityType::TLSFallback,
             vulnerable: result.vulnerable,
@@ -341,7 +331,7 @@ impl VulnerabilityScanner {
             details: result.details,
             cve: Some("CVE-2014-8730".to_string()),
             cwe: Some("CWE-757".to_string()),
-            severity,
+            severity: tls_fallback_severity(result.vulnerable, result.has_tls13_or_higher),
         })
     }
 
@@ -814,6 +804,18 @@ impl VulnerabilityScanner {
         } else {
             Ok(false)
         }
+    }
+}
+
+fn tls_fallback_severity(vulnerable: bool, has_tls13_or_higher: bool) -> Severity {
+    if vulnerable {
+        if has_tls13_or_higher {
+            Severity::Medium
+        } else {
+            Severity::High
+        }
+    } else {
+        Severity::Info
     }
 }
 
