@@ -188,15 +188,16 @@ mod tests {
                 get(|| async { axum::http::StatusCode::SERVICE_UNAVAILABLE }),
             )
             .layer(middleware::from_fn_with_state(state.clone(), metrics));
-        let response = app
-            .oneshot(
-                axum::http::Request::builder()
-                    .uri("/history/private.example")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
+        let mut request = axum::http::Request::builder()
+            .uri("/history/private.example")
+            .body(Body::empty())
             .unwrap();
+        request
+            .extensions_mut()
+            .insert(axum::extract::ConnectInfo(crate::api::server::PeerAddr(
+                "203.0.113.5:443".parse().unwrap(),
+            )));
+        let response = app.oneshot(request).await.unwrap();
 
         let request_id = response
             .headers()
@@ -209,6 +210,7 @@ mod tests {
         assert_eq!(event.request_id, request_id);
         assert_eq!(event.path, "/history/{domain}");
         assert_eq!(event.status, 503);
+        assert_eq!(event.client_ip.as_deref(), Some("203.0.113.5"));
         assert!(!event.path.contains("private.example"));
         assert_eq!(stats.http_responses_5xx, 1);
         assert_eq!(stats.total_responses, 1);
