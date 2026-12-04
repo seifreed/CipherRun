@@ -11,7 +11,13 @@ use std::sync::Arc;
 /// Returns the database if already initialized, or initializes it on first call.
 /// Returns an error if the embedded database is malformed.
 pub fn cipher_db() -> Result<Arc<CipherDatabase>> {
-    CIPHER_DB
+    cached_cipher_database(&CIPHER_DB)
+}
+
+fn cached_cipher_database(
+    cached: &std::result::Result<Arc<CipherDatabase>, String>,
+) -> Result<Arc<CipherDatabase>> {
+    cached
         .as_ref()
         .map(Arc::clone)
         .map_err(|e| TlsError::Other(e.clone()))
@@ -20,10 +26,14 @@ pub fn cipher_db() -> Result<Arc<CipherDatabase>> {
 /// Cached embedded cipher database.
 pub static CIPHER_DB: std::sync::LazyLock<std::result::Result<Arc<CipherDatabase>, String>> =
     std::sync::LazyLock::new(|| {
-        CipherDatabase::load()
-            .map(Arc::new)
-            .map_err(|e| format!("Failed to load embedded cipher database: {e}"))
+        load_cipher_database(include_str!("../../data/cipher-mapping.txt"))
     });
+
+fn load_cipher_database(data: &str) -> std::result::Result<Arc<CipherDatabase>, String> {
+    CipherDatabase::parse(data)
+        .map(Arc::new)
+        .map_err(|e| format!("Failed to load embedded cipher database: {e}"))
+}
 
 /// Database of all cipher suites
 pub struct CipherDatabase {
@@ -190,10 +200,8 @@ impl CipherDatabase {
         }
 
         // Default - unknown encryption, don't assume security
-        tracing::warn!(
-            event_name = "cipher.encryption_algorithm.unknown",
-            "Unknown encryption algorithm; bit strength is unavailable"
-        );
+        #[rustfmt::skip]
+        tracing::warn!(event_name = "cipher.encryption_algorithm.unknown", "Unknown encryption algorithm; bit strength is unavailable");
         0
     }
 
@@ -265,6 +273,34 @@ impl CipherDatabase {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{self, Write};
+    use std::sync::Mutex;
+
+    struct CapturedOutput(Arc<Mutex<Vec<u8>>>);
+
+    struct CapturedOutputWriter(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for CapturedOutputWriter {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0
+                .lock()
+                .map_err(|_| io::Error::other("captured output lock poisoned"))?
+                .extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapturedOutput {
+        type Writer = CapturedOutputWriter;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            CapturedOutputWriter(Arc::clone(&self.0))
+        }
+    }
 
     #[test]
     fn test_parse_cipher_line() {
@@ -314,6 +350,21 @@ mod tests {
 
         let db = db.expect("test assertion should succeed");
         assert!(db.count() > 100); // Should have at least 100 ciphers
+    }
+
+    #[test]
+    fn embedded_database_load_and_cache_failures_keep_context() {
+        let load_error = match load_cipher_database("invalid mapping") {
+            Ok(_) => panic!("malformed embedded cipher data should fail"),
+            Err(error) => error,
+        };
+        assert!(load_error.starts_with("Failed to load embedded cipher database:"));
+
+        let cache_error = match cached_cipher_database(&Err("load context".to_string())) {
+            Ok(_) => panic!("cached load failure should be returned to callers"),
+            Err(error) => error,
+        };
+        assert!(matches!(cache_error, TlsError::Other(message) if message == "load context"));
     }
 
     #[test]
@@ -382,10 +433,84 @@ mod tests {
     fn test_extract_bits_special_cases() {
         assert_eq!(CipherDatabase::extract_bits("3DES"), 168);
         assert_eq!(CipherDatabase::extract_bits("DES"), 56);
+        assert_eq!(CipherDatabase::extract_bits("DES(foo)"), 56);
         assert_eq!(CipherDatabase::extract_bits("RC4"), 128);
         assert_eq!(CipherDatabase::extract_bits("NULL"), 0);
         // OpenSSL renders NULL ciphers as "None" in the Enc field; this is a
         // known zero-bit case, not an unknown algorithm.
         assert_eq!(CipherDatabase::extract_bits("None"), 0);
+    }
+
+    #[test]
+    fn unknown_encryption_logs_a_structured_warning() {
+        let output = CapturedOutput(Arc::new(Mutex::new(Vec::new())));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(CapturedOutput(Arc::clone(&output.0)))
+            .finish();
+
+        let bits = tracing::subscriber::with_default(subscriber, || {
+            CipherDatabase::extract_bits("unrecognized")
+        });
+        let output = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
+        let event: serde_json::Value = serde_json::from_str(output.trim()).unwrap();
+
+        assert_eq!(bits, 0);
+        assert_eq!(event["level"], "WARN");
+        assert_eq!(
+            event["fields"]["event_name"],
+            "cipher.encryption_algorithm.unknown"
+        );
+    }
+
+    #[test]
+    fn test_database_filters_and_empty_fallback() {
+        let db = CipherDatabase::parse(
+            "0x01,0x00 - TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 TLSv1.2 Kx=ECDHE Au=RSA Enc=AESGCM(128) Mac=AEAD\n\
+             0x01,0x01 - EXP-RC4-MD5 TLS_RSA_EXPORT_WITH_RC4_40_MD5 SSLv3 Kx=RSA Au=RSA Enc=RC4(40) Mac=MD5\n\
+             0x01,0x02 - TLS_RSA_WITH_NULL_MD5 TLS_RSA_WITH_NULL_MD5 SSLv3 Kx=RSA Au=RSA Enc=NULL Mac=MD5",
+        )
+        .expect("fixture database should parse");
+
+        assert_eq!(db.count(), 3);
+        assert_eq!(db.all_ciphers().count(), 3);
+        assert_eq!(db.forward_secrecy_ciphers().len(), 1);
+        assert_eq!(db.export_ciphers().len(), 1);
+        assert_eq!(db.null_ciphers().len(), 1);
+        assert_eq!(db.get_all_ciphers().len(), 3);
+        assert_eq!(db.get_recommended_ciphers().len(), 1);
+        assert!(db.get_by_hexcode_ref("0100").is_some());
+        assert!(db.get_by_hexcode("0101").is_some());
+        assert!(db.get_by_hexcode("ffff").is_none());
+
+        let empty = CipherDatabase::empty();
+        assert_eq!(empty.count(), 0);
+        assert_eq!(empty.all_ciphers().count(), 0);
+        assert!(empty.get_by_hexcode_ref("0100").is_none());
+    }
+
+    #[test]
+    fn test_parse_skips_comments_and_reports_missing_fields() {
+        assert_eq!(
+            CipherDatabase::parse("\n # dataset comment\n")
+                .expect("comments and blank lines should be ignored")
+                .count(),
+            0
+        );
+
+        for line in [
+            "0x13,0x02 - ",
+            "0x13,0x02 - openssl",
+            "0x13,0x02 - openssl iana",
+        ] {
+            assert!(
+                CipherDatabase::parse_line(line)
+                    .expect_err("each cipher must provide the three identity fields")
+                    .to_string()
+                    .contains("not enough fields"),
+                "{line}"
+            );
+        }
     }
 }
