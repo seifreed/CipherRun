@@ -350,7 +350,7 @@ mod tests {
 
         let args = Args {
             api_server: crate::cli::ApiServerArgs {
-                config: Some(api_path),
+                config: Some(api_path.clone()),
                 ..Default::default()
             },
             database: crate::cli::DatabaseArgs {
@@ -395,6 +395,29 @@ mod tests {
         );
         assert!(started_event["fields"]["startup_duration_ms"].is_number());
         assert!(started_event["fields"]["concurrency"].is_number());
+
+        api_config.local_executor = false;
+        api_config.job_backend = crate::api::contract::JobBackend::Database;
+        std::fs::write(
+            &api_path,
+            toml::to_string(&api_config).expect("API config should serialize"),
+        )
+        .expect("API config should be written");
+        output.0.lock().unwrap().clear();
+
+        run_worker_with_shutdown(&args, std::future::ready(Ok("test")))
+            .await
+            .expect("worker should start with the local executor disabled");
+
+        let events = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
+        let event_names = events
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .map(|event| event["fields"]["event_name"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>();
+        assert!(event_names.contains(&"worker.started".to_string()));
+        assert!(event_names.contains(&"worker.shutdown.requested".to_string()));
+        assert!(!event_names.contains(&"worker.local_executor.enabled".to_string()));
     }
 
     #[cfg(feature = "api")]
