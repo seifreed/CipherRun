@@ -130,7 +130,7 @@ async fn test_auth_user_key_can_create_scan_returns_201() {
 async fn test_scan_webhook_requires_signing_secret() {
     let app = common::api::test_api_router();
     let mut payload = scan_payload();
-    payload["webhook_url"] = serde_json::json!("https://example.com/hook");
+    payload["webhook_url"] = serde_json::json!("https://127.0.0.1/hook");
 
     let (status, body) = common::api::create_scan(&app, Some("test-user-key"), payload).await;
 

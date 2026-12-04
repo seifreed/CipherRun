@@ -548,6 +548,33 @@ mod tests_extra {
         assert_eq!(target.url.path(), "/alerts");
     }
 
+    #[tokio::test]
+    async fn test_validated_webhook_target_rejects_malformed_and_unsafe_urls() {
+        for (url, expected_error) in [
+            ("not a url", "Invalid webhook url"),
+            ("ftp://example.com/alerts", "scheme must be http or https"),
+            (
+                "http://example.com:0/alerts",
+                "port must be between 1 and 65535",
+            ),
+            (
+                "https://user:secret@example.com/alerts",
+                "must not contain credentials",
+            ),
+            ("https://-bad.example.com/alerts", "Invalid hostname"),
+        ] {
+            let error = match validated_webhook_target(url, std::time::Duration::from_secs(1)).await
+            {
+                Ok(_) => panic!("unsafe webhook URL should be rejected: {url}"),
+                Err(error) => error,
+            };
+            assert!(
+                error.to_string().contains(expected_error),
+                "{url} returned unexpected error: {error}"
+            );
+        }
+    }
+
     #[test]
     fn test_validate_webhook_addrs_rejects_localhost_offloopback() {
         let addrs = [SocketAddr::from(([8, 8, 8, 8], 443))];
