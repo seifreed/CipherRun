@@ -18,13 +18,8 @@ pub(super) fn record_shape(data: &[u8]) -> Option<(usize, usize, usize)> {
 
 pub(super) fn analyze_response(data: &[u8]) -> Result<Sslv2Status> {
     if data.len() < 2 {
-        tracing::debug!(
-            event_name = "vulnerability.drown.sslv2.response_classified",
-            response_bytes = data.len(),
-            outcome = "inconclusive",
-            reason = "truncated_header",
-            "DROWN SSLv2 response is too short to classify"
-        );
+        #[rustfmt::skip]
+        tracing::debug!(event_name = "vulnerability.drown.sslv2.response_classified", response_bytes = data.len(), outcome = "inconclusive", reason = "truncated_header", "DROWN SSLv2 response is too short to classify");
         return Ok(Sslv2Status::Inconclusive);
     }
 
@@ -35,80 +30,41 @@ pub(super) fn analyze_response(data: &[u8]) -> Result<Sslv2Status> {
     let has_enough_data = data.len() > header_len && data.len() >= record_total;
 
     if !is_reasonable_length || !has_enough_data {
-        tracing::debug!(
-            event_name = "vulnerability.drown.sslv2.response_classified",
-            response_bytes = data.len(),
-            expected_bytes = record_total,
-            record_bytes = record_len,
-            outcome = "suspicious",
-            reason = if is_reasonable_length {
-                "truncated_record"
-            } else {
-                "invalid_record_length"
-            },
-            "DROWN SSLv2 response is malformed or truncated"
-        );
+        #[rustfmt::skip]
+        tracing::debug!(event_name = "vulnerability.drown.sslv2.response_classified", response_bytes = data.len(), expected_bytes = record_total, record_bytes = record_len, outcome = "suspicious", reason = if is_reasonable_length { "truncated_record" } else { "invalid_record_length" }, "DROWN SSLv2 response is malformed or truncated");
         return Ok(Sslv2Status::Suspicious);
     }
 
     let msg_type = data[header_len];
     match msg_type {
         0x04 => {
-            tracing::debug!(
-                event_name = "vulnerability.drown.sslv2.response_classified",
-                message_type = msg_type,
-                outcome = "confirmed",
-                "DROWN SSLv2 ServerHello detected"
-            );
+            #[rustfmt::skip]
+            tracing::debug!(event_name = "vulnerability.drown.sslv2.response_classified", message_type = msg_type, outcome = "confirmed", "DROWN SSLv2 ServerHello detected");
             Ok(Sslv2Status::Confirmed)
         }
         0x00 => {
-            tracing::warn!(
-                event_name = "vulnerability.drown.sslv2.response_classified",
-                message_type = msg_type,
-                outcome = "probable",
-                reason = "sslv2_error_message",
-                "Server speaks SSLv2 but rejected the handshake"
-            );
+            #[rustfmt::skip]
+            tracing::warn!(event_name = "vulnerability.drown.sslv2.response_classified", message_type = msg_type, outcome = "probable", reason = "sslv2_error_message", "Server speaks SSLv2 but rejected the handshake");
             Ok(Sslv2Status::Probable)
         }
         0x02 | 0x03 => {
-            tracing::warn!(
-                event_name = "vulnerability.drown.sslv2.response_classified",
-                message_type = msg_type,
-                outcome = "suspicious",
-                reason = "client_message_from_server",
-                "Server returned a client-only SSLv2 message"
-            );
+            #[rustfmt::skip]
+            tracing::warn!(event_name = "vulnerability.drown.sslv2.response_classified", message_type = msg_type, outcome = "suspicious", reason = "client_message_from_server", "Server returned a client-only SSLv2 message");
             Ok(Sslv2Status::Suspicious)
         }
         0x05..=0x07 => {
-            tracing::debug!(
-                event_name = "vulnerability.drown.sslv2.response_classified",
-                message_type = msg_type,
-                outcome = "probable",
-                "Probable SSLv2 response detected"
-            );
+            #[rustfmt::skip]
+            tracing::debug!(event_name = "vulnerability.drown.sslv2.response_classified", message_type = msg_type, outcome = "probable", "Probable SSLv2 response detected");
             Ok(Sslv2Status::Probable)
         }
         0x08 => {
-            tracing::warn!(
-                event_name = "vulnerability.drown.sslv2.response_classified",
-                message_type = msg_type,
-                outcome = "suspicious",
-                reason = "client_message_from_server",
-                "Server returned a client-only SSLv2 message"
-            );
+            #[rustfmt::skip]
+            tracing::warn!(event_name = "vulnerability.drown.sslv2.response_classified", message_type = msg_type, outcome = "suspicious", reason = "client_message_from_server", "Server returned a client-only SSLv2 message");
             Ok(Sslv2Status::Suspicious)
         }
         _ => {
-            tracing::debug!(
-                event_name = "vulnerability.drown.sslv2.response_classified",
-                message_type = msg_type,
-                outcome = "suspicious",
-                reason = "unknown_message_type",
-                "DROWN SSLv2-like response has an unknown message type"
-            );
+            #[rustfmt::skip]
+            tracing::debug!(event_name = "vulnerability.drown.sslv2.response_classified", message_type = msg_type, outcome = "suspicious", reason = "unknown_message_type", "DROWN SSLv2-like response has an unknown message type");
             Ok(Sslv2Status::Suspicious)
         }
     }
@@ -160,13 +116,47 @@ fn build_client_hello(cipher_specs: &[[u8; 3]], challenge_multiplier: u8) -> Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{self, Write};
+    use std::sync::{Arc, Mutex};
+    use tracing_subscriber::fmt::MakeWriter;
 
-    fn analyze_with_debug_logging(data: &[u8]) -> Result<Sslv2Status> {
+    #[derive(Clone)]
+    struct CapturedOutput(Arc<Mutex<Vec<u8>>>);
+
+    struct CapturedWriter(Arc<Mutex<Vec<u8>>>);
+
+    impl<'a> MakeWriter<'a> for CapturedOutput {
+        type Writer = CapturedWriter;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            CapturedWriter(Arc::clone(&self.0))
+        }
+    }
+
+    impl Write for CapturedWriter {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0
+                .lock()
+                .map_err(|_| io::Error::other("test log buffer lock poisoned"))?
+                .extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn analyze_with_debug_logging(data: &[u8]) -> (Result<Sslv2Status>, Arc<Mutex<Vec<u8>>>) {
+        let output = CapturedOutput(Arc::new(Mutex::new(Vec::new())));
         let subscriber = tracing_subscriber::fmt()
+            .json()
+            .without_time()
             .with_max_level(tracing::Level::DEBUG)
-            .with_writer(std::io::sink)
+            .with_writer(output.clone())
             .finish();
-        tracing::subscriber::with_default(subscriber, || analyze_response(data))
+        let result = tracing::subscriber::with_default(subscriber, || analyze_response(data));
+        (result, output.0)
     }
 
     #[test]
@@ -203,40 +193,49 @@ mod tests {
             (0x08, Sslv2Status::Suspicious),
             (0xff, Sslv2Status::Suspicious),
         ] {
+            let (result, logs) = analyze_with_debug_logging(&[0x80, 0x01, message_type]);
             assert_eq!(
-                analyze_with_debug_logging(&[0x80, 0x01, message_type]).unwrap(),
+                result.unwrap(),
                 expected,
                 "message type {message_type:#04x}"
             );
+            let event: serde_json::Value = serde_json::from_slice(&logs.lock().unwrap()).unwrap();
+            assert_eq!(
+                event["fields"]["event_name"],
+                "vulnerability.drown.sslv2.response_classified"
+            );
+            assert_eq!(event["fields"]["message_type"], message_type);
+            assert_eq!(
+                event["fields"]["outcome"],
+                match &expected {
+                    Sslv2Status::Confirmed => "confirmed",
+                    Sslv2Status::Probable => "probable",
+                    _ => "suspicious",
+                }
+            );
         }
 
-        assert_eq!(
-            analyze_with_debug_logging(&[]).unwrap(),
-            Sslv2Status::Inconclusive
-        );
-        assert_eq!(
-            analyze_with_debug_logging(&[0x80]).unwrap(),
-            Sslv2Status::Inconclusive
-        );
-        assert_eq!(
-            analyze_with_debug_logging(&[0x80, 0x00, 0x04]).unwrap(),
-            Sslv2Status::Suspicious
-        );
-        assert_eq!(
-            analyze_with_debug_logging(&[0x80, 0x04]).unwrap(),
-            Sslv2Status::Suspicious
-        );
+        let (result, logs) = analyze_with_debug_logging(&[]);
+        assert_eq!(result.unwrap(), Sslv2Status::Inconclusive);
+        let event: serde_json::Value = serde_json::from_slice(&logs.lock().unwrap()).unwrap();
+        assert_eq!(event["fields"]["reason"], "truncated_header");
+
+        let (result, logs) = analyze_with_debug_logging(&[0x80, 0x00, 0x04]);
+        assert_eq!(result.unwrap(), Sslv2Status::Suspicious);
+        let event: serde_json::Value = serde_json::from_slice(&logs.lock().unwrap()).unwrap();
+        assert_eq!(event["fields"]["reason"], "invalid_record_length");
+
+        let (result, _) = analyze_with_debug_logging(&[0x80]);
+        assert_eq!(result.unwrap(), Sslv2Status::Inconclusive);
+        let (result, _) = analyze_with_debug_logging(&[0x80, 0x04]);
+        assert_eq!(result.unwrap(), Sslv2Status::Suspicious);
         let mut maximum_length_record = vec![0; 2 + 0x7fff];
         maximum_length_record[..2].copy_from_slice(&[0xff, 0xff]);
         maximum_length_record[2] = 0x04;
-        assert_eq!(
-            analyze_with_debug_logging(&maximum_length_record).unwrap(),
-            Sslv2Status::Confirmed
-        );
-        assert_eq!(
-            analyze_with_debug_logging(&[0x16, 0x03, 0x01]).unwrap(),
-            Sslv2Status::NotSupported
-        );
+        let (result, _) = analyze_with_debug_logging(&maximum_length_record);
+        assert_eq!(result.unwrap(), Sslv2Status::Confirmed);
+        let (result, _) = analyze_with_debug_logging(&[0x16, 0x03, 0x01]);
+        assert_eq!(result.unwrap(), Sslv2Status::NotSupported);
     }
 
     #[test]
