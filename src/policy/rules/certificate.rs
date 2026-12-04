@@ -467,6 +467,33 @@ mod tests {
     }
 
     #[test]
+    fn test_certificate_expiring_within_threshold_is_reported() {
+        let policy = CertificatePolicy {
+            max_days_until_expiry: Some(30),
+            ..base_policy()
+        };
+        let mut cert_result = create_test_cert_result();
+        cert_result.chain.certificates[0].not_after = (Utc::now() + chrono::Duration::days(10))
+            .format("%Y-%m-%d %H:%M:%S %z")
+            .to_string();
+
+        let violations = violations(&policy, Some(&cert_result));
+
+        assert_eq!(violations.len(), 1);
+        assert!(violations[0].description.contains("threshold: 30 days"));
+    }
+
+    #[test]
+    fn empty_prohibited_signature_entries_are_ignored() {
+        let policy = CertificatePolicy {
+            prohibited_signature_algorithms: Some(vec![String::new(), "  ".to_string()]),
+            ..base_policy()
+        };
+
+        assert!(violations(&policy, Some(&create_test_cert_result())).is_empty());
+    }
+
+    #[test]
     fn test_prohibited_signature_algorithm_matches_policy_values() {
         for (prohibited, signature_algorithm) in [
             ("SHA1", "SHA1-RSA"),
