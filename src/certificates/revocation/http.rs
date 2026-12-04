@@ -17,10 +17,11 @@ pub(crate) async fn validate_revocation_http_url(
     uri: &str,
     timeout: Duration,
 ) -> Result<ValidatedRevocationHttp> {
-    validate_revocation_http_url_with_resolver(uri, timeout, |host, port| async move {
-        Ok(lookup_host((host.as_str(), port)).await?.collect())
-    })
-    .await
+    validate_revocation_http_url_with_resolver(uri, timeout, resolve_revocation_host).await
+}
+
+async fn resolve_revocation_host(host: String, port: u16) -> std::io::Result<Vec<SocketAddr>> {
+    Ok(lookup_host((host.as_str(), port)).await?.collect())
 }
 
 async fn validate_revocation_http_url_with_resolver<F, Fut>(
@@ -252,6 +253,16 @@ mod tests {
             .expect("a public numeric IP should resolve locally and validate");
 
         assert_eq!(validated.url.as_str(), "http://8.8.8.8/crl");
+    }
+
+    #[tokio::test]
+    async fn system_revocation_resolver_resolves_ip_literals_without_dns() {
+        assert_eq!(
+            resolve_revocation_host("8.8.8.8".to_string(), 80)
+                .await
+                .expect("numeric IP should resolve locally"),
+            vec!["8.8.8.8:80".parse().expect("socket address should parse")]
+        );
     }
 
     #[tokio::test]
