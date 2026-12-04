@@ -63,10 +63,9 @@ pub async fn metrics(
     if let Some(parent) = remote_parent_context(request.headers())
         && request_span.set_parent(parent).is_err()
     {
-        tracing::warn!(
-            event_name = "trace_context.rejected",
-            "Failed to apply trace parent"
-        );
+        let event_name = "trace_context.rejected";
+        let message = "Failed to apply trace parent";
+        tracing::warn!(event_name, message);
     }
     let mut response = next.run(request).instrument(request_span).await;
     let duration_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -92,15 +91,17 @@ pub async fn metrics(
         client_ip: client_ip.clone(),
         recorded_at: chrono::Utc::now(),
     });
+    let event_name = "api.request.completed";
+    let message = "api request";
     tracing::info!(
         target: "audit",
-        event_name = "api.request.completed",
-        request_id = %request_id,
-        method = %method,
-        path = %path,
+        event_name,
+        request_id,
+        method,
+        path,
         status,
         duration_ms,
-        "api request"
+        message
     );
     if let Ok(value) = request_id.parse() {
         response.headers_mut().insert("X-Request-ID", value);
