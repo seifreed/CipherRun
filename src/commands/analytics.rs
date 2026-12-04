@@ -26,16 +26,19 @@ impl AnalyticsCommand {
         Self { args }
     }
 
+    fn database_config_path(&self) -> &Path {
+        self.args
+            .database
+            .config
+            .as_deref()
+            .unwrap_or_else(|| Path::new("database.toml"))
+    }
+
     async fn open_database(&self) -> Result<std::sync::Arc<crate::db::CipherRunDatabase>> {
         use crate::db::CipherRunDatabase;
         use std::sync::Arc;
 
-        let db_config_path = self
-            .args
-            .database
-            .config
-            .as_deref()
-            .unwrap_or_else(|| Path::new("database.toml"));
+        let db_config_path = self.database_config_path();
 
         Ok(Arc::new(
             CipherRunDatabase::from_config_file(db_config_path).await?,
@@ -217,6 +220,17 @@ mod tests {
         };
         let cmd = AnalyticsCommand::new(args);
         assert_eq!(cmd.name(), "AnalyticsCommand");
+    }
+
+    #[test]
+    fn analytics_defaults_to_database_toml_when_no_config_is_set() {
+        let mut args = Args::default();
+        args.database.config = None;
+
+        assert_eq!(
+            AnalyticsCommand::new(args).database_config_path(),
+            Path::new("database.toml")
+        );
     }
 
     #[test]
