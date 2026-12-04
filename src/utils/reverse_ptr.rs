@@ -10,13 +10,27 @@ use hickory_resolver::proto::rr::RData;
 use std::future::Future;
 use std::net::IpAddr;
 
+#[cfg(test)]
+tokio::task_local! {
+    static TEST_RESOLVER: std::result::Result<TokioResolver, ()>;
+}
+
+fn system_resolver() -> Result<TokioResolver> {
+    #[cfg(test)]
+    if let Ok(resolver) = TEST_RESOLVER.try_with(Clone::clone) {
+        return resolver.map_err(|()| TlsError::Other("test resolver failure".to_string()));
+    }
+
+    build_system_resolver()
+}
+
 /// Reverse PTR lookup utilities
 pub struct ReversePtrLookup;
 
 impl ReversePtrLookup {
     /// Perform reverse PTR lookup for IP address
     pub async fn lookup_ptr(ip: &IpAddr) -> Result<String> {
-        let resolver = build_system_resolver().map_err(|error| TlsError::ConfigError {
+        let resolver = system_resolver().map_err(|error| TlsError::ConfigError {
             message: format!("Failed to initialize DNS resolver: {error}"),
         })?;
         Self::lookup_ptr_with_resolver(&resolver, ip).await
@@ -32,9 +46,15 @@ impl ReversePtrLookup {
                     source: std::io::Error::new(std::io::ErrorKind::NotFound, e.to_string()),
                 })?;
 
+        Self::hostname_from_ptr_answers(ip, lookup.answers())
+    }
+
+    fn hostname_from_ptr_answers(
+        ip: &IpAddr,
+        answers: &[hickory_resolver::proto::rr::Record],
+    ) -> Result<String> {
         // Get first PTR record
-        let ptr_name = lookup
-            .answers()
+        let ptr_name = answers
             .iter()
             .find_map(|record| match &record.data {
                 RData::PTR(ptr) => Some(ptr.to_string()),
@@ -56,6 +76,17 @@ impl ReversePtrLookup {
                 message: format!("Invalid hostname from PTR: {}", hostname),
             })
         }
+    }
+
+    fn forward_answers_match_ip(
+        ip: &IpAddr,
+        answers: &[hickory_resolver::proto::rr::Record],
+    ) -> bool {
+        answers.iter().any(|record| match (&record.data, ip) {
+            (RData::A(address), IpAddr::V4(ip)) => IpAddr::V4(address.0) == *ip,
+            (RData::AAAA(address), IpAddr::V6(ip)) => IpAddr::V6(address.0) == *ip,
+            _ => false,
+        })
     }
 
     /// Get SNI from IP address with fallback strategies
@@ -150,7 +181,7 @@ impl ReversePtrLookup {
             return Vec::new();
         }
 
-        let Ok(resolver) = build_system_resolver() else {
+        let Ok(resolver) = system_resolver() else {
             return ips.iter().map(|ip| (*ip, None)).collect();
         };
 
@@ -173,13 +204,10 @@ impl ReversePtrLookup {
 
     /// Validate if PTR record matches forward lookup (for security)
     pub async fn validate_ptr_forward_match(ip: &IpAddr) -> Result<bool> {
-        // Get PTR record
-        let hostname = Self::lookup_ptr(ip).await?;
-
-        // Perform forward lookup
-        let resolver = build_system_resolver().map_err(|error| TlsError::ConfigError {
+        let resolver = system_resolver().map_err(|error| TlsError::ConfigError {
             message: format!("Failed to initialize DNS resolver: {error}"),
         })?;
+        let hostname = Self::lookup_ptr_with_resolver(&resolver, ip).await?;
         Self::validate_ptr_forward_match_with_resolver(ip, &hostname, &resolver).await
     }
 
@@ -196,19 +224,7 @@ impl ReversePtrLookup {
                         source: std::io::Error::new(std::io::ErrorKind::NotFound, e.to_string()),
                     }
                 })?;
-
-                for resolved_ip in lookup
-                    .answers()
-                    .iter()
-                    .filter_map(|record| match &record.data {
-                        RData::A(ipv4) => Some(IpAddr::V4(ipv4.0)),
-                        _ => None,
-                    })
-                {
-                    if resolved_ip == *ip {
-                        return Ok(true);
-                    }
-                }
+                Ok(Self::forward_answers_match_ip(ip, lookup.answers()))
             }
             IpAddr::V6(_) => {
                 let lookup = resolver.ipv6_lookup(hostname).await.map_err(|e| {
@@ -217,23 +233,9 @@ impl ReversePtrLookup {
                         source: std::io::Error::new(std::io::ErrorKind::NotFound, e.to_string()),
                     }
                 })?;
-
-                for resolved_ip in lookup
-                    .answers()
-                    .iter()
-                    .filter_map(|record| match &record.data {
-                        RData::AAAA(ipv6) => Some(IpAddr::V6(ipv6.0)),
-                        _ => None,
-                    })
-                {
-                    if resolved_ip == *ip {
-                        return Ok(true);
-                    }
-                }
+                Ok(Self::forward_answers_match_ip(ip, lookup.answers()))
             }
         }
-
-        Ok(false)
     }
 }
 
@@ -251,6 +253,7 @@ mod tests {
         ptr_name: Option<&str>,
         ipv4: Ipv4Addr,
         ipv6: Ipv6Addr,
+        answer_forward_queries: bool,
     ) -> TokioResolver {
         let socket = tokio::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
             .await
@@ -271,6 +274,13 @@ mod tests {
                 let mut response = Message::response(query.metadata.id, query.metadata.op_code);
                 response.add_queries(query.queries.iter().cloned());
                 for question in &query.queries {
+                    if question.query_type() == RecordType::PTR {
+                        response.add_answer(Record::from_rdata(
+                            question.name().clone(),
+                            60,
+                            RData::TXT(rdata::TXT::new(vec!["ignored record".to_string()])),
+                        ));
+                    }
                     let answer = match question.query_type() {
                         RecordType::PTR => ptr_name.as_ref().map(|name| {
                             Record::from_rdata(
@@ -281,12 +291,12 @@ mod tests {
                                 )),
                             )
                         }),
-                        RecordType::A => Some(Record::from_rdata(
+                        RecordType::A if answer_forward_queries => Some(Record::from_rdata(
                             question.name().clone(),
                             60,
                             RData::A(rdata::A(ipv4)),
                         )),
-                        RecordType::AAAA => Some(Record::from_rdata(
+                        RecordType::AAAA if answer_forward_queries => Some(Record::from_rdata(
                             question.name().clone(),
                             60,
                             RData::AAAA(rdata::AAAA(ipv6)),
@@ -320,6 +330,66 @@ mod tests {
         TokioResolver::builder_with_config(config, TokioRuntimeProvider::default())
             .build()
             .expect("local DNS resolver should build")
+    }
+
+    #[test]
+    fn system_resolver_builds_without_performing_dns_queries() {
+        assert!(system_resolver().is_ok());
+    }
+
+    #[test]
+    fn ptr_answer_parser_rejects_empty_and_non_ptr_answers() {
+        let ip: IpAddr = "192.0.2.1".parse().expect("valid IPv4 address");
+        let non_ptr_answer = Record::from_rdata(
+            Name::root(),
+            60,
+            RData::TXT(rdata::TXT::new(vec!["not a PTR".to_string()])),
+        );
+
+        for answers in [&[][..], &[non_ptr_answer][..]] {
+            assert!(matches!(
+                ReversePtrLookup::hostname_from_ptr_answers(&ip, answers),
+                Err(TlsError::DnsResolutionFailed { .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn forward_answer_match_filters_record_types_and_address_families() {
+        let ipv4: IpAddr = "192.0.2.1".parse().expect("valid IPv4 address");
+        let ipv6: IpAddr = "2001:db8::1".parse().expect("valid IPv6 address");
+        let ipv4_answer = Record::from_rdata(
+            Name::root(),
+            60,
+            RData::A(rdata::A(Ipv4Addr::new(192, 0, 2, 1))),
+        );
+        let ipv6_answer = Record::from_rdata(
+            Name::root(),
+            60,
+            RData::AAAA(rdata::AAAA(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1))),
+        );
+        let text_answer = Record::from_rdata(
+            Name::root(),
+            60,
+            RData::TXT(rdata::TXT::new(vec!["ignored record".to_string()])),
+        );
+
+        assert!(ReversePtrLookup::forward_answers_match_ip(
+            &ipv4,
+            &[text_answer.clone(), ipv4_answer.clone()]
+        ));
+        assert!(!ReversePtrLookup::forward_answers_match_ip(
+            &ipv4,
+            &[text_answer.clone(), ipv6_answer.clone()]
+        ));
+        assert!(ReversePtrLookup::forward_answers_match_ip(
+            &ipv6,
+            &[text_answer.clone(), ipv6_answer]
+        ));
+        assert!(!ReversePtrLookup::forward_answers_match_ip(
+            &ipv6,
+            &[text_answer]
+        ));
     }
 
     #[test]
@@ -492,7 +562,7 @@ mod tests {
     async fn local_dns_exercises_ptr_and_forward_match_for_both_ip_families() {
         let ipv4 = Ipv4Addr::new(192, 0, 2, 1);
         let ipv6 = "2001:db8::1".parse().expect("valid IPv6 address");
-        let resolver = local_resolver_for(Some("ptr.example.com."), ipv4, ipv6).await;
+        let resolver = local_resolver_for(Some("ptr.example.com."), ipv4, ipv6, true).await;
 
         let hostname = ReversePtrLookup::lookup_ptr_with_resolver(&resolver, &ipv4.into())
             .await
@@ -517,13 +587,14 @@ mod tests {
             .expect("non-matching forward address should be rejected")
         );
 
-        let invalid_resolver = local_resolver_for(Some("invalid_hostname."), ipv4, ipv6).await;
+        let invalid_resolver =
+            local_resolver_for(Some("invalid_hostname."), ipv4, ipv6, true).await;
         assert!(matches!(
             ReversePtrLookup::lookup_ptr_with_resolver(&invalid_resolver, &ipv4.into()).await,
             Err(TlsError::InvalidInput { .. })
         ));
 
-        let empty_resolver = local_resolver_for(None, ipv4, ipv6).await;
+        let empty_resolver = local_resolver_for(None, ipv4, ipv6, true).await;
         assert!(matches!(
             ReversePtrLookup::lookup_ptr_with_resolver(&empty_resolver, &ipv4.into()).await,
             Err(TlsError::DnsResolutionFailed { .. })
@@ -552,7 +623,7 @@ mod tests {
     async fn batch_lookup_reuses_resolver_for_ipv4_and_ipv6() {
         let ipv4 = Ipv4Addr::new(192, 0, 2, 1);
         let ipv6: Ipv6Addr = "2001:db8::1".parse().expect("valid IPv6 address");
-        let resolver = local_resolver_for(Some("ptr.example.com."), ipv4, ipv6).await;
+        let resolver = local_resolver_for(Some("ptr.example.com."), ipv4, ipv6, true).await;
         let ips = [IpAddr::V4(ipv4), IpAddr::V6(ipv6)];
 
         let results = ReversePtrLookup::lookup_batch_with_resolver(&ips, &resolver).await;
@@ -565,6 +636,103 @@ mod tests {
                 .await
                 .is_empty()
         );
+    }
+
+    #[tokio::test]
+    async fn public_lookups_use_system_resolver_and_handle_failures() {
+        let ipv4 = Ipv4Addr::new(192, 0, 2, 1);
+        let ipv6: Ipv6Addr = "2001:db8::1".parse().expect("valid IPv6 address");
+        let resolver = local_resolver_for(Some("ptr.example.com."), ipv4, ipv6, true).await;
+        TEST_RESOLVER
+            .scope(Ok(resolver), async {
+                assert_eq!(
+                    ReversePtrLookup::lookup_ptr(&ipv4.into())
+                        .await
+                        .expect("public PTR lookup should succeed"),
+                    "ptr.example.com"
+                );
+                assert_eq!(
+                    ReversePtrLookup::get_sni_for_ip(&ipv4.into()).await,
+                    "ptr.example.com"
+                );
+                assert_eq!(
+                    ReversePtrLookup::lookup_batch(&[ipv4.into(), ipv6.into()]).await,
+                    vec![
+                        (ipv4.into(), Some("ptr.example.com".to_string())),
+                        (ipv6.into(), Some("ptr.example.com".to_string()))
+                    ]
+                );
+                assert!(ReversePtrLookup::lookup_batch(&[]).await.is_empty());
+                assert!(
+                    ReversePtrLookup::validate_ptr_forward_match(&ipv4.into())
+                        .await
+                        .expect("public forward lookup should match")
+                );
+                assert!(
+                    ReversePtrLookup::validate_ptr_forward_match(&ipv6.into())
+                        .await
+                        .expect("public IPv6 forward lookup should match")
+                );
+            })
+            .await;
+
+        let no_forward_answers =
+            local_resolver_for(Some("ptr.example.com."), ipv4, ipv6, false).await;
+        TEST_RESOLVER
+            .scope(Ok(no_forward_answers), async {
+                assert!(matches!(
+                    ReversePtrLookup::validate_ptr_forward_match(&ipv4.into()).await,
+                    Err(TlsError::DnsResolutionFailed { .. })
+                ));
+                assert!(matches!(
+                    ReversePtrLookup::validate_ptr_forward_match(&ipv6.into()).await,
+                    Err(TlsError::DnsResolutionFailed { .. })
+                ));
+            })
+            .await;
+
+        let invalid_resolver =
+            local_resolver_for(Some("invalid_hostname."), ipv4, ipv6, true).await;
+        TEST_RESOLVER
+            .scope(Ok(invalid_resolver), async {
+                assert!(matches!(
+                    ReversePtrLookup::lookup_ptr(&ipv4.into()).await,
+                    Err(TlsError::InvalidInput { .. })
+                ));
+                assert_eq!(
+                    ReversePtrLookup::get_sni_for_ip(
+                        &"52.1.2.3".parse().expect("valid AWS IPv4 address")
+                    )
+                    .await,
+                    "ec2-52-1-2-3.compute-1.amazonaws.com"
+                );
+                assert_eq!(
+                    ReversePtrLookup::lookup_batch(&[ipv4.into()]).await,
+                    vec![(ipv4.into(), None)]
+                );
+                assert!(matches!(
+                    ReversePtrLookup::validate_ptr_forward_match(&ipv4.into()).await,
+                    Err(TlsError::InvalidInput { .. })
+                ));
+            })
+            .await;
+
+        TEST_RESOLVER
+            .scope(Err(()), async {
+                assert!(matches!(
+                    ReversePtrLookup::lookup_ptr(&ipv4.into()).await,
+                    Err(TlsError::ConfigError { .. })
+                ));
+                assert_eq!(
+                    ReversePtrLookup::lookup_batch(&[ipv4.into()]).await,
+                    vec![(ipv4.into(), None)]
+                );
+                assert!(matches!(
+                    ReversePtrLookup::validate_ptr_forward_match(&ipv4.into()).await,
+                    Err(TlsError::ConfigError { .. })
+                ));
+            })
+            .await;
     }
 
     // Note: Actual PTR lookups require network access and working DNS
