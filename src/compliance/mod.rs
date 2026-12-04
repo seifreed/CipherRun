@@ -349,6 +349,21 @@ mod tests {
     }
 
     #[test]
+    fn missing_report_disclaimer_uses_the_compatibility_default() {
+        let report = ComplianceReport::new(&test_framework(), "example.test:443".to_string());
+        let mut serialized = serde_json::to_value(report).expect("report should serialize");
+        serialized
+            .as_object_mut()
+            .expect("report should serialize as an object")
+            .remove("disclaimer");
+
+        let restored: ComplianceReport =
+            serde_json::from_value(serialized).expect("older reports should still deserialize");
+
+        assert_eq!(restored.disclaimer, COMPLIANCE_DISCLAIMER);
+    }
+
+    #[test]
     fn test_filtered_by_minimum_severity_preserves_summary_and_status() {
         let framework = test_framework();
 
