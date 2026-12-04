@@ -10,26 +10,24 @@ pub async fn metrics(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     let active = match state.active_scans().await {
         Ok(active) => Some(active),
         Err(error) => {
-            warn!(
-                event_name = "api.metrics.scan_state_collection_failed",
-                operation = "active_scans",
-                error_type = "queue",
-                error_code = error.observability_code(),
-                "Failed to collect active scan metric"
-            );
+            let event_name = "api.metrics.scan_state_collection_failed";
+            let operation = "active_scans";
+            let error_type = "queue";
+            let error_code = error.observability_code();
+            let message = "Failed to collect active scan metric";
+            warn!(event_name, operation, error_type, error_code, message);
             None
         }
     };
     let queued = match state.queued_scans().await {
         Ok(queued) => Some(queued),
         Err(error) => {
-            warn!(
-                event_name = "api.metrics.scan_state_collection_failed",
-                operation = "queued_scans",
-                error_type = "queue",
-                error_code = error.observability_code(),
-                "Failed to collect queued scan metric"
-            );
+            let event_name = "api.metrics.scan_state_collection_failed";
+            let operation = "queued_scans";
+            let error_type = "queue";
+            let error_code = error.observability_code();
+            let message = "Failed to collect queued scan metric";
+            warn!(event_name, operation, error_type, error_code, message);
             None
         }
     };
