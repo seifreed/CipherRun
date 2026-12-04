@@ -151,7 +151,7 @@ impl VulnerabilityScanner {
     }
 
     pub async fn test_poodle_variants(&self) -> Result<Vec<VulnerabilityResult>> {
-        use crate::vulnerabilities::poodle::{PoodleTester, PoodleVariant};
+        use crate::vulnerabilities::poodle::PoodleTester;
 
         let tester = PoodleTester::new(&self.target).with_starttls(
             self.starttls,
@@ -163,41 +163,7 @@ impl VulnerabilityScanner {
         Ok(test_result
             .variants
             .into_iter()
-            .filter_map(|variant_result| {
-                let vuln_type = match variant_result.variant {
-                    PoodleVariant::ZombiePoodle => VulnerabilityType::ZombiePoodle,
-                    PoodleVariant::GoldenDoodle => VulnerabilityType::GoldenDoodle,
-                    PoodleVariant::SleepingPoodle => VulnerabilityType::SleepingPoodle,
-                    PoodleVariant::OpenSsl0Length => VulnerabilityType::OpenSsl0Length,
-                    PoodleVariant::SslV3 | PoodleVariant::Tls => return None,
-                };
-
-                let severity = if variant_result.vulnerable {
-                    match variant_result.variant {
-                        PoodleVariant::ZombiePoodle | PoodleVariant::GoldenDoodle => Severity::High,
-                        PoodleVariant::SleepingPoodle => Severity::Medium,
-                        PoodleVariant::OpenSsl0Length => Severity::High,
-                        PoodleVariant::SslV3 | PoodleVariant::Tls => Severity::Info,
-                    }
-                } else {
-                    Severity::Info
-                };
-
-                Some(VulnerabilityResult {
-                    vuln_type,
-                    vulnerable: variant_result.vulnerable,
-                    // V3 fix: propagate the explicit `inconclusive` flag instead of
-                    // sniffing the details string for the substring "inconclusive".
-                    // The string check missed variant wording like "Insufficient
-                    // timing samples" which would otherwise classify a failed
-                    // probe as confirmed-not-vulnerable.
-                    inconclusive: variant_result.inconclusive,
-                    details: variant_result.details,
-                    cve: Some(variant_result.variant.cve().to_string()),
-                    cwe: Some("CWE-310".to_string()),
-                    severity,
-                })
-            })
+            .filter_map(poodle_variant_result)
             .collect())
     }
 
@@ -817,6 +783,36 @@ fn tls_fallback_severity(vulnerable: bool, has_tls13_or_higher: bool) -> Severit
     } else {
         Severity::Info
     }
+}
+
+fn poodle_variant_result(
+    variant_result: crate::vulnerabilities::poodle::PoodleVariantResult,
+) -> Option<VulnerabilityResult> {
+    use crate::vulnerabilities::poodle::PoodleVariant;
+
+    let (vuln_type, vulnerable_severity) = match variant_result.variant {
+        PoodleVariant::ZombiePoodle => (VulnerabilityType::ZombiePoodle, Severity::High),
+        PoodleVariant::GoldenDoodle => (VulnerabilityType::GoldenDoodle, Severity::High),
+        PoodleVariant::SleepingPoodle => (VulnerabilityType::SleepingPoodle, Severity::Medium),
+        PoodleVariant::OpenSsl0Length => (VulnerabilityType::OpenSsl0Length, Severity::High),
+        PoodleVariant::SslV3 | PoodleVariant::Tls => return None,
+    };
+    let severity = if variant_result.vulnerable {
+        vulnerable_severity
+    } else {
+        Severity::Info
+    };
+
+    Some(VulnerabilityResult {
+        vuln_type,
+        vulnerable: variant_result.vulnerable,
+        // Keep the explicit probe outcome; its details text is not a reliable status source.
+        inconclusive: variant_result.inconclusive,
+        details: variant_result.details,
+        cve: Some(variant_result.variant.cve().to_string()),
+        cwe: Some("CWE-310".to_string()),
+        severity,
+    })
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]

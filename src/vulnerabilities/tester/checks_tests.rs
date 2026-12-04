@@ -335,6 +335,70 @@ fn tls_fallback_severity_reflects_vulnerability_and_protocol_support() {
     assert_eq!(super::tls_fallback_severity(true, true), Severity::Medium);
 }
 
+#[test]
+fn poodle_variant_results_map_supported_findings_and_skip_base_probes() {
+    use crate::vulnerabilities::poodle::{PoodleVariant, PoodleVariantResult};
+
+    for (variant, expected_type, expected_severity) in [
+        (
+            PoodleVariant::ZombiePoodle,
+            VulnerabilityType::ZombiePoodle,
+            Severity::High,
+        ),
+        (
+            PoodleVariant::GoldenDoodle,
+            VulnerabilityType::GoldenDoodle,
+            Severity::High,
+        ),
+        (
+            PoodleVariant::SleepingPoodle,
+            VulnerabilityType::SleepingPoodle,
+            Severity::Medium,
+        ),
+        (
+            PoodleVariant::OpenSsl0Length,
+            VulnerabilityType::OpenSsl0Length,
+            Severity::High,
+        ),
+    ] {
+        let result = super::poodle_variant_result(PoodleVariantResult {
+            variant,
+            vulnerable: true,
+            inconclusive: false,
+            details: "confirmed by fixture".to_string(),
+            timing_data: None,
+        })
+        .expect("variant should map to a vulnerability result");
+        assert_eq!(result.vuln_type, expected_type);
+        assert_eq!(result.severity, expected_severity);
+        assert!(result.vulnerable);
+
+        let safe_result = super::poodle_variant_result(PoodleVariantResult {
+            variant,
+            vulnerable: false,
+            inconclusive: true,
+            details: "inconclusive timing evidence".to_string(),
+            timing_data: None,
+        })
+        .expect("variant should map to a vulnerability result");
+        assert_eq!(safe_result.severity, Severity::Info);
+        assert!(safe_result.inconclusive);
+    }
+
+    for variant in [PoodleVariant::SslV3, PoodleVariant::Tls] {
+        assert!(
+            super::poodle_variant_result(PoodleVariantResult {
+                variant,
+                vulnerable: false,
+                inconclusive: true,
+                details: "base probe is represented separately".to_string(),
+                timing_data: None,
+            })
+            .is_none()
+        );
+    }
+}
+
 #[tokio::test]
 async fn test_beast_inactive_target_is_inconclusive() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
