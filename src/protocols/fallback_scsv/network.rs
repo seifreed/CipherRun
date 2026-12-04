@@ -351,6 +351,54 @@ mod tests {
         assert!(!result.vulnerable);
     }
 
+    #[tokio::test]
+    async fn test_scsv_on_ip_classifies_server_alert_as_protected() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let addr = listener.local_addr().expect("local addr should exist");
+
+        let server = tokio::spawn(async move {
+            for response in [
+                [0x16, 0x03, 0x03, 0x00, 0x01, 0x02].as_slice(),
+                [0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x56].as_slice(),
+            ] {
+                let (mut socket, _) = listener.accept().await.expect("accept should succeed");
+                let mut header = [0; TLS_RECORD_HEADER_SIZE];
+                socket
+                    .read_exact(&mut header)
+                    .await
+                    .expect("client hello header should arrive");
+                let body_len = usize::from(u16::from_be_bytes([header[3], header[4]]));
+                let mut body = vec![0; body_len];
+                socket
+                    .read_exact(&mut body)
+                    .await
+                    .expect("client hello body should arrive");
+                socket
+                    .write_all(response)
+                    .await
+                    .expect("fixture response should be sent");
+            }
+        });
+
+        let target = crate::utils::network::Target::with_ips(
+            "example.com".to_string(),
+            addr.port(),
+            vec![addr.ip()],
+        )
+        .expect("test target should be valid");
+        let result = FallbackScsvTester::new(&target)
+            .test_scsv_on_ip(0x0301, addr)
+            .await
+            .expect("successful probe should return a result");
+
+        server.await.expect("fixture task should complete");
+        assert!(result.supported);
+        assert!(!result.vulnerable);
+        assert!(!result.inconclusive);
+    }
+
     #[test]
     fn test_aggregate_scsv_inconclusive_wins_over_not_supported() {
         // Regression test for S5: a single inconclusive probe must not be
