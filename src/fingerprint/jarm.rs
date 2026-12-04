@@ -966,6 +966,54 @@ mod tests {
         assert!(err.to_string().contains("Truncated JARM extension list"));
     }
 
+    #[test]
+    fn test_parse_server_hello_classifies_incomplete_and_non_handshake_responses() {
+        let probe = get_probes("example.com", 443).unwrap().remove(0);
+        let cases = [
+            Vec::new(),
+            vec![0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28],
+            vec![0x17, 0x03, 0x03, 0x00, 0x00, 0x00],
+            vec![0x16, 0x03, 0x03, 0x00, 0x00, 0x02],
+        ];
+
+        for response in cases {
+            assert_eq!(parse_server_hello(&response, &probe).unwrap(), "|||");
+        }
+    }
+
+    #[test]
+    fn test_extract_extension_info_handles_empty_truncated_and_malformed_lists() {
+        assert_eq!(extract_extension_info(&[], usize::MAX, 0).unwrap(), "|");
+        assert_eq!(
+            extract_extension_info(&[], usize::MAX - 47, 0).unwrap(),
+            "|"
+        );
+        assert_eq!(extract_extension_info(&[], 0, 0).unwrap(), "|");
+
+        let mut no_extensions = vec![0; 49];
+        assert_eq!(extract_extension_info(&no_extensions, 0, 0).unwrap(), "|");
+
+        no_extensions[48] = 3;
+        assert!(extract_extension_info(&no_extensions, 0, 0).is_err());
+
+        no_extensions[47] = 0x0b;
+        no_extensions[48] = 1;
+        assert_eq!(extract_extension_info(&no_extensions, 0, 0).unwrap(), "|");
+
+        let mut malformed = vec![0; 53];
+        malformed[48] = 4;
+        malformed[50..53].copy_from_slice(&[0x0e, 0xac, 0x0b]);
+        assert_eq!(extract_extension_info(&malformed, 0, 0).unwrap(), "|");
+
+        let mut fixed_offset_malformed = vec![0; 85];
+        fixed_offset_malformed[48] = 36;
+        fixed_offset_malformed[82..85].copy_from_slice(&[0x0f, 0xf0, 0x0b]);
+        assert_eq!(
+            extract_extension_info(&fixed_offset_malformed, 0, 0).unwrap(),
+            "|"
+        );
+    }
+
     fn build_server_hello_response() -> Vec<u8> {
         let mut response = vec![
             0x16, 0x03, 0x03, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x03, 0x03,
