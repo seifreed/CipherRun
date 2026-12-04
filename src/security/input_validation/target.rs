@@ -132,37 +132,36 @@ fn parse_unbracketed_ipv6(
 
     // Check if this looks like an IPv6 address with a port appended
     // (e.g., "::1:443" or "2001:db8::1:8080")
-    if let Some(last_colon) = target.rfind(':') {
-        let (potential_host, potential_port) = target.split_at(last_colon);
-        let potential_port = potential_port.strip_prefix(':').unwrap_or(potential_port);
-        if let Ok(port) = potential_port.parse::<u16>() {
-            // The host part must be a valid IPv6 address
-            if potential_host.parse::<Ipv6Addr>().is_ok() {
-                // AMBIGUOUS: This could be:
-                // - IPv6 address `::1:443` (with port component in address)
-                // - IPv6 `::1` with port `443`
-                //
-                // We REQUIRE bracketed notation to disambiguate.
-                // Return an error with helpful guidance
-                return Err(ValidationError::InvalidHostname(format!(
-                    "Ambiguous IPv6 address with port: '{}'. \
-                     IPv6 addresses with ports must use bracketed notation. \
-                     Use '[{}]:{}' instead.",
-                    target, potential_host, port
-                )));
-            }
+    let Some(last_colon) = target.rfind(':') else {
+        return Ok((target.to_string(), None));
+    };
+    let (potential_host, potential_port) = target.split_at(last_colon);
+    let potential_port = potential_port.strip_prefix(':').unwrap_or(potential_port);
+    if let Ok(port) = potential_port.parse::<u16>() {
+        // The host part must be a valid IPv6 address
+        if potential_host.parse::<Ipv6Addr>().is_ok() {
+            // AMBIGUOUS: This could be:
+            // - IPv6 address `::1:443` (with port component in address)
+            // - IPv6 `::1` with port `443`
+            //
+            // We REQUIRE bracketed notation to disambiguate.
+            // Return an error with helpful guidance
+            return Err(ValidationError::InvalidHostname(format!(
+                "Ambiguous IPv6 address with port: '{}'. \
+                 IPv6 addresses with ports must use bracketed notation. \
+                 Use '[{}]:{}' instead.",
+                target, potential_host, port
+            )));
         }
     }
 
     // If we reach here, the input looks like IPv6 but couldn't be fully parsed
     // Log a warning for the user to use bracketed notation
-    if target.contains("::") || target.matches(':').count() >= 2 {
-        tracing::warn!(
-            event_name = "input.target.malformed_ipv6",
-            error_type = "invalid_address_format",
-            "Potentially malformed IPv6 target; use bracketed notation for addresses with ports"
-        );
-    }
+    let event_name = "input.target.malformed_ipv6";
+    let error_type = "invalid_address_format";
+    let message =
+        "Potentially malformed IPv6 target; use bracketed notation for addresses with ports";
+    tracing::warn!(event_name, error_type, message);
 
     Ok((target.to_string(), None))
 }
@@ -453,12 +452,21 @@ mod tests {
         }
 
         assert!(validate_target("2001:::1", true).is_err());
+        assert!(validate_target("2001:::1:80", true).is_err());
         assert!(validate_target("2001:::invalid", true).is_err());
     }
 
     #[test]
     fn test_validate_target_rejects_malformed_unbracketed_ipv6() {
         assert!(validate_target("2001::not-ip", true).is_err());
+    }
+
+    #[test]
+    fn unbracketed_ipv6_parser_safely_handles_missing_colons() {
+        assert_eq!(
+            parse_unbracketed_ipv6("not-ipv6").unwrap(),
+            ("not-ipv6".to_string(), None)
+        );
     }
 
     #[test]
@@ -472,7 +480,9 @@ mod tests {
             .finish();
 
         tracing::subscriber::with_default(subscriber, || {
-            assert!(validate_target("2001:::private-target", true).is_err());
+            for target in ["2001:::private-target", "2001:::1:80"] {
+                assert!(validate_target(target, true).is_err());
+            }
         });
         CapturedOutput(output.clone())
             .make_writer()
@@ -480,9 +490,17 @@ mod tests {
             .expect("captured event writer should flush");
 
         let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
-        let event: serde_json::Value = serde_json::from_str(output.trim()).unwrap();
-        assert_eq!(event["fields"]["event_name"], "input.target.malformed_ipv6");
-        assert_eq!(event["fields"]["error_type"], "invalid_address_format");
+        let events: Vec<serde_json::Value> = output
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(events.len(), 2);
+        assert!(events.iter().all(|event| {
+            event["fields"]["event_name"] == "input.target.malformed_ipv6"
+                && event["fields"]["error_type"] == "invalid_address_format"
+                && event["fields"]["message"]
+                    == "Potentially malformed IPv6 target; use bracketed notation for addresses with ports"
+        }));
         assert!(!output.contains("private-target"));
     }
 }
