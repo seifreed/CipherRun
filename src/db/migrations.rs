@@ -38,17 +38,8 @@ pub async fn run_migrations(pool: &DatabasePool) -> crate::Result<()> {
         }
     }
 
-    tracing::info!(
-        event_name = "database.migrations.completed",
-        operation = "run_migrations",
-        database_backend = match pool.db_type() {
-            crate::db::DatabaseType::Postgres => "postgres",
-            crate::db::DatabaseType::Sqlite => "sqlite",
-        },
-        duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-        outcome = "ready",
-        "Database migrations are ready"
-    );
+    #[rustfmt::skip]
+    tracing::info!(event_name = "database.migrations.completed", operation = "run_migrations", database_backend = match pool.db_type() { crate::db::DatabaseType::Postgres => "postgres", crate::db::DatabaseType::Sqlite => "sqlite" }, duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX), outcome = "ready", "Database migrations are ready");
 
     Ok(())
 }
@@ -271,11 +262,8 @@ async fn revert_sqlite_migration_manual(
             crate::TlsError::DatabaseError(format!("Failed to remove migration record: {}", e))
         })?;
 
-    tracing::info!(
-        event_name = "database.migration.reverted",
-        migration_version = version,
-        "Database migration reverted"
-    );
+    #[rustfmt::skip]
+    tracing::info!(event_name = "database.migration.reverted", migration_version = version, "Database migration reverted");
 
     Ok(())
 }
@@ -586,6 +574,62 @@ mod tests {
             .await
             .expect_err("invalid migration SQL should fail");
         assert!(error.to_string().contains("Failed to execute migration"));
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn sqlite_migration_runner_reports_unreadable_files_and_record_failures() {
+        let pool = sqlite_pool().await;
+        let DatabasePool::Sqlite(sqlite_pool) = &pool else {
+            panic!("expected sqlite pool");
+        };
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+
+            let unreadable = tempfile::tempdir().expect("migration directory should be created");
+            symlink(
+                unreadable.path().join("missing-source.sql"),
+                unreadable.path().join("20260101_unreadable.sql"),
+            )
+            .expect("broken migration symlink should be created");
+            let error = run_sqlite_migrations_manual(sqlite_pool, unreadable.path())
+                .await
+                .expect_err("unreadable migration should fail");
+            assert!(error.to_string().contains("Failed to read migration file"));
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::ffi::OsStringExt;
+
+            let invalid_name = tempfile::tempdir().expect("migration directory should be created");
+            let file_name = std::ffi::OsString::from_vec(vec![b'2', 0xff, b'.', b's', b'q', b'l']);
+            std::fs::write(invalid_name.path().join(file_name), "SELECT 1;")
+                .expect("non-UTF8 migration should be written");
+            let error = run_sqlite_migrations_manual(sqlite_pool, invalid_name.path())
+                .await
+                .expect_err("non-UTF8 migration name should fail");
+            assert!(error.to_string().contains("Invalid migration filename"));
+        }
+
+        sqlx::query(
+            "CREATE TRIGGER reject_migration_record BEFORE INSERT ON _sqlx_migrations BEGIN SELECT RAISE(FAIL, 'fixture rejection'); END",
+        )
+        .execute(sqlite_pool)
+        .await
+        .expect("migration rejection trigger should be created");
+        let directory = tempfile::tempdir().expect("migration directory should be created");
+        std::fs::write(
+            directory.path().join("20260101_record_failure.sql"),
+            "CREATE TABLE migration_record_failure (id INTEGER PRIMARY KEY);",
+        )
+        .expect("migration should be written");
+        let error = run_sqlite_migrations_manual(sqlite_pool, directory.path())
+            .await
+            .expect_err("migration record failure should be returned");
+        assert!(error.to_string().contains("Failed to record migration"));
         pool.close().await;
     }
 
