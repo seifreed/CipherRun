@@ -799,6 +799,97 @@ SSL-Session:
 
     #[cfg(unix)]
     #[test]
+    fn test_run_configures_optional_arguments_and_queries_local_openssl() {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+        use tempfile::tempdir;
+
+        let dir = tempdir().expect("tempdir should be created");
+        let script = dir.path().join("openssl");
+        fs::write(
+            &script,
+            "#!/bin/sh\ncase \"$1\" in\n  version) printf 'OpenSSL 3.0 fixture\\n' ;;\n  ciphers) printf 'TLS_AES_128_GCM_SHA256\\n\\n ECDHE-RSA-AES128-GCM-SHA256 \\n' ;;\n  *) printf 'arg=%s\\n' \"$@\"; printf 'Protocol  : TLSv1.3\\nCipher    : TLS_AES_128_GCM_SHA256\\n' ;;\nesac\n",
+        )
+        .expect("script should be written");
+        let mut perms = fs::metadata(&script)
+            .expect("script metadata should exist")
+            .permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&script, perms).expect("script should be executable");
+        let verify_path = dir.path().join("trust");
+        let cert_path = dir.path().join("client.pem");
+        let key_path = dir.path().join("client.key");
+        fs::create_dir(&verify_path).expect("trust directory should be created");
+        fs::write(&cert_path, "certificate").expect("certificate fixture should be written");
+        fs::write(&key_path, "private key fixture").expect("key fixture should be written");
+
+        let client = OpenSslClient::with_path(&script);
+        assert_eq!(client.get_version().unwrap(), "OpenSSL 3.0 fixture");
+        assert_eq!(
+            client.list_local_ciphers().unwrap(),
+            ["TLS_AES_128_GCM_SHA256", "ECDHE-RSA-AES128-GCM-SHA256"]
+        );
+
+        let result = client
+            .run(&OpenSslClientOptions {
+                host: "example.com".to_string(),
+                port: 8443,
+                starttls: Some("smtp".to_string()),
+                xmpphost: Some("xmpp.example.com".to_string()),
+                servername: Some("sni.example.com".to_string()),
+                cipher: Some("ECDHE-RSA-AES128-GCM-SHA256".to_string()),
+                tls_version: Some("-tls1_3".to_string()),
+                showcerts: true,
+                debug: true,
+                state: true,
+                verify_locations: Some(verify_path.into_os_string()),
+                cert: Some(cert_path.into_os_string()),
+                key: Some(key_path.into_os_string()),
+                pass: Some("fixture-passphrase".to_string()),
+                proxy: Some("http://proxy.example.com:8080".to_string()),
+                alpn: Some(vec!["h2".to_string(), "http/1.1".to_string()]),
+                bugs: true,
+                reconnect: true,
+                ..Default::default()
+            })
+            .expect("fixture OpenSSL command should succeed");
+
+        assert!(result.success);
+        for argument in [
+            "arg=-connect\narg=example.com:8443",
+            "arg=-starttls\narg=smtp",
+            "arg=-xmpphost\narg=xmpp.example.com",
+            "arg=-servername\narg=sni.example.com",
+            "arg=-cipher\narg=ECDHE-RSA-AES128-GCM-SHA256",
+            "arg=-tls1_3",
+            "arg=-showcerts",
+            "arg=-debug",
+            "arg=-state",
+            "arg=-CApath",
+            "arg=-cert",
+            "arg=-key",
+            "arg=-pass\narg=pass:fixture-passphrase",
+            "arg=-proxy\narg=proxy.example.com:8080",
+            "arg=-alpn\narg=h2,http/1.1",
+            "arg=-bugs",
+            "arg=-reconnect",
+        ] {
+            assert!(result.stdout.contains(argument), "missing {argument}");
+        }
+        assert_eq!(result.connection_info.as_ref().unwrap().protocol, "TLSv1.3");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_local_openssl_queries_report_nonzero_exit() {
+        let client = OpenSslClient::with_path("false");
+
+        assert!(client.get_version().is_err());
+        assert!(client.list_local_ciphers().is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn test_run_logs_structured_outcome_without_target_data() {
         use std::io::Write;
         use std::sync::{Arc, Mutex};
