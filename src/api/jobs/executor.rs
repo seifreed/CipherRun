@@ -128,11 +128,8 @@ impl ScanExecutor {
 
     /// Start the executor
     pub async fn start(self: Arc<Self>) -> Result<()> {
-        info!(
-            event_name = "scan_executor.started",
-            concurrency = self.max_concurrent,
-            "Scan executor started"
-        );
+        #[rustfmt::skip]
+        info!(event_name = "scan_executor.started", concurrency = self.max_concurrent, "Scan executor started");
 
         let mut shutdown_rx = self.shutdown_rx.clone();
         let mut active_tasks = tokio::task::JoinSet::new();
@@ -141,20 +138,15 @@ impl ScanExecutor {
         loop {
             // Check for shutdown signal
             if *shutdown_rx.borrow() {
-                info!(
-                    event_name = "scan_executor.draining",
-                    active_jobs = active_tasks.len(),
-                    "Waiting for active scan jobs to finish"
-                );
+                #[rustfmt::skip]
+                info!(event_name = "scan_executor.draining", active_jobs = active_tasks.len(), "Waiting for active scan jobs to finish");
                 while let Some(result) = active_tasks.join_next().await {
                     if let Err(error) = result {
                         log_scan_job_task_join_failed(&error);
                     }
                 }
-                info!(
-                    event_name = "scan_executor.shutdown",
-                    "Scan executor stopped"
-                );
+                #[rustfmt::skip]
+                info!(event_name = "scan_executor.shutdown", "Scan executor stopped");
                 break;
             }
 
@@ -191,12 +183,8 @@ impl ScanExecutor {
                 }
                 Err(error) => {
                     if !dequeue_failure_reported {
-                        error!(
-                            event_name = "scan_job.dequeue_failed",
-                            error_type = "queue",
-                            error_code = error.observability_code(),
-                            "Failed to dequeue scan job"
-                        );
+                        #[rustfmt::skip]
+                        error!(event_name = "scan_job.dequeue_failed", error_type = "queue", error_code = error.observability_code(), "Failed to dequeue scan job");
                         dequeue_failure_reported = true;
                     }
                     tokio::select! {
@@ -213,12 +201,8 @@ impl ScanExecutor {
                 _ = shutdown_rx.changed() => {
                     job.mark_queued();
                     if let Err(error) = self.job_queue.enqueue(job).await {
-                        error!(
-                            event_name = "scan_job.requeue_failed",
-                            error_type = "queue",
-                            error_code = error.observability_code(),
-                            "Failed to requeue scan job during shutdown"
-                        );
+                        #[rustfmt::skip]
+                        error!(event_name = "scan_job.requeue_failed", error_type = "queue", error_code = error.observability_code(), "Failed to requeue scan job during shutdown");
                     }
                     continue;
                 }
@@ -229,21 +213,12 @@ impl ScanExecutor {
                     // Semaphore closed — re-enqueue the job so it's not lost.
                     // dequeue already claimed it as Running, so reset it to
                     // Queued or a later dequeue would skip it as non-pending.
-                    error!(
-                        event_name = "scan_job.execution_slot.unavailable",
-                        job_id = %job.id,
-                        error_type = "semaphore_closed",
-                        outcome = "requeue_attempted",
-                        "Cannot acquire scan execution slot"
-                    );
+                    #[rustfmt::skip]
+                    error!(event_name = "scan_job.execution_slot.unavailable", job_id = %job.id, error_type = "semaphore_closed", outcome = "requeue_attempted", "Cannot acquire scan execution slot");
                     job.mark_queued();
                     if let Err(error) = self.job_queue.enqueue(job).await {
-                        error!(
-                            event_name = "scan_job.requeue_failed",
-                            error_type = "queue",
-                            error_code = error.observability_code(),
-                            "Failed to requeue scan job after semaphore closure"
-                        );
+                        #[rustfmt::skip]
+                        error!(event_name = "scan_job.requeue_failed", error_type = "queue", error_code = error.observability_code(), "Failed to requeue scan job after semaphore closure");
                     }
                     break;
                 }
@@ -251,12 +226,8 @@ impl ScanExecutor {
 
             let executor = Arc::clone(&self);
             let queue = Arc::clone(&self.job_queue);
-            let job_span = info_span!(
-                "scan.job",
-                component = "api.jobs",
-                operation = "scan",
-                job_id = %job.id,
-            );
+            #[rustfmt::skip]
+            let job_span = info_span!("scan.job", component = "api.jobs", operation = "scan", job_id = %job.id);
             #[cfg(feature = "otel")]
             Self::apply_scan_job_trace_parent(&job_span, &job.id, job.traceparent.as_deref());
 
@@ -277,10 +248,8 @@ impl ScanExecutor {
         if let Some(parent) = traceparent.and_then(crate::telemetry::context_from_traceparent)
             && span.set_parent(parent).is_err()
         {
-            warn!(
-                event_name = "trace_context.rejected",
-                job_id, "Failed to apply scan job trace parent"
-            );
+            #[rustfmt::skip]
+            warn!(event_name = "trace_context.rejected", job_id, "Failed to apply scan job trace parent");
         }
     }
 
@@ -301,13 +270,10 @@ impl ScanExecutor {
                 info!(event_name = "scan_job.cancelled_before_start", job_id = %job.id, outcome = "skipped", "Skipping cancelled scan job");
                 return;
             }
-            Err(error) => warn!(
-                event_name = "scan_job.status_check.failed",
-                job_id = %job.id,
-                error_type = "queue",
-                error_code = error.observability_code(),
-                "Failed to read scan job status before starting"
-            ),
+            Err(error) => {
+                #[rustfmt::skip]
+                warn!(event_name = "scan_job.status_check.failed", job_id = %job.id, error_type = "queue", error_code = error.observability_code(), "Failed to read scan job status before starting");
+            }
             _ => {}
         }
 
