@@ -9,12 +9,16 @@ pub(super) fn is_valid(response: &[u8]) -> bool {
 
     let content_type = response[0];
     if content_type != CONTENT_TYPE_HEARTBEAT {
+        let event_name = "vulnerability.heartbleed.response_rejected";
+        let reason = "unexpected_content_type";
+        let expected_content_type = CONTENT_TYPE_HEARTBEAT;
+        let message = "Heartbleed response rejected";
         tracing::debug!(
-            event_name = "vulnerability.heartbleed.response_rejected",
-            reason = "unexpected_content_type",
+            event_name,
+            reason,
             content_type,
-            expected_content_type = CONTENT_TYPE_HEARTBEAT,
-            "Heartbleed response rejected"
+            expected_content_type,
+            message
         );
         return false;
     }
@@ -22,48 +26,61 @@ pub(super) fn is_valid(response: &[u8]) -> bool {
     let major = response[1];
     let minor = response[2];
     if major != 0x03 || !(0x01..=0x03).contains(&minor) {
+        let event_name = "vulnerability.heartbleed.response_rejected";
+        let reason = "unsupported_tls_version";
+        let tls_version_major = major;
+        let tls_version_minor = minor;
+        let message = "Heartbleed response rejected";
         tracing::debug!(
-            event_name = "vulnerability.heartbleed.response_rejected",
-            reason = "unsupported_tls_version",
-            tls_version_major = major,
-            tls_version_minor = minor,
-            "Heartbleed response rejected"
+            event_name,
+            reason,
+            tls_version_major,
+            tls_version_minor,
+            message
         );
         return false;
     }
 
     let record_len = u16::from_be_bytes([response[3], response[4]]) as usize;
     if record_len + 5 != response.len() {
-        tracing::debug!(
-            event_name = "vulnerability.heartbleed.response_rejected",
-            reason = "record_length_mismatch",
-            record_length = record_len,
-            response_length = response.len(),
-            "Heartbleed response rejected"
-        );
+        let event_name = "vulnerability.heartbleed.response_rejected";
+        let reason = "record_length_mismatch";
+        let record_length = record_len;
+        let response_length = response.len();
+        let message = "Heartbleed response rejected";
+        tracing::debug!(event_name, reason, record_length, response_length, message);
         return false;
     }
 
     let heartbeat_type = response[5];
     if heartbeat_type != 0x02 {
+        let event_name = "vulnerability.heartbleed.response_rejected";
+        let reason = "unexpected_heartbeat_type";
+        let expected_heartbeat_type = 0x02_u8;
+        let message = "Heartbleed response rejected";
         tracing::debug!(
-            event_name = "vulnerability.heartbleed.response_rejected",
-            reason = "unexpected_heartbeat_type",
+            event_name,
+            reason,
             heartbeat_type,
-            expected_heartbeat_type = 0x02_u8,
-            "Heartbleed response rejected"
+            expected_heartbeat_type,
+            message
         );
         return false;
     }
 
     let heartbeat_len = u16::from_be_bytes([response[6], response[7]]) as usize;
     if heartbeat_len + 3 != record_len {
+        let event_name = "vulnerability.heartbleed.response_rejected";
+        let reason = "heartbeat_length_mismatch";
+        let heartbeat_payload_length = heartbeat_len;
+        let record_length = record_len;
+        let message = "Heartbleed response rejected";
         tracing::debug!(
-            event_name = "vulnerability.heartbleed.response_rejected",
-            reason = "heartbeat_length_mismatch",
-            heartbeat_payload_length = heartbeat_len,
-            record_length = record_len,
-            "Heartbleed response rejected"
+            event_name,
+            reason,
+            heartbeat_payload_length,
+            record_length,
+            message
         );
         return false;
     }
@@ -75,6 +92,36 @@ pub(super) fn is_valid(response: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{self, Write};
+    use std::sync::{Arc, Mutex};
+    use tracing_subscriber::fmt::MakeWriter;
+
+    #[derive(Clone)]
+    struct CapturedOutput(Arc<Mutex<Vec<u8>>>);
+
+    struct CapturedWriter(Arc<Mutex<Vec<u8>>>);
+
+    impl<'a> MakeWriter<'a> for CapturedOutput {
+        type Writer = CapturedWriter;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            CapturedWriter(Arc::clone(&self.0))
+        }
+    }
+
+    impl Write for CapturedWriter {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0
+                .lock()
+                .map_err(|_| io::Error::other("test log buffer lock poisoned"))?
+                .extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
 
     #[test]
     fn accepts_well_formed_heartbeat_response() {
@@ -101,6 +148,9 @@ mod tests {
         let wrong_record_length = vec![
             0x18, 0x03, 0x03, 0x00, 0x05, 0x02, 0x00, 0x03, 0xaa, 0xbb, 0xcc,
         ];
+        let wrong_content_type = vec![
+            0x15, 0x03, 0x03, 0x00, 0x07, 0x02, 0x00, 0x03, 0xde, 0xad, 0xbe, 0xef,
+        ];
         let wrong_heartbeat_type = vec![
             0x18, 0x03, 0x03, 0x00, 0x06, 0x01, 0x00, 0x03, 0xaa, 0xbb, 0xcc,
         ];
@@ -108,14 +158,18 @@ mod tests {
             0x18, 0x03, 0x03, 0x00, 0x06, 0x02, 0x00, 0x02, 0xaa, 0xbb, 0xcc,
         ];
 
+        let output = CapturedOutput(Arc::new(Mutex::new(Vec::new())));
         let subscriber = tracing_subscriber::fmt()
+            .json()
+            .without_time()
             .with_max_level(tracing::Level::DEBUG)
-            .with_writer(std::io::sink)
+            .with_writer(output.clone())
             .finish();
         tracing::subscriber::with_default(subscriber, || {
             for response in [
                 &[][..],
                 &[0x18, 0x03, 0x03, 0x00, 0x06, 0x02, 0x00][..],
+                &wrong_content_type,
                 &wrong_major,
                 &wrong_minor,
                 &wrong_record_length,
@@ -125,5 +179,30 @@ mod tests {
                 assert!(!is_valid(response), "unexpectedly accepted {response:?}");
             }
         });
+
+        let logs = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
+        let events = logs
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .collect::<Vec<_>>();
+        let reasons = events
+            .iter()
+            .map(|event| event["fields"]["reason"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            reasons,
+            [
+                "unexpected_content_type",
+                "unsupported_tls_version",
+                "unsupported_tls_version",
+                "record_length_mismatch",
+                "unexpected_heartbeat_type",
+                "heartbeat_length_mismatch",
+            ]
+        );
+        assert!(events.iter().all(|event| {
+            event["fields"]["event_name"] == "vulnerability.heartbleed.response_rejected"
+        }));
+        assert!(!logs.contains("deadbeef"));
     }
 }
