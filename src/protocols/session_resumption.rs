@@ -174,13 +174,10 @@ impl SessionResumptionTester {
         };
 
         let session_id_empty = session.id().is_empty();
-
-        match self.try_resume_with_session(session).await {
-            Ok(true) if session_id_empty => (Some(false), Some(true)),
-            Ok(true) => (Some(true), Some(false)),
-            Ok(false) => (Some(false), Some(false)),
-            Err(_) => (None, None),
-        }
+        quick_probe_resume_outcome(
+            session_id_empty,
+            self.try_resume_with_session(session).await,
+        )
     }
 
     async fn prepare_stream(&self) -> Result<std::net::TcpStream> {
@@ -445,6 +442,19 @@ fn classify_resumption_support(
     }
 }
 
+#[cfg_attr(coverage_nightly, inline(never))]
+fn quick_probe_resume_outcome(
+    session_id_empty: bool,
+    result: Result<bool>,
+) -> (Option<bool>, Option<bool>) {
+    match result {
+        Ok(true) if session_id_empty => (Some(false), Some(true)),
+        Ok(true) => (Some(true), Some(false)),
+        Ok(false) => (Some(false), Some(false)),
+        Err(_) => (None, None),
+    }
+}
+
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
@@ -489,6 +499,26 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn test_quick_probe_resume_outcome_classifies_id_ticket_and_error_results() {
+        assert_eq!(
+            quick_probe_resume_outcome(true, Ok(true)),
+            (Some(false), Some(true))
+        );
+        assert_eq!(
+            quick_probe_resume_outcome(false, Ok(true)),
+            (Some(true), Some(false))
+        );
+        assert_eq!(
+            quick_probe_resume_outcome(false, Ok(false)),
+            (Some(false), Some(false))
+        );
+        assert_eq!(
+            quick_probe_resume_outcome(false, Err(TlsError::Other("fixture".into()))),
+            (None, None)
+        );
     }
 
     #[test]

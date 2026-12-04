@@ -1289,3 +1289,7 @@ Session resumption outcome selection is isolated into a deterministic classifier
 After that classifier test, the latest local macOS locked workspace/all-features/all-targets LLVM run passes 4,537 main-crate tests (11 ignored), integrations, and benchmark harnesses at 90.98% line coverage (53,970/59,322). The 90.93% Rust CI floor is based on the last verified Linux run; the current Linux run is pending. Project-wide 100% remains open.
 
 Coverage review found the generic session-expiry validator was inlined into coverage-excluded test harness code, hiding its execution from LLVM attribution. Nightly coverage builds now keep that helper out of line; normal stable builds are unchanged. The expiry overflow guard was removed after proving its `i64`-bounded inputs cannot overflow `u64`, and the boundary test now checks the actual expiry edge.
+
+The quick session-resumption probe now delegates its resumed-session interpretation to a deterministic classifier. Tests cover ticket-only, session-ID, unsupported, and inconclusive handshake outcomes without requiring a TLS server to manufacture every OpenSSL session state.
+
+After the quick-probe classifier, the latest local macOS locked workspace/all-features/all-targets LLVM run passes 4,538 main-crate tests (11 ignored), integrations, and benchmark harnesses at 90.99% line coverage (53,981/59,329). The 90.93% Rust CI floor remains based on the last verified Linux measurement; the current Linux run is pending. Project-wide 100% remains open.
