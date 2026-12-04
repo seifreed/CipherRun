@@ -535,6 +535,54 @@ mod tests {
     }
 
     #[test]
+    fn export_plan_writes_every_configured_report_format() {
+        let temp = tempdir().expect("tempdir should be created");
+        let results = crate::scanner::ScanResults {
+            target: "example.com:443".to_string(),
+            ..Default::default()
+        };
+        let paths = [
+            "scan.json",
+            "scan.csv",
+            "scan.html",
+            "scan.xml",
+            "scan.sarif",
+            "scan.junit.xml",
+        ]
+        .map(|name| temp.path().join(name));
+        let plan = ScanExportPlan {
+            results: &results,
+            json_file: Some(paths[0].clone()),
+            json_pretty: true,
+            json_multi_ip: None,
+            csv_file: Some(paths[1].clone()),
+            html_file: Some(paths[2].clone()),
+            xml_file: Some(paths[3].clone()),
+            sarif_file: Some(paths[4].clone()),
+            junit_file: Some(paths[5].clone()),
+        };
+
+        let outcome = ScanExporter::new(&Args::default())
+            .export(plan)
+            .expect("configured reports should export");
+
+        assert!(outcome.exported());
+        assert!(paths.iter().all(|path| path.is_file()));
+    }
+
+    #[test]
+    fn export_kind_names_are_stable() {
+        assert_eq!(ExportKind::Json.as_str(), "json");
+        assert_eq!(ExportKind::MultiIpJson.as_str(), "multi_ip_json");
+        assert_eq!(ExportKind::Csv.as_str(), "csv");
+        assert_eq!(ExportKind::Html.as_str(), "html");
+        assert_eq!(ExportKind::Xml.as_str(), "xml");
+        assert_eq!(ExportKind::Sarif.as_str(), "sarif");
+        assert_eq!(ExportKind::Junit.as_str(), "junit");
+        assert_eq!(ExportKind::RawHello.as_str(), "raw_hello");
+    }
+
+    #[test]
     fn artifact_export_events_report_kind_and_outcome_without_path_or_content() {
         let temp = tempdir().expect("tempdir should be created");
         let path = temp.path().join("private-report-path.json");
