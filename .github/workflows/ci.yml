@@ -248,7 +248,6 @@ jobs:
           CIPHERRUN_TEST_POSTGRES_URL: postgres://cipherrun:cipherrun-ci-only@localhost:5432/cipherrun
           OTEL_SERVICE_NAME: cipherrun-coverage
           OTEL_RESOURCE_ATTRIBUTES: service.name=cipherrun-sdk-test
-          RUSTFLAGS: --cfg=coverage_nightly
           RUST_TEST_THREADS: "1"
         run: |
           cargo +nightly llvm-cov --workspace --all-features --all-targets --locked --lcov --output-path lcov.info
