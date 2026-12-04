@@ -215,6 +215,18 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ticket_round_trip_preserves_missing_tenant_scope() {
+        let manager = StreamTicketManager::new().expect("manager should initialize");
+        let mut auth = auth();
+        auth.tenant_id = None;
+
+        let (ticket, _) = manager.issue("scan-1", &auth).await.unwrap();
+        let consumed = manager.consume(&ticket, "scan-1").await.unwrap();
+
+        assert_eq!(consumed.tenant_id, None);
+    }
+
+    #[tokio::test]
     async fn issue_does_not_store_ticket_when_signing_fails() {
         let manager = StreamTicketManager::new().expect("manager should initialize");
 

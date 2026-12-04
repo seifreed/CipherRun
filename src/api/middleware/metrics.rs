@@ -103,10 +103,14 @@ pub async fn metrics(
         duration_ms,
         message
     );
-    if let Ok(value) = request_id.parse() {
-        response.headers_mut().insert("X-Request-ID", value);
-    }
+    set_request_id_header(response.headers_mut(), &request_id);
     response
+}
+
+fn set_request_id_header(headers: &mut axum::http::HeaderMap, request_id: &str) {
+    if let Ok(value) = request_id.parse() {
+        headers.insert("X-Request-ID", value);
+    }
 }
 
 #[cfg(feature = "otel")]
@@ -132,7 +136,7 @@ impl Extractor for HeaderExtractor<'_> {
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
-    use super::metrics;
+    use super::{metrics, set_request_id_header};
     use crate::api::{ApiConfig, contract::Permission, middleware::AuthExtension, state::AppState};
     use axum::{Router, body::Body, middleware, routing::get};
     #[cfg(feature = "otel")]
@@ -164,6 +168,15 @@ mod tests {
         fn make_writer(&'a self) -> Self::Writer {
             CapturedWriter(self.0.clone())
         }
+    }
+
+    #[test]
+    fn invalid_request_id_is_not_added_to_response_headers() {
+        let mut headers = axum::http::HeaderMap::new();
+
+        set_request_id_header(&mut headers, "invalid\nrequest-id");
+
+        assert!(!headers.contains_key("X-Request-ID"));
     }
 
     #[tokio::test]
