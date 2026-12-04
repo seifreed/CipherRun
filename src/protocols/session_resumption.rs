@@ -820,4 +820,35 @@ mod tests {
         assert_eq!(caching, None);
         assert_eq!(tickets, None);
     }
+
+    #[tokio::test]
+    async fn prepare_stream_maps_starttls_negotiation_failure() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            drop(stream);
+        });
+        let target = Target::with_ips(
+            "localhost".to_string(),
+            addr.port(),
+            vec![IpAddr::from([127, 0, 0, 1])],
+        )
+        .unwrap();
+        let tester = SessionResumptionTester::new(target)
+            .with_starttls(Some(crate::starttls::StarttlsProtocol::SMTP), None)
+            .with_connect_timeout(Duration::from_secs(1));
+
+        let error = tester
+            .prepare_stream()
+            .await
+            .expect_err("closed SMTP greeting should fail STARTTLS negotiation");
+
+        server.await.unwrap();
+        assert!(matches!(
+            error,
+            TlsError::StarttlsError { protocol, .. }
+                if protocol == crate::starttls::StarttlsProtocol::SMTP.to_string()
+        ));
+    }
 }

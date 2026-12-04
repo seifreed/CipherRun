@@ -1293,3 +1293,7 @@ Coverage review found the generic session-expiry validator was inlined into cove
 The quick session-resumption probe now delegates its resumed-session interpretation to a deterministic classifier. Tests cover ticket-only, session-ID, unsupported, and inconclusive handshake outcomes without requiring a TLS server to manufacture every OpenSSL session state.
 
 After the quick-probe classifier, the latest local macOS locked workspace/all-features/all-targets LLVM run passes 4,538 main-crate tests (11 ignored), integrations, and benchmark harnesses at 90.99% line coverage (53,981/59,329). The 90.93% Rust CI floor remains based on the last verified Linux measurement; the current Linux run is pending. Project-wide 100% remains open.
+
+The session resumption STARTTLS setup now has a loopback SMTP failure test that verifies negotiation errors are returned with the protocol context rather than silently downgraded or misreported as an ordinary TLS handshake.
+
+After the STARTTLS failure test, the latest local macOS locked workspace/all-features/all-targets LLVM run passes 4,539 main-crate tests (11 ignored), integrations, and benchmark harnesses at 91.02% line coverage (54,001/59,329). The 90.93% Rust CI floor remains based on the last verified Linux measurement; the current Linux run is pending. Project-wide 100% remains open.
