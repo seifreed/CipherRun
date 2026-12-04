@@ -23,24 +23,13 @@ static SAFE_PANIC_HOOK: Once = Once::new();
 static LOGGING_INITIALIZATION: Mutex<()> = Mutex::new(());
 
 fn report_subscriber_reused(requested_file_destination: bool) {
-    tracing::info!(
-        event_name = "logging.subscriber.reused",
-        requested_file_destination,
-        outcome = "existing_subscriber",
-        "Using the already initialized tracing subscriber"
-    );
+    #[rustfmt::skip]
+    tracing::info!(event_name = "logging.subscriber.reused", requested_file_destination, outcome = "existing_subscriber", "Using the already initialized tracing subscriber");
 }
 
 fn report_subscriber_initialized(json: bool, file_destination_enabled: bool, drop_monitor: bool) {
-    tracing::info!(
-        event_name = "logging.subscriber.initialized",
-        operation = "initialize",
-        outcome = "started",
-        format = if json { "json" } else { "text" },
-        file_destination_enabled,
-        drop_monitor_enabled = drop_monitor,
-        "Tracing subscriber initialized"
-    );
+    #[rustfmt::skip]
+    tracing::info!(event_name = "logging.subscriber.initialized", operation = "initialize", outcome = "started", format = if json { "json" } else { "text" }, file_destination_enabled, drop_monitor_enabled = drop_monitor, "Tracing subscriber initialized");
 }
 
 /// Replace Rust's default panic hook, which prints the caller-controlled payload.
@@ -55,14 +44,8 @@ pub fn install_safe_panic_hook() {
 
 fn report_panic(source_line: u32, tracing_subscriber_installed: bool) {
     if tracing_subscriber_installed {
-        tracing::error!(
-            event_name = "process.panic",
-            error_type = "panic",
-            error_code = "panic_unwind",
-            source_line,
-            outcome = "panicked",
-            "Process panicked; panic payload omitted"
-        );
+        #[rustfmt::skip]
+        tracing::error!(event_name = "process.panic", error_type = "panic", error_code = "panic_unwind", source_line, outcome = "panicked", "Process panicked; panic payload omitted");
     } else {
         eprintln!(
             "ERROR process.panic error_type=panic error_code=panic_unwind source_line={source_line} outcome=panicked message=\"Panic payload omitted\""
@@ -303,12 +286,8 @@ pub struct LoggingGuard {
 impl Drop for LoggingGuard {
     fn drop(&mut self) {
         if self.writer_guard.is_some() {
-            tracing::info!(
-                event_name = "logging.subscriber.shutdown",
-                operation = "flush",
-                outcome = "flush_requested",
-                "Flushing tracing subscriber during shutdown"
-            );
+            #[rustfmt::skip]
+            tracing::info!(event_name = "logging.subscriber.shutdown", operation = "flush", outcome = "flush_requested", "Flushing tracing subscriber during shutdown");
         }
 
         #[cfg(feature = "otel")]
@@ -478,28 +457,16 @@ fn start_drop_monitor(
 }
 
 fn report_drop_monitor_start_failure() {
-    tracing::warn!(
-        event_name = "logging.drop_monitor.start_failed",
-        operation = "start_drop_monitor",
-        error_type = "thread_spawn",
-        error_code = "thread_spawn_failed",
-        outcome = "shutdown_counter_only",
-        "Could not start the log drop monitor"
-    );
+    #[rustfmt::skip]
+    tracing::warn!(event_name = "logging.drop_monitor.start_failed", operation = "start_drop_monitor", error_type = "thread_spawn", error_code = "thread_spawn_failed", outcome = "shutdown_counter_only", "Could not start the log drop monitor");
 }
 
 fn join_drop_monitor(monitor: JoinHandle<usize>) -> usize {
     match monitor.join() {
         Ok(reported) => reported,
         Err(_) => {
-            tracing::warn!(
-                event_name = "logging.drop_monitor.join_failed",
-                operation = "shutdown",
-                error_type = "panic",
-                error_code = "drop_monitor_panicked",
-                outcome = "final_count_may_repeat",
-                "Log drop monitor failed before shutdown"
-            );
+            #[rustfmt::skip]
+            tracing::warn!(event_name = "logging.drop_monitor.join_failed", operation = "shutdown", error_type = "panic", error_code = "drop_monitor_panicked", outcome = "final_count_may_repeat", "Log drop monitor failed before shutdown");
             0
         }
     }
