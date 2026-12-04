@@ -770,6 +770,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn server_startup_returns_bind_errors_without_local_executor() {
+        let directory = tempfile::tempdir().expect("test directory should be created");
+        let pool = DatabasePool::new(&DatabaseConfig::sqlite(directory.path().join("jobs.db")))
+            .await
+            .expect("temporary database pool should be created");
+        let occupied = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test listener should bind");
+        let address = occupied.local_addr().expect("test listener has an address");
+        let config = ApiConfig {
+            host: address.ip().to_string(),
+            port: address.port(),
+            local_executor: false,
+            job_backend: JobBackend::Database,
+            ..Default::default()
+        };
+
+        ApiServer::with_db_pool(config, Some(Arc::new(pool)))
+            .expect("server configuration should be valid")
+            .run()
+            .await
+            .expect_err("startup should return the occupied address error");
+    }
+
+    #[tokio::test]
+    async fn timeout_middleware_maps_unexpected_errors_to_safe_internal_errors() {
+        let error =
+            handle_timeout_error(Box::new(std::io::Error::other("private middleware detail")))
+                .await;
+
+        assert_eq!(error.status_code(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(error.error_code(), "INTERNAL_ERROR");
+        assert!(!error.to_string().contains("private middleware detail"));
+    }
+
+    #[tokio::test]
     async fn test_database_job_backend_uses_attached_pool() {
         let directory = tempfile::tempdir().unwrap();
         let pool = DatabasePool::new(&DatabaseConfig::sqlite(directory.path().join("jobs.db")))
