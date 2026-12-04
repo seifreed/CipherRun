@@ -235,6 +235,49 @@ async fn test_connection_succeeds_against_loopback_listener() {
 }
 
 #[tokio::test]
+async fn connect_with_timeout_routes_through_the_scoped_http_proxy() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let proxy = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("proxy listener should bind");
+    let proxy_addr = proxy.local_addr().expect("proxy address should exist");
+    let server = tokio::spawn(async move {
+        let (stream, _) = proxy.accept().await.expect("proxy should accept");
+        let mut reader = BufReader::new(stream);
+        let mut request = Vec::new();
+        loop {
+            let mut line = Vec::new();
+            reader
+                .read_until(b'\n', &mut line)
+                .await
+                .expect("CONNECT request should be readable");
+            request.extend_from_slice(&line);
+            if line == b"\r\n" {
+                break;
+            }
+        }
+        assert!(request.starts_with(b"CONNECT 192.0.2.1:443 HTTP/1.1\r\n"));
+        reader
+            .get_mut()
+            .write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+            .await
+            .expect("proxy rejection should be sent");
+    });
+
+    let target = SocketAddr::from(([192, 0, 2, 1], 443));
+    let error = network_runtime::scope_proxy(Some(format!("http://{proxy_addr}")), async {
+        connect_with_timeout(target, Duration::from_secs(1), None).await
+    })
+    .await
+    .expect_err("proxy rejection should fail the connection");
+    server.await.expect("proxy fixture should finish");
+
+    assert!(error.to_string().contains("Proxy connection failed"));
+    assert!(error.to_string().contains("502 Bad Gateway"));
+}
+
+#[tokio::test]
 async fn into_blocking_std_stream_configures_socket_timeouts() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
