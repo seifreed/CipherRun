@@ -139,11 +139,8 @@ impl CtStreamer {
             });
         }
 
-        info!(
-            event_name = "ct_log.streamer.initialized",
-            source_count = source_manager.total_sources(),
-            "CT log streamer initialized"
-        );
+        #[rustfmt::skip]
+        info!(event_name = "ct_log.streamer.initialized", source_count = source_manager.total_sources(), "CT log streamer initialized");
 
         // Initialize stats tracker
         let stats = StatsTracker::new();
@@ -172,24 +169,13 @@ impl CtStreamer {
     /// Start streaming CT logs and deliver each parsed entry to an optional sink.
     pub async fn start_with_sink(&mut self, sink: Option<Arc<dyn CtEntrySink>>) -> Result<()> {
         let started = Instant::now();
-        info!(
-            event_name = "ct_log.streaming.started",
-            "Starting CT log streaming"
-        );
+        #[rustfmt::skip]
+        info!(event_name = "ct_log.streaming.started", "Starting CT log streaming");
 
         let sources = self.source_manager.get_healthy_sources();
         if sources.is_empty() {
-            error!(
-                event_name = "ct_log.sources.unavailable",
-                operation = "start_streaming",
-                total_source_count = self.source_manager.total_sources(),
-                healthy_source_count = 0,
-                duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-                error_type = "source_health",
-                error_code = "no_healthy_sources",
-                outcome = "failed",
-                "CT log streaming has no healthy sources"
-            );
+            #[rustfmt::skip]
+            error!(event_name = "ct_log.sources.unavailable", operation = "start_streaming", total_source_count = self.source_manager.total_sources(), healthy_source_count = 0, duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX), error_type = "source_health", error_code = "no_healthy_sources", outcome = "failed", "CT log streaming has no healthy sources");
             return Err(TlsError::ConfigError {
                 message: "No healthy CT log sources".to_string(),
             });
@@ -225,14 +211,8 @@ impl CtStreamer {
                 if let Some(sink) = &sink_for_output
                     && let Err(error) = sink.handle_entry(&entry).await
                 {
-                    warn!(
-                        event_name = "ct_log.sink.failed",
-                        source = %entry.log_source,
-                        index = entry.index,
-                        error_type = "sink_error",
-                        error_code = error.observability_code(),
-                        "CT entry sink rejected certificate"
-                    );
+                    #[rustfmt::skip]
+                    warn!(event_name = "ct_log.sink.failed", source = %entry.log_source, index = entry.index, error_type = "sink_error", error_code = error.observability_code(), "CT entry sink rejected certificate");
                 }
                 if json_output {
                     // JSON output mode - one entry per line
@@ -255,11 +235,8 @@ impl CtStreamer {
         });
         spawned_tasks.track(&output_handle);
 
-        info!(
-            event_name = "ct_log.sources.streaming",
-            source_count = sources.len(),
-            "Streaming from healthy CT log sources"
-        );
+        #[rustfmt::skip]
+        info!(event_name = "ct_log.sources.streaming", source_count = sources.len(), "Streaming from healthy CT log sources");
 
         // Spawn streaming task for each source
         let mut handles = Vec::new();
@@ -389,12 +366,8 @@ impl CtStreamer {
             self.stats.print_stats();
         }
 
-        info!(
-            event_name = "ct_log.streaming.stopped",
-            duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-            outcome = "stopped",
-            "CT log streaming stopped"
-        );
+        #[rustfmt::skip]
+        info!(event_name = "ct_log.streaming.stopped", duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX), outcome = "stopped", "CT log streaming stopped");
         Ok(())
     }
 
@@ -901,11 +874,18 @@ mod tests {
             r#"{"operators":[{"name":"Fixture operator","logs":[{"log_id":"fixture-log","url":"https://ct.example.test","state":{"usable":{}}}]}]}"#,
         )
         .await;
+        let output = CapturedOutput(Arc::new(Mutex::new(Vec::new())));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::INFO)
+            .with_writer(output.clone())
+            .finish();
 
         let streamer =
             CtStreamer::new_with_source_list_url(CtConfig::default(), &source_list, |_| {
                 std::future::ready(Ok(true))
             })
+            .with_subscriber(tracing::Dispatch::new(subscriber))
             .await
             .expect("a usable loopback-provided CT log should initialize the streamer");
 
@@ -913,6 +893,16 @@ mod tests {
         assert_eq!(streamer.source_manager.healthy_sources_count(), 1);
         assert_eq!(streamer.config.batch_size, DEFAULT_BATCH_SIZE);
         assert!(!streamer.shutdown.load(Ordering::Acquire));
+        let output = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
+        let events = output
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .collect::<Vec<_>>();
+        let event = events
+            .iter()
+            .find(|event| event["fields"]["event_name"] == "ct_log.streamer.initialized")
+            .expect("streamer initialization should emit a structured event");
+        assert_eq!(event["fields"]["source_count"], 1);
     }
 
     #[tokio::test]
