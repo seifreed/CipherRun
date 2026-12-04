@@ -97,11 +97,10 @@ fn parse_keys(
             "EC PRIVATE KEY" => keys.push(PrivateKeyDer::Sec1(PrivateSec1KeyDer::from(
                 item.into_contents(),
             ))),
-            _ => warn!(
-                event_name = "mtls.pem.item.unsupported",
-                outcome = "skipped",
-                "Skipping unsupported PEM item in mTLS config"
-            ),
+            _ => {
+                #[rustfmt::skip]
+                warn!(event_name = "mtls.pem.item.unsupported", outcome = "skipped", "Skipping unsupported PEM item in mTLS config");
+            }
         }
     }
     Ok(keys)
@@ -194,8 +193,22 @@ impl MtlsConfig {
 mod tests {
     use super::*;
     use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
-    use std::io::Write;
+    use std::io::{self, Write};
+    use std::sync::{Arc, Mutex};
     use tempfile::NamedTempFile;
+
+    struct TestWriter(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for TestWriter {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
 
     fn pem_file(contents: &str) -> NamedTempFile {
         let mut file = NamedTempFile::new().expect("test assertion should succeed");
@@ -278,8 +291,15 @@ KHvHJKYnrKyB
         let cert = rcgen::generate_simple_self_signed(vec!["example.com".to_string()])
             .expect("test certificate should generate");
         let pem = cert.cert.pem();
+        let output = Arc::new(Mutex::new(Vec::new()));
         let subscriber = tracing_subscriber::fmt()
+            .json()
             .with_max_level(tracing::Level::WARN)
+            .with_ansi(false)
+            .with_writer({
+                let output = Arc::clone(&output);
+                move || TestWriter(Arc::clone(&output))
+            })
             .finish();
 
         tracing::subscriber::with_default(subscriber, || {
@@ -289,6 +309,10 @@ KHvHJKYnrKyB
                     .is_empty()
             );
         });
+        let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        let event: serde_json::Value = serde_json::from_str(output.trim()).unwrap();
+        assert_eq!(event["fields"]["event_name"], "mtls.pem.item.unsupported");
+        assert_eq!(event["fields"]["outcome"], "skipped");
     }
 
     #[test]
