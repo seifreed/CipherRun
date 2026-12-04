@@ -380,4 +380,27 @@ mod tests {
             "Should stay inconclusive when both are inconclusive"
         );
     }
+
+    #[test]
+    fn error_merge_marks_partial_result_inconclusive_and_adds_context() {
+        let mut existing = make_result(false, Severity::Info, "Not vulnerable");
+        let new = make_result(false, Severity::Info, "No issue observed");
+
+        merge_vulnerability_result_with_error(&mut existing, &new, "connection failed");
+
+        assert!(existing.inconclusive);
+        assert!(existing.details.contains("Not vulnerable"));
+        assert!(existing.details.contains("No issue observed"));
+        assert!(existing.details.contains("from partial scan"));
+    }
+
+    #[test]
+    fn error_merge_does_not_duplicate_existing_partial_scan_context() {
+        let mut existing = make_result(false, Severity::Info, "Not vulnerable");
+        let new = make_result(false, Severity::Info, "partial scan already noted");
+
+        merge_vulnerability_result_with_error(&mut existing, &new, "connection failed");
+
+        assert_eq!(existing.details.matches("partial scan").count(), 1);
+    }
 }
