@@ -355,6 +355,17 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_read_until_tag_waits_for_a_split_start_tag_match() {
+        let mut reader = OneByteReader::new(b"<stream:features>");
+
+        let response = XmppNegotiator::read_until_tag(&mut reader, "<stream:features>")
+            .await
+            .expect("the reader should wait until the full start tag is present");
+
+        assert_eq!(response, "<stream:features>");
+    }
+
+    #[tokio::test]
     async fn test_read_until_tag_ignores_tag_inside_comment() {
         let (mut client, mut server) = tokio::io::duplex(1024);
         let writer = tokio::spawn(async move {
