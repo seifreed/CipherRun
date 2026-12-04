@@ -175,9 +175,9 @@ impl CtClient {
         Fut: std::future::Future<Output = std::result::Result<reqwest::Response, reqwest::Error>>,
     {
         let mut backoff = Duration::from_millis(INITIAL_BACKOFF_MS);
-        let mut last_error = None;
+        let mut attempt = 0;
 
-        for attempt in 0..MAX_RETRIES {
+        loop {
             match request_fn().await {
                 Ok(response) => {
                     if response.status().is_success() {
@@ -198,7 +198,7 @@ impl CtClient {
                         debug!(event_name = "ct_log.request.retry", retry_reason = "rate_limited", http_status = 429, backoff_ms = backoff.as_millis() as u64, attempt = attempt + 1, max_retries = MAX_RETRIES, "Retrying CT log request");
                         tokio::time::sleep(backoff).await;
                         backoff = std::cmp::min(backoff * 2, Duration::from_millis(MAX_BACKOFF_MS));
-                        last_error = Some(format!("Rate limited: {}", response.status()));
+                        attempt += 1;
                         continue;
                     } else if response.status().is_server_error() {
                         if attempt == MAX_RETRIES - 1 {
@@ -216,7 +216,7 @@ impl CtClient {
                         debug!(event_name = "ct_log.request.retry", retry_reason = "server_error", http_status = response.status().as_u16(), backoff_ms = backoff.as_millis() as u64, attempt = attempt + 1, max_retries = MAX_RETRIES, "Retrying CT log request");
                         tokio::time::sleep(backoff).await;
                         backoff = std::cmp::min(backoff * 2, Duration::from_millis(MAX_BACKOFF_MS));
-                        last_error = Some(format!("Server error: {}", response.status()));
+                        attempt += 1;
                         continue;
                     } else {
                         // Client error - don't retry
@@ -232,19 +232,13 @@ impl CtClient {
                         debug!(event_name = "ct_log.request.retry", retry_reason = "transport", backoff_ms = backoff.as_millis() as u64, attempt = attempt + 1, max_retries = MAX_RETRIES, "Retrying CT log request");
                         tokio::time::sleep(backoff).await;
                         backoff = std::cmp::min(backoff * 2, Duration::from_millis(MAX_BACKOFF_MS));
-                        last_error = Some(format!("Network error: {}", e));
+                        attempt += 1;
                     } else {
                         return Err(TlsError::Other(format!("Request failed: {}", e)));
                     }
                 }
             }
         }
-
-        Err(TlsError::Other(format!(
-            "Request failed after {} retries: {}",
-            MAX_RETRIES,
-            last_error.unwrap_or_else(|| "Unknown error".to_string())
-        )))
     }
 }
 
@@ -490,6 +484,30 @@ mod tests {
         (addr, handle)
     }
 
+    async fn start_truncated_response(
+        body: &'static [u8],
+    ) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0; 1024];
+            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                let bytes_read = socket.read(&mut buffer).await.unwrap();
+                assert_ne!(bytes_read, 0);
+                request.extend_from_slice(&buffer[..bytes_read]);
+            }
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len() + 10
+            );
+            socket.write_all(header.as_bytes()).await.unwrap();
+            socket.write_all(body).await.unwrap();
+        });
+        (addr, handle)
+    }
+
     #[tokio::test]
     async fn test_get_tree_size_retries_on_429() {
         let state = TestState {
@@ -581,6 +599,17 @@ mod tests {
         let base = format!("http://{}", addr);
         let err = client.get_entries(&base, 0, 0).await.unwrap_err();
         assert!(format!("{err}").contains("Failed to parse entries response"));
+    }
+
+    #[tokio::test]
+    async fn test_get_entries_reports_truncated_response_body() {
+        let (addr, handle) = start_truncated_response(b"{\"entries\":[]").await;
+        let error = CtClient::new()
+            .get_entries(&format!("http://{addr}"), 0, 0)
+            .await
+            .unwrap_err();
+        assert!(format!("{error}").contains("Failed to read entries response body"));
+        handle.await.unwrap();
     }
 
     #[tokio::test]
@@ -719,6 +748,13 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let handle = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0; 1024];
+            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                let bytes_read = socket.read(&mut buffer).await.unwrap();
+                assert_ne!(bytes_read, 0);
+                request.extend_from_slice(&buffer[..bytes_read]);
+            }
             socket
                 .write_all(
                     b"HTTP/1.1 200 OK\r\nContent-Length: 52428801\r\nConnection: close\r\n\r\n",
@@ -753,5 +789,16 @@ mod tests {
         assert!(format!("{err}").contains("Failed to parse STH response"));
 
         handle.abort();
+    }
+
+    #[tokio::test]
+    async fn test_get_tree_size_reports_truncated_response_body() {
+        let (addr, handle) = start_truncated_response(b"{\"tree_size\":7").await;
+        let error = CtClient::new()
+            .get_tree_size(&format!("http://{addr}"))
+            .await
+            .unwrap_err();
+        assert!(format!("{error}").contains("Failed to read STH response body"));
+        handle.await.unwrap();
     }
 }
