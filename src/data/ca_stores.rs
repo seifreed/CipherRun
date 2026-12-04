@@ -22,14 +22,15 @@ pub fn ca_stores() -> Arc<CAStores> {
 
 fn ca_stores_from_load_result(result: Result<CAStores>) -> Arc<CAStores> {
     Arc::new(result.unwrap_or_else(|error| {
+        let event_name = "ca_stores.load_failed";
+        let component = "data.ca_stores";
+        let operation = "load_embedded_ca_stores";
+        let error_type = "TlsError";
+        let error_code = "CA_STORE_LOAD_FAILED";
+        let outcome = "fatal";
+        let message = "Failed to load embedded CA stores";
         tracing::error!(
-            event_name = "ca_stores.load_failed",
-            component = "data.ca_stores",
-            operation = "load_embedded_ca_stores",
-            error_type = "TlsError",
-            error_code = "CA_STORE_LOAD_FAILED",
-            outcome = "fatal",
-            "Failed to load embedded CA stores"
+            event_name, component, operation, error_type, error_code, outcome, message
         );
         panic!("Failed to load CA stores: {error}");
     }))
