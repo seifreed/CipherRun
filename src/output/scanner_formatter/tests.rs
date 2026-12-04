@@ -1744,6 +1744,14 @@ fn test_advanced_header_formatter_covers_disabled_and_optional_details() {
     proxy.x_forwarded_proto = true;
     proxy.proxy_type = Some("reverse proxy".to_string());
     formatter.display_advanced_header_analysis(&result);
+
+    result.hsts_analysis.as_mut().unwrap().max_age = None;
+    result.cookie_analysis.as_mut().unwrap().cookies.clear();
+    let proxy = result.reverse_proxy_detection.as_mut().unwrap();
+    proxy.x_forwarded_for = false;
+    proxy.x_real_ip = false;
+    proxy.x_forwarded_proto = false;
+    formatter.display_advanced_header_analysis(&result);
 }
 
 #[test]
