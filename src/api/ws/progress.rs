@@ -218,12 +218,8 @@ pub async fn scan_websocket_handler(socket: WebSocket, scan_id: String, state: A
                                 || progress.msg_type == "failed"
                                 || progress.msg_type == "cancelled"
                             {
-                                debug!(
-                                    event_name = "websocket.scan.stream.completed",
-                                    scan_id = %scan_id_clone,
-                                    progress_type = %progress.msg_type,
-                                    "Closing completed scan progress stream"
-                                );
+                                #[rustfmt::skip]
+                                debug!(event_name = "websocket.scan.stream.completed", scan_id = %scan_id_clone, progress_type = %progress.msg_type, "Closing completed scan progress stream");
                                 wait_for_close = sender.send(Message::Close(None)).await.is_ok();
                                 if !wait_for_close {
                                     debug!(
@@ -246,13 +242,8 @@ pub async fn scan_websocket_handler(socket: WebSocket, scan_id: String, state: A
                             // client that the stream lagged and close it so the client can
                             // reconnect or poll the REST scan-status endpoint for the
                             // final result.
-                            warn!(
-                                event_name = "websocket.scan.progress.lagged",
-                                scan_id = %scan_id_clone,
-                                skipped_messages = skipped,
-                                outcome = "closed",
-                                "Progress stream lagged; closing scan stream"
-                            );
+                            #[rustfmt::skip]
+                            warn!(event_name = "websocket.scan.progress.lagged", scan_id = %scan_id_clone, skipped_messages = skipped, outcome = "closed", "Progress stream lagged; closing scan stream");
                             let notice = serde_json::json!({
                                 "type": "lagged",
                                 "scan_id": scan_id_clone,
@@ -361,13 +352,8 @@ pub async fn scan_websocket_handler(socket: WebSocket, scan_id: String, state: A
                         "Scan WebSocket receive task failed"
                     ),
                     Err(_) => {
-                        warn!(
-                            event_name = "websocket.scan.close.timeout",
-                            scan_id = %scan_id,
-                            timeout_ms = 1000,
-                            outcome = "closed",
-                            "Scan WebSocket peer did not complete the close handshake"
-                        );
+                        #[rustfmt::skip]
+                        warn!(event_name = "websocket.scan.close.timeout", scan_id = %scan_id, timeout_ms = 1000, outcome = "closed", "Scan WebSocket peer did not complete the close handshake");
                         recv_task.abort();
                     }
                     Ok(Ok(())) => {}
@@ -891,6 +877,12 @@ mod tests {
             ping_interval_seconds: 30,
         });
         let (url, shutdown) = start_test_server(state).await;
+        let log_start = TEST_LOGS
+            .get()
+            .expect("test log output should be installed")
+            .lock()
+            .expect("test log buffer should remain available")
+            .len();
         let (mut socket, _) = tokio_tungstenite::connect_async(format!("{url}/requested-scan"))
             .await
             .expect("websocket should connect");
@@ -942,6 +934,13 @@ mod tests {
                 .expect("websocket receive should succeed"),
             ClientMessage::Close(_)
         ));
+
+        let events = events_since(log_start);
+        assert!(events.iter().any(|event| {
+            event["fields"]["event_name"] == "websocket.scan.stream.completed"
+                && event["fields"]["scan_id"] == "requested-scan"
+                && event["fields"]["progress_type"] == "completed"
+        }));
 
         let _ = shutdown.send(());
     }
@@ -1066,6 +1065,12 @@ mod tests {
             ping_interval_seconds: 30,
         });
         let (url, shutdown) = start_test_server(state).await;
+        let log_start = TEST_LOGS
+            .get()
+            .expect("test log output should be installed")
+            .lock()
+            .expect("test log buffer should remain available")
+            .len();
         let address = url.strip_prefix("ws://").expect("test URL should use ws");
         let mut socket = tokio::net::TcpStream::connect(address)
             .await
@@ -1107,6 +1112,12 @@ mod tests {
             .expect("websocket stream should close cleanly");
         assert!(started.elapsed() >= Duration::from_millis(900));
         assert!(!frames.is_empty());
+        let events = events_since(log_start);
+        assert!(events.iter().any(|event| {
+            event["fields"]["event_name"] == "websocket.scan.close.timeout"
+                && event["fields"]["scan_id"] == "requested-scan"
+                && event["fields"]["outcome"] == "closed"
+        }));
         let _ = shutdown.send(());
     }
 }
