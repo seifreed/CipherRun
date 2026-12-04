@@ -760,6 +760,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_scsv_on_ip_is_inconclusive_when_probe_response_times_out() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let addr = listener.local_addr().expect("local addr should exist");
+        tokio::spawn(async move {
+            let (mut baseline, _) = listener
+                .accept()
+                .await
+                .expect("baseline accept should succeed");
+            FallbackScsvTester::read_tls_record(&mut baseline)
+                .await
+                .expect("baseline ClientHello should be read")
+                .expect("baseline ClientHello should be complete");
+            baseline
+                .write_all(&[0x16, 0x03, 0x03, 0x00, 0x01, 0x02])
+                .await
+                .expect("baseline response should be sent");
+            drop(baseline);
+
+            let (mut probe, _) = listener
+                .accept()
+                .await
+                .expect("probe accept should succeed");
+            FallbackScsvTester::read_tls_record(&mut probe)
+                .await
+                .expect("probe ClientHello should be read")
+                .expect("probe ClientHello should be complete");
+            std::future::pending::<()>().await;
+        });
+        let target = crate::utils::network::Target::with_ips(
+            "example.com".to_string(),
+            addr.port(),
+            vec![addr.ip()],
+        )
+        .expect("test target should be valid");
+
+        let result = FallbackScsvTester::new(&target)
+            .test_scsv_on_ip(0x0301, addr)
+            .await
+            .expect("probe timeout should be an inconclusive result");
+
+        assert!(result.inconclusive);
+        assert!(!result.supported);
+        assert!(!result.vulnerable);
+    }
+
+    #[tokio::test]
     async fn test_scsv_on_ip_is_inconclusive_when_baseline_peer_closes() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
