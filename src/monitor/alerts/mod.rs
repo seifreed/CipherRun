@@ -72,30 +72,38 @@ pub(crate) async fn validated_webhook_target(
         .ok_or_else(|| crate::error::TlsError::ConfigError {
             message: "Invalid webhook url: host required".to_string(),
         })?;
-    let host_ip = host.parse::<IpAddr>().ok();
+    let hostname = host
+        .strip_prefix('[')
+        .and_then(|value| value.strip_suffix(']'))
+        .unwrap_or(host);
+    let host_ip = hostname.parse::<IpAddr>().ok();
     if host_ip.is_none() {
-        validate_hostname(host).map_err(|error| crate::error::TlsError::ConfigError {
+        validate_hostname(hostname).map_err(|error| crate::error::TlsError::ConfigError {
             message: format!("Invalid webhook url: {error}"),
         })?;
     }
-    if looks_like_obfuscated_ip(host) {
+    if looks_like_obfuscated_ip(hostname) {
         return Err(crate::error::TlsError::ConfigError {
             message: "Webhook URL must not use obfuscated IP notation".to_string(),
         });
     }
     if !host_ip.is_some_and(|ip| ip.is_loopback()) {
-        reject_private_webhook_host(host, "Webhook URL")?;
+        reject_private_webhook_host(hostname, "Webhook URL")?;
     }
-    let normalized_host = host.trim_end_matches('.').to_ascii_lowercase();
+    let normalized_host = hostname.trim_end_matches('.').to_ascii_lowercase();
     let port = url.port_or_known_default().unwrap_or(80);
-    let addrs: Vec<_> = lookup_host((host, port))
-        .await
-        .map_err(|error| {
-            crate::error::TlsError::Other(format!(
-                "Webhook DNS resolution failed for {host}: {error}"
-            ))
-        })?
-        .collect();
+    let addrs: Vec<_> = if let Some(ip) = host_ip {
+        vec![SocketAddr::new(ip, port)]
+    } else {
+        lookup_host((hostname, port))
+            .await
+            .map_err(|error| {
+                crate::error::TlsError::Other(format!(
+                    "Webhook DNS resolution failed for {hostname}: {error}"
+                ))
+            })?
+            .collect()
+    };
     if addrs.is_empty() {
         return Err(crate::error::TlsError::ConfigError {
             message: format!("Webhook DNS resolution returned no addresses for {host}"),
@@ -112,8 +120,10 @@ pub(crate) async fn validated_webhook_target(
     let mut client_builder = reqwest::Client::builder()
         .timeout(timeout)
         .redirect(reqwest::redirect::Policy::none());
-    for addr in addrs {
-        client_builder = client_builder.resolve(host, addr);
+    if host_ip.is_none() {
+        for addr in addrs {
+            client_builder = client_builder.resolve(host, addr);
+        }
     }
 
     Ok(ValidatedWebhookTarget {
@@ -430,6 +440,26 @@ mod tests_extra {
         matches!(alert.alert_type, AlertType::ExpiryWarning { .. });
     }
 
+    #[test]
+    fn test_expiry_warning_message_for_today_and_expired_certificates() {
+        let details = || AlertDetails {
+            certificate_serial: None,
+            certificate_issuer: None,
+            certificate_expiry: None,
+            previous_serial: None,
+            scan_time: Utc::now(),
+        };
+
+        let today = Alert::expiry_warning("example.com".to_string(), 0, details());
+        assert_eq!(today.message, "Certificate for example.com expires today");
+
+        let expired = Alert::expiry_warning("example.com".to_string(), -3, details());
+        assert_eq!(
+            expired.message,
+            "Certificate for example.com expired 3 days ago"
+        );
+    }
+
     #[tokio::test]
     async fn test_validated_webhook_target_rejects_private_ip_literal() {
         let err = match validated_webhook_target(
@@ -439,6 +469,21 @@ mod tests_extra {
         .await
         {
             Ok(_) => panic!("private IP literal should fail"),
+            Err(err) => err,
+        };
+
+        assert!(err.to_string().contains("private/internal IP literal"));
+    }
+
+    #[tokio::test]
+    async fn test_validated_webhook_target_rejects_private_ipv6_literal() {
+        let err = match validated_webhook_target(
+            "https://[fd00::1]/alerts",
+            std::time::Duration::from_secs(1),
+        )
+        .await
+        {
+            Ok(_) => panic!("private IPv6 literal should fail"),
             Err(err) => err,
         };
 
@@ -488,6 +533,19 @@ mod tests_extra {
         };
 
         assert!(err.to_string().contains("private/local hosts"));
+    }
+
+    #[tokio::test]
+    async fn test_validated_webhook_target_accepts_loopback_ipv6_without_network_access() {
+        let target = validated_webhook_target(
+            "http://[::1]:4318/alerts",
+            std::time::Duration::from_secs(1),
+        )
+        .await
+        .expect("IPv6 loopback is permitted for local webhook tests");
+
+        assert_eq!(target.url.host_str(), Some("[::1]"));
+        assert_eq!(target.url.path(), "/alerts");
     }
 
     #[test]
@@ -988,6 +1046,14 @@ mod tests {
     #[test]
     fn test_alert_manager_new() {
         let manager = AlertManager::new(24).expect("valid dedup window");
+        assert_eq!(manager.channel_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn alert_manager_from_default_config_has_no_channels() {
+        let manager = AlertManager::from_config(&MonitorConfig::default())
+            .await
+            .expect("default monitor config is valid");
         assert_eq!(manager.channel_count(), 0);
     }
 
