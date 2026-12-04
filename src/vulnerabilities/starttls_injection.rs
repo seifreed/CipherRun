@@ -102,52 +102,31 @@ impl StarttlsInjectionTester {
         // Test SMTP injection (standard ports plus the dedicated lab port).
         if matches!(self.target.port, 25 | 587 | 25252) {
             tested_standard_port = true;
-            match self.test_smtp_injection_status().await {
-                Ok(status) => result_analysis::record_probe_status(
-                    &mut result,
-                    StarttlsInjectionProtocol::Smtp,
-                    status,
-                ),
-                Err(e) => result_analysis::record_probe_error(
-                    &mut result,
-                    StarttlsInjectionProtocol::Smtp,
-                    &e,
-                ),
-            }
+            record_probe_result(
+                &mut result,
+                StarttlsInjectionProtocol::Smtp,
+                self.test_smtp_injection_status().await,
+            );
         }
 
         // Test IMAP injection (standard port plus the dedicated lab port).
         if matches!(self.target.port, 143 | 21432) {
             tested_standard_port = true;
-            match self.test_imap_injection_status().await {
-                Ok(status) => result_analysis::record_probe_status(
-                    &mut result,
-                    StarttlsInjectionProtocol::Imap,
-                    status,
-                ),
-                Err(e) => result_analysis::record_probe_error(
-                    &mut result,
-                    StarttlsInjectionProtocol::Imap,
-                    &e,
-                ),
-            }
+            record_probe_result(
+                &mut result,
+                StarttlsInjectionProtocol::Imap,
+                self.test_imap_injection_status().await,
+            );
         }
 
         // Test POP3 injection (standard port plus the dedicated lab port).
         if matches!(self.target.port, 110 | 21110) {
             tested_standard_port = true;
-            match self.test_pop3_injection_status().await {
-                Ok(status) => result_analysis::record_probe_status(
-                    &mut result,
-                    StarttlsInjectionProtocol::Pop3,
-                    status,
-                ),
-                Err(e) => result_analysis::record_probe_error(
-                    &mut result,
-                    StarttlsInjectionProtocol::Pop3,
-                    &e,
-                ),
-            }
+            record_probe_result(
+                &mut result,
+                StarttlsInjectionProtocol::Pop3,
+                self.test_pop3_injection_status().await,
+            );
         }
 
         // If not a recognized STARTTLS port, mark as not applicable.
@@ -156,6 +135,17 @@ impl StarttlsInjectionTester {
         }
 
         Ok(result)
+    }
+}
+
+fn record_probe_result(
+    result: &mut StarttlsInjectionResult,
+    protocol: StarttlsInjectionProtocol,
+    status: Result<StarttlsInjectionStatus>,
+) {
+    match status {
+        Ok(status) => result_analysis::record_probe_status(result, protocol, status),
+        Err(error) => result_analysis::record_probe_error(result, protocol, &error),
     }
 }
 
@@ -691,6 +681,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_all_standard_protocols_report_missing_socket_addresses() {
+        for (port, protocol) in [(25, "SMTP"), (143, "IMAP"), (110, "POP3")] {
+            let tester = StarttlsInjectionTester::new(Target {
+                hostname: "localhost".to_string(),
+                port,
+                ip_addresses: Vec::new(),
+            });
+
+            let result = tester.test_all().await.expect("test_all returns a result");
+            assert!(!result.vulnerable);
+            assert!(result.inconclusive);
+            assert_eq!(result.details.len(), 1);
+            assert!(result.details[0].contains(&format!("{protocol} test error")));
+        }
+    }
+
+    #[tokio::test]
     async fn test_smtp_injection_inactive_target_is_inconclusive() {
         let tester = loopback_tester(inactive_loopback_port().await);
 
@@ -738,5 +745,40 @@ mod tests {
                 .iter()
                 .any(|detail| detail.contains("not a standard STARTTLS port"))
         );
+    }
+
+    #[test]
+    fn test_probe_result_records_each_status_and_errors() {
+        let mut result = result_analysis::empty_result();
+        for (protocol, status) in [
+            (
+                StarttlsInjectionProtocol::Smtp,
+                StarttlsInjectionStatus::Vulnerable,
+            ),
+            (
+                StarttlsInjectionProtocol::Imap,
+                StarttlsInjectionStatus::NotVulnerable,
+            ),
+            (
+                StarttlsInjectionProtocol::Pop3,
+                StarttlsInjectionStatus::Inconclusive,
+            ),
+        ] {
+            record_probe_result(&mut result, protocol, Ok(status));
+        }
+        record_probe_result(
+            &mut result,
+            StarttlsInjectionProtocol::Smtp,
+            Err(crate::TlsError::NoSocketAddresses),
+        );
+
+        assert!(result.vulnerable);
+        assert!(result.smtp_vulnerable);
+        assert!(result.inconclusive);
+        assert_eq!(result.details.len(), 4);
+        assert!(result.details[0].contains("SMTP STARTTLS injection detected"));
+        assert!(result.details[1].contains("IMAP STARTTLS injection not detected"));
+        assert!(result.details[2].contains("POP3 STARTTLS injection test inconclusive"));
+        assert!(result.details[3].contains("SMTP test error"));
     }
 }
