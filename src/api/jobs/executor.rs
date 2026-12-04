@@ -347,13 +347,8 @@ impl ScanExecutor {
                         }
                         Err(error) => {
                             if !status_check_failure_reported {
-                                warn!(
-                                    event_name = "scan_job.status_check.failed",
-                                    job_id = %job.id,
-                                    error_type = "queue",
-                                    error_code = error.observability_code(),
-                                    "Failed to poll scan job status"
-                                );
+                                #[rustfmt::skip]
+                                warn!(event_name = "scan_job.status_check.failed", job_id = %job.id, error_type = "queue", error_code = error.observability_code(), "Failed to poll scan job status");
                                 status_check_failure_reported = true;
                             }
                             None
@@ -601,11 +596,8 @@ impl ScanExecutor {
                 webhook_allowed = false;
                 job.mark_cancelled();
                 terminal_progress = Some(ProgressMessage::cancelled(&job.id, job.progress));
-                tracing::info!(
-                    event_name = "scan_job.cancelled",
-                    job_id = %job.id,
-                    "Preserving cancelled job status"
-                );
+                #[rustfmt::skip]
+                tracing::info!(event_name = "scan_job.cancelled", job_id = %job.id, "Preserving cancelled job status");
             }
             Err(error) => {
                 final_status_persisted = false;
@@ -639,36 +631,18 @@ impl ScanExecutor {
             })
             .unwrap_or_default();
         match &job.status {
-            ScanStatus::Failed => info!(
-                event_name = "scan_job.finished",
-                job_id = %job.id,
-                duration_ms,
-                error_code = outcome_error_code,
-                outcome = if final_status_persisted {
-                    "failed"
-                } else {
-                    "persistence_failed"
-                },
-                "Scan job finished"
-            ),
-            ScanStatus::Cancelled => info!(
-                event_name = "scan_job.finished",
-                job_id = %job.id,
-                duration_ms,
-                outcome = "cancelled",
-                "Scan job finished"
-            ),
-            _ => info!(
-                event_name = "scan_job.finished",
-                job_id = %job.id,
-                duration_ms,
-                outcome = if final_status_persisted {
-                    "complete"
-                } else {
-                    "persistence_failed"
-                },
-                "Scan job finished"
-            ),
+            ScanStatus::Failed => {
+                #[rustfmt::skip]
+                info!(event_name = "scan_job.finished", job_id = %job.id, duration_ms, error_code = outcome_error_code, outcome = if final_status_persisted { "failed" } else { "persistence_failed" }, "Scan job finished");
+            }
+            ScanStatus::Cancelled => {
+                #[rustfmt::skip]
+                info!(event_name = "scan_job.finished", job_id = %job.id, duration_ms, outcome = "cancelled", "Scan job finished");
+            }
+            _ => {
+                #[rustfmt::skip]
+                info!(event_name = "scan_job.finished", job_id = %job.id, duration_ms, outcome = if final_status_persisted { "complete" } else { "persistence_failed" }, "Scan job finished");
+            }
         }
     }
 
@@ -757,13 +731,8 @@ impl ScanExecutor {
         let mut snapshot = job.clone();
         snapshot.update_progress(progress, stage.to_string());
         if let Err(error) = queue.update_job_preserving_cancelled(&snapshot).await {
-            error!(
-                event_name = "scan_job.progress.persist_failed",
-                job_id = %job.id,
-                error_type = "queue",
-                error_code = error.observability_code(),
-                "Failed to persist running progress"
-            );
+            #[rustfmt::skip]
+            error!(event_name = "scan_job.progress.persist_failed", job_id = %job.id, error_type = "queue", error_code = error.observability_code(), "Failed to persist running progress");
         }
     }
 
@@ -805,13 +774,8 @@ impl ScanExecutor {
         match queue.update_job_preserving_cancelled(job).await {
             Ok(updated) => updated,
             Err(error) => {
-                error!(
-                    event_name = "scan_job.progress.persist_failed",
-                    job_id = %job.id,
-                    error_type = "queue",
-                    error_code = error.observability_code(),
-                    "Failed to persist scan progress"
-                );
+                #[rustfmt::skip]
+                error!(event_name = "scan_job.progress.persist_failed", job_id = %job.id, error_type = "queue", error_code = error.observability_code(), "Failed to persist scan progress");
                 true
             }
         }
@@ -878,14 +842,8 @@ impl ScanExecutor {
 
             match response {
                 Ok(response) if response.status().is_success() => {
-                    info!(
-                        event_name = "scan_job.webhook.delivered",
-                        job_id = %job.id,
-                        attempt,
-                        duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-                        outcome = "delivered",
-                        "Delivered scan webhook"
-                    );
+                    #[rustfmt::skip]
+                    info!(event_name = "scan_job.webhook.delivered", job_id = %job.id, attempt, duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX), outcome = "delivered", "Delivered scan webhook");
                     return Ok(());
                 }
                 Ok(response)
@@ -900,21 +858,15 @@ impl ScanExecutor {
                         ),
                     });
                 }
-                Ok(response) => warn!(
-                    event_name = "scan_job.webhook.retry",
-                    job_id = %job.id,
-                    attempt,
-                    status = response.status().as_u16(),
-                    "Scan webhook returned retryable status"
-                ),
+                Ok(response) => {
+                    #[rustfmt::skip]
+                    warn!(event_name = "scan_job.webhook.retry", job_id = %job.id, attempt, status = response.status().as_u16(), "Scan webhook returned retryable status");
+                }
                 Err(error) if attempt == max_attempts => return Err(error.into()),
-                Err(_) => warn!(
-                    event_name = "scan_job.webhook.retry",
-                    job_id = %job.id,
-                    attempt,
-                    error_type = "transport",
-                    "Scan webhook transport failed"
-                ),
+                Err(_) => {
+                    #[rustfmt::skip]
+                    warn!(event_name = "scan_job.webhook.retry", job_id = %job.id, attempt, error_type = "transport", "Scan webhook transport failed");
+                }
             }
 
             let multiplier = 1u32
@@ -928,10 +880,8 @@ impl ScanExecutor {
 
     /// Shutdown the executor gracefully
     pub async fn shutdown(&self) -> Result<()> {
-        info!(
-            event_name = "scan_executor.shutdown_requested",
-            "Initiating executor shutdown"
-        );
+        #[rustfmt::skip]
+        info!(event_name = "scan_executor.shutdown_requested", "Initiating executor shutdown");
         self.shutdown_tx
             .send(true)
             .map_err(|e| TlsError::Other(format!("Failed to send shutdown signal: {e}")))?;
@@ -940,15 +890,8 @@ impl ScanExecutor {
 }
 
 fn log_scan_job_webhook_failed(job_id: &str, error: &TlsError, duration: Duration) {
-    warn!(
-        event_name = "scan_job.webhook.failed",
-        job_id,
-        error_type = "webhook",
-        error_code = error.observability_code(),
-        duration_ms = u64::try_from(duration.as_millis()).unwrap_or(u64::MAX),
-        outcome = "failed",
-        "Failed to deliver scan webhook"
-    );
+    #[rustfmt::skip]
+    warn!(event_name = "scan_job.webhook.failed", job_id, error_type = "webhook", error_code = error.observability_code(), duration_ms = u64::try_from(duration.as_millis()).unwrap_or(u64::MAX), outcome = "failed", "Failed to deliver scan webhook");
 }
 
 fn webhook_signature(secret: &[u8], timestamp: &str, payload: &[u8]) -> String {
@@ -979,17 +922,8 @@ fn scan_task_join_error_code(error: &tokio::task::JoinError) -> &'static str {
 }
 
 fn log_scan_job_task_join_failed(error: &tokio::task::JoinError) {
-    error!(
-        event_name = "scan_job.task.join_failed",
-        error_type = if error.is_panic() {
-            "panic"
-        } else {
-            "cancelled"
-        },
-        error_code = scan_task_join_error_code(error),
-        outcome = "failed",
-        "Scan job task failed"
-    );
+    #[rustfmt::skip]
+    error!(event_name = "scan_job.task.join_failed", error_type = if error.is_panic() { "panic" } else { "cancelled" }, error_code = scan_task_join_error_code(error), outcome = "failed", "Scan job task failed");
 }
 
 async fn get_job_for_status_check(
@@ -1000,15 +934,8 @@ async fn get_job_for_status_check(
     match queue.get_job(job_id).await {
         Ok(job) => job,
         Err(error) => {
-            warn!(
-                event_name = "scan_job.status_check.failed",
-                operation,
-                job_id,
-                error_type = "queue",
-                error_code = error.observability_code(),
-                outcome = "continue_without_status",
-                "Failed to read scan job status during finalization"
-            );
+            #[rustfmt::skip]
+            warn!(event_name = "scan_job.status_check.failed", operation, job_id, error_type = "queue", error_code = error.observability_code(), outcome = "continue_without_status", "Failed to read scan job status during finalization");
             None
         }
     }
