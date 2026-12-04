@@ -213,6 +213,29 @@ mod tests {
     }
 
     #[test]
+    fn empty_lists_and_patterns_keep_their_documented_defaults() {
+        let rule = base_rule("ProtocolVersion");
+
+        assert!(!rule.is_allowed("TLS 1.3"));
+        assert!(!rule.is_denied("SSLv3"));
+        assert!(rule.matches_allowed_pattern("TLS 1.3"));
+        assert!(!rule.matches_denied_pattern("SSLv3"));
+        assert!(!rule.matches_preferred_pattern("TLS 1.3"));
+    }
+
+    #[test]
+    fn list_matching_trims_values_and_ignores_ascii_case() {
+        let rule = Rule {
+            allowed: vec![" TLS 1.2 ".to_string()],
+            denied: vec![" SSLv3 ".to_string()],
+            ..base_rule("ProtocolVersion")
+        };
+
+        assert!(rule.is_allowed("tls 1.2"));
+        assert!(rule.is_denied("sslv3"));
+    }
+
+    #[test]
     fn test_rule_denied_list() {
         let rule = Rule {
             denied: vec!["SSLv2".to_string(), "SSLv3".to_string()],
