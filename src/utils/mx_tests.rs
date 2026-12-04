@@ -11,6 +11,17 @@ use crate::{
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
+#[cfg(unix)]
+fn write_mx_command(directory: &std::path::Path, name: &str, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let path = directory.join(name);
+    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    let mut permissions = std::fs::metadata(&path).unwrap().permissions();
+    permissions.set_mode(0o755);
+    std::fs::set_permissions(path, permissions).unwrap();
+}
+
 struct CapturedLog(Arc<Mutex<Vec<u8>>>);
 
 struct CapturedLogWriter(Arc<Mutex<Vec<u8>>>);
@@ -112,6 +123,61 @@ fn mx_scan_failure_events_include_outcome_and_redact_host_and_error() {
 #[test]
 fn test_mx_record_creation() {
     assert_mx_records(&[mx(10, "mx.example.com")], &[(10, "mx.example.com")]);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn default_mx_resolver_uses_dig_fallback_and_reports_missing_commands() {
+    const CHILD_MODE: &str = "CIPHERRUN_MX_RESOLVER_TEST_CHILD";
+    if let Ok(mode) = std::env::var(CHILD_MODE) {
+        let result = MxTester::new("example.com".to_string())
+            .query_mx_records()
+            .await;
+        match mode.as_str() {
+            "dig" => assert_mx_records(&result.unwrap(), &[(10, "mx.example.com")]),
+            "fallback" => assert_mx_records(&result.unwrap(), &[(20, "mx.example.org")]),
+            "empty" | "missing" => assert!(result.is_err()),
+            _ => panic!("unknown MX resolver fixture mode"),
+        }
+        return;
+    }
+
+    let current_exe = std::env::current_exe().unwrap();
+    let scenarios = [
+        ("dig", Some("printf '10 mx.example.com.\\n'"), None),
+        (
+            "fallback",
+            Some("exit 1"),
+            Some("printf 'example.com mail exchanger = 20 mx.example.org.\\n'"),
+        ),
+        ("empty", Some("printf '; no MX records\\n'"), None),
+        ("missing", Some("exit 1"), None),
+    ];
+
+    for (mode, dig_script, nslookup_script) in scenarios {
+        let directory = tempfile::tempdir().unwrap();
+        if let Some(script) = dig_script {
+            write_mx_command(directory.path(), "dig", script);
+        }
+        if let Some(script) = nslookup_script {
+            write_mx_command(directory.path(), "nslookup", script);
+        }
+        let output = std::process::Command::new(&current_exe)
+            .args([
+                "--exact",
+                "utils::mx::tests::default_mx_resolver_uses_dig_fallback_and_reports_missing_commands",
+                "--nocapture",
+            ])
+            .env(CHILD_MODE, mode)
+            .env("PATH", directory.path())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "MX fixture {mode} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 }
 
 #[tokio::test]

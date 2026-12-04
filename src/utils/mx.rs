@@ -49,15 +49,8 @@ impl MxTester {
         let started = Instant::now();
         let result = self.query_mx_records_inner(started).await;
         if let Err(error) = &result {
-            warn!(
-                event_name = "dns.mx.lookup.failed",
-                operation = "query_mx_records",
-                duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-                error_type = "mx_lookup",
-                error_code = error.observability_code(),
-                outcome = "failed",
-                "MX record lookup failed"
-            );
+            #[rustfmt::skip]
+            warn!(event_name = "dns.mx.lookup.failed", operation = "query_mx_records", duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX), error_type = "mx_lookup", error_code = error.observability_code(), outcome = "failed", "MX record lookup failed");
         }
         result
     }
@@ -69,11 +62,8 @@ impl MxTester {
             }
         })?;
 
-        debug!(
-            event_name = "dns.mx.lookup.started",
-            operation = "query_mx_records",
-            "Starting MX record lookup"
-        );
+        #[rustfmt::skip]
+        debug!(event_name = "dns.mx.lookup.started", operation = "query_mx_records", "Starting MX record lookup");
 
         let (mx_records, resolver) = if self.resolvers.is_empty() {
             // Use dig or nslookup to get MX records
@@ -90,13 +80,8 @@ impl MxTester {
                     Ok(_) => "nonzero_exit",
                     Err(_) => "command_unavailable",
                 };
-                tracing::debug!(
-                    event_name = "dns.mx.lookup.fallback",
-                    from_resolver = "dig",
-                    to_resolver = "nslookup",
-                    reason_code,
-                    "Falling back to alternate MX resolver"
-                );
+                #[rustfmt::skip]
+                tracing::debug!(event_name = "dns.mx.lookup.fallback", from_resolver = "dig", to_resolver = "nslookup", reason_code, "Falling back to alternate MX resolver");
                 // Fallback to nslookup if dig is not available
                 let output = Command::new("nslookup")
                     .args(["-type=MX", &self.domain])
@@ -118,14 +103,8 @@ impl MxTester {
         };
 
         if mx_records.is_empty() {
-            tracing::debug!(
-                event_name = "dns.mx.lookup.completed",
-                resolver,
-                duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-                record_count = 0,
-                outcome = "no_records",
-                "MX lookup completed without records"
-            );
+            #[rustfmt::skip]
+            tracing::debug!(event_name = "dns.mx.lookup.completed", resolver, duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX), record_count = 0, outcome = "no_records", "MX lookup completed without records");
             return Err(crate::error::TlsError::Other(format!(
                 "No MX records found for domain: {}",
                 self.domain
@@ -136,14 +115,8 @@ impl MxTester {
         let mut sorted_records = mx_records;
         sorted_records.sort_by_key(|r| r.priority);
 
-        tracing::debug!(
-            event_name = "dns.mx.lookup.completed",
-            resolver,
-            duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-            record_count = sorted_records.len(),
-            outcome = "success",
-            "MX lookup completed"
-        );
+        #[rustfmt::skip]
+        tracing::debug!(event_name = "dns.mx.lookup.completed", resolver, duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX), record_count = sorted_records.len(), outcome = "success", "MX lookup completed");
 
         Ok(sorted_records)
     }
@@ -237,14 +210,8 @@ impl MxTester {
         let started = Instant::now();
         let mx_records = self.query_mx_records().await?;
 
-        info!(
-            event_name = "dns.mx.scan.started",
-            operation = "scan_all_mx",
-            record_count = mx_records.len(),
-            parallel,
-            max_parallel = max_parallel.max(1),
-            "Starting MX server scans"
-        );
+        #[rustfmt::skip]
+        info!(event_name = "dns.mx.scan.started", operation = "scan_all_mx", record_count = mx_records.len(), parallel, max_parallel = max_parallel.max(1), "Starting MX server scans");
 
         let results = if parallel {
             self.scan_all_mx_parallel(&mx_records, base_request, max_parallel.max(1))
@@ -271,14 +238,8 @@ impl MxTester {
         let mut results = Vec::new();
 
         for (idx, record) in mx_records.iter().enumerate() {
-            debug!(
-                event_name = "dns.mx.server_scan.started",
-                operation = "scan_mx_record",
-                scan_index = idx + 1,
-                total_records = mx_records.len(),
-                priority = record.priority,
-                "Starting MX server scan"
-            );
+            #[rustfmt::skip]
+            debug!(event_name = "dns.mx.server_scan.started", operation = "scan_mx_record", scan_index = idx + 1, total_records = mx_records.len(), priority = record.priority, "Starting MX server scan");
 
             let started = Instant::now();
             let result = Self::scan_mx_record(base_request, record).await;
@@ -308,14 +269,8 @@ impl MxTester {
                 let request = base_request.clone();
                 async move {
                     let started = Instant::now();
-                    debug!(
-                        event_name = "dns.mx.server_scan.started",
-                        operation = "scan_mx_record",
-                        scan_index = idx + 1,
-                        total_records,
-                        priority = record.priority,
-                        "Starting MX server scan"
-                    );
+                    #[rustfmt::skip]
+                    debug!(event_name = "dns.mx.server_scan.started", operation = "scan_mx_record", scan_index = idx + 1, total_records, priority = record.priority, "Starting MX server scan");
                     let result = Self::scan_mx_record(&request, &record).await;
                     log_mx_server_scan(
                         idx + 1,
@@ -674,57 +629,25 @@ fn log_mx_server_scan(
 ) {
     let duration_ms = u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
     match result {
-        Ok(_) => info!(
-            event_name = "dns.mx.server_scan.completed",
-            operation = "scan_mx_record",
-            scan_index,
-            total_records,
-            priority,
-            duration_ms,
-            outcome = "success",
-            "MX server scan completed"
-        ),
-        Err(error) => warn!(
-            event_name = "dns.mx.server_scan.failed",
-            operation = "scan_mx_record",
-            scan_index,
-            total_records,
-            priority,
-            duration_ms,
-            error_type = "scan",
-            error_code = error.observability_code(),
-            outcome = "failed",
-            "MX server scan failed"
-        ),
+        Ok(_) => {
+            #[rustfmt::skip]
+            info!(event_name = "dns.mx.server_scan.completed", operation = "scan_mx_record", scan_index, total_records, priority, duration_ms, outcome = "success", "MX server scan completed");
+        }
+        Err(error) => {
+            #[rustfmt::skip]
+            warn!(event_name = "dns.mx.server_scan.failed", operation = "scan_mx_record", scan_index, total_records, priority, duration_ms, error_type = "scan", error_code = error.observability_code(), outcome = "failed", "MX server scan failed");
+        }
     }
 }
 
 fn log_mx_scan_summary(total_records: usize, successful_scans: usize, duration_ms: u64) {
     let failed_scans = total_records.saturating_sub(successful_scans);
     if failed_scans == 0 {
-        info!(
-            event_name = "dns.mx.scan.completed",
-            operation = "scan_all_mx",
-            total_records,
-            successful_scans,
-            failed_scans,
-            duration_ms,
-            outcome = "success",
-            "MX scan completed"
-        );
+        #[rustfmt::skip]
+        info!(event_name = "dns.mx.scan.completed", operation = "scan_all_mx", total_records, successful_scans, failed_scans, duration_ms, outcome = "success", "MX scan completed");
     } else {
-        warn!(
-            event_name = "dns.mx.scan.completed",
-            operation = "scan_all_mx",
-            total_records,
-            successful_scans,
-            failed_scans,
-            duration_ms,
-            error_type = "partial_scan",
-            error_code = "mx_server_scan_failed",
-            outcome = "partial_failure",
-            "MX scan completed with server failures"
-        );
+        #[rustfmt::skip]
+        warn!(event_name = "dns.mx.scan.completed", operation = "scan_all_mx", total_records, successful_scans, failed_scans, duration_ms, error_type = "partial_scan", error_code = "mx_server_scan_failed", outcome = "partial_failure", "MX scan completed with server failures");
     }
 }
 
