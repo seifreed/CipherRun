@@ -614,6 +614,10 @@ mod tests {
             assert!(error.to_string().contains("Invalid migration filename"));
         }
 
+        let initialized = tempfile::tempdir().expect("migration directory should be created");
+        run_sqlite_migrations_manual(sqlite_pool, initialized.path())
+            .await
+            .expect("migration tracking table should be initialized");
         sqlx::query(
             "CREATE TRIGGER reject_migration_record BEFORE INSERT ON _sqlx_migrations BEGIN SELECT RAISE(FAIL, 'fixture rejection'); END",
         )
