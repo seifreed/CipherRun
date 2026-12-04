@@ -494,12 +494,22 @@ mod tests {
         for (message, expected) in [
             ("Connection timed out", true),
             ("Connection reset by peer", true),
+            ("Connection reset", true),
+            ("deadline exceeded", true),
+            ("Connection aborted", true),
+            ("broken pipe", true),
             ("Network unreachable", true),
+            ("Host unreachable", true),
+            ("temporary failure", true),
+            ("try again", true),
             ("Connection refused", false),
             ("Failed to lookup host", false),
             ("Unknown error", false),
             ("Permission denied", false),
             ("invalid dns name", false),
+            ("No such host", false),
+            ("Address not available", false),
+            ("timeout during failed to lookup", false),
         ] {
             assert_eq!(
                 is_retriable(&TlsError::Other(message.to_string())),
