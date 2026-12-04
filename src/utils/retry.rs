@@ -173,14 +173,8 @@ where
         match operation().await {
             Ok(result) => {
                 if retries > 0 {
-                    tracing::debug!(
-                        event_name = "retry.recovered",
-                        retry_count = retries,
-                        duration_ms =
-                            u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-                        outcome = "success",
-                        "Operation recovered after retries"
-                    );
+                    #[rustfmt::skip]
+                    tracing::debug!(event_name = "retry.recovered", retry_count = retries, duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX), outcome = "success", "Operation recovered after retries");
                 }
                 if let Some(adaptive) = &config.adaptive {
                     adaptive.on_success();
@@ -190,14 +184,8 @@ where
             Err(e) => {
                 // Check if we should retry this error
                 if !is_retriable(&e) {
-                    tracing::debug!(
-                        event_name = "retry.skipped",
-                        attempts = retries,
-                        reason = "non_retriable",
-                        error_type = "TlsError",
-                        error_code = e.observability_code(),
-                        "Retry skipped"
-                    );
+                    #[rustfmt::skip]
+                    tracing::debug!(event_name = "retry.skipped", attempts = retries, reason = "non_retriable", error_type = "TlsError", error_code = e.observability_code(), "Retry skipped");
                     if let Some(adaptive) = &config.adaptive {
                         adaptive.on_non_retryable_error();
                     }
@@ -206,29 +194,15 @@ where
 
                 // Check if we've exhausted retries
                 if retries >= config.max_retries {
-                    tracing::debug!(
-                        event_name = "retry.exhausted",
-                        attempts = retries,
-                        max_attempts = config.max_retries,
-                        error_type = "TlsError",
-                        error_code = e.observability_code(),
-                        "Retry attempts exhausted"
-                    );
+                    #[rustfmt::skip]
+                    tracing::debug!(event_name = "retry.exhausted", attempts = retries, max_attempts = config.max_retries, error_type = "TlsError", error_code = e.observability_code(), "Retry attempts exhausted");
                     return Err(e);
                 }
 
                 // Log retry attempt
                 retries += 1;
-                tracing::warn!(
-                    event_name = "retry.attempt",
-                    attempt = retries,
-                    max_retries = config.max_retries,
-                    backoff_ms = u64::try_from(backoff.as_millis()).unwrap_or(u64::MAX),
-                    error_type = "TlsError",
-                    error_code = e.observability_code(),
-                    outcome = "retrying",
-                    "Retrying transient operation"
-                );
+                #[rustfmt::skip]
+                tracing::warn!(event_name = "retry.attempt", attempt = retries, max_retries = config.max_retries, backoff_ms = u64::try_from(backoff.as_millis()).unwrap_or(u64::MAX), error_type = "TlsError", error_code = e.observability_code(), outcome = "retrying", "Retrying transient operation");
 
                 if let Some(adaptive) = &config.adaptive {
                     if is_timeout_error(&e) {
@@ -692,10 +666,26 @@ mod tests {
                 Ok::<_, TlsError>(())
             }
         })
-        .with_subscriber(dispatch)
+        .with_subscriber(dispatch.clone())
         .await;
 
         assert!(result.is_ok());
+        let skipped = retry_with_backoff(&config, || async {
+            Err::<(), _>(TlsError::Other("Connection refused".to_string()))
+        })
+        .with_subscriber(dispatch.clone())
+        .await;
+        assert!(skipped.is_err());
+
+        let exhausted_config =
+            RetryConfig::new(0, Duration::from_millis(1), Duration::from_millis(1));
+        let exhausted = retry_with_backoff(&exhausted_config, || async {
+            Err::<(), _>(TlsError::Other("timeout".to_string()))
+        })
+        .with_subscriber(dispatch)
+        .await;
+        assert!(exhausted.is_err());
+
         let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
         let events = output
             .lines()
@@ -716,6 +706,15 @@ mod tests {
             .expect("recovery event");
         assert_eq!(recovered["fields"]["retry_count"], 1);
         assert!(recovered["fields"]["duration_ms"].is_number());
+        for event_name in ["retry.skipped", "retry.exhausted"] {
+            assert!(
+                events.iter().any(|event| {
+                    event["fields"]["event_name"] == event_name
+                        && event["fields"]["error_code"] == "other"
+                }),
+                "{event_name} event missing; output: {output}"
+            );
+        }
         assert!(!output.contains("private.example"));
         assert!(!output.contains("do-not-log"));
     }
