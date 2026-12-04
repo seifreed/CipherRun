@@ -332,6 +332,12 @@ mod tests {
     fn test_policy_result_has_violations() {
         let result = PolicyResult::new(test_policy("test"), Vec::new());
         assert!(!result.has_violations());
+        let terminal = result
+            .format("terminal")
+            .expect("a passing empty policy result should render");
+        assert!(terminal.contains("Result: PASS"));
+        assert!(terminal.contains("Exceptions Applied"));
+        assert!(terminal.contains("None"));
     }
 
     #[test]
