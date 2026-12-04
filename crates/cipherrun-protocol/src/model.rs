@@ -103,12 +103,10 @@ impl From<u16> for Protocol {
             0x0304 => Protocol::TLS13,
             0x0305 => Protocol::QUIC,
             _ => {
-                tracing::warn!(
-                    event_name = "protocol.version.unknown",
-                    protocol_version = value,
-                    fallback = "tls1.2",
-                    "Unknown protocol version; using fallback"
-                );
+                let event_name = "protocol.version.unknown";
+                let fallback = "tls1.2";
+                let message = "Unknown protocol version; using fallback";
+                tracing::warn!(event_name, protocol_version = value, fallback, message);
                 Protocol::TLS12
             }
         }
