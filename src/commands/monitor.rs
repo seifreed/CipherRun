@@ -168,6 +168,11 @@ mod tests {
         assert!(!message.contains("injected=true"));
     }
 
+    #[test]
+    fn alert_test_message_reports_success() {
+        assert_eq!(alert_test_message(&Ok(())), "Success");
+    }
+
     #[tokio::test]
     async fn test_monitor_command_noop_without_flags() {
         let args = Args::default();
@@ -206,6 +211,24 @@ mod tests {
         command.add_single_domain(&daemon, 600).await.unwrap();
 
         assert_eq!(daemon.stats().await.total_domains, 2);
+    }
+
+    #[tokio::test]
+    async fn domain_sources_propagate_file_and_input_errors() {
+        let daemon = crate::monitor::MonitorDaemon::new(crate::monitor::MonitorConfig::default())
+            .await
+            .expect("default monitor config should initialize");
+
+        let mut args = Args::default();
+        args.monitoring.domains_file = Some(std::path::PathBuf::from("missing-domains.txt"));
+        let command = MonitorCommand::new(args);
+        assert!(command.load_domains_from_file(&daemon).await.is_err());
+
+        let mut args = Args::default();
+        args.monitoring.domain = Some("invalid host".to_string());
+        let command = MonitorCommand::new(args);
+        assert!(command.add_single_domain(&daemon, 600).await.is_err());
+        assert_eq!(daemon.stats().await.total_domains, 0);
     }
 
     #[test]
