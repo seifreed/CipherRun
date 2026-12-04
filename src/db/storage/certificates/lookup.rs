@@ -19,7 +19,7 @@ impl CipherRunDatabase {
 
         self.pool
             .fetch_optional_id(
-                &select_query,
+                sqlx::AssertSqlSafe(select_query),
                 Self::build_certificate_lookup_bindings(fingerprint),
             )
             .await

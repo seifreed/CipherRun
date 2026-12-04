@@ -578,10 +578,7 @@ substitute for an independent audit.
 cargo fmt --all --check
 cargo clippy --all-targets --all-features -- -D warnings
 cargo test
-# SQLx 0.8 retains rsa through its inactive optional MySQL driver in Cargo.lock.
-# The quality gate checks all enabled features before applying this exception.
-cargo tree --all-features --target all --locked -e features -i rsa -q
-cargo audit --ignore RUSTSEC-2023-0071
+cargo audit
 cargo deny check
 cargo +nightly udeps
 cargo +nightly llvm-cov --workspace --all-features --all-targets --locked --fail-under-lines 88.68 --summary-only
@@ -759,6 +756,11 @@ advisory for `chrono`, which has no safe upgrade and remains required by SQLx
 and the date/time API models. Reassess the exception by 2027-06-30; it does not
 ignore vulnerability advisories, and `cargo audit` still reports the maintenance
 warning.
+
+SQLx is pinned to 0.9.1, which removes vulnerable `rsa` 0.9 from the dependency
+lockfile; its optional MySQL driver uses patched `rsa` 0.10. SQLx 0.9.1 accepts
+the current `libsqlite3-sys` 0.39 dependency directly, so the former vendored
+SQLite driver and RSA advisory exception are no longer needed.
 
 Criterion benchmarks live in `benches/`, and `cargo-fuzz` targets plus seed corpora live in `fuzz/`.
 

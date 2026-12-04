@@ -61,7 +61,10 @@ impl DatabaseJobQueue {
         );
         match self.pool.as_ref() {
             DatabasePool::Sqlite(pool) => {
-                sqlx::query(&sqlite).execute(pool).await.map_err(db_error)?;
+                sqlx::query(sqlx::AssertSqlSafe(sqlite))
+                    .execute(pool)
+                    .await
+                    .map_err(db_error)?;
                 let columns = sqlx::query("PRAGMA table_info(cipherrun_jobs)")
                     .fetch_all(pool)
                     .await
@@ -83,33 +86,35 @@ impl DatabaseJobQueue {
                     .execute(pool)
                     .await
                     .map_err(db_error)?;
-                sqlx::query(&format!(
+                sqlx::query(sqlx::AssertSqlSafe(format!(
                     "CREATE UNIQUE INDEX IF NOT EXISTS idx_{TABLE}_idempotency \
                      ON {TABLE}(tenant_id, principal_id, idempotency_key)"
-                ))
+                )))
                 .execute(pool)
                 .await
                 .map_err(db_error)?;
             }
             DatabasePool::Postgres(pool) => {
-                sqlx::query(&postgres)
+                sqlx::query(sqlx::AssertSqlSafe(postgres))
                     .execute(pool)
                     .await
                     .map_err(db_error)?;
-                sqlx::query(&format!(
+                sqlx::query(sqlx::AssertSqlSafe(format!(
                     "ALTER TABLE {TABLE} ADD COLUMN IF NOT EXISTS tenant_id TEXT NOT NULL DEFAULT ''"
-                ))
+                )))
                 .execute(pool)
                 .await
                 .map_err(db_error)?;
-                sqlx::query(&format!("DROP INDEX IF EXISTS idx_{TABLE}_idempotency"))
-                    .execute(pool)
-                    .await
-                    .map_err(db_error)?;
-                sqlx::query(&format!(
+                sqlx::query(sqlx::AssertSqlSafe(format!(
+                    "DROP INDEX IF EXISTS idx_{TABLE}_idempotency"
+                )))
+                .execute(pool)
+                .await
+                .map_err(db_error)?;
+                sqlx::query(sqlx::AssertSqlSafe(format!(
                     "CREATE UNIQUE INDEX IF NOT EXISTS idx_{TABLE}_idempotency \
                      ON {TABLE}(tenant_id, principal_id, idempotency_key)"
-                ))
+                )))
                 .execute(pool)
                 .await
                 .map_err(db_error)?;
@@ -135,12 +140,12 @@ impl DatabaseJobQueue {
             placeholder(self.pool.as_ref(), 1)
         );
         let recovered_expired_leases = match self.pool.as_ref() {
-            DatabasePool::Sqlite(pool) => sqlx::query(&query)
+            DatabasePool::Sqlite(pool) => sqlx::query(sqlx::AssertSqlSafe(query))
                 .bind(now)
                 .execute(pool)
                 .await
                 .map(|result| result.rows_affected()),
-            DatabasePool::Postgres(pool) => sqlx::query(&query)
+            DatabasePool::Postgres(pool) => sqlx::query(sqlx::AssertSqlSafe(query))
                 .bind(now)
                 .execute(pool)
                 .await
@@ -150,7 +155,7 @@ impl DatabaseJobQueue {
 
         let query = format!("SELECT id, job_json FROM {TABLE} WHERE status = 'queued'");
         let rows: Vec<(String, String)> = match self.pool.as_ref() {
-            DatabasePool::Sqlite(pool) => sqlx::query(&query)
+            DatabasePool::Sqlite(pool) => sqlx::query(sqlx::AssertSqlSafe(query))
                 .fetch_all(pool)
                 .await
                 .map_err(db_error)?
@@ -162,7 +167,7 @@ impl DatabaseJobQueue {
                     ))
                 })
                 .collect::<Result<Vec<_>>>()?,
-            DatabasePool::Postgres(pool) => sqlx::query(&query)
+            DatabasePool::Postgres(pool) => sqlx::query(sqlx::AssertSqlSafe(query))
                 .fetch_all(pool)
                 .await
                 .map_err(db_error)?
@@ -191,14 +196,14 @@ impl DatabaseJobQueue {
             );
             let json = serde_json::to_string(&job)?;
             recovered_serialized_jobs += match self.pool.as_ref() {
-                DatabasePool::Sqlite(pool) => sqlx::query(&update)
+                DatabasePool::Sqlite(pool) => sqlx::query(sqlx::AssertSqlSafe(update))
                     .bind(json)
                     .bind(&id)
                     .execute(pool)
                     .await
                     .map(|result| result.rows_affected())
                     .map_err(db_error)?,
-                DatabasePool::Postgres(pool) => sqlx::query(&update)
+                DatabasePool::Postgres(pool) => sqlx::query(sqlx::AssertSqlSafe(update))
                     .bind(json)
                     .bind(&id)
                     .execute(pool)
@@ -233,8 +238,16 @@ impl DatabaseJobQueue {
     async fn active_count(&self) -> Result<i64> {
         let query = format!("SELECT COUNT(*) FROM {TABLE} WHERE status IN ('queued','running')");
         match self.pool.as_ref() {
-            DatabasePool::Sqlite(pool) => sqlx::query_scalar(&query).fetch_one(pool).await,
-            DatabasePool::Postgres(pool) => sqlx::query_scalar(&query).fetch_one(pool).await,
+            DatabasePool::Sqlite(pool) => {
+                sqlx::query_scalar(sqlx::AssertSqlSafe(query))
+                    .fetch_one(pool)
+                    .await
+            }
+            DatabasePool::Postgres(pool) => {
+                sqlx::query_scalar(sqlx::AssertSqlSafe(query))
+                    .fetch_one(pool)
+                    .await
+            }
         }
         .map_err(db_error)
     }
@@ -251,13 +264,13 @@ impl DatabaseJobQueue {
         );
         let json = match self.pool.as_ref() {
             DatabasePool::Sqlite(pool) => {
-                sqlx::query_scalar::<_, String>(&query)
+                sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(query))
                     .bind(id)
                     .fetch_optional(pool)
                     .await
             }
             DatabasePool::Postgres(pool) => {
-                sqlx::query_scalar::<_, String>(&query)
+                sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(query))
                     .bind(id)
                     .fetch_optional(pool)
                     .await
@@ -293,7 +306,7 @@ impl DatabaseJobQueue {
             placeholder(self.pool.as_ref(), 5)
         );
         match self.pool.as_ref() {
-            DatabasePool::Sqlite(pool) => sqlx::query(&query)
+            DatabasePool::Sqlite(pool) => sqlx::query(sqlx::AssertSqlSafe(query))
                 .bind(status)
                 .bind(json)
                 .bind(lease_until)
@@ -302,7 +315,7 @@ impl DatabaseJobQueue {
                 .execute(pool)
                 .await
                 .map(|_| ()),
-            DatabasePool::Postgres(pool) => sqlx::query(&query)
+            DatabasePool::Postgres(pool) => sqlx::query(sqlx::AssertSqlSafe(query))
                 .bind(status)
                 .bind(json)
                 .bind(lease_until)
@@ -336,7 +349,7 @@ impl JobQueue for DatabaseJobQueue {
                 placeholder(self.pool.as_ref(), 3)
             );
             let existing: Option<(String, Option<String>)> = match self.pool.as_ref() {
-                DatabasePool::Sqlite(pool) => sqlx::query(&query)
+                DatabasePool::Sqlite(pool) => sqlx::query(sqlx::AssertSqlSafe(query))
                     .bind(job.tenant_id.as_deref().unwrap_or(""))
                     .bind(&job.principal_id)
                     .bind(key)
@@ -350,7 +363,7 @@ impl JobQueue for DatabaseJobQueue {
                         ))
                     })
                     .transpose()?,
-                DatabasePool::Postgres(pool) => sqlx::query(&query)
+                DatabasePool::Postgres(pool) => sqlx::query(sqlx::AssertSqlSafe(query))
                     .bind(job.tenant_id.as_deref().unwrap_or(""))
                     .bind(&job.principal_id)
                     .bind(key)
@@ -390,7 +403,7 @@ impl JobQueue for DatabaseJobQueue {
             placeholder(self.pool.as_ref(), 8)
         );
         let rows_affected = match self.pool.as_ref() {
-            DatabasePool::Sqlite(pool) => sqlx::query(&query)
+            DatabasePool::Sqlite(pool) => sqlx::query(sqlx::AssertSqlSafe(query))
                 .bind(&job.id)
                 .bind(status_name(job.status))
                 .bind(job.queued_at)
@@ -402,7 +415,7 @@ impl JobQueue for DatabaseJobQueue {
                 .execute(pool)
                 .await
                 .map(|result| result.rows_affected()),
-            DatabasePool::Postgres(pool) => sqlx::query(&query)
+            DatabasePool::Postgres(pool) => sqlx::query(sqlx::AssertSqlSafe(query))
                 .bind(&job.id)
                 .bind(status_name(job.status))
                 .bind(job.queued_at)
@@ -439,10 +452,14 @@ impl JobQueue for DatabaseJobQueue {
             );
             let id: Option<String> = match self.pool.as_ref() {
                 DatabasePool::Sqlite(pool) => {
-                    sqlx::query_scalar(&select).fetch_optional(pool).await
+                    sqlx::query_scalar(sqlx::AssertSqlSafe(select))
+                        .fetch_optional(pool)
+                        .await
                 }
                 DatabasePool::Postgres(pool) => {
-                    sqlx::query_scalar(&select).fetch_optional(pool).await
+                    sqlx::query_scalar(sqlx::AssertSqlSafe(select))
+                        .fetch_optional(pool)
+                        .await
                 }
             }
             .map_err(db_error)?;
@@ -457,13 +474,13 @@ impl JobQueue for DatabaseJobQueue {
             );
             let lease = Utc::now() + Duration::seconds(LEASE_SECONDS);
             let claimed = match self.pool.as_ref() {
-                DatabasePool::Sqlite(pool) => sqlx::query(&update)
+                DatabasePool::Sqlite(pool) => sqlx::query(sqlx::AssertSqlSafe(update))
                     .bind(lease)
                     .bind(&id)
                     .execute(pool)
                     .await
                     .map(|result| result.rows_affected()),
-                DatabasePool::Postgres(pool) => sqlx::query(&update)
+                DatabasePool::Postgres(pool) => sqlx::query(sqlx::AssertSqlSafe(update))
                     .bind(lease)
                     .bind(&id)
                     .execute(pool)
@@ -535,7 +552,7 @@ impl JobQueue for DatabaseJobQueue {
             None
         };
         let updated = match self.pool.as_ref() {
-            DatabasePool::Sqlite(pool) => sqlx::query(&query)
+            DatabasePool::Sqlite(pool) => sqlx::query(sqlx::AssertSqlSafe(query))
                 .bind(status_name(job.status))
                 .bind(json)
                 .bind(lease)
@@ -544,7 +561,7 @@ impl JobQueue for DatabaseJobQueue {
                 .execute(pool)
                 .await
                 .map(|result| result.rows_affected()),
-            DatabasePool::Postgres(pool) => sqlx::query(&query)
+            DatabasePool::Postgres(pool) => sqlx::query(sqlx::AssertSqlSafe(query))
                 .bind(status_name(job.status))
                 .bind(json)
                 .bind(lease)
@@ -572,13 +589,13 @@ impl JobQueue for DatabaseJobQueue {
         );
         let lease = Utc::now() + Duration::seconds(LEASE_SECONDS);
         let affected = match self.pool.as_ref() {
-            DatabasePool::Sqlite(pool) => sqlx::query(&query)
+            DatabasePool::Sqlite(pool) => sqlx::query(sqlx::AssertSqlSafe(query))
                 .bind(lease)
                 .bind(id)
                 .execute(pool)
                 .await
                 .map(|result| result.rows_affected()),
-            DatabasePool::Postgres(pool) => sqlx::query(&query)
+            DatabasePool::Postgres(pool) => sqlx::query(sqlx::AssertSqlSafe(query))
                 .bind(lease)
                 .bind(id)
                 .execute(pool)
@@ -620,12 +637,12 @@ impl JobQueue for DatabaseJobQueue {
                 placeholder(self.pool.as_ref(), 1)
             );
             match self.pool.as_ref() {
-                DatabasePool::Sqlite(pool) => sqlx::query(&query)
+                DatabasePool::Sqlite(pool) => sqlx::query(sqlx::AssertSqlSafe(query))
                     .bind(&next.id)
                     .execute(pool)
                     .await
                     .map(|_| ()),
-                DatabasePool::Postgres(pool) => sqlx::query(&query)
+                DatabasePool::Postgres(pool) => sqlx::query(sqlx::AssertSqlSafe(query))
                     .bind(&next.id)
                     .execute(pool)
                     .await
@@ -659,14 +676,14 @@ impl JobQueue for DatabaseJobQueue {
         );
         let json = serde_json::to_string(&job)?;
         let result = match self.pool.as_ref() {
-            DatabasePool::Sqlite(pool) => sqlx::query(&query)
+            DatabasePool::Sqlite(pool) => sqlx::query(sqlx::AssertSqlSafe(query))
                 .bind(status_name(job.status))
                 .bind(json)
                 .bind(id)
                 .execute(pool)
                 .await
                 .map(|result| result.rows_affected()),
-            DatabasePool::Postgres(pool) => sqlx::query(&query)
+            DatabasePool::Postgres(pool) => sqlx::query(sqlx::AssertSqlSafe(query))
                 .bind(status_name(job.status))
                 .bind(json)
                 .bind(id)
@@ -687,8 +704,16 @@ impl JobQueue for DatabaseJobQueue {
         self.ensure_schema().await?;
         let query = format!("SELECT COUNT(*) FROM {TABLE} WHERE status = 'queued'");
         let count: i64 = match self.pool.as_ref() {
-            DatabasePool::Sqlite(pool) => sqlx::query_scalar(&query).fetch_one(pool).await,
-            DatabasePool::Postgres(pool) => sqlx::query_scalar(&query).fetch_one(pool).await,
+            DatabasePool::Sqlite(pool) => {
+                sqlx::query_scalar(sqlx::AssertSqlSafe(query))
+                    .fetch_one(pool)
+                    .await
+            }
+            DatabasePool::Postgres(pool) => {
+                sqlx::query_scalar(sqlx::AssertSqlSafe(query))
+                    .fetch_one(pool)
+                    .await
+            }
         }
         .map_err(db_error)?;
         db_count_to_usize(count, "queue count")
@@ -704,12 +729,12 @@ impl JobQueue for DatabaseJobQueue {
         let query = format!("SELECT job_json FROM {TABLE} ORDER BY queued_at ASC");
         let rows = match self.pool.as_ref() {
             DatabasePool::Sqlite(pool) => {
-                sqlx::query_scalar::<_, String>(&query)
+                sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(query))
                     .fetch_all(pool)
                     .await
             }
             DatabasePool::Postgres(pool) => {
-                sqlx::query_scalar::<_, String>(&query)
+                sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(query))
                     .fetch_all(pool)
                     .await
             }
@@ -770,12 +795,16 @@ impl JobQueue for DatabaseJobQueue {
                 placeholder(self.pool.as_ref(), 1)
             );
             match self.pool.as_ref() {
-                DatabasePool::Sqlite(pool) => {
-                    sqlx::query(&query).bind(id).execute(pool).await.map(|_| ())
-                }
-                DatabasePool::Postgres(pool) => {
-                    sqlx::query(&query).bind(id).execute(pool).await.map(|_| ())
-                }
+                DatabasePool::Sqlite(pool) => sqlx::query(sqlx::AssertSqlSafe(query))
+                    .bind(id)
+                    .execute(pool)
+                    .await
+                    .map(|_| ()),
+                DatabasePool::Postgres(pool) => sqlx::query(sqlx::AssertSqlSafe(query))
+                    .bind(id)
+                    .execute(pool)
+                    .await
+                    .map(|_| ()),
             }
             .map_err(db_error)?;
         }
@@ -1257,7 +1286,7 @@ mod tests {
             .await
             .expect("test PostgreSQL should accept connections");
         let schema = format!("cipherrun_test_{}", uuid::Uuid::new_v4().simple());
-        sqlx::query(&format!("CREATE SCHEMA {schema}"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
             .execute(&admin)
             .await
             .expect("isolated job queue schema should be created");
@@ -1287,9 +1316,9 @@ mod tests {
         let claimed = queue.dequeue().await.unwrap().unwrap();
         assert_eq!(claimed.status, ScanStatus::Running);
         assert!(queue.renew_lease(&id).await.unwrap());
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "UPDATE {TABLE} SET lease_until = $1 WHERE id = $2"
-        ))
+        )))
         .bind(Utc::now() - Duration::seconds(LEASE_SECONDS + 1))
         .bind(&id)
         .execute(&pool)
@@ -1299,9 +1328,9 @@ mod tests {
         let recovered = queue.get_job(&id).await.unwrap().unwrap();
         assert_eq!(recovered.status, ScanStatus::Queued);
         assert!(recovered.started_at.is_none());
-        let (status, json): (String, String) = sqlx::query_as(&format!(
+        let (status, json): (String, String) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT status, job_json FROM {TABLE} WHERE id = $1"
-        ))
+        )))
         .bind(&id)
         .fetch_one(&pool)
         .await
@@ -1319,7 +1348,7 @@ mod tests {
         );
 
         pool.close().await;
-        sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
             .execute(&admin)
             .await
             .expect("isolated job queue schema should be removed");

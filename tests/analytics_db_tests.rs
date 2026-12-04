@@ -54,7 +54,7 @@ async fn insert_scan(
     ];
 
     db.pool()
-        .execute_insert_returning(&query, bindings)
+        .execute_insert_returning(sqlx::AssertSqlSafe(query), bindings)
         .await
         .expect("test assertion should succeed")
 }
@@ -104,7 +104,7 @@ async fn insert_protocol(
         BindValue::Bool(preferred),
     ];
     db.pool()
-        .execute(&query, bindings)
+        .execute(sqlx::AssertSqlSafe(query), bindings)
         .await
         .expect("test assertion should succeed");
 }
@@ -146,7 +146,7 @@ async fn insert_cipher(
         BindValue::String(strength.to_string()),
     ];
     db.pool()
-        .execute(&query, bindings)
+        .execute(sqlx::AssertSqlSafe(query), bindings)
         .await
         .expect("test assertion should succeed");
 }
@@ -190,7 +190,7 @@ async fn insert_vulnerability_with_details(
         BindValue::OptString(affected_component.map(str::to_string)),
     ];
     db.pool()
-        .execute(&query, bindings)
+        .execute(sqlx::AssertSqlSafe(query), bindings)
         .await
         .expect("test assertion should succeed");
 }
@@ -226,7 +226,7 @@ async fn insert_rating_with_rationale(
         BindValue::OptString(rationale.map(|value| value.to_string())),
     ];
     db.pool()
-        .execute(&query, bindings)
+        .execute(sqlx::AssertSqlSafe(query), bindings)
         .await
         .expect("test assertion should succeed");
 }
@@ -262,7 +262,7 @@ async fn insert_certificate(
         BindValue::OptInt32(key_size),
     ];
     db.pool()
-        .execute_insert_returning(&query, bindings)
+        .execute_insert_returning(sqlx::AssertSqlSafe(query), bindings)
         .await
         .expect("test assertion should succeed")
 }
@@ -279,7 +279,7 @@ async fn link_certificate(db: &CipherRunDatabase, scan_id: i64, cert_id: i64, ch
         BindValue::Int32(chain_position),
     ];
     db.pool()
-        .execute(&query, bindings)
+        .execute(sqlx::AssertSqlSafe(query), bindings)
         .await
         .expect("test assertion should succeed");
 }

@@ -36,7 +36,7 @@ impl CipherRunDatabase {
         let flat_bindings: Vec<BindValue> = all_bindings.into_iter().flatten().collect();
 
         self.pool
-            .execute(&query, flat_bindings)
+            .execute(sqlx::AssertSqlSafe(query), flat_bindings)
             .await
             .map_err(|e| {
                 crate::TlsError::DatabaseError(format!("Failed to batch insert protocols: {}", e))
@@ -91,7 +91,7 @@ impl CipherRunDatabase {
         let flat_bindings: Vec<BindValue> = all_bindings.into_iter().flatten().collect();
 
         self.pool
-            .execute(&query, flat_bindings)
+            .execute(sqlx::AssertSqlSafe(query), flat_bindings)
             .await
             .map_err(|e| {
                 crate::TlsError::DatabaseError(format!("Failed to batch insert ciphers: {}", e))

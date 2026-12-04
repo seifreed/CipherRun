@@ -151,7 +151,7 @@ async fn run_sqlite_migrations_manual(
         })?;
 
         // Execute the full SQL content as-is (handles semicolons in strings/comments correctly)
-        sqlx::raw_sql(&sql_content)
+        sqlx::raw_sql(sqlx::AssertSqlSafe(sql_content))
             .execute(pool)
             .await
             .map_err(|e| {
@@ -242,7 +242,7 @@ async fn revert_sqlite_migration_manual(
             ))
         })?;
 
-        sqlx::raw_sql(&sql_content)
+        sqlx::raw_sql(sqlx::AssertSqlSafe(sql_content))
             .execute(pool)
             .await
             .map_err(|e| {

@@ -253,7 +253,7 @@ async fn fetch_certificate_count_postgres(
         "SELECT COUNT(*) as count FROM certificates c {}",
         query_parts.where_clause
     );
-    let mut count_stmt = sqlx::query(&count_query);
+    let mut count_stmt = sqlx::query(sqlx::AssertSqlSafe(count_query));
     for param in &query_parts.params {
         count_stmt = count_stmt.bind(param);
     }
@@ -276,7 +276,7 @@ async fn fetch_certificate_count_sqlite(
         "SELECT COUNT(*) as count FROM certificates c {}",
         query_parts.where_clause
     );
-    let mut count_stmt = sqlx::query(&count_query);
+    let mut count_stmt = sqlx::query(sqlx::AssertSqlSafe(count_query));
     for param in &query_parts.params {
         count_stmt = count_stmt.bind(param);
     }
@@ -401,7 +401,7 @@ async fn fetch_certificate_list_postgres(
         query_parts.where_clause, query_parts.order_by, limit_placeholder, offset_placeholder
     );
 
-    let mut stmt = sqlx::query(&list_query);
+    let mut stmt = sqlx::query(sqlx::AssertSqlSafe(list_query));
     for param in &query_parts.params {
         stmt = stmt.bind(param);
     }
@@ -445,7 +445,7 @@ async fn fetch_certificate_list_sqlite(
         query_parts.where_clause, query_parts.order_by
     );
 
-    let mut stmt = sqlx::query(&list_query);
+    let mut stmt = sqlx::query(sqlx::AssertSqlSafe(list_query));
     for param in &query_parts.params {
         stmt = stmt.bind(param);
     }
@@ -489,7 +489,7 @@ async fn fetch_certificate_detail_postgres(
         "#,
         owner_clause
     );
-    let mut stmt = sqlx::query(&query).bind(normalized_fingerprint);
+    let mut stmt = sqlx::query(sqlx::AssertSqlSafe(query)).bind(normalized_fingerprint);
     if principal_id.is_some() {
         stmt = stmt.bind(principal_id).bind(tenant_id);
     }
@@ -526,7 +526,7 @@ async fn fetch_certificate_detail_sqlite(
         "#,
         owner_clause
     );
-    let mut stmt = sqlx::query(&query).bind(normalized_fingerprint);
+    let mut stmt = sqlx::query(sqlx::AssertSqlSafe(query)).bind(normalized_fingerprint);
     if principal_id.is_some() {
         stmt = stmt.bind(principal_id).bind(tenant_id);
     }
@@ -973,7 +973,7 @@ mod tests {
             .await
             .expect("test PostgreSQL should accept connections");
         let schema = format!("cipherrun_test_{}", uuid::Uuid::new_v4().simple());
-        sqlx::query(&format!("CREATE SCHEMA {schema}"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
             .execute(&admin)
             .await
             .expect("test schema should be created");
@@ -1087,7 +1087,7 @@ mod tests {
         );
 
         pool.close().await;
-        sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
             .execute(&admin)
             .await
             .expect("test schema should be removed");

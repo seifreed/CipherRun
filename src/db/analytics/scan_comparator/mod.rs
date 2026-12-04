@@ -520,7 +520,7 @@ mod tests {
             .await
             .expect("test PostgreSQL should accept connections");
         let schema = format!("cipherrun_scan_lookup_{}", uuid::Uuid::new_v4().simple());
-        sqlx::query(&format!("CREATE SCHEMA {schema}"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
             .execute(&admin)
             .await
             .expect("test schema should be created");
@@ -582,7 +582,7 @@ mod tests {
 
         drop(comparator);
         drop(pool);
-        sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
             .execute(&admin)
             .await
             .expect("test schema should be removed");
@@ -622,7 +622,7 @@ mod tests {
             .await
             .expect("test PostgreSQL should accept connections");
         let schema = format!("cipherrun_vuln_compare_{}", uuid::Uuid::new_v4().simple());
-        sqlx::query(&format!("CREATE SCHEMA {schema}"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
             .execute(&admin)
             .await
             .expect("test schema should be created");
@@ -683,7 +683,7 @@ mod tests {
 
         drop(comparator);
         drop(pool);
-        sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
             .execute(&admin)
             .await
             .expect("test schema should be removed");

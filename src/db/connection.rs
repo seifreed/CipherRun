@@ -2,7 +2,7 @@
 // Manages PostgreSQL and SQLite connection pools with sqlx
 
 use crate::db::config::{DatabaseConfig, DatabaseType};
-use sqlx::{ConnectOptions, Pool, Postgres, Row, Sqlite};
+use sqlx::{ConnectOptions, Pool, Postgres, Row, SqlSafeStr, Sqlite};
 use std::str::FromStr;
 use std::time::{Duration, Instant};
 
@@ -578,12 +578,13 @@ impl DatabasePool {
     /// Handles the differences between Postgres RETURNING and SQLite last_insert_rowid()
     pub async fn execute_insert_returning(
         &self,
-        query: &str,
+        query: impl SqlSafeStr,
         bindings: Vec<BindValue>,
     ) -> crate::Result<i64> {
+        let query = query.into_sql_str();
         match self {
             DatabasePool::Postgres(pool) => {
-                let mut q = sqlx::query(query);
+                let mut q = sqlx::query(query.clone());
                 for binding in bindings {
                     q = binding.bind_postgres(q);
                 }
@@ -616,12 +617,13 @@ impl DatabasePool {
     /// `None` as "look up the existing row".
     pub async fn execute_insert_on_conflict_returning(
         &self,
-        query: &str,
+        query: impl SqlSafeStr,
         bindings: Vec<BindValue>,
     ) -> crate::Result<Option<i64>> {
+        let query = query.into_sql_str();
         match self {
             DatabasePool::Postgres(pool) => {
-                let mut q = sqlx::query(query);
+                let mut q = sqlx::query(query.clone());
                 for binding in bindings {
                     q = binding.bind_postgres(q);
                 }
@@ -648,10 +650,15 @@ impl DatabasePool {
     }
 
     /// Execute a simple query without returning a value
-    pub async fn execute(&self, query: &str, bindings: Vec<BindValue>) -> crate::Result<()> {
+    pub async fn execute(
+        &self,
+        query: impl SqlSafeStr,
+        bindings: Vec<BindValue>,
+    ) -> crate::Result<()> {
+        let query = query.into_sql_str();
         match self {
             DatabasePool::Postgres(pool) => {
-                let mut q = sqlx::query(query);
+                let mut q = sqlx::query(query.clone());
                 for binding in bindings {
                     q = binding.bind_postgres(q);
                 }
@@ -675,12 +682,13 @@ impl DatabasePool {
     /// Execute a SELECT query and return optional row with single i64 column
     pub async fn fetch_optional_id(
         &self,
-        query: &str,
+        query: impl SqlSafeStr,
         bindings: Vec<BindValue>,
     ) -> crate::Result<Option<i64>> {
+        let query = query.into_sql_str();
         match self {
             DatabasePool::Postgres(pool) => {
-                let mut q = sqlx::query(query);
+                let mut q = sqlx::query(query.clone());
                 for binding in bindings {
                     q = binding.bind_postgres(q);
                 }
@@ -741,8 +749,8 @@ impl BindValue {
     /// Bind this value to a SQLite query
     fn bind_sqlite<'q>(
         self,
-        query: sqlx::query::Query<'q, Sqlite, sqlx::sqlite::SqliteArguments<'q>>,
-    ) -> sqlx::query::Query<'q, Sqlite, sqlx::sqlite::SqliteArguments<'q>> {
+        query: sqlx::query::Query<'q, Sqlite, sqlx::sqlite::SqliteArguments>,
+    ) -> sqlx::query::Query<'q, Sqlite, sqlx::sqlite::SqliteArguments> {
         match self {
             BindValue::Int64(v) => query.bind(v),
             BindValue::Int32(v) => query.bind(v),
@@ -1280,7 +1288,7 @@ mod tests {
             .await
             .expect("test PostgreSQL should accept connections");
         let schema = format!("cipherrun_test_{}", uuid::Uuid::new_v4().simple());
-        sqlx::query(&format!("CREATE SCHEMA {schema}"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
             .execute(&admin)
             .await
             .expect("test schema should be created");
@@ -1414,7 +1422,7 @@ mod tests {
             .expect("all PostgreSQL bind values should be supported");
 
         database.close().await;
-        sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
             .execute(&admin)
             .await
             .expect("test schema should be removed");

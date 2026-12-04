@@ -812,7 +812,7 @@ mod tests {
             .await
             .expect("test PostgreSQL should accept connections");
         let schema = format!("cipherrun_test_{}", uuid::Uuid::new_v4().simple());
-        sqlx::query(&format!("CREATE SCHEMA {schema}"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
             .execute(&admin)
             .await
             .expect("test schema should be created");
@@ -1007,7 +1007,7 @@ mod tests {
         }
 
         pool.close().await;
-        sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
             .execute(&admin)
             .await
             .expect("test schema should be removed");

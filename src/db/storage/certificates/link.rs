@@ -16,7 +16,7 @@ impl CipherRunDatabase {
 
         self.pool
             .execute(
-                &query,
+                sqlx::AssertSqlSafe(query),
                 Self::build_scan_certificate_bindings(scan_id, cert_id, position),
             )
             .await

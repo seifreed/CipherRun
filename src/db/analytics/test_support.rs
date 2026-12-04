@@ -44,7 +44,7 @@ pub(crate) async fn insert_scan(
     ];
 
     db.pool()
-        .execute_insert_returning(&query, bindings)
+        .execute_insert_returning(sqlx::AssertSqlSafe(query), bindings)
         .await
         .expect("test assertion should succeed")
 }
@@ -68,7 +68,7 @@ pub(crate) async fn insert_protocol(
         BindValue::Bool(preferred),
     ];
     db.pool()
-        .execute(&query, bindings)
+        .execute(sqlx::AssertSqlSafe(query), bindings)
         .await
         .expect("test assertion should succeed");
 }
@@ -109,7 +109,7 @@ pub(crate) async fn insert_cipher(
         BindValue::String(strength.to_string()),
     ];
     db.pool()
-        .execute(&query, bindings)
+        .execute(sqlx::AssertSqlSafe(query), bindings)
         .await
         .expect("test assertion should succeed");
 }
@@ -141,7 +141,7 @@ pub(crate) async fn insert_vulnerability(
         BindValue::OptString(None),
     ];
     db.pool()
-        .execute(&query, bindings)
+        .execute(sqlx::AssertSqlSafe(query), bindings)
         .await
         .expect("test assertion should succeed");
 }

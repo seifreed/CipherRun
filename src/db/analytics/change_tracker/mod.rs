@@ -801,10 +801,12 @@ mod tests {
             "certificates",
             "scan_certificates",
         ] {
-            sqlx::query(&format!("CREATE TABLE {table} (scan_id INTEGER)"))
-                .execute(&sqlite)
-                .await
-                .expect("minimal test table should be created");
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "CREATE TABLE {table} (scan_id INTEGER)"
+            )))
+            .execute(&sqlite)
+            .await
+            .expect("minimal test table should be created");
         }
         let db = Arc::new(CipherRunDatabase::from_pool(DatabasePool::Sqlite(sqlite)));
         let tracker = ChangeTracker::new(Arc::clone(&db));
@@ -903,10 +905,12 @@ mod tests {
             .execute(&pool)
             .await
             .expect("certificate should be reset before each decode case");
-            sqlx::query(&format!("UPDATE certificates SET {field} = {invalid_sql}"))
-                .execute(&pool)
-                .await
-                .expect("malformed field should be stored for the decode test");
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "UPDATE certificates SET {field} = {invalid_sql}"
+            )))
+            .execute(&pool)
+            .await
+            .expect("malformed field should be stored for the decode test");
             let error = tracker
                 .get_leaf_certificate(1)
                 .await
@@ -959,7 +963,7 @@ mod tests {
             .await
             .expect("test PostgreSQL should accept connections");
         let schema = format!("cipherrun_change_tracker_{}", uuid::Uuid::new_v4().simple());
-        sqlx::query(&format!("CREATE SCHEMA {schema}"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
             .execute(&admin)
             .await
             .expect("test schema should be created");
@@ -1102,7 +1106,7 @@ mod tests {
         assert!(error.to_string().contains("Failed to fetch scan"));
 
         drop(pool);
-        sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
             .execute(&admin)
             .await
             .expect("test schema should be removed");

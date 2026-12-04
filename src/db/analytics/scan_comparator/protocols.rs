@@ -123,7 +123,7 @@ mod tests {
         );
         db.pool()
             .execute(
-                &query,
+                sqlx::AssertSqlSafe(query),
                 vec![
                     BindValue::Int64(scan_id),
                     BindValue::String(name.to_string()),
@@ -213,7 +213,7 @@ mod tests {
             .await
             .expect("test PostgreSQL should accept connections");
         let schema = format!("cipherrun_protocol_test_{}", uuid::Uuid::new_v4().simple());
-        sqlx::query(&format!("CREATE SCHEMA {schema}"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
             .execute(&admin)
             .await
             .expect("test schema should be created");
@@ -283,7 +283,7 @@ mod tests {
         assert!(error.to_string().contains("Failed to fetch protocols"));
 
         drop(pool);
-        sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
             .execute(&admin)
             .await
             .expect("test schema should be removed");

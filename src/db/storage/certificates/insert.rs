@@ -92,7 +92,7 @@ impl CipherRunDatabase {
 
         match self
             .pool
-            .execute_insert_on_conflict_returning(&upsert_query, bindings)
+            .execute_insert_on_conflict_returning(sqlx::AssertSqlSafe(upsert_query), bindings)
             .await?
         {
             Some(id) => Ok(id),

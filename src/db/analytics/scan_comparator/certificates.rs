@@ -280,7 +280,7 @@ mod tests {
         let cert_id = db
             .pool()
             .execute_insert_returning(
-                &query,
+                sqlx::AssertSqlSafe(query),
                 vec![
                     BindValue::String(fingerprint.to_string()),
                     BindValue::String(format!("CN={fingerprint}")),
@@ -308,7 +308,7 @@ mod tests {
         );
         db.pool()
             .execute(
-                &query,
+                sqlx::AssertSqlSafe(query),
                 vec![
                     BindValue::Int64(scan_id),
                     BindValue::Int64(cert_id),
@@ -383,9 +383,9 @@ mod tests {
             let scan_id = insert_scan(&db, "example.test", 443, Utc::now(), None, None).await;
             let fingerprint = format!("invalid-{field}-{index}");
             insert_certificate(&db, scan_id, &fingerprint).await;
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 "UPDATE certificates SET {field} = {invalid_value} WHERE fingerprint_sha256 = ?"
-            ))
+            )))
             .bind(&fingerprint)
             .execute(pool)
             .await
@@ -418,7 +418,7 @@ mod tests {
             .await
             .expect("test PostgreSQL should accept connections");
         let schema = format!("cipherrun_test_{}", uuid::Uuid::new_v4().simple());
-        sqlx::query(&format!("CREATE SCHEMA {schema}"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
             .execute(&admin)
             .await
             .expect("test schema should be created");
@@ -538,7 +538,7 @@ mod tests {
         );
 
         pool.close().await;
-        sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
             .execute(&admin)
             .await
             .expect("test schema should be removed");

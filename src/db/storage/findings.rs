@@ -23,7 +23,7 @@ impl CipherRunDatabase {
         for vuln_result in &results.vulnerabilities {
             self.pool
                 .execute(
-                    &query,
+                    sqlx::AssertSqlSafe(query.clone()),
                     vec![
                         BindValue::Int64(scan_id),
                         BindValue::String(vuln_result.vulnerability_type.clone()),
@@ -56,7 +56,7 @@ impl CipherRunDatabase {
         for rating_record in &results.ratings {
             self.pool
                 .execute(
-                    &query,
+                    sqlx::AssertSqlSafe(query.clone()),
                     vec![
                         BindValue::Int64(scan_id),
                         BindValue::String(rating_record.category.clone()),
