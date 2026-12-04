@@ -300,6 +300,51 @@ mod tests {
         assert!(result.inconclusive);
     }
 
+    #[tokio::test]
+    async fn target_accepts_tcp_handles_empty_addresses_and_connection_errors() {
+        let empty_target = Target {
+            hostname: "example.test".to_string(),
+            port: 443,
+            ip_addresses: Vec::new(),
+        };
+        assert!(
+            !ProtocolTester::new(empty_target)
+                .target_accepts_tcp()
+                .await
+                .expect("an empty address list is not a connection error")
+        );
+
+        let addr = "192.0.2.1:443"
+            .parse()
+            .expect("documentation address should parse");
+        let error = ProtocolTester::new(target_for_addr(addr))
+            .with_connect_timeout(Duration::ZERO)
+            .target_accepts_tcp()
+            .await
+            .expect_err("zero connection timeout should be returned");
+
+        assert!(matches!(error, crate::TlsError::ConnectionTimeout { .. }));
+    }
+
+    #[tokio::test]
+    async fn protocol_trait_delegates_to_the_tester() {
+        let tester = ProtocolTester::new(Target {
+            hostname: "example.test".to_string(),
+            port: 443,
+            ip_addresses: Vec::new(),
+        })
+        .with_protocol_filter(Some(Vec::new()));
+
+        let results = ProtocolTestable::test_all_protocols(&tester)
+            .await
+            .expect("an empty filter produces no protocol probes");
+        assert!(results.is_empty());
+        assert!(matches!(
+            ProtocolTestable::test_protocol(&tester, Protocol::TLS12).await,
+            Err(crate::TlsError::NoSocketAddresses)
+        ));
+    }
+
     #[test]
     fn test_setters_update_config() {
         let tester = ProtocolTester::new(example_target())
@@ -447,15 +492,15 @@ mod tests {
     #[tokio::test]
     async fn test_sslv2_protocol_success_with_dummy_server() {
         let addr = spawn_sslv2_dummy_server().await;
-        let target = target_for_addr(addr);
-        let tester = timeout_tester(target, 200);
+        let tester = timeout_tester(target_for_addr(addr), 200)
+            .with_protocol_filter(Some(vec![Protocol::SSLv2]));
 
-        let result = tester
-            .test_protocol(Protocol::SSLv2)
+        let preferred = tester
+            .get_preferred_protocol()
             .await
             .expect("test assertion should succeed");
 
-        assert!(result.supported);
+        assert_eq!(preferred, Some(Protocol::SSLv2));
     }
 
     #[tokio::test]
