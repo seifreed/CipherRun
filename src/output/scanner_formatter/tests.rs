@@ -1646,10 +1646,10 @@ fn test_cdn_section_renders_sticky_sessions_without_lb_detection() {
 }
 
 #[test]
-fn test_advanced_header_formatter_covers_disabled_and_hidden_security_details() {
+fn test_advanced_header_formatter_covers_disabled_and_optional_details() {
     let args = Args::default();
     let formatter = ScannerFormatter::new(&args);
-    let result = HeaderAnalysisResult {
+    let mut result = HeaderAnalysisResult {
         headers: std::collections::HashMap::new(),
         issues: vec![],
         score: 100,
@@ -1710,6 +1710,39 @@ fn test_advanced_header_formatter_covers_disabled_and_hidden_security_details() 
         server_hostname: None,
     };
 
+    formatter.display_advanced_header_analysis(&result);
+
+    result.hsts_analysis = Some(HstsAnalysis {
+        enabled: true,
+        max_age: Some(31_536_000),
+        include_subdomains: true,
+        preload: true,
+        details: "Strict-Transport-Security is configured".to_string(),
+        grade: HeaderGrade::A,
+    });
+    result
+        .cookie_analysis
+        .as_mut()
+        .unwrap()
+        .cookies
+        .push(CookieInfo {
+            name: "secure_session".to_string(),
+            secure: true,
+            httponly: true,
+            samesite: Some("Strict".to_string()),
+            domain: None,
+            path: None,
+            expires: None,
+        });
+    result.datetime_check.as_mut().unwrap().skew_seconds = Some(120);
+    let banners = result.banner_detection.as_mut().unwrap();
+    banners.server = Some("example-server".to_string());
+    banners.powered_by = Some("framework".to_string());
+    banners.application = Some("example-app".to_string());
+    let proxy = result.reverse_proxy_detection.as_mut().unwrap();
+    proxy.x_forwarded_for = true;
+    proxy.x_forwarded_proto = true;
+    proxy.proxy_type = Some("reverse proxy".to_string());
     formatter.display_advanced_header_analysis(&result);
 }
 
