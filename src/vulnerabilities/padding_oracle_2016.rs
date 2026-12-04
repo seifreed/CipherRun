@@ -328,6 +328,112 @@ mod tests {
             classify_cbc_handshake_error_string("no shared cipher"),
             CbcSupportStatus::NotSupported
         );
+        assert_eq!(
+            classify_cbc_handshake_error(openssl::ssl::HandshakeError::SetupFailure(
+                openssl::error::ErrorStack::get(),
+            )),
+            CbcSupportStatus::Inconclusive
+        );
+    }
+
+    #[tokio::test]
+    async fn test_reports_documented_timing_limit_after_a_cbc_handshake() {
+        use openssl::asn1::Asn1Time;
+        use openssl::hash::MessageDigest;
+        use openssl::pkey::PKey;
+        use openssl::rsa::Rsa;
+        use openssl::ssl::{SslAcceptor, SslMethod, SslVersion};
+        use openssl::x509::{X509Builder, X509NameBuilder};
+        use std::time::Duration;
+
+        let key = PKey::from_rsa(Rsa::generate(2048).expect("test key should generate"))
+            .expect("test key should build");
+        let mut name = X509NameBuilder::new().expect("test certificate name should build");
+        name.append_entry_by_text("CN", "example.com")
+            .expect("test common name should be set");
+        let name = name.build();
+        let mut certificate = X509Builder::new().expect("test certificate should build");
+        certificate.set_version(2).expect("version should be set");
+        let serial = openssl::bn::BigNum::from_u32(1)
+            .expect("serial should build")
+            .to_asn1_integer()
+            .expect("serial should convert");
+        certificate
+            .set_serial_number(&serial)
+            .expect("serial should be set");
+        certificate
+            .set_subject_name(&name)
+            .expect("subject should be set");
+        certificate
+            .set_issuer_name(&name)
+            .expect("issuer should be set");
+        certificate
+            .set_pubkey(&key)
+            .expect("public key should be set");
+        certificate
+            .set_not_before(&Asn1Time::days_from_now(0).expect("start time should build"))
+            .expect("start time should be set");
+        certificate
+            .set_not_after(&Asn1Time::days_from_now(1).expect("end time should build"))
+            .expect("end time should be set");
+        certificate
+            .sign(&key, MessageDigest::sha256())
+            .expect("test certificate should be signed");
+
+        let mut acceptor = SslAcceptor::mozilla_intermediate(SslMethod::tls())
+            .expect("test TLS acceptor should build");
+        acceptor
+            .set_private_key(&key)
+            .expect("test server key should be set");
+        acceptor
+            .set_certificate(&certificate.build())
+            .expect("test certificate should be set");
+        acceptor
+            .set_cipher_list("AES128-SHA:@SECLEVEL=0")
+            .expect("test server should offer its CBC cipher");
+        acceptor
+            .set_min_proto_version(Some(SslVersion::TLS1_2))
+            .expect("TLS 1.2 minimum should be set");
+        acceptor
+            .set_max_proto_version(Some(SslVersion::TLS1_2))
+            .expect("TLS 1.2 maximum should be set");
+        let acceptor = acceptor.build();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("loopback listener should bind");
+        let address = listener
+            .local_addr()
+            .expect("listener address should exist");
+        let server = tokio::spawn(async move {
+            let (socket, _) = tokio::time::timeout(Duration::from_secs(3), listener.accept())
+                .await
+                .expect("CBC probe should connect")
+                .expect("listener should accept the probe");
+            let stream = socket.into_std().expect("socket should become blocking");
+            stream
+                .set_nonblocking(false)
+                .expect("server socket should become blocking");
+            acceptor
+                .accept(stream)
+                .expect("test server should complete CBC handshake");
+        });
+        let target = Target::with_ips(
+            "example.com".to_string(),
+            address.port(),
+            vec![address.ip()],
+        )
+        .expect("loopback target should be valid");
+
+        let result = PaddingOracle2016Tester::new(&target)
+            .test()
+            .await
+            .expect("CBC test should return its documented inconclusive result");
+        server.await.expect("test TLS server should finish");
+
+        assert!(!result.vulnerable);
+        assert!(result.inconclusive);
+        assert!(result.details.contains("session key access"));
     }
 
     #[tokio::test]
