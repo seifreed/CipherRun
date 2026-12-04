@@ -158,6 +158,13 @@ mod tests {
     use std::net::SocketAddr;
 
     #[tokio::test]
+    async fn system_resolver_rejects_an_empty_host_without_dns() {
+        resolve_revocation_host(String::new(), 80)
+            .await
+            .expect_err("empty host should fail before a DNS lookup");
+    }
+
+    #[tokio::test]
     async fn test_validate_revocation_http_url_rejects_private_ip() {
         let err = validate_revocation_http_url("http://127.0.0.1/crl", Duration::from_secs(1))
             .await
