@@ -83,17 +83,54 @@ async fn run_worker_with_shutdown(
     );
 
     let runner = Arc::clone(&executor);
-    let mut handle =
-        crate::utils::task::spawn_with_current_span(async move { runner.start().await });
-    tokio::select! {
-        result = &mut handle => {
+    let handle = crate::utils::task::spawn_with_current_span(async move { runner.start().await });
+    wait_for_worker(handle, shutdown_signal, |handle, _signal| async move {
+        executor.shutdown().await?;
+        await_worker_shutdown(handle).await
+    })
+    .await?;
+
+    Ok(())
+}
+
+#[cfg(feature = "api")]
+async fn await_worker_shutdown(handle: tokio::task::JoinHandle<Result<()>>) -> Result<()> {
+    handle
+        .await
+        .map_err(|error| TlsError::Other(format!("worker shutdown failed: {error}")))??;
+    Ok(())
+}
+
+#[cfg(feature = "api")]
+async fn wait_for_worker<F, Shutdown, ShutdownFuture>(
+    mut handle: tokio::task::JoinHandle<Result<()>>,
+    shutdown_signal: F,
+    on_shutdown: Shutdown,
+) -> Result<()>
+where
+    F: std::future::Future<Output = std::io::Result<&'static str>>,
+    Shutdown: FnOnce(tokio::task::JoinHandle<Result<()>>, &'static str) -> ShutdownFuture,
+    ShutdownFuture: std::future::Future<Output = Result<()>>,
+{
+    enum Selection {
+        Worker(std::result::Result<Result<()>, tokio::task::JoinError>),
+        Shutdown(std::io::Result<&'static str>),
+    }
+
+    let selection = tokio::select! {
+        result = &mut handle => Selection::Worker(result),
+        signal = shutdown_signal => Selection::Shutdown(signal),
+    };
+
+    match selection {
+        Selection::Worker(result) => {
             result.map_err(|error| TlsError::Other(format!("worker task failed: {error}")))??;
         }
-        signal = shutdown_signal => {
-            let signal = signal.map_err(|_| TlsError::Other("Worker signal handler failed".to_string()))?;
+        Selection::Shutdown(signal) => {
+            let signal =
+                signal.map_err(|_| TlsError::Other("Worker signal handler failed".to_string()))?;
             info!(event_name = "worker.shutdown.requested", signal);
-            executor.shutdown().await?;
-            handle.await.map_err(|error| TlsError::Other(format!("worker shutdown failed: {error}")))??;
+            on_shutdown(handle, signal).await?;
         }
     }
 
@@ -442,5 +479,36 @@ mod tests {
         assert_eq!(logs["fields"]["event_name"], "worker.started");
         assert_eq!(logs["fields"]["startup_duration_ms"], 27);
         assert_eq!(logs["fields"]["concurrency"], 4);
+    }
+
+    #[cfg(feature = "api")]
+    #[tokio::test]
+    async fn worker_task_completion_and_join_failure_are_reported() {
+        let completed = wait_for_worker(
+            tokio::spawn(async { Ok(()) }),
+            std::future::pending(),
+            |_, _| async { panic!("shutdown handler must not run") },
+        )
+        .await;
+        assert!(completed.is_ok());
+
+        let failed = wait_for_worker(
+            tokio::spawn(async { panic!("worker task panic") }),
+            std::future::pending(),
+            |_, _| async { panic!("shutdown handler must not run") },
+        )
+        .await
+        .expect_err("a failed worker task must be returned to the caller");
+        assert!(failed.to_string().contains("worker task failed"));
+
+        let shutdown_error =
+            await_worker_shutdown(tokio::spawn(async { panic!("worker shutdown panic") }))
+                .await
+                .expect_err("a failed worker task during shutdown must be returned");
+        assert!(
+            shutdown_error
+                .to_string()
+                .contains("worker shutdown failed")
+        );
     }
 }
