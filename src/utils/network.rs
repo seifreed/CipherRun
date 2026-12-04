@@ -81,13 +81,6 @@ impl Target {
             resolve_hostname(&hostname).await?
         };
 
-        // Validate non-empty IP addresses
-        if ip_addresses.is_empty() {
-            return Err(TlsError::Other(format!(
-                "No IP addresses could be resolved for target: {hostname}"
-            )));
-        }
-
         Ok(Self {
             hostname,
             port,
