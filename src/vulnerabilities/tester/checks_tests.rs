@@ -400,6 +400,14 @@ async fn test_inactive_target_does_not_trigger_other_vulnerability_verdicts() {
             result.details
         );
     }
+
+    for result in scanner.test_poodle_variants().await.unwrap() {
+        assert!(
+            !result.vulnerable,
+            "unreachable service must not be reported vulnerable for {:?}",
+            result.vuln_type
+        );
+    }
 }
 
 #[test]
