@@ -549,6 +549,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_tree_size_stops_after_transport_retries() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+
+        let error = CtClient::new()
+            .get_tree_size(&format!("http://{addr}"))
+            .await
+            .unwrap_err();
+        assert!(format!("{error}").contains("Request failed:"));
+    }
+
+    #[tokio::test]
     async fn test_get_tree_size_client_error() {
         let client = CtClient::new();
         let err = client.get_tree_size("file:///tmp/log").await.unwrap_err();
