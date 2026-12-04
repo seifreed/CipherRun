@@ -1287,3 +1287,5 @@ A loopback TLS fixture now exercises the complete TLS_FALLBACK_SCSV probe: the s
 Session resumption outcome selection is isolated into a deterministic classifier and now tests full support, session-ID-only support, ticket-only support, unknown outcomes, and no support, including successful evidence taking precedence over an inconclusive secondary probe.
 
 After that classifier test, the latest local macOS locked workspace/all-features/all-targets LLVM run passes 4,537 main-crate tests (11 ignored), integrations, and benchmark harnesses at 90.98% line coverage (53,970/59,322). The 90.93% Rust CI floor is based on the last verified Linux run; the current Linux run is pending. Project-wide 100% remains open.
+
+Coverage review found the generic session-expiry validator was inlined into coverage-excluded test harness code, hiding its execution from LLVM attribution. Nightly coverage builds now keep that helper out of line; normal stable builds are unchanged. The expiry overflow guard was removed after proving its `i64`-bounded inputs cannot overflow `u64`, and the boundary test now checks the actual expiry edge.

@@ -83,6 +83,7 @@ impl SessionResumptionTester {
         Self::session_times_valid(session.time(), session.timeout(), current_time)
     }
 
+    #[cfg_attr(coverage_nightly, inline(never))]
     fn session_times_valid<T, U>(session_time: T, timeout: U, current_time: u64) -> bool
     where
         T: TryInto<i64>,
@@ -106,9 +107,8 @@ impl SessionResumptionTester {
         if timeout == 0 {
             return current_time >= session_time;
         }
-        let Some(expires_at) = session_time.checked_add(timeout) else {
-            return false;
-        };
+        // Both inputs are bounded by i64::MAX above, so their sum fits in u64.
+        let expires_at = session_time + timeout;
         current_time >= session_time && current_time < expires_at
     }
 
@@ -558,7 +558,7 @@ mod tests {
     }
 
     #[test]
-    fn test_overflowing_session_expiry_is_invalid() {
+    fn test_session_expiry_boundary_is_invalid() {
         assert!(!SessionResumptionTester::session_times_valid(
             i64::MAX,
             i64::MAX,
