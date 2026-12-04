@@ -1285,3 +1285,5 @@ A local HTTP proxy fixture verifies that scoped proxy settings route `connect_wi
 A loopback TLS fixture now exercises the complete TLS_FALLBACK_SCSV probe: the server accepts the baseline ClientHello, then returns the fatal inappropriate-fallback alert to the reconnecting SCSV probe. This verifies the protected outcome without external network access. The Rust CI coverage floor is raised from 90.82% to 90.93%, matching the last verified Linux workspace measurement (90.9328%); the project-wide 100% target remains open.
 
 Session resumption outcome selection is isolated into a deterministic classifier and now tests full support, session-ID-only support, ticket-only support, unknown outcomes, and no support, including successful evidence taking precedence over an inconclusive secondary probe.
+
+After that classifier test, the latest local macOS locked workspace/all-features/all-targets LLVM run passes 4,537 main-crate tests (11 ignored), integrations, and benchmark harnesses at 90.98% line coverage (53,970/59,322). The 90.93% Rust CI floor is based on the last verified Linux run; the current Linux run is pending. Project-wide 100% remains open.
