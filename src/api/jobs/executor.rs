@@ -396,63 +396,14 @@ impl ScanExecutor {
                     if let Some(current) = current.filter(|current| matches!(current.status, ScanStatus::Cancelled)) {
                         info!(event_name = "scan_job.cancellation_requested", job_id = %job.id, outcome = "aborting", "Aborting scan after cancellation request");
                         scan_task.abort();
-                        match (&mut scan_task).await {
-                            Ok(Ok(results)) => {
-                                // Scan finished successfully right before/after abort.
-                                // Persist the result with a forcing update so it is not
-                                // lost: marking the in-memory job completed and only
-                                // broadcasting would leave the queue holding Cancelled
-                                // with no results.
-                                let duration_ms = job
-                                    .started_at
-                                    .map(|started| {
-                                        u64::try_from(
-                                            (chrono::Utc::now() - started)
-                                                .num_milliseconds()
-                                                .max(0),
-                                        )
-                                        .unwrap_or_default()
-                                    })
-                                    .unwrap_or_default();
-                                job = current;
-                                job.mark_completed(results);
-                                if let Err(error) = queue.update_job(&job).await {
-                                    error!(event_name = "scan_job.result_persist_failed", job_id = %job.id, error_type = "queue", error_code = error.observability_code(), "Failed to persist completed scan after cancellation");
-                                }
-                                let _ = self.progress_tx.send(ProgressMessage::completed(&job.id));
-                                // The job is now Completed with results available, so it
-                                // must count toward completed-scan stats just like the
-                                // normal success path.
-                                if let Some(stats) = &self.stats {
-                                    let mut stats = stats.write().await;
-                                    stats.record_completed_scan(duration_ms);
-                                    stats.record_completed_scan_for_owner(
-                                        &job.principal_id,
-                                        job.tenant_id.as_deref(),
-                                        duration_ms,
-                                    );
-                                }
-                            }
-                            Ok(Err(e)) => {
-                                job = current;
-                                job.mark_failed(e.to_string());
-                                if let Err(error) = queue.update_job(&job).await {
-                                    error!(event_name = "scan_job.failure_persist_failed", job_id = %job.id, error_type = "queue", error_code = error.observability_code(), "Failed to persist failed scan after cancellation");
-                                }
-                                let _ = self.progress_tx.send(ProgressMessage::failed(
-                                    &job.id,
-                                    job.error.clone().unwrap_or_default(),
-                                ));
-                            }
-                            Err(error) => {
-                                if error.is_panic() {
-                                    log_scan_job_task_join_failed(&error);
-                                }
-                                let _ = self
-                                    .progress_tx
-                                    .send(ProgressMessage::cancelled(&job.id, job.progress));
-                            }
-                        }
+                        self
+                            .finalize_cancelled_scan_task(
+                                &mut job,
+                                current,
+                                (&mut scan_task).await,
+                                &queue,
+                            )
+                            .await;
                         return;
                     }
                 }
@@ -467,6 +418,61 @@ impl ScanExecutor {
         };
 
         self.finalize_scan(queue, job, scan_result).await;
+    }
+
+    async fn finalize_cancelled_scan_task(
+        &self,
+        job: &mut ScanJob,
+        current: ScanJob,
+        result: std::result::Result<Result<ScanResults>, tokio::task::JoinError>,
+        queue: &Arc<dyn JobQueue>,
+    ) {
+        match result {
+            Ok(Ok(results)) => {
+                // Preserve a scan that completed just as cancellation won the race.
+                let duration_ms = job
+                    .started_at
+                    .map(|started| {
+                        u64::try_from((chrono::Utc::now() - started).num_milliseconds().max(0))
+                            .unwrap_or_default()
+                    })
+                    .unwrap_or_default();
+                *job = current;
+                job.mark_completed(results);
+                if let Err(error) = queue.update_job(job).await {
+                    error!(event_name = "scan_job.result_persist_failed", job_id = %job.id, error_type = "queue", error_code = error.observability_code(), "Failed to persist completed scan after cancellation");
+                }
+                let _ = self.progress_tx.send(ProgressMessage::completed(&job.id));
+                if let Some(stats) = &self.stats {
+                    let mut stats = stats.write().await;
+                    stats.record_completed_scan(duration_ms);
+                    stats.record_completed_scan_for_owner(
+                        &job.principal_id,
+                        job.tenant_id.as_deref(),
+                        duration_ms,
+                    );
+                }
+            }
+            Ok(Err(error)) => {
+                *job = current;
+                job.mark_failed(error.to_string());
+                if let Err(error) = queue.update_job(job).await {
+                    error!(event_name = "scan_job.failure_persist_failed", job_id = %job.id, error_type = "queue", error_code = error.observability_code(), "Failed to persist failed scan after cancellation");
+                }
+                let _ = self.progress_tx.send(ProgressMessage::failed(
+                    &job.id,
+                    job.error.clone().unwrap_or_default(),
+                ));
+            }
+            Err(error) => {
+                if error.is_panic() {
+                    log_scan_job_task_join_failed(&error);
+                }
+                let _ = self
+                    .progress_tx
+                    .send(ProgressMessage::cancelled(&job.id, job.progress));
+            }
+        }
     }
 
     async fn finalize_scan(
@@ -2022,6 +2028,116 @@ mod tests {
             .map(|message| message.msg_type)
             .collect::<Vec<_>>();
         assert!(progress.contains(&"cancelled".to_string()));
+    }
+
+    #[tokio::test]
+    async fn cancellation_race_persists_a_scan_that_already_completed() {
+        let queue: Arc<dyn JobQueue> = Arc::new(super::super::InMemoryJobQueue::new(1));
+        let mut job = ScanJob::new("example.com:443".to_string(), ScanOptions::full(), None);
+        job.mark_started();
+        let mut cancelled = job.clone();
+        cancelled.mark_cancelled();
+        queue
+            .enqueue(cancelled.clone())
+            .await
+            .expect("cancelled job should be queued for the fixture");
+        let stats = Arc::new(RwLock::new(ApiStats::default()));
+        let executor = ScanExecutor::new(queue.clone(), 1).with_stats(stats.clone());
+        let mut progress = executor.subscribe_progress();
+        let results = ScanResults {
+            target: job.target.clone(),
+            ..ScanResults::default()
+        };
+
+        executor
+            .finalize_cancelled_scan_task(&mut job, cancelled, Ok(Ok(results)), &queue)
+            .await;
+
+        assert_eq!(job.status, ScanStatus::Completed);
+        assert_eq!(
+            queue
+                .get_job(&job.id)
+                .await
+                .expect("job lookup should succeed")
+                .expect("job should remain stored")
+                .status,
+            ScanStatus::Completed
+        );
+        assert_eq!(
+            progress
+                .try_recv()
+                .expect("completed result should be broadcast")
+                .msg_type,
+            "completed"
+        );
+        assert_eq!(stats.read().await.completed_scans, 1);
+    }
+
+    #[tokio::test]
+    async fn cancellation_race_persists_a_scan_failure() {
+        let queue: Arc<dyn JobQueue> = Arc::new(super::super::InMemoryJobQueue::new(1));
+        let mut job = ScanJob::new("example.com:443".to_string(), ScanOptions::full(), None);
+        job.mark_started();
+        let mut cancelled = job.clone();
+        cancelled.mark_cancelled();
+        queue
+            .enqueue(cancelled.clone())
+            .await
+            .expect("cancelled job should be queued for the fixture");
+        let executor = ScanExecutor::new(queue.clone(), 1);
+        let mut progress = executor.subscribe_progress();
+
+        executor
+            .finalize_cancelled_scan_task(
+                &mut job,
+                cancelled,
+                Ok(Err(TlsError::Other("scan failed".to_string()))),
+                &queue,
+            )
+            .await;
+
+        assert_eq!(job.status, ScanStatus::Failed);
+        assert!(
+            job.error
+                .as_deref()
+                .unwrap_or_default()
+                .contains("scan failed")
+        );
+        assert_eq!(
+            progress
+                .try_recv()
+                .expect("failed result should be broadcast")
+                .msg_type,
+            "failed"
+        );
+    }
+
+    #[tokio::test]
+    async fn cancellation_race_reports_an_aborted_scan_as_cancelled() {
+        let queue: Arc<dyn JobQueue> = Arc::new(super::super::InMemoryJobQueue::new(1));
+        let mut job = ScanJob::new("example.com:443".to_string(), ScanOptions::full(), None);
+        job.mark_started();
+        let mut cancelled = job.clone();
+        cancelled.mark_cancelled();
+        let executor = ScanExecutor::new(queue.clone(), 1);
+        let mut progress = executor.subscribe_progress();
+        let task = tokio::spawn(std::future::pending::<Result<ScanResults>>());
+        task.abort();
+        let aborted = task
+            .await
+            .expect_err("aborted scan task should report cancellation");
+
+        executor
+            .finalize_cancelled_scan_task(&mut job, cancelled, Err(aborted), &queue)
+            .await;
+
+        assert_eq!(
+            progress
+                .try_recv()
+                .expect("cancelled result should be broadcast")
+                .msg_type,
+            "cancelled"
+        );
     }
 
     #[test]
