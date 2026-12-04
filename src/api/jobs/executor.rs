@@ -2140,6 +2140,152 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn execute_scan_preserves_results_when_cancellation_arrives_after_run() {
+        let job = ScanJob::new("example.com:443".to_string(), ScanOptions::full(), None);
+        let release_scan = Arc::new(Notify::new());
+        let scan_finished = Arc::new(Notify::new());
+        let queue_impl = Arc::new(CancelAfterRunQueue {
+            job: tokio::sync::Mutex::new(job.clone()),
+            status_checks: AtomicUsize::new(0),
+            release_scan: release_scan.clone(),
+            scan_finished: scan_finished.clone(),
+        });
+        let queue: Arc<dyn JobQueue> = queue_impl.clone();
+        let factory: Arc<dyn ScanSessionFactory> = Arc::new(CancelAfterRunFactory {
+            target: job.target.clone(),
+            release_scan,
+            scan_finished,
+        });
+        let stats = Arc::new(RwLock::new(ApiStats::default()));
+        let executor = ScanExecutor::new(queue.clone(), 1).with_stats(stats.clone());
+        let mut progress = executor.subscribe_progress();
+
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            executor.execute_scan_with_factory(queue.clone(), job.clone(), factory),
+        )
+        .await
+        .expect("executor should finish after observing the completed cancellation race");
+
+        assert_eq!(queue_impl.job.lock().await.status, ScanStatus::Completed);
+        assert!(
+            std::iter::from_fn(|| progress.try_recv().ok())
+                .any(|message| message.msg_type == "completed")
+        );
+        assert_eq!(stats.read().await.completed_scans, 1);
+    }
+
+    struct CancelAfterRunQueue {
+        job: tokio::sync::Mutex<ScanJob>,
+        status_checks: AtomicUsize,
+        release_scan: Arc<Notify>,
+        scan_finished: Arc<Notify>,
+    }
+
+    #[async_trait::async_trait]
+    impl JobQueue for CancelAfterRunQueue {
+        async fn enqueue(&self, job: ScanJob) -> Result<String> {
+            let id = job.id.clone();
+            *self.job.lock().await = job;
+            Ok(id)
+        }
+
+        async fn dequeue(&self) -> Result<Option<ScanJob>> {
+            Ok(None)
+        }
+
+        async fn get_job(&self, _id: &str) -> Result<Option<ScanJob>> {
+            if self.status_checks.fetch_add(1, Ordering::SeqCst) == 0 {
+                return Ok(Some(self.job.lock().await.clone()));
+            }
+
+            self.release_scan.notify_one();
+            self.scan_finished.notified().await;
+            tokio::task::yield_now().await;
+            let mut job = self.job.lock().await.clone();
+            job.mark_cancelled();
+            Ok(Some(job))
+        }
+
+        async fn update_job(&self, job: &ScanJob) -> Result<()> {
+            *self.job.lock().await = job.clone();
+            Ok(())
+        }
+
+        async fn renew_lease(&self, _id: &str) -> Result<bool> {
+            Ok(true)
+        }
+
+        async fn update_job_preserving_cancelled(&self, job: &ScanJob) -> Result<bool> {
+            *self.job.lock().await = job.clone();
+            Ok(true)
+        }
+
+        async fn retry_or_dead_letter(
+            &self,
+            _job: &ScanJob,
+            _error: &str,
+            _max_attempts: u32,
+        ) -> Result<RetryDisposition> {
+            Ok(RetryDisposition::DeadLettered)
+        }
+
+        async fn cancel_job(&self, _id: &str) -> Result<bool> {
+            Ok(false)
+        }
+
+        async fn queue_length(&self) -> Result<usize> {
+            Ok(0)
+        }
+
+        async fn list_jobs(&self) -> Result<Vec<ScanJob>> {
+            Ok(Vec::new())
+        }
+
+        async fn active_jobs_count(&self) -> Result<usize> {
+            Ok(0)
+        }
+    }
+
+    struct CancelAfterRunFactory {
+        target: String,
+        release_scan: Arc<Notify>,
+        scan_finished: Arc<Notify>,
+    }
+
+    impl ScanSessionFactory for CancelAfterRunFactory {
+        fn create(&self, _request: ScanRequest) -> Result<Box<dyn ScanSession>> {
+            Ok(Box::new(CancelAfterRunSession {
+                target: self.target.clone(),
+                release_scan: Arc::clone(&self.release_scan),
+                scan_finished: Arc::clone(&self.scan_finished),
+            }))
+        }
+    }
+
+    struct CancelAfterRunSession {
+        target: String,
+        release_scan: Arc<Notify>,
+        scan_finished: Arc<Notify>,
+    }
+
+    #[async_trait::async_trait]
+    impl ScanSession for CancelAfterRunSession {
+        async fn initialize(&self) -> Result<()> {
+            Ok(())
+        }
+
+        async fn run(&self) -> Result<ScanResults> {
+            self.release_scan.notified().await;
+            self.scan_finished.notify_one();
+            Ok(ScanResults {
+                target: self.target.clone(),
+                ..ScanResults::default()
+            })
+        }
+    }
+
     #[test]
     fn default_scan_factory_constructs_the_production_scanner() {
         let request = ScanExecutor::options_to_request("example.com:443", &ScanOptions::full())
