@@ -132,8 +132,12 @@ fn validate_resolved_revocation_http_url(
 
     Ok(ValidatedRevocationHttp {
         url,
-        client: client_builder.build()?,
+        client: build_revocation_http_client(client_builder)?,
     })
+}
+
+fn build_revocation_http_client(builder: reqwest::ClientBuilder) -> Result<reqwest::Client> {
+    Ok(builder.build()?)
 }
 
 fn raw_revocation_host(uri: &str) -> Option<&str> {
@@ -347,6 +351,13 @@ mod tests {
                 .build()
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn test_revocation_http_client_surfaces_builder_failures() {
+        let builder = reqwest::Client::builder().use_preconfigured_tls(());
+
+        assert!(build_revocation_http_client(builder).is_err());
     }
 
     #[test]
