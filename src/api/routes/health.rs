@@ -29,22 +29,29 @@ pub async fn health_check(State(state): State<Arc<AppState>>) -> Json<HealthResp
                 Some("connected".to_string()),
             ),
             (active_result, queued_result) => {
+                let event_name = "health.queue.unavailable";
+                let active_scans_failed = active_result.is_err();
+                let queued_scans_failed = queued_result.is_err();
+                let error_type = "queue_backend";
+                let active_error_code = active_result
+                    .as_ref()
+                    .err()
+                    .map(|error| error.observability_code())
+                    .unwrap_or("none");
+                let queued_error_code = queued_result
+                    .as_ref()
+                    .err()
+                    .map(|error| error.observability_code())
+                    .unwrap_or("none");
+                let message = "Queue health check failed";
                 tracing::warn!(
-                    event_name = "health.queue.unavailable",
-                    active_scans_failed = active_result.is_err(),
-                    queued_scans_failed = queued_result.is_err(),
-                    error_type = "queue_backend",
-                    active_error_code = active_result
-                        .as_ref()
-                        .err()
-                        .map(|error| error.observability_code())
-                        .unwrap_or("none"),
-                    queued_error_code = queued_result
-                        .as_ref()
-                        .err()
-                        .map(|error| error.observability_code())
-                        .unwrap_or("none"),
-                    "Queue health check failed"
+                    event_name,
+                    active_scans_failed,
+                    queued_scans_failed,
+                    error_type,
+                    active_error_code,
+                    queued_error_code,
+                    message
                 );
                 (false, None, None, Some("unavailable".to_string()))
             }
@@ -55,12 +62,11 @@ pub async fn health_check(State(state): State<Arc<AppState>>) -> Json<HealthResp
         match check_database_health(db).await {
             Ok(_) => (true, Some("connected".to_string())),
             Err(error) => {
-                tracing::warn!(
-                    event_name = "health.database.unavailable",
-                    error_type = "database",
-                    error_code = error.observability_code(),
-                    "Database health check failed"
-                );
+                let event_name = "health.database.unavailable";
+                let error_type = "database";
+                let error_code = error.observability_code();
+                let message = "Database health check failed";
+                tracing::warn!(event_name, error_type, error_code, message);
                 (false, Some("unavailable".to_string()))
             }
         }
