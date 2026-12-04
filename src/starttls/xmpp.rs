@@ -112,11 +112,7 @@ impl XmppNegotiator {
                 });
             }
 
-            let bytes = buffer
-                .get(..n)
-                .ok_or_else(|| crate::error::TlsError::ParseError {
-                    message: "XMPP STARTTLS response read length exceeded buffer".to_string(),
-                })?;
+            let bytes = &buffer[..n];
             accumulated.extend_from_slice(bytes);
             if accumulated.len() > MAX_XMPP_RESPONSE_LEN {
                 return Err(crate::error::TlsError::Other(
@@ -154,11 +150,7 @@ impl XmppNegotiator {
                 });
             }
 
-            let bytes = buffer
-                .get(..n)
-                .ok_or_else(|| crate::error::TlsError::ParseError {
-                    message: "XMPP STARTTLS response read length exceeded buffer".to_string(),
-                })?;
+            let bytes = &buffer[..n];
             accumulated.extend_from_slice(bytes);
             if accumulated.len() > MAX_XMPP_RESPONSE_LEN {
                 return Err(crate::error::TlsError::Other(
