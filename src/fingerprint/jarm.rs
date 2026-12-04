@@ -843,6 +843,43 @@ mod tests {
         server.await.unwrap();
     }
 
+    #[tokio::test]
+    async fn test_fingerprint_completes_all_probes_against_a_local_server() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let probe_count = get_probes("example.test", addr.port()).unwrap().len();
+        let server = tokio::spawn(async move {
+            for _ in 0..probe_count {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut client_hello = [0u8; 4096];
+                let bytes_read = stream.read(&mut client_hello).await.unwrap();
+                assert!(bytes_read > 0);
+                stream
+                    .write_all(&build_server_hello_response())
+                    .await
+                    .unwrap();
+            }
+        });
+        let fingerprinter =
+            JarmFingerprinter::with_database(Duration::from_secs(1), JarmDatabase::new());
+
+        let result = fingerprinter
+            .fingerprint(addr, "example.test")
+            .await
+            .expect("local ServerHello responses should produce a fingerprint");
+
+        assert_eq!(result.raw_responses.len(), probe_count);
+        assert!(
+            result
+                .raw_responses
+                .iter()
+                .all(|response| response != "|||")
+        );
+        assert_eq!(result.hash.len(), 62);
+        assert!(result.signature.is_none());
+        server.await.unwrap();
+    }
+
     #[test]
     fn test_extract_extension_type_alpn() {
         let etypes = vec![[0x00, 0x10]];
@@ -931,7 +968,7 @@ mod tests {
 
     fn build_server_hello_response() -> Vec<u8> {
         let mut response = vec![
-            0x16, 0x03, 0x03, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x36, 0x03, 0x03,
+            0x16, 0x03, 0x03, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x03, 0x03,
         ];
         response.extend_from_slice(&[0xAA; 32]);
         response.push(0x00);
