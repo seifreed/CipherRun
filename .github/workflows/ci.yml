@@ -254,7 +254,7 @@ jobs:
           cargo +nightly llvm-cov --workspace report --json --output-path coverage.json
           cargo +nightly llvm-cov --workspace report --text --show-missing-lines --output-path coverage-missing-lines.txt
           coverage_percent="$(jq -r '.data[0].totals.lines.percent' coverage.json)"
-          coverage_floor=89.22
+          coverage_floor=89.25
           printf '### Rust production-source line coverage\n\nMeasured: %s%% (gate: %s%%)\n' "$coverage_percent" "$coverage_floor" >> "$GITHUB_STEP_SUMMARY"
           if ! awk -v coverage="$coverage_percent" -v floor="$coverage_floor" 'BEGIN { exit (coverage >= floor) ? 0 : 1 }'; then
             echo "::error::Rust production-source line coverage ${coverage_percent}% is below the ${coverage_floor}% gate"

@@ -553,6 +553,18 @@ mod tests {
     }
 
     #[test]
+    fn parse_pem_certificate_chain_rejects_empty_pem_bundle() {
+        let error = CertificatePhase::parse_pem_certificate_chain("")
+            .expect_err("empty PEM bundle should not produce an empty certificate chain");
+
+        assert!(
+            error
+                .to_string()
+                .contains("did not return any certificates")
+        );
+    }
+
+    #[test]
     fn test_certificate_phase_should_run() {
         let phase = CertificatePhase::new();
 
@@ -594,6 +606,18 @@ mod tests {
         let context = ScanContext::new(target, Arc::new(args), None, None);
 
         assert_eq!(CertificatePhase::tls_hostname(&context), "cdn.example");
+    }
+
+    #[test]
+    fn certificate_phase_tls_hostname_defaults_to_target_hostname() {
+        let context = ScanContext::new(
+            example_com_loopback_target(443),
+            Arc::new(ScanRequest::default()),
+            None,
+            None,
+        );
+
+        assert_eq!(CertificatePhase::tls_hostname(&context), "example.com");
     }
 
     #[test]
@@ -726,6 +750,52 @@ mod tests {
             .await
             .expect("revocation check should succeed");
         assert!(result.is_none());
+    }
+
+    #[tokio::test]
+    async fn revocation_request_without_a_leaf_certificate_returns_none() {
+        let mut args = ScanRequest::default();
+        args.scan.certs.ocsp = true;
+        let context =
+            ScanContext::new(example_com_loopback_target(443), Arc::new(args), None, None);
+        let chain = CertificateChain {
+            certificates: Vec::new(),
+            chain_length: 0,
+            chain_size_bytes: 0,
+        };
+
+        let result = CertificatePhase::new()
+            .check_revocation_status(&context, &chain)
+            .await
+            .expect("an absent leaf certificate should skip revocation checks");
+
+        assert!(result.is_none());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn execute_stores_certificate_analysis_when_validation_is_disabled() {
+        let generated = rcgen::generate_simple_self_signed(vec!["example.com".to_string()])
+            .expect("test certificate should generate");
+        let (_dir, openssl) = openssl_stub(&generated.cert.pem(), 0);
+        let mut args = ScanRequest::default();
+        args.tls.ssl_native = true;
+        args.tls.openssl_path = Some(openssl);
+        args.scan.certs.no_check_certificate = true;
+        let mut context = ScanContext::new(example_com_target(), Arc::new(args), None, None);
+
+        CertificatePhase::new()
+            .execute(&mut context)
+            .await
+            .expect("certificate analysis should complete for valid PEM output");
+
+        let analysis = context
+            .results
+            .certificate_chain
+            .expect("certificate analysis should be stored in scan results");
+        assert_eq!(analysis.chain.chain_length, 1);
+        assert!(analysis.validation.valid);
+        assert!(analysis.revocation.is_none());
     }
 
     #[test]
