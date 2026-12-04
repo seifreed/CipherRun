@@ -37,6 +37,13 @@ impl CaaChecker {
 
     /// Check CAA records for the domain
     pub fn check(&self) -> Result<CaaCheckResult> {
+        self.check_with(|| self.query_caa_records())
+    }
+
+    fn check_with(
+        &self,
+        query_records: impl FnOnce() -> Result<Vec<CaaRecord>>,
+    ) -> Result<CaaCheckResult> {
         let started = Instant::now();
         crate::security::validate_hostname(&self.domain).map_err(|error| {
             crate::TlsError::InvalidInput {
@@ -52,7 +59,7 @@ impl CaaChecker {
             recommendations: Vec::new(),
         };
 
-        let records = match self.query_caa_records() {
+        let records = match query_records() {
             Ok(records) => records,
             Err(error) => {
                 log_caa_check_failure(
@@ -102,15 +109,21 @@ impl CaaChecker {
 
     /// Query CAA records via dig
     fn query_caa_records(&self) -> Result<Vec<CaaRecord>> {
-        // Try dig first
-        let output = Command::new("dig")
-            .args(["+short", "CAA", &self.domain])
-            .output();
+        self.query_caa_records_with(|program, args| {
+            let output = Command::new(program).args(args).output()?;
+            Ok((output.status.success(), output.stdout))
+        })
+    }
 
-        if let Ok(ref output) = output
-            && output.status.success()
-        {
-            return self.parse_dig_caa_output(&output.stdout);
+    fn query_caa_records_with(
+        &self,
+        mut run: impl FnMut(&str, &[&str]) -> std::io::Result<(bool, Vec<u8>)>,
+    ) -> Result<Vec<CaaRecord>> {
+        // Try dig first
+        let output = run("dig", &["+short", "CAA", &self.domain]);
+
+        if let Ok((true, stdout)) = &output {
+            return self.parse_dig_caa_output(stdout);
         }
 
         let reason_code = match &output {
@@ -126,12 +139,10 @@ impl CaaChecker {
         );
 
         // Fallback to host command
-        let output = Command::new("host")
-            .args(["-t", "CAA", &self.domain])
-            .output()?;
+        let (success, stdout) = run("host", &["-t", "CAA", &self.domain])?;
 
-        if output.status.success() {
-            return self.parse_host_caa_output(&output.stdout);
+        if success {
+            return self.parse_host_caa_output(&stdout);
         }
 
         Err(crate::TlsError::Other(format!(
@@ -402,6 +413,98 @@ mod tests {
             .check()
             .expect_err("invalid CAA domain should fail before lookup");
         assert!(err.to_string().contains("Invalid CAA domain"));
+    }
+
+    #[test]
+    fn test_check_with_reports_empty_and_authorized_records() {
+        let checker = CaaChecker::new("example.com".to_string());
+        let empty = checker
+            .check_with(|| Ok(Vec::new()))
+            .expect("empty lookup result should be processed");
+        assert!(!empty.has_caa_records);
+        assert!(!empty.compliant);
+        assert_eq!(empty.issues.len(), 1);
+        assert_eq!(empty.recommendations.len(), 2);
+
+        let records = checker
+            .check_with(|| {
+                Ok(vec![
+                    CaaRecord {
+                        flags: 0,
+                        tag: "issue".to_string(),
+                        value: "letsencrypt.org".to_string(),
+                    },
+                    CaaRecord {
+                        flags: 0,
+                        tag: "issuewild".to_string(),
+                        value: "letsencrypt.org".to_string(),
+                    },
+                    CaaRecord {
+                        flags: 0,
+                        tag: "iodef".to_string(),
+                        value: "mailto:security@example.com".to_string(),
+                    },
+                ])
+            })
+            .expect("record lookup should be processed");
+        assert!(records.has_caa_records);
+        assert!(records.compliant);
+        assert_eq!(records.records.len(), 3);
+        assert_eq!(records.issues, Vec::<String>::new());
+        assert!(records.recommendations[0].contains("Authorized CAs"));
+    }
+
+    #[test]
+    fn test_query_caa_records_uses_dig_then_host_and_propagates_failures() {
+        let checker = CaaChecker::new("example.com".to_string());
+        let mut output = Some(Ok((false, Vec::new())));
+        let records = checker
+            .query_caa_records_with(|program, args| {
+                if program == "dig" {
+                    assert_eq!(args, ["+short", "CAA", "example.com"]);
+                    output.take().unwrap()
+                } else {
+                    assert_eq!(program, "host");
+                    assert_eq!(args, ["-t", "CAA", "example.com"]);
+                    Ok((
+                        true,
+                        b"example.com has CAA record 0 issue \"letsencrypt.org\"".to_vec(),
+                    ))
+                }
+            })
+            .expect("host fallback should parse CAA records");
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].value, "letsencrypt.org");
+
+        let records = checker
+            .query_caa_records_with(|program, _| {
+                assert_eq!(program, "dig");
+                Ok((true, b"0 issue \"digicert.com\"".to_vec()))
+            })
+            .expect("successful dig output should be used directly");
+        assert_eq!(records[0].value, "digicert.com");
+
+        let error = checker
+            .query_caa_records_with(|program, _| {
+                if program == "dig" {
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::NotFound,
+                        "dig missing",
+                    ))
+                } else {
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::NotFound,
+                        "host missing",
+                    ))
+                }
+            })
+            .expect_err("unavailable fallback command should propagate its IO error");
+        assert!(error.to_string().contains("host missing"));
+
+        let error = checker
+            .query_caa_records_with(|_, _| Ok((false, Vec::new())))
+            .expect_err("nonzero resolver exit should become a lookup error");
+        assert!(error.to_string().contains("CAA lookup failed"));
     }
 
     #[test]
