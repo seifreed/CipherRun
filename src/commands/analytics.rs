@@ -359,6 +359,59 @@ path = {}\n",
         );
     }
 
+    #[tokio::test]
+    async fn analytics_compare_renders_existing_scans_as_terminal_and_json() {
+        let config = create_temp_db_config();
+        let mut args = Args::default();
+        args.database.config = Some(config.clone());
+        args.compare = Some("1:2".to_string());
+        let command = AnalyticsCommand::new(args);
+        let db = command
+            .open_database()
+            .await
+            .expect("test database should open");
+        let now = chrono::Utc::now();
+        let first = crate::db::analytics::test_support::insert_scan(
+            &db,
+            "example.com",
+            443,
+            now - chrono::Duration::minutes(1),
+            Some("A"),
+            Some(90),
+        )
+        .await;
+        let second = crate::db::analytics::test_support::insert_scan(
+            &db,
+            "example.com",
+            443,
+            now,
+            Some("A+"),
+            Some(95),
+        )
+        .await;
+        assert_eq!((first, second), (1, 2));
+
+        assert!(
+            command
+                .execute()
+                .await
+                .expect("terminal comparison should succeed")
+                .is_success()
+        );
+
+        let mut json_args = Args::default();
+        json_args.database.config = Some(config);
+        json_args.compare = Some("1:2".to_string());
+        json_args.output.json_pretty = true;
+        assert!(
+            AnalyticsCommand::new(json_args)
+                .execute()
+                .await
+                .expect("JSON comparison should succeed")
+                .is_success()
+        );
+    }
+
     #[test]
     fn test_analytics_json_output_uses_export_guards() {
         let dir = tempfile::tempdir().expect("tempdir should be created");
