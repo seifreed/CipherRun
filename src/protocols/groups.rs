@@ -437,6 +437,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn group_probe_skips_the_probe_when_starttls_negotiation_fails() {
+        let address = crate::vulnerabilities::test_support::spawn_dummy_server(1).await;
+        let target = Target::with_ips(
+            "example.com".to_string(),
+            address.port(),
+            vec![address.ip()],
+        )
+        .expect("loopback target should be valid");
+
+        let outcome = GroupTester::new(target)
+            .with_starttls(Some(crate::starttls::StarttlsProtocol::SMTP), None)
+            .probe_group("P-256")
+            .await;
+
+        assert_eq!(outcome, GroupProbeOutcome::Inconclusive);
+    }
+
+    #[tokio::test]
     async fn group_probe_can_attempt_every_resolved_address() {
         use std::time::Duration;
         use tokio::io::AsyncWriteExt;
