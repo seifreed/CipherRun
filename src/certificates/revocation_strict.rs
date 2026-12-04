@@ -314,10 +314,23 @@ mod tests {
         }
     }
 
+    fn certificate_without_revocation_urls() -> CertificateInfo {
+        let cert = rcgen::generate_simple_self_signed(vec!["revocation.example.com".to_string()])
+            .expect("test certificate should generate");
+        CertificateInfo {
+            der_bytes: cert.cert.der().as_ref().to_vec(),
+            ..Default::default()
+        }
+    }
+
     #[test]
     fn test_builder_defaults() {
         let checker = StrictRevocationCheckerBuilder::new().build();
         assert!(!checker.is_hard_fail_enabled());
+
+        let checker = StrictRevocationCheckerBuilder::default().build();
+        assert!(!checker.is_hard_fail_enabled());
+        assert!(!checker.is_phone_out_enabled());
     }
 
     #[test]
@@ -365,6 +378,70 @@ mod tests {
         assert!(err.to_string().contains("Failed to parse certificate"));
     }
 
+    #[tokio::test]
+    async fn test_hard_fail_wraps_revocation_check_errors() {
+        let checker = StrictRevocationChecker::new(true, true);
+        let cert = CertificateInfo {
+            der_bytes: vec![0x30, 0x01, 0x00],
+            ..Default::default()
+        };
+
+        let error = checker
+            .check_revocation_with_hardfail(&cert, None)
+            .await
+            .expect_err("hard-fail mode should reject revocation parser errors");
+
+        assert!(
+            error
+                .to_string()
+                .contains("Hard fail mode: revocation check error")
+        );
+    }
+
+    #[tokio::test]
+    async fn test_hard_fail_rejects_unknown_revocation_status_without_network_access() {
+        let checker = StrictRevocationChecker::new(true, true);
+        let cert = certificate_without_revocation_urls();
+
+        let error = checker
+            .check_revocation_with_hardfail(&cert, None)
+            .await
+            .expect_err("hard-fail mode should reject unavailable revocation methods");
+
+        assert!(error.to_string().contains("revocation status unknown"));
+    }
+
+    #[tokio::test]
+    async fn test_revocation_chain_checks_each_certificate_without_remote_lookups() {
+        let checker = StrictRevocationChecker::new(false, false);
+        let chain = vec![certificate_without_revocation_urls(); 2];
+
+        let results = checker
+            .check_revocation_chain(&chain)
+            .await
+            .expect("phone-out-disabled chain check should succeed");
+
+        assert_eq!(results.len(), 2);
+        assert!(
+            results
+                .iter()
+                .all(|result| { result.base_result.status == RevocationStatus::NotChecked })
+        );
+    }
+
+    #[tokio::test]
+    async fn test_revocation_chain_with_no_certificates_returns_empty_results() {
+        let checker = StrictRevocationChecker::new(false, false);
+
+        assert!(
+            checker
+                .check_revocation_chain(&[])
+                .await
+                .expect("an empty chain should not require checks")
+                .is_empty()
+        );
+    }
+
     fn strict_result(status: RevocationStatus, details: &str) -> StrictRevocationResult {
         StrictRevocationResult {
             base_result: RevocationResult {
@@ -384,6 +461,12 @@ mod tests {
     fn test_strict_result_status_checks() {
         let result = strict_result(RevocationStatus::Good, "Test");
 
+        assert_eq!(result.status(), RevocationStatus::Good);
+        assert_eq!(
+            result.method(),
+            super::super::revocation::RevocationMethod::OCSP
+        );
+        assert_eq!(result.details(), "Test");
         assert!(result.is_good());
         assert!(!result.is_revoked());
         assert!(!result.is_unknown());
