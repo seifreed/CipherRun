@@ -19,6 +19,7 @@ use chrono::{DateTime, Duration, Utc};
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use tokio::net::lookup_host;
@@ -37,6 +38,23 @@ pub(crate) async fn validated_webhook_target(
     webhook_url: &str,
     timeout: std::time::Duration,
 ) -> Result<ValidatedWebhookTarget> {
+    validated_webhook_target_with_resolver(webhook_url, timeout, |target| async move {
+        lookup_host(target)
+            .await
+            .map(|addresses| addresses.collect())
+    })
+    .await
+}
+
+async fn validated_webhook_target_with_resolver<F, Fut>(
+    webhook_url: &str,
+    timeout: std::time::Duration,
+    resolve: F,
+) -> Result<ValidatedWebhookTarget>
+where
+    F: FnOnce(String) -> Fut,
+    Fut: Future<Output = std::io::Result<Vec<SocketAddr>>>,
+{
     if raw_webhook_host(webhook_url).is_some_and(looks_like_obfuscated_ip) {
         return Err(crate::error::TlsError::ConfigError {
             message: "Webhook URL must not use obfuscated IP notation".to_string(),
@@ -95,14 +113,13 @@ pub(crate) async fn validated_webhook_target(
     let addrs: Vec<_> = if let Some(ip) = host_ip {
         vec![SocketAddr::new(ip, port)]
     } else {
-        lookup_host((hostname, port))
+        resolve(crate::utils::network::canonical_target(hostname, port))
             .await
             .map_err(|error| {
                 crate::error::TlsError::Other(format!(
                     "Webhook DNS resolution failed for {hostname}: {error}"
                 ))
             })?
-            .collect()
     };
     if addrs.is_empty() {
         return Err(crate::error::TlsError::ConfigError {
@@ -546,6 +563,65 @@ mod tests_extra {
 
         assert_eq!(target.url.host_str(), Some("[::1]"));
         assert_eq!(target.url.path(), "/alerts");
+    }
+
+    #[tokio::test]
+    async fn test_validated_webhook_target_pins_public_dns_results() {
+        let target = validated_webhook_target_with_resolver(
+            "https://hooks.example.test/alerts",
+            std::time::Duration::from_secs(1),
+            |lookup_target| async move {
+                assert_eq!(lookup_target, "hooks.example.test:443");
+                Ok(vec![SocketAddr::from(([8, 8, 8, 8], 443))])
+            },
+        )
+        .await
+        .expect("public DNS results should be accepted");
+
+        assert_eq!(target.url.host_str(), Some("hooks.example.test"));
+    }
+
+    #[tokio::test]
+    async fn test_validated_webhook_target_rejects_dns_errors_and_empty_results() {
+        let dns_error = match validated_webhook_target_with_resolver(
+            "https://hooks.example.test/alerts",
+            std::time::Duration::from_secs(1),
+            |_| async { Err(std::io::Error::other("resolver unavailable")) },
+        )
+        .await
+        {
+            Ok(_) => panic!("DNS errors should be returned"),
+            Err(error) => error,
+        };
+        assert!(dns_error.to_string().contains("DNS resolution failed"));
+
+        let empty = match validated_webhook_target_with_resolver(
+            "https://hooks.example.test/alerts",
+            std::time::Duration::from_secs(1),
+            |_| async { Ok(Vec::new()) },
+        )
+        .await
+        {
+            Ok(_) => panic!("empty DNS results should be rejected"),
+            Err(error) => error,
+        };
+        assert!(empty.to_string().contains("returned no addresses"));
+    }
+
+    #[tokio::test]
+    async fn test_validated_webhook_target_rejects_private_dns_results() {
+        let error = match validated_webhook_target_with_resolver(
+            "https://hooks.example.test/alerts",
+            std::time::Duration::from_secs(1),
+            |_| async { Ok(vec![SocketAddr::from(([10, 0, 0, 1], 443))]) },
+        )
+        .await
+        {
+            Ok(_) => panic!("private DNS results should be rejected"),
+            Err(error) => error,
+        };
+
+        assert!(error.to_string().contains("private/internal IP"));
     }
 
     #[tokio::test]
