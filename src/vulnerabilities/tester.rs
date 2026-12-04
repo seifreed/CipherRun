@@ -738,6 +738,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_requested_runs_every_selected_check_on_refused_target() {
+        let mut request = ScanRequest::default();
+        request.scan.vulns.heartbleed = true;
+        request.scan.vulns.ccs = true;
+        request.scan.vulns.ticketbleed = true;
+        request.scan.vulns.robot = true;
+        request.scan.vulns.renegotiation = true;
+        request.scan.vulns.crime = true;
+        request.scan.vulns.breach = true;
+        request.scan.vulns.poodle = true;
+        request.scan.vulns.fallback = true;
+        request.scan.vulns.starttls_injection = true;
+        request.scan.vulns.sweet32 = true;
+        request.scan.vulns.beast = true;
+        request.scan.vulns.lucky13 = true;
+        request.scan.vulns.freak = true;
+        request.scan.vulns.logjam = true;
+        request.scan.vulns.drown = true;
+        request.scan.vulns.early_data = true;
+        request.scan.vulns.grease = true;
+        let scanner = VulnerabilityScanner::with_args(inactive_target(), &request);
+        let expected_count = scanner.planned_test_count();
+
+        let results = scanner
+            .test_requested()
+            .await
+            .expect("selected scan should report probe outcomes");
+
+        assert_eq!(results.len(), expected_count);
+    }
+
+    #[tokio::test]
     async fn full_and_fast_orchestration_collect_expected_checks_on_refused_target() {
         let target = inactive_target();
         let scanner = VulnerabilityScanner::new(target);
