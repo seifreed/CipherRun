@@ -405,6 +405,28 @@ mod tests {
     }
 
     #[test]
+    fn test_build_message_contains_recipients_and_alternative_bodies() {
+        let mut config = create_test_config();
+        config.to_addresses.push("ops@example.com".to_string());
+        let channel = EmailChannel::new(config).expect("test config should be valid");
+        let alert =
+            Alert::scan_failure("example.com".to_string(), "connection refused".to_string());
+
+        let message = channel
+            .build_message(&alert)
+            .expect("alert should build an email message");
+        let formatted =
+            String::from_utf8(message.formatted()).expect("formatted email should be valid UTF-8");
+
+        assert!(formatted.contains("alerts@example.com"));
+        assert!(formatted.contains("admin@example.com"));
+        assert!(formatted.contains("ops@example.com"));
+        assert!(formatted.contains("text/plain"));
+        assert!(formatted.contains("text/html"));
+        assert!(formatted.contains("connection refused"));
+    }
+
+    #[test]
     fn test_format_text_body() {
         let config = create_test_config();
         let channel = EmailChannel::new(config).expect("test assertion should succeed");
