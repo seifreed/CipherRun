@@ -81,7 +81,6 @@ impl AlpnTester {
     }
 
     /// Test ALPN support with various protocols
-    #[cfg_attr(coverage_nightly, inline(never))]
     pub async fn test_alpn(&self) -> Result<AlpnResult> {
         // List of common protocols tested over TLS/TCP. HTTP/3 is probed
         // separately with a real QUIC request below.
@@ -190,7 +189,6 @@ impl AlpnTester {
 
     /// Probe HTTP/3 with a real QUIC request. Unlike a TCP ALPN probe, this
     /// validates the UDP transport and HTTP/3 application handshake.
-    #[cfg_attr(coverage_nightly, inline(never))]
     async fn test_http3(&self) -> Result<AlpnProbeOutcome> {
         if self.starttls.is_some() {
             return Ok(AlpnProbeOutcome::NotNegotiated);
@@ -255,7 +253,6 @@ impl AlpnTester {
     }
 
     /// Test a specific ALPN protocol
-    #[cfg_attr(coverage_nightly, inline(never))]
     async fn test_protocol(&self, protocols: Vec<Vec<u8>>) -> Result<AlpnProbeOutcome> {
         let started = std::time::Instant::now();
         let addrs = self.probe_addrs()?;
@@ -365,7 +362,6 @@ impl AlpnTester {
     }
 
     /// Test for SPDY support (legacy HTTP/2 predecessor)
-    #[cfg_attr(coverage_nightly, inline(never))]
     pub async fn test_spdy(&self) -> Result<bool> {
         let spdy_protocols = vec![b"spdy/3.1".to_vec(), b"spdy/3".to_vec(), b"spdy/2".to_vec()];
         let mut saw_conclusive_probe = false;
@@ -779,8 +775,14 @@ mod tests {
         let mut no_alpn_config = config.clone();
         no_alpn_config.alpn_protocols.clear();
         config.alpn_protocols = vec![b"h2".to_vec()];
-        let acceptors = [no_alpn_config, config]
-            .map(|config| tokio_rustls::TlsAcceptor::from(Arc::new(config)));
+        let acceptors = [
+            no_alpn_config.clone(),
+            config,
+            no_alpn_config.clone(),
+            no_alpn_config.clone(),
+            no_alpn_config,
+        ]
+        .map(|config| tokio_rustls::TlsAcceptor::from(Arc::new(config)));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("TLS listener should bind");
@@ -820,9 +822,15 @@ mod tests {
                 .expect("TLS handshake with ALPN overlap should succeed"),
             AlpnProbeOutcome::Negotiated("h2".to_string())
         );
+        assert!(
+            !tester
+                .test_spdy()
+                .await
+                .expect("completed probes without SPDY should be conclusive")
+        );
         assert_eq!(
             server.await.expect("TLS server should finish"),
-            [None, Some(b"h2".to_vec())]
+            [None, Some(b"h2".to_vec()), None, None, None]
         );
     }
 
