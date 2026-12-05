@@ -256,10 +256,12 @@ mod tests {
             (scan_ids[0], "protocol", 80_i32, Some("B")),
             (scan_ids[0], "key_exchange", 70_i32, Some("C")),
             (scan_ids[0], "cipher", 60_i32, None),
+            (scan_ids[0], "stable", 77_i32, Some("A")),
             (scan_ids[1], "certificate", 80_i32, Some("B")),
             (scan_ids[1], "protocol", 90_i32, Some("A")),
             (scan_ids[1], "key_exchange", 70_i32, Some("B")),
             (scan_ids[1], "new_category", 88_i32, Some("A")),
+            (scan_ids[1], "stable", 77_i32, Some("A")),
         ] {
             pool.execute(
                 "INSERT INTO ratings (scan_id, category, score, grade) VALUES (?, ?, ?, ?)",
@@ -268,6 +270,23 @@ mod tests {
                     BindValue::String(category.to_string()),
                     BindValue::Int32(score),
                     BindValue::OptString(grade.map(str::to_string)),
+                ],
+            )
+            .await
+            .unwrap();
+        }
+        for (scan_id, rationale) in [
+            (scan_ids[0], "previous rationale"),
+            (scan_ids[1], "updated rationale"),
+        ] {
+            pool.execute(
+                "INSERT INTO ratings (scan_id, category, score, grade, rationale) VALUES (?, ?, ?, ?, ?)",
+                vec![
+                    BindValue::Int64(scan_id),
+                    BindValue::String("rationale".to_string()),
+                    BindValue::Int32(75),
+                    BindValue::OptString(Some("A".to_string())),
+                    BindValue::OptString(Some(rationale.to_string())),
                 ],
             )
             .await
@@ -289,7 +308,7 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(changes.len(), 6);
+        assert_eq!(changes.len(), 7);
         let change_for = |description: &str| {
             changes
                 .iter()
@@ -308,6 +327,22 @@ mod tests {
             change_for("Rating changed: key_exchange").severity,
             ChangeSeverity::Medium
         );
+        let rationale_change = change_for("Rating changed: rationale");
+        assert_eq!(rationale_change.severity, ChangeSeverity::Medium);
+        assert!(
+            rationale_change
+                .previous_value
+                .as_deref()
+                .unwrap()
+                .contains("rationale=previous rationale")
+        );
+        assert!(
+            rationale_change
+                .current_value
+                .as_deref()
+                .unwrap()
+                .contains("rationale=updated rationale")
+        );
         assert_eq!(
             change_for("Rating removed: cipher").severity,
             ChangeSeverity::Medium
@@ -320,6 +355,30 @@ mod tests {
         assert_eq!(overall.severity, ChangeSeverity::High);
         assert_eq!(overall.previous_value.as_deref(), Some("A (95)"));
         assert_eq!(overall.current_value.as_deref(), Some("B (85)"));
+    }
+
+    #[tokio::test]
+    async fn detect_rating_changes_uses_medium_for_overall_grade_change_without_scores() {
+        let db = CipherRunDatabase::new(&DatabaseConfig::sqlite(PathBuf::from(":memory:")))
+            .await
+            .unwrap();
+        let tracker = ChangeTracker::new(Arc::new(db));
+        let mut old_scan = ScanRecord::new("ratings.example".to_string(), 443);
+        old_scan.scan_id = Some(1);
+        old_scan.overall_grade = Some("B".to_string());
+        let mut new_scan = ScanRecord::new("ratings.example".to_string(), 443);
+        new_scan.scan_id = Some(2);
+        new_scan.overall_grade = Some("A".to_string());
+
+        let changes = tracker
+            .detect_rating_changes(&old_scan, &new_scan, Utc::now())
+            .await
+            .unwrap();
+
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].severity, ChangeSeverity::Medium);
+        assert_eq!(changes[0].previous_value.as_deref(), Some("B (N/A)"));
+        assert_eq!(changes[0].current_value.as_deref(), Some("A (N/A)"));
     }
 
     #[tokio::test]
