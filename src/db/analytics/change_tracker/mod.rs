@@ -894,6 +894,19 @@ mod tests {
         )));
         let tracker = ChangeTracker::new(db);
 
+        let certificate = tracker
+            .get_leaf_certificate(1)
+            .await
+            .expect("valid SQLite certificate should decode")
+            .expect("linked leaf certificate should be returned");
+        assert_eq!(certificate.cert_id, Some(1));
+        assert_eq!(
+            certificate.created_at,
+            DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z")
+                .expect("fixture timestamp should parse")
+                .with_timezone(&Utc)
+        );
+
         for (field, invalid_sql) in [
             ("fingerprint_sha256", "X'00'"),
             ("subject", "X'00'"),
