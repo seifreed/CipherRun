@@ -478,6 +478,7 @@ mod tests {
         assert_eq!(result.status, RevocationStatus::Unknown);
         assert_eq!(result.method, RevocationMethod::None);
         assert!(result.details.contains("No revocation checking method"));
+        assert_eq!(result.summary(), "Revocation status unknown");
     }
 
     #[test]
