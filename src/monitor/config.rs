@@ -818,4 +818,114 @@ webhook_url = "https://user:pass@outlook.office.com/webhook/TEST"
 
         assert!(err.to_string().contains("must not contain credentials"));
     }
+
+    #[test]
+    fn save_to_file_round_trips_and_reports_write_errors() {
+        let directory = tempfile::tempdir().expect("temporary directory should be created");
+        let path = directory.path().join("monitor.toml");
+        let config = MonitorConfig::default();
+
+        config
+            .save_to_file(&path)
+            .expect("monitor configuration should be written");
+        assert_eq!(
+            MonitorConfig::from_file(&path)
+                .expect("saved configuration should load")
+                .monitor
+                .default_interval_seconds,
+            config.monitor.default_interval_seconds
+        );
+        assert!(
+            config
+                .save_to_file(directory.path().join("missing/monitor.toml"))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn enabled_channels_includes_every_configured_alert_type() {
+        let mut config = MonitorConfig::default();
+        #[cfg(feature = "email")]
+        {
+            config.monitor.alerts.email = Some(EmailConfig {
+                enabled: true,
+                smtp_server: "smtp.example.com".to_string(),
+                smtp_port: 587,
+                from_address: "alerts@example.com".to_string(),
+                to_addresses: vec!["admin@example.com".to_string()],
+                username: "user".to_string(),
+                password: "pass".to_string(),
+                use_tls: true,
+            });
+        }
+        config.monitor.alerts.slack = Some(SlackConfig {
+            enabled: true,
+            webhook_url: "https://example.com/slack".to_string(),
+        });
+        config.monitor.alerts.teams = Some(TeamsConfig {
+            enabled: true,
+            webhook_url: "https://example.com/teams".to_string(),
+        });
+        config.monitor.alerts.pagerduty = Some(PagerDutyConfig {
+            enabled: true,
+            integration_key: "integration-key".to_string(),
+        });
+        config.monitor.alerts.webhook = Some(WebhookConfig {
+            enabled: true,
+            url: "https://example.com/webhook".to_string(),
+            headers: HashMap::new(),
+        });
+
+        let mut expected = vec!["slack", "teams", "pagerduty", "webhook"];
+        #[cfg(feature = "email")]
+        expected.insert(0, "email");
+        assert_eq!(config.enabled_channels(), expected);
+    }
+
+    #[test]
+    #[cfg(feature = "email")]
+    fn validates_all_email_recipients_when_email_is_enabled() {
+        let mut config = MonitorConfig::default();
+        config.monitor.alerts.email = Some(EmailConfig {
+            enabled: true,
+            smtp_server: "smtp.example.com".to_string(),
+            smtp_port: 587,
+            from_address: "alerts@example.com".to_string(),
+            to_addresses: vec![
+                "admin@example.com".to_string(),
+                "security@example.com".to_string(),
+            ],
+            username: "user".to_string(),
+            password: "pass".to_string(),
+            use_tls: true,
+        });
+
+        config
+            .validate()
+            .expect("valid email configuration and all recipients should pass validation");
+    }
+
+    #[test]
+    fn rejects_empty_pagerduty_keys_and_invalid_webhook_header_values() {
+        let mut config = MonitorConfig::default();
+        config.monitor.alerts.pagerduty = Some(PagerDutyConfig {
+            enabled: true,
+            integration_key: " ".to_string(),
+        });
+        assert!(config.validate().is_err());
+
+        config.monitor.alerts.pagerduty = None;
+        config.monitor.alerts.webhook = Some(WebhookConfig {
+            enabled: true,
+            url: "https://127.0.0.1/webhook".to_string(),
+            headers: HashMap::from([("X-Test".to_string(), "safe\nInjected: true".to_string())]),
+        });
+        assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn validate_url_rejects_unparseable_urls_and_invalid_hostnames() {
+        assert!(MonitorConfig::validate_url("webhook", "https://").is_err());
+        assert!(MonitorConfig::validate_url("webhook", "https://bad..example.com").is_err());
+    }
 }
