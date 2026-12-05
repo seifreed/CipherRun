@@ -194,9 +194,8 @@ impl ChangeTracker {
         // Compare consecutive scans
         let mut all_changes = Vec::new();
         for scan_pair in scans.windows(2) {
-            let [newer_scan, older_scan] = scan_pair else {
-                continue;
-            };
+            let newer_scan = &scan_pair[0];
+            let older_scan = &scan_pair[1];
 
             if let (Some(newer_id), Some(older_id)) = (newer_scan.scan_id, older_scan.scan_id) {
                 let mut changes = self.detect_changes_between(older_id, newer_id).await?;
