@@ -228,6 +228,18 @@ mod tests {
         }
     }
 
+    struct ValidTargetScanner;
+
+    #[async_trait]
+    impl ScannerPort for ValidTargetScanner {
+        async fn scan(&self, _request: ScanRequest) -> Result<ScanResults> {
+            Ok(ScanResults {
+                target: "example.com".to_string(),
+                ..ScanResults::default()
+            })
+        }
+    }
+
     struct FailingScanner;
 
     #[async_trait]
@@ -248,6 +260,27 @@ mod tests {
             _assessment: &ScanAssessment,
         ) -> Result<crate::compliance::ComplianceReport> {
             unreachable!("missing framework source should fail before evaluation")
+        }
+    }
+
+    struct FixedStore;
+
+    #[async_trait]
+    impl crate::application::ScanResultsStore for FixedStore {
+        async fn store_scan(&self, _scan: &crate::application::PersistedScan) -> Result<i64> {
+            Ok(42)
+        }
+    }
+
+    struct FixedStoreFactory;
+
+    #[async_trait]
+    impl ScanResultsStoreFactory for FixedStoreFactory {
+        async fn open(
+            &self,
+            _config_path: &std::path::Path,
+        ) -> Result<Box<dyn crate::application::ScanResultsStore>> {
+            Ok(Box::new(FixedStore))
         }
     }
 
@@ -306,6 +339,23 @@ mod tests {
         assert!(is_config_error(
             ScanWorkflow::execute(input, &services).await
         ));
+    }
+
+    #[tokio::test]
+    async fn execute_persists_scan_and_returns_stored_id() {
+        let mut services = make_services(Arc::new(ValidTargetScanner));
+        services.scan_results_store_factory = Some(Arc::new(FixedStoreFactory));
+        let input = ScanWorkflowInput {
+            store_results: true,
+            database_config_path: Some(PathBuf::from("database.toml")),
+            ..default_input()
+        };
+
+        let report = ScanWorkflow::execute(input, &services)
+            .await
+            .expect("configured scan persistence should succeed");
+
+        assert_eq!(report.stored_scan_id(), Some(42));
     }
 
     #[tokio::test]
