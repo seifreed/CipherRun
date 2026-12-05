@@ -210,14 +210,7 @@ fn classify_scsv_response(response: &[u8]) -> ScsvSupport {
         return ScsvSupport::inconclusive();
     }
 
-    let Some(record_len) = response
-        .get(3..5)
-        .and_then(|bytes| <[u8; 2]>::try_from(bytes).ok())
-        .map(u16::from_be_bytes)
-        .map(usize::from)
-    else {
-        return ScsvSupport::inconclusive();
-    };
+    let record_len = usize::from(u16::from_be_bytes([response[3], response[4]]));
     if response.len() != 5 + record_len {
         return ScsvSupport::inconclusive();
     }
@@ -228,10 +221,9 @@ fn classify_scsv_response(response: &[u8]) -> ScsvSupport {
     if record_len != 2 {
         return ScsvSupport::inconclusive();
     }
-    match response.get(6).copied() {
-        Some(0x56) => ScsvSupport::supported(),
-        Some(_) => ScsvSupport::not_supported(),
-        None => ScsvSupport::inconclusive(),
+    match response[6] {
+        0x56 => ScsvSupport::supported(),
+        _ => ScsvSupport::not_supported(),
     }
 }
 

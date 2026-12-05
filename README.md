@@ -1461,3 +1461,5 @@ CT streamer initialization now has a loopback test proving that a source-list tr
 The TLS_FALLBACK_SCSV record reader now has a loopback test for rejecting an oversized advertised record before allocating or reading its body. The focused test passes; full-workspace CI coverage is pending. Project-wide 100% remains open.
 
 The same reader now also has a loopback test for clean EOF before any TLS header bytes arrive. The focused test passes; full-workspace CI coverage is pending. Project-wide 100% remains open.
+
+The SCSV response classifier now relies on its preceding length checks before indexing the alert description, removing two unreachable branches. Existing malformed, truncated, and alert-variant tests cover the remaining cases; full-workspace validation is pending. Project-wide 100% remains open.
