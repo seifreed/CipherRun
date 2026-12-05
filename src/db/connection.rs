@@ -1400,6 +1400,42 @@ mod tests {
             .expect("tenantless owner query should succeed");
         assert_eq!(tenantless[0].0, "public.example");
 
+        sqlx::query("DROP TABLE scans")
+            .execute(&pool)
+            .await
+            .expect("test scans table should be replaced");
+        sqlx::query(
+            "CREATE TABLE scans (target_hostname INTEGER, scan_timestamp TIMESTAMPTZ, principal_id TEXT, tenant_id TEXT)",
+        )
+        .execute(&pool)
+        .await
+        .expect("malformed test scans table should be created");
+        sqlx::query(
+            "INSERT INTO scans (target_hostname, scan_timestamp, principal_id, tenant_id) VALUES (42, $1, 'alice', 'tenant-a')",
+        )
+        .bind(now)
+        .execute(&pool)
+        .await
+        .expect("malformed aggregate row should insert");
+        let global_error = database
+            .get_top_domains(10)
+            .await
+            .expect_err("non-text domain value should fail decoding");
+        assert!(
+            global_error
+                .to_string()
+                .contains("Invalid top domain field target_hostname")
+        );
+        let owned_error = database
+            .get_top_domains_for_owner(10, "alice", Some("tenant-a"))
+            .await
+            .expect_err("non-text owned domain value should fail decoding");
+        assert!(
+            owned_error
+                .to_string()
+                .contains("Invalid owned top domain name")
+        );
+
         database
             .execute(
                 "SELECT $1::BIGINT, $2::INTEGER, $3::SMALLINT, $4::TEXT, $5::BOOLEAN, $6::INTEGER, $7::INTEGER, $8::TEXT, $9::TEXT, $10::BYTEA, $11::BYTEA, $12::TIMESTAMPTZ",
