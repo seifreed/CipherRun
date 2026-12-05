@@ -558,6 +558,33 @@ mod tests {
     async fn test_execute_captures_ja3s_and_requested_server_hello_from_local_server() {
         use std::io::{Read, Write};
 
+        let server_hello = crate::fingerprint::ServerHelloCapture::parse(&server_hello_response())
+            .expect("fixture ServerHello should parse");
+        let ja3s = crate::fingerprint::Ja3sFingerprint::from_server_hello(&server_hello);
+        let database_path = std::env::temp_dir().join(format!(
+            "cipherrun_ja3s_fixture_{}_{}.json",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("system clock should be after UNIX epoch")
+                .as_nanos()
+        ));
+        std::fs::write(
+            &database_path,
+            serde_json::to_vec(&std::collections::HashMap::from([(
+                ja3s.ja3s_hash.clone(),
+                serde_json::json!({
+                    "name": "Fixture CDN",
+                    "type": "cdn",
+                    "description": "local test signature",
+                    "common_ports": [443],
+                    "indicators": ["fixture"]
+                }),
+            )]))
+            .expect("temporary JA3S database should serialize"),
+        )
+        .expect("temporary JA3S signature database should be written");
+
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let server = std::thread::spawn(move || {
@@ -574,6 +601,7 @@ mod tests {
         args.scan.scope.all = false;
         args.fingerprint.explicit_ja3s = true;
         args.fingerprint.server_hello = true;
+        args.fingerprint.ja3s_database = Some(database_path.clone());
         let mut context = ScanContext::new(localhost_target(port), Arc::new(args), None, None);
 
         FingerprintPhase::new()
@@ -583,6 +611,7 @@ mod tests {
         server
             .join()
             .expect("local ServerHello fixture should finish");
+        std::fs::remove_file(database_path).expect("temporary JA3S database should be removed");
 
         let fingerprints = context
             .results
@@ -590,6 +619,7 @@ mod tests {
             .as_ref()
             .expect("requested JA3S fingerprint should be stored");
         assert!(fingerprints.ja3s_fingerprint.is_some());
+        assert!(fingerprints.ja3s_match.is_some());
         assert!(
             fingerprints
                 .server_hello_raw
@@ -597,8 +627,18 @@ mod tests {
                 .is_some_and(|hello| !hello.is_empty())
         );
         assert!(context.results.advanced.as_ref().is_some_and(|advanced| {
-            advanced.cdn_detection.is_some() && advanced.load_balancer_info.is_some()
+            advanced
+                .cdn_detection
+                .as_ref()
+                .is_some_and(|detection| detection.is_cdn)
         }));
+        assert!(
+            context
+                .results
+                .advanced
+                .as_ref()
+                .is_some_and(|advanced| { advanced.load_balancer_info.is_some() })
+        );
     }
 
     #[tokio::test]
