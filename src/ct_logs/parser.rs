@@ -321,7 +321,9 @@ mod tests {
     use openssl::hash::MessageDigest;
     use openssl::pkey::PKey;
     use openssl::rsa::Rsa;
-    use openssl::x509::{X509Builder, X509Extension, X509NameBuilder};
+    use openssl::x509::{
+        X509Builder, X509Extension, X509NameBuilder, extension::SubjectAlternativeName,
+    };
 
     #[test]
     fn test_parser_creation() {
@@ -438,6 +440,12 @@ mod tests {
         builder
             .set_not_after(&Asn1Time::days_from_now(365).unwrap())
             .unwrap();
+        let san = SubjectAlternativeName::new()
+            .dns("www.example.com")
+            .ip("127.0.0.1")
+            .build(&builder.x509v3_context(None, None))
+            .unwrap();
+        builder.append_extension(san).unwrap();
         builder.sign(&pkey, MessageDigest::sha256()).unwrap();
         let cert = builder.build();
         let cert_der = cert.to_der().unwrap();
@@ -450,6 +458,7 @@ mod tests {
         assert_eq!(parsed.index, 42);
         assert_eq!(parsed.cert_type, CertType::X509Certificate);
         assert!(parsed.certificate.subject_cn.is_some());
+        assert_eq!(parsed.certificate.subject_an, ["www.example.com"]);
         assert_eq!(parsed.certificate.der, cert_der);
     }
 
@@ -572,6 +581,41 @@ mod tests {
 
         let parser = Parser::new("test-log".to_string());
         assert!(parser.parse_entry(&entry, 0).is_err());
+    }
+
+    #[test]
+    fn test_parse_entry_rejects_short_leaf_and_unsupported_leaf_type() {
+        let short_leaf = entry(base64::engine::general_purpose::STANDARD.encode([0u8; 14]));
+        assert_parse_entry_error(&short_leaf, "Leaf input too short");
+
+        let mut leaf = vec![0u8, 1];
+        leaf.extend_from_slice(&0u64.to_be_bytes());
+        leaf.extend_from_slice(&0u16.to_be_bytes());
+        leaf.extend_from_slice(&[0, 0, 0]);
+        let unsupported_leaf = entry(base64::engine::general_purpose::STANDARD.encode(leaf));
+        assert_parse_entry_error(&unsupported_leaf, "Unsupported leaf type: 1");
+    }
+
+    #[test]
+    fn test_parse_entry_rejects_unknown_entry_type() {
+        let mut leaf = base64::engine::general_purpose::STANDARD
+            .decode(build_leaf_input(&[]))
+            .unwrap();
+        leaf[10..12].copy_from_slice(&2u16.to_be_bytes());
+        let entry = entry(base64::engine::general_purpose::STANDARD.encode(leaf));
+
+        assert_parse_entry_error(&entry, "Unknown entry type: 2");
+    }
+
+    #[test]
+    fn test_parse_entry_rejects_short_precertificate_leaf() {
+        let mut leaf = vec![0u8, 0u8];
+        leaf.extend_from_slice(&0u64.to_be_bytes());
+        leaf.extend_from_slice(&1u16.to_be_bytes());
+        leaf.extend_from_slice(&[0; 31]);
+        let entry = entry(base64::engine::general_purpose::STANDARD.encode(leaf));
+
+        assert_parse_entry_error(&entry, "Leaf too short for PreCertificate");
     }
 
     #[test]

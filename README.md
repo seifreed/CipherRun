@@ -1529,3 +1529,5 @@ Inventory I/O tests exercise directory read/write failures and unknown canonical
 Monitored-domain validation now checks dotted IP literals before generic hostname validation, so the existing targeted rejection returns its actionable diagnostic instead of being shadowed by a generic error. The focused regression test passes, and targeted LLVM confirms the specific rejection branch executes. Project-wide 100% remains open.
 
 The full locked workspace/all-features/all-targets LLVM run passes on `8be9d5a1` and measures 92.469621% Rust line coverage (54,865/59,333), up 67 covered lines from the prior full run. `src/monitor/inventory.rs` measured 92.59% in its 38-test focused LLVM run. Project-wide 100% remains open; CI for this commit is pending.
+
+CT leaf parsing now tests too-short leaves, unsupported leaf and entry types, and a short precertificate; the successful X.509 fixture also verifies DNS SAN extraction while ignoring IP SANs. All 16 focused parser tests pass, and targeted LLVM coverage is 86.59% (155/179 lines); project-wide 100% remains open.
