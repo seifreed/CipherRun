@@ -1477,3 +1477,5 @@ CT source streaming now has a paused-time loopback test for an in-cycle tree-siz
 Multi-address protocol probing now tests the conclusive `not_supported` outcome with a loopback peer that accepts the connection and closes without a protocol response. This exercises the aggregate outcome mapping without relying on DNS or public services; focused validation is pending. Project-wide 100% remains open.
 
 The focused protocol test passes, and LLVM confirms the `not_supported` mapping line executes; `src/protocols/tester/probing.rs` is now 374/436 covered lines (85.779817%). The complete local workspace run passes 4,647 main-crate tests plus enabled workspace targets and measures 92.235350% (54,726/59,333). Project-wide 100% remains open.
+
+That loopback test now checks the same close-without-response outcome for SSLv2, SSLv3, TLS 1.0, and TLS 1.1. The full locked, all-features/all-targets LLVM run passes and measures 92.235350% (54,726/59,333); the expanded protocol cases share already-covered outcome mapping lines, so the total is unchanged. Formatting and diff checks pass. Project-wide 100% remains open.

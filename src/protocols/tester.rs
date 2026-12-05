@@ -547,15 +547,26 @@ mod tests {
 
     #[tokio::test]
     async fn test_all_ips_reports_not_supported_when_server_closes_without_protocol_response() {
-        let addr = spawn_close_server().await;
-        let tester = timeout_tester(target_for_addr(addr), 200).with_test_all_ips(true);
+        for protocol in [
+            Protocol::SSLv2,
+            Protocol::SSLv3,
+            Protocol::TLS10,
+            Protocol::TLS11,
+        ] {
+            let addr = spawn_close_server().await;
+            let tester = timeout_tester(target_for_addr(addr), 200).with_test_all_ips(true);
 
-        let result = tester
-            .test_protocol_all_ips(Protocol::SSLv2)
-            .await
-            .expect("a clean peer close should produce a conclusive unsupported result");
+            let result = tester
+                .test_protocol_all_ips(protocol)
+                .await
+                .expect("a clean peer close should produce a conclusive unsupported result");
 
-        assert_eq!(result, probing::ProtocolProbeOutcome::NotSupported);
+            assert_eq!(
+                result,
+                probing::ProtocolProbeOutcome::NotSupported,
+                "{protocol:?}"
+            );
+        }
     }
 
     #[tokio::test]
