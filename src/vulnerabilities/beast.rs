@@ -258,6 +258,33 @@ mod tests {
     use crate::vulnerabilities::test_support::{localhost_target, spawn_dummy_server};
 
     #[test]
+    fn handshake_error_classification_covers_recoverable_network_failures() {
+        for error in [
+            "unexpected EOF",
+            "connection reset",
+            "reset by peer",
+            "connection refused",
+            "timed out",
+            "timeout",
+            "closed",
+            "no protocols available",
+            "shutdown while in init",
+            "errno=54",
+        ] {
+            assert_eq!(
+                classify_handshake_error(error),
+                BeastProbeStatus::Inconclusive,
+                "{error}"
+            );
+        }
+
+        assert_eq!(
+            classify_handshake_error("alert handshake failure"),
+            BeastProbeStatus::NotSupported
+        );
+    }
+
+    #[test]
     fn test_beast_result_creation() {
         let result = BeastTestResult::from_probe_statuses(
             BeastProbeStatus::Supported,
