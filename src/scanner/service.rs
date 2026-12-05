@@ -1408,4 +1408,77 @@ mod tests {
         assert!(sni.is_none());
         assert!(method.is_none());
     }
+
+    #[test]
+    fn initialize_logs_invalid_ip_override_as_a_safe_failure() {
+        let mut scanner = Scanner::with_reporter(
+            ScanRequest {
+                target: Some("example.test:443".to_string()),
+                ip: Some("8.8.8.8".to_string()),
+                scan: ScanRequestScan {
+                    prefs: crate::application::scan_request::ScanRequestPrefs {
+                        probe_status: true,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            Arc::new(SilentProgressReporter::new()),
+        )
+        .expect("scanner should build with a valid IP override");
+        scanner.request.ip = Some("not-an-ip".to_string());
+
+        let (result, output) = initialize_with_captured_logs(&scanner);
+        assert!(result.is_err());
+
+        let event: serde_json::Value = serde_json::from_str(output.trim()).unwrap();
+        assert_eq!(event["level"], "WARN");
+        assert_eq!(
+            event["fields"]["event_name"],
+            "scanner.target.initialization_failed"
+        );
+        assert_eq!(event["fields"]["operation"], "resolve_target");
+        assert_eq!(event["fields"]["outcome"], "failed");
+        assert_eq!(event["fields"]["error_code"], "invalid_input");
+        assert!(!output.contains("not-an-ip"));
+    }
+
+    #[test]
+    fn finalization_calculates_rating_and_reconciles_preflight_metadata() {
+        let scanner = Scanner::new(ScanRequest {
+            target: Some("example.com:443".to_string()),
+            scan: ScanRequestScan {
+                scope: crate::application::scan_request::ScanRequestScope {
+                    full: true,
+                    ..Default::default()
+                },
+                prefs: crate::application::scan_request::ScanRequestPrefs {
+                    probe_status: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .expect("scanner should build");
+        let preflight = Some(PreflightCapture {
+            probe_status: ProbeStatus::success(Duration::from_millis(7)),
+            pre_handshake: None,
+        });
+
+        let results = scanner.finalize_scan_results(
+            ScanResults::default(),
+            Instant::now() - Duration::from_millis(1),
+            &preflight,
+        );
+
+        assert!(results.rating.is_some());
+        assert!(results.scan_time_ms >= 1);
+        assert_eq!(
+            results.scan_metadata.probe_status.connection_time_ms,
+            Some(7)
+        );
+        assert!(!results.scan_metadata.pre_handshake_used);
+    }
 }
