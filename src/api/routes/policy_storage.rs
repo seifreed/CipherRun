@@ -706,6 +706,15 @@ mod tests {
     }
 
     #[test]
+    fn read_policy_owner_returns_none_for_legacy_policy_without_principal() {
+        let temp_dir = tempfile::tempdir().expect("test assertion should succeed");
+        let policy_path = temp_dir.path().join("legacy.yaml");
+        std::fs::write(&policy_path, "# Policy: Legacy\nrules: []\n").expect("write legacy policy");
+
+        assert_eq!(read_policy_owner(&policy_path).unwrap(), None);
+    }
+
+    #[test]
     fn read_policy_with_metadata_uses_created_at_when_modified_unavailable() {
         let temp_dir =
             std::env::temp_dir().join(format!("policy-storage-test-{}", std::process::id()));
