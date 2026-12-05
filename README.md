@@ -1530,4 +1530,6 @@ Monitored-domain validation now checks dotted IP literals before generic hostnam
 
 The full locked workspace/all-features/all-targets LLVM run passes on `8be9d5a1` and measures 92.469621% Rust line coverage (54,865/59,333), up 67 covered lines from the prior full run. `src/monitor/inventory.rs` measured 92.59% in its 38-test focused LLVM run. Project-wide 100% remains open; CI for this commit is pending.
 
+The full locked workspace/all-features/all-targets LLVM run passes on `6ddebd5a` and measures 92.499958% Rust line coverage (54,883/59,333), 18 more covered lines than `8be9d5a1`; 6,043/6,444 functions are covered. Project-wide 100% remains open; CI for this commit is pending.
+
 CT leaf parsing now tests too-short leaves, unsupported leaf and entry types, and a short precertificate; the successful X.509 fixture also verifies DNS SAN extraction while ignoring IP SANs. All 16 focused parser tests pass, and targeted LLVM coverage is 86.59% (155/179 lines); project-wide 100% remains open.
