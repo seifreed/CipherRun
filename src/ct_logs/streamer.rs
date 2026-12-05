@@ -703,6 +703,15 @@ mod tests {
         }
     }
 
+    struct PanickingSink;
+
+    #[async_trait::async_trait]
+    impl crate::ct_logs::CtEntrySink for PanickingSink {
+        async fn handle_entry(&self, _entry: &CtLogEntry) -> crate::ct_logs::Result<()> {
+            panic!("test sink panic");
+        }
+    }
+
     async fn test_valid_tree_size(
         State(_state): State<Arc<ValidEntryState>>,
     ) -> Json<serde_json::Value> {
@@ -1346,6 +1355,30 @@ mod tests {
             .with_state(state)
     }
 
+    fn streamer_with_test_source(
+        address: std::net::SocketAddr,
+        state: &ValidEntryState,
+        config: CtConfig,
+    ) -> CtStreamer {
+        CtStreamer {
+            config,
+            source_manager: SourceManager::with_test_sources([super::super::sources::LogSource {
+                id: "test-source".to_string(),
+                description: "Local test CT log".to_string(),
+                operator: "test".to_string(),
+                url: format!("http://{address}"),
+                key: None,
+                mmd: None,
+                tree_size: 0,
+                usable: true,
+                last_error: None,
+                failure_count: 0,
+            }]),
+            stats: StatsTracker::new(),
+            shutdown: Arc::clone(&state.shutdown),
+        }
+    }
+
     #[tokio::test]
     async fn start_with_sink_drains_entries_and_redacts_sink_errors() {
         let state = valid_entry_state();
@@ -1353,18 +1386,6 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let source_manager = SourceManager::with_test_sources([super::super::sources::LogSource {
-            id: "test-source".to_string(),
-            description: "Local test CT log".to_string(),
-            operator: "test".to_string(),
-            url: format!("http://{address}"),
-            key: None,
-            mmd: None,
-            tree_size: 0,
-            usable: true,
-            last_error: None,
-            failure_count: 0,
-        }]);
         let sink = Arc::new(RejectingSink::default());
         let output = CapturedOutput(Arc::new(Mutex::new(Vec::new())));
         let subscriber = tracing_subscriber::fmt()
@@ -1372,17 +1393,16 @@ mod tests {
             .without_time()
             .with_writer(output.clone())
             .finish();
-        let mut streamer = CtStreamer {
-            config: CtConfig {
+        let mut streamer = streamer_with_test_source(
+            address,
+            &state,
+            CtConfig {
                 custom_indices: HashMap::from([("test-source".to_string(), 0)]),
                 json_output: true,
                 silent: true,
                 ..CtConfig::default()
             },
-            source_manager,
-            stats: StatsTracker::new(),
-            shutdown: Arc::clone(&state.shutdown),
-        };
+        );
 
         streamer
             .start_with_sink(Some(sink.clone()))
@@ -1400,6 +1420,50 @@ mod tests {
         assert!(output.contains("ct_log.sink.failed"), "{output}");
         assert!(output.contains("ct_log.streaming.stopped"), "{output}");
         assert!(!output.contains("private sink detail"), "{output}");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn start_with_sink_contains_panics_and_logs_output_task_failure() {
+        let state = valid_entry_state();
+        let app = valid_entry_router(state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let output = CapturedOutput(Arc::new(Mutex::new(Vec::new())));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .without_time()
+            .with_writer(output.clone())
+            .finish();
+        let mut streamer = streamer_with_test_source(
+            address,
+            &state,
+            CtConfig {
+                custom_indices: HashMap::from([("test-source".to_string(), 0)]),
+                json_output: true,
+                silent: true,
+                ..CtConfig::default()
+            },
+        );
+
+        streamer
+            .start_with_sink(Some(Arc::new(PanickingSink)))
+            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .await
+            .expect("a sink panic should be contained by its output task");
+
+        let logs = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
+        let events: Vec<serde_json::Value> = logs
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("events should be JSON"))
+            .collect();
+        assert!(events.iter().any(|event| {
+            event["fields"]["event_name"] == "ct_log.output_task.failed"
+                && event["fields"]["error_type"] == "panic"
+                && event["fields"]["error_code"] == "task_panicked"
+        }));
+        assert!(!logs.contains("test sink panic"));
         server.abort();
     }
 
