@@ -213,6 +213,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn read_timeout_errors_return_empty_or_partial_data() {
+        for kind in [ErrorKind::TimedOut, ErrorKind::WouldBlock] {
+            let mut reader = ScriptedReader(VecDeque::from([Err(io::Error::from(kind))]));
+            let mut buffer = [0; 8];
+            assert_eq!(
+                read_complete_sslv2_record(&mut reader, &mut buffer)
+                    .await
+                    .unwrap(),
+                0
+            );
+        }
+
+        let mut reader = ScriptedReader(VecDeque::from([
+            Ok(vec![0x80]),
+            Err(io::Error::from(ErrorKind::ConnectionReset)),
+        ]));
+        let mut buffer = [0; 8];
+        assert_eq!(
+            read_complete_sslv2_record(&mut reader, &mut buffer)
+                .await
+                .unwrap(),
+            1
+        );
+    }
+
+    #[tokio::test]
     async fn incomplete_long_header_returns_when_buffer_fills() {
         let mut reader = ScriptedReader(VecDeque::from([Ok(vec![0x00, 0x03])]));
         let mut buffer = [0; 2];
