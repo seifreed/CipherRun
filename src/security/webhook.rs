@@ -323,6 +323,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_validate_loopback_webhook_rejects_non_loopback_dns_answers() {
+        let error = validate_webhook_url_with_resolver("https://127.0.0.1/callback", |_| async {
+            Ok(vec![
+                "203.0.113.1:443"
+                    .parse()
+                    .expect("socket address should parse"),
+            ])
+        })
+        .await
+        .expect_err("loopback webhook addresses must not resolve to public addresses");
+
+        assert!(
+            error
+                .to_string()
+                .contains("resolve only to loopback addresses")
+        );
+    }
+
+    #[tokio::test]
     async fn test_validate_webhook_url_uses_system_resolver_for_ip_literals() {
         let validated = validate_webhook_url("https://8.8.8.8/callback")
             .await
