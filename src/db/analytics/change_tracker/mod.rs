@@ -699,11 +699,11 @@ mod tests {
     }
 
     #[test]
-    fn change_event_sorting_uses_optional_value_tie_breakers() {
+    fn change_event_sorting_uses_severity_and_optional_value_tie_breakers() {
         let timestamp = Utc::now();
-        let event = |previous_value, current_value| ChangeEvent {
+        let event = |severity, previous_value, current_value| ChangeEvent {
             change_type: ChangeType::Rating,
-            severity: ChangeSeverity::Info,
+            severity,
             description: "same event".to_string(),
             previous_value,
             current_value,
@@ -712,15 +712,31 @@ mod tests {
 
         assert_eq!(
             compare_change_events(
-                &event(Some("a".to_string()), None),
-                &event(Some("b".to_string()), None)
+                &event(ChangeSeverity::Critical, None, None),
+                &event(ChangeSeverity::High, None, None)
+            ),
+            Ordering::Less
+        );
+
+        assert_eq!(
+            compare_change_events(
+                &event(ChangeSeverity::Info, Some("a".to_string()), None),
+                &event(ChangeSeverity::Info, Some("b".to_string()), None)
             ),
             Ordering::Less
         );
         assert_eq!(
             compare_change_events(
-                &event(Some("same".to_string()), Some("a".to_string())),
-                &event(Some("same".to_string()), Some("b".to_string()))
+                &event(
+                    ChangeSeverity::Info,
+                    Some("same".to_string()),
+                    Some("a".to_string())
+                ),
+                &event(
+                    ChangeSeverity::Info,
+                    Some("same".to_string()),
+                    Some("b".to_string())
+                )
             ),
             Ordering::Less
         );

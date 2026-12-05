@@ -1361,3 +1361,5 @@ Webhook SSRF coverage now verifies that a loopback literal is rejected when its 
 The Rust CI coverage floor is now 91.56%, set below the verified Linux result of 91.569047% from run `47481456158`; the current main-branch run will validate this gate against the latest changes. The line-coverage artifacts remain archived for 14 days. Project-wide 100% remains open.
 
 HTTP CONNECT proxy tests now exercise the successful `test_proxy` path against a loopback proxy, including request authority, response status, and header termination. All 33 focused proxy tests pass; the refreshed locked workspace/all-features/all-targets LLVM run measures 91.815133% (54,473/59,329), and `src/utils/proxy.rs` measures 85.840708% (194/226). The CI floor remains 91.56% pending Linux validation of the latest changes; project-wide 100% remains open.
+
+Change-tracker ordering now explicitly verifies that Critical events sort before High events, covering the previously missed top-severity ranks. All 11 focused change-tracker tests pass; full-workspace coverage is being recomputed for this addition. Project-wide 100% remains open.
