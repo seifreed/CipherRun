@@ -279,6 +279,7 @@ mod tests {
 
     #[test]
     fn test_status_severity_display_and_requirement_filtering() {
+        assert_eq!(RequirementStatus::Pass.to_string(), "PASS");
         assert_eq!(RequirementStatus::Warning.to_string(), "WARNING");
         assert_eq!(RequirementStatus::NotApplicable.to_string(), "N/A");
         assert_eq!(Severity::Info.to_string(), "INFO");
