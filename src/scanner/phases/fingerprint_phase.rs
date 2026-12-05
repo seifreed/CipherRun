@@ -664,6 +664,72 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_execute_captures_ja3s_after_smtp_starttls() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            stream.write_all(b"220 ready\r\n").await.unwrap();
+            for expected in [b"EHLO localhost\r\n".as_slice(), b"STARTTLS\r\n"] {
+                let mut command = Vec::new();
+                loop {
+                    let mut byte = [0];
+                    stream.read_exact(&mut byte).await.unwrap();
+                    command.push(byte[0]);
+                    if byte[0] == b'\n' {
+                        break;
+                    }
+                }
+                assert_eq!(command, expected);
+                if expected == b"EHLO localhost\r\n" {
+                    stream
+                        .write_all(b"250-localhost\r\n250-STARTTLS\r\n250 OK\r\n")
+                        .await
+                        .unwrap();
+                } else {
+                    stream.write_all(b"220 begin TLS\r\n").await.unwrap();
+                }
+            }
+
+            let mut header = [0; 5];
+            stream.read_exact(&mut header).await.unwrap();
+            let mut client_hello = vec![0; u16::from_be_bytes([header[3], header[4]]) as usize];
+            stream.read_exact(&mut client_hello).await.unwrap();
+            stream.write_all(&server_hello_response()).await.unwrap();
+        });
+
+        let mut args = ScanRequest::default();
+        args.scan.scope.all = false;
+        args.fingerprint.explicit_ja3s = true;
+        args.fingerprint.server_hello = true;
+        args.starttls.smtp = true;
+        let mut context = ScanContext::new(localhost_target(port), Arc::new(args), None, None);
+
+        FingerprintPhase::new()
+            .execute(&mut context)
+            .await
+            .expect("JA3S should be captured after successful SMTP STARTTLS");
+        server
+            .await
+            .expect("local SMTP STARTTLS fixture should finish");
+
+        let fingerprints = context
+            .results
+            .fingerprints
+            .as_ref()
+            .expect("requested JA3S fingerprint should be stored");
+        assert!(fingerprints.ja3s_fingerprint.is_some());
+        assert!(
+            fingerprints
+                .server_hello_raw
+                .as_ref()
+                .is_some_and(|hello| !hello.is_empty())
+        );
+    }
+
+    #[tokio::test]
     async fn test_execute_captures_jarm_from_local_server() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 

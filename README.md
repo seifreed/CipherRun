@@ -1424,7 +1424,7 @@ Linux CI run `47517093193` measured 92.0996309341% Rust workspace line coverage 
 
 CT log streaming now exercises the public no-sink human-readable output path using a local test server; the focused test confirms one entry is fetched and printed. Project-wide coverage and CI validation of this change are pending; the 100% objective remains open.
 
-Fingerprint-phase coverage now executes successful JA3S and JARM captures against local ServerHello fixtures. JA3S loads a temporary matching signature, combines it with an HTTP Cloudflare header, and verifies CDN classification; the tests check fingerprint storage and requested raw ServerHello storage. The focused tests pass; full-workspace coverage and CI validation are pending. Project-wide 100% remains open.
+Fingerprint-phase coverage now executes successful JA3S and JARM captures against local ServerHello fixtures, including SMTP STARTTLS negotiation. JA3S loads a temporary matching signature, combines it with an HTTP Cloudflare header, and verifies CDN classification; the tests check fingerprint storage and requested raw ServerHello storage. The focused tests pass; full-workspace coverage and CI validation are pending. Project-wide 100% remains open.
 
 Linux CI run `47519132389` measured 92.1030013987% Rust workspace line coverage (54,653/59,339) and passed its coverage job. The enforced floor is raised from 92.08% to 92.09%, below that verified result; validation of the JA3S/JARM additions is pending in the latest `main` run. Project-wide 100% remains open.
 
