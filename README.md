@@ -1534,4 +1534,6 @@ The full locked workspace/all-features/all-targets LLVM run passes on `6ddebd5a`
 
 Database configuration tests now cover each missing PostgreSQL connection field, SQLite memory/relative/missing paths, stable defaults, missing/malformed/oversized config files, example config creation, and invalid connection limits. All 19 focused tests pass; targeted LLVM coverage for `src/db/config.rs` is 94.02% (173/184 lines). Project-wide 100% remains open.
 
+OCSP response validation now has a regression test that rejects trailing bytes in both the leaf and issuer DER inputs before trusting a signed status. All 32 OCSP tests pass; LLVM reports 70.97% line coverage (176/248) for `src/certificates/revocation/ocsp.rs`, unchanged because those checks share lines already exercised by existing tests. Project-wide 100% remains open.
+
 CT leaf parsing now tests too-short leaves, unsupported leaf and entry types, and a short precertificate; the successful X.509 fixture also verifies DNS SAN extraction while ignoring IP SANs. All 16 focused parser tests pass, and targeted LLVM coverage is 86.59% (155/179 lines); project-wide 100% remains open.

@@ -769,6 +769,27 @@ mod tests {
     }
 
     #[test]
+    fn test_parse_signed_response_rejects_trailing_certificate_and_issuer_der() {
+        let checker = RevocationChecker::new(false);
+        let (cert, issuer) = signed_response_certificates();
+        let response = include_bytes!("testdata/ocsp/good-response.der");
+
+        let mut trailing_cert = cert.clone();
+        trailing_cert.der_bytes.push(0);
+        let cert_error = checker
+            .parse_ocsp_response(response, &trailing_cert, Some(&issuer))
+            .expect_err("certificate DER with trailing bytes must be rejected");
+        assert!(cert_error.to_string().contains("trailing bytes"));
+
+        let mut trailing_issuer = issuer.clone();
+        trailing_issuer.der_bytes.push(0);
+        let issuer_error = checker
+            .parse_ocsp_response(response, &cert, Some(&trailing_issuer))
+            .expect_err("issuer DER with trailing bytes must be rejected");
+        assert!(issuer_error.to_string().contains("trailing bytes"));
+    }
+
+    #[test]
     fn test_parse_signed_response_rejects_invalid_signature() {
         let checker = RevocationChecker::new(false);
         let (cert, issuer) = signed_response_certificates();
