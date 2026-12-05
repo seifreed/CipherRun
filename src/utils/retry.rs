@@ -682,9 +682,18 @@ mod tests {
         let exhausted = retry_with_backoff(&exhausted_config, || async {
             Err::<(), _>(TlsError::Other("timeout".to_string()))
         })
-        .with_subscriber(dispatch)
+        .with_subscriber(dispatch.clone())
         .await;
         assert!(exhausted.is_err());
+
+        let network_down = retry_with_backoff(&exhausted_config, || async {
+            Err::<(), _>(TlsError::from(std::io::Error::other(
+                "Network is down (os error 50)",
+            )))
+        })
+        .with_subscriber(dispatch)
+        .await;
+        assert!(network_down.is_err());
 
         let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
         let events = output
@@ -715,8 +724,15 @@ mod tests {
                 "{event_name} event missing; output: {output}"
             );
         }
+        let network_down = events
+            .iter()
+            .find(|event| event["fields"]["event_name"] == "retry.error.classified")
+            .expect("network-down classification event");
+        assert_eq!(network_down["fields"]["reason_code"], "network_down");
+        assert_eq!(network_down["fields"]["outcome"], "retryable");
         assert!(!output.contains("private.example"));
         assert!(!output.contains("do-not-log"));
+        assert!(!output.contains("Network is down (os error 50)"));
     }
 
     #[tokio::test]
