@@ -577,7 +577,7 @@ mod tests {
     use super::*;
     use crate::ct_logs::CertType;
     use crate::ct_logs::parser::Certificate;
-    use axum::{Json, Router, extract::State, routing::get};
+    use axum::{Json, Router, extract::State, response::IntoResponse, routing::get};
     use chrono::Utc;
     use std::io::Write;
     use std::sync::Mutex;
@@ -666,6 +666,14 @@ mod tests {
     ) -> axum::http::StatusCode {
         state.tree_size_requests.fetch_add(1, Ordering::SeqCst);
         axum::http::StatusCode::SERVICE_UNAVAILABLE
+    }
+
+    async fn test_unavailable_tree_size_requests_shutdown(
+        State(state): State<Arc<EmptyEntriesState>>,
+    ) -> axum::response::Response {
+        state.tree_size_requests.fetch_add(1, Ordering::SeqCst);
+        state.shutdown.store(true, Ordering::Release);
+        axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response()
     }
 
     async fn test_unavailable_entries(
@@ -1195,6 +1203,55 @@ mod tests {
             }),
             "{output}"
         );
+        assert!(!output.contains(&address.to_string()));
+        server.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn tree_size_retry_failure_is_logged_and_shutdown_is_bounded() {
+        let state = Arc::new(EmptyEntriesState::default());
+        let app = Router::new()
+            .route(
+                "/ct/v1/get-sth",
+                get(test_unavailable_tree_size_requests_shutdown),
+            )
+            .with_state(state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let output = CapturedOutput(Arc::new(Mutex::new(Vec::new())));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(output.clone())
+            .finish();
+        let (tx, _rx) = mpsc::channel(1);
+        CtStreamer::stream_source(
+            "test-source".to_string(),
+            format!("http://{address}"),
+            CtClient::new(),
+            Parser::new("test-source".to_string()),
+            tx,
+            StatsTracker::new(),
+            Arc::clone(&state.shutdown),
+            CtConfig {
+                custom_indices: HashMap::from([("test-source".to_string(), 0)]),
+                ..CtConfig::default()
+            },
+        )
+        .with_subscriber(tracing::Dispatch::new(subscriber))
+        .await;
+
+        assert!(state.tree_size_requests.load(Ordering::SeqCst) >= 1);
+
+        let output = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
+        let event = output
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .find(|event| event["fields"]["event_name"] == "ct_log.tree_size.failed")
+            .unwrap_or_else(|| panic!("tree-size retry warning should be observable: {output}"));
+        assert_eq!(event["level"], "WARN");
+        assert_eq!(event["fields"]["outcome"], "retrying");
         assert!(!output.contains(&address.to_string()));
         server.abort();
     }

@@ -1471,3 +1471,5 @@ OCSP validity now has an end-to-end regression test using a trusted, signed resp
 A second signed OCSP fixture verifies a valid `unknown` certificate status remains `Unknown`, distinct from a missing certificate status. Focused and full-workspace validation are pending. Project-wide 100% remains open.
 
 Alert-manager configuration now has a local test that initializes every enabled channel without sending alerts or contacting external services; email is included when its feature is enabled. Focused and full-workspace validation are pending. Project-wide 100% remains open.
+
+CT source streaming now has a paused-time loopback test for an in-cycle tree-size request failure. It verifies the warning severity, retry outcome, absence of the local URL in logs, and bounded shutdown; full-workspace coverage and CI validation are pending. Project-wide 100% remains open.
