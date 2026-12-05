@@ -581,7 +581,7 @@ cargo test
 cargo audit
 cargo deny check
 cargo +nightly udeps
-cargo +nightly llvm-cov --workspace --all-features --all-targets --locked --fail-under-lines 90.93 --summary-only
+cargo +nightly llvm-cov --workspace --all-features --all-targets --locked --fail-under-lines 91.02 --summary-only
 cargo bench
 cargo fuzz list
 cargo fuzz build parsed_input
@@ -592,7 +592,7 @@ Linux CI installs `cargo-audit`, `cargo-deny`, and `cargo-semver-checks` from ch
 
 CI measures line coverage across every Rust workspace crate, feature, and target using `cargo-llvm-cov` 0.9.2. Its 14-day coverage artifact includes JSON and LCOV data plus a text report with uncovered source-line locations.
 
-Coverage runs with nightly Rust and excludes inline test-harness code from the denominator. The current CI floor is 90.93% production-source line coverage, based on the last verified Linux measurement. Historical per-file progress below records earlier runs and is not comparable to the current workspace denominator.
+Coverage runs with nightly Rust and excludes inline test-harness code from the denominator. Linux CI run 47449942614 measured 91.0263109% production-source line coverage (54,005/59,329), so the CI floor is 91.02%. The current local macOS run measures 91.07%; historical per-file progress below records earlier runs and is not comparable to the current workspace denominator.
 
 Linux CI run 46870821725 measured 92.902523% workspace line coverage (119,468/128,595), providing evidence for raising the gate to 92.90%; that run itself enforced the prior 92.83% threshold. A local full-workspace run with the PostgreSQL fixture and Winshock loopback handshake test measured 92.928060% (119,525/128,621).
 
@@ -1302,4 +1302,4 @@ Cipher-summary collection now relies on `Protocol::all()`'s TCP/TLS-only contrac
 
 After the STARTTLS failure test, the latest local macOS locked workspace/all-features/all-targets LLVM run passes 4,539 main-crate tests (11 ignored), integrations, and benchmark harnesses at 91.02% line coverage (54,001/59,329). The 90.93% Rust CI floor remains based on the last verified Linux measurement; the current Linux run is pending. Project-wide 100% remains open.
 
-A loopback POODLE fixture now drives the full malformed-record exchange: it reads the ClientHello, sends ServerHelloDone, receives the crafted record, and returns a TLS alert. A second fixture closes after the ClientHello and verifies the probe returns inconclusive before a useful handshake. The locked full-workspace/all-features/all-targets LLVM run passes 4,553 main-crate tests (11 ignored), integration tests, and benchmark harnesses at 91.07% line coverage (54,029/59,326). The CI floor remains 90.93% pending Linux validation of this commit; project-wide 100% remains open.
+A loopback POODLE fixture now drives the full malformed-record exchange: it reads the ClientHello, sends ServerHelloDone, receives the crafted record, and returns a TLS alert. A second fixture closes after the ClientHello and verifies the probe returns inconclusive before a useful handshake. The locked full-workspace/all-features/all-targets LLVM run passes 4,553 main-crate tests (11 ignored), integration tests, and benchmark harnesses at 91.07% line coverage (54,029/59,326). CI's 91.02% floor is grounded in Linux run 47449942614; the latest changes are queued for CI validation. Project-wide 100% remains open.
