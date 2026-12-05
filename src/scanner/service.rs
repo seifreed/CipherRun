@@ -1328,4 +1328,84 @@ mod tests {
         assert_eq!(sni_used.as_deref(), Some("example.com"));
         assert!(matches!(method, Some(SniMethod::Hostname)));
     }
+
+    #[tokio::test]
+    async fn resolved_sni_preserves_explicit_name_and_reports_custom_method() {
+        let scanner = Scanner::new(ScanRequest {
+            target: Some("192.0.2.1:443".to_string()),
+            scan: ScanRequestScan {
+                prefs: crate::application::scan_request::ScanRequestPrefs {
+                    probe_status: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            tls: crate::application::scan_request::ScanRequestTls {
+                sni_name: Some("service.example.test".to_string()),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .expect("scanner should build");
+
+        let (sni, method) = scanner
+            .resolve_effective_sni(&scanner.get_target_owned())
+            .await
+            .expect("explicit SNI should resolve");
+
+        assert_eq!(sni.as_deref(), Some("service.example.test"));
+        assert!(matches!(method, Some(SniMethod::Custom(name)) if name == "service.example.test"));
+    }
+
+    #[tokio::test]
+    async fn resolved_sni_generates_random_name_when_requested_for_ip_target() {
+        let scanner = Scanner::new(ScanRequest {
+            target: Some("192.0.2.1:443".to_string()),
+            scan: ScanRequestScan {
+                prefs: crate::application::scan_request::ScanRequestPrefs {
+                    probe_status: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            tls: crate::application::scan_request::ScanRequestTls {
+                random_sni: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .expect("scanner should build");
+
+        let (sni, method) = scanner
+            .resolve_effective_sni(&scanner.get_target_owned())
+            .await
+            .expect("random SNI should resolve");
+
+        assert!(sni.is_some_and(|name| !name.is_empty()));
+        assert!(matches!(method, Some(SniMethod::Random)));
+    }
+
+    #[tokio::test]
+    async fn resolved_sni_is_absent_for_ip_target_without_generation_options() {
+        let scanner = Scanner::new(ScanRequest {
+            target: Some("192.0.2.1:443".to_string()),
+            scan: ScanRequestScan {
+                prefs: crate::application::scan_request::ScanRequestPrefs {
+                    probe_status: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .expect("scanner should build");
+
+        let (sni, method) = scanner
+            .resolve_effective_sni(&scanner.get_target_owned())
+            .await
+            .expect("SNI resolution should succeed without a generated name");
+
+        assert!(sni.is_none());
+        assert!(method.is_none());
+    }
 }
