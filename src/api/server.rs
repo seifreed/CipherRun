@@ -439,6 +439,7 @@ impl ApiServer {
         .await
     }
 
+    #[cfg_attr(coverage_nightly, inline(never))]
     async fn run_with_shutdown(
         self,
         shutdown: impl Future<Output = ()> + Send + 'static,
@@ -804,10 +805,6 @@ mod tests {
 
     #[tokio::test]
     async fn server_serves_health_and_gracefully_stops_on_shutdown_future() {
-        let directory = tempfile::tempdir().expect("test directory should be created");
-        let pool = DatabasePool::new(&DatabaseConfig::sqlite(directory.path().join("jobs.db")))
-            .await
-            .expect("temporary database pool should be created");
         let reservation = TcpListener::bind("127.0.0.1:0")
             .await
             .expect("test port should be reserved");
@@ -816,12 +813,9 @@ mod tests {
         let config = ApiConfig {
             host: "127.0.0.1".to_string(),
             port,
-            local_executor: false,
-            job_backend: JobBackend::Database,
             ..Default::default()
         };
-        let server = ApiServer::with_db_pool(config, Some(Arc::new(pool)))
-            .expect("server configuration should be valid");
+        let server = ApiServer::new(config).expect("server configuration should be valid");
         let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
         let server_task = tokio::spawn(server.run_with_shutdown(async move {
             let _ = shutdown_rx.await;
