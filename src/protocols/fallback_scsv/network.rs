@@ -309,6 +309,55 @@ impl FallbackScsvTester<'_> {
 mod tests {
     use super::*;
     use crate::utils::test_support::example_com_target;
+    use std::{
+        io::Write,
+        sync::{Arc, Mutex},
+    };
+    use tracing::instrument::WithSubscriber;
+    use tracing_subscriber::fmt::MakeWriter;
+
+    #[derive(Clone)]
+    struct Output(Arc<Mutex<Vec<u8>>>);
+
+    struct Writer(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Writer {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .map_err(|_| std::io::Error::other("test log buffer lock poisoned"))?
+                .extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> MakeWriter<'a> for Output {
+        type Writer = Writer;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            Writer(Arc::clone(&self.0))
+        }
+    }
+
+    fn recorded_events(output: &Output) -> Vec<serde_json::Value> {
+        String::from_utf8_lossy(&output.0.lock().unwrap())
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect()
+    }
+
+    fn test_subscriber(output: Output) -> impl tracing::Subscriber + Send + Sync {
+        tracing_subscriber::fmt()
+            .json()
+            .without_time()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(output)
+            .finish()
+    }
 
     #[tokio::test]
     async fn test_scsv_all_ips_without_addresses_is_inconclusive() {
@@ -317,14 +366,20 @@ mod tests {
             port: 443,
             ip_addresses: Vec::new(),
         };
+        let output = Output(Arc::new(Mutex::new(Vec::new())));
         let result = FallbackScsvTester::new(&target)
             .test_scsv_all_ips(0x0301)
+            .with_subscriber(tracing::Dispatch::new(test_subscriber(output.clone())))
             .await
             .expect("an empty address list should produce an inconclusive result");
 
         assert!(result.inconclusive);
         assert!(!result.supported);
         assert!(!result.vulnerable);
+        assert!(recorded_events(&output).iter().any(|event| {
+            event["fields"]["event_name"] == "tls_fallback_scsv.completed"
+                && event["fields"]["reason"] == "no_socket_addresses"
+        }));
     }
 
     #[tokio::test]
@@ -641,9 +696,11 @@ mod tests {
         )
         .expect("test target should be valid");
         let tester = FallbackScsvTester::new(&target);
+        let output = Output(Arc::new(Mutex::new(Vec::new())));
 
         let result = tester
             .test_scsv_all_ips(0x0301)
+            .with_subscriber(tracing::Dispatch::new(test_subscriber(output.clone())))
             .await
             .expect("probe should return a result");
         server.await.expect("mock server should finish");
@@ -651,6 +708,15 @@ mod tests {
         assert!(result.supported);
         assert!(!result.inconclusive);
         assert!(!result.vulnerable);
+        let events = recorded_events(&output);
+        assert!(events.iter().any(|event| {
+            event["fields"]["event_name"] == "tls_fallback_scsv.supported"
+                && event["fields"]["outcome"] == "protected"
+        }));
+        assert!(events.iter().any(|event| {
+            event["fields"]["event_name"] == "tls_fallback_scsv.ip.completed"
+                && event["fields"]["outcome"] == "protected"
+        }));
     }
 
     #[tokio::test]
@@ -685,8 +751,10 @@ mod tests {
             vec![addr.ip(), addr.ip()],
         )
         .expect("test target should be valid");
+        let output = Output(Arc::new(Mutex::new(Vec::new())));
         let result = FallbackScsvTester::new(&target)
             .test_scsv_all_ips(0x0301)
+            .with_subscriber(tracing::Dispatch::new(test_subscriber(output.clone())))
             .await
             .expect("all-address probe should return an aggregate result");
         server.await.expect("mock server should finish");
@@ -694,6 +762,10 @@ mod tests {
         assert!(result.vulnerable);
         assert!(!result.inconclusive);
         assert!(!result.supported);
+        assert!(recorded_events(&output).iter().any(|event| {
+            event["fields"]["event_name"] == "tls_fallback_scsv.vulnerable"
+                && event["fields"]["outcome"] == "vulnerable"
+        }));
     }
 
     #[tokio::test]
