@@ -296,6 +296,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn single_ip_probe_requires_a_resolved_socket_address() {
+        let target = Target {
+            hostname: "example.com".to_string(),
+            port: 443,
+            ip_addresses: Vec::new(),
+        };
+        let mut tester = FallbackScsvTester::new(&target);
+        tester.max_supported_protocol = Some(Protocol::TLS12);
+
+        assert!(matches!(
+            tester
+                .build_scsv_result(&[Protocol::TLS11, Protocol::TLS12])
+                .await,
+            Err(crate::error::TlsError::NoSocketAddresses)
+        ));
+    }
+
+    #[tokio::test]
     async fn unsupported_maximum_protocols_are_not_applicable() {
         let target = target();
         for protocol in [Protocol::SSLv2, Protocol::QUIC] {
