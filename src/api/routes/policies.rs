@@ -478,6 +478,37 @@ protocols:
         assert_eq!(error.status_code(), StatusCode::INTERNAL_SERVER_ERROR);
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn policy_write_failure_is_mapped_to_internal_error_without_changing_file() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (directory, state) = policy_state();
+        let policy_id = policy_id_from_request_name("ReadOnlyPolicy")
+            .expect("test policy name should be valid");
+        let policy_path = directory.path().join(format!("{policy_id}.yaml"));
+        let original = "# Principal: existing-owner\n# Tenant: test-tenant\n";
+        fs::write(&policy_path, original).expect("policy fixture should be written");
+        fs::set_permissions(&policy_path, fs::Permissions::from_mode(0o400))
+            .expect("policy fixture should become read-only");
+
+        let error = create_policy(
+            State(state),
+            admin_auth(),
+            Json(policy_request("ReadOnlyPolicy", sample_policy_yaml())),
+        )
+        .await
+        .expect_err("read-only policy updates should fail");
+
+        assert_eq!(error.status_code(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(error.error_code(), "INTERNAL_ERROR");
+        assert_eq!(
+            fs::read_to_string(policy_path).expect("existing policy should remain readable"),
+            original,
+            "failed update must not alter the existing policy"
+        );
+    }
+
     #[tokio::test]
     async fn policy_access_is_scoped_to_owner_and_admin_updates_keep_owner() {
         let (_dir, state) = policy_state();
