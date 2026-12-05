@@ -267,15 +267,21 @@ fn persist_runtime_config(config: &ApiConfig, path: Option<&Path>) -> Result<()>
             path: path.display().to_string(),
             source,
         })?;
-    file.write_all(serialized.as_bytes())
-        .map_err(|source| TlsError::FileSystemError {
-            path: path.display().to_string(),
-            source,
-        })?;
+    write_runtime_config(&mut file, serialized.as_bytes(), path)?;
     file.sync_all().map_err(|source| TlsError::FileSystemError {
         path: path.display().to_string(),
         source,
     })
+}
+
+fn write_runtime_config(writer: &mut impl Write, contents: &[u8], path: &Path) -> Result<()> {
+    writer
+        .write_all(contents)
+        .map_err(|source| TlsError::FileSystemError {
+            path: path.display().to_string(),
+            source,
+        })?;
+    Ok(())
 }
 
 const fn default_true() -> bool {
@@ -1484,6 +1490,27 @@ enable_swagger = true
             !config_path.exists(),
             "serialization fails before opening the file"
         );
+    }
+
+    #[test]
+    fn runtime_config_persistence_reports_write_failures() {
+        struct FailedWriter;
+
+        impl Write for FailedWriter {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("write failed"))
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let error = write_runtime_config(&mut FailedWriter, b"config", Path::new("runtime.toml"))
+            .expect_err("failed writes should be reported");
+
+        assert!(matches!(error, TlsError::FileSystemError { .. }));
+        assert!(error.to_string().contains("runtime.toml"));
     }
 
     #[cfg(target_os = "linux")]
