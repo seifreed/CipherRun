@@ -81,6 +81,7 @@ impl AlpnTester {
     }
 
     /// Test ALPN support with various protocols
+    #[cfg_attr(coverage_nightly, inline(never))]
     pub async fn test_alpn(&self) -> Result<AlpnResult> {
         // List of common protocols tested over TLS/TCP. HTTP/3 is probed
         // separately with a real QUIC request below.
@@ -189,6 +190,7 @@ impl AlpnTester {
 
     /// Probe HTTP/3 with a real QUIC request. Unlike a TCP ALPN probe, this
     /// validates the UDP transport and HTTP/3 application handshake.
+    #[cfg_attr(coverage_nightly, inline(never))]
     async fn test_http3(&self) -> Result<AlpnProbeOutcome> {
         if self.starttls.is_some() {
             return Ok(AlpnProbeOutcome::NotNegotiated);
@@ -253,6 +255,7 @@ impl AlpnTester {
     }
 
     /// Test a specific ALPN protocol
+    #[cfg_attr(coverage_nightly, inline(never))]
     async fn test_protocol(&self, protocols: Vec<Vec<u8>>) -> Result<AlpnProbeOutcome> {
         let started = std::time::Instant::now();
         let addrs = self.probe_addrs()?;
@@ -362,6 +365,7 @@ impl AlpnTester {
     }
 
     /// Test for SPDY support (legacy HTTP/2 predecessor)
+    #[cfg_attr(coverage_nightly, inline(never))]
     pub async fn test_spdy(&self) -> Result<bool> {
         let spdy_protocols = vec![b"spdy/3.1".to_vec(), b"spdy/3".to_vec(), b"spdy/2".to_vec()];
         let mut saw_conclusive_probe = false;
@@ -757,6 +761,68 @@ mod tests {
         assert_eq!(
             tester.test_http3().await.unwrap(),
             AlpnProbeOutcome::NotNegotiated
+        );
+    }
+
+    #[tokio::test]
+    async fn alpn_probe_reports_negotiated_and_unnegotiated_local_tls_results() {
+        crate::utils::insecure_tls::ensure_ring_provider();
+        let certificate = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
+            .expect("test certificate should be generated");
+        let key = rustls_pki_types::PrivateKeyDer::Pkcs8(
+            rustls_pki_types::PrivatePkcs8KeyDer::from(certificate.signing_key.serialize_der()),
+        );
+        let mut config = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(vec![certificate.cert.der().clone()], key)
+            .expect("test TLS server configuration should be valid");
+        let mut no_alpn_config = config.clone();
+        no_alpn_config.alpn_protocols.clear();
+        config.alpn_protocols = vec![b"h2".to_vec()];
+        let acceptors = [no_alpn_config, config]
+            .map(|config| tokio_rustls::TlsAcceptor::from(Arc::new(config)));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("TLS listener should bind");
+        let address = listener
+            .local_addr()
+            .expect("TLS listener should expose its address");
+        let server = tokio::spawn(async move {
+            let mut negotiated = Vec::new();
+            for acceptor in acceptors {
+                let (stream, _) = listener
+                    .accept()
+                    .await
+                    .expect("TLS connection should be accepted");
+                let tls = acceptor
+                    .accept(stream)
+                    .await
+                    .expect("TLS handshake should succeed");
+                negotiated.push(tls.get_ref().1.alpn_protocol().map(ToOwned::to_owned));
+            }
+            negotiated
+        });
+        let target = Target::with_ips("localhost".to_string(), address.port(), vec![address.ip()])
+            .expect("loopback target should be valid");
+        let tester = AlpnTester::new(target).with_test_all_ips(true);
+
+        assert_eq!(
+            tester
+                .test_protocol(vec![b"http/1.1".to_vec()])
+                .await
+                .expect("TLS handshake without ALPN overlap should succeed"),
+            AlpnProbeOutcome::NotNegotiated
+        );
+        assert_eq!(
+            tester
+                .test_protocol(vec![b"h2".to_vec()])
+                .await
+                .expect("TLS handshake with ALPN overlap should succeed"),
+            AlpnProbeOutcome::Negotiated("h2".to_string())
+        );
+        assert_eq!(
+            server.await.expect("TLS server should finish"),
+            [None, Some(b"h2".to_vec())]
         );
     }
 
