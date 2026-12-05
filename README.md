@@ -1434,14 +1434,18 @@ Linux CI run `47521613210` measured 92.1485026711% Rust workspace line coverage 
 
 Certificate fingerprint tests now cover SHA-256 colon-separated uppercase formatting, invalid DER rejection, and invalid expiry-date handling. The focused tests pass and are included in Linux CI run `47524168443` below. Project-wide 100% remains open.
 
-Linux CI run `47524168443` measured 92.1923187111% Rust workspace line coverage (54,706/59,339) on `bae0745e`; `src/certificates/parser/fingerprints.rs` measured 77.2152% (61/79). The CI floor is raised from 92.14% to 92.18%, below the verified measurement; validation of the new floor is pending in the next workflow. Project-wide 100% remains open.
+Linux CI run `47524168443` measured 92.1923187111% Rust workspace line coverage (54,706/59,339) on `bae0745e`; `src/certificates/parser/fingerprints.rs` measured 77.2152% (61/79). The CI floor was raised from 92.14% to 92.18%, below the verified measurement; run `47527109848` below validates the new floor. Project-wide 100% remains open.
 
 TLS_FALLBACK_SCSV now has a loopback test for a peer that accepts the baseline but closes without a probe response; the scanner returns an inconclusive result and emits the corresponding event. The focused test passes and the test is included in Linux CI run `47524168443` above. Project-wide 100% remains open.
 
 Fingerprint-phase coverage now also verifies that an explicitly requested JARM probe with no resolved target addresses is reported as a non-fatal phase outcome and does not store a fingerprint. The focused test passes and is included in Linux CI run `47524168443` above. Project-wide 100% remains open.
 
-CRL failure diagnostics now have a JSON-level test for the stable event name, normalized error code, and duration. The focused test, Clippy, and formatting pass; full-workspace coverage and CI validation of the 92.18% gate are pending. Project-wide 100% remains open.
+CRL failure diagnostics now have a JSON-level test for the stable event name, normalized error code, and duration. The focused test, Clippy, and formatting pass; the test is included in Linux CI run `47527109848` below. Project-wide 100% remains open.
 
-TLS_FALLBACK_SCSV now also tests a peer that closes after receiving the baseline ClientHello; the verdict stays inconclusive and the structured baseline event is asserted. The focused test and formatting pass; full-workspace coverage is pending. Project-wide 100% remains open.
+TLS_FALLBACK_SCSV now also tests a peer that closes after receiving the baseline ClientHello; the verdict stays inconclusive and the structured baseline event is asserted. The focused test passes and the test is included in Linux CI run `47527109848` below. Project-wide 100% remains open.
 
-Certificate expiry phrase tests now exercise singular and plural year/month/day combinations for future and expired certificates. The focused test and formatting pass; full-workspace coverage is pending. Project-wide 100% remains open.
+Certificate expiry phrase tests now exercise singular and plural year/month/day combinations for future and expired certificates. The focused test passes and the test is included in Linux CI run `47527109848` below. Project-wide 100% remains open.
+
+Linux CI run `47527109848` for `114573ef` measured 92.1940039434% Rust workspace line coverage (54,707/59,339) and passed the 92.18% gate. `src/certificates/parser/fingerprints.rs` reached 78.4810% (62/79); `src/certificates/revocation/mod.rs` remained 71.3115% (87/122), and `src/protocols/fallback_scsv/network.rs` remained 65.1163% (140/215). The new tests are covered by this run; project-wide 100% remains open.
+
+Certificate expiry countdown tests now force both "expires today" and "expired today" outcomes using UTC timestamps one hour from the current time. The focused test and formatting pass; full-workspace coverage is pending. Project-wide 100% remains open.

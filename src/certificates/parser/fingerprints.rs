@@ -315,4 +315,19 @@ mod tests {
     fn test_format_expiry_countdown_rejects_invalid_date() {
         assert_eq!(format_expiry_countdown("not a certificate date"), None);
     }
+
+    #[test]
+    fn test_format_expiry_countdown_distinguishes_future_and_expired_today() {
+        let future = (Utc::now() + chrono::Duration::hours(1)).to_rfc3339();
+        let past = (Utc::now() - chrono::Duration::hours(1)).to_rfc3339();
+
+        assert_eq!(
+            format_expiry_countdown(&future).as_deref(),
+            Some("expires today")
+        );
+        assert_eq!(
+            format_expiry_countdown(&past).as_deref(),
+            Some("expired today")
+        );
+    }
 }
