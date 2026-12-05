@@ -2720,6 +2720,52 @@ async fn dashboard_generator_executes_postgres_distribution_queries() {
     );
     assert_eq!(dashboard.cipher_strength.len(), 4);
 
+    for (table, create_statement, expected_error) in [
+        (
+            "vulnerabilities",
+            "CREATE TABLE vulnerabilities (
+                vuln_id BIGSERIAL PRIMARY KEY, scan_id BIGINT NOT NULL,
+                vulnerability_type TEXT NOT NULL, severity TEXT NOT NULL,
+                description TEXT, cve_id TEXT, affected_component TEXT
+            )",
+            "Failed to fetch vulnerabilities",
+        ),
+        (
+            "protocols",
+            "CREATE TABLE protocols (
+                protocol_id BIGSERIAL PRIMARY KEY, scan_id BIGINT NOT NULL,
+                protocol_name TEXT NOT NULL, enabled BOOLEAN NOT NULL,
+                preferred BOOLEAN NOT NULL
+            )",
+            "Failed to fetch protocols",
+        ),
+        (
+            "cipher_suites",
+            "CREATE TABLE cipher_suites (
+                cipher_id BIGSERIAL PRIMARY KEY, scan_id BIGINT NOT NULL,
+                protocol_name TEXT NOT NULL, cipher_name TEXT NOT NULL,
+                key_exchange TEXT, authentication TEXT, encryption TEXT,
+                mac TEXT, bits INTEGER, forward_secrecy BOOLEAN NOT NULL,
+                strength TEXT NOT NULL
+            )",
+            "Failed to fetch ciphers",
+        ),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
+            .execute(&pool)
+            .await
+            .expect("test table should be dropped to exercise the query error");
+        let error = generator
+            .generate_dashboard("dashboard-postgres.test", 443, 30)
+            .await
+            .expect_err("dashboard query should fail when its table is absent");
+        assert!(error.to_string().contains(expected_error), "{error}");
+        sqlx::query(create_statement)
+            .execute(&pool)
+            .await
+            .expect("test table should be restored for the next query");
+    }
+
     drop(generator);
     drop(database);
     pool.close().await;
