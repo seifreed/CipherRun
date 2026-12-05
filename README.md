@@ -1417,3 +1417,5 @@ TLS_FALLBACK_SCSV aggregation now has a loopback test where the baseline succeed
 CCS injection now has a loopback regression test for a peer that closes after receiving ClientHello; the scanner classifies the handshake as failed without reporting a vulnerability. The focused test, formatting, and all-target/all-feature Clippy pass; full-workspace coverage and Linux CI validation are pending. Project-wide 100% remains open.
 
 CCS loopback coverage now also verifies both conclusive outcomes: a complete fatal alert is not vulnerable, while acceptance of the premature ChangeCipherSpec is vulnerable. Both focused tests and all-target/all-feature Clippy pass; full-workspace coverage and Linux CI validation are pending. Project-wide 100% remains open.
+
+CCS record parsing now has a loopback test that splits a fatal alert across TCP reads and verifies the scanner reassembles the record before classifying it as not vulnerable. The focused test and all-target/all-feature Clippy pass; full-workspace coverage and Linux CI validation are pending. Project-wide 100% remains open.
