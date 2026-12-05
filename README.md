@@ -1521,3 +1521,7 @@ PostgreSQL top-domain query tests now inject a numeric hostname value and verify
 Certificate inventory tests now verify both the text and JSON loaders reject files above the 10 MiB limit before changing an existing inventory. The focused test passes, and a targeted LLVM report confirms both guards execute; project-wide 100% remains open.
 
 Both inventory loaders also have a missing-file regression test that verifies read failures leave the existing inventory untouched. The focused test passes, and a targeted LLVM report confirms both metadata-error paths execute; project-wide 100% remains open.
+
+Inventory coverage now also checks bracketed IPv6 keys, legacy raw-key lookup/update/removal, applying default alert thresholds, clearing/default construction, interval overflow and date-range rejection, and malformed JSON without state loss. LLVM ran all 38 inventory tests successfully and reports 92.59% module line coverage (275/297); project-wide 100% remains open.
+
+Inventory I/O tests exercise directory read/write failures and unknown canonical lookups while preserving existing state. Targeted LLVM verification confirms those paths execute; project-wide 100% remains open.

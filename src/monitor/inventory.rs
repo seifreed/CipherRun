@@ -491,6 +491,12 @@ mod tests {
     }
 
     #[test]
+    fn test_monitored_domain_identifier_accepts_bracketed_ipv6() {
+        let domain = MonitoredDomain::new("[2001:db8::1]".to_string(), 443);
+        assert_eq!(domain.identifier(), "[2001:db8::1]:443");
+    }
+
+    #[test]
     fn test_monitored_domain_update_scan() {
         let mut domain = MonitoredDomain::new("example.com".to_string(), 443);
         assert!(domain.last_scan.is_none());
@@ -513,6 +519,54 @@ mod tests {
             .remove_domain("example.com")
             .expect("test assertion should succeed");
         assert_eq!(inventory.len(), 0);
+    }
+
+    #[test]
+    fn test_inventory_legacy_raw_key_fallbacks() {
+        let domain = MonitoredDomain::new("legacy.example".to_string(), 443);
+        let mut inventory = CertificateInventory::new();
+        inventory
+            .domains
+            .insert("legacy.example".to_string(), domain);
+
+        assert!(inventory.get_domain("legacy.example").is_some());
+        inventory
+            .get_domain_mut("legacy.example")
+            .expect("legacy key should be mutable")
+            .interval_seconds = 120;
+        assert_eq!(inventory.domains["legacy.example"].interval_seconds, 120);
+        inventory
+            .remove_domain("legacy.example")
+            .expect("legacy key should be removable");
+        assert!(inventory.is_empty());
+    }
+
+    #[test]
+    fn test_inventory_default_thresholds_and_clear() -> Result<()> {
+        let mut inventory = CertificateInventory::default();
+        inventory.add_domain(MonitoredDomain::new("example.com".to_string(), 443))?;
+        let thresholds = AlertThresholds {
+            expiry_30d: false,
+            expiry_14d: true,
+            expiry_7d: false,
+            expiry_1d: true,
+            on_change: false,
+        };
+
+        inventory.apply_default_thresholds(&thresholds);
+        let applied = &inventory
+            .get_domain("example.com")
+            .expect("domain should exist")
+            .alert_thresholds;
+        assert!(!applied.expiry_30d);
+        assert!(applied.expiry_14d);
+        assert!(!applied.expiry_7d);
+        assert!(applied.expiry_1d);
+        assert!(!applied.on_change);
+
+        inventory.clear();
+        assert!(inventory.is_empty());
+        Ok(())
     }
 
     #[test]
@@ -565,6 +619,9 @@ mod tests {
         let domain =
             MonitoredDomain::new("example.com".to_string(), 443).with_interval(i64::MAX as u64);
         assert!(inventory.add_domain(domain).is_err());
+        let domain =
+            MonitoredDomain::new("example.com".to_string(), 443).with_interval(10_000_000_000_000);
+        assert!(inventory.add_domain(domain).is_err());
         let domain = MonitoredDomain::new("example.com".to_string(), 443).with_interval(u64::MAX);
         assert!(inventory.add_domain(domain).is_err());
         assert!(inventory.is_empty());
@@ -581,6 +638,7 @@ mod tests {
         let retrieved = inventory.get_domain("example.com");
         assert!(retrieved.is_some());
         assert_eq!(retrieved.unwrap().hostname, "example.com");
+        assert!(inventory.get_domain("missing.example:443").is_none());
     }
 
     #[test]
@@ -647,6 +705,8 @@ mod tests {
             .get_domain("example.com")
             .expect("test assertion should succeed");
         assert_eq!(updated.interval_seconds, 120);
+        assert!(inventory.get_domain_mut("missing.example").is_none());
+        assert!(inventory.get_domain_mut("missing.example:443").is_none());
     }
 
     #[test]
@@ -705,6 +765,8 @@ mod tests {
         assert!(parse_interval("30x").is_err());
         assert!(parse_interval("abc").is_err());
         assert!(parse_interval("").is_err());
+        assert!(parse_interval("m").is_err());
+        assert!(parse_interval("18446744073709551615m").is_err());
     }
 
     #[test]
@@ -791,6 +853,20 @@ mod tests {
         assert!(inventory.get_domain("existing.example").is_some());
 
         assert!(inventory.load_from_json(&missing_path).is_err());
+        assert_eq!(inventory.len(), 1);
+        assert!(inventory.get_domain("existing.example").is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn test_inventory_io_errors_preserve_state() -> Result<()> {
+        let temp_dir = tempfile::tempdir()?;
+        let mut inventory = CertificateInventory::new();
+        inventory.add_domain(MonitoredDomain::new("existing.example".to_string(), 443))?;
+
+        assert!(inventory.load_from_file(temp_dir.path(), 3600).is_err());
+        assert!(inventory.load_from_json(temp_dir.path()).is_err());
+        assert!(inventory.save_to_file(temp_dir.path()).is_err());
         assert_eq!(inventory.len(), 1);
         assert!(inventory.get_domain("existing.example").is_some());
         Ok(())
@@ -963,6 +1039,20 @@ mod tests {
 
         assert!(result.is_err());
         assert!(inventory.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn test_load_json_rejects_malformed_json_without_mutating_inventory() -> Result<()> {
+        let mut temp_file = NamedTempFile::new()?;
+        writeln!(temp_file, "{{invalid json}}")?;
+
+        let mut inventory = CertificateInventory::new();
+        inventory.add_domain(MonitoredDomain::new("existing.example".to_string(), 443))?;
+
+        assert!(inventory.load_from_json(temp_file.path()).is_err());
+        assert_eq!(inventory.len(), 1);
+        assert!(inventory.get_domain("existing.example").is_some());
         Ok(())
     }
 
