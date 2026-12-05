@@ -524,4 +524,50 @@ mod tests {
             0.0
         );
     }
+
+    #[tokio::test]
+    async fn malformed_record_probe_sends_record_and_classifies_server_alert() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut header = [0; 5];
+            socket.read_exact(&mut header).await.unwrap();
+            let client_hello_len = usize::from(u16::from_be_bytes([header[3], header[4]]));
+            let mut client_hello = vec![0; client_hello_len];
+            socket.read_exact(&mut client_hello).await.unwrap();
+
+            // A complete ServerHelloDone lets the probe send its malformed record.
+            socket
+                .write_all(&[0x16, 0x03, 0x03, 0x00, 0x04, 0x0e, 0x00, 0x00, 0x00])
+                .await
+                .unwrap();
+            socket.read_exact(&mut header).await.unwrap();
+            let malformed_len = usize::from(u16::from_be_bytes([header[3], header[4]]));
+            let mut malformed_record = vec![0; malformed_len];
+            socket.read_exact(&mut malformed_record).await.unwrap();
+            socket
+                .write_all(&[CONTENT_TYPE_ALERT, 0x03, 0x03, 0x00, 0x02, 0x02, 0x46])
+                .await
+                .unwrap();
+        });
+        let target =
+            Target::with_ips("localhost".to_string(), address.port(), vec![address.ip()]).unwrap();
+
+        let response = send_malformed_record(
+            &target,
+            MalformedRecordType::InvalidPaddingValidMac,
+            None,
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+        server.await.unwrap();
+
+        assert!(response.connection_accepted);
+        assert_eq!(response.alert_type, Some(0x46));
+        assert!(response.shows_differential_behavior);
+        assert!(response.response_time_ms.is_finite());
+    }
 }
