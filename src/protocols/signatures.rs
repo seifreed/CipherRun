@@ -311,9 +311,18 @@ mod tests {
 
     #[tokio::test]
     async fn test_signature_enumeration_failure_has_no_supported() {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test listener should bind");
+        let port = listener
+            .local_addr()
+            .expect("test listener address should exist")
+            .port();
+        drop(listener);
+
         let target = Target::with_ips(
             "localhost".to_string(),
-            9, // discard port, likely closed
+            port,
             vec!["127.0.0.1".parse().expect("valid IP")],
         )
         .expect("test assertion should succeed");

@@ -1451,3 +1451,5 @@ Linux CI run `47527109848` for `114573ef` measured 92.1940039434% Rust workspace
 Certificate expiry countdown tests now force both "expires today" and "expired today" outcomes using UTC timestamps one hour from the current time. The focused test and formatting pass; full-workspace coverage is pending. Project-wide 100% remains open.
 
 The key-exchange group enumeration test now reserves and releases a loopback ephemeral port before probing, replacing its assumption that port 9 is closed. The focused test passes, and targeted LLVM coverage confirms the connection-failure branch executes; full workspace measurement in CI is pending. Project-wide 100% remains open.
+
+Signature enumeration's unreachable-target test now uses a reserved-and-released loopback port instead of assuming port 9 is closed. Focused validation and full-workspace CI coverage are pending. Project-wide 100% remains open.
