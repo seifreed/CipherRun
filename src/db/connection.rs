@@ -879,6 +879,46 @@ mod tests {
 
     #[tokio::test]
     #[cfg(feature = "db-sqlite")]
+    async fn sqlite_statement_failures_are_reported_by_database_operations() {
+        let pool = DatabasePool::new(&DatabaseConfig::sqlite(PathBuf::from(":memory:")))
+            .await
+            .expect("in-memory SQLite should connect");
+
+        let insert_error = pool
+            .execute_insert_returning(
+                "INSERT INTO missing_table (name) VALUES (?)",
+                vec![BindValue::String("value".to_string())],
+            )
+            .await
+            .expect_err("insert into a missing table should fail");
+        assert!(insert_error.to_string().contains("Insert query failed"));
+
+        let conflict_error = pool
+            .execute_insert_on_conflict_returning(
+                "INSERT INTO missing_table (name) VALUES (?) ON CONFLICT (name) DO NOTHING",
+                vec![BindValue::String("value".to_string())],
+            )
+            .await
+            .expect_err("conflict insert into a missing table should fail");
+        assert!(conflict_error.to_string().contains("Insert query failed"));
+
+        let execute_error = pool
+            .execute("SELECT * FROM missing_table", Vec::new())
+            .await
+            .expect_err("executing a query against a missing table should fail");
+        assert!(execute_error.to_string().contains("Query failed"));
+
+        let fetch_error = pool
+            .fetch_optional_id("SELECT id FROM missing_table", Vec::new())
+            .await
+            .expect_err("fetching an ID from a missing table should fail");
+        assert!(fetch_error.to_string().contains("Query failed"));
+
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    #[cfg(feature = "db-sqlite")]
     async fn sqlite_operations_cover_query_and_binding_paths() {
         let config = DatabaseConfig::sqlite(PathBuf::from(":memory:"));
         let pool = DatabasePool::new(&config).await.unwrap();
