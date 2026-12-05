@@ -928,4 +928,69 @@ webhook_url = "https://user:pass@outlook.office.com/webhook/TEST"
         assert!(MonitorConfig::validate_url("webhook", "https://").is_err());
         assert!(MonitorConfig::validate_url("webhook", "https://bad..example.com").is_err());
     }
+
+    #[test]
+    fn from_file_reports_missing_and_malformed_configuration() {
+        let directory = tempfile::tempdir().expect("temporary directory should be created");
+        let missing = directory.path().join("missing.toml");
+        assert!(matches!(
+            MonitorConfig::from_file(&missing),
+            Err(TlsError::FileSystemError { .. })
+        ));
+
+        let malformed = directory.path().join("malformed.toml");
+        fs::write(&malformed, "[monitor\n").expect("malformed config should be written");
+        let error = MonitorConfig::from_file(&malformed)
+            .expect_err("invalid TOML should fail before config validation");
+        assert!(error.to_string().contains("Failed to parse TOML config"));
+    }
+
+    #[test]
+    fn validate_checks_ct_discovery_suffixes() {
+        let mut config = MonitorConfig::default();
+        config.monitor.ct_discovery_suffixes = vec!["example.com".to_string()];
+        config
+            .validate()
+            .expect("valid CT discovery suffix should pass validation");
+
+        config.monitor.ct_discovery_suffixes = vec!["bad..example.com".to_string()];
+        let error = config
+            .validate()
+            .expect_err("invalid CT discovery suffix should fail validation");
+        assert!(error.to_string().contains("ct_discovery_suffixes"));
+    }
+
+    #[test]
+    #[cfg(feature = "email")]
+    fn validate_rejects_invalid_email_host_and_recipient() {
+        let mut config = MonitorConfig::default();
+        config.monitor.alerts.email = Some(EmailConfig {
+            enabled: true,
+            smtp_server: "bad..example.com".to_string(),
+            smtp_port: 587,
+            from_address: "alerts@example.com".to_string(),
+            to_addresses: vec!["admin@example.com".to_string()],
+            username: "user".to_string(),
+            password: "pass".to_string(),
+            use_tls: true,
+        });
+        assert!(
+            config
+                .validate()
+                .expect_err("invalid SMTP hostname should fail")
+                .to_string()
+                .contains("smtp_server")
+        );
+
+        let email = config.monitor.alerts.email.as_mut().unwrap();
+        email.smtp_server = "smtp.example.com".to_string();
+        email.to_addresses = vec!["invalid recipient".to_string()];
+        assert!(
+            config
+                .validate()
+                .expect_err("invalid recipient should fail")
+                .to_string()
+                .contains("to_addresses")
+        );
+    }
 }
