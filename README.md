@@ -1389,3 +1389,5 @@ A public-API alert-delivery integration test now exercises duplicate suppression
 The alert-delivery integration test now also covers the no-channel path: it asserts a WARN event and successful return without logging alert content. Both integration cases pass, and the focused Clippy check and formatting validation pass. A full workspace measurement for this additional case and Linux CI validation are pending; project-wide 100% remains open.
 
 Policy storage now has a regression test for reading legacy policy files without owner metadata; `read_policy_owner` correctly returns `None` for authorization fallback. The focused test and formatting checks pass. The full-workspace coverage and Linux CI runs for this change are pending; project-wide 100% remains open.
+
+The scan WebSocket handler's no-credential/no-ticket fallback now has direct route coverage, separate from middleware rejection and valid ticket consumption. Its focused test passes, and LLVM reports execution at the previously uncovered unauthorized return in `src/api/routes/scans.rs`; project-wide 100% remains open.

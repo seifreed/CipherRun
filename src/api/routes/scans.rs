@@ -934,7 +934,7 @@ mod tests {
                 .expect_err("another principal must not obtain a stream ticket");
         assert!(matches!(ticket_error, ApiError::NotFound(_)));
 
-        let (base_url, shutdown) = start_ws_test_server(state).await;
+        let (base_url, shutdown) = start_ws_test_server(state, true).await;
         let websocket_error = connect_async(format!("{base_url}/{id}/stream"))
             .await
             .expect_err("another principal must not attach to scan progress");
@@ -1145,11 +1145,18 @@ mod tests {
         }
     }
 
-    async fn start_ws_test_server(state: Arc<AppState>) -> (String, oneshot::Sender<()>) {
+    async fn start_ws_test_server(
+        state: Arc<AppState>,
+        with_auth: bool,
+    ) -> (String, oneshot::Sender<()>) {
         let app = Router::new()
             .route("/api/v1/scan/{id}/stream", get(websocket_handler))
-            .layer(Extension(test_auth().0))
             .with_state(state);
+        let app = if with_auth {
+            app.layer(Extension(test_auth().0))
+        } else {
+            app
+        };
 
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
@@ -1223,7 +1230,7 @@ mod tests {
     #[tokio::test]
     async fn test_websocket_handler_requires_ticket_when_api_key_is_absent() {
         let state = build_state();
-        let (base_url, shutdown) = start_ticket_ws_test_server(state).await;
+        let (base_url, shutdown) = start_ws_test_server(state, false).await;
         let error = connect_async(format!("{base_url}/missing/stream"))
             .await
             .expect_err("a stream without an API key or ticket must be rejected");
@@ -1239,7 +1246,7 @@ mod tests {
     #[tokio::test]
     async fn test_websocket_handler_returns_not_found_for_missing_scan() {
         let state = build_state();
-        let (base_url, shutdown) = start_ws_test_server(state).await;
+        let (base_url, shutdown) = start_ws_test_server(state, true).await;
         let err = connect_async(format!("{}/missing/stream", base_url))
             .await
             .expect_err("missing scan should reject websocket upgrade");
@@ -1256,7 +1263,7 @@ mod tests {
     async fn test_websocket_handler_returns_internal_error_on_queue_failure() {
         let queue: Arc<dyn JobQueue> = Arc::new(FailingGetJobQueue);
         let state = build_state_with_queue(queue);
-        let (base_url, shutdown) = start_ws_test_server(state).await;
+        let (base_url, shutdown) = start_ws_test_server(state, true).await;
         let err = connect_async(format!("{}/broken/stream", base_url))
             .await
             .expect_err("queue failure should reject websocket upgrade");
