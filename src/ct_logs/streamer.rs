@@ -933,6 +933,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn streamer_propagates_source_list_transport_failures() {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("loopback listener should bind");
+        let port = listener
+            .local_addr()
+            .expect("listener address should exist")
+            .port();
+        drop(listener);
+
+        let error = match CtStreamer::new_with_source_list_url(
+            CtConfig::default(),
+            &format!("http://127.0.0.1:{port}/log-list.json"),
+            |_| std::future::ready(Ok(true)),
+        )
+        .await
+        {
+            Ok(_) => panic!("failed source-list transport must abort streamer initialization"),
+            Err(error) => error,
+        };
+
+        assert!(error.to_string().contains("Failed to fetch CT log list"));
+    }
+
+    #[tokio::test]
     async fn public_streamer_constructor_rejects_invalid_config_before_network_access() {
         let error = match CtStreamer::new(CtConfig {
             poll_interval: Duration::ZERO,
