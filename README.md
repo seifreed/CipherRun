@@ -1413,3 +1413,5 @@ CRL validation tests now use local signed DER fixtures to exercise accepted `Goo
 Fingerprint-phase coverage now executes the successful JA3 path through `FingerprintPhase::execute`, asserting that the fingerprint and requested raw ClientHello are stored without network access. The focused test and all-target/all-feature Clippy pass; full-workspace coverage and Linux CI validation are pending. Project-wide 100% remains open.
 
 TLS_FALLBACK_SCSV aggregation now has a loopback test where the baseline succeeds but the reconnect fails, proving that the per-IP result and aggregate remain inconclusive. The focused test, formatting, and all-target/all-feature Clippy pass; full-workspace coverage and Linux CI validation are pending. Project-wide 100% remains open.
+
+CCS injection now has a loopback regression test for a peer that closes after receiving ClientHello; the scanner classifies the handshake as failed without reporting a vulnerability. The focused test, formatting, and all-target/all-feature Clippy pass; full-workspace coverage and Linux CI validation are pending. Project-wide 100% remains open.

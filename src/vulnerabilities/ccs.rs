@@ -504,6 +504,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_ccs_injection_reports_handshake_failure_when_peer_closes() {
+        let listener = TokioTcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut client_hello = [0; 4096];
+            let read = socket.read(&mut client_hello).await.unwrap();
+            assert!(read > 0, "client should send its TLS ClientHello");
+        });
+
+        let result = CcsInjectionTester::new(localhost_target(addr.port()))
+            .test()
+            .await
+            .unwrap();
+        server.await.unwrap();
+
+        assert!(matches!(result.status, TestStatus::HandshakeFailed));
+        assert!(!result.vulnerable);
+    }
+
+    #[tokio::test]
     async fn test_ccs_injection_handshake_limit_is_inconclusive() {
         let listener = TokioTcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
