@@ -252,6 +252,23 @@ mod tests {
     }
 
     #[test]
+    fn test_calculate_pin_sha256_rejects_invalid_der() {
+        assert!(calculate_pin_sha256(b"not a certificate").is_err());
+    }
+
+    #[test]
+    fn test_calculate_fingerprint_sha256_formats_uppercase_colons() {
+        let fingerprint = calculate_fingerprint_sha256(b"test")
+            .expect("hashing certificate bytes should succeed")
+            .expect("hash should be present");
+
+        assert_eq!(
+            fingerprint,
+            "9F:86:D0:81:88:4C:7D:65:9A:2F:EA:A0:C5:5A:D0:15:A3:BF:4F:1B:2B:0B:82:2C:D1:5D:6C:15:B0:F0:0A:08"
+        );
+    }
+
+    #[test]
     fn test_duration_format_helpers() {
         let (y, m, d) = calculate_duration_parts(800);
         assert_eq!((y, m, d), (2, 2, 10));
@@ -278,5 +295,10 @@ mod tests {
             countdown.is_some(),
             "expected countdown for OpenSSL ASN.1 date '{not_after}'"
         );
+    }
+
+    #[test]
+    fn test_format_expiry_countdown_rejects_invalid_date() {
+        assert_eq!(format_expiry_countdown("not a certificate date"), None);
     }
 }
