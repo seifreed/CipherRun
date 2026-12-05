@@ -439,6 +439,37 @@ async fn test_beast_inactive_target_is_inconclusive() {
 }
 
 #[tokio::test]
+async fn test_beast_open_tcp_with_rejected_legacy_probes_is_not_inconclusive() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        for _ in 0..3 {
+            let (socket, _) =
+                tokio::time::timeout(std::time::Duration::from_secs(3), listener.accept())
+                    .await
+                    .expect("scanner should make both protocol probes and a TCP check")
+                    .expect("listener should accept scanner connection");
+            drop(socket);
+        }
+    });
+    let target = Target::with_ips("localhost".to_string(), addr.port(), vec![addr.ip()]).unwrap();
+
+    let result = super::VulnerabilityScanner::new(target)
+        .test_beast()
+        .await
+        .unwrap();
+
+    server.await.unwrap();
+    assert!(!result.vulnerable);
+    assert!(!result.inconclusive);
+    assert!(
+        result
+            .details
+            .contains("does not support TLS 1.0 or SSL 3.0")
+    );
+}
+
+#[tokio::test]
 async fn test_inactive_target_does_not_trigger_other_vulnerability_verdicts() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
