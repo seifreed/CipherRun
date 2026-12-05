@@ -157,6 +157,7 @@ impl ProbeBackend for NetworkProbeBackend {
 /// After sending a malformed record, the response buffer may contain leftover handshake
 /// messages from the previous read (e.g., tail of a certificate chain), so we cannot
 /// assume the alert starts at offset 0.
+#[cfg_attr(coverage_nightly, inline(never))]
 fn find_alert_description(response: &[u8], n: usize) -> Result<Option<u8>> {
     let response = response
         .get(..n)
@@ -230,6 +231,7 @@ pub(super) async fn supports_cbc_ciphers(
 }
 
 /// Send a malformed TLS record for oracle detection
+#[cfg_attr(coverage_nightly, inline(never))]
 pub(super) async fn send_malformed_record(
     target: &Target,
     record_type: MalformedRecordType,
@@ -314,6 +316,7 @@ pub(super) async fn send_malformed_record(
 }
 
 impl<'a> super::PoodleTester<'a> {
+    #[cfg_attr(coverage_nightly, inline(never))]
     async fn read_response_bytes(
         stream: &mut tokio::net::TcpStream,
         buffer: &mut [u8],
