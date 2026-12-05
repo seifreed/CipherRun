@@ -59,40 +59,7 @@ impl StrictRevocationChecker {
             .check_revocation_status(cert, issuer)
             .await
         {
-            Ok(result) => {
-                // Hard-fail on revoked certificates (most critical)
-                if self.hard_fail_mode && matches!(result.status, RevocationStatus::Revoked) {
-                    return Err(crate::TlsError::InvalidHandshake {
-                        details: format!(
-                            "Hard fail mode: certificate is revoked: {}",
-                            result.details
-                        ),
-                    });
-                }
-
-                // Hard-fail on definite errors (check failed)
-                if self.hard_fail_mode && matches!(result.status, RevocationStatus::Error) {
-                    return Err(crate::TlsError::InvalidHandshake {
-                        details: format!(
-                            "Hard fail mode: revocation check failed with error: {}",
-                            result.details
-                        ),
-                    });
-                }
-
-                // Hard-fail on unknown status (OCSP/CRL unreachable)
-                if self.hard_fail_mode && matches!(result.status, RevocationStatus::Unknown) {
-                    return Err(crate::TlsError::InvalidHandshake {
-                        details: "Hard fail mode: revocation status unknown - OCSP/CRL check inconclusive".to_string(),
-                    });
-                }
-
-                Ok(StrictRevocationResult {
-                    base_result: result,
-                    hard_fail_mode_enabled: self.hard_fail_mode,
-                    error_details: None,
-                })
-            }
+            Ok(result) => self.enforce_hard_fail_policy(result),
             Err(e) => {
                 if self.hard_fail_mode {
                     // Hard fail: return error with details
@@ -104,6 +71,38 @@ impl StrictRevocationChecker {
                 }
             }
         }
+    }
+
+    fn enforce_hard_fail_policy(&self, result: RevocationResult) -> Result<StrictRevocationResult> {
+        let error_details = if self.hard_fail_mode {
+            match result.status {
+                RevocationStatus::Revoked => Some(format!(
+                    "Hard fail mode: certificate is revoked: {}",
+                    result.details
+                )),
+                RevocationStatus::Error => Some(format!(
+                    "Hard fail mode: revocation check failed with error: {}",
+                    result.details
+                )),
+                RevocationStatus::Unknown => Some(
+                    "Hard fail mode: revocation status unknown - OCSP/CRL check inconclusive"
+                        .to_string(),
+                ),
+                RevocationStatus::Good | RevocationStatus::NotChecked => None,
+            }
+        } else {
+            None
+        };
+
+        if let Some(details) = error_details {
+            return Err(crate::TlsError::InvalidHandshake { details });
+        }
+
+        Ok(StrictRevocationResult {
+            base_result: result,
+            hard_fail_mode_enabled: self.hard_fail_mode,
+            error_details: None,
+        })
     }
 
     /// Check revocation status for a certificate chain
@@ -455,6 +454,77 @@ mod tests {
             hard_fail_mode_enabled: false,
             error_details: None,
         }
+    }
+
+    fn revocation_result(status: RevocationStatus, details: &str) -> RevocationResult {
+        RevocationResult {
+            status,
+            method: super::super::revocation::RevocationMethod::None,
+            details: details.to_string(),
+            ocsp_stapling: false,
+            ocsp_stapling_details: None,
+            must_staple: false,
+        }
+    }
+
+    #[test]
+    fn hard_fail_policy_rejects_revoked_error_and_unknown_statuses() {
+        let checker = StrictRevocationChecker::new(false, true);
+
+        for (status, details, expected) in [
+            (
+                RevocationStatus::Revoked,
+                "revoked fixture",
+                "certificate is revoked: revoked fixture",
+            ),
+            (
+                RevocationStatus::Error,
+                "error fixture",
+                "revocation check failed with error: error fixture",
+            ),
+            (
+                RevocationStatus::Unknown,
+                "ignored details",
+                "revocation status unknown - OCSP/CRL check inconclusive",
+            ),
+        ] {
+            let error = checker
+                .enforce_hard_fail_policy(revocation_result(status, details))
+                .expect_err("strict mode must reject inconclusive or failing results");
+
+            assert!(error.to_string().contains(expected), "{error}");
+        }
+    }
+
+    #[test]
+    fn hard_fail_policy_preserves_good_and_not_checked_statuses() {
+        let checker = StrictRevocationChecker::new(false, true);
+
+        for status in [RevocationStatus::Good, RevocationStatus::NotChecked] {
+            let result = checker
+                .enforce_hard_fail_policy(revocation_result(status, "status details"))
+                .expect("good and explicitly untested results are not hard failures");
+
+            assert_eq!(result.base_result.status, status);
+            assert!(result.hard_fail_mode_enabled);
+            assert!(result.error_details.is_none());
+        }
+    }
+
+    #[test]
+    fn soft_fail_policy_preserves_revoked_status_without_relabeling_it() {
+        let checker = StrictRevocationChecker::new(false, false);
+
+        let result = checker
+            .enforce_hard_fail_policy(revocation_result(
+                RevocationStatus::Revoked,
+                "revoked fixture",
+            ))
+            .expect("soft mode must return the base result");
+
+        assert_eq!(result.base_result.status, RevocationStatus::Revoked);
+        assert!(!result.hard_fail_mode_enabled);
+        assert!(result.error_details.is_none());
     }
 
     #[test]

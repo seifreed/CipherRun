@@ -1395,3 +1395,5 @@ The scan WebSocket handler's no-credential/no-ticket fallback now has direct rou
 Policy storage tests now cover missing files, invalid UTF-8, and oversized owner metadata reads. Both readers return generic internal errors for filesystem/read failures without exposing the temporary path, and the owner reader rejects oversized files before reading. The focused tests, Clippy, formatting, and whitespace checks pass; full-workspace coverage and Linux CI validation are pending. Project-wide 100% remains open.
 
 Linux coverage run `47509150883` measured 91.843786% (54,490/59,329) on the full Rust workspace, so the CI floor is raised from 91.80% to 91.82%. This leaves margin beneath the verified result; the project-wide 100% target remains open.
+
+Strict revocation status handling is now isolated from network retrieval and directly tested for revoked, error, unknown, good, and not-checked outcomes in hard-fail mode, plus revoked preservation in soft-fail mode. All 13 `revocation_strict` tests pass under LLVM; full-workspace measurement and CI validation of the current code are pending. Project-wide 100% remains open.
