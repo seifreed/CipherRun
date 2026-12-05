@@ -325,6 +325,30 @@ fn validate_custom_resolved_ips(hostname: &str, ips: &[IpAddr]) -> Result<()> {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn resolver_validation_reports_reachable_and_refused_addresses() {
+        let reachable_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("reachable test listener should bind");
+        let reachable = reachable_listener
+            .local_addr()
+            .expect("reachable test address should exist");
+        let refused_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("refused test listener should bind");
+        let refused = refused_listener
+            .local_addr()
+            .expect("refused test address should exist");
+        drop(refused_listener);
+
+        let resolver = CustomResolver::new(vec![reachable.to_string(), refused.to_string()])
+            .expect("loopback resolver addresses should parse");
+        assert_eq!(
+            resolver.validate_resolvers().await,
+            vec![(reachable, true), (refused, false)]
+        );
+    }
+
     #[test]
     fn test_parse_with_port() {
         let resolvers = vec!["8.8.8.8:53".to_string()];

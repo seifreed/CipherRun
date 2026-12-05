@@ -1544,6 +1544,8 @@ The full locked workspace/all-features/all-targets LLVM run passes on `a5caf415`
 
 BEAST probe configuration now has a focused STARTTLS builder test covering protocol, hostname, and server-mode preservation. All seven BEAST tests pass; targeted LLVM coverage is 82.69% (129/156), compared with 75.64% (118/156) in the preceding full-workspace report. A new global measurement is pending.
 
+Custom DNS resolver health validation now has a loopback test for both reachable and connection-refused resolver addresses. The focused case passes with no external network dependency; its single-test LLVM percentage is not comparable, so the global effect awaits the next full-workspace run.
+
 Database configuration tests now cover each missing PostgreSQL connection field, SQLite memory/relative/missing paths, stable defaults, missing/malformed/oversized config files, example config creation, and invalid connection limits. All 19 focused tests pass; targeted LLVM coverage for `src/db/config.rs` is 94.02% (173/184 lines). Project-wide 100% remains open.
 
 OCSP response validation now has a regression test that rejects trailing bytes in both the leaf and issuer DER inputs before trusting a signed status. All 32 OCSP tests pass; LLVM reports 70.97% line coverage (176/248) for `src/certificates/revocation/ocsp.rs`, unchanged because those checks share lines already exercised by existing tests. Project-wide 100% remains open.
