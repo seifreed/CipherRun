@@ -1391,3 +1391,5 @@ The alert-delivery integration test now also covers the no-channel path: it asse
 Policy storage now has a regression test for reading legacy policy files without owner metadata; `read_policy_owner` correctly returns `None` for authorization fallback. The focused test and formatting checks pass. The full-workspace coverage and Linux CI runs for this change are pending; project-wide 100% remains open.
 
 The scan WebSocket handler's no-credential/no-ticket fallback now has direct route coverage, separate from middleware rejection and valid ticket consumption. Its focused test passes, and LLVM reports execution at the previously uncovered unauthorized return in `src/api/routes/scans.rs`; project-wide 100% remains open.
+
+Policy storage tests now cover missing files, invalid UTF-8, and oversized owner metadata reads. Both readers return generic internal errors for filesystem/read failures without exposing the temporary path, and the owner reader rejects oversized files before reading. The focused tests, Clippy, formatting, and whitespace checks pass; full-workspace coverage and Linux CI validation are pending. Project-wide 100% remains open.

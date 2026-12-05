@@ -715,6 +715,45 @@ mod tests {
     }
 
     #[test]
+    fn policy_readers_hide_missing_file_and_invalid_utf8_details() {
+        let temp_dir = tempfile::tempdir().expect("test assertion should succeed");
+        let missing_path = temp_dir.path().join("missing.yaml");
+        let missing_owner = read_policy_owner(&missing_path).unwrap_err();
+        let missing_policy =
+            read_policy_with_metadata(&missing_path, "fallback".to_string()).unwrap_err();
+
+        let invalid_path = temp_dir.path().join("invalid.yaml");
+        std::fs::write(&invalid_path, [0xff]).expect("write invalid UTF-8 policy");
+        let invalid_owner = read_policy_owner(&invalid_path).unwrap_err();
+        let invalid_policy =
+            read_policy_with_metadata(&invalid_path, "fallback".to_string()).unwrap_err();
+
+        for error in [missing_owner, missing_policy, invalid_owner, invalid_policy] {
+            assert!(matches!(error, ApiError::Internal(_)));
+            assert!(
+                !error
+                    .to_string()
+                    .contains(temp_dir.path().to_str().unwrap())
+            );
+        }
+    }
+
+    #[test]
+    fn read_policy_owner_rejects_oversized_file_before_read() {
+        let temp_dir = tempfile::tempdir().expect("test assertion should succeed");
+        let policy_path = temp_dir.path().join("policy.yaml");
+        let file = File::create(&policy_path).expect("create policy file");
+        file.set_len(MAX_STORED_POLICY_BYTES + 1)
+            .expect("size policy file");
+
+        let error = read_policy_owner(&policy_path)
+            .expect_err("oversized policy should fail before reading");
+
+        assert!(matches!(error, ApiError::BadRequest(_)));
+        assert!(error.to_string().contains("Policy file is too large"));
+    }
+
+    #[test]
     fn read_policy_with_metadata_uses_created_at_when_modified_unavailable() {
         let temp_dir =
             std::env::temp_dir().join(format!("policy-storage-test-{}", std::process::id()));
