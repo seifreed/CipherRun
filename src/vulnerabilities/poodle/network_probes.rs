@@ -570,4 +570,36 @@ mod tests {
         assert!(response.shows_differential_behavior);
         assert!(response.response_time_ms.is_finite());
     }
+
+    #[tokio::test]
+    async fn malformed_record_probe_reports_peer_close_before_server_hello_done() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut header = [0; 5];
+            socket.read_exact(&mut header).await.unwrap();
+            let client_hello_len = usize::from(u16::from_be_bytes([header[3], header[4]]));
+            let mut client_hello = vec![0; client_hello_len];
+            socket.read_exact(&mut client_hello).await.unwrap();
+        });
+        let target =
+            Target::with_ips("localhost".to_string(), address.port(), vec![address.ip()]).unwrap();
+
+        let response = send_malformed_record(
+            &target,
+            MalformedRecordType::InvalidPaddingValidMac,
+            None,
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+        server.await.unwrap();
+
+        assert!(!response.connection_accepted);
+        assert_eq!(response.alert_type, None);
+        assert_eq!(response.response_time_ms, 0.0);
+        assert!(!response.shows_differential_behavior);
+    }
 }
