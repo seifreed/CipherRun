@@ -616,6 +616,52 @@ mod tests {
     }
 
     #[test]
+    fn test_extension_names_cover_registered_ids_and_unknown_fallback() {
+        let cases = [
+            (0, "server_name"),
+            (1, "max_fragment_length"),
+            (5, "status_request"),
+            (10, "supported_groups"),
+            (11, "ec_point_formats"),
+            (13, "signature_algorithms"),
+            (14, "use_srtp"),
+            (15, "heartbeat"),
+            (16, "application_layer_protocol_negotiation"),
+            (18, "signed_certificate_timestamp"),
+            (19, "client_certificate_type"),
+            (20, "server_certificate_type"),
+            (21, "padding"),
+            (23, "extended_master_secret"),
+            (35, "session_ticket"),
+            (41, "pre_shared_key"),
+            (42, "early_data"),
+            (43, "supported_versions"),
+            (44, "cookie"),
+            (45, "psk_key_exchange_modes"),
+            (47, "certificate_authorities"),
+            (48, "oid_filters"),
+            (49, "post_handshake_auth"),
+            (50, "signature_algorithms_cert"),
+            (51, "key_share"),
+            (13_172, "next_protocol_negotiation"),
+            (65_281, "renegotiation_info"),
+            (65_535, "unknown_65535"),
+        ];
+        let fingerprint = Ja3sFingerprint {
+            ja3s_string: String::new(),
+            ja3s_hash: String::new(),
+            ssl_version: 0x0304,
+            cipher: 0x1301,
+            extensions: cases.iter().map(|(id, _)| *id).collect(),
+        };
+
+        assert_eq!(
+            fingerprint.extension_names(),
+            cases.map(|(_, name)| name.to_string())
+        );
+    }
+
+    #[test]
     fn test_cdn_detection_recognizes_fastly_cloudfront_and_generic_headers() {
         let fingerprint = Ja3sFingerprint {
             ja3s_string: String::new(),
