@@ -27,17 +27,18 @@ impl DatabaseCommand {
         Self { args }
     }
 
-    async fn open_database(&self) -> Result<crate::db::CipherRunDatabase> {
-        use crate::db::CipherRunDatabase;
-
-        let db_config_path = self
-            .args
+    fn database_config_path(&self) -> &Path {
+        self.args
             .database
             .config
             .as_deref()
-            .unwrap_or_else(|| Path::new("database.toml"));
+            .unwrap_or_else(|| Path::new("database.toml"))
+    }
 
-        CipherRunDatabase::from_config_file(db_config_path).await
+    async fn open_database(&self) -> Result<crate::db::CipherRunDatabase> {
+        use crate::db::CipherRunDatabase;
+
+        CipherRunDatabase::from_config_file(self.database_config_path()).await
     }
 
     fn print_init_notice(&self) {
@@ -203,6 +204,18 @@ mod tests {
         let args = Args::default();
         let cmd = DatabaseCommand::new(args);
         assert_eq!(cmd.name(), "DatabaseCommand");
+    }
+
+    #[test]
+    fn database_command_selects_default_or_explicit_config_path() {
+        let default = DatabaseCommand::new(Args::default());
+        assert_eq!(default.database_config_path(), Path::new("database.toml"));
+
+        let config_path = Path::new("custom-database.toml").to_path_buf();
+        let mut args = Args::default();
+        args.database.config = Some(config_path.clone());
+        let explicit = DatabaseCommand::new(args);
+        assert_eq!(explicit.database_config_path(), config_path);
     }
 
     fn write_sqlite_config(directory: &tempfile::TempDir) -> std::path::PathBuf {
