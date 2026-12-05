@@ -917,6 +917,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_closed_starttls_target_is_inconclusive() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let addr = listener.local_addr().expect("local addr should exist");
+        drop(listener);
+
+        let target = Target::with_ips("localhost".to_string(), addr.port(), vec![addr.ip()])
+            .expect("target should build");
+        let tester = ClientCAsTester::new(target).with_starttls(
+            Some(crate::starttls::StarttlsProtocol::XMPP),
+            Some("xmpp.example.test".to_string()),
+        );
+
+        let result = tester
+            .enumerate_client_cas()
+            .await
+            .expect("failed STARTTLS negotiation should return a result");
+
+        assert!(result.inconclusive);
+        assert!(!result.requires_client_auth);
+        assert!(result.cas.is_empty());
+    }
+
+    #[tokio::test]
     async fn test_enumerate_client_cas_truncated_response_is_inconclusive() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
