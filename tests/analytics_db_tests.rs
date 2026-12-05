@@ -8,7 +8,8 @@ use cipherrun::db::analytics::{
     ChangeEvent, ChangeSeverity, ChangeTracker, ChangeType, DashboardGenerator, ScanComparator,
 };
 use cipherrun::db::{
-    BindValue, CipherRunDatabase, get_certificate_inventory, list_certificate_inventory,
+    BindValue, CipherRunDatabase, DatabasePool, get_certificate_inventory,
+    list_certificate_inventory,
 };
 use std::sync::Arc;
 
@@ -2579,4 +2580,106 @@ async fn test_get_scan_history_since_returns_all_rows_in_window() {
             .windows(2)
             .all(|pair| pair[0].scan_timestamp <= pair[1].scan_timestamp)
     );
+}
+
+#[cfg(feature = "db-postgres")]
+#[tokio::test]
+async fn dashboard_generator_executes_postgres_distribution_queries() {
+    use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+    use std::str::FromStr;
+
+    let Ok(url) = std::env::var("CIPHERRUN_TEST_POSTGRES_URL") else {
+        return;
+    };
+    let admin = PgPoolOptions::new()
+        .connect_with(PgConnectOptions::from_str(&url).expect("test URL should be valid"))
+        .await
+        .expect("test PostgreSQL should accept connections");
+    let schema = format!("cipherrun_dashboard_{}", uuid::Uuid::new_v4().simple());
+    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
+        .execute(&admin)
+        .await
+        .expect("test schema should be created");
+    let options = PgConnectOptions::from_str(&url)
+        .expect("test URL should be valid")
+        .options([("search_path", schema.as_str())]);
+    let pool = PgPoolOptions::new()
+        .connect_with(options)
+        .await
+        .expect("test PostgreSQL schema should accept connections");
+
+    for statement in [
+        "CREATE TABLE scans (
+            scan_id BIGSERIAL PRIMARY KEY, target_hostname TEXT NOT NULL,
+            target_port INTEGER NOT NULL, scan_timestamp TIMESTAMPTZ NOT NULL,
+            overall_grade TEXT, overall_score INTEGER, scan_duration_ms BIGINT,
+            revocation_json TEXT, scanner_version TEXT, principal_id TEXT,
+            tenant_id TEXT, created_by_key_id TEXT
+        )",
+        "CREATE TABLE vulnerabilities (
+            vuln_id BIGSERIAL PRIMARY KEY, scan_id BIGINT NOT NULL,
+            vulnerability_type TEXT NOT NULL, severity TEXT NOT NULL,
+            description TEXT, cve_id TEXT, affected_component TEXT
+        )",
+        "CREATE TABLE protocols (
+            protocol_id BIGSERIAL PRIMARY KEY, scan_id BIGINT NOT NULL,
+            protocol_name TEXT NOT NULL, enabled BOOLEAN NOT NULL,
+            preferred BOOLEAN NOT NULL
+        )",
+        "CREATE TABLE cipher_suites (
+            cipher_id BIGSERIAL PRIMARY KEY, scan_id BIGINT NOT NULL,
+            protocol_name TEXT NOT NULL, cipher_name TEXT NOT NULL,
+            key_exchange TEXT, authentication TEXT, encryption TEXT,
+            mac TEXT, bits INTEGER, forward_secrecy BOOLEAN NOT NULL,
+            strength TEXT NOT NULL
+        )",
+    ] {
+        sqlx::query(statement)
+            .execute(&pool)
+            .await
+            .expect("dashboard table should be created");
+    }
+
+    let database = Arc::new(CipherRunDatabase::from_pool(DatabasePool::Postgres(
+        pool.clone(),
+    )));
+    let scan = insert_scan(
+        &database,
+        "dashboard-postgres.test",
+        443,
+        Utc::now() - Duration::days(1),
+        Some("A"),
+        Some(95),
+    )
+    .await;
+    insert_protocol(&database, scan, "TLSv1.3", true, true).await;
+    insert_cipher(
+        &database,
+        scan,
+        "TLS 1.3",
+        "TLS_AES_128_GCM_SHA256",
+        "strong",
+        true,
+    )
+    .await;
+    insert_vulnerability(&database, scan, "KnownIssue", "critical").await;
+
+    let generator = DashboardGenerator::new(Arc::clone(&database));
+    let dashboard = generator
+        .generate_dashboard("dashboard-postgres.test", 443, 30)
+        .await
+        .expect("PostgreSQL dashboard data should load");
+    assert_eq!(dashboard.summary.total_scans, 1);
+    assert_eq!(dashboard.vulnerability_distribution[0].label, "critical");
+    assert_eq!(dashboard.protocol_distribution[0].label, "TLS 1.3");
+    assert_eq!(dashboard.cipher_strength[0].label, "strong");
+
+    drop(generator);
+    drop(database);
+    pool.close().await;
+    drop(pool);
+    sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+        .execute(&admin)
+        .await
+        .expect("test schema should be removed");
 }
