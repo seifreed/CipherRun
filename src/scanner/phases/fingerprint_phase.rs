@@ -603,6 +603,25 @@ mod tests {
         args.fingerprint.server_hello = true;
         args.fingerprint.ja3s_database = Some(database_path.clone());
         let mut context = ScanContext::new(localhost_target(port), Arc::new(args), None, None);
+        context.results.http_mut().http_headers = Some(crate::http::tester::HeaderAnalysisResult {
+            headers: std::collections::HashMap::from([(
+                "server".to_string(),
+                "cloudflare".to_string(),
+            )]),
+            issues: Vec::new(),
+            score: 100,
+            grade: crate::http::tester::SecurityGrade::A,
+            hsts_analysis: None,
+            hpkp_analysis: None,
+            cookie_analysis: None,
+            datetime_check: None,
+            banner_detection: None,
+            reverse_proxy_detection: None,
+            http_status_code: Some(200),
+            redirect_location: None,
+            redirect_chain: Vec::new(),
+            server_hostname: None,
+        });
 
         FingerprintPhase::new()
             .execute(&mut context)
@@ -627,10 +646,13 @@ mod tests {
                 .is_some_and(|hello| !hello.is_empty())
         );
         assert!(context.results.advanced.as_ref().is_some_and(|advanced| {
-            advanced
-                .cdn_detection
-                .as_ref()
-                .is_some_and(|detection| detection.is_cdn)
+            advanced.cdn_detection.as_ref().is_some_and(|detection| {
+                detection.is_cdn
+                    && detection.cdn_provider.as_deref() == Some("Cloudflare")
+                    && detection
+                        .indicators
+                        .contains(&"Server header contains 'cloudflare'".to_string())
+            })
         }));
         assert!(
             context
