@@ -1465,3 +1465,5 @@ The same reader now also has a loopback test for clean EOF before any TLS header
 The SCSV response classifier now relies on its preceding length checks before indexing the alert description, removing two unreachable branches. Existing malformed, truncated, and alert-variant tests cover the remaining cases; full-workspace validation is pending. Project-wide 100% remains open.
 
 Baseline SCSV parsing also verifies a reported read length cannot exceed its supplied bytes; a focused regression assertion covers this inconsistent-read boundary. Full-workspace validation is pending. Project-wide 100% remains open.
+
+OCSP validity now has an end-to-end regression test using a trusted, signed response whose `nextUpdate` expired in 2020; the expected result is `Error`, never `Good`. The fixture contains certificates and a response only, with no private key. Focused and full-workspace validation are pending. Project-wide 100% remains open.

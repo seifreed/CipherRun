@@ -716,6 +716,27 @@ mod tests {
     }
 
     #[test]
+    fn test_parse_signed_stale_response_is_not_trusted() {
+        let checker = RevocationChecker::new(false);
+        let cert = CertificateInfo {
+            der_bytes: include_bytes!("testdata/ocsp/stale-leaf.der").to_vec(),
+            ..Default::default()
+        };
+        let issuer = CertificateInfo {
+            der_bytes: include_bytes!("testdata/ocsp/stale-issuer.der").to_vec(),
+            ..Default::default()
+        };
+        let response = include_bytes!("testdata/ocsp/stale-response.der");
+
+        assert_eq!(
+            checker
+                .parse_ocsp_response(response, &cert, Some(&issuer))
+                .expect("a stale but correctly signed OCSP response should be rejected safely"),
+            RevocationStatus::Error
+        );
+    }
+
+    #[test]
     fn test_parse_signed_response_requires_issuer_certificate() {
         let checker = RevocationChecker::new(false);
         let (cert, _) = signed_response_certificates();
