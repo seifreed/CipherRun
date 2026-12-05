@@ -302,6 +302,24 @@ mod tests {
         assert!(tester.test_all_ips);
     }
 
+    #[tokio::test]
+    async fn test_empty_target_addresses_are_inconclusive_without_connecting() {
+        let tester = ClientCAsTester::new(Target {
+            hostname: "example.test".to_string(),
+            port: 443,
+            ip_addresses: Vec::new(),
+        });
+
+        let result = tester
+            .enumerate_client_cas()
+            .await
+            .expect("empty target addresses should be an inconclusive result");
+
+        assert!(result.inconclusive);
+        assert!(!result.requires_client_auth);
+        assert!(result.cas.is_empty());
+    }
+
     fn build_certificate_request(dn: &[u8]) -> Vec<u8> {
         let mut body = Vec::new();
         body.push(0);
