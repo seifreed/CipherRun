@@ -710,6 +710,98 @@ mod tests {
         assert!(!output.contains(&addr.ip().to_string()));
     }
 
+    #[tokio::test]
+    async fn jarm_completion_event_reports_partial_probe_outcome() {
+        use std::{
+            io::Write,
+            sync::{Arc, Mutex},
+        };
+        use tracing::instrument::WithSubscriber;
+        use tracing_subscriber::fmt::MakeWriter;
+
+        #[derive(Clone)]
+        struct Output(Arc<Mutex<Vec<u8>>>);
+        struct Writer(Arc<Mutex<Vec<u8>>>);
+
+        impl Write for Writer {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        impl<'a> MakeWriter<'a> for Output {
+            type Writer = Writer;
+
+            fn make_writer(&'a self) -> Self::Writer {
+                Writer(self.0.clone())
+            }
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("local listener should bind");
+        let addr = listener
+            .local_addr()
+            .expect("listener should expose address");
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener
+                .accept()
+                .await
+                .expect("first JARM probe should connect");
+            let mut client_hello = [0u8; 4096];
+            let bytes_read = stream
+                .read(&mut client_hello)
+                .await
+                .expect("client hello should be received");
+            assert!(bytes_read > 0);
+            stream
+                .write_all(&build_server_hello_response())
+                .await
+                .expect("server hello should be sent");
+        });
+
+        let output = Output(Arc::new(Mutex::new(Vec::new())));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .without_time()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .with_writer(output.clone())
+            .finish();
+        let fingerprinter =
+            JarmFingerprinter::with_database(Duration::from_secs(1), JarmDatabase::new());
+        let fingerprint = fingerprinter
+            .fingerprint(addr, "partial.example.test")
+            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .await
+            .expect("partially responding local server should produce a fingerprint");
+        server.await.expect("local probe server should finish");
+
+        assert_eq!(fingerprint.raw_responses.len(), 10);
+        assert_eq!(
+            fingerprint
+                .raw_responses
+                .iter()
+                .filter(|response| response.as_str() == "|||")
+                .count(),
+            9
+        );
+
+        let output = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
+        let event: serde_json::Value = serde_json::from_str(output.trim()).unwrap();
+        assert_eq!(event["fields"]["event_name"], "fingerprint.jarm.completed");
+        assert_eq!(event["fields"]["probe_count"], 10);
+        assert_eq!(event["fields"]["inconclusive_probe_count"], 9);
+        assert_eq!(event["fields"]["outcome"], "partial");
+        assert!(!output.contains("partial.example.test"));
+        assert!(!output.contains(&addr.ip().to_string()));
+    }
+
     #[test]
     fn test_database_lookup() {
         let mut db = JarmDatabase::new();
@@ -730,6 +822,12 @@ mod tests {
 
         let not_found = db.lookup("nonexistent");
         assert!(not_found.is_none());
+    }
+
+    #[test]
+    fn test_database_default_is_empty() {
+        let db = JarmDatabase::default();
+        assert!(db.all_signatures().is_empty());
     }
 
     fn test_jarm_signature(hash: &str) -> JarmSignature {
