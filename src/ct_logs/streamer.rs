@@ -1424,6 +1424,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn start_without_sink_writes_human_readable_entries() {
+        let state = valid_entry_state();
+        let app = valid_entry_router(state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut streamer = streamer_with_test_source(
+            address,
+            &state,
+            CtConfig {
+                custom_indices: HashMap::from([("test-source".to_string(), 0)]),
+                silent: true,
+                ..CtConfig::default()
+            },
+        );
+
+        streamer
+            .start_with_sink(None)
+            .await
+            .expect("human-readable stream output should complete");
+
+        assert_eq!(state.entries_requests.load(Ordering::SeqCst), 1);
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn start_with_sink_contains_panics_and_logs_output_task_failure() {
         let state = valid_entry_state();
         let app = valid_entry_router(state.clone());
