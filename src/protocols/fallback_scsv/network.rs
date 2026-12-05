@@ -674,6 +674,7 @@ mod tests {
         assert!(!tester.baseline_fallback_accepted(Ok(Ok(0)), &buffer));
         assert!(!tester.baseline_fallback_accepted(Ok(Ok(4)), &buffer));
         assert!(!tester.baseline_fallback_accepted(Ok(Ok(5)), &buffer));
+        assert!(!tester.baseline_fallback_accepted(Ok(Ok(5)), &[0x16, 0x03, 0x03, 0x00]));
         assert!(
             !tester
                 .baseline_fallback_accepted(Ok(Err(std::io::Error::other("read failed"))), &buffer)
