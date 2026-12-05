@@ -367,6 +367,23 @@ mod tests {
     use crate::utils::test_support::localhost_target;
     use std::sync::Arc;
 
+    fn server_hello_response() -> Vec<u8> {
+        let mut response = vec![
+            0x16, 0x03, 0x03, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x03, 0x03,
+        ];
+        response.extend_from_slice(&[0xAA; 32]);
+        response.extend_from_slice(&[0x00, 0x00, 0x9c, 0x00, 0x00, 0x04, 0x00, 0x10, 0x00, 0x00]);
+        let record_len = (response.len() - 5) as u16;
+        response[3..5].copy_from_slice(&record_len.to_be_bytes());
+        let handshake_len = (response.len() - 9) as u32;
+        response[6..9].copy_from_slice(&[
+            (handshake_len >> 16) as u8,
+            (handshake_len >> 8) as u8,
+            handshake_len as u8,
+        ]);
+        response
+    }
+
     #[test]
     fn test_fingerprint_phase_should_run() {
         let phase = FingerprintPhase::new();
@@ -550,21 +567,7 @@ mod tests {
             let mut client_hello = vec![0; u16::from_be_bytes([header[3], header[4]]) as usize];
             stream.read_exact(&mut client_hello).unwrap();
 
-            let mut server_hello = vec![
-                0x16, 0x03, 0x03, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x03, 0x03,
-            ];
-            server_hello.extend_from_slice(&[0xAA; 32]);
-            server_hello
-                .extend_from_slice(&[0x00, 0x00, 0x9c, 0x00, 0x00, 0x04, 0x00, 0x10, 0x00, 0x00]);
-            let record_len = (server_hello.len() - 5) as u16;
-            server_hello[3..5].copy_from_slice(&record_len.to_be_bytes());
-            let handshake_len = (server_hello.len() - 9) as u32;
-            server_hello[6..9].copy_from_slice(&[
-                (handshake_len >> 16) as u8,
-                (handshake_len >> 8) as u8,
-                handshake_len as u8,
-            ]);
-            stream.write_all(&server_hello).unwrap();
+            stream.write_all(&server_hello_response()).unwrap();
         });
 
         let mut args = ScanRequest::default();
@@ -596,6 +599,47 @@ mod tests {
         assert!(context.results.advanced.as_ref().is_some_and(|advanced| {
             advanced.cdn_detection.is_some() && advanced.load_balancer_info.is_some()
         }));
+    }
+
+    #[tokio::test]
+    async fn test_execute_captures_jarm_from_local_server() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let probe_count = crate::fingerprint::get_probes("localhost", port)
+            .expect("JARM probes should build")
+            .len();
+        let server = tokio::spawn(async move {
+            for _ in 0..probe_count {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut header = [0; 5];
+                stream.read_exact(&mut header).await.unwrap();
+                let mut client_hello = vec![0; u16::from_be_bytes([header[3], header[4]]) as usize];
+                stream.read_exact(&mut client_hello).await.unwrap();
+                stream.write_all(&server_hello_response()).await.unwrap();
+            }
+        });
+
+        let mut args = ScanRequest::default();
+        args.scan.scope.all = false;
+        args.fingerprint.explicit_jarm = true;
+        let mut context = ScanContext::new(localhost_target(port), Arc::new(args), None, None);
+
+        FingerprintPhase::new()
+            .execute(&mut context)
+            .await
+            .expect("JARM probes should complete against a local TLS fixture");
+        server.await.expect("local JARM fixture should finish");
+
+        let jarm = context
+            .results
+            .fingerprints
+            .as_ref()
+            .and_then(|fingerprints| fingerprints.jarm_fingerprint.as_ref())
+            .expect("requested JARM fingerprint should be stored");
+        assert_eq!(jarm.raw_responses.len(), probe_count);
+        assert!(jarm.raw_responses.iter().all(|response| response != "|||"));
     }
 
     #[test]
