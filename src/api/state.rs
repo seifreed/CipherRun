@@ -1410,6 +1410,19 @@ mod tests {
     }
 
     #[test]
+    fn empty_principal_ids_do_not_create_scoped_metrics() {
+        let mut stats = ApiStats::default();
+
+        stats.increment_requests_for_owner("", Some("tenant-a"));
+        stats.record_response_for_owner("", Some("tenant-a"), 25);
+        stats.increment_scans_for_owner("", Some("tenant-a"));
+        stats.record_completed_scan_for_owner("", Some("tenant-a"), 100);
+        stats.record_failed_scan_for_owner("", Some("tenant-a"));
+
+        assert!(stats.principal_stats.is_empty());
+    }
+
+    #[test]
     fn principal_stats_stop_growing_at_the_configured_limit() {
         let mut stats = ApiStats::default();
         for index in 0..MAX_PRINCIPAL_STATS {
@@ -1613,6 +1626,21 @@ mod tests {
             Err(err) => err,
         };
         assert!(err.to_string().contains(expected_message));
+    }
+
+    #[test]
+    fn app_state_rejects_job_retention_outside_chrono_range() {
+        let config = ApiConfig {
+            job_retention_seconds: u64::MAX,
+            ..Default::default()
+        };
+
+        let error = match AppState::new(config) {
+            Ok(_) => panic!("out-of-range job retention must be rejected"),
+            Err(error) => error,
+        };
+
+        assert!(error.to_string().contains("job_retention_seconds exceeds"));
     }
 
     #[test]
