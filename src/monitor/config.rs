@@ -926,6 +926,8 @@ webhook_url = "https://user:pass@outlook.office.com/webhook/TEST"
     #[test]
     fn validate_url_rejects_unparseable_urls_and_invalid_hostnames() {
         assert!(MonitorConfig::validate_url("webhook", "https://").is_err());
+        assert!(MonitorConfig::validate_url("webhook", "://").is_err());
+        assert!(MonitorConfig::validate_url("webhook", "file:///tmp/hook").is_err());
         assert!(MonitorConfig::validate_url("webhook", "https://bad..example.com").is_err());
     }
 
@@ -943,6 +945,23 @@ webhook_url = "https://user:pass@outlook.office.com/webhook/TEST"
         let error = MonitorConfig::from_file(&malformed)
             .expect_err("invalid TOML should fail before config validation");
         assert!(error.to_string().contains("Failed to parse TOML config"));
+    }
+
+    #[test]
+    fn from_file_logs_read_failures() {
+        let directory = tempfile::tempdir().expect("temporary directory should be created");
+        let path = directory.path().join("invalid-utf8.toml");
+        fs::write(&path, [0xff]).expect("invalid UTF-8 config should be written");
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(std::io::sink)
+            .with_max_level(tracing::Level::WARN)
+            .finish();
+
+        let error = tracing::subscriber::with_default(subscriber, || {
+            MonitorConfig::from_file(&path)
+                .expect_err("non-UTF-8 configuration should fail while being read")
+        });
+        assert!(matches!(error, TlsError::FileSystemError { .. }));
     }
 
     #[test]
