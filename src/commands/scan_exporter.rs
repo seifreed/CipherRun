@@ -272,26 +272,8 @@ impl<'a> ScanExporter<'a> {
         let result: Result<()> = (|| {
             self.ensure_write_allowed(path, kind)?;
 
-            if self.args.output.append && path.exists() {
-                match kind {
-                    ExportKind::Csv => {
-                        self.append_csv(path, std::str::from_utf8(content)?)?;
-                    }
-                    ExportKind::Json
-                    | ExportKind::MultiIpJson
-                    | ExportKind::Html
-                    | ExportKind::Xml
-                    | ExportKind::Sarif
-                    | ExportKind::Junit
-                    | ExportKind::RawHello => {
-                        return Err(crate::TlsError::InvalidInput {
-                            message: format!(
-                                "--append is only supported for CSV exports; cannot append to {}",
-                                path.display()
-                            ),
-                        });
-                    }
-                }
+            if self.args.output.append && matches!(kind, ExportKind::Csv) && path.exists() {
+                self.append_csv(path, std::str::from_utf8(content)?)?;
             } else {
                 fs::write(path, content)?;
             }
@@ -571,6 +553,26 @@ mod tests {
     }
 
     #[test]
+    fn export_without_targets_reports_no_output() {
+        let results = crate::scanner::ScanResults::default();
+        let plan = ScanExportPlan {
+            results: &results,
+            json_file: None,
+            json_pretty: false,
+            json_multi_ip: None,
+            csv_file: None,
+            html_file: None,
+            xml_file: None,
+            sarif_file: None,
+            junit_file: None,
+        };
+
+        let outcome = ScanExporter::new(&Args::default()).export(plan).unwrap();
+
+        assert!(!outcome.exported());
+    }
+
+    #[test]
     fn export_kind_names_are_stable() {
         assert_eq!(ExportKind::Json.as_str(), "json");
         assert_eq!(ExportKind::MultiIpJson.as_str(), "multi_ip_json");
@@ -784,6 +786,101 @@ mod tests {
 
         let content = fs::read_to_string(&path).expect("csv should be readable");
         assert_eq!(content, "col1,col2\n1,2\n3,4\n");
+    }
+
+    #[test]
+    fn test_write_text_file_appends_empty_and_unterminated_csv_safely() {
+        let temp = tempdir().expect("tempdir should be created");
+        let empty_path = temp.path().join("empty.csv");
+        fs::write(&empty_path, "").expect("empty csv should be written");
+        let args = append_args();
+        let exporter = ScanExporter::new(&args);
+        exporter
+            .write_text_file(&empty_path, "col1,col2\n1,2\n", "CSV", ExportKind::Csv)
+            .expect("an empty csv should accept the full header");
+        assert_eq!(fs::read_to_string(&empty_path).unwrap(), "col1,col2\n1,2\n");
+
+        let unterminated_path = temp.path().join("unterminated.csv");
+        fs::write(&unterminated_path, "existing").expect("unterminated csv should be written");
+        exporter
+            .write_text_file(&unterminated_path, "", "CSV", ExportKind::Csv)
+            .expect("an empty append should preserve the existing record");
+        assert_eq!(fs::read_to_string(unterminated_path).unwrap(), "existing\n");
+    }
+
+    #[test]
+    fn test_write_text_file_overwrites_existing_file_when_requested() {
+        let temp = tempdir().expect("tempdir should be created");
+        let path = temp.path().join("report.json");
+        fs::write(&path, "old").expect("seed file should be written");
+        let args = Args {
+            output: crate::cli::OutputArgs {
+                overwrite: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        ScanExporter::new(&args)
+            .write_text_file(&path, "new", "JSON", ExportKind::Json)
+            .expect("overwrite flag should replace the existing file");
+
+        assert_eq!(fs::read_to_string(path).unwrap(), "new");
+    }
+
+    #[test]
+    fn output_path_helpers_handle_paths_without_file_names() {
+        let args = Args {
+            output: crate::cli::OutputArgs {
+                outprefix: Some("pref-".to_string()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let exporter = ScanExporter::new(&args);
+
+        assert_eq!(
+            exporter.bundle_output_path(Path::new("/"), "json"),
+            PathBuf::from("scan.json")
+        );
+        assert!(exporter.apply_outprefix(PathBuf::from("/")).is_err());
+    }
+
+    #[test]
+    fn export_hellos_returns_for_missing_inputs_and_exports_captured_bytes() {
+        let default_args = Args::default();
+        let without_export = ScanExporter::new(&default_args);
+        without_export
+            .export_hellos(&crate::scanner::ScanResults::default())
+            .unwrap();
+
+        let args = Args {
+            fingerprint: crate::cli::FingerprintArgs {
+                export_hello: Some("hex".to_string()),
+                ..Default::default()
+            },
+            output: crate::cli::OutputArgs {
+                quiet: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let exporter = ScanExporter::new(&args);
+        let mut results = crate::scanner::ScanResults {
+            target: format!("cipherrun-export-hello-success-{}:443", std::process::id()),
+            ..Default::default()
+        };
+        let path = PathBuf::from(format!(
+            "{}.server_hello.hex",
+            sanitize_target_filename(&results.target)
+        ));
+        let _ = fs::remove_file(&path);
+        results.fingerprints_mut().server_hello_raw = Some(vec![0x16, 0x03, 0x01]);
+
+        exporter.export_hellos(&results).unwrap();
+
+        assert_eq!(fs::read_to_string(&path).unwrap(), "160301");
+        fs::remove_file(path).unwrap();
     }
 
     #[test]
