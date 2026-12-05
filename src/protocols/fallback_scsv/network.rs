@@ -570,7 +570,7 @@ mod tests {
         }));
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn test_scsv_on_ip_probe_timeout_is_inconclusive_and_logged() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -614,10 +614,14 @@ mod tests {
         assert!(result.inconclusive);
         assert!(!result.supported);
         assert!(!result.vulnerable);
-        assert!(recorded_events(&output).iter().any(|event| {
-            event["fields"]["event_name"] == "tls_fallback_scsv.timeout"
-                && event["fields"]["outcome"] == "inconclusive"
-        }));
+        let events = recorded_events(&output);
+        assert!(
+            events.iter().any(|event| {
+                event["fields"]["event_name"] == "tls_fallback_scsv.timeout"
+                    && event["fields"]["outcome"] == "inconclusive"
+            }),
+            "unexpected probe events: {events:?}"
+        );
     }
 
     #[test]
