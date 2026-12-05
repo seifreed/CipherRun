@@ -780,6 +780,23 @@ mod tests {
     }
 
     #[test]
+    fn test_inventory_loaders_preserve_state_when_files_are_missing() -> Result<()> {
+        let temp_dir = tempfile::tempdir()?;
+        let missing_path = temp_dir.path().join("missing-inventory");
+        let mut inventory = CertificateInventory::new();
+        inventory.add_domain(MonitoredDomain::new("existing.example".to_string(), 443))?;
+
+        assert!(inventory.load_from_file(&missing_path, 3600).is_err());
+        assert_eq!(inventory.len(), 1);
+        assert!(inventory.get_domain("existing.example").is_some());
+
+        assert!(inventory.load_from_json(&missing_path).is_err());
+        assert_eq!(inventory.len(), 1);
+        assert!(inventory.get_domain("existing.example").is_some());
+        Ok(())
+    }
+
+    #[test]
     fn test_load_from_file_applies_configured_default_interval() -> Result<()> {
         let mut temp_file = NamedTempFile::new()?;
         // No explicit interval, so the configured default must be applied.

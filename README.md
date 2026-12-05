@@ -1519,3 +1519,5 @@ The SCSV network probe now has a loopback test where the peer accepts the baseli
 PostgreSQL top-domain query tests now inject a numeric hostname value and verify both global and owner-scoped queries return their field-specific decode errors. The test passes against the configured PostgreSQL service, and a targeted LLVM run confirms both mapping paths execute. Full-workspace CI measurement for this addition is pending; project-wide 100% remains open.
 
 Certificate inventory tests now verify both the text and JSON loaders reject files above the 10 MiB limit before changing an existing inventory. The focused test passes, and a targeted LLVM report confirms both guards execute; project-wide 100% remains open.
+
+Both inventory loaders also have a missing-file regression test that verifies read failures leave the existing inventory untouched. The focused test passes, and a targeted LLVM report confirms both metadata-error paths execute; project-wide 100% remains open.
