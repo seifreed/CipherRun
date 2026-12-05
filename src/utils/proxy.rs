@@ -636,6 +636,46 @@ mod tests {
         assert!(!err.to_string().is_empty());
     }
 
+    #[tokio::test]
+    async fn test_proxy_returns_true_after_successful_connect_response() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let addr = listener.local_addr().expect("listener should expose addr");
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.expect("proxy should connect");
+            let mut reader = BufReader::new(socket);
+            let mut request = String::new();
+            loop {
+                let mut line = String::new();
+                reader
+                    .read_line(&mut line)
+                    .await
+                    .expect("CONNECT request line should read");
+                request.push_str(&line);
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            reader
+                .get_mut()
+                .write_all(b"HTTP/1.1 200 Connection Established\r\nX-Proxy: test\r\n\r\n")
+                .await
+                .expect("proxy response should write");
+            request
+        });
+        let proxy = ProxyConfig {
+            host: "127.0.0.1".to_string(),
+            port: addr.port(),
+            username: None,
+            password: None,
+        };
+
+        assert!(test_proxy(&proxy).await.expect("proxy should pass CONNECT"));
+        let request = server.await.expect("proxy fixture should finish");
+        assert!(request.starts_with("CONNECT example.com:443 HTTP/1.1\r\n"));
+    }
+
     #[cfg_attr(windows, ignore = "TCP reset semantics differ on Windows")]
     #[tokio::test]
     async fn test_connect_via_proxy_rejects_oversized_status_line() {
