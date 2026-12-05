@@ -397,18 +397,35 @@ mod tests {
         let report = finalized_report(&framework);
 
         let json = Reporter::to_json(&report, false).expect("test assertion should succeed");
+        let pretty_json = Reporter::to_json(&report, true).expect("pretty JSON should render");
         assert!(json.contains("test.com:443"));
         assert!(json.contains("Test Framework"));
         assert!(json.contains("does not establish certification"));
+        assert!(pretty_json.contains("\n  \"framework\""));
     }
 
     #[test]
     fn test_to_csv() {
         let framework = test_framework();
-        let report = finalized_report(&framework);
+        let mut report = finalized_report(&framework);
+        report.add_requirement_result(RequirementResult {
+            requirement_id: "REQ-PASS".to_string(),
+            name: "Passed requirement".to_string(),
+            description: String::new(),
+            category: "protocols".to_string(),
+            severity: Severity::Low,
+            status: RequirementStatus::Pass,
+            violations: Vec::new(),
+            remediation: String::new(),
+        });
 
         let csv = Reporter::to_csv(&report).expect("CSV report generation is infallible");
         assert!(csv.contains("Requirement ID,Name,Category"));
+        assert!(
+            csv.contains(
+                "\"REQ-PASS\",\"Passed requirement\",\"protocols\",Low,PASS,\"None\",\"\""
+            )
+        );
     }
 
     #[test]
@@ -459,6 +476,63 @@ mod tests {
     }
 
     #[test]
+    fn html_report_renders_all_requirement_states_and_escapes_violations() {
+        let framework = test_framework();
+        let mut report = ComplianceReport::new(&framework, "test.com:443".to_string());
+        for (requirement_id, status, violations) in [
+            ("REQ-PASS", RequirementStatus::Pass, Vec::new()),
+            (
+                "REQ-FAIL",
+                RequirementStatus::Fail,
+                vec![Violation {
+                    violation_type: "<script>".to_string(),
+                    description: "unsafe <script>".to_string(),
+                    evidence: "<script>alert(1)</script>".to_string(),
+                    severity: Severity::High,
+                }],
+            ),
+            ("REQ-WARN", RequirementStatus::Warning, Vec::new()),
+            ("REQ-NA", RequirementStatus::NotApplicable, Vec::new()),
+        ] {
+            report.add_requirement_result(RequirementResult {
+                requirement_id: requirement_id.to_string(),
+                name: requirement_id.to_string(),
+                description: String::new(),
+                category: "protocols".to_string(),
+                severity: Severity::Medium,
+                status,
+                violations,
+                remediation: String::new(),
+            });
+        }
+        report.finalize();
+
+        let html = Reporter::to_html(&report).expect("all requirement states should render");
+
+        for status_class in ["status-pass", "status-fail", "status-warning", "status-na"] {
+            assert!(html.contains(status_class), "missing {status_class}");
+        }
+        assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+        assert!(!html.contains("<script>alert(1)</script>"));
+
+        let mut warning_report = ComplianceReport::new(&framework, "test.com:443".to_string());
+        warning_report.add_requirement_result(RequirementResult {
+            requirement_id: "REQ-WARN".to_string(),
+            name: "Warning requirement".to_string(),
+            description: String::new(),
+            category: "protocols".to_string(),
+            severity: Severity::Medium,
+            status: RequirementStatus::Warning,
+            violations: Vec::new(),
+            remediation: String::new(),
+        });
+        warning_report.finalize();
+        let warning_html = Reporter::to_html(&warning_report)
+            .expect("warning status should render in the overall summary");
+        assert!(warning_html.contains("<span class=\"status-warning\">WARNING</span>"));
+    }
+
+    #[test]
     fn test_human_reports_include_scope_disclaimer() {
         let framework = test_framework();
         let report = finalized_report(&framework);
@@ -499,6 +573,7 @@ mod tests {
         for (requirement_id, status, severity) in [
             ("REQ-NA", RequirementStatus::NotApplicable, Severity::Info),
             ("REQ-CRITICAL", RequirementStatus::Fail, Severity::Critical),
+            ("REQ-MEDIUM", RequirementStatus::Fail, Severity::Medium),
             ("REQ-LOW", RequirementStatus::Fail, Severity::Low),
             ("REQ-INFO", RequirementStatus::Fail, Severity::Info),
             ("REQ-PASS-1", RequirementStatus::Pass, Severity::Low),
@@ -524,6 +599,7 @@ mod tests {
         let output = Reporter::to_terminal(&report);
         assert!(output.contains("N/A:"));
         assert!(output.contains("CRITICAL"));
+        assert!(output.contains("MEDIUM"));
         assert!(output.contains("LOW"));
         assert!(output.contains("INFO"));
         assert!(output.contains("... and 1 more"));
