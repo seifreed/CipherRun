@@ -299,7 +299,9 @@ mod tests {
             10,
         );
 
+        controller.on_success();
         controller.on_timeout();
+        assert_eq!(lock_mutex(&controller.state).success_streak, 0);
         let snapshot = controller.snapshot();
         assert!(snapshot.connect_timeout >= Duration::from_secs(5));
         assert!(snapshot.socket_timeout >= Duration::from_secs(5));
