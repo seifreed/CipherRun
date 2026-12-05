@@ -1429,3 +1429,5 @@ Fingerprint-phase coverage now executes successful JA3S and JARM captures agains
 Linux CI run `47519132389` measured 92.1030013987% Rust workspace line coverage (54,653/59,339) and passed its coverage job. The enforced floor is raised from 92.08% to 92.09%, below that verified result; validation of the JA3S/JARM additions is pending in the latest `main` run. Project-wide 100% remains open.
 
 Linux CI run `47520430715` measured 92.1468174388% Rust workspace line coverage (54,679/59,339) with the JA3S and JARM phase tests and passed the 92.09% gate. `src/scanner/phases/fingerprint_phase.rs` reached 85.4167% (123/144), and `src/ct_logs/streamer.rs` reached 76.7442% (264/344). The gate is raised to 92.13%, below the verified Linux result; the added JA3S signature-match assertion is pending CI validation. Project-wide 100% remains open.
+
+TLS_FALLBACK_SCSV now has a loopback test for a peer that accepts the baseline but closes without a probe response; the scanner returns an inconclusive result and emits the corresponding event. The focused test passes; full-workspace coverage and CI validation are pending. Project-wide 100% remains open.
