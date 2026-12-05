@@ -287,7 +287,18 @@ mod tests {
     use crate::certificates::parser::{CertificateChain, CertificateInfo};
     use crate::certificates::revocation::RevocationResult;
     use crate::certificates::validator::{ValidationResult, parse_cert_date};
+    use crate::ciphers::CipherSuite;
+    use crate::ciphers::tester::{CipherCounts, ProtocolCipherSummary};
+    use crate::protocols::{Protocol, ProtocolTestResult};
     use crate::scanner::CertificateAnalysisResult;
+    use crate::vulnerabilities::{Severity, VulnerabilityResult, VulnerabilityType};
+    use std::collections::HashMap;
+
+    #[test]
+    fn persistence_helpers_reject_invalid_values() {
+        assert!(parse_persisted_cert_date("not-a-date", "not_before").is_err());
+        assert!(usize_to_i32(usize::MAX, "position").is_err());
+    }
 
     fn valid_validation() -> ValidationResult {
         ValidationResult {
@@ -351,6 +362,111 @@ mod tests {
         assert_eq!(persisted.target_port, 443);
         assert_eq!(persisted.scan_duration_ms, 123);
         assert!(persisted.revocation.is_none());
+    }
+
+    #[test]
+    fn maps_protocol_ciphers_and_confirmed_vulnerability_severities() {
+        let protocol = Protocol::TLS13;
+        let strengths = [
+            ("NULL", 256, false, "null"),
+            ("AES", 256, true, "export"),
+            ("AES", 112, false, "low"),
+            ("AES", 128, false, "medium"),
+            ("AES", 256, false, "high"),
+        ];
+        let supported_ciphers = strengths
+            .iter()
+            .enumerate()
+            .map(|(index, (encryption, bits, export, _))| CipherSuite {
+                hexcode: format!("0x{index:04x}"),
+                openssl_name: format!("cipher-{index}"),
+                iana_name: format!("TLS_CIPHER_{index}"),
+                protocol: "TLSv1.3".to_string(),
+                key_exchange: "ECDHE".to_string(),
+                authentication: "RSA".to_string(),
+                encryption: (*encryption).to_string(),
+                mac: "AEAD".to_string(),
+                bits: *bits,
+                export: *export,
+            })
+            .collect();
+        let severities = [
+            Severity::Critical,
+            Severity::High,
+            Severity::Medium,
+            Severity::Low,
+            Severity::Info,
+        ];
+        let results = ScanResults {
+            target: "example.com".to_string(),
+            protocols: vec![ProtocolTestResult {
+                protocol,
+                supported: true,
+                inconclusive: false,
+                preferred: true,
+                ciphers_count: strengths.len(),
+                handshake_time_ms: Some(12),
+                heartbeat_enabled: None,
+                session_resumption_caching: None,
+                session_resumption_tickets: None,
+                secure_renegotiation: None,
+            }],
+            ciphers: HashMap::from([(
+                protocol,
+                ProtocolCipherSummary {
+                    protocol,
+                    supported_ciphers,
+                    server_ordered: false,
+                    server_preference: Vec::new(),
+                    preferred_cipher: None,
+                    counts: CipherCounts::default(),
+                    avg_handshake_time_ms: None,
+                },
+            )]),
+            vulnerabilities: severities
+                .iter()
+                .map(|severity| VulnerabilityResult {
+                    vuln_type: VulnerabilityType::BREACH,
+                    vulnerable: true,
+                    inconclusive: false,
+                    details: "confirmed finding".to_string(),
+                    cve: None,
+                    cwe: None,
+                    severity: *severity,
+                })
+                .collect(),
+            ..Default::default()
+        };
+
+        let persisted = PersistedScan::try_from_scan_results(&results).unwrap();
+
+        assert_eq!(persisted.target_port, 443);
+        assert_eq!(persisted.protocols.len(), 1);
+        assert_eq!(persisted.protocols[0].protocol_name, "TLS 1.3");
+        assert!(persisted.protocols[0].enabled && persisted.protocols[0].preferred);
+        assert_eq!(persisted.ciphers.len(), strengths.len());
+        assert_eq!(
+            persisted
+                .ciphers
+                .iter()
+                .map(|cipher| cipher.strength.as_str())
+                .collect::<Vec<_>>(),
+            strengths.map(|(_, _, _, strength)| strength)
+        );
+        assert!(
+            persisted
+                .ciphers
+                .iter()
+                .all(|cipher| cipher.forward_secrecy)
+        );
+        assert_eq!(
+            persisted
+                .vulnerabilities
+                .iter()
+                .map(|finding| finding.severity.as_str())
+                .collect::<Vec<_>>(),
+            ["critical", "high", "medium", "low", "info"]
+        );
     }
 
     #[test]
@@ -438,6 +554,28 @@ mod tests {
         assert_eq!(persisted.certificates[0].not_before, expected_not_before);
         assert_eq!(persisted.certificates[0].not_after, expected_not_after);
         assert!(persisted.revocation.is_some());
+    }
+
+    #[test]
+    fn maps_certificates_without_a_public_key_size() {
+        let results = scan_with_cert(cert("2024-01-01 00:00:00 UTC", Some("abc123")));
+
+        let persisted = PersistedScan::try_from_scan_results(&results).unwrap();
+
+        assert_eq!(persisted.certificates.len(), 1);
+        assert_eq!(persisted.certificates[0].public_key_size, None);
+    }
+
+    #[test]
+    fn rejects_certificate_public_key_sizes_outside_persistence_range() {
+        let mut certificate = cert("2024-01-01 00:00:00 UTC", Some("abc123"));
+        certificate.public_key_size = Some(usize::MAX);
+        let results = scan_with_cert(certificate);
+
+        let error = PersistedScan::try_from_scan_results(&results)
+            .expect_err("oversized public key sizes cannot be persisted");
+
+        assert!(error.to_string().contains("certificate public_key_size"));
     }
 
     #[test]
