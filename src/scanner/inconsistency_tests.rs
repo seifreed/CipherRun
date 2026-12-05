@@ -20,6 +20,22 @@ fn test_inconsistency_type_display() {
         format!("{}", InconsistencyType::Certificates),
         "Certificates"
     );
+    assert_eq!(
+        format!("{}", InconsistencyType::CipherSuites),
+        "Cipher Suites"
+    );
+    assert_eq!(
+        format!("{}", InconsistencyType::TlsVersions),
+        "TLS Versions"
+    );
+    assert_eq!(
+        format!("{}", InconsistencyType::SecurityGrade),
+        "Security Grade"
+    );
+    assert_eq!(
+        format!("{}", InconsistencyType::SessionResumption),
+        "Session Resumption"
+    );
 }
 
 #[test]
@@ -54,6 +70,20 @@ fn failed_ip_scan(ip: IpAddr, scan_duration_ms: u64, error: &str) -> SingleIpSca
         scan_duration_ms,
         error: Some(error.to_string()),
     }
+}
+
+fn pair_detector(scan1: ScanResults, scan2: ScanResults) -> InconsistencyDetector {
+    let ip1 = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1));
+    let ip2 = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 2));
+    let results = HashMap::from([
+        (ip1, successful_ip_scan(ip1, scan1, 10)),
+        (ip2, successful_ip_scan(ip2, scan2, 20)),
+    ]);
+    InconsistencyDetector::new(results)
+}
+
+fn detect_pair(scan1: ScanResults, scan2: ScanResults) -> Vec<Inconsistency> {
+    pair_detector(scan1, scan2).detect_all()
 }
 
 #[test]
@@ -318,6 +348,175 @@ fn test_session_resumption_ignores_ips_without_supported_protocols() {
             .any(|i| i.inconsistency_type == InconsistencyType::SessionResumption),
         "an IP with no supported protocols must not trigger a session-resumption inconsistency"
     );
+}
+
+#[test]
+fn test_detects_missing_certificate_and_cipher_suites() {
+    let scan1 = make_scan(
+        Protocol::TLS13,
+        true,
+        Some("fingerprint"),
+        "CIPHER",
+        Grade::A,
+        None,
+        None,
+        None,
+    );
+    let mut scan2 = make_scan(
+        Protocol::TLS13,
+        true,
+        None,
+        "CIPHER",
+        Grade::A,
+        None,
+        None,
+        None,
+    );
+    scan2.ciphers.clear();
+
+    let inconsistencies = detect_pair(scan1, scan2);
+
+    assert!(inconsistencies.iter().any(|item| {
+        item.description == "Certificate chain present on 1 backends but missing on 1 backends"
+    }));
+    assert!(inconsistencies.iter().any(|item| {
+        item.description == "Cipher suites present on 1 backends but missing on 1 backends"
+    }));
+}
+
+#[test]
+fn test_identical_backend_security_results_have_no_inconsistencies() {
+    let scan = || {
+        make_scan(
+            Protocol::TLS13,
+            true,
+            Some("shared-fingerprint"),
+            "SHARED_CIPHER",
+            Grade::A,
+            Some(true),
+            Some(true),
+            Some(vec!["h2".into(), "http/1.1".into()]),
+        )
+    };
+
+    assert!(detect_pair(scan(), scan()).is_empty());
+}
+
+#[test]
+fn test_legacy_protocol_discrepancies_have_low_severity() {
+    let scan1 = make_scan(
+        Protocol::TLS11,
+        true,
+        None,
+        "CIPHER",
+        Grade::A,
+        None,
+        None,
+        None,
+    );
+    let scan2 = make_scan(
+        Protocol::TLS12,
+        true,
+        None,
+        "CIPHER",
+        Grade::A,
+        None,
+        None,
+        None,
+    );
+
+    let inconsistencies = detect_pair(scan1, scan2);
+
+    assert!(inconsistencies.iter().any(|item| {
+        item.inconsistency_type == InconsistencyType::ProtocolSupport
+            && item.severity == Severity::Low
+    }));
+}
+
+#[test]
+fn test_grade_detector_handles_equal_and_different_ratings() {
+    let scan = |grade| {
+        make_scan(
+            Protocol::TLS13,
+            true,
+            None,
+            "CIPHER",
+            grade,
+            None,
+            None,
+            None,
+        )
+    };
+
+    assert!(
+        pair_detector(scan(Grade::A), scan(Grade::A))
+            .detect_grade_inconsistencies()
+            .is_empty()
+    );
+    let inconsistencies =
+        pair_detector(scan(Grade::A), scan(Grade::B)).detect_grade_inconsistencies();
+    assert_eq!(inconsistencies.len(), 1);
+    assert_eq!(
+        inconsistencies[0].inconsistency_type,
+        InconsistencyType::SecurityGrade
+    );
+}
+
+#[test]
+fn test_session_resumption_reports_ticket_and_caching_mismatches() {
+    let scan = |caching, tickets| {
+        make_scan(
+            Protocol::TLS13,
+            true,
+            None,
+            "CIPHER",
+            Grade::A,
+            caching,
+            tickets,
+            None,
+        )
+    };
+
+    let tickets = detect_pair(scan(Some(true), Some(true)), scan(Some(true), Some(false)));
+    assert!(tickets.iter().any(|item| {
+        item.inconsistency_type == InconsistencyType::SessionResumption
+            && item.description == "Session resumption ticket support inconsistent across backends"
+    }));
+
+    let caching = detect_pair(scan(Some(true), Some(true)), scan(Some(false), Some(true)));
+    assert!(caching.iter().any(|item| {
+        item.inconsistency_type == InconsistencyType::SessionResumption
+            && item.description == "Session resumption caching support inconsistent across backends"
+    }));
+}
+
+#[test]
+fn test_alpn_comparison_accepts_identical_and_reports_different_protocols() {
+    let scan = |protocols| {
+        make_scan(
+            Protocol::TLS13,
+            true,
+            None,
+            "CIPHER",
+            Grade::A,
+            None,
+            None,
+            Some(protocols),
+        )
+    };
+
+    let identical = detect_pair(scan(vec!["h2".into()]), scan(vec!["h2".into()]));
+    assert!(
+        !identical
+            .iter()
+            .any(|item| item.inconsistency_type == InconsistencyType::Alpn)
+    );
+
+    let different = detect_pair(scan(vec!["h2".into()]), scan(vec!["http/1.1".into()]));
+    assert!(different.iter().any(|item| {
+        item.inconsistency_type == InconsistencyType::Alpn
+            && item.description == "Different ALPN protocols available across 2 backends"
+    }));
 }
 
 #[test]
