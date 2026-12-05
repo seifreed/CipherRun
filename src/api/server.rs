@@ -17,6 +17,7 @@ use axum::{
     middleware as axum_middleware,
     routing::{delete, get, post},
 };
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
@@ -417,6 +418,31 @@ impl ApiServer {
 
     /// Run the server
     pub async fn run(self) -> Result<()> {
+        self.run_with_shutdown(async {
+            let signal = match crate::utils::shutdown::shutdown_signal().await {
+                Ok(signal) => signal,
+                Err(_) => {
+                    tracing::warn!(
+                        event_name = "api_server.shutdown_signal.failed",
+                        error_type = "signal_handler",
+                        error_code = "signal_wait_failed",
+                        "Failed to receive shutdown signal"
+                    );
+                    "unknown"
+                }
+            };
+            info!(
+                event_name = "api_server.shutdown_requested",
+                signal, "API server shutdown requested"
+            );
+        })
+        .await
+    }
+
+    async fn run_with_shutdown(
+        self,
+        shutdown: impl Future<Output = ()> + Send + 'static,
+    ) -> Result<()> {
         // API-only deployments can hand the shared database queue to external
         // workers instead of running a local executor.
         let background_tasks = if self.config.local_executor {
@@ -440,25 +466,6 @@ impl ApiServer {
             transport = if tls_enabled { "https" } else { "http" },
             "API server listening"
         );
-        let shutdown = async {
-            let signal = match crate::utils::shutdown::shutdown_signal().await {
-                Ok(signal) => signal,
-                Err(_) => {
-                    tracing::warn!(
-                        event_name = "api_server.shutdown_signal.failed",
-                        error_type = "signal_handler",
-                        error_code = "signal_wait_failed",
-                        "Failed to receive shutdown signal"
-                    );
-                    "unknown"
-                }
-            };
-            info!(
-                event_name = "api_server.shutdown_requested",
-                signal, "API server shutdown requested"
-            );
-        };
-
         // Serve with native TLS when both certificate paths are configured.
         if let (Some(cert_file), Some(key_file)) =
             (&self.config.tls_cert_file, &self.config.tls_key_file)
@@ -510,6 +517,7 @@ mod tests {
         body::Body,
         http::{Request, StatusCode},
     };
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tower::ServiceExt;
 
     fn write_test_tls_pair(
@@ -792,6 +800,60 @@ mod tests {
             .run()
             .await
             .expect_err("startup should return the occupied address error");
+    }
+
+    #[tokio::test]
+    async fn server_serves_health_and_gracefully_stops_on_shutdown_future() {
+        let directory = tempfile::tempdir().expect("test directory should be created");
+        let pool = DatabasePool::new(&DatabaseConfig::sqlite(directory.path().join("jobs.db")))
+            .await
+            .expect("temporary database pool should be created");
+        let reservation = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test port should be reserved");
+        let port = reservation.local_addr().unwrap().port();
+        drop(reservation);
+        let config = ApiConfig {
+            host: "127.0.0.1".to_string(),
+            port,
+            local_executor: false,
+            job_backend: JobBackend::Database,
+            ..Default::default()
+        };
+        let server = ApiServer::with_db_pool(config, Some(Arc::new(pool)))
+            .expect("server configuration should be valid");
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+        let server_task = tokio::spawn(server.run_with_shutdown(async move {
+            let _ = shutdown_rx.await;
+        }));
+
+        let mut connection = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                match TcpStream::connect(("127.0.0.1", port)).await {
+                    Ok(connection) => break connection,
+                    Err(_) => tokio::time::sleep(Duration::from_millis(10)).await,
+                }
+            }
+        })
+        .await
+        .expect("server should bind and accept a loopback connection before timeout");
+        connection
+            .write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await
+            .expect("health request should be sent");
+        let mut response = Vec::new();
+        connection
+            .read_to_end(&mut response)
+            .await
+            .expect("health response should finish");
+        assert!(response.starts_with(b"HTTP/1.1 200 OK"));
+
+        shutdown_tx.send(()).expect("shutdown signal should send");
+        tokio::time::timeout(Duration::from_secs(2), server_task)
+            .await
+            .expect("server should shut down gracefully")
+            .expect("server task should not panic")
+            .expect("server should stop successfully");
     }
 
     #[tokio::test]
