@@ -444,6 +444,35 @@ mod tests {
         assert_eq!(result.method, RevocationMethod::None);
     }
 
+    #[tokio::test]
+    async fn ocsp_loopback_aia_is_rejected_and_reported_without_network_access() {
+        let uri = b"http://127.0.0.1/ocsp";
+        let mut access_description = vec![
+            0x06, 0x08, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x30, 0x01, 0x86,
+        ];
+        access_description.push(uri.len() as u8);
+        access_description.extend_from_slice(uri);
+        let mut access_sequence = vec![0x30, access_description.len() as u8];
+        access_sequence.extend_from_slice(&access_description);
+        let mut aia = vec![0x30, access_sequence.len() as u8];
+        aia.extend_from_slice(&access_sequence);
+        let cert = cert_with_raw_extension_der("1.3.6.1.5.5.7.1.1", &aia);
+
+        let result = RevocationChecker::new(true)
+            .check_revocation_status(&cert, None)
+            .await
+            .expect("an unsafe OCSP URL should become a diagnostic result");
+
+        assert_eq!(result.status, RevocationStatus::Error);
+        assert_eq!(result.method, RevocationMethod::None);
+        assert!(result.details.contains("OCSP"));
+        assert!(
+            result.details.contains("private/internal IP"),
+            "{}",
+            result.details
+        );
+    }
+
     #[test]
     fn test_revocation_result_summary_and_problematic() {
         let good = revocation_result(RevocationStatus::Good, RevocationMethod::OCSP, "ok");
