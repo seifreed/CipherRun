@@ -176,6 +176,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn system_resolver_returns_addresses_for_an_ip_literal() {
+        let addrs = resolve_revocation_host("127.0.0.1".to_string(), 8443)
+            .await
+            .expect("an IP literal should resolve without external DNS");
+
+        assert_eq!(addrs, vec!["127.0.0.1:8443".parse().unwrap()]);
+    }
+
+    #[tokio::test]
+    async fn system_resolver_surfaces_invalid_host_errors() {
+        let error = resolve_revocation_host("\0".to_string(), 80)
+            .await
+            .expect_err("NUL in a host should fail before attempting DNS");
+
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn revocation_client_surfaces_builder_failures() {
+        let builder = reqwest::Client::builder().use_preconfigured_tls(());
+
+        assert!(build_revocation_http_client(builder).is_err());
+    }
+
+    #[tokio::test]
     async fn test_validate_revocation_http_url_rejects_private_ip() {
         let err = validate_revocation_http_url("http://127.0.0.1/crl", Duration::from_secs(1))
             .await
