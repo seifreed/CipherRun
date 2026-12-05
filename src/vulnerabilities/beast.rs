@@ -294,6 +294,25 @@ mod tests {
         assert!(result.tls10_cbc_supported);
     }
 
+    #[test]
+    fn starttls_configuration_is_preserved_for_probe_connections() {
+        let tester = BeastTester::new(localhost_target(443)).with_starttls(
+            Some(crate::starttls::StarttlsProtocol::SMTP),
+            Some("mail.example.test".to_string()),
+            true,
+        );
+
+        assert_eq!(
+            tester.starttls,
+            Some(crate::starttls::StarttlsProtocol::SMTP)
+        );
+        assert_eq!(
+            tester.starttls_hostname.as_deref(),
+            Some("mail.example.test")
+        );
+        assert!(tester.starttls_server_mode);
+    }
+
     #[tokio::test]
     async fn test_beast_inconclusive_on_dummy_server() {
         let addr = spawn_dummy_server(5).await;

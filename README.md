@@ -1542,6 +1542,8 @@ Certificate-phase integration coverage now exercises native TLS certificate extr
 
 The full locked workspace/all-features/all-targets LLVM run passes on `a5caf415` and measures 92.574491% Rust line coverage (54,930/59,336) and 6,054/6,446 functions; the local TLS certificate-phase test adds eight covered lines globally. Project-wide 100% remains open.
 
+BEAST probe configuration now has a focused STARTTLS builder test covering protocol, hostname, and server-mode preservation. All seven BEAST tests pass; targeted LLVM coverage is 82.69% (129/156), compared with 75.64% (118/156) in the preceding full-workspace report. A new global measurement is pending.
+
 Database configuration tests now cover each missing PostgreSQL connection field, SQLite memory/relative/missing paths, stable defaults, missing/malformed/oversized config files, example config creation, and invalid connection limits. All 19 focused tests pass; targeted LLVM coverage for `src/db/config.rs` is 94.02% (173/184 lines). Project-wide 100% remains open.
 
 OCSP response validation now has a regression test that rejects trailing bytes in both the leaf and issuer DER inputs before trusting a signed status. All 32 OCSP tests pass; LLVM reports 70.97% line coverage (176/248) for `src/certificates/revocation/ocsp.rs`, unchanged because those checks share lines already exercised by existing tests. Project-wide 100% remains open.
