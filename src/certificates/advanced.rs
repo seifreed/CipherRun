@@ -1130,13 +1130,13 @@ fn extract_certificate_info(cert: &X509) -> Result<CertificateInfo> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use openssl::asn1::Asn1Time;
+    use openssl::asn1::{Asn1Object, Asn1OctetString, Asn1Time};
     use openssl::hash::MessageDigest;
     use openssl::pkey::PKey;
     use openssl::rsa::Rsa;
     use openssl::sign::Signer;
     use openssl::x509::extension::SubjectAlternativeName;
-    use openssl::x509::{X509Builder, X509NameBuilder};
+    use openssl::x509::{X509Builder, X509Extension, X509NameBuilder};
 
     fn certificate_handshake(certificate: &[u8], delegated_credential: &[u8]) -> Vec<u8> {
         let mut entry = Vec::new();
@@ -1398,6 +1398,14 @@ mod tests {
         san.dns("example.com");
         let san_ext = san.build(&builder.x509v3_context(None, None)).unwrap();
         builder.append_extension(san_ext).unwrap();
+        let delegation_oid = Asn1Object::from_str(DELEGATION_USAGE_OID).unwrap();
+        let delegation_usage = X509Extension::new_from_der(
+            &delegation_oid,
+            false,
+            &Asn1OctetString::new_from_bytes(&[5, 0]).unwrap(),
+        )
+        .unwrap();
+        builder.append_extension(delegation_usage).unwrap();
 
         builder.sign(&pkey, MessageDigest::sha256()).unwrap();
         let cert = builder.build();
@@ -1411,6 +1419,11 @@ mod tests {
                 .any(|entry| entry.contains("DNS:example.com"))
         );
         assert!(info.fingerprint.contains(':'));
+
+        let delegation = analyze_delegated_credential_certificate(&cert.to_der().unwrap())
+            .expect("certificate extension analysis should succeed");
+        assert!(delegation.certificate_allows_delegation);
+        assert_eq!(delegation.status, "not_observed");
     }
 
     #[test]
