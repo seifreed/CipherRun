@@ -424,13 +424,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_detect_by_banner_smtp() {
+    async fn test_detect_public_api_returns_starttls_requirements_for_banner() {
         let port = spawn_banner_server(b"220 mail.example.com ESMTP Postfix\r\n").await;
-        let detected = ProtocolDetector::detect_by_banner("127.0.0.1", port)
+        let detected = ProtocolDetector::detect("127.0.0.1", port)
             .await
             .expect("test assertion should succeed");
 
         assert_eq!(detected.protocol, ApplicationProtocol::SmtpStartTls);
+        assert!(detected.requires_starttls);
         assert!(detected.banner.is_some());
     }
 
@@ -609,7 +610,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_detect_by_banner_http_port_without_banner_falls_back_to_http() {
+    async fn test_detect_uses_http_port_hint_when_probe_response_is_unknown() {
         let listener = TcpListener::bind(("127.0.0.1", 8080)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
 
@@ -617,25 +618,19 @@ mod tests {
             if let Ok((mut stream, _)) = listener.accept().await {
                 let mut buf = [0u8; 256];
                 let _ = stream.read(&mut buf).await;
-                stream
-                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
-                    .await
-                    .unwrap();
+                stream.write_all(b"not an HTTP response\r\n").await.unwrap();
             }
         });
 
-        let detected = ProtocolDetector::detect_by_banner("127.0.0.1", port)
+        let detected = ProtocolDetector::detect("127.0.0.1", port)
             .await
             .expect("test assertion should succeed");
 
         assert_eq!(detected.protocol, ApplicationProtocol::Http);
-        assert!(
-            detected
-                .version
-                .as_deref()
-                .unwrap_or("")
-                .starts_with("HTTP/")
-        );
+        assert_eq!(detected.version, None);
+        assert_eq!(detected.banner, None);
+        assert!(!detected.requires_starttls);
+        assert_eq!(detected.confidence, 0.0);
     }
 
     #[tokio::test]
