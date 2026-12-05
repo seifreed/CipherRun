@@ -764,6 +764,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_read_tls_record_returns_none_when_peer_closes_before_header() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let addr = listener.local_addr().expect("local addr should exist");
+
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.expect("accept should succeed");
+            drop(socket);
+        });
+
+        let mut stream = tokio::net::TcpStream::connect(addr)
+            .await
+            .expect("connect should succeed");
+        let record = FallbackScsvTester::read_tls_record(&mut stream)
+            .await
+            .expect("peer EOF before the header should be handled as incomplete data");
+        server.await.expect("mock server should finish");
+
+        assert_eq!(record, None);
+    }
+
+    #[tokio::test]
     async fn test_read_tls_record_returns_none_when_peer_closes_mid_record() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await

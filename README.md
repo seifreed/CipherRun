@@ -1459,3 +1459,5 @@ Signature enumeration's unreachable-target test now uses a reserved-and-released
 CT streamer initialization now has a loopback test proving that a source-list transport failure propagates from `SourceManager` and prevents startup. The focused test, targeted LLVM run, Clippy, formatting, and diff checks pass; full-workspace CI coverage is pending. Project-wide 100% remains open.
 
 The TLS_FALLBACK_SCSV record reader now has a loopback test for rejecting an oversized advertised record before allocating or reading its body. The focused test passes; full-workspace CI coverage is pending. Project-wide 100% remains open.
+
+The same reader now also has a loopback test for clean EOF before any TLS header bytes arrive. The focused test passes; full-workspace CI coverage is pending. Project-wide 100% remains open.
