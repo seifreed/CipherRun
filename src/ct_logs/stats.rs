@@ -424,4 +424,67 @@ mod tests {
             .start_time = None;
         assert_eq!(tracker.get_processing_rate(), 0.0);
     }
+
+    #[test]
+    fn snapshot_and_processing_rate_use_elapsed_runtime() {
+        let tracker = StatsTracker::new();
+        {
+            let mut stats = tracker
+                .stats
+                .lock()
+                .expect("stats lock should be available");
+            stats.start_time = Some(Instant::now() - Duration::from_secs(2));
+            stats.total_processed = 8;
+        }
+
+        assert!(tracker.get_snapshot().processing_time_secs >= 2);
+        assert!(tracker.get_processing_rate() > 0.0);
+    }
+
+    #[test]
+    fn print_stats_handles_empty_and_populated_source_snapshots() {
+        let empty = StatsTracker::default();
+        empty.print_stats();
+
+        let tracker = StatsTracker::new();
+        tracker.increment_processed();
+        tracker.increment_retries();
+        tracker.update_source_stats("with-tree", 25, 100, Duration::from_millis(8));
+        tracker.increment_source_processed("with-tree", 3);
+        tracker.increment_source_failures("with-tree");
+        tracker.update_source_stats("without-tree", 0, 0, Duration::ZERO);
+
+        let snapshot = tracker.get_snapshot();
+        assert_eq!(snapshot.total_processed, 1);
+        assert_eq!(snapshot.retry_attempts, 1);
+        assert_eq!(snapshot.per_source["with-tree"].certificates_processed, 3);
+        assert_eq!(snapshot.per_source["with-tree"].failed_fetches, 1);
+        assert_eq!(snapshot.per_source["without-tree"].tree_size, 0);
+
+        tracker.print_stats();
+    }
+
+    #[test]
+    fn poisoned_mutex_returns_empty_stats_and_ignores_updates() {
+        let tracker = StatsTracker::new();
+        let stats = Arc::clone(&tracker.stats);
+        let poison_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = stats
+                .lock()
+                .expect("lock should be acquired before poisoning");
+            panic!("poison stats lock");
+        }));
+        assert!(poison_result.is_err());
+
+        tracker.increment_processed();
+        tracker.increment_retries();
+        tracker.update_source_stats("log-a", 1, 2, Duration::from_millis(1));
+        tracker.increment_source_processed("log-a", 1);
+        tracker.increment_source_failures("log-a");
+
+        let snapshot = tracker.get_snapshot();
+        assert_eq!(snapshot.total_processed, 0);
+        assert!(snapshot.per_source.is_empty());
+        assert_eq!(tracker.get_processing_rate(), 0.0);
+    }
 }
