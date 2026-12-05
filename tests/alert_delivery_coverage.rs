@@ -127,3 +127,34 @@ async fn alert_delivery_is_deduplicated_and_failed_delivery_can_retry() {
     assert!(!logs.contains("private-customer.example"));
     assert!(!logs.contains("diagnostic detail"));
 }
+
+#[tokio::test]
+async fn alert_without_channels_is_reported_without_exposing_alert_content() {
+    use tracing::instrument::WithSubscriber;
+
+    let output = CapturedOutput(Arc::new(Mutex::new(Vec::new())));
+    let subscriber = tracing_subscriber::fmt()
+        .json()
+        .without_time()
+        .with_writer(output.clone())
+        .finish();
+    let manager = AlertManager::new(24).expect("valid dedup window");
+    let alert = Alert::scan_failure(
+        "service.example".to_string(),
+        "sensitive failure detail".to_string(),
+    );
+
+    manager
+        .send_alert(&alert)
+        .with_subscriber(tracing::Dispatch::new(subscriber))
+        .await
+        .expect("an unconfigured channel is a recoverable delivery outcome");
+
+    let logs = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
+    let event: serde_json::Value = serde_json::from_str(logs.trim()).unwrap();
+    assert_eq!(event["level"], "WARN");
+    assert_eq!(event["fields"]["event_name"], "monitor.alert.not_delivered");
+    assert_eq!(event["fields"]["reason"], "no_channels_configured");
+    assert_eq!(event["fields"]["alert_type"], "scan_failure");
+    assert!(!logs.contains("sensitive failure detail"));
+}
