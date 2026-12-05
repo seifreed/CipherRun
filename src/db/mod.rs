@@ -436,6 +436,86 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn failed_rollback_is_logged_without_replacing_the_child_error() {
+        use crate::application::persistence::PersistedVulnerability;
+
+        let db = test_db().await;
+        let DatabasePool::Sqlite(pool) = db.pool() else {
+            panic!("expected sqlite pool");
+        };
+        sqlx::query(
+            "CREATE TRIGGER reject_test_vulnerability BEFORE INSERT ON vulnerabilities \
+             BEGIN SELECT RAISE(FAIL, 'test child insert failure'); END;",
+        )
+        .execute(pool)
+        .await
+        .expect("test insert trigger should install");
+        sqlx::query(
+            "CREATE TRIGGER reject_test_scan_delete BEFORE DELETE ON scans \
+             BEGIN SELECT RAISE(FAIL, 'test rollback failure'); END;",
+        )
+        .execute(pool)
+        .await
+        .expect("test delete trigger should install");
+
+        let results = PersistedScan {
+            target_hostname: "example.com".to_string(),
+            target_port: 443,
+            principal_id: None,
+            tenant_id: None,
+            created_by_key_id: None,
+            overall_grade: None,
+            overall_score: None,
+            scan_duration_ms: 0,
+            revocation: None,
+            protocols: Vec::new(),
+            ciphers: Vec::new(),
+            vulnerabilities: vec![PersistedVulnerability {
+                vulnerability_type: "fixture".to_string(),
+                severity: "low".to_string(),
+                description: None,
+                cve_id: None,
+            }],
+            ratings: Vec::new(),
+            certificates: Vec::new(),
+        };
+        let output = CapturedOutput(Arc::new(Mutex::new(Vec::new())));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .without_time()
+            .with_writer(output.clone())
+            .finish();
+
+        let error = db
+            .store_scan(&results)
+            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .await
+            .expect_err("child insert failure should be returned");
+        assert!(error.to_string().contains("Failed to insert vulnerability"));
+
+        let logs = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
+        let events = logs
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .collect::<Vec<_>>();
+        let rollback = events
+            .iter()
+            .find(|event| event["fields"]["event_name"] == "database.scan.rollback.failed")
+            .expect("failed rollback should be observable");
+        assert_eq!(rollback["fields"]["cleanup_error_type"], "scan_delete");
+        assert!(!logs.contains("test child insert failure"));
+        assert!(!logs.contains("test rollback failure"));
+
+        let scan_count: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM scans")
+            .fetch_one(pool)
+            .await
+            .expect("scan count query should succeed");
+        assert_eq!(scan_count.0, 1);
+
+        db.close().await;
+    }
+
+    #[tokio::test]
     async fn child_insert_failures_keep_operation_context() {
         use crate::application::persistence::{PersistedRating, PersistedVulnerability};
 
