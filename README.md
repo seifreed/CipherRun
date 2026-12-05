@@ -1449,3 +1449,5 @@ Certificate expiry phrase tests now exercise singular and plural year/month/day 
 Linux CI run `47527109848` for `114573ef` measured 92.1940039434% Rust workspace line coverage (54,707/59,339) and passed the 92.18% gate. `src/certificates/parser/fingerprints.rs` reached 78.4810% (62/79); `src/certificates/revocation/mod.rs` remained 71.3115% (87/122), and `src/protocols/fallback_scsv/network.rs` remained 65.1163% (140/215). The new tests are covered by this run; project-wide 100% remains open.
 
 Certificate expiry countdown tests now force both "expires today" and "expired today" outcomes using UTC timestamps one hour from the current time. The focused test and formatting pass; full-workspace coverage is pending. Project-wide 100% remains open.
+
+The key-exchange group enumeration test now reserves and releases a loopback ephemeral port before probing, replacing its assumption that port 9 is closed. The focused test passes, and targeted LLVM coverage confirms the connection-failure branch executes; full workspace measurement in CI is pending. Project-wide 100% remains open.

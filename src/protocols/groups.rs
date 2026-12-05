@@ -711,9 +711,18 @@ mod tests {
 
     #[tokio::test]
     async fn test_group_enumeration_unreachable_target_is_not_measured() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("loopback listener should bind");
+        let port = listener
+            .local_addr()
+            .expect("listener address should exist")
+            .port();
+        drop(listener);
+
         let target = Target::with_ips(
             "localhost".to_string(),
-            9, // discard port, likely closed
+            port,
             vec!["127.0.0.1".parse().expect("valid IP")],
         )
         .expect("test assertion should succeed");
