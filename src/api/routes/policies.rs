@@ -67,6 +67,7 @@ fn audit_policy_transition(event_name: &'static str, auth: &AuthExtension, enabl
     );
 }
 
+#[cfg_attr(coverage_nightly, inline(never))]
 fn policy_id_from_request_name(name: &str) -> Result<String, ApiError> {
     if name.trim().is_empty() {
         return Err(ApiError::BadRequest(
@@ -106,6 +107,7 @@ fn policy_id_from_request_name(name: &str) -> Result<String, ApiError> {
         ("api_key" = [])
     )
 )]
+#[cfg_attr(coverage_nightly, inline(never))]
 pub async fn create_policy(
     State(state): State<Arc<AppState>>,
     Extension(auth): Extension<AuthExtension>,
@@ -190,6 +192,7 @@ pub async fn create_policy(
         ("api_key" = [])
     )
 )]
+#[cfg_attr(coverage_nightly, inline(never))]
 pub async fn get_policy(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -233,6 +236,7 @@ pub async fn get_policy(
         ("api_key" = [])
     )
 )]
+#[cfg_attr(coverage_nightly, inline(never))]
 pub async fn evaluate_policy(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -457,6 +461,24 @@ protocols:
     }
 
     #[tokio::test]
+    async fn policy_directory_creation_failure_is_mapped_to_internal_error() {
+        let directory = tempfile::tempdir().expect("temporary directory should be created");
+        let policy_dir = directory.path().join("not-a-directory");
+        fs::write(&policy_dir, "file").expect("policy path blocker should be created");
+        let state = build_state(policy_dir);
+
+        let error = create_policy(
+            State(state),
+            test_auth(),
+            Json(policy_request("Policy", sample_policy_yaml())),
+        )
+        .await
+        .expect_err("policy directory creation should fail");
+
+        assert_eq!(error.status_code(), StatusCode::INTERNAL_SERVER_ERROR);
+    }
+
+    #[tokio::test]
     async fn policy_access_is_scoped_to_owner_and_admin_updates_keep_owner() {
         let (_dir, state) = policy_state();
         let create_request = policy_request("Owned Policy", sample_policy_yaml());
@@ -481,6 +503,46 @@ protocols:
         let _ = get_policy(State(state), Path(created.id), test_auth())
             .await
             .expect("original owner must retain access after admin update");
+    }
+
+    #[tokio::test]
+    async fn admin_update_assigns_ownership_to_legacy_policy_without_owner_metadata() {
+        let (directory, state) = policy_state();
+        let (_, Json(created)) = create_policy(
+            State(state.clone()),
+            test_auth(),
+            Json(policy_request("Legacy Policy", sample_policy_yaml())),
+        )
+        .await
+        .expect("policy creation should succeed");
+        let policy_path = directory.path().join(format!("{}.yaml", created.id));
+        let content = fs::read_to_string(&policy_path).expect("policy should be readable");
+        let legacy_content = content
+            .lines()
+            .filter(|line| !line.starts_with("# Principal: ") && !line.starts_with("# Tenant: "))
+            .collect::<Vec<_>>()
+            .join("\n");
+        fs::write(&policy_path, legacy_content).expect("legacy policy should be written");
+
+        let (_, Json(_)) = create_policy(
+            State(state.clone()),
+            admin_auth(),
+            Json(policy_request("Legacy Policy", sample_policy_yaml())),
+        )
+        .await
+        .expect("admin should update a legacy policy");
+
+        let Json(_) = get_policy(
+            State(state.clone()),
+            Path(created.id.clone()),
+            auth_for("admin-principal", Permission::User),
+        )
+        .await
+        .expect("admin updater should become the legacy policy owner");
+        let old_owner = get_policy(State(state), Path(created.id), test_auth())
+            .await
+            .expect_err("the prior owner should not retain access after fallback ownership");
+        assert!(matches!(old_owner, ApiError::NotFound(_)));
     }
 
     #[tokio::test]
@@ -571,6 +633,27 @@ protocols:
         .expect_err("empty scan options should fail");
 
         assert!(matches!(err, ApiError::BadRequest(_)));
+    }
+
+    #[tokio::test]
+    async fn test_evaluate_policy_maps_policy_load_failure_to_internal_error() {
+        let (directory, state) = policy_state();
+        let policy_path = directory.path().join("broken.yaml");
+        fs::write(&policy_path, "name: [invalid").expect("broken policy should be written");
+
+        let error = evaluate_policy(
+            State(state),
+            Path("broken".to_string()),
+            admin_auth(),
+            Json(PolicyEvaluationRequest {
+                target: "example.com:443".to_string(),
+                options: None,
+            }),
+        )
+        .await
+        .expect_err("invalid stored policy should fail evaluation");
+
+        assert!(matches!(error, ApiError::Internal(_)));
     }
 
     #[tokio::test]
