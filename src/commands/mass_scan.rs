@@ -120,45 +120,55 @@ impl MassScanCommand {
 
         if let Some(asn) = self.args.asn.as_deref() {
             let networks = AsnCidrParser::expand_asn(asn).await?;
-            let (enumerable, skipped) = Self::partition_prefixes(&networks)?;
-
-            if !skipped.is_empty() {
-                tracing::warn!(
-                    event_name = "mass_scan.prefixes.skipped",
-                    skipped_prefix_count = skipped.len(),
-                    announced_prefix_count = networks.len(),
-                    max_hosts_per_prefix = MAX_EXPANDED_TARGETS,
-                    "Skipped announced prefixes that exceed the per-prefix enumeration limit"
-                );
-            }
-
-            if enumerable.is_empty() {
-                return Err(TlsError::InvalidInput {
-                    message: format!(
-                        "All {} announced prefixes for {} exceed the {}-host per-prefix limit (typically IPv6 or very large IPv4 ranges) and cannot be enumerated. Scan a specific sub-range with --cidr instead.",
-                        networks.len(),
-                        asn,
-                        MAX_EXPANDED_TARGETS
-                    ),
-                });
-            }
-
-            let total = enumerable.iter().fold(0u64, |acc, expansion| {
-                acc.saturating_add(expansion.total_ips())
-            });
-            Self::guard_target_count(total)?;
-            let port = self.scan_port();
-            let targets = enumerable
-                .iter()
-                .flat_map(|expansion| expansion.iter())
-                .map(|ip| Self::format_ip_target(ip, port))
-                .collect();
-            return Ok((MassScanner::new(request, config, targets), "asn"));
+            return self.build_mass_scanner_from_asn(asn, networks, request, config);
         }
 
         Err(TlsError::InvalidInput {
             message: "Mass scanning requires --file, --asn, or --cidr".to_string(),
         })
+    }
+
+    fn build_mass_scanner_from_asn(
+        &self,
+        asn: &str,
+        networks: Vec<ipnetwork::IpNetwork>,
+        request: ScanRequest,
+        config: MassScanConfig,
+    ) -> Result<(MassScanner, &'static str)> {
+        let (enumerable, skipped) = Self::partition_prefixes(&networks)?;
+
+        if !skipped.is_empty() {
+            tracing::warn!(
+                event_name = "mass_scan.prefixes.skipped",
+                skipped_prefix_count = skipped.len(),
+                announced_prefix_count = networks.len(),
+                max_hosts_per_prefix = MAX_EXPANDED_TARGETS,
+                "Skipped announced prefixes that exceed the per-prefix enumeration limit"
+            );
+        }
+
+        if enumerable.is_empty() {
+            return Err(TlsError::InvalidInput {
+                message: format!(
+                    "All {} announced prefixes for {} exceed the {}-host per-prefix limit (typically IPv6 or very large IPv4 ranges) and cannot be enumerated. Scan a specific sub-range with --cidr instead.",
+                    networks.len(),
+                    asn,
+                    MAX_EXPANDED_TARGETS
+                ),
+            });
+        }
+
+        let total = enumerable.iter().fold(0u64, |acc, expansion| {
+            acc.saturating_add(expansion.total_ips())
+        });
+        Self::guard_target_count(total)?;
+        let port = self.scan_port();
+        let targets = enumerable
+            .iter()
+            .flat_map(|expansion| expansion.iter())
+            .map(|ip| Self::format_ip_target(ip, port))
+            .collect();
+        Ok((MassScanner::new(request, config, targets), "asn"))
     }
 }
 
@@ -522,6 +532,64 @@ mod tests {
         assert_eq!(skipped.len(), 2);
         assert!(skipped.iter().any(|s| s.contains("10.0.0.0/8")));
         assert!(skipped.iter().any(|s| s.contains("2001:db8")));
+    }
+
+    #[test]
+    fn test_build_mass_scanner_from_asn_handles_skipped_and_oversized_prefixes() {
+        let cmd = MassScanCommand::new(Args {
+            port: Some(8443),
+            ..Default::default()
+        });
+        let networks = ["192.0.2.0/30", "10.0.0.0/8"]
+            .map(|network| network.parse().expect("valid network"))
+            .to_vec();
+
+        let (scanner, source_type) = cmd
+            .build_mass_scanner_from_asn(
+                "AS64496",
+                networks,
+                ScanRequest::default(),
+                MassScanConfig::default(),
+            )
+            .expect("enumerable prefixes should be scanned");
+        assert_eq!(source_type, "asn");
+        assert_eq!(
+            scanner.targets,
+            [
+                "192.0.2.0:8443",
+                "192.0.2.1:8443",
+                "192.0.2.2:8443",
+                "192.0.2.3:8443",
+            ]
+        );
+
+        let only_oversized = ["10.0.0.0/8"]
+            .map(|network| network.parse().expect("valid network"))
+            .to_vec();
+        let error = match cmd.build_mass_scanner_from_asn(
+            "AS64496",
+            only_oversized,
+            ScanRequest::default(),
+            MassScanConfig::default(),
+        ) {
+            Ok(_) => panic!("all oversized prefixes must be rejected"),
+            Err(error) => error,
+        };
+        assert!(error.to_string().contains("All 1 announced prefixes"));
+
+        let too_many_hosts = ["192.0.0.0/16", "198.51.0.0/16"]
+            .map(|network| network.parse().expect("valid network"))
+            .to_vec();
+        let error = match cmd.build_mass_scanner_from_asn(
+            "AS64496",
+            too_many_hosts,
+            ScanRequest::default(),
+            MassScanConfig::default(),
+        ) {
+            Ok(_) => panic!("aggregate target count must respect the safety limit"),
+            Err(error) => error,
+        };
+        assert!(error.to_string().contains("safety limit"));
     }
 
     #[tokio::test]
