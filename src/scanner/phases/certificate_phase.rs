@@ -798,6 +798,63 @@ mod tests {
         assert!(analysis.revocation.is_none());
     }
 
+    #[tokio::test]
+    async fn execute_parses_a_certificate_from_a_local_tls_server() {
+        crate::utils::insecure_tls::ensure_ring_provider();
+        let generated = rcgen::generate_simple_self_signed(vec!["example.com".to_string()])
+            .expect("test certificate should generate");
+        let cert = generated.cert.der().clone();
+        let key = rustls::pki_types::PrivateKeyDer::Pkcs8(
+            rustls::pki_types::PrivatePkcs8KeyDer::from(generated.signing_key.serialize_der()),
+        );
+        let server_config = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert], key)
+            .expect("test certificate should configure");
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server_config));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("TLS listener should bind");
+        let address = listener
+            .local_addr()
+            .expect("TLS listener address should exist");
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("client should connect");
+            tokio::time::timeout(std::time::Duration::from_secs(2), acceptor.accept(stream))
+                .await
+                .expect("TLS handshake should finish")
+                .expect("TLS handshake should succeed");
+        });
+
+        let mut args = ScanRequest::default();
+        args.scan.certs.no_check_certificate = true;
+        let mut context = ScanContext::new(
+            example_com_loopback_target(address.port()),
+            Arc::new(args),
+            None,
+            None,
+        );
+
+        CertificatePhase::new()
+            .execute(&mut context)
+            .await
+            .expect("certificate phase should parse the local TLS certificate");
+        server.await.expect("mock TLS server should finish");
+
+        let analysis = context
+            .results
+            .certificate_chain
+            .expect("certificate analysis should be stored");
+        assert_eq!(analysis.chain.chain_length, 1);
+        assert!(
+            analysis.chain.certificates[0]
+                .san
+                .contains(&"example.com".to_string())
+        );
+        assert!(analysis.validation.valid);
+        assert!(analysis.revocation.is_none());
+    }
+
     #[test]
     fn test_certificate_phase_should_run_for_explicit_certificate_analysis() {
         let phase = CertificatePhase::new();
