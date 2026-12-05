@@ -1432,8 +1432,10 @@ Linux CI run `47520430715` measured 92.1468174388% Rust workspace line coverage 
 
 Linux CI run `47521613210` measured 92.1485026711% Rust workspace line coverage (54,680/59,339) with JA3S signature matching and passed the 92.13% gate. `src/scanner/phases/fingerprint_phase.rs` measured 85.4167% (123/144), and `src/protocols/fallback_scsv/network.rs` measured 65.1163% (140/215). The gate is raised to 92.14%, below the verified result; SCSV empty-response and unresolved-JARM tests are awaiting the latest CI run. Project-wide 100% remains open.
 
-Certificate fingerprint tests now cover SHA-256 colon-separated uppercase formatting, invalid DER rejection, and invalid expiry-date handling. The focused tests pass; workspace coverage and CI validation of these additions are pending. Project-wide 100% remains open.
+Certificate fingerprint tests now cover SHA-256 colon-separated uppercase formatting, invalid DER rejection, and invalid expiry-date handling. The focused tests pass and are included in Linux CI run `47524168443` below. Project-wide 100% remains open.
 
-TLS_FALLBACK_SCSV now has a loopback test for a peer that accepts the baseline but closes without a probe response; the scanner returns an inconclusive result and emits the corresponding event. The focused test passes; full-workspace coverage and CI validation are pending. Project-wide 100% remains open.
+Linux CI run `47524168443` measured 92.1923187111% Rust workspace line coverage (54,706/59,339) on `bae0745e`; `src/certificates/parser/fingerprints.rs` measured 77.2152% (61/79). The CI floor is raised from 92.14% to 92.18%, below the verified measurement; validation of the new floor is pending in the next workflow. Project-wide 100% remains open.
 
-Fingerprint-phase coverage now also verifies that an explicitly requested JARM probe with no resolved target addresses is reported as a non-fatal phase outcome and does not store a fingerprint. The focused test passes; full-workspace coverage and CI validation are pending. Project-wide 100% remains open.
+TLS_FALLBACK_SCSV now has a loopback test for a peer that accepts the baseline but closes without a probe response; the scanner returns an inconclusive result and emits the corresponding event. The focused test passes and the test is included in Linux CI run `47524168443` above. Project-wide 100% remains open.
+
+Fingerprint-phase coverage now also verifies that an explicitly requested JARM probe with no resolved target addresses is reported as a non-fatal phase outcome and does not store a fingerprint. The focused test passes and is included in Linux CI run `47524168443` above. Project-wide 100% remains open.
