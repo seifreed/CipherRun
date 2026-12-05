@@ -704,6 +704,98 @@ mod tests {
     }
 
     #[test]
+    fn weak_validation_explicitly_allows_chains_without_der() {
+        const CHILD_MODE: &str = "CIPHERUN_WEAK_CHAIN_TEST_CHILD";
+        if std::env::var_os(CHILD_MODE).is_some() {
+            let root_subject = "CN=Additional Test Root";
+            let mut validator = CertificateValidator::new("example.com".to_string());
+            validator.additional_ca_entries.push(AdditionalCaEntry {
+                source: "weak validation fixture".to_string(),
+                subject: root_subject.to_string(),
+                der: vec![1],
+            });
+
+            let known_self_signed = CertificateInfo {
+                subject: root_subject.to_string(),
+                issuer: root_subject.to_string(),
+                is_ca: true,
+                ..base_cert(
+                    "2024-01-01 00:00:00 +0000".to_string(),
+                    "2025-01-01 00:00:00 +0000".to_string(),
+                )
+            };
+            let mut issues = Vec::new();
+            let (valid, trusted_ca) = validator.validate_trust_chain(
+                &CertificateChain {
+                    certificates: vec![known_self_signed],
+                    chain_length: 1,
+                    chain_size_bytes: 0,
+                },
+                &mut issues,
+            );
+            assert!(valid);
+            assert_eq!(
+                trusted_ca.as_deref(),
+                Some("Additional CA (weak validation fixture)")
+            );
+            assert_eq!(issues[0].severity, IssueSeverity::Medium);
+            assert!(issues[0].description.contains("DER bytes unavailable"));
+
+            let mut leaf = base_cert(
+                "2024-01-01 00:00:00 +0000".to_string(),
+                "2025-01-01 00:00:00 +0000".to_string(),
+            );
+            leaf.subject = "CN=Weak-mode leaf".to_string();
+            leaf.issuer = "CN=Intermediate".to_string();
+            leaf.der_bytes.clear();
+            let mut intermediate = base_cert(
+                "2024-01-01 00:00:00 +0000".to_string(),
+                "2025-01-01 00:00:00 +0000".to_string(),
+            );
+            intermediate.subject = leaf.issuer.clone();
+            intermediate.issuer = root_subject.to_string();
+            intermediate.is_ca = true;
+            intermediate.der_bytes.clear();
+            let mut issues = Vec::new();
+            let (valid, trusted_ca) = validator.validate_trust_chain(
+                &CertificateChain {
+                    certificates: vec![leaf, intermediate],
+                    chain_length: 2,
+                    chain_size_bytes: 0,
+                },
+                &mut issues,
+            );
+            assert!(valid);
+            assert_eq!(
+                trusted_ca.as_deref(),
+                Some("Additional CA (weak validation fixture)")
+            );
+            assert_eq!(issues.len(), 2);
+            assert!(issues[0].description.contains("intermediate signature"));
+            assert_eq!(issues[0].severity, IssueSeverity::Medium);
+            assert!(issues[1].description.contains("DER bytes unavailable"));
+            assert_eq!(issues[1].severity, IssueSeverity::High);
+            return;
+        }
+
+        let status = std::process::Command::new(
+            std::env::current_exe().expect("test executable path should be available"),
+        )
+        .args([
+            "--exact",
+            "certificates::validator::trust_chain::tests::weak_validation_explicitly_allows_chains_without_der",
+        ])
+        .env(CHILD_MODE, "1")
+        .env("CIPHERUN_ALLOW_WEAK_CERT_VALIDATION", "true")
+        .status()
+        .expect("isolated weak-validation test process should start");
+        assert!(
+            status.success(),
+            "weak-validation child process should pass"
+        );
+    }
+
+    #[test]
     fn test_validate_trust_chain_rejects_non_ca_issuer() {
         // Basic-constraints bypass: an end-entity (CA:FALSE) certificate is
         // presented as the issuer of the leaf. The chain must be rejected before
