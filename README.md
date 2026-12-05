@@ -1457,3 +1457,5 @@ The key-exchange group enumeration test now reserves and releases a loopback eph
 Signature enumeration's unreachable-target test now uses a reserved-and-released loopback port instead of assuming port 9 is closed. Focused validation and full-workspace CI coverage are pending. Project-wide 100% remains open.
 
 CT streamer initialization now has a loopback test proving that a source-list transport failure propagates from `SourceManager` and prevents startup. The focused test, targeted LLVM run, Clippy, formatting, and diff checks pass; full-workspace CI coverage is pending. Project-wide 100% remains open.
+
+The TLS_FALLBACK_SCSV record reader now has a loopback test for rejecting an oversized advertised record before allocating or reading its body. The focused test passes; full-workspace CI coverage is pending. Project-wide 100% remains open.

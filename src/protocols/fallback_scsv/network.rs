@@ -790,6 +790,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_read_tls_record_rejects_oversized_record_before_reading_body() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let addr = listener.local_addr().expect("local addr should exist");
+
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept should succeed");
+            socket
+                .write_all(&[0x15, 0x03, 0x03, 0xff, 0xff])
+                .await
+                .expect("oversized record header should be sent");
+        });
+
+        let mut stream = tokio::net::TcpStream::connect(addr)
+            .await
+            .expect("connect should succeed");
+        let record = FallbackScsvTester::read_tls_record(&mut stream)
+            .await
+            .expect("oversized record should be rejected without a transport error");
+        server.await.expect("mock server should finish");
+
+        assert_eq!(record, None);
+    }
+
+    #[tokio::test]
     async fn test_scsv_all_ips_reports_protection_after_alert_response() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
