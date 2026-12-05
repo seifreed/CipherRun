@@ -247,5 +247,23 @@ mod tests {
             classify_pattern_divergence(&patterns),
             RobotStatus::Inconclusive
         );
+
+        let patterns = std::collections::BTreeSet::from([vec![1]]);
+        assert_eq!(
+            classify_pattern_divergence(&patterns),
+            RobotStatus::Inconclusive
+        );
+    }
+
+    #[test]
+    fn response_classifier_uses_the_most_divergent_successful_patterns() {
+        let first = vec![0, 0, 0, 0];
+        let second = vec![1, 0, 0, 0];
+        let third = vec![1, 1, 1, 1];
+
+        assert_eq!(
+            classify_responses(&[&first, &second, &third], &[], 1),
+            RobotStatus::WeakOracle
+        );
     }
 }
