@@ -525,16 +525,44 @@ mod tests {
     #[tokio::test]
     async fn test_execute_captures_ja3_and_requested_client_hello_without_network() {
         let target = localhost_target(443);
+        let (_, expected_ja3) = crate::fingerprint::ClientHelloNetworkCapture::new(target.clone())
+            .capture_and_fingerprint()
+            .await
+            .expect("canonical ClientHello should produce the expected JA3 hash");
+        let database_path = std::env::temp_dir().join(format!(
+            "cipherrun_ja3_fixture_{}_{}.json",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("system clock should be after UNIX epoch")
+                .as_nanos()
+        ));
+        std::fs::write(
+            &database_path,
+            serde_json::to_vec(&std::collections::HashMap::from([(
+                expected_ja3.ja3_hash,
+                serde_json::json!({
+                    "name": "Fixture client",
+                    "category": "test",
+                    "description": "local test signature",
+                    "threat_level": "none"
+                }),
+            )]))
+            .expect("temporary JA3 database should serialize"),
+        )
+        .expect("temporary JA3 signature database should be written");
         let mut args = ScanRequest::default();
         args.scan.scope.all = false;
         args.fingerprint.explicit_ja3 = true;
         args.fingerprint.client_hello = true;
+        args.fingerprint.ja3_database = Some(database_path.clone());
         let mut context = ScanContext::new(target, Arc::new(args), None, None);
 
         FingerprintPhase::new()
             .execute(&mut context)
             .await
             .expect("the deterministic JA3 capture should succeed");
+        std::fs::remove_file(database_path).expect("temporary JA3 database should be removed");
 
         let fingerprints = context
             .results
@@ -546,6 +574,13 @@ mod tests {
             .as_ref()
             .expect("JA3 should be generated");
         assert_eq!(ja3.ja3_hash.len(), 32);
+        assert_eq!(
+            fingerprints
+                .ja3_match
+                .as_ref()
+                .map(|signature| signature.name.as_str()),
+            Some("Fixture client")
+        );
         assert!(
             fingerprints
                 .client_hello_raw
