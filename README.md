@@ -1525,3 +1525,5 @@ Both inventory loaders also have a missing-file regression test that verifies re
 Inventory coverage now also checks bracketed IPv6 keys, legacy raw-key lookup/update/removal, applying default alert thresholds, clearing/default construction, interval overflow and date-range rejection, and malformed JSON without state loss. LLVM ran all 38 inventory tests successfully and reports 92.59% module line coverage (275/297); project-wide 100% remains open.
 
 Inventory I/O tests exercise directory read/write failures and unknown canonical lookups while preserving existing state. Targeted LLVM verification confirms those paths execute; project-wide 100% remains open.
+
+Monitored-domain validation now checks dotted IP literals before generic hostname validation, so the existing targeted rejection returns its actionable diagnostic instead of being shadowed by a generic error. The focused regression test passes, and targeted LLVM confirms the specific rejection branch executes. Project-wide 100% remains open.

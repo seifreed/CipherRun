@@ -144,9 +144,6 @@ impl CertificateInventory {
                 message: "Monitored domain hostname must not include a port".to_string(),
             });
         }
-        validate_hostname(&hostname).map_err(|error| TlsError::InvalidInput {
-            message: error.to_string(),
-        })?;
         if looks_like_dotted_ip_literal(&hostname) {
             return Err(TlsError::InvalidInput {
                 message: format!(
@@ -155,6 +152,9 @@ impl CertificateInventory {
                 ),
             });
         }
+        validate_hostname(&hostname).map_err(|error| TlsError::InvalidInput {
+            message: error.to_string(),
+        })?;
         let normalized_hostname = hostname.trim_end_matches('.').to_ascii_lowercase();
         if normalized_hostname == "localhost"
             || normalized_hostname.ends_with(".local")
@@ -608,10 +608,13 @@ mod tests {
                 .add_domain(MonitoredDomain::new("2130706433".to_string(), 443))
                 .is_err()
         );
+        let trailing_dot_ip_error = inventory
+            .add_domain(MonitoredDomain::new("127.0.0.1.".to_string(), 443))
+            .expect_err("IP literals with a trailing dot should be rejected");
         assert!(
-            inventory
-                .add_domain(MonitoredDomain::new("127.0.0.1.".to_string(), 443))
-                .is_err()
+            trailing_dot_ip_error
+                .to_string()
+                .contains("IP literal with a trailing dot")
         );
 
         let domain = MonitoredDomain::new("example.com".to_string(), 443).with_interval(0);
