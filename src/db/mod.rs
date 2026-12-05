@@ -388,6 +388,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn failed_child_insert_rolls_back_the_parent_scan() {
+        use crate::application::persistence::PersistedVulnerability;
+
+        let db = test_db().await;
+        let DatabasePool::Sqlite(pool) = db.pool() else {
+            panic!("expected sqlite pool");
+        };
+        sqlx::query(
+            "CREATE TRIGGER reject_test_vulnerability BEFORE INSERT ON vulnerabilities \
+             BEGIN SELECT RAISE(FAIL, 'test child insert failure'); END;",
+        )
+        .execute(pool)
+        .await
+        .expect("test trigger should install");
+
+        let results = PersistedScan {
+            target_hostname: "example.com".to_string(),
+            target_port: 443,
+            principal_id: None,
+            tenant_id: None,
+            created_by_key_id: None,
+            overall_grade: None,
+            overall_score: None,
+            scan_duration_ms: 0,
+            revocation: None,
+            protocols: Vec::new(),
+            ciphers: Vec::new(),
+            vulnerabilities: vec![PersistedVulnerability {
+                vulnerability_type: "fixture".to_string(),
+                severity: "low".to_string(),
+                description: None,
+                cve_id: None,
+            }],
+            ratings: Vec::new(),
+            certificates: Vec::new(),
+        };
+
+        assert!(db.store_scan(&results).await.is_err());
+        let scan_count: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM scans")
+            .fetch_one(pool)
+            .await
+            .expect("scan count query should succeed");
+        assert_eq!(scan_count.0, 0);
+
+        db.close().await;
+    }
+
+    #[tokio::test]
     async fn child_insert_failures_keep_operation_context() {
         use crate::application::persistence::{PersistedRating, PersistedVulnerability};
 
