@@ -387,11 +387,6 @@ fn parse_tls_certificate_message(message: &[u8]) -> Result<Vec<TlsCertificateEnt
             extension_cursor = extension_data_end;
         }
 
-        if extension_cursor != extensions_end {
-            return Err(delegated_credential_parse_error(
-                "TLS Certificate extension list length does not match payload",
-            ));
-        }
         entries.push(TlsCertificateEntry {
             certificate_der: body[certificate_start..certificate_end].to_vec(),
             extensions,
@@ -1884,6 +1879,53 @@ mod tests {
                 .to_string()
                 .contains("TLS handshake message is truncated")
         );
+    }
+
+    #[test]
+    fn delegated_credential_transcript_rejects_malformed_extension_lengths() {
+        let certificate = [0];
+        let delegated_credential = [0];
+        let extension_length_offset = 12;
+
+        let mut truncated_extensions = certificate_handshake(&certificate, &delegated_credential);
+        let extension_length = u16::from_be_bytes([
+            truncated_extensions[extension_length_offset],
+            truncated_extensions[extension_length_offset + 1],
+        ]);
+        truncated_extensions[extension_length_offset..extension_length_offset + 2]
+            .copy_from_slice(&(extension_length + 1).to_be_bytes());
+
+        let mut truncated_extension_data =
+            certificate_handshake(&certificate, &delegated_credential);
+        truncated_extension_data[extension_length_offset + 4..extension_length_offset + 6]
+            .copy_from_slice(&2u16.to_be_bytes());
+
+        let mut mismatched_certificate_list =
+            certificate_handshake(&certificate, &delegated_credential);
+        let list_length = (usize::from(mismatched_certificate_list[5]) << 16)
+            | (usize::from(mismatched_certificate_list[6]) << 8)
+            | usize::from(mismatched_certificate_list[7]);
+        mismatched_certificate_list[5..8]
+            .copy_from_slice(&((list_length - 1) as u32).to_be_bytes()[1..]);
+
+        for (transcript, expected) in [
+            (truncated_extensions, "Certificate extensions are truncated"),
+            (
+                truncated_extension_data,
+                "Certificate extension data is truncated",
+            ),
+            (
+                mismatched_certificate_list,
+                "Certificate list length does not match",
+            ),
+        ] {
+            let error = analyze_delegated_credential_tls_transcript(
+                &transcript,
+                DelegatedCredentialRole::Server,
+            )
+            .expect_err("malformed certificate extension lengths should fail closed");
+            assert!(error.to_string().contains(expected), "{error}");
+        }
     }
 
     #[test]
