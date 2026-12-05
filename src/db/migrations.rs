@@ -9,8 +9,11 @@ use std::time::Instant;
 
 /// Run database migrations
 pub async fn run_migrations(pool: &DatabasePool) -> crate::Result<()> {
+    run_migrations_from(pool, Path::new("migrations")).await
+}
+
+async fn run_migrations_from(pool: &DatabasePool, migrations_path: &Path) -> crate::Result<()> {
     let started = Instant::now();
-    let migrations_path = Path::new("migrations");
 
     if !migrations_path.exists() {
         return Err(crate::TlsError::DatabaseError(
@@ -331,6 +334,20 @@ mod tests {
         // Note: This test will only work if migrations directory exists
         // In a real scenario, you would have proper test fixtures
 
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn migration_entry_point_reports_a_missing_directory() {
+        let pool = sqlite_pool().await;
+        let missing = tempfile::tempdir().expect("temporary parent should exist");
+        let path = missing.path().join("missing-migrations");
+
+        let error = run_migrations_from(&pool, &path)
+            .await
+            .expect_err("missing migration directory should fail");
+
+        assert!(error.to_string().contains("Migrations directory not found"));
         pool.close().await;
     }
 

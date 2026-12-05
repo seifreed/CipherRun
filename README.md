@@ -1534,6 +1534,8 @@ The full locked workspace/all-features/all-targets LLVM run passes on `6ddebd5a`
 
 After the DB configuration coverage tests, the full locked workspace/all-features/all-targets LLVM run passes on `5e5a2fb1` and measures 92.555576% Rust line coverage (54,916/59,333) and 6,052/6,444 functions; project-wide 100% remains open.
 
+SQLite migration startup now has a focused regression for a missing migrations directory through a private path-injected entry point, without changing the production path or process cwd. All 11 migration tests pass; the isolated 39.21% report excludes workspace integration coverage and is not comparable to the global measurement. A new full-workspace measurement is pending.
+
 Database configuration tests now cover each missing PostgreSQL connection field, SQLite memory/relative/missing paths, stable defaults, missing/malformed/oversized config files, example config creation, and invalid connection limits. All 19 focused tests pass; targeted LLVM coverage for `src/db/config.rs` is 94.02% (173/184 lines). Project-wide 100% remains open.
 
 OCSP response validation now has a regression test that rejects trailing bytes in both the leaf and issuer DER inputs before trusting a signed status. All 32 OCSP tests pass; LLVM reports 70.97% line coverage (176/248) for `src/certificates/revocation/ocsp.rs`, unchanged because those checks share lines already exercised by existing tests. Project-wide 100% remains open.
