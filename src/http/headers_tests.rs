@@ -421,3 +421,56 @@ fn test_csp_directive_names_are_case_insensitive() {
                 .contains("missing default-src or script-src")
     }));
 }
+
+#[test]
+fn test_csp_unsafe_eval_is_flagged() {
+    let headers = headers(&[(
+        "Content-Security-Policy",
+        "default-src 'self'; script-src 'unsafe-eval'",
+    )]);
+
+    let issues = SecurityHeaderChecker::check_all_headers(&headers);
+
+    assert!(issues.iter().any(|issue| {
+        issue.header_name == "Content-Security-Policy"
+            && matches!(issue.issue_type, IssueType::Insecure)
+            && issue.description.contains("unsafe-eval")
+    }));
+}
+
+#[tokio::test]
+async fn async_header_check_skips_preload_lookup_without_preload_directive() {
+    let headers = headers(&[(
+        "Strict-Transport-Security",
+        "max-age=31536000; includeSubDomains",
+    )]);
+
+    let issues =
+        SecurityHeaderChecker::check_all_headers_with_preload(&headers, "example.invalid").await;
+    let hsts_issues = issues
+        .iter()
+        .filter(|issue| issue.header_name == "Strict-Transport-Security")
+        .collect::<Vec<_>>();
+
+    assert!(hsts_issues.iter().any(|issue| {
+        issue.description.contains("HSTS preload not enabled") && issue.preload_status.is_none()
+    }));
+    assert!(
+        issues
+            .iter()
+            .any(|issue| issue.header_name == "Content-Security-Policy")
+    );
+}
+
+#[test]
+fn issue_severity_colored_display_covers_each_level() {
+    for (severity, expected) in [
+        (IssueSeverity::Critical, "CRITICAL"),
+        (IssueSeverity::High, "HIGH"),
+        (IssueSeverity::Medium, "MEDIUM"),
+        (IssueSeverity::Low, "LOW"),
+        (IssueSeverity::Info, "INFO"),
+    ] {
+        assert!(severity.colored_display().to_string().contains(expected));
+    }
+}
