@@ -388,6 +388,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn scan_results_store_adapters_persist_through_the_shared_contract() {
+        let db = test_db().await;
+        let scan = PersistedScan {
+            target_hostname: "adapter.example.com".to_string(),
+            target_port: 443,
+            principal_id: None,
+            tenant_id: None,
+            created_by_key_id: None,
+            overall_grade: None,
+            overall_score: None,
+            scan_duration_ms: 0,
+            revocation: None,
+            protocols: Vec::new(),
+            ciphers: Vec::new(),
+            vulnerabilities: Vec::new(),
+            ratings: Vec::new(),
+            certificates: Vec::new(),
+        };
+
+        let database_id = ScanResultsStore::store_scan(&db, &scan)
+            .await
+            .expect("database adapter should persist scans");
+        let pool = db.pool().clone();
+        let pool_id = ScanResultsStore::store_scan(&pool, &scan)
+            .await
+            .expect("pool adapter should persist scans");
+
+        assert!(database_id >= 0);
+        assert!(pool_id >= 0);
+        let DatabasePool::Sqlite(pool) = db.pool() else {
+            panic!("expected sqlite pool");
+        };
+        let count: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM scans")
+            .fetch_one(pool)
+            .await
+            .expect("persisted scans should be queryable");
+        assert_eq!(count.0, 2);
+
+        db.close().await;
+    }
+
+    #[tokio::test]
     async fn failed_child_insert_rolls_back_the_parent_scan() {
         use crate::application::persistence::PersistedVulnerability;
 
