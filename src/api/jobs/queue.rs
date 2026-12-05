@@ -716,6 +716,63 @@ mod tests {
     use crate::api::jobs::{FileJobStorage, JobStorage};
     use std::io::Write;
 
+    struct DefaultMethodsQueue;
+
+    #[async_trait::async_trait]
+    impl JobQueue for DefaultMethodsQueue {
+        async fn enqueue(&self, job: ScanJob) -> Result<String> {
+            Ok(job.id)
+        }
+
+        async fn dequeue(&self) -> Result<Option<ScanJob>> {
+            Ok(None)
+        }
+
+        async fn get_job(&self, _id: &str) -> Result<Option<ScanJob>> {
+            Ok(None)
+        }
+
+        async fn update_job(&self, _job: &ScanJob) -> Result<()> {
+            Ok(())
+        }
+
+        async fn update_job_preserving_cancelled(&self, _job: &ScanJob) -> Result<bool> {
+            Ok(true)
+        }
+
+        async fn cancel_job(&self, _id: &str) -> Result<bool> {
+            Ok(false)
+        }
+
+        async fn queue_length(&self) -> Result<usize> {
+            Ok(0)
+        }
+
+        async fn list_jobs(&self) -> Result<Vec<ScanJob>> {
+            Ok(Vec::new())
+        }
+
+        async fn active_jobs_count(&self) -> Result<usize> {
+            Ok(0)
+        }
+    }
+
+    #[tokio::test]
+    async fn job_queue_defaults_report_unsupported_optional_operations() {
+        let queue = DefaultMethodsQueue;
+        let job = ScanJob::new("example.com:443".to_string(), ScanOptions::default(), None);
+
+        assert!(!queue.renew_lease(&job.id).await.unwrap());
+        assert_eq!(
+            queue
+                .retry_or_dead_letter(&job, "retry unsupported", 3)
+                .await
+                .unwrap(),
+            RetryDisposition::DeadLettered
+        );
+        assert_eq!(queue.prune_expired().await.unwrap(), 0);
+    }
+
     #[derive(Clone)]
     struct CapturedOutput(Arc<std::sync::Mutex<Vec<u8>>>);
 
