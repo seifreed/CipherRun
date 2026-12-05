@@ -752,6 +752,34 @@ mod tests {
     }
 
     #[test]
+    fn test_inventory_loaders_reject_oversized_files_without_mutating_inventory() -> Result<()> {
+        let temp_file = NamedTempFile::new()?;
+        temp_file.as_file().set_len(MAX_FILE_SIZE + 1)?;
+
+        let mut inventory = CertificateInventory::new();
+        inventory.add_domain(MonitoredDomain::new("existing.example".to_string(), 443))?;
+
+        let file_error = inventory
+            .load_from_file(temp_file.path(), 3600)
+            .expect_err("oversized domains file should be rejected");
+        assert!(file_error.to_string().contains("Domains file too large"));
+        assert_eq!(inventory.len(), 1);
+        assert!(inventory.get_domain("existing.example").is_some());
+
+        let json_error = inventory
+            .load_from_json(temp_file.path())
+            .expect_err("oversized inventory JSON should be rejected");
+        assert!(
+            json_error
+                .to_string()
+                .contains("Inventory JSON file too large")
+        );
+        assert_eq!(inventory.len(), 1);
+        assert!(inventory.get_domain("existing.example").is_some());
+        Ok(())
+    }
+
+    #[test]
     fn test_load_from_file_applies_configured_default_interval() -> Result<()> {
         let mut temp_file = NamedTempFile::new()?;
         // No explicit interval, so the configured default must be applied.
