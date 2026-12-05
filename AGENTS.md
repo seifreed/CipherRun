@@ -47,7 +47,7 @@ For r2morph, integrate work into `main` and push only `main` (`git push origin m
 ## Git and Rust build hygiene
 
 - Commit messages MUST follow the [Conventional Commits 1.0.0 specification](https://www.conventionalcommits.org/en/v1.0.0/#specification).
-- When the Rust build output directory `target/` exceeds 80 GB, automatically run `cargo clean` to reclaim build artifacts.
+- When the Rust build output directory `target/` exceeds 30 GB, automatically run `cargo clean` to reclaim build artifacts.
 
 ## Stack lifecycle and EOL checks
 
