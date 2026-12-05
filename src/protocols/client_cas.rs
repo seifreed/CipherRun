@@ -902,9 +902,16 @@ mod tests {
         let addr = listener.local_addr().expect("local addr should exist");
         drop(listener);
 
-        let target = Target::with_ips("localhost".to_string(), addr.port(), vec![addr.ip()])
-            .expect("target should build");
-        let tester = ClientCAsTester::new(target);
+        let target = Target::with_ips(
+            "localhost".to_string(),
+            addr.port(),
+            vec![
+                addr.ip(),
+                "::1".parse().expect("IPv6 loopback should parse"),
+            ],
+        )
+        .expect("target should build");
+        let tester = ClientCAsTester::new(target).with_test_all_ips(true);
 
         let result = tester
             .enumerate_client_cas()
