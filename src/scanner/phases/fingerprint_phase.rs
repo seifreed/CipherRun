@@ -682,6 +682,26 @@ mod tests {
         assert!(jarm.raw_responses.iter().all(|response| response != "|||"));
     }
 
+    #[tokio::test]
+    async fn test_execute_handles_jarm_without_resolved_ips() {
+        let target = crate::utils::network::Target {
+            hostname: "unresolved.example.test".to_string(),
+            port: 443,
+            ip_addresses: Vec::new(),
+        };
+        let mut args = ScanRequest::default();
+        args.scan.scope.all = false;
+        args.fingerprint.explicit_jarm = true;
+        let mut context = ScanContext::new(target, Arc::new(args), None, None);
+
+        FingerprintPhase::new()
+            .execute(&mut context)
+            .await
+            .expect("an unresolved JARM target should not fail the scan phase");
+
+        assert!(context.results.fingerprints.is_none());
+    }
+
     #[test]
     fn test_load_default_fingerprint_databases() {
         let target = localhost_target(443);
