@@ -463,6 +463,17 @@ mod tests {
         .expect("test target should be valid")
     }
 
+    fn closed_target() -> (Target, std::net::SocketAddr) {
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("fixture port should bind");
+        let address = listener.local_addr().expect("fixture port should exist");
+        drop(listener);
+        let target = Target::with_ips(address.ip().to_string(), address.port(), vec![address.ip()])
+            .expect("fixture target should be valid");
+        (target, address)
+    }
+
     fn tls12_cipher(hexcode: &str, encryption: &str, bits: u16) -> CipherSuite {
         make_cipher(hexcode, "TLSv1.2", encryption, bits, false, "RSA")
     }
@@ -678,6 +689,96 @@ mod tests {
         assert_eq!(summary.avg_handshake_time_ms, Some(u64::MAX / 2));
     }
 
+    #[tokio::test]
+    async fn aggregate_results_sorts_supported_ciphers_and_falls_back_without_preference() {
+        let (target, _) = closed_target();
+        let tester =
+            CipherTester::new(target).with_connect_timeout(std::time::Duration::from_millis(100));
+        let summary = tester
+            .aggregate_results(
+                Protocol::TLS12,
+                vec![
+                    CipherTestResult {
+                        cipher: tls12_cipher("0035", "AES256-CBC", 256),
+                        supported: true,
+                        protocol: Protocol::TLS12,
+                        server_preference: None,
+                        handshake_time_ms: Some(40),
+                    },
+                    CipherTestResult {
+                        cipher: tls12_cipher("002F", "AES128-CBC", 128),
+                        supported: true,
+                        protocol: Protocol::TLS12,
+                        server_preference: None,
+                        handshake_time_ms: Some(20),
+                    },
+                ],
+            )
+            .await
+            .expect("supported ciphers should aggregate when preference probing fails");
+
+        assert_eq!(summary.supported_ciphers[0].hexcode, "002F");
+        assert_eq!(summary.supported_ciphers[1].hexcode, "0035");
+        assert!(!summary.server_ordered);
+        assert_eq!(
+            summary
+                .preferred_cipher
+                .as_ref()
+                .map(|cipher| cipher.hexcode.as_str()),
+            Some("002F")
+        );
+        assert_eq!(summary.avg_handshake_time_ms, Some(30));
+    }
+
+    #[tokio::test]
+    async fn execute_cipher_batch_handles_pooled_and_direct_connections() {
+        let (target, address) = closed_target();
+        let tester = CipherTester::new(target)
+            .with_connect_timeout(std::time::Duration::from_millis(100))
+            .with_sleep(std::time::Duration::from_millis(1));
+        let cipher = tls12_cipher("002F", "AES128-CBC", 128);
+        let pool = Some(Arc::new(TlsConnectionPool::new(
+            address,
+            1,
+            std::time::Duration::from_millis(100),
+            None,
+        )));
+
+        for connection_pool in [None, pool] {
+            let results = CipherTester::execute_cipher_batch(
+                &tester,
+                &connection_pool,
+                vec![cipher.clone()],
+                Protocol::TLS12,
+                1,
+            )
+            .await;
+
+            assert_eq!(results.len(), 1);
+            assert!(results[0].1.is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn run_cipher_test_loop_processes_a_failed_cipher_batch() {
+        let (target, _) = closed_target();
+        let tester = CipherTester::new(target)
+            .with_connect_timeout(std::time::Duration::from_millis(100))
+            .with_max_concurrent_tests(1);
+
+        let (results, network_errors) = tester
+            .run_cipher_test_loop(
+                &None,
+                vec![tls12_cipher("002F", "AES128-CBC", 128)],
+                1,
+                Protocol::TLS12,
+            )
+            .await;
+
+        assert!(results.is_empty());
+        assert_eq!(network_errors, 0);
+    }
+
     #[test]
     fn cipher_counts_tls13_always_forward_secrecy() {
         let tester = CipherTester::new(dummy_target());
@@ -697,6 +798,76 @@ mod tests {
         ];
         let counts = tester.calculate_cipher_counts(&ciphers);
         assert_eq!(counts.aead, 3);
+    }
+
+    #[test]
+    fn prepare_cipher_batch_filters_protocols_and_respects_pool_settings() {
+        let tester = CipherTester::new(dummy_target()).with_max_concurrent_tests(4);
+        let (recommended, concurrency, pool) = tester
+            .prepare_cipher_batch(Protocol::TLS12)
+            .expect("recommended TLS 1.2 ciphers should load");
+
+        assert!(!recommended.is_empty());
+        assert_eq!(concurrency, 4);
+        assert!(pool.is_some());
+        assert!(recommended.iter().all(|cipher| {
+            tester.is_cipher_compatible_with_protocol(cipher, Protocol::TLS12)
+                && u16::from_str_radix(&cipher.hexcode, 16).is_ok()
+        }));
+
+        let all_ciphers = CipherTester::new(dummy_target())
+            .test_all(true)
+            .with_connection_pool_size(0);
+        let (all, _, pool) = all_ciphers
+            .prepare_cipher_batch(Protocol::TLS12)
+            .expect("all TLS 1.2 ciphers should load");
+        assert!(all.len() >= recommended.len());
+        assert!(pool.is_none());
+    }
+
+    #[test]
+    fn process_batch_errors_separates_success_network_and_other_failures() {
+        let ciphers = [
+            tls12_cipher("002F", "AES128-CBC", 128),
+            tls12_cipher("0035", "AES256-CBC", 256),
+            tls12_cipher("009C", "AES128-GCM", 128),
+        ];
+        let batch = vec![
+            (ciphers[0].clone(), Ok((true, Some(12)))),
+            (
+                ciphers[1].clone(),
+                Err(crate::TlsError::Other("network is down".to_string())),
+            ),
+            (
+                ciphers[2].clone(),
+                Err(crate::TlsError::Other("handshake rejected".to_string())),
+            ),
+        ];
+        let mut results = Vec::new();
+        let mut retry_queue = Vec::new();
+
+        let (network_errors, other_errors) = CipherTester::process_batch_errors(
+            batch,
+            Protocol::TLS12,
+            &mut results,
+            &mut retry_queue,
+        );
+
+        assert_eq!((network_errors, other_errors), (1, 1));
+        assert_eq!(results.len(), 1);
+        assert!(results[0].supported);
+        assert_eq!(results[0].handshake_time_ms, Some(12));
+        assert_eq!(retry_queue.len(), 1);
+        assert_eq!(retry_queue[0].hexcode, ciphers[1].hexcode);
+    }
+
+    #[tokio::test]
+    async fn adjust_concurrency_reduces_recovers_and_honors_minimum() {
+        assert_eq!(CipherTester::adjust_concurrency(3, 0, 10, 20).await, 5);
+        assert_eq!(CipherTester::adjust_concurrency(8, 0, 10, 20).await, 3);
+        assert_eq!(CipherTester::adjust_concurrency(1, 0, 1, 1).await, 1);
+        assert_eq!(CipherTester::adjust_concurrency(0, 0, 2, 4).await, 3);
+        assert_eq!(CipherTester::adjust_concurrency(0, 2, 2, 4).await, 2);
     }
 
     #[test]
