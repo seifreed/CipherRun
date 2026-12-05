@@ -1073,6 +1073,12 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let output = CapturedOutput(Arc::new(Mutex::new(Vec::new())));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .without_time()
+            .with_writer(output.clone())
+            .finish();
         let (tx, _rx) = mpsc::channel(1);
 
         CtStreamer::stream_source(
@@ -1088,10 +1094,21 @@ mod tests {
                 ..CtConfig::default()
             },
         )
+        .with_subscriber(tracing::Dispatch::new(subscriber))
         .await;
 
         assert_eq!(state.tree_size_requests.load(Ordering::SeqCst), 1);
         assert_eq!(state.entries_requests.load(Ordering::SeqCst), 1);
+        let output = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
+        let event = output
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .find(|event| event["fields"]["event_name"] == "ct_log.entries.empty")
+            .expect("empty batch should produce a warning event");
+        assert_eq!(event["level"], "WARN");
+        assert_eq!(event["fields"]["requested_start"], 0);
+        assert_eq!(event["fields"]["requested_end"], 0);
+        assert_eq!(event["fields"]["outcome"], "retrying");
         server.abort();
     }
 
