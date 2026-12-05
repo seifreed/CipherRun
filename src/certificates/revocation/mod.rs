@@ -456,7 +456,22 @@ mod tests {
         access_sequence.extend_from_slice(&access_description);
         let mut aia = vec![0x30, access_sequence.len() as u8];
         aia.extend_from_slice(&access_sequence);
-        let cert = cert_with_raw_extension_der("1.3.6.1.5.5.7.1.1", &aia);
+
+        let crl_uri = b"http://127.0.0.1/root.crl";
+        let mut uri_name = vec![0x86, crl_uri.len() as u8];
+        uri_name.extend_from_slice(crl_uri);
+        let mut full_name = vec![0xa0, uri_name.len() as u8];
+        full_name.extend_from_slice(&uri_name);
+        let mut distribution_point = vec![0xa0, full_name.len() as u8];
+        distribution_point.extend_from_slice(&full_name);
+        let mut point = vec![0x30, distribution_point.len() as u8];
+        point.extend_from_slice(&distribution_point);
+        let mut crl_points = vec![0x30, point.len() as u8];
+        crl_points.extend_from_slice(&point);
+        let cert = cert_with_raw_extensions_der(&[
+            ("1.3.6.1.5.5.7.1.1", aia.as_slice()),
+            ("2.5.29.31", crl_points.as_slice()),
+        ]);
 
         let result = RevocationChecker::new(true)
             .check_revocation_status(&cert, None)
@@ -466,6 +481,7 @@ mod tests {
         assert_eq!(result.status, RevocationStatus::Error);
         assert_eq!(result.method, RevocationMethod::None);
         assert!(result.details.contains("OCSP"));
+        assert!(result.details.contains("CRL"));
         assert!(
             result.details.contains("private/internal IP"),
             "{}",
