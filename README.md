@@ -1409,3 +1409,5 @@ Protocol auto-detection tests now exercise the public `detect` result assembly f
 ROBOT oracle classification now tests the public response-classification path with three distinct responses, verifying selection of the strongest divergence, and the inconclusive result for a single response pattern. All nine focused tests pass; focused LLVM coverage reports 72.04% (67/93) when only this module's tests run. Full-workspace coverage and CI validation of this change are pending; project-wide 100% remains open.
 
 CRL validation tests now use local signed DER fixtures to exercise accepted `Good` and `Revoked` outcomes and rejection of an expired CRL through the real loopback HTTP path. The eight focused CRL HTTP tests pass; full-workspace coverage and Linux CI validation are pending. Project-wide 100% remains open.
+
+Fingerprint-phase coverage now executes the successful JA3 path through `FingerprintPhase::execute`, asserting that the fingerprint and requested raw ClientHello are stored without network access. The focused test and all-target/all-feature Clippy pass; full-workspace coverage and Linux CI validation are pending. Project-wide 100% remains open.

@@ -505,6 +505,38 @@ mod tests {
             .expect("fingerprint failures should not abort the scan phase");
     }
 
+    #[tokio::test]
+    async fn test_execute_captures_ja3_and_requested_client_hello_without_network() {
+        let target = localhost_target(443);
+        let mut args = ScanRequest::default();
+        args.scan.scope.all = false;
+        args.fingerprint.explicit_ja3 = true;
+        args.fingerprint.client_hello = true;
+        let mut context = ScanContext::new(target, Arc::new(args), None, None);
+
+        FingerprintPhase::new()
+            .execute(&mut context)
+            .await
+            .expect("the deterministic JA3 capture should succeed");
+
+        let fingerprints = context
+            .results
+            .fingerprints
+            .as_ref()
+            .expect("requested JA3 fingerprint should be stored");
+        let ja3 = fingerprints
+            .ja3_fingerprint
+            .as_ref()
+            .expect("JA3 should be generated");
+        assert_eq!(ja3.ja3_hash.len(), 32);
+        assert!(
+            fingerprints
+                .client_hello_raw
+                .as_ref()
+                .is_some_and(|hello| !hello.is_empty())
+        );
+    }
+
     #[test]
     fn test_load_default_fingerprint_databases() {
         let target = localhost_target(443);
