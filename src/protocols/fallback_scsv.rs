@@ -186,6 +186,31 @@ mod tests {
         assert!(!result.vulnerable);
     }
 
+    #[tokio::test]
+    async fn test_reports_inconclusive_when_target_is_unreachable() {
+        let listener =
+            std::net::TcpListener::bind("127.0.0.1:0").expect("loopback port should be available");
+        let addr = listener
+            .local_addr()
+            .expect("loopback address should exist");
+        drop(listener);
+        let target = Target::with_ips("example.test".to_string(), addr.port(), vec![addr.ip()])
+            .expect("loopback target should build");
+
+        let result = FallbackScsvTester::new(&target)
+            .test()
+            .await
+            .expect("unreachable target should return an inconclusive result");
+
+        assert!(result.inconclusive);
+        assert!(!result.vulnerable);
+        assert!(!result.not_applicable);
+        assert_eq!(
+            result.details,
+            "Unable to detect supported protocols - server may be unreachable"
+        );
+    }
+
     #[test]
     fn test_client_hello_scsv_toggle() {
         let target = example_com_target();
