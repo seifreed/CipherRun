@@ -823,6 +823,46 @@ mod tests {
     }
 
     #[test]
+    fn test_client_ca_parser_rejects_oversized_handshake_and_extension_lengths() {
+        let tester = ClientCAsTester::new(
+            Target::with_ips(
+                "example.test".to_string(),
+                443,
+                vec!["127.0.0.1".parse().expect("valid IP")],
+            )
+            .expect("test assertion should succeed"),
+        );
+
+        let handshake = [1, 0, 0, 5];
+        let mut record = vec![0x16, 0x03, 0x03, 0, handshake.len() as u8];
+        record.extend_from_slice(&handshake);
+        let error = tester
+            .find_certificate_request(&record)
+            .expect_err("oversized handshake message should fail");
+        assert!(
+            error
+                .to_string()
+                .contains("Handshake message length exceeds available data")
+        );
+
+        let oversized_signature_algorithms = [13, 0, 0, 5, 0, 0, 10, 0, 0];
+        let error = tester
+            .parse_ca_list(&oversized_signature_algorithms)
+            .expect_err("oversized signature algorithm length should fail");
+        assert!(
+            error
+                .to_string()
+                .contains("signature algorithms length exceeds message")
+        );
+
+        let truncated_ca_list_length = [13, 0, 0, 5, 1, 1, 0, 0, 0];
+        let error = tester
+            .parse_ca_list(&truncated_ca_list_length)
+            .expect_err("missing CA list length should fail");
+        assert!(error.to_string().contains("truncated before CA list"));
+    }
+
+    #[test]
     fn test_parse_ca_list_empty_returns_none() {
         let tester = ClientCAsTester::new(
             Target::with_ips(

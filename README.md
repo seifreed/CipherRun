@@ -1503,3 +1503,5 @@ Fallback SCSV orchestration now tests the error path when multiple supported pro
 The single-scan workflow now has an end-to-end unit test for successful persistence through its configured store factory, verifying the returned stored scan ID. The focused test and targeted LLVM run pass; full-workspace coverage and CI measurement for this addition are pending. Project-wide 100% remains open.
 
 Email alerts now test building a multipart message with multiple recipients. The focused test and targeted LLVM report pass, covering the production message builder and its plain-text and HTML alternatives without making an SMTP network call. Full-workspace coverage and CI measurement for this addition are pending; project-wide 100% remains open.
+
+Client CA parsing now covers three malformed length boundaries: an oversized handshake body, an oversized signature-algorithm list, and a truncated CA-list length. The focused test passes, and LLVM confirms each failure branch; full-workspace coverage and CI measurement are pending. Project-wide 100% remains open.
