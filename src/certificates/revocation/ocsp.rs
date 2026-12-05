@@ -635,6 +635,18 @@ mod tests {
         (cert, issuer)
     }
 
+    fn long_lived_ocsp_certificates() -> (CertificateInfo, CertificateInfo) {
+        let issuer = CertificateInfo {
+            der_bytes: include_bytes!("testdata/ocsp/stale-issuer.der").to_vec(),
+            ..Default::default()
+        };
+        let cert = CertificateInfo {
+            der_bytes: include_bytes!("testdata/ocsp/stale-leaf.der").to_vec(),
+            ..Default::default()
+        };
+        (cert, issuer)
+    }
+
     fn unlisted_response_certificate() -> CertificateInfo {
         CertificateInfo {
             der_bytes: include_bytes!("testdata/ocsp/unlisted-leaf.der").to_vec(),
@@ -718,14 +730,7 @@ mod tests {
     #[test]
     fn test_parse_signed_stale_response_is_not_trusted() {
         let checker = RevocationChecker::new(false);
-        let cert = CertificateInfo {
-            der_bytes: include_bytes!("testdata/ocsp/stale-leaf.der").to_vec(),
-            ..Default::default()
-        };
-        let issuer = CertificateInfo {
-            der_bytes: include_bytes!("testdata/ocsp/stale-issuer.der").to_vec(),
-            ..Default::default()
-        };
+        let (cert, issuer) = long_lived_ocsp_certificates();
         let response = include_bytes!("testdata/ocsp/stale-response.der");
 
         assert_eq!(
@@ -733,6 +738,20 @@ mod tests {
                 .parse_ocsp_response(response, &cert, Some(&issuer))
                 .expect("a stale but correctly signed OCSP response should be rejected safely"),
             RevocationStatus::Error
+        );
+    }
+
+    #[test]
+    fn test_parse_signed_unknown_status_returns_unknown() {
+        let checker = RevocationChecker::new(false);
+        let (cert, issuer) = long_lived_ocsp_certificates();
+        let response = include_bytes!("testdata/ocsp/unknown-response.der");
+
+        assert_eq!(
+            checker
+                .parse_ocsp_response(response, &cert, Some(&issuer))
+                .expect("a trusted OCSP unknown status should remain unknown"),
+            RevocationStatus::Unknown
         );
     }
 

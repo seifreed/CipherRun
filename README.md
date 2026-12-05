@@ -1467,3 +1467,5 @@ The SCSV response classifier now relies on its preceding length checks before in
 Baseline SCSV parsing also verifies a reported read length cannot exceed its supplied bytes; a focused regression assertion covers this inconsistent-read boundary. Full-workspace validation is pending. Project-wide 100% remains open.
 
 OCSP validity now has an end-to-end regression test using a trusted, signed response whose `nextUpdate` expired in 2020; the expected result is `Error`, never `Good`. The fixture contains certificates and a response only, with no private key. Focused and full-workspace validation are pending. Project-wide 100% remains open.
+
+A second signed OCSP fixture verifies a valid `unknown` certificate status remains `Unknown`, distinct from a missing certificate status. Focused and full-workspace validation are pending. Project-wide 100% remains open.
