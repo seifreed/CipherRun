@@ -2254,7 +2254,12 @@ async fn test_dashboard_protocol_distribution_normalizes_protocol_name_variants(
         .expect("test assertion should succeed");
 
     assert_eq!(dashboard.protocol_distribution.len(), 1);
-    assert_eq!(dashboard.protocol_distribution[0].label, "TLS 1.3");
+    assert!(
+        dashboard
+            .protocol_distribution
+            .iter()
+            .any(|point| point.label == "TLS 1.3")
+    );
     assert_eq!(dashboard.protocol_distribution[0].value, 2);
     assert!((dashboard.protocol_distribution[0].percentage - 100.0).abs() < 1e-9);
 }
@@ -2652,7 +2657,20 @@ async fn dashboard_generator_executes_postgres_distribution_queries() {
         Some(95),
     )
     .await;
+    insert_scan(
+        &database,
+        "dashboard-postgres.test",
+        443,
+        Utc::now() - Duration::days(2),
+        None,
+        Some(90),
+    )
+    .await;
     insert_protocol(&database, scan, "TLSv1.3", true, true).await;
+    insert_protocol(&database, scan, "TLSv1.2", true, false).await;
+    insert_protocol(&database, scan, "SSLv3", true, false).await;
+    insert_protocol(&database, scan, "unknown-protocol", true, false).await;
+    insert_protocol(&database, scan, "disabled-protocol", false, false).await;
     insert_cipher(
         &database,
         scan,
@@ -2662,6 +2680,13 @@ async fn dashboard_generator_executes_postgres_distribution_queries() {
         true,
     )
     .await;
+    for (name, strength) in [
+        ("TLS_AES_256_GCM_SHA384", "medium"),
+        ("TLS_AES_128_CCM_SHA256", "weak"),
+        ("TLS_UNKNOWN_CIPHER", "unclassified"),
+    ] {
+        insert_cipher(&database, scan, "TLS 1.3", name, strength, false).await;
+    }
     insert_vulnerability(&database, scan, "KnownIssue", "critical").await;
 
     let generator = DashboardGenerator::new(Arc::clone(&database));
@@ -2669,10 +2694,31 @@ async fn dashboard_generator_executes_postgres_distribution_queries() {
         .generate_dashboard("dashboard-postgres.test", 443, 30)
         .await
         .expect("PostgreSQL dashboard data should load");
-    assert_eq!(dashboard.summary.total_scans, 1);
+    assert_eq!(dashboard.summary.total_scans, 2);
     assert_eq!(dashboard.vulnerability_distribution[0].label, "critical");
-    assert_eq!(dashboard.protocol_distribution[0].label, "TLS 1.3");
+    assert!(
+        dashboard
+            .protocol_distribution
+            .iter()
+            .any(|point| point.label == "TLS 1.3")
+    );
     assert_eq!(dashboard.cipher_strength[0].label, "strong");
+    assert!(
+        dashboard
+            .rating_timeseries
+            .iter()
+            .any(|point| point.label == "N/A")
+    );
+    assert!(dashboard.protocol_distribution.iter().any(|point| {
+        point.label == "unknown-protocol" && point.color.as_deref() == Some("#ffc107")
+    }));
+    assert!(
+        dashboard
+            .protocol_distribution
+            .iter()
+            .any(|point| { point.label == "SSLv3" && point.color.as_deref() == Some("#dc3545") })
+    );
+    assert_eq!(dashboard.cipher_strength.len(), 4);
 
     drop(generator);
     drop(database);
