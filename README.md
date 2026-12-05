@@ -1485,3 +1485,5 @@ That loopback test now checks the same close-without-response outcome for SSLv2,
 The unknown revocation result test now checks its human-readable summary. The focused test passes, and a targeted LLVM report confirms `RevocationResult::summary`'s `Unknown` arm executes (line 262); the complete workspace coverage for this advancement will be measured by CI. Formatting and diff checks pass. Project-wide 100% remains open.
 
 Client CA enumeration now tests an explicitly empty target IP list and asserts the safe inconclusive result without attempting a connection. The focused test and targeted LLVM report pass, confirming the early-return path executes; full-workspace CI coverage is pending. Formatting and diff checks pass. Project-wide 100% remains open.
+
+The Opossum closed-target test now also exercises the public `test()` orchestration and asserts its inconclusive, non-vulnerable result. The focused test and targeted LLVM report pass, confirming both probe statuses flow through result construction; the latest full-workspace baseline is 92.235350% (54,726/59,333), and CI will measure this commit. Project-wide 100% remains open.

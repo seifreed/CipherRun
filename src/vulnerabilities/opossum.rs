@@ -355,6 +355,11 @@ mod tests {
             tester.test_certificate_parsing().await.unwrap(),
             OpossumStatus::Inconclusive
         );
+
+        let result = tester.test().await.unwrap();
+        assert_eq!(result.status, OpossumStatus::Inconclusive);
+        assert!(result.inconclusive);
+        assert!(!result.vulnerable);
     }
 
     #[tokio::test]
