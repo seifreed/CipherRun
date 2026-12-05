@@ -1423,3 +1423,5 @@ CCS record parsing now has a loopback test that splits a fatal alert across TCP 
 Linux CI run `47517093193` measured 92.0996309341% Rust workspace line coverage (54,651/59,339) and passed the 91.96% gate. Coverage rose from 91.98672037%; `src/vulnerabilities/ccs.rs` is now 137/173 lines (79.19%) and `src/certificates/revocation/crl.rs` is 123/143 (86.01%). The gate is raised to 92.08%, below the verified Linux result. CI's remaining platform and quality jobs are still in progress; the project-wide 100% objective remains open.
 
 CT log streaming now exercises the public no-sink human-readable output path using a local test server; the focused test confirms one entry is fetched and printed. Project-wide coverage and CI validation of this change are pending; the 100% objective remains open.
+
+Fingerprint-phase coverage now executes a successful JA3S capture against a local ServerHello fixture and verifies both fingerprint and requested raw-message storage, plus derived detection results. The focused test passes; full-workspace coverage and CI validation are pending. Project-wide 100% remains open.

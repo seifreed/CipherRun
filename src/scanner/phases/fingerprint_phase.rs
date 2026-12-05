@@ -537,6 +537,67 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn test_execute_captures_ja3s_and_requested_server_hello_from_local_server() {
+        use std::io::{Read, Write};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut header = [0; 5];
+            stream.read_exact(&mut header).unwrap();
+            let mut client_hello = vec![0; u16::from_be_bytes([header[3], header[4]]) as usize];
+            stream.read_exact(&mut client_hello).unwrap();
+
+            let mut server_hello = vec![
+                0x16, 0x03, 0x03, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x03, 0x03,
+            ];
+            server_hello.extend_from_slice(&[0xAA; 32]);
+            server_hello
+                .extend_from_slice(&[0x00, 0x00, 0x9c, 0x00, 0x00, 0x04, 0x00, 0x10, 0x00, 0x00]);
+            let record_len = (server_hello.len() - 5) as u16;
+            server_hello[3..5].copy_from_slice(&record_len.to_be_bytes());
+            let handshake_len = (server_hello.len() - 9) as u32;
+            server_hello[6..9].copy_from_slice(&[
+                (handshake_len >> 16) as u8,
+                (handshake_len >> 8) as u8,
+                handshake_len as u8,
+            ]);
+            stream.write_all(&server_hello).unwrap();
+        });
+
+        let mut args = ScanRequest::default();
+        args.scan.scope.all = false;
+        args.fingerprint.explicit_ja3s = true;
+        args.fingerprint.server_hello = true;
+        let mut context = ScanContext::new(localhost_target(port), Arc::new(args), None, None);
+
+        FingerprintPhase::new()
+            .execute(&mut context)
+            .await
+            .expect("a valid local ServerHello should complete JA3S capture");
+        server
+            .join()
+            .expect("local ServerHello fixture should finish");
+
+        let fingerprints = context
+            .results
+            .fingerprints
+            .as_ref()
+            .expect("requested JA3S fingerprint should be stored");
+        assert!(fingerprints.ja3s_fingerprint.is_some());
+        assert!(
+            fingerprints
+                .server_hello_raw
+                .as_ref()
+                .is_some_and(|hello| !hello.is_empty())
+        );
+        assert!(context.results.advanced.as_ref().is_some_and(|advanced| {
+            advanced.cdn_detection.is_some() && advanced.load_balancer_info.is_some()
+        }));
+    }
+
     #[test]
     fn test_load_default_fingerprint_databases() {
         let target = localhost_target(443);
