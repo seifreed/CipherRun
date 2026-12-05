@@ -449,6 +449,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_scsv_baseline_without_response_is_inconclusive() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let addr = listener.local_addr().expect("local addr should exist");
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept should succeed");
+            FallbackScsvTester::read_tls_record(&mut socket)
+                .await
+                .expect("baseline ClientHello should be read")
+                .expect("baseline ClientHello should be complete");
+        });
+        let target = crate::utils::network::Target::with_ips(
+            "example.com".to_string(),
+            addr.port(),
+            vec![addr.ip()],
+        )
+        .expect("test target should be valid");
+        let output = Output(Arc::new(Mutex::new(Vec::new())));
+
+        let result = FallbackScsvTester::new(&target)
+            .test_scsv_on_ip(0x0301, addr)
+            .with_subscriber(tracing::Dispatch::new(test_subscriber(output.clone())))
+            .await
+            .expect("missing baseline response should not fail the probe");
+        server.await.expect("mock server should finish");
+
+        assert!(result.inconclusive);
+        assert!(!result.supported);
+        assert!(!result.vulnerable);
+        assert!(recorded_events(&output).iter().any(|event| {
+            event["fields"]["event_name"] == "tls_fallback_scsv.baseline.completed"
+                && event["fields"]["reason"] == "baseline_not_accepted"
+        }));
+    }
+
+    #[tokio::test]
     async fn test_scsv_on_ip_classifies_server_alert_as_protected() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
