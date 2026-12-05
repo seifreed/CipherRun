@@ -309,6 +309,32 @@ mod tests {
     use std::time::Duration;
     use tokio::net::TcpListener as TokioTcpListener;
 
+    async fn ccs_response_server(
+        response: &'static [u8],
+    ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+        let listener = TokioTcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buffer = vec![0; BUFFER_SIZE_MAX_WITH_OVERHEAD];
+            read_io::read_complete_tls_record(&mut socket, &mut buffer)
+                .await
+                .expect("ClientHello should be read");
+            socket
+                .write_all(&[0x16, 0x03, 0x03, 0x00, 0x04, 0x02, 0x00, 0x00, 0x00])
+                .await
+                .expect("ServerHello should be sent");
+            read_io::read_complete_tls_record(&mut socket, &mut buffer)
+                .await
+                .expect("premature CCS should be read");
+            socket
+                .write_all(response)
+                .await
+                .expect("CCS probe response should be sent");
+        });
+        (addr, server)
+    }
+
     #[test]
     fn test_ccs_probe_addrs_honors_all_ips() {
         let target = two_ip_localhost_target(443);
@@ -522,6 +548,32 @@ mod tests {
 
         assert!(matches!(result.status, TestStatus::HandshakeFailed));
         assert!(!result.vulnerable);
+    }
+
+    #[tokio::test]
+    async fn test_ccs_injection_classifies_complete_alert_as_not_vulnerable() {
+        let (addr, server) = ccs_response_server(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x46]).await;
+        let result = CcsInjectionTester::new(localhost_target(addr.port()))
+            .test()
+            .await
+            .unwrap();
+        server.await.unwrap();
+
+        assert!(matches!(result.status, TestStatus::NotVulnerable));
+        assert!(!result.vulnerable);
+    }
+
+    #[tokio::test]
+    async fn test_ccs_injection_classifies_accepted_premature_ccs_as_vulnerable() {
+        let (addr, server) = ccs_response_server(&[0x14, 0x03, 0x03, 0x00, 0x01, 0x01]).await;
+        let result = CcsInjectionTester::new(localhost_target(addr.port()))
+            .test()
+            .await
+            .unwrap();
+        server.await.unwrap();
+
+        assert!(matches!(result.status, TestStatus::Vulnerable));
+        assert!(result.vulnerable);
     }
 
     #[tokio::test]

@@ -1415,3 +1415,5 @@ Fingerprint-phase coverage now executes the successful JA3 path through `Fingerp
 TLS_FALLBACK_SCSV aggregation now has a loopback test where the baseline succeeds but the reconnect fails, proving that the per-IP result and aggregate remain inconclusive. The focused test, formatting, and all-target/all-feature Clippy pass; full-workspace coverage and Linux CI validation are pending. Project-wide 100% remains open.
 
 CCS injection now has a loopback regression test for a peer that closes after receiving ClientHello; the scanner classifies the handshake as failed without reporting a vulnerability. The focused test, formatting, and all-target/all-feature Clippy pass; full-workspace coverage and Linux CI validation are pending. Project-wide 100% remains open.
+
+CCS loopback coverage now also verifies both conclusive outcomes: a complete fatal alert is not vulnerable, while acceptance of the premature ChangeCipherSpec is vulnerable. Both focused tests and all-target/all-feature Clippy pass; full-workspace coverage and Linux CI validation are pending. Project-wide 100% remains open.
