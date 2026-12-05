@@ -857,6 +857,90 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn tls_server_serves_health_and_gracefully_stops() {
+        let directory = tempfile::tempdir().expect("test directory should be created");
+        let (cert_path, key_path, certificate) = write_test_tls_pair(directory.path(), "api-tls");
+        let mut roots = rustls::RootCertStore::empty();
+        roots
+            .add(rustls::pki_types::CertificateDer::from(
+                pem::parse(certificate)
+                    .expect("test PEM should parse")
+                    .into_contents(),
+            ))
+            .expect("test certificate should be trusted by the client");
+        let connector = tokio_rustls::TlsConnector::from(Arc::new(
+            rustls::ClientConfig::builder_with_provider(Arc::new(
+                rustls::crypto::ring::default_provider(),
+            ))
+            .with_safe_default_protocol_versions()
+            .expect("test TLS protocol versions should be supported")
+            .with_root_certificates(roots)
+            .with_no_client_auth(),
+        ));
+        let reservation = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test port should be reserved");
+        let port = reservation.local_addr().unwrap().port();
+        drop(reservation);
+        let pool = DatabasePool::new(&DatabaseConfig::sqlite(directory.path().join("jobs.db")))
+            .await
+            .expect("temporary database pool should be created");
+        let config = ApiConfig {
+            host: "127.0.0.1".to_string(),
+            port,
+            local_executor: false,
+            job_backend: JobBackend::Database,
+            tls_cert_file: Some(cert_path),
+            tls_key_file: Some(key_path),
+            ..Default::default()
+        };
+        let server = ApiServer::with_db_pool(config, Some(Arc::new(pool)))
+            .expect("server configuration should be valid");
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+        let server_task = tokio::spawn(server.run_with_shutdown(async move {
+            let _ = shutdown_rx.await;
+        }));
+        let connection = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                match TcpStream::connect(("127.0.0.1", port)).await {
+                    Ok(connection) => break connection,
+                    Err(_) => tokio::time::sleep(Duration::from_millis(10)).await,
+                }
+            }
+        })
+        .await
+        .expect("TLS server should bind and accept a connection before timeout");
+        let server_name = rustls::pki_types::ServerName::try_from("localhost".to_string())
+            .expect("test hostname should be valid");
+        let mut connection = tokio::time::timeout(
+            Duration::from_secs(2),
+            connector.connect(server_name, connection),
+        )
+        .await
+        .expect("TLS handshake should finish before timeout")
+        .expect("TLS server should accept the trusted client");
+        connection
+            .write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await
+            .expect("health request should be sent");
+        let mut response = Vec::new();
+        connection
+            .read_to_end(&mut response)
+            .await
+            .expect("health response should finish");
+        let response = String::from_utf8_lossy(&response).to_ascii_lowercase();
+        assert!(response.starts_with("http/1.1 200 ok"));
+        assert!(response.contains("strict-transport-security: max-age=31536000"));
+
+        shutdown_tx.send(()).expect("shutdown signal should send");
+        tokio::time::timeout(Duration::from_secs(2), server_task)
+            .await
+            .expect("TLS server should shut down gracefully")
+            .expect("TLS server task should not panic")
+            .expect("TLS server should stop successfully");
+    }
+
+    #[tokio::test]
     async fn timeout_middleware_maps_unexpected_errors_to_safe_internal_errors() {
         let error =
             handle_timeout_error(Box::new(std::io::Error::other("private middleware detail")))
