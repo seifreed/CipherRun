@@ -89,6 +89,34 @@ async fn test_poodle_ssl_inactive_target_is_inconclusive() {
 }
 
 #[tokio::test]
+async fn test_poodle_ssl_open_tcp_with_rejected_probe_is_conclusive() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        for _ in 0..2 {
+            let (socket, _) =
+                tokio::time::timeout(std::time::Duration::from_secs(3), listener.accept())
+                    .await
+                    .expect("scanner should make an SSLv3 probe and a TCP check")
+                    .expect("listener should accept scanner connection");
+            drop(socket);
+        }
+    });
+    let target = Target::with_ips("localhost".to_string(), addr.port(), vec![addr.ip()]).unwrap();
+
+    let result = super::VulnerabilityScanner::new(target)
+        .test_poodle_ssl()
+        .await
+        .unwrap();
+
+    server.await.unwrap();
+    assert!(!result.vulnerable);
+    assert!(!result.inconclusive);
+    assert_eq!(result.severity, Severity::Info);
+    assert_eq!(result.details, "Server does not support SSLv3");
+}
+
+#[tokio::test]
 async fn test_target_accepts_tcp_all_ips_uses_any_reachable_ip() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
