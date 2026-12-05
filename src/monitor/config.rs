@@ -928,6 +928,7 @@ webhook_url = "https://user:pass@outlook.office.com/webhook/TEST"
         assert!(MonitorConfig::validate_url("webhook", "https://").is_err());
         assert!(MonitorConfig::validate_url("webhook", "://").is_err());
         assert!(MonitorConfig::validate_url("webhook", "file:///tmp/hook").is_err());
+        assert!(MonitorConfig::validate_url("webhook", "https://:secret@example.com").is_err());
         assert!(MonitorConfig::validate_url("webhook", "https://bad..example.com").is_err());
     }
 
