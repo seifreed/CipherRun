@@ -1532,4 +1532,6 @@ The full locked workspace/all-features/all-targets LLVM run passes on `8be9d5a1`
 
 The full locked workspace/all-features/all-targets LLVM run passes on `6ddebd5a` and measures 92.499958% Rust line coverage (54,883/59,333), 18 more covered lines than `8be9d5a1`; 6,043/6,444 functions are covered. Project-wide 100% remains open; CI for this commit is pending.
 
+Database configuration tests now cover each missing PostgreSQL connection field, SQLite memory/relative/missing paths, stable defaults, missing/malformed/oversized config files, example config creation, and invalid connection limits. All 19 focused tests pass; targeted LLVM coverage for `src/db/config.rs` is 94.02% (173/184 lines). Project-wide 100% remains open.
+
 CT leaf parsing now tests too-short leaves, unsupported leaf and entry types, and a short precertificate; the successful X.509 fixture also verifies DNS SAN extraction while ignoring IP SANs. All 16 focused parser tests pass, and targeted LLVM coverage is 86.59% (155/179 lines); project-wide 100% remains open.

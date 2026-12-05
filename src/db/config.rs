@@ -376,6 +376,17 @@ mod tests {
         assert!(err.to_string().contains("SQLite path"));
     }
 
+    #[test]
+    fn test_sqlite_connection_string_rejects_missing_path() {
+        let mut config = DatabaseConfig::sqlite(PathBuf::from("unused.db"));
+        config.path = None;
+        let err = config
+            .connection_string()
+            .expect_err("missing SQLite path should fail");
+
+        assert!(err.to_string().contains("Missing SQLite path"));
+    }
+
     #[cfg(unix)]
     #[test]
     fn test_sqlite_connection_string_rejects_non_utf8_path() {
@@ -441,6 +452,64 @@ mod tests {
 
             assert!(err.to_string().contains(expected), "{case}");
         }
+    }
+
+    #[test]
+    fn test_postgres_connection_string_rejects_missing_fields() {
+        let base = DatabaseConfig::postgres(
+            "localhost".to_string(),
+            5432,
+            "testdb".to_string(),
+            "user".to_string(),
+            "pass".to_string(),
+        );
+        let mut missing_host = base.clone();
+        missing_host.host = None;
+        let mut missing_port = base.clone();
+        missing_port.port = None;
+        let mut missing_database = base.clone();
+        missing_database.database = None;
+        let mut missing_username = base.clone();
+        missing_username.username = None;
+        let mut missing_password = base;
+        missing_password.password = None;
+
+        for (config, expected) in [
+            (missing_host, "Missing PostgreSQL host"),
+            (missing_port, "Missing PostgreSQL port"),
+            (missing_database, "Missing database name"),
+            (missing_username, "Missing username"),
+            (missing_password, "Missing password"),
+        ] {
+            let error = config
+                .connection_string()
+                .expect_err("incomplete PostgreSQL config should fail");
+            assert!(error.to_string().contains(expected), "{expected}");
+        }
+    }
+
+    #[test]
+    fn sqlite_connection_strings_cover_memory_and_relative_paths() {
+        assert_eq!(
+            DatabaseConfig::sqlite(PathBuf::from(":memory:"))
+                .connection_string()
+                .unwrap(),
+            "sqlite::memory:"
+        );
+        assert_eq!(
+            DatabaseConfig::sqlite(PathBuf::from("relative.db"))
+                .connection_string()
+                .unwrap(),
+            "sqlite:relative.db"
+        );
+    }
+
+    #[test]
+    fn database_and_retention_defaults_are_stable() {
+        let database = DatabaseConfig::default();
+        assert_eq!(database.db_type, DatabaseType::Sqlite);
+        assert_eq!(database.path.as_deref(), Some(Path::new("cipherrun.db")));
+        assert_eq!(RetentionConfig::default().max_age_days, 365);
     }
 
     #[test]
@@ -526,6 +595,51 @@ max_age_days = -1
     }
 
     #[test]
+    fn test_create_example_config_writes_parseable_defaults() {
+        let dir = tempfile::tempdir().expect("test directory should be created");
+        let path = dir.path().join("example.toml");
+
+        DatabaseConfig::create_example_config(&path).expect("example config should be written");
+        let config = DatabaseConfig::from_file(&path).expect("example config should parse");
+
+        assert_eq!(config.database.db_type, DatabaseType::Postgres);
+        assert_eq!(config.database.max_connections, Some(10));
+        assert_eq!(
+            config
+                .retention
+                .expect("retention should be present")
+                .max_age_days,
+            365
+        );
+    }
+
+    #[test]
+    fn test_create_example_config_reports_write_failure() {
+        let dir = tempfile::tempdir().expect("test directory should be created");
+
+        let error = DatabaseConfig::create_example_config(dir.path())
+            .expect_err("writing a file over a directory should fail");
+
+        assert!(error.to_string().contains("Failed to write config"));
+    }
+
+    #[test]
+    fn test_config_validation_rejects_zero_max_connections() {
+        let (dir, path) = write_config(
+            "[database]\ntype = \"sqlite\"\npath = \"db.sqlite\"\nmax_connections = 0\n",
+        );
+        let error = DatabaseConfig::from_file(path)
+            .expect_err("zero maximum connections should fail validation");
+
+        assert!(
+            error
+                .to_string()
+                .contains("max_connections must be greater than 0")
+        );
+        drop(dir);
+    }
+
+    #[test]
     fn test_config_from_file_rejects_oversized_config_before_read() {
         let dir = tempfile::tempdir().expect("test assertion should succeed");
         let path = dir.path().join("db.toml");
@@ -535,5 +649,19 @@ max_age_days = -1
 
         let err = DatabaseConfig::from_file(&path).expect_err("oversized config should fail");
         assert!(err.to_string().contains("Database config file too large"));
+    }
+
+    #[test]
+    fn test_config_from_file_reports_missing_and_malformed_files() {
+        let dir = tempfile::tempdir().expect("test directory should be created");
+        let missing = dir.path().join("missing.toml");
+        let missing_error =
+            DatabaseConfig::from_file(missing).expect_err("missing configuration should fail");
+        assert!(missing_error.to_string().contains("Failed to read config"));
+
+        let (_dir, malformed) = write_config("[database\ntype = \"sqlite\"\n");
+        let parse_error = DatabaseConfig::from_file(malformed)
+            .expect_err("malformed TOML configuration should fail");
+        assert!(parse_error.to_string().contains("Failed to parse config"));
     }
 }
