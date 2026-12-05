@@ -2097,7 +2097,7 @@ mod tests {
         let addr = listener.local_addr().expect("local address should exist");
         let server = tokio::spawn(async move {
             let mut accepted = 0;
-            for _ in 0..6 {
+            for _ in 0..7 {
                 let Ok(Ok((socket, _))) =
                     tokio::time::timeout(Duration::from_secs(3), listener.accept()).await
                 else {
@@ -2137,12 +2137,18 @@ mod tests {
         assert!(!delegated.credential_observed);
         assert_eq!(delegated.status, "not_observed");
 
+        let selected_cipher = tester
+            .test_cipher_selection(&["ECDHE-RSA-AES128-GCM-SHA256"])
+            .await
+            .expect("a supported TLS 1.2 cipher should be negotiated");
+        assert_eq!(selected_cipher, "ECDHE-RSA-AES128-GCM-SHA256");
+
         let result = tester
             .test_multiple_certificates()
             .await
             .expect("successful handshakes should produce a certificate analysis");
 
-        assert_eq!(server.await.expect("test server should finish"), 6);
+        assert_eq!(server.await.expect("test server should finish"), 7);
         assert_eq!(result.certificates_count, 1);
         assert!(!result.virtual_hosts_detected);
         assert!(!result.sni_required);
