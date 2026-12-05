@@ -25,6 +25,7 @@ include = [
     "migrations/**/*.sql",
     "schemas/**/*",
     "fixtures/**/*.json",
+    "fixtures/certificates/revocation/*.der",
     "Cargo.toml",
     "CHANGELOG.md",
     "LICENSE",

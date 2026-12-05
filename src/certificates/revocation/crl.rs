@@ -266,6 +266,38 @@ mod tests {
         ]
     }
 
+    fn signed_crl(revoked: bool, expired: bool) -> (CertificateInfo, &'static [u8]) {
+        (
+            CertificateInfo {
+                der_bytes: include_bytes!("../../../fixtures/certificates/revocation/issuer.der")
+                    .to_vec(),
+                ..Default::default()
+            },
+            match (revoked, expired) {
+                (false, false) => {
+                    include_bytes!("../../../fixtures/certificates/revocation/good.der")
+                }
+                (true, false) => {
+                    include_bytes!("../../../fixtures/certificates/revocation/revoked.der")
+                }
+                (false, true) => {
+                    include_bytes!("../../../fixtures/certificates/revocation/expired.der")
+                }
+                (true, true) => unreachable!("no test fixture needed for both conditions"),
+            },
+        )
+    }
+
+    async fn serve_crl(crl: &[u8]) -> (ValidatedRevocationHttp, tokio::task::JoinHandle<()>) {
+        let mut response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            crl.len()
+        )
+        .into_bytes();
+        response.extend_from_slice(crl);
+        local_crl_responder(Some(response)).await
+    }
+
     fn crl_distribution_points_with_uri(uri: &[u8]) -> Vec<u8> {
         fn tlv(tag: u8, value: &[u8]) -> Vec<u8> {
             assert!(
@@ -581,6 +613,48 @@ mod tests {
                 .to_string()
                 .contains("CRL signature verification failed")
         );
+        responder.await.expect("responder task should finish");
+    }
+
+    #[tokio::test]
+    async fn check_crl_with_validated_http_returns_good_or_revoked_from_signed_list() {
+        let checker = RevocationChecker::new(false);
+        for (is_revoked, expected) in [
+            (false, RevocationStatus::Good),
+            (true, RevocationStatus::Revoked),
+        ] {
+            let (certificate, crl) = signed_crl(is_revoked, false);
+            let (validated, responder) = serve_crl(crl).await;
+            let status = checker
+                .check_crl_with_validated_http(
+                    &certificate,
+                    Some(&certificate),
+                    validated,
+                    Instant::now(),
+                )
+                .await
+                .expect("a current signed CRL should be accepted");
+            assert_eq!(status, expected);
+            responder.await.expect("responder task should finish");
+        }
+    }
+
+    #[tokio::test]
+    async fn check_crl_with_validated_http_rejects_expired_signed_list() {
+        let checker = RevocationChecker::new(false);
+        let (certificate, crl) = signed_crl(false, true);
+        let (validated, responder) = serve_crl(crl).await;
+
+        let error = checker
+            .check_crl_with_validated_http(
+                &certificate,
+                Some(&certificate),
+                validated,
+                Instant::now(),
+            )
+            .await
+            .expect_err("expired CRL should not be trusted");
+        assert!(error.to_string().contains("CRL has expired"));
         responder.await.expect("responder task should finish");
     }
 
