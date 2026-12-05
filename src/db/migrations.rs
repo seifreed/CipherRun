@@ -9,7 +9,14 @@ use std::time::Instant;
 
 /// Run database migrations
 pub async fn run_migrations(pool: &DatabasePool) -> crate::Result<()> {
-    run_migrations_from(pool, Path::new("migrations")).await
+    run_migrations_from(pool, migrations_path(pool)).await
+}
+
+fn migrations_path(pool: &DatabasePool) -> &'static Path {
+    match pool {
+        DatabasePool::Postgres(_) => Path::new("migrations/postgres"),
+        DatabasePool::Sqlite(_) => Path::new("migrations"),
+    }
 }
 
 async fn run_migrations_from(pool: &DatabasePool, migrations_path: &Path) -> crate::Result<()> {
@@ -184,7 +191,7 @@ async fn run_sqlite_migrations_manual(
 
 /// Revert last migration
 pub async fn revert_migration(pool: &DatabasePool) -> crate::Result<()> {
-    let migrations_path = Path::new("migrations");
+    let migrations_path = migrations_path(pool);
 
     match pool {
         DatabasePool::Postgres(pg_pool) => {
@@ -324,6 +331,60 @@ mod tests {
         DatabasePool::new(&config)
             .await
             .expect("test assertion should succeed")
+    }
+
+    #[cfg(feature = "db-postgres")]
+    #[tokio::test]
+    async fn postgres_migrations_apply_and_report_invalid_sql() {
+        use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+        use std::str::FromStr;
+
+        let Ok(url) = std::env::var("CIPHERRUN_TEST_POSTGRES_URL") else {
+            return;
+        };
+        let admin = PgPoolOptions::new()
+            .connect(&url)
+            .await
+            .expect("test PostgreSQL should accept connections");
+        let schema = format!("cipherrun_migrations_{}", uuid::Uuid::new_v4().simple());
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
+            .execute(&admin)
+            .await
+            .expect("isolated migration schema should be created");
+        let options = PgConnectOptions::from_str(&url)
+            .expect("test PostgreSQL URL should be valid")
+            .options([("search_path", schema.as_str())]);
+        let pool = PgPoolOptions::new()
+            .connect_with(options)
+            .await
+            .expect("isolated schema should accept connections");
+        let database = DatabasePool::Postgres(pool.clone());
+
+        let result = async {
+            run_migrations(&database).await?;
+            revert_migration(&database).await?;
+
+            let invalid = tempfile::tempdir().expect("migration directory should be created");
+            fs::write(
+                invalid.path().join("20991231_001_invalid.sql"),
+                "CREATE TABL;",
+            )
+            .expect("invalid migration should be written");
+            let error = run_migrations_from(&database, invalid.path())
+                .await
+                .expect_err("invalid PostgreSQL SQL should fail");
+            assert!(error.to_string().contains("PostgreSQL migration failed"));
+            Ok::<(), crate::TlsError>(())
+        }
+        .await;
+
+        pool.close().await;
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+            .execute(&admin)
+            .await
+            .expect("isolated migration schema should be removed");
+        admin.close().await;
+        result.expect("PostgreSQL migration paths should be exercised");
     }
 
     #[tokio::test]
