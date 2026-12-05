@@ -1469,3 +1469,5 @@ Baseline SCSV parsing also verifies a reported read length cannot exceed its sup
 OCSP validity now has an end-to-end regression test using a trusted, signed response whose `nextUpdate` expired in 2020; the expected result is `Error`, never `Good`. The fixture contains certificates and a response only, with no private key. Focused and full-workspace validation are pending. Project-wide 100% remains open.
 
 A second signed OCSP fixture verifies a valid `unknown` certificate status remains `Unknown`, distinct from a missing certificate status. Focused and full-workspace validation are pending. Project-wide 100% remains open.
+
+Alert-manager configuration now has a local test that initializes every enabled channel without sending alerts or contacting external services; email is included when its feature is enabled. Focused and full-workspace validation are pending. Project-wide 100% remains open.

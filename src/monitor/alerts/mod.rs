@@ -1160,6 +1160,50 @@ mod tests {
         assert_eq!(manager.channel_count(), 0);
     }
 
+    #[tokio::test]
+    async fn alert_manager_from_config_initializes_enabled_channels() {
+        let mut config = MonitorConfig::default();
+        config.monitor.alerts.slack = Some(crate::monitor::config::SlackConfig {
+            enabled: true,
+            webhook_url: "https://hooks.slack.com/services/test".to_string(),
+        });
+        config.monitor.alerts.teams = Some(crate::monitor::config::TeamsConfig {
+            enabled: true,
+            webhook_url: "https://example.webhook.office.com/test".to_string(),
+        });
+        config.monitor.alerts.pagerduty = Some(crate::monitor::config::PagerDutyConfig {
+            enabled: true,
+            integration_key: "test-integration-key".to_string(),
+        });
+        config.monitor.alerts.webhook = Some(crate::monitor::config::WebhookConfig {
+            enabled: true,
+            url: "https://alerts.example.com/events".to_string(),
+            headers: HashMap::new(),
+        });
+        #[cfg(feature = "email")]
+        {
+            config.monitor.alerts.email = Some(crate::monitor::config::EmailConfig {
+                enabled: true,
+                smtp_server: "smtp.example.com".to_string(),
+                smtp_port: 587,
+                from_address: "alerts@example.com".to_string(),
+                to_addresses: vec!["ops@example.com".to_string()],
+                username: "test-user".to_string(),
+                password: "test-password".to_string(),
+                use_tls: true,
+            });
+        }
+
+        let manager = AlertManager::from_config(&config)
+            .await
+            .expect("valid enabled channels should initialize without network access");
+
+        assert_eq!(
+            manager.channel_count(),
+            4 + usize::from(cfg!(feature = "email"))
+        );
+    }
+
     #[test]
     fn test_alert_manager_rejects_invalid_dedup_windows() {
         assert!(AlertManager::new(0).is_err());
