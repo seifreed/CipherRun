@@ -284,6 +284,20 @@ mod tests {
     }
 
     #[test]
+    fn test_format_time_phrase_covers_unit_and_plural_variants() {
+        for (years, months, days, expired, expected) in [
+            (2, 0, 0, false, "expires in 2 years"),
+            (1, 1, 0, false, "expires in 1 year and 1 month"),
+            (2, 1, 0, true, "expired 2 years and 1 month ago"),
+            (0, 1, 0, false, "expires in 1 month"),
+            (0, 1, 1, false, "expires in 1 month and 1 day"),
+            (0, 0, 2, true, "expired 2 days ago"),
+        ] {
+            assert_eq!(format_time_phrase(years, months, days, expired), expected);
+        }
+    }
+
+    #[test]
     fn test_format_expiry_countdown_parses_openssl_asn1_time_output() {
         let not_after = openssl::asn1::Asn1Time::days_from_now(30)
             .expect("test ASN.1 time should be constructible")

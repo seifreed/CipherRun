@@ -1443,3 +1443,5 @@ Fingerprint-phase coverage now also verifies that an explicitly requested JARM p
 CRL failure diagnostics now have a JSON-level test for the stable event name, normalized error code, and duration. The focused test, Clippy, and formatting pass; full-workspace coverage and CI validation of the 92.18% gate are pending. Project-wide 100% remains open.
 
 TLS_FALLBACK_SCSV now also tests a peer that closes after receiving the baseline ClientHello; the verdict stays inconclusive and the structured baseline event is asserted. The focused test and formatting pass; full-workspace coverage is pending. Project-wide 100% remains open.
+
+Certificate expiry phrase tests now exercise singular and plural year/month/day combinations for future and expired certificates. The focused test and formatting pass; full-workspace coverage is pending. Project-wide 100% remains open.
