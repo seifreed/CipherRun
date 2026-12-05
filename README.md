@@ -1439,3 +1439,5 @@ Linux CI run `47524168443` measured 92.1923187111% Rust workspace line coverage 
 TLS_FALLBACK_SCSV now has a loopback test for a peer that accepts the baseline but closes without a probe response; the scanner returns an inconclusive result and emits the corresponding event. The focused test passes and the test is included in Linux CI run `47524168443` above. Project-wide 100% remains open.
 
 Fingerprint-phase coverage now also verifies that an explicitly requested JARM probe with no resolved target addresses is reported as a non-fatal phase outcome and does not store a fingerprint. The focused test passes and is included in Linux CI run `47524168443` above. Project-wide 100% remains open.
+
+CRL failure diagnostics now have a JSON-level test for the stable event name, normalized error code, and duration. The focused test, Clippy, and formatting pass; full-workspace coverage and CI validation of the 92.18% gate are pending. Project-wide 100% remains open.

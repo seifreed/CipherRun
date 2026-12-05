@@ -278,6 +278,59 @@ impl RevocationResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{
+        io::Write,
+        sync::{Arc, Mutex},
+    };
+
+    #[derive(Clone)]
+    struct LogBuffer(Arc<Mutex<Vec<u8>>>);
+
+    struct LogWriter(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for LogWriter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .map_err(|_| std::io::Error::other("log buffer lock poisoned"))?
+                .extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogBuffer {
+        type Writer = LogWriter;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            LogWriter(Arc::clone(&self.0))
+        }
+    }
+
+    #[test]
+    fn test_log_crl_failed_emits_structured_debug_event() {
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(LogBuffer(Arc::clone(&output)))
+            .finish();
+        let error = crate::error::TlsError::Other("fixture error".to_string());
+
+        tracing::subscriber::with_default(subscriber, || log_crl_failed(&error, 12));
+
+        let logs = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        let event: serde_json::Value = serde_json::from_str(logs.trim()).unwrap();
+        assert_eq!(
+            event["fields"]["event_name"],
+            "certificate.revocation.crl.failed"
+        );
+        assert_eq!(event["fields"]["error_code"], error.observability_code());
+        assert_eq!(event["fields"]["duration_ms"], 12);
+    }
 
     fn revocation_result(
         status: RevocationStatus,
