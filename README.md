@@ -1507,3 +1507,5 @@ Email alerts now test building a multipart message with multiple recipients. The
 Client CA parsing now covers three malformed length boundaries: an oversized handshake body, an oversized signature-algorithm list, and a truncated CA-list length. The focused test passes, and LLVM confirms each failure branch; full-workspace coverage and CI measurement are pending. Project-wide 100% remains open.
 
 Database persistence now has a regression test that forces a child-row insert failure and verifies the partially created scan is rolled back. The focused test and targeted LLVM run pass; full-workspace coverage and CI measurement for this advancement are pending. Project-wide 100% remains open.
+
+Linux CI run `47550068557` on `805c8946` passed the full workflow and measured 92.358384% Rust workspace line coverage (54,799/59,333), with 6,035/6,444 functions covered. The enforced coverage floor is raised from 92.23% to 92.35%, below the measured result. The full local locked, all-features/all-targets LLVM run also passed 4,657 library tests plus enabled integration and benchmark targets at 92.349957% (54,794/59,333). Project-wide 100% remains open.
