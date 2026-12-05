@@ -495,6 +495,18 @@ mod tests {
     }
 
     #[test]
+    fn test_database_from_file_rejects_invalid_json() {
+        let directory = tempfile::tempdir().expect("temporary directory should be created");
+        let path = directory.path().join("ja3s.json");
+        std::fs::write(&path, "{").expect("invalid JSON fixture should be written");
+
+        let error = Ja3sDatabase::from_file(&path)
+            .expect_err("malformed JA3S database JSON should be rejected");
+
+        assert!(error.to_string().contains("Failed to parse JA3S database"));
+    }
+
+    #[test]
     fn test_version_name() {
         let mut fp = Ja3sFingerprint {
             ja3s_string: String::new(),
@@ -582,5 +594,108 @@ mod tests {
 
         assert!(detection.detected);
         assert_eq!(detection.lb_type, Some("AWS ELB/ALB".to_string()));
+    }
+
+    #[test]
+    fn test_empty_database_accessors_and_unknown_version_and_cipher() {
+        let database = Ja3sDatabase::empty();
+        assert_eq!(database.signature_count(), 0);
+        assert!(database.all_signatures().is_empty());
+        assert!(database.match_fingerprint("missing").is_none());
+
+        let fingerprint = Ja3sFingerprint {
+            ja3s_string: String::new(),
+            ja3s_hash: String::new(),
+            ssl_version: 0x1234,
+            cipher: 0xffff,
+            extensions: vec![65_535],
+        };
+        assert_eq!(fingerprint.version_name(), "Unknown (0x1234)");
+        assert!(fingerprint.cipher_name().starts_with("Unknown (0xFFFF)"));
+        assert_eq!(fingerprint.extension_names(), ["unknown_65535"]);
+    }
+
+    #[test]
+    fn test_cdn_detection_recognizes_fastly_cloudfront_and_generic_headers() {
+        let fingerprint = Ja3sFingerprint {
+            ja3s_string: String::new(),
+            ja3s_hash: String::new(),
+            ssl_version: 0x0304,
+            cipher: 0x1301,
+            extensions: Vec::new(),
+        };
+        let headers = HashMap::from([
+            ("X-Fastly-Request-ID".to_string(), "fastly-id".to_string()),
+            ("X-Cache".to_string(), "Hit from cloudfront".to_string()),
+            ("X-CDN".to_string(), "edge".to_string()),
+            ("X-Akamai-Request-ID".to_string(), "akamai-id".to_string()),
+        ]);
+
+        let detection = CdnDetection::from_ja3s_and_headers(&fingerprint, None, &headers);
+
+        assert!(detection.is_cdn);
+        assert_eq!(detection.cdn_provider.as_deref(), Some("Akamai"));
+        assert_eq!(detection.confidence, 1.0);
+        assert!(
+            detection
+                .indicators
+                .contains(&"Generic CDN header detected".to_string())
+        );
+        assert!(
+            detection
+                .indicators
+                .contains(&"Header: X-Fastly-Request-ID".to_string())
+        );
+        assert!(
+            detection
+                .indicators
+                .contains(&"Header: X-Cache".to_string())
+        );
+    }
+
+    #[test]
+    fn test_load_balancer_detection_recognizes_vendor_and_sticky_cookie_headers() {
+        let headers = HashMap::from([
+            ("X-Haproxy-Server-State".to_string(), "UP".to_string()),
+            ("X-Upstream-Addr".to_string(), "10.0.0.1".to_string()),
+            ("Set-Cookie".to_string(), "route=backend-1".to_string()),
+            ("Location".to_string(), "/route/login".to_string()),
+        ]);
+
+        let detection = LoadBalancerInfo::from_ja3s_and_headers(None, &headers);
+
+        assert!(detection.detected);
+        assert_eq!(detection.lb_type.as_deref(), Some("HAProxy"));
+        assert!(detection.sticky_sessions);
+        assert!(
+            detection
+                .indicators
+                .iter()
+                .any(|indicator| indicator.contains("HAProxy"))
+        );
+        assert!(
+            detection
+                .indicators
+                .iter()
+                .any(|indicator| indicator.contains("nginx"))
+        );
+        assert!(
+            !detection
+                .indicators
+                .iter()
+                .any(|indicator| indicator.contains("Location"))
+        );
+    }
+
+    #[test]
+    fn test_server_type_display_covers_all_classifications() {
+        let cases = [
+            (ServerType::ApplicationServer, "Application Server"),
+            (ServerType::ReverseProxy, "Reverse Proxy"),
+            (ServerType::Unknown, "Unknown"),
+        ];
+        for (server_type, expected) in cases {
+            assert_eq!(server_type.to_string(), expected);
+        }
     }
 }
