@@ -701,6 +701,27 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn tls_listener_reports_its_bound_address() {
+        use axum::serve::Listener;
+
+        let directory = tempfile::tempdir().expect("test directory should be created");
+        let (cert_path, key_path, _) = write_test_tls_pair(directory.path(), "listener-address");
+        let acceptor = TlsAcceptor::from(Arc::new(
+            load_api_tls_config(&cert_path, &key_path, None)
+                .expect("test TLS configuration should load"),
+        ));
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("TLS listener fixture should bind");
+        let expected = listener
+            .local_addr()
+            .expect("TLS listener fixture should have an address");
+        let tls_listener = TlsListener { listener, acceptor };
+
+        assert_eq!(tls_listener.local_addr().unwrap(), expected);
+    }
+
     #[test]
     fn listener_accept_backoff_is_exponential_and_capped() {
         assert_eq!(
@@ -987,6 +1008,34 @@ mod tests {
         let server = ApiServer::new(config).expect("test assertion should succeed");
         let _router = server.router().expect("router should build");
         // Just verify it builds without panicking
+    }
+
+    #[cfg(feature = "swagger")]
+    #[tokio::test]
+    async fn configured_swagger_routes_serve_the_openapi_document() {
+        let config = ApiConfig {
+            enable_swagger: true,
+            ..Default::default()
+        };
+        let server = ApiServer::new(config).expect("server should build");
+        let app = server.swagger_routes().with_state(server.state());
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/docs/openapi.json")
+                    .body(Body::empty())
+                    .expect("OpenAPI request should build"),
+            )
+            .await
+            .expect("OpenAPI request should complete");
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("OpenAPI response body should be readable");
+        let document: serde_json::Value =
+            serde_json::from_slice(&body).expect("OpenAPI response should be JSON");
+        assert!(document["openapi"].is_string());
     }
 
     #[tokio::test]
