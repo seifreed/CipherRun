@@ -157,20 +157,20 @@ impl DatabaseConfig {
 
                 // SQLx expects a proper SQLite connection string
                 let path_str = path.to_str_checked()?;
-                if path_str == ":memory:" {
-                    // For :memory:, use as-is
-                    Ok(format!("sqlite:{}", path_str))
-                } else if path_str.starts_with("/") {
-                    // For absolute UNIX paths, use sqlite:// (two slashes) since path starts with /
-                    Ok(format!("sqlite://{}", path_str))
-                } else if cfg!(windows) && path_str.as_bytes().get(1).is_some_and(|b| *b == b':') {
-                    // For Windows absolute paths (e.g., C:\...), use sqlite:/// (three slashes)
-                    Ok(format!("sqlite:///{}", path_str))
-                } else {
-                    // For relative paths, use sqlite: (single slash prefix)
-                    Ok(format!("sqlite:{}", path_str))
-                }
+                Ok(Self::sqlite_connection_string(path_str, cfg!(windows)))
             }
+        }
+    }
+
+    fn sqlite_connection_string(path: &str, windows: bool) -> String {
+        if path == ":memory:" {
+            format!("sqlite:{}", path)
+        } else if path.starts_with('/') {
+            format!("sqlite://{}", path)
+        } else if windows && path.as_bytes().get(1).is_some_and(|b| *b == b':') {
+            format!("sqlite:///{}", path)
+        } else {
+            format!("sqlite:{}", path)
         }
     }
 
@@ -361,6 +361,43 @@ mod tests {
             .connection_string()
             .expect("test assertion should succeed");
         assert!(conn_str.contains("sqlite:"));
+    }
+
+    #[test]
+    fn sqlite_connection_string_formats_windows_absolute_paths() {
+        assert_eq!(
+            DatabaseConfig::sqlite_connection_string(r"C:\cache.db", true),
+            "sqlite:///C:\\cache.db"
+        );
+        assert_eq!(
+            DatabaseConfig::sqlite_connection_string(r"C:\cache.db", false),
+            r"sqlite:C:\cache.db"
+        );
+    }
+
+    #[test]
+    fn empty_postgres_password_does_not_emit_embedded_password_warning() {
+        let output = CapturedOutput(Arc::new(Mutex::new(Vec::new())));
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_writer(output.clone())
+            .finish();
+        let config = DatabaseConfig::postgres(
+            "localhost".to_string(),
+            5432,
+            "testdb".to_string(),
+            "user".to_string(),
+            String::new(),
+        );
+
+        tracing::subscriber::with_default(subscriber, || {
+            config
+                .connection_string()
+                .expect("empty password should still build a connection string")
+        });
+        let logs = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
+        assert!(!logs.contains("database.config.password_in_connection_string"));
     }
 
     #[test]
