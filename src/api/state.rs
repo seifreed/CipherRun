@@ -1075,7 +1075,7 @@ mod tests {
                 event["fields"]["event_name"] == "api_server.background_tasks.shutdown"
                     && event["fields"]["outcome"] == "complete"
             })
-            .unwrap();
+            .unwrap_or_else(|| panic!("missing completed shutdown event: {output}"));
         assert_eq!(successful_summary["fields"]["task_count"], 0);
         assert_eq!(successful_summary["fields"]["task_failures"], 0);
         assert!(
@@ -1252,6 +1252,21 @@ mod tests {
         ));
     }
 
+    #[test]
+    #[cfg(unix)]
+    fn webhook_secret_loader_reports_read_errors_for_directories() {
+        let directory = tempfile::tempdir().unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let error = load_webhook_signing_secret(directory.path())
+            .expect_err("a directory is not a webhook signing secret");
+
+        assert!(
+            matches!(error, crate::TlsError::FileSystemError { .. }),
+            "{error}"
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn webhook_secret_loader_rejects_group_or_world_readable_files() {
@@ -1296,6 +1311,32 @@ mod tests {
         );
         let job_id = state.job_queue.enqueue(job).await.unwrap();
         assert!(storage_path.join(format!("{job_id}.json")).is_file());
+    }
+
+    #[test]
+    fn app_state_reports_job_storage_initialization_failures() {
+        let directory = tempfile::tempdir().unwrap();
+        let file_path = directory.path().join("not-a-directory");
+        std::fs::write(&file_path, b"file").unwrap();
+        let error = match AppState::new(ApiConfig {
+            job_storage_dir: Some(file_path),
+            ..ApiConfig::default()
+        }) {
+            Ok(_) => panic!("a regular file cannot be used as job storage directory"),
+            Err(error) => error,
+        };
+
+        assert!(matches!(error, crate::TlsError::IoError { .. }), "{error}");
+    }
+
+    #[tokio::test]
+    async fn app_state_subscribes_to_scan_progress() {
+        let state = AppState::new(ApiConfig::default()).unwrap();
+
+        assert!(matches!(
+            state.subscribe_progress().try_recv(),
+            Err(broadcast::error::TryRecvError::Empty)
+        ));
     }
 
     #[test]
