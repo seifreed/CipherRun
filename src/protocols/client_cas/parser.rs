@@ -264,11 +264,7 @@ impl ClientCAsTester {
             });
         }
         let len_end = value_start + len_len;
-        let len_bytes =
-            data.get(value_start..len_end)
-                .ok_or_else(|| crate::TlsError::ParseError {
-                    message: "CertificateRequest DN value length truncated".to_string(),
-                })?;
+        let len_bytes = &data[value_start..len_end];
 
         let mut len = 0usize;
         for byte in len_bytes {

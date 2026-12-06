@@ -855,6 +855,16 @@ mod tests {
                 .contains("signature algorithms length exceeds message")
         );
 
+        let truncated_signature_algorithms = [13, 0, 0, 5, 4, 0, 0, 0, 0];
+        let error = tester
+            .parse_ca_list(&truncated_signature_algorithms)
+            .expect_err("truncated signature algorithm length should fail");
+        assert!(
+            error
+                .to_string()
+                .contains("truncated before signature algorithms")
+        );
+
         let truncated_ca_list_length = [13, 0, 0, 5, 1, 1, 0, 0, 0];
         let error = tester
             .parse_ca_list(&truncated_ca_list_length)
