@@ -164,52 +164,43 @@ impl ScanJob {
             }
 
             let elapsed = u64::try_from(elapsed_signed).unwrap_or_default();
-
-            // Use checked arithmetic to prevent overflow
-            // elapsed * 100 could overflow for very large values (unreachable in practice)
-            let total_estimated = match elapsed
-                .checked_mul(100)
-                .and_then(|e| e.checked_div(progress as u64))
-            {
-                Some(val) => val,
-                None => {
-                    // Overflow would only occur with elapsed > 584 years, but handle gracefully
-                    tracing::debug!(
-                        event_name = "job.eta.unavailable",
-                        reason = "calculation_overflow",
-                        "Job ETA calculation skipped"
-                    );
-                    return;
-                }
-            };
-
-            let remaining = total_estimated.saturating_sub(elapsed);
-            let Ok(remaining_seconds) = i64::try_from(remaining) else {
-                tracing::debug!(
-                    event_name = "job.eta.unavailable",
-                    reason = "duration_out_of_range",
-                    "Job ETA calculation skipped"
-                );
-                return;
-            };
-            let Some(remaining_duration) = chrono::Duration::try_seconds(remaining_seconds) else {
-                tracing::debug!(
-                    event_name = "job.eta.unavailable",
-                    reason = "duration_out_of_range",
-                    "Job ETA calculation skipped"
-                );
-                return;
-            };
-            let Some(estimated_completion) = Utc::now().checked_add_signed(remaining_duration)
-            else {
-                #[rustfmt::skip]
-                tracing::debug!(event_name = "job.eta.unavailable", reason = "completion_time_out_of_range", "Job ETA calculation skipped");
-                return;
-            };
-
-            self.eta_seconds = Some(remaining);
-            self.estimated_completion = Some(estimated_completion);
+            self.update_eta_from_elapsed(elapsed, progress);
         }
+    }
+
+    fn update_eta_from_elapsed(&mut self, elapsed: u64, progress: u8) {
+        // Checked arithmetic keeps this helper safe for persisted or future elapsed-time sources.
+        let total_estimated = match elapsed
+            .checked_mul(100)
+            .and_then(|e| e.checked_div(progress as u64))
+        {
+            Some(val) => val,
+            None => {
+                #[rustfmt::skip]
+                tracing::debug!(event_name = "job.eta.unavailable", reason = "calculation_overflow", "Job ETA calculation skipped");
+                return;
+            }
+        };
+
+        let remaining = total_estimated.saturating_sub(elapsed);
+        let Ok(remaining_seconds) = i64::try_from(remaining) else {
+            #[rustfmt::skip]
+            tracing::debug!(event_name = "job.eta.unavailable", reason = "duration_out_of_range", "Job ETA calculation skipped");
+            return;
+        };
+        let Some(remaining_duration) = chrono::Duration::try_seconds(remaining_seconds) else {
+            #[rustfmt::skip]
+            tracing::debug!(event_name = "job.eta.unavailable", reason = "duration_out_of_range", "Job ETA calculation skipped");
+            return;
+        };
+        let Some(estimated_completion) = Utc::now().checked_add_signed(remaining_duration) else {
+            #[rustfmt::skip]
+            tracing::debug!(event_name = "job.eta.unavailable", reason = "completion_time_out_of_range", "Job ETA calculation skipped");
+            return;
+        };
+
+        self.eta_seconds = Some(remaining);
+        self.estimated_completion = Some(estimated_completion);
     }
 
     /// Mark as started
@@ -1366,6 +1357,37 @@ mod tests {
             events[2]["fields"]["reason"],
             "completion_time_out_of_range"
         );
+    }
+
+    #[test]
+    fn eta_calculation_overflow_and_duration_limits_are_observable() {
+        let output = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .with_writer(CapturedOutput(output.clone()))
+            .finish();
+
+        tracing::subscriber::with_default(subscriber, || {
+            for elapsed in [u64::MAX, (i64::MAX as u64 / 99) + 1, 100_000_000_000_000] {
+                let mut job =
+                    ScanJob::new("example.com:443".to_string(), ScanOptions::default(), None);
+                job.update_eta_from_elapsed(elapsed, 1);
+                assert!(job.eta_seconds.is_none());
+                assert!(job.estimated_completion.is_none());
+            }
+        });
+
+        let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        let events = output
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(events.len(), 3, "{output}");
+        assert_eq!(events[0]["fields"]["reason"], "calculation_overflow");
+        assert_eq!(events[1]["fields"]["reason"], "duration_out_of_range");
+        assert_eq!(events[2]["fields"]["reason"], "duration_out_of_range");
     }
 
     #[tokio::test]
