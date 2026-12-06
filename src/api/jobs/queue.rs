@@ -688,6 +688,40 @@ mod tests {
     use crate::api::jobs::{FileJobStorage, JobStorage};
     use std::io::Write;
 
+    struct RecoveryFixtureStorage {
+        jobs: Vec<ScanJob>,
+        saved: std::sync::Mutex<Vec<ScanJob>>,
+        deleted: std::sync::Mutex<Vec<String>>,
+        fail_save: bool,
+        fail_delete: bool,
+    }
+
+    impl JobStorage for RecoveryFixtureStorage {
+        fn save_job(&self, job: &ScanJob) -> Result<()> {
+            if self.fail_save {
+                return Err(crate::TlsError::Other("fixture save failure".to_string()));
+            }
+            self.saved.lock().unwrap().push(job.clone());
+            Ok(())
+        }
+
+        fn load_job(&self, _id: &str) -> Result<Option<ScanJob>> {
+            Ok(None)
+        }
+
+        fn load_all_jobs(&self) -> Result<Vec<ScanJob>> {
+            Ok(self.jobs.clone())
+        }
+
+        fn delete_job(&self, id: &str) -> Result<()> {
+            if self.fail_delete {
+                return Err(crate::TlsError::Other("fixture delete failure".to_string()));
+            }
+            self.deleted.lock().unwrap().push(id.to_string());
+            Ok(())
+        }
+    }
+
     struct DefaultMethodsQueue;
 
     #[async_trait::async_trait]
@@ -1052,6 +1086,112 @@ mod tests {
         second.mark_started();
         let storage = Arc::new(FixtureStorage(vec![first, second]));
         assert!(InMemoryJobQueue::with_options(1, Some(storage), None).is_err());
+    }
+
+    #[tokio::test]
+    async fn persisted_queue_prunes_expired_jobs_and_recovers_active_jobs() {
+        let mut expired = ScanJob::new(
+            "expired.example:443".to_string(),
+            ScanOptions::default(),
+            None,
+        );
+        let expired_id = expired.id.clone();
+        expired.mark_failed("expired fixture");
+        expired.completed_at = Some(Utc::now() - chrono::Duration::seconds(61));
+
+        let mut running = ScanJob::new(
+            "running.example:443".to_string(),
+            ScanOptions::default(),
+            None,
+        );
+        let running_id = running.id.clone();
+        running.mark_started();
+
+        let queued = ScanJob::new(
+            "queued.example:443".to_string(),
+            ScanOptions::default(),
+            None,
+        );
+        let queued_id = queued.id.clone();
+        let mut recent_terminal = ScanJob::new(
+            "recent-terminal.example:443".to_string(),
+            ScanOptions::default(),
+            None,
+        );
+        let recent_terminal_id = recent_terminal.id.clone();
+        recent_terminal.mark_failed("recent fixture");
+        recent_terminal.completed_at = Some(Utc::now());
+        let storage = Arc::new(RecoveryFixtureStorage {
+            jobs: vec![expired, running, queued, recent_terminal],
+            saved: std::sync::Mutex::new(Vec::new()),
+            deleted: std::sync::Mutex::new(Vec::new()),
+            fail_save: false,
+            fail_delete: false,
+        });
+
+        let queue = InMemoryJobQueue::with_options(
+            2,
+            Some(storage.clone()),
+            Some(chrono::Duration::seconds(60)),
+        )
+        .expect("queue should recover persisted jobs");
+
+        assert_eq!(*storage.deleted.lock().unwrap(), vec![expired_id.clone()]);
+        let saved = storage.saved.lock().unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].id, running_id);
+        assert_eq!(saved[0].status, ScanStatus::Queued);
+        drop(saved);
+
+        assert!(queue.get_job(&expired_id).await.unwrap().is_none());
+        assert_eq!(
+            queue.get_job(&running_id).await.unwrap().unwrap().status,
+            ScanStatus::Queued
+        );
+        assert_eq!(queue.queue_length().await.unwrap(), 2);
+        assert!(queue.get_job(&queued_id).await.unwrap().is_some());
+        assert!(queue.get_job(&recent_terminal_id).await.unwrap().is_some());
+    }
+
+    #[test]
+    fn persisted_queue_propagates_recovery_storage_failures() {
+        let mut expired = ScanJob::new(
+            "expired.example:443".to_string(),
+            ScanOptions::default(),
+            None,
+        );
+        expired.mark_failed("expired fixture");
+        expired.completed_at = Some(Utc::now() - chrono::Duration::seconds(61));
+        let delete_failure = Arc::new(RecoveryFixtureStorage {
+            jobs: vec![expired],
+            saved: std::sync::Mutex::new(Vec::new()),
+            deleted: std::sync::Mutex::new(Vec::new()),
+            fail_save: false,
+            fail_delete: true,
+        });
+        assert!(
+            InMemoryJobQueue::with_options(
+                1,
+                Some(delete_failure),
+                Some(chrono::Duration::seconds(60)),
+            )
+            .is_err()
+        );
+
+        let mut running = ScanJob::new(
+            "running.example:443".to_string(),
+            ScanOptions::default(),
+            None,
+        );
+        running.mark_started();
+        let save_failure = Arc::new(RecoveryFixtureStorage {
+            jobs: vec![running],
+            saved: std::sync::Mutex::new(Vec::new()),
+            deleted: std::sync::Mutex::new(Vec::new()),
+            fail_save: true,
+            fail_delete: false,
+        });
+        assert!(InMemoryJobQueue::with_options(1, Some(save_failure), None).is_err());
     }
 
     #[tokio::test]
