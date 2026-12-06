@@ -498,6 +498,117 @@ async fn test_beast_open_tcp_with_rejected_legacy_probes_is_not_inconclusive() {
 }
 
 #[tokio::test]
+async fn test_beast_detects_cbc_on_a_local_tls10_server() {
+    use openssl::asn1::Asn1Time;
+    use openssl::bn::BigNum;
+    use openssl::hash::MessageDigest;
+    use openssl::pkey::PKey;
+    use openssl::rsa::Rsa;
+    use openssl::ssl::{SslAcceptor, SslMethod, SslVersion};
+    use openssl::x509::{X509Builder, X509NameBuilder};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    use std::time::Duration;
+
+    let key = PKey::from_rsa(Rsa::generate(2048).expect("test RSA key should generate"))
+        .expect("test key should build");
+    let mut name = X509NameBuilder::new().expect("test certificate name should build");
+    name.append_entry_by_text("CN", "localhost")
+        .expect("common name should be set");
+    let name = name.build();
+    let mut certificate = X509Builder::new().expect("test certificate should build");
+    certificate
+        .set_version(2)
+        .expect("certificate version should be set");
+    let serial = BigNum::from_u32(1)
+        .expect("serial should build")
+        .to_asn1_integer()
+        .expect("serial should convert");
+    certificate
+        .set_serial_number(&serial)
+        .expect("serial should be set");
+    certificate
+        .set_subject_name(&name)
+        .expect("subject should be set");
+    certificate
+        .set_issuer_name(&name)
+        .expect("issuer should be set");
+    certificate
+        .set_pubkey(&key)
+        .expect("public key should be set");
+    certificate
+        .set_not_before(&Asn1Time::days_from_now(0).expect("start time should build"))
+        .expect("start time should be set");
+    certificate
+        .set_not_after(&Asn1Time::days_from_now(1).expect("end time should build"))
+        .expect("end time should be set");
+    certificate
+        .sign(&key, MessageDigest::sha256())
+        .expect("certificate should be signed");
+
+    let mut acceptor = SslAcceptor::mozilla_intermediate(SslMethod::tls())
+        .expect("test TLS acceptor should build");
+    acceptor
+        .set_private_key(&key)
+        .expect("test server key should be set");
+    acceptor
+        .set_certificate(&certificate.build())
+        .expect("test certificate should be set");
+    acceptor
+        .set_cipher_list("AES128-SHA:@SECLEVEL=0")
+        .expect("CBC cipher should be enabled");
+    acceptor
+        .set_min_proto_version(Some(SslVersion::TLS1))
+        .expect("TLS 1.0 minimum should be set");
+    acceptor
+        .set_max_proto_version(Some(SslVersion::TLS1))
+        .expect("TLS 1.0 maximum should be set");
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("local listener should bind");
+    listener
+        .set_nonblocking(true)
+        .expect("listener should be nonblocking");
+    let addr = listener.local_addr().expect("local address should exist");
+    let target = Target::with_ips("localhost".to_string(), addr.port(), vec![addr.ip()])
+        .expect("loopback target should be valid");
+    let accepting = Arc::new(AtomicBool::new(true));
+    let server_accepting = accepting.clone();
+    let acceptor = acceptor.build();
+    let server = std::thread::spawn(move || {
+        while server_accepting.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                    let _ = acceptor.accept(stream);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let result = super::VulnerabilityScanner::new(target)
+        .test_beast()
+        .await
+        .expect("local TLS 1.0 BEAST scan should complete");
+
+    accepting.store(false, Ordering::Relaxed);
+    server.join().expect("local TLS server should stop");
+    assert!(
+        result.vulnerable,
+        "TLS 1.0 CBC should be detected: {result:?}"
+    );
+    assert!(
+        !result.inconclusive,
+        "CBC evidence should be conclusive: {result:?}"
+    );
+}
+
+#[tokio::test]
 async fn test_inactive_target_does_not_trigger_other_vulnerability_verdicts() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
