@@ -648,6 +648,26 @@ mod tests {
         assert_eq!(status, MalformedHandshakeStatus::Inconclusive);
     }
 
+    #[tokio::test]
+    async fn malformed_handshake_probe_connection_failure_is_inconclusive() {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test listener should bind");
+        let addr = listener.local_addr().expect("listener address");
+        drop(listener);
+        let tester = WinshockTester::new(
+            Target::with_ips("localhost".to_string(), addr.port(), vec![addr.ip()])
+                .expect("loopback target should be valid"),
+        );
+
+        let status = tester
+            .test_malformed_handshake()
+            .await
+            .expect("connection failure should remain inconclusive");
+
+        assert_eq!(status, MalformedHandshakeStatus::Inconclusive);
+    }
+
     #[cfg_attr(windows, ignore = "TCP reset semantics differ on Windows")]
     #[tokio::test]
     async fn test_winshock_read_complete_tls_record_handles_fragmented_response() {
