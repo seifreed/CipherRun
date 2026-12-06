@@ -243,7 +243,9 @@ impl ReversePtrLookup {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hickory_resolver::config::{ConnectionConfig, NameServerConfig, ResolverConfig};
+    use hickory_resolver::config::{
+        ConnectionConfig, NameServerConfig, ResolverConfig, ResolverOpts,
+    };
     use hickory_resolver::net::runtime::TokioRuntimeProvider;
     use hickory_resolver::proto::op::Message;
     use hickory_resolver::proto::rr::{Name, Record, RecordType, rdata};
@@ -330,6 +332,38 @@ mod tests {
         TokioResolver::builder_with_config(config, TokioRuntimeProvider::default())
             .build()
             .expect("local DNS resolver should build")
+    }
+
+    async fn resolver_with_closed_nameserver() -> TokioResolver {
+        let socket = tokio::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .expect("test DNS socket should bind");
+        let address = socket
+            .local_addr()
+            .expect("test DNS socket should have an address");
+        drop(socket);
+
+        let SocketAddr::V4(address) = address else {
+            unreachable!("test DNS server uses IPv4");
+        };
+        let mut udp = ConnectionConfig::udp();
+        udp.port = address.port();
+        let config = ResolverConfig::from_parts(
+            None,
+            Vec::new(),
+            vec![NameServerConfig::new(
+                IpAddr::V4(*address.ip()),
+                false,
+                vec![udp],
+            )],
+        );
+        let mut options = ResolverOpts::default();
+        options.timeout = std::time::Duration::from_millis(10);
+        options.attempts = 1;
+        TokioResolver::builder_with_config(config, TokioRuntimeProvider::default())
+            .with_options(options)
+            .build()
+            .expect("resolver with closed local nameserver should build")
     }
 
     #[test]
@@ -646,6 +680,29 @@ mod tests {
             .await
             .expect("non-matching forward IPv6 address should be rejected")
         );
+    }
+
+    #[tokio::test]
+    async fn closed_nameserver_errors_are_mapped_for_ptr_and_forward_lookups() {
+        let resolver = resolver_with_closed_nameserver().await;
+        let ipv4: IpAddr = "192.0.2.1".parse().expect("valid IPv4 address");
+        let ipv6: IpAddr = "2001:db8::1".parse().expect("valid IPv6 address");
+
+        assert!(matches!(
+            ReversePtrLookup::lookup_ptr_with_resolver(&resolver, &ipv4).await,
+            Err(TlsError::DnsResolutionFailed { .. })
+        ));
+        for ip in [ipv4, ipv6] {
+            assert!(matches!(
+                ReversePtrLookup::validate_ptr_forward_match_with_resolver(
+                    &ip,
+                    "ptr.example.com",
+                    &resolver
+                )
+                .await,
+                Err(TlsError::DnsResolutionFailed { .. })
+            ));
+        }
     }
 
     #[tokio::test]
