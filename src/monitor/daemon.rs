@@ -1777,6 +1777,14 @@ mod tests {
         .await
         .expect("disabled expiry alerts should tolerate an invalid date");
         MonitorDaemon::check_expiry_warnings(
+            "expired-disabled.example:443",
+            &test_certificate((Utc::now() - chrono::Duration::minutes(5)).to_rfc3339()),
+            &no_thresholds,
+            &alert_manager,
+        )
+        .await
+        .expect("disabled expiry alerts should not alert for expired certificates");
+        MonitorDaemon::check_expiry_warnings(
             "outside.example:443",
             &test_certificate((Utc::now() + chrono::Duration::days(45)).to_rfc3339()),
             &date_threshold,
