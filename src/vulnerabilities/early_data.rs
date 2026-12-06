@@ -661,6 +661,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn replay_test_reports_inconclusive_when_tls13_cannot_be_checked() {
+        crate::utils::insecure_tls::ensure_ring_provider();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        let target = localhost_target(addr.port());
+
+        let result = EarlyDataTester::new(&target)
+            .test_replay_attack()
+            .await
+            .expect("an unavailable TLS 1.3 endpoint should produce a result");
+
+        assert!(!result.tested);
+        assert!(!result.vulnerable);
+        assert!(result.inconclusive);
+        assert!(result.details.contains("TLS 1.3 support inconclusive"));
+    }
+
+    #[tokio::test]
     async fn test_warm_up_session_reports_connection_refusal() {
         crate::utils::insecure_tls::ensure_ring_provider();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
