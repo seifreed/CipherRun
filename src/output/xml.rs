@@ -661,6 +661,19 @@ mod tests {
             generate_xml_report(&results).expect("revocation without stapling should serialize");
         assert!(xml.contains("<status>Unknown</status>"));
         assert!(!xml.contains("<ocsp_stapling_details>"));
+
+        results
+            .certificate_chain
+            .as_mut()
+            .expect("certificate analysis should be present")
+            .chain
+            .certificates
+            .clear();
+        let xml =
+            generate_xml_report(&results).expect("an empty certificate chain should serialize");
+        assert!(xml.contains("<certificate>"));
+        assert!(xml.contains("<valid>false</valid>"));
+        assert!(!xml.contains("<subject>"));
     }
 
     #[test]
