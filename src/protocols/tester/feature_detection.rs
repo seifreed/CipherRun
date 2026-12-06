@@ -552,6 +552,21 @@ mod tests {
             ProtocolTester::server_hello_payload_len(&not_server_hello),
             None
         );
+
+        let truncated_length = [
+            CONTENT_TYPE_HANDSHAKE,
+            0,
+            0,
+            0,
+            3,
+            HANDSHAKE_TYPE_SERVER_HELLO,
+            0,
+            0,
+        ];
+        assert_eq!(
+            ProtocolTester::server_hello_payload_len(&truncated_length),
+            None
+        );
     }
 
     #[tokio::test]
@@ -875,6 +890,12 @@ mod tests {
 
     #[tokio::test]
     async fn fetch_server_hello_addr_treats_alert_and_connect_errors_as_unknown() {
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(std::io::sink)
+            .finish();
+        let _default_subscriber = tracing::subscriber::set_default(subscriber);
+
         let (alert_addr, alert_server) = local_server(tls_record(21, &[2, 40])).await;
         let alert_target = crate::utils::network::Target::with_ips(
             "localhost".to_string(),
