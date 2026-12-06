@@ -201,10 +201,7 @@ pub(super) fn read_policy_with_metadata(
     let (name, description, created_at, enabled, rules_content) =
         parse_policy_file_content(fallback_id, &content)?;
 
-    let modified = metadata.modified().map_err(|_| {
-        ApiError::internal_with_diagnostic("read_policy_modified_time", "filesystem_error")
-    })?;
-    let updated_at: chrono::DateTime<Utc> = modified.into();
+    let updated_at = policy_updated_at(metadata.modified())?;
 
     Ok((
         name,
@@ -214,6 +211,14 @@ pub(super) fn read_policy_with_metadata(
         rules_content,
         updated_at,
     ))
+}
+
+fn policy_updated_at(
+    modified: std::io::Result<std::time::SystemTime>,
+) -> Result<chrono::DateTime<Utc>, ApiError> {
+    modified.map(Into::into).map_err(|_| {
+        ApiError::internal_with_diagnostic("read_policy_modified_time", "filesystem_error")
+    })
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -736,6 +741,15 @@ mod tests {
                     .contains(temp_dir.path().to_str().unwrap())
             );
         }
+    }
+
+    #[test]
+    fn policy_updated_at_hides_filesystem_error_details() {
+        let error = policy_updated_at(Err(std::io::Error::other("private filesystem detail")))
+            .expect_err("unavailable modification time should be sanitized");
+
+        assert!(matches!(error, ApiError::Internal(_)));
+        assert!(!error.to_string().contains("private filesystem detail"));
     }
 
     #[test]
