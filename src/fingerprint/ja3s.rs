@@ -167,22 +167,22 @@ impl Ja3sDatabase {
     /// Load database from JSON file
     pub fn from_file(path: &std::path::Path) -> Result<Self> {
         let contents = super::read_signature_database(path)?;
-        let signatures: HashMap<String, Ja3sSignature> =
-            serde_json::from_str(&contents).map_err(|e| TlsError::ParseError {
-                message: format!("Failed to parse JA3S database: {}", e),
-            })?;
+        let signatures = Self::parse_signatures(&contents)?;
         Self::from_signatures(signatures)
     }
 
     /// Load default database from embedded JSON
     pub fn load_default() -> Result<Self> {
         let json = include_str!("../../data/ja3s_signatures.json");
-        let signatures: HashMap<String, Ja3sSignature> =
-            serde_json::from_str(json).map_err(|e| TlsError::ParseError {
-                message: format!("Failed to parse JA3S database: {}", e),
-            })?;
+        let signatures = Self::parse_signatures(json)?;
 
         Self::from_signatures(signatures)
+    }
+
+    fn parse_signatures(json: &str) -> Result<HashMap<String, Ja3sSignature>> {
+        serde_json::from_str(json).map_err(|error| TlsError::ParseError {
+            message: format!("Failed to parse JA3S database: {error}"),
+        })
     }
 
     fn from_signatures(signatures: HashMap<String, Ja3sSignature>) -> Result<Self> {
@@ -504,6 +504,13 @@ mod tests {
             .expect_err("malformed JA3S database JSON should be rejected");
 
         assert!(error.to_string().contains("Failed to parse JA3S database"));
+    }
+
+    #[test]
+    fn test_database_loads_embedded_default_signatures() {
+        let database = Ja3sDatabase::load_default().expect("embedded JA3S data should load");
+
+        assert!(database.signature_count() > 0);
     }
 
     #[test]
