@@ -358,12 +358,8 @@ fn is_io_error_retriable(error: &std::io::Error) -> bool {
             // This typically occurs when too many concurrent connections saturate the network stack
             // It's retriable with backoff to allow the system to recover
             if msg.contains("network is down") || msg.contains("os error 50") {
-                tracing::debug!(
-                    event_name = "retry.error.classified",
-                    reason_code = "network_down",
-                    outcome = "retryable",
-                    "Transient network error classified for retry"
-                );
+                #[rustfmt::skip]
+                tracing::debug!(event_name = "retry.error.classified", reason_code = "network_down", outcome = "retryable", "Transient network error classified for retry");
                 return true;
             }
 
