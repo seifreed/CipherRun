@@ -1974,6 +1974,18 @@ mod tests {
     }
 
     #[test]
+    fn delegated_credential_roles_use_distinct_rfc_contexts() {
+        assert_eq!(
+            DelegatedCredentialRole::Server.context(),
+            b"TLS, server delegated credentials"
+        );
+        assert_eq!(
+            DelegatedCredentialRole::Client.context(),
+            b"TLS, client delegated credentials"
+        );
+    }
+
+    #[test]
     fn test_cipher_order_enforcement_serde_roundtrip() {
         let analysis = CipherOrderEnforcementAnalysis {
             server_enforces_order: true,
