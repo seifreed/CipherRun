@@ -1,5 +1,10 @@
 use super::*;
 
+#[test]
+fn fallback_dns_resolver_builds_without_system_configuration() {
+    build_fallback_resolver().expect("fallback DNS resolver should build");
+}
+
 async fn spawn_self_signed_tls_server(max_accepts: usize) -> SocketAddr {
     crate::utils::insecure_tls::ensure_ring_provider();
     let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])

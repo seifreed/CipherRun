@@ -180,14 +180,17 @@ const FALLBACK_DNS_SERVERS: [IpAddr; 2] = [
 /// carries no name servers, so every lookup fails with "no connections
 /// available".
 pub fn build_system_resolver() -> Result<TokioResolver> {
-    if let Ok(builder) = TokioResolver::builder_tokio() {
-        return builder.build().map_err(|e| {
+    match TokioResolver::builder_tokio() {
+        Ok(builder) => builder.build().map_err(|e| {
             TlsError::Other(format!(
                 "failed to build DNS resolver from system configuration: {e}"
             ))
-        });
+        }),
+        Err(_) => build_fallback_resolver(),
     }
+}
 
+fn build_fallback_resolver() -> Result<TokioResolver> {
     let name_servers = FALLBACK_DNS_SERVERS
         .iter()
         .map(|ip| {
