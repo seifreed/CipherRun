@@ -354,10 +354,8 @@ fn parse_server_hello(data: &[u8], _probe: &JarmProbe) -> Result<String> {
         return Ok("|||".to_string());
     }
 
-    // ServerHello length
-    let Some(server_hello_length) = read_u16_at(data, 3) else {
-        return Ok("|||".to_string());
-    };
+    // The ServerHello type check at byte 5 guarantees bytes 3..5 are present.
+    let server_hello_length = u16::from_be_bytes([data[3], data[4]]);
     let server_hello_length = server_hello_length as usize;
 
     // Too short
@@ -366,32 +364,16 @@ fn parse_server_hello(data: &[u8], _probe: &JarmProbe) -> Result<String> {
     }
 
     // Session ID length
-    let Some(counter) = read_u8_at(data, 43) else {
-        return Ok("|||".to_string());
-    };
-    let counter = counter as usize;
-    let Some(cipher_offset) = counter.checked_add(44) else {
-        return Ok("|||".to_string());
-    };
-
-    let Some(cipher_end) = cipher_offset.checked_add(2) else {
-        return Ok("|||".to_string());
-    };
+    // The session ID length is one byte, so these offsets cannot overflow usize.
+    let counter = data[43] as usize;
+    let cipher_offset = counter + 44;
+    let cipher_end = cipher_offset + 2;
     if data.len() < cipher_end {
         return Ok("|||".to_string());
     }
 
-    // Extract cipher
-    let Some(server_cipher) = slice_range(data, cipher_offset, 2) else {
-        return Ok("|||".to_string());
-    };
-    let server_cipher = hex::encode(server_cipher);
-
-    // Extract version
-    let Some(server_version) = slice_range(data, 9, 2) else {
-        return Ok("|||".to_string());
-    };
-    let server_version = hex::encode(server_version);
+    let server_cipher = hex::encode(&data[cipher_offset..cipher_end]);
+    let server_version = hex::encode(&data[9..11]);
 
     // Extract extensions
     let server_ext = extract_extension_info(data, counter, server_hello_length)?;
@@ -443,9 +425,8 @@ fn extract_extension_info(
     // If the high byte looks like a Certificate handshake type (0x0b) AND the claimed
     // extension length exceeds available data, the server likely sent no extensions
     // and the next handshake record follows immediately.
-    let Some(ecnt_start) = offset.checked_add(49) else {
-        return Ok("|".to_string());
-    };
+    // `ext_len_end` is exactly offset + 49, already checked and bounded above.
+    let ecnt_start = ext_len_end;
     if read_u8_at(data, ext_len_offset) == Some(0x0b)
         && ecnt_start.saturating_add(potential_ext_len as usize) > data.len()
     {
@@ -460,14 +441,8 @@ fn extract_extension_info(
     // and the `emax` computation below (ecnt_start + elen) already gates the
     // extension-iteration loop against the declared extension length.
     let _ = server_hello_length;
-    if ecnt_start > data.len() {
-        return Ok("|".to_string());
-    }
-
     // Check for malformed responses
-    let Some(malformed_offset) = offset.checked_add(50) else {
-        return Ok("|".to_string());
-    };
+    let malformed_offset = ecnt_start + 1;
     if slice_range(data, malformed_offset, 3) == Some(&[0x0e, 0xac, 0x0b]) {
         return Ok("|".to_string());
     }
@@ -498,20 +473,9 @@ fn extract_extension_info(
     // Improved bounds checking in extension iteration
     while ecnt < emax && ecnt + 4 <= data.len() {
         // Extension type (2 bytes)
-        let Some(ext_type) =
-            slice_range(data, ecnt, 2).and_then(|bytes| <[u8; 2]>::try_from(bytes).ok())
-        else {
-            return Err(TlsError::ParseError {
-                message: format!("Truncated JARM extension type at offset {}", ecnt),
-            });
-        };
-
-        // Extension length (2 bytes)
-        let Some(ext_len) = read_u16_at(data, ecnt + 2) else {
-            return Err(TlsError::ParseError {
-                message: format!("Truncated JARM extension length at offset {}", ecnt),
-            });
-        };
+        // The loop requires four bytes to remain before reading this header.
+        let ext_type = [data[ecnt], data[ecnt + 1]];
+        let ext_len = u16::from_be_bytes([data[ecnt + 2], data[ecnt + 3]]);
         let ext_len = ext_len as usize;
 
         // Check bounds for extension value
@@ -530,12 +494,7 @@ fn extract_extension_info(
         if ext_len == 0 {
             evals.push(Vec::new());
         } else {
-            let Some(value) = slice_range(data, ecnt + 4, ext_len) else {
-                return Err(TlsError::ParseError {
-                    message: format!("Truncated JARM extension value at offset {}", ecnt),
-                });
-            };
-            evals.push(value.to_vec());
+            evals.push(data[ecnt + 4..next_cnt].to_vec());
         }
         ecnt = next_cnt;
     }
