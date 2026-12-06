@@ -56,20 +56,37 @@ impl ProtocolTester {
     }
 
     async fn detect_session_resumption_all_ips(&self) -> (Option<bool>, Option<bool>) {
-        let mut caching = ProbeAggregate::default();
-        let mut tickets = ProbeAggregate::default();
-
-        for addr in self.target.socket_addrs() {
-            let Ok(target) = crate::utils::network::Target::with_ips(
+        let targets = self.target.socket_addrs().into_iter().map(|addr| {
+            crate::utils::network::Target::with_ips(
                 self.target.hostname.clone(),
                 self.target.port,
                 vec![addr.ip()],
-            ) else {
+            )
+        });
+        Self::aggregate_session_resumption_probes(targets, |target| async move {
+            self.session_resumption_tester(target).quick_probe().await
+        })
+        .await
+    }
+
+    async fn aggregate_session_resumption_probes<I, F, Fut>(
+        targets: I,
+        mut probe: F,
+    ) -> (Option<bool>, Option<bool>)
+    where
+        I: IntoIterator<Item = crate::Result<crate::utils::network::Target>>,
+        F: FnMut(crate::utils::network::Target) -> Fut,
+        Fut: std::future::Future<Output = (Option<bool>, Option<bool>)>,
+    {
+        let mut caching = ProbeAggregate::default();
+        let mut tickets = ProbeAggregate::default();
+
+        for target in targets {
+            let Ok(target) = target else {
                 continue;
             };
 
-            let (probe_caching, probe_tickets) =
-                self.session_resumption_tester(target).quick_probe().await;
+            let (probe_caching, probe_tickets) = probe(target).await;
             caching.record(probe_caching);
             tickets.record(probe_tickets);
 
@@ -311,6 +328,30 @@ mod tests {
         payload.extend_from_slice(&[0; 32]);
         payload.extend_from_slice(&[0, 0x13, 0x01, 0]);
         tls_record(CONTENT_TYPE_HANDSHAKE, &payload)
+    }
+
+    #[tokio::test]
+    async fn session_resumption_aggregation_stops_after_both_modes_are_supported() {
+        let target = crate::utils::network::Target::with_ips(
+            "localhost".to_string(),
+            443,
+            vec!["127.0.0.1".parse().unwrap()],
+        )
+        .unwrap();
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let probe_calls = calls.clone();
+
+        let result = ProtocolTester::aggregate_session_resumption_probes(
+            [Ok(target.clone()), Ok(target)],
+            move |_| {
+                probe_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                std::future::ready((Some(true), Some(true)))
+            },
+        )
+        .await;
+
+        assert_eq!(result, (Some(true), Some(true)));
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     async fn local_server(response: Vec<u8>) -> (SocketAddr, tokio::task::JoinHandle<()>) {
