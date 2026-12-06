@@ -304,20 +304,8 @@ fn log_mass_scan_summary(
             "Mass scan completed"
         );
     } else {
-        warn!(
-            event_name = "mass_scan.completed",
-            operation = "scan_targets",
-            source_type,
-            parallel,
-            total_targets,
-            successful_targets,
-            failed_targets,
-            duration_ms,
-            error_type = "partial_scan",
-            error_code = "target_scan_failed",
-            outcome = "partial_failure",
-            "Mass scan completed with target failures"
-        );
+        #[rustfmt::skip]
+        warn!(event_name = "mass_scan.completed", operation = "scan_targets", source_type, parallel, total_targets, successful_targets, failed_targets, duration_ms, error_type = "partial_scan", error_code = "target_scan_failed", outcome = "partial_failure", "Mass scan completed with target failures");
     }
 }
 

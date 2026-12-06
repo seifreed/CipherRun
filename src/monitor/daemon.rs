@@ -387,15 +387,8 @@ impl MonitorDaemon {
         let target = match fetcher.parse_target(&identifier).await {
             Ok(t) => t,
             Err(e) => {
-                tracing::error!(
-                    event_name = "monitor.target_validation.failed",
-                    error_type = "target_validation",
-                    error_code = e.observability_code(),
-                    duration_ms =
-                        u64::try_from(scan_started.elapsed().as_millis()).unwrap_or(u64::MAX),
-                    outcome = "failed",
-                    "Monitoring target validation failed"
-                );
+                #[rustfmt::skip]
+                tracing::error!(event_name = "monitor.target_validation.failed", error_type = "target_validation", error_code = e.observability_code(), duration_ms = u64::try_from(scan_started.elapsed().as_millis()).unwrap_or(u64::MAX), outcome = "failed", "Monitoring target validation failed");
 
                 let alert = Alert::scan_failure(
                     identifier.clone(),
