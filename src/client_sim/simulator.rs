@@ -591,10 +591,44 @@ mod tests {
     }
 
     #[test]
+    fn test_simulation_summaries_use_fallbacks_for_missing_details() {
+        let success = ClientSimulationResult {
+            client_name: "Client".to_string(),
+            client_id: "client".to_string(),
+            success: true,
+            protocol: None,
+            cipher: None,
+            error: None,
+            handshake_time_ms: None,
+            alpn: None,
+            key_exchange: None,
+            forward_secrecy: false,
+            certificate_type: None,
+        };
+        let failure = ClientSimulationResult {
+            success: false,
+            ..success.clone()
+        };
+
+        assert!(success.is_success());
+        assert!(!failure.is_success());
+        assert_eq!(success.summary(), "Client - ✓  / Unknown");
+        assert_eq!(failure.summary(), "Client - ✗ Connection failed");
+    }
+
+    #[test]
     fn test_format_cipher_suite_known_tls13() {
         let name =
             ClientSimulator::format_cipher_suite(rustls::CipherSuite::TLS13_AES_128_GCM_SHA256);
         assert_eq!(name, "TLS_AES_128_GCM_SHA256");
+    }
+
+    #[test]
+    fn test_format_cipher_suite_tls13_chacha20() {
+        let name = ClientSimulator::format_cipher_suite(
+            rustls::CipherSuite::TLS13_CHACHA20_POLY1305_SHA256,
+        );
+        assert_eq!(name, "TLS_CHACHA20_POLY1305_SHA256");
     }
 
     #[test]
@@ -632,8 +666,11 @@ mod tests {
 
     #[test]
     fn test_starttls_hostname_prefers_override() {
-        let simulator = sample_simulator().with_starttls_hostname(Some("xmpp.example.com".into()));
+        let simulator = sample_simulator()
+            .with_starttls_hostname(Some("xmpp.example.com".into()))
+            .with_starttls_server_mode(true);
         assert_eq!(simulator.starttls_hostname(), "xmpp.example.com");
+        assert!(simulator.starttls_server_mode);
     }
 
     #[test]
@@ -686,6 +723,45 @@ mod tests {
         let config = simulator.build_client_config(&profile).unwrap();
 
         assert!(config.enable_sni);
+    }
+
+    #[test]
+    fn test_parse_highest_protocol_accepts_defaults_and_all_hex_versions() {
+        assert_eq!(ClientSimulator::parse_highest_protocol(None).unwrap(), None);
+        assert_eq!(
+            ClientSimulator::parse_highest_protocol(Some("  ")).unwrap(),
+            None
+        );
+
+        for (value, protocol) in [
+            ("0x0002", Protocol::SSLv2),
+            ("0x0300", Protocol::SSLv3),
+            ("0x0301", Protocol::TLS10),
+            ("0x0302", Protocol::TLS11),
+            ("0x0303", Protocol::TLS12),
+            ("0x0304", Protocol::TLS13),
+        ] {
+            assert_eq!(
+                ClientSimulator::parse_highest_protocol(Some(value)).unwrap(),
+                Some(protocol)
+            );
+        }
+
+        assert!(ClientSimulator::parse_highest_protocol(Some("0xzzzz")).is_err());
+        assert!(ClientSimulator::parse_highest_protocol(Some("0x1234")).is_err());
+        assert!(ClientSimulator::parse_highest_protocol(Some("tls-unknown")).is_err());
+    }
+
+    #[test]
+    fn test_build_client_config_rejects_quic_profiles() {
+        let simulator = sample_simulator();
+        let profile = sample_profile(Some("quic"));
+
+        let err = simulator
+            .build_client_config(&profile)
+            .expect_err("QUIC profiles cannot use the TLS simulation handshake");
+
+        assert!(err.to_string().contains("QUIC"));
     }
 
     #[test]
