@@ -354,14 +354,17 @@ mod tests {
             .without_time()
             .with_writer(output.clone())
             .finish();
+        let checker = CaaChecker::new("example.com".to_string());
         tracing::subscriber::with_default(subscriber, || {
-            log_caa_check_failure(
-                &TlsError::HttpError {
-                    status: 0,
-                    details: "private resolver detail".to_string(),
-                },
-                42,
-            );
+            let error = checker
+                .check_with(|| {
+                    Err(TlsError::HttpError {
+                        status: 0,
+                        details: "private resolver detail".to_string(),
+                    })
+                })
+                .expect_err("query failure should be propagated");
+            assert!(error.to_string().contains("private resolver detail"));
         });
 
         let output = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
@@ -374,7 +377,7 @@ mod tests {
         assert_eq!(event["fields"]["operation"], "query_caa_records");
         assert_eq!(event["fields"]["error_type"], "dns_lookup");
         assert_eq!(event["fields"]["error_code"], "http_error");
-        assert_eq!(event["fields"]["duration_ms"], 42);
+        assert!(event["fields"]["duration_ms"].is_number());
         assert!(!output.contains("private resolver detail"));
     }
 
@@ -564,6 +567,30 @@ mod tests {
             .parse_dig_caa_output(output)
             .expect_err("short CAA output should fail");
         assert!(err.to_string().contains("missing tag"));
+    }
+
+    #[test]
+    fn test_caa_parsers_reject_invalid_encoding_and_missing_record_fields() {
+        for (record, expected) in [
+            ("", "missing flags"),
+            ("invalid issue ca.example", "invalid flags"),
+            ("0", "missing tag"),
+            ("0 issue", "missing value"),
+        ] {
+            let error = CaaChecker::parse_caa_record_fields(record)
+                .expect_err("incomplete CAA record should be rejected");
+            assert!(error.to_string().contains(expected));
+        }
+
+        let checker = CaaChecker::new("example.com".to_string());
+        assert!(checker.parse_dig_caa_output(&[0xff]).is_err());
+        assert!(checker.parse_host_caa_output(&[0xff]).is_err());
+        assert!(
+            checker
+                .parse_host_caa_output(b"example.com has A record 192.0.2.1")
+                .expect("non-CAA host output should be ignored")
+                .is_empty()
+        );
     }
 
     #[test]
