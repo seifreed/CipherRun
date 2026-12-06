@@ -642,14 +642,22 @@ mod tests {
         assert_eq!(tester.retry_config.unwrap().max_retries, 0);
     }
 
-    async fn spawn_tls_server(max_accepts: usize) -> (SocketAddr, std::path::PathBuf) {
+    async fn spawn_tls_server(
+        max_accepts: usize,
+        tls12_only: bool,
+    ) -> (SocketAddr, std::path::PathBuf) {
         let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
         let cert_der = cert.cert.der().clone();
         let key_der = rustls::pki_types::PrivateKeyDer::Pkcs8(
             rustls::pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()),
         );
 
-        let config = rustls::ServerConfig::builder()
+        let builder = if tls12_only {
+            rustls::ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS12])
+        } else {
+            rustls::ServerConfig::builder()
+        };
+        let config = builder
             .with_no_client_auth()
             .with_single_cert(vec![cert_der], key_der)
             .unwrap();
@@ -696,7 +704,7 @@ mod tests {
     #[tokio::test]
     async fn test_session_resumption_against_local_tls() {
         crate::utils::insecure_tls::ensure_ring_provider();
-        let (addr, cert_path) = spawn_tls_server(40).await;
+        let (addr, cert_path) = spawn_tls_server(40, false).await;
 
         let target = Target::with_ips(
             "localhost".to_string(),
@@ -730,7 +738,7 @@ mod tests {
     #[tokio::test]
     async fn test_quick_probe_against_local_tls_reports_a_reachable_verdict() {
         crate::utils::insecure_tls::ensure_ring_provider();
-        let (addr, cert_path) = spawn_tls_server(2).await;
+        let (addr, cert_path) = spawn_tls_server(2, false).await;
         let target = Target::with_ips(
             "localhost".to_string(),
             addr.port(),
@@ -799,6 +807,27 @@ mod tests {
         assert!(result.inconclusive);
         assert!(result.session_id_reuse.inconclusive);
         assert!(result.session_ticket.inconclusive);
+    }
+
+    #[tokio::test]
+    async fn test_session_id_probe_exercises_tls12_reuse_attempts() {
+        crate::utils::insecure_tls::ensure_ring_provider();
+        let (addr, cert_path) = spawn_tls_server(10, true).await;
+        let target = Target::with_ips(
+            "localhost".to_string(),
+            addr.port(),
+            vec![IpAddr::from([127, 0, 0, 1])],
+        )
+        .unwrap();
+
+        let result = SessionResumptionTester::new(target)
+            .test_session_id_reuse()
+            .await
+            .expect("TLS 1.2 session ID probe should complete");
+
+        let _ = std::fs::remove_file(cert_path);
+        assert!(result.session_id_length.unwrap_or_default() > 0);
+        assert_eq!(result.connections_tested, 5);
     }
 
     #[tokio::test]
