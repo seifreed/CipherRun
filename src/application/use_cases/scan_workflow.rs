@@ -166,16 +166,10 @@ impl ScanWorkflow {
 
         let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         match &result {
-            Ok(_) => tracing::info!(
-                event_name = "scan.workflow.finished",
-                operation = "scan_workflow",
-                compliance_requested,
-                policy_requested,
-                persistence_requested,
-                duration_ms,
-                outcome = "success",
-                "Scan workflow finished"
-            ),
+            Ok(_) => {
+                #[rustfmt::skip]
+                tracing::info!(event_name = "scan.workflow.finished", operation = "scan_workflow", compliance_requested, policy_requested, persistence_requested, duration_ms, outcome = "success", "Scan workflow finished");
+            }
             Err(error)
                 if matches!(
                     error.observability_code(),
@@ -185,18 +179,10 @@ impl ScanWorkflow {
                 #[rustfmt::skip]
                 tracing::warn!(event_name = "scan.workflow.failed", operation = "scan_workflow", compliance_requested, policy_requested, persistence_requested, duration_ms, error_type = "TlsError", error_code = error.observability_code(), outcome = "failed", "Scan workflow failed");
             }
-            Err(error) => tracing::error!(
-                event_name = "scan.workflow.failed",
-                operation = "scan_workflow",
-                compliance_requested,
-                policy_requested,
-                persistence_requested,
-                duration_ms,
-                error_type = "TlsError",
-                error_code = error.observability_code(),
-                outcome = "failed",
-                "Scan workflow failed"
-            ),
+            Err(error) => {
+                #[rustfmt::skip]
+                tracing::error!(event_name = "scan.workflow.failed", operation = "scan_workflow", compliance_requested, policy_requested, persistence_requested, duration_ms, error_type = "TlsError", error_code = error.observability_code(), outcome = "failed", "Scan workflow failed");
+            }
         }
         result
     }
@@ -238,6 +224,17 @@ mod tests {
             Err(crate::TlsError::InvalidInput {
                 message: "invalid test target".to_string(),
             })
+        }
+    }
+
+    struct UnexpectedFailingScanner;
+
+    #[async_trait]
+    impl ScannerPort for UnexpectedFailingScanner {
+        async fn scan(&self, _request: ScanRequest) -> Result<ScanResults> {
+            Err(crate::TlsError::Other(
+                "sensitive scanner detail".to_string(),
+            ))
         }
     }
 
@@ -316,6 +313,61 @@ mod tests {
         assert!(!report.has_compliance_report());
         assert!(!report.has_policy_result());
         assert!(!report.has_stored_scan());
+    }
+
+    #[tokio::test]
+    async fn execute_logs_unexpected_failure_at_error_level_without_raw_details() {
+        use std::io::Write;
+        use std::sync::Mutex;
+        use tracing::instrument::WithSubscriber;
+        use tracing_subscriber::fmt::MakeWriter;
+
+        #[derive(Clone)]
+        struct Output(Arc<Mutex<Vec<u8>>>);
+        struct Writer(Arc<Mutex<Vec<u8>>>);
+
+        impl Write for Writer {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        impl<'a> MakeWriter<'a> for Output {
+            type Writer = Writer;
+
+            fn make_writer(&'a self) -> Self::Writer {
+                Writer(self.0.clone())
+            }
+        }
+
+        let output = Output(Arc::new(Mutex::new(Vec::new())));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .without_time()
+            .with_writer(output.clone())
+            .finish();
+        let services = make_services(Arc::new(UnexpectedFailingScanner));
+
+        assert!(
+            ScanWorkflow::execute(default_input(), &services)
+                .with_subscriber(tracing::Dispatch::new(subscriber))
+                .await
+                .is_err()
+        );
+
+        let output = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
+        let event: serde_json::Value = serde_json::from_str(output.trim()).unwrap();
+        assert_eq!(event["level"], "ERROR");
+        assert_eq!(event["fields"]["event_name"], "scan.workflow.failed");
+        assert_eq!(event["fields"]["error_type"], "TlsError");
+        assert_eq!(event["fields"]["error_code"], "other");
+        assert_eq!(event["fields"]["outcome"], "failed");
+        assert!(!output.contains("sensitive scanner detail"));
     }
 
     #[tokio::test]
