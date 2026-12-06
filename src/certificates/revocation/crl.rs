@@ -406,10 +406,18 @@ mod tests {
             .with_max_level(tracing::Level::TRACE)
             .with_writer(output.clone())
             .finish();
+        let cases = [
+            (RevocationStatus::Good, 17, "good", "DEBUG"),
+            (RevocationStatus::Revoked, 23, "revoked", "WARN"),
+            (RevocationStatus::Unknown, 29, "unknown", "DEBUG"),
+            (RevocationStatus::Error, 31, "error", "DEBUG"),
+            (RevocationStatus::NotChecked, 37, "not_checked", "DEBUG"),
+        ];
 
         tracing::subscriber::with_default(subscriber, || {
-            log_crl_completed(RevocationStatus::Good, 17);
-            log_crl_completed(RevocationStatus::Revoked, 23);
+            for (status, duration_ms, _, _) in cases {
+                log_crl_completed(status, duration_ms);
+            }
         });
 
         let output = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
@@ -417,17 +425,16 @@ mod tests {
             .lines()
             .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
             .collect::<Vec<_>>();
-        assert_eq!(events.len(), 2);
-        assert_eq!(events[0]["level"], "DEBUG");
-        assert_eq!(
-            events[0]["fields"]["event_name"],
-            "certificate.revocation.crl.completed"
-        );
-        assert_eq!(events[0]["fields"]["outcome"], "good");
-        assert_eq!(events[0]["fields"]["duration_ms"], 17);
-        assert_eq!(events[1]["level"], "WARN");
-        assert_eq!(events[1]["fields"]["outcome"], "revoked");
-        assert_eq!(events[1]["fields"]["duration_ms"], 23);
+        assert_eq!(events.len(), cases.len());
+        for (event, (_, duration_ms, outcome, level)) in events.iter().zip(cases) {
+            assert_eq!(event["level"], level);
+            assert_eq!(
+                event["fields"]["event_name"],
+                "certificate.revocation.crl.completed"
+            );
+            assert_eq!(event["fields"]["outcome"], outcome);
+            assert_eq!(event["fields"]["duration_ms"], duration_ms);
+        }
     }
 
     #[test]
