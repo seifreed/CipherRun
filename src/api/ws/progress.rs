@@ -115,23 +115,17 @@ async fn websocket_handler(socket: WebSocket, state: Arc<WsState>) {
     tokio::select! {
         result = (&mut send_task) => {
             if let Err(error) = result {
-                error!(
-                    event_name = "websocket.send_task.failed",
-                    error_type = "join_error",
-                    error_code = if error.is_panic() { "panic" } else { "other" },
-                    "WebSocket send task failed"
-                );
+                let error_code = if error.is_panic() { "panic" } else { "other" };
+                #[rustfmt::skip]
+                error!(event_name = "websocket.send_task.failed", error_type = "join_error", error_code, "WebSocket send task failed");
             }
             recv_task.abort();
         }
         result = (&mut recv_task) => {
             if let Err(error) = result {
-                error!(
-                    event_name = "websocket.receive_task.failed",
-                    error_type = "join_error",
-                    error_code = if error.is_panic() { "panic" } else { "other" },
-                    "WebSocket receive task failed"
-                );
+                let error_code = if error.is_panic() { "panic" } else { "other" };
+                #[rustfmt::skip]
+                error!(event_name = "websocket.receive_task.failed", error_type = "join_error", error_code, "WebSocket receive task failed");
             }
             send_task.abort();
         }
@@ -332,25 +326,19 @@ pub async fn scan_websocket_handler(socket: WebSocket, scan_id: String, state: A
             let wait_for_close = match result {
                 Ok(wait_for_close) => wait_for_close,
                 Err(error) => {
-                    error!(
-                        event_name = "websocket.scan.send_task.failed",
-                        scan_id = %scan_id,
-                        error_type = "join_error",
-                        error_code = if error.is_panic() { "panic" } else { "other" },
-                        "Scan WebSocket send task failed"
-                    );
+                    let error_code = if error.is_panic() { "panic" } else { "other" };
+                    #[rustfmt::skip]
+                    error!(event_name = "websocket.scan.send_task.failed", scan_id = %scan_id, error_type = "join_error", error_code, "Scan WebSocket send task failed");
                     false
                 }
             };
             if wait_for_close {
                 match tokio::time::timeout(Duration::from_secs(1), &mut recv_task).await {
-                    Ok(Err(error)) => error!(
-                        event_name = "websocket.scan.receive_task.failed",
-                        scan_id = %scan_id,
-                        error_type = "join_error",
-                        error_code = if error.is_panic() { "panic" } else { "other" },
-                        "Scan WebSocket receive task failed"
-                    ),
+                    Ok(Err(error)) => {
+                        let error_code = if error.is_panic() { "panic" } else { "other" };
+                        #[rustfmt::skip]
+                        error!(event_name = "websocket.scan.receive_task.failed", scan_id = %scan_id, error_type = "join_error", error_code, "Scan WebSocket receive task failed");
+                    }
                     Err(_) => {
                         #[rustfmt::skip]
                         warn!(event_name = "websocket.scan.close.timeout", scan_id = %scan_id, timeout_ms = 1000, outcome = "closed", "Scan WebSocket peer did not complete the close handshake");
@@ -364,13 +352,9 @@ pub async fn scan_websocket_handler(socket: WebSocket, scan_id: String, state: A
         }
         result = (&mut recv_task) => {
             if let Err(error) = result {
-                error!(
-                    event_name = "websocket.scan.receive_task.failed",
-                    scan_id = %scan_id,
-                    error_type = "join_error",
-                    error_code = if error.is_panic() { "panic" } else { "other" },
-                    "Scan WebSocket receive task failed"
-                );
+                let error_code = if error.is_panic() { "panic" } else { "other" };
+                #[rustfmt::skip]
+                error!(event_name = "websocket.scan.receive_task.failed", scan_id = %scan_id, error_type = "join_error", error_code, "Scan WebSocket receive task failed");
             }
             send_task.abort();
         }
