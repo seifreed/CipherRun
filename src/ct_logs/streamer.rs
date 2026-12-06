@@ -9,6 +9,7 @@ use super::{
 use crate::error::TlsError;
 use std::collections::HashMap;
 use std::future::Future;
+use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -81,6 +82,22 @@ pub struct CtStreamer {
 }
 
 impl CtStreamer {
+    async fn handle_shutdown_signal<F>(shutdown: Arc<AtomicBool>, signal: F)
+    where
+        F: Future<Output = io::Result<&'static str>>,
+    {
+        match signal.await {
+            Ok(signal) => info!(event_name = "ct_log.shutdown.requested", signal),
+            Err(_) => error!(
+                event_name = "ct_log.shutdown_signal.failed",
+                error_type = "signal_handler",
+                error_code = "signal_wait_failed",
+                "Failed to listen for shutdown signal"
+            ),
+        }
+        shutdown.store(true, Ordering::Release);
+    }
+
     fn batch_end(current_index: u64, tree_size: u64, batch_size: u64) -> u64 {
         if tree_size == 0 {
             current_index
@@ -186,16 +203,8 @@ impl CtStreamer {
         // Setup signal handler for graceful shutdown
         let shutdown_clone = Arc::clone(&self.shutdown);
         let signal_handle = crate::utils::task::spawn_with_current_span(async move {
-            match crate::utils::shutdown::shutdown_signal().await {
-                Ok(signal) => info!(event_name = "ct_log.shutdown.requested", signal),
-                Err(_) => error!(
-                    event_name = "ct_log.shutdown_signal.failed",
-                    error_type = "signal_handler",
-                    error_code = "signal_wait_failed",
-                    "Failed to listen for shutdown signal"
-                ),
-            }
-            shutdown_clone.store(true, Ordering::Release);
+            Self::handle_shutdown_signal(shutdown_clone, crate::utils::shutdown::shutdown_signal())
+                .await;
         });
         spawned_tasks.track(&signal_handle);
 
@@ -847,6 +856,37 @@ mod tests {
         streamer.stop();
 
         assert!(streamer.shutdown.load(Ordering::Acquire));
+    }
+
+    #[tokio::test]
+    async fn shutdown_signal_result_is_logged_and_requests_shutdown() {
+        for (result, event_name, level) in [
+            (Ok("SIGTERM"), "ct_log.shutdown.requested", "INFO"),
+            (
+                Err(io::Error::other("private signal detail")),
+                "ct_log.shutdown_signal.failed",
+                "ERROR",
+            ),
+        ] {
+            let output = CapturedOutput(Arc::new(Mutex::new(Vec::new())));
+            let subscriber = tracing_subscriber::fmt()
+                .json()
+                .without_time()
+                .with_writer(output.clone())
+                .finish();
+            let shutdown = Arc::new(AtomicBool::new(false));
+
+            CtStreamer::handle_shutdown_signal(Arc::clone(&shutdown), std::future::ready(result))
+                .with_subscriber(tracing::Dispatch::new(subscriber))
+                .await;
+
+            assert!(shutdown.load(Ordering::Acquire));
+            let logs = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
+            let event: serde_json::Value = serde_json::from_str(logs.trim()).unwrap();
+            assert_eq!(event["level"], level);
+            assert_eq!(event["fields"]["event_name"], event_name);
+            assert!(!logs.contains("private signal detail"));
+        }
     }
 
     #[tokio::test]
