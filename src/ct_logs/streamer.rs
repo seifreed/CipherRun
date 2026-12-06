@@ -303,21 +303,8 @@ impl CtStreamer {
 
         // Wait for output task to complete
         if let Err(error) = output_handle.await {
-            error!(
-                event_name = "ct_log.output_task.failed",
-                error_type = if error.is_panic() {
-                    "panic"
-                } else {
-                    "cancelled"
-                },
-                error_code = if error.is_panic() {
-                    "task_panicked"
-                } else {
-                    "task_cancelled"
-                },
-                outcome = "failed",
-                "CT log output task failed"
-            );
+            #[rustfmt::skip]
+            error!(event_name = "ct_log.output_task.failed", error_type = if error.is_panic() { "panic" } else { "cancelled" }, error_code = if error.is_panic() { "task_panicked" } else { "task_cancelled" }, outcome = "failed", "CT log output task failed");
         }
 
         // Wait for stats reporter
