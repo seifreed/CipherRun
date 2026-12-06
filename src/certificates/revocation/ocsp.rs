@@ -373,7 +373,9 @@ impl RevocationChecker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::certificates::revocation::cert_with_raw_extension_der;
+    use crate::certificates::revocation::{
+        cert_with_raw_extension_der, cert_with_raw_extensions_der,
+    };
     use std::time::Duration;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::net::TcpListener;
@@ -839,6 +841,31 @@ mod tests {
 
         let err = checker.extract_ocsp_url(&cert).unwrap_err();
         assert!(format!("{err}").contains("Authority Information Access extension"));
+    }
+
+    #[test]
+    fn test_extract_ocsp_url_rejects_duplicate_aia_extensions() {
+        let checker = RevocationChecker::new(false);
+        let cert = cert_with_raw_extensions_der(&[
+            (
+                "1.3.6.1.5.5.7.1.1",
+                &aia_with_location(0x86, "https://first.example.test/ocsp"),
+            ),
+            (
+                "1.3.6.1.5.5.7.1.1",
+                &aia_with_location(0x86, "https://second.example.test/ocsp"),
+            ),
+        ]);
+
+        let error = checker
+            .extract_ocsp_url(&cert)
+            .expect_err("duplicate AIA extensions must not select an arbitrary responder");
+
+        assert!(
+            error
+                .to_string()
+                .contains("Authority Information Access extension")
+        );
     }
 
     #[test]
