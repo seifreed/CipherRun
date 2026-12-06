@@ -8,8 +8,44 @@
 // - Live server fingerprinting
 
 use cipherrun::fingerprint::{JarmDatabase, JarmFingerprinter, JarmSignature, get_probes};
+use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use tracing_subscriber::fmt::MakeWriter;
+
+#[derive(Clone)]
+struct CapturedOutput(Arc<Mutex<Vec<u8>>>);
+
+struct CapturedWriter(Arc<Mutex<Vec<u8>>>);
+
+impl Write for CapturedWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> MakeWriter<'a> for CapturedOutput {
+    type Writer = CapturedWriter;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        CapturedWriter(self.0.clone())
+    }
+}
+
+fn server_hello_response_without_extensions() -> Vec<u8> {
+    let mut response = vec![0x16, 0x03, 0x03, 0x00, 44, 0x02, 0x00, 0x00, 40, 0x03, 0x03];
+    response.extend_from_slice(&[0; 32]);
+    response.extend_from_slice(&[0, 0x00, 0x9c, 0x00, 0x00, 0x00]);
+    response
+}
 
 #[test]
 fn test_jarm_probe_generation() {
@@ -113,6 +149,69 @@ async fn test_jarm_fingerprint_timeout() {
         // All probes likely failed due to timeout
         assert_eq!(fp.hash.len(), 62); // JARM hash is always 62 chars
     }
+}
+
+#[tokio::test]
+async fn test_jarm_fingerprint_emits_complete_outcome_for_local_server() {
+    use tracing::instrument::WithSubscriber;
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("local listener should bind");
+    let addr = listener
+        .local_addr()
+        .expect("listener should expose its address");
+    let server = tokio::spawn(async move {
+        for _ in 0..10 {
+            let (mut stream, _) = listener
+                .accept()
+                .await
+                .expect("each JARM probe should connect");
+            let mut client_hello = [0; 4096];
+            let bytes_read = stream
+                .read(&mut client_hello)
+                .await
+                .expect("ClientHello should arrive");
+            assert!(bytes_read > 0);
+            stream
+                .write_all(&server_hello_response_without_extensions())
+                .await
+                .expect("complete ServerHello should be written");
+        }
+    });
+    let output = CapturedOutput(Arc::new(Mutex::new(Vec::new())));
+    let subscriber = tracing_subscriber::fmt()
+        .json()
+        .without_time()
+        .with_max_level(tracing::Level::DEBUG)
+        .with_ansi(false)
+        .with_writer(output.clone())
+        .finish();
+    let fingerprinter =
+        JarmFingerprinter::with_database(Duration::from_secs(1), JarmDatabase::new());
+
+    let result = fingerprinter
+        .fingerprint(addr, "private.example.test")
+        .with_subscriber(tracing::Dispatch::new(subscriber))
+        .await
+        .expect("local ServerHello responses should produce a fingerprint");
+    server.await.expect("local JARM server should finish");
+
+    assert_eq!(result.raw_responses.len(), 10);
+    assert!(
+        result
+            .raw_responses
+            .iter()
+            .all(|response| response != "|||")
+    );
+    let output = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
+    let event: serde_json::Value = serde_json::from_str(output.trim()).unwrap();
+    assert_eq!(event["fields"]["event_name"], "fingerprint.jarm.completed");
+    assert_eq!(event["fields"]["probe_count"], 10);
+    assert_eq!(event["fields"]["inconclusive_probe_count"], 0);
+    assert_eq!(event["fields"]["outcome"], "complete");
+    assert!(!output.contains("private.example.test"));
+    assert!(!output.contains(&addr.ip().to_string()));
 }
 
 #[tokio::test]
