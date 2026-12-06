@@ -63,6 +63,11 @@ mod tests {
     use std::io::Write;
     use std::sync::{Arc, Mutex};
 
+    #[test]
+    fn main_returns_nonzero_when_worker_configuration_is_missing() {
+        assert_eq!(main(), ExitCode::from(1));
+    }
+
     struct CapturedOutput(Arc<Mutex<Vec<u8>>>);
 
     struct CapturedOutputWriter(Arc<Mutex<Vec<u8>>>);
