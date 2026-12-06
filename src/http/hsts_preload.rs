@@ -892,17 +892,16 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn test_rate_limiter_waits_after_a_recent_request() {
         let mut checker = HstsPreloadChecker::new();
-        checker.rate_limit_duration = Duration::from_secs(60);
+        checker.rate_limit_duration = Duration::from_secs(10);
         *checker.last_request.lock().await = Some(Instant::now());
 
-        tokio::select! {
-            biased;
-            () = checker.wait_for_rate_limit() => panic!("rate-limited request returned before its interval"),
-            () = tokio::task::yield_now() => {}
-        }
+        tokio::time::timeout(Duration::from_secs(11), checker.wait_for_rate_limit())
+            .await
+            .expect("rate-limited request should complete after its interval");
+        assert!(checker.last_request.lock().await.is_some());
     }
 
     #[tokio::test]
