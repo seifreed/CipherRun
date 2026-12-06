@@ -759,6 +759,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn empty_entry_batch_retries_before_source_shutdown() {
+        let state = Arc::new(EmptyEntriesState::default());
+        let app = Router::new()
+            .route("/ct/v1/get-sth", get(test_tree_size))
+            .route("/ct/v1/get-entries", get(test_empty_entries))
+            .with_state(state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (tx, _rx) = mpsc::channel(1);
+
+        CtStreamer::stream_source(
+            "test-source".to_string(),
+            format!("http://{address}"),
+            CtClient::new(),
+            Parser::new("test-source".to_string()),
+            tx,
+            StatsTracker::new(),
+            Arc::clone(&state.shutdown),
+            CtConfig {
+                custom_indices: HashMap::from([("test-source".to_string(), 0)]),
+                ..CtConfig::default()
+            },
+        )
+        .await;
+
+        assert_eq!(state.tree_size_requests.load(Ordering::SeqCst), 1);
+        assert_eq!(state.entries_requests.load(Ordering::SeqCst), 1);
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn source_starts_from_current_tree_size_by_default() {
         let state = Arc::new(EmptyEntriesState::default());
         let app = Router::new()
