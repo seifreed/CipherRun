@@ -685,6 +685,40 @@ async fn test_cipher_support_outcome_closed_handshake_is_inconclusive() {
 }
 
 #[tokio::test]
+async fn test_cipher_support_outcome_tls_alert_is_not_supported() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("loopback listener should bind");
+    let address = listener
+        .local_addr()
+        .expect("loopback listener should have an address");
+    let responder = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.expect("TLS probe should connect");
+        let mut client_hello = [0; 512];
+        let _ = stream.read(&mut client_hello).await;
+        stream
+            .write_all(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28])
+            .await
+            .expect("TLS alert should be sent");
+    });
+    let target = Target::with_ips(
+        "localhost".to_string(),
+        address.port(),
+        vec![IpAddr::from([127, 0, 0, 1])],
+    )
+    .expect("loopback target should be valid");
+
+    let outcome = test_cipher_support_outcome(&target, "AES128-SHA", false, 1)
+        .await
+        .expect("a TLS alert is a conclusive cipher rejection");
+    responder.await.expect("responder should finish");
+
+    assert_eq!(outcome, CipherSupportOutcome::NotSupported);
+}
+
+#[tokio::test]
 async fn test_cipher_support_outcome_ssl3_setup_failure_is_inconclusive() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -820,6 +854,38 @@ async fn successful_loopback_tls_handshake_reports_cipher_support() {
             .await
             .expect("cipher probe should complete"),
         CipherSupportOutcome::Supported
+    );
+}
+
+#[tokio::test]
+async fn unavailable_local_cipher_configuration_is_inconclusive() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("loopback listener should bind");
+    let address = listener
+        .local_addr()
+        .expect("loopback listener should have an address");
+    let target = Target::with_ips(
+        "localhost".to_string(),
+        address.port(),
+        vec![IpAddr::from([127, 0, 0, 1])],
+    )
+    .expect("loopback target should be valid");
+
+    assert!(matches!(
+        try_vuln_ssl_connection(
+            &target,
+            VulnSslConfig::with_ciphers("INVALID-CIPHER-NOT-IN-OPENSSL").with_timeout(1),
+        )
+        .await
+        .expect("local cipher configuration failure should remain a probe outcome"),
+        VulnSslResult::Inconclusive
+    ));
+    assert_eq!(
+        test_cipher_support_outcome(&target, "INVALID-CIPHER-NOT-IN-OPENSSL", false, 1)
+            .await
+            .expect("unsupported local cipher should remain inconclusive"),
+        CipherSupportOutcome::Inconclusive
     );
 }
 
