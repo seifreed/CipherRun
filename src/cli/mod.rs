@@ -689,3 +689,187 @@ impl Args {
 #[cfg(test)]
 #[path = "tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod coverage_tests {
+    use super::*;
+
+    #[test]
+    fn validate_rejects_incompatible_scan_and_output_options() {
+        let rejects = |args: Args, expected: &str| {
+            let mut args = args;
+            args.compliance.format = "terminal".to_string();
+            args.compliance.policy_format = "terminal".to_string();
+            let error = args.validate().unwrap_err().to_string();
+            assert!(
+                error.contains(expected),
+                "expected {expected:?}, got {error:?}"
+            );
+        };
+
+        rejects(
+            Args {
+                mx_domain: Some("mail.example.com".into()),
+                output: OutputArgs {
+                    json_multi_ip: Some("multi.json".into()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            "--json-multi-ip is only supported",
+        );
+        rejects(
+            Args {
+                output: OutputArgs {
+                    json_multi_ip: Some("multi.json".into()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            "--json-multi-ip requires --test-all-ips",
+        );
+        rejects(
+            Args {
+                target: Some("example.com".into()),
+                network: NetworkArgs {
+                    scan_all_ips: true,
+                    test_all_ips: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            "Cannot use --scan-all-ips with --test-all-ips",
+        );
+        rejects(
+            Args {
+                target: Some("example.com".into()),
+                ip: Some("192.0.2.1".into()),
+                network: NetworkArgs {
+                    scan_all_ips: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            "Cannot use --scan-all-ips with --ip",
+        );
+        rejects(
+            Args {
+                target: Some("example.com".into()),
+                network: NetworkArgs {
+                    scan_all_ips: true,
+                    first_ip_only: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            "Cannot use --scan-all-ips with --first-ip-only",
+        );
+        rejects(
+            Args {
+                target: Some("example.com".into()),
+                network: NetworkArgs {
+                    parallel: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            "--parallel and --max-parallel are only supported",
+        );
+        rejects(
+            Args {
+                connection: ConnectionArgs {
+                    delay: Some("invalid".into()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            "Invalid --delay value",
+        );
+        rejects(
+            Args {
+                fingerprint: FingerprintArgs {
+                    export_hello: Some("invalid".into()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            "Unknown --export-hello format",
+        );
+        rejects(
+            Args {
+                starttls: StarttlsArgs {
+                    xmpphost: Some("chat.example.com".into()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            "--xmpphost requires an XMPP STARTTLS mode",
+        );
+        rejects(
+            Args {
+                network: NetworkArgs {
+                    proxy: Some("proxy.example.com:not-a-port".into()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            "Invalid port number",
+        );
+        rejects(
+            Args {
+                network: NetworkArgs {
+                    resolvers: vec!["not-an-ip".into()],
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            "Invalid resolver address",
+        );
+        rejects(
+            Args {
+                network: NetworkArgs {
+                    allow_private: true,
+                    ..Default::default()
+                },
+                api_server: ApiServerArgs {
+                    enable: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            "--allow-private and --allow-cidr are local CLI scan options",
+        );
+        rejects(
+            Args {
+                output: OutputArgs {
+                    warnings: Some("invalid".into()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            "Invalid warning mode",
+        );
+        rejects(
+            Args {
+                output: OutputArgs {
+                    color: 4,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            "Invalid color mode",
+        );
+        rejects(
+            Args {
+                input_file: Some("targets.txt".into()),
+                output: OutputArgs {
+                    csv: Some("report.csv".into()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            "Mass scan only supports JSON collection export",
+        );
+    }
+}
