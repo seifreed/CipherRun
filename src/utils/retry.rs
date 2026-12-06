@@ -390,6 +390,19 @@ mod tests {
     }
 
     #[test]
+    fn network_io_error_messages_are_classified_for_retry() {
+        for message in [
+            "Network is down (os error 50)",
+            "Network unreachable",
+            "Host unreachable",
+            "No route to host",
+        ] {
+            assert!(is_io_error_retriable(&Error::other(message)), "{message}");
+        }
+        assert!(!is_io_error_retriable(&Error::other("unexpected failure")));
+    }
+
+    #[test]
     fn test_retry_config_presets() {
         let no_retry = RetryConfig::no_retry();
         assert_eq!(no_retry.max_retries, 0);
