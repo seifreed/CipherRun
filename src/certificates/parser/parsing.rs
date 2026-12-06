@@ -1064,6 +1064,32 @@ mod tests {
     }
 
     #[test]
+    fn test_parse_certificate_unknown_signature_algorithm_falls_back_to_oid() {
+        use openssl::hash::MessageDigest;
+        use openssl::pkey::PKey;
+        use openssl::rsa::Rsa;
+
+        let key = PKey::from_rsa(Rsa::generate(2048).unwrap()).unwrap();
+        let mut der = certificate_with_public_key(&key, &key, MessageDigest::sha256());
+        let known_oid = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b];
+        let unknown_oid = [0x2a, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a];
+        let mut replacements = 0;
+        for offset in 0..=der.len() - known_oid.len() {
+            if der[offset..offset + known_oid.len()] == known_oid {
+                der[offset..offset + unknown_oid.len()].copy_from_slice(&unknown_oid);
+                replacements += 1;
+            }
+        }
+        assert_eq!(
+            replacements, 2,
+            "both signature algorithm OIDs should change"
+        );
+
+        let info = CertificateParser::parse_certificate(&der).unwrap();
+        assert_eq!(info.signature_algorithm, "1.2.3.4.5.6.7.8.9.10");
+    }
+
+    #[test]
     fn test_parse_certificate_rejects_malformed_extensions() {
         for (oid, contents, expected) in [
             (
