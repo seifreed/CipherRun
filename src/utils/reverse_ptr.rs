@@ -355,6 +355,35 @@ mod tests {
     }
 
     #[test]
+    fn ptr_answer_parser_normalizes_valid_name_and_rejects_invalid_name() {
+        let ip: IpAddr = "192.0.2.1".parse().expect("valid IPv4 address");
+        let valid_answer = Record::from_rdata(
+            Name::root(),
+            60,
+            RData::PTR(rdata::PTR(
+                Name::from_ascii("host.example.").expect("valid fixture DNS name"),
+            )),
+        );
+        assert_eq!(
+            ReversePtrLookup::hostname_from_ptr_answers(&ip, &[valid_answer])
+                .expect("valid PTR host should be returned"),
+            "host.example"
+        );
+
+        let invalid_answer = Record::from_rdata(
+            Name::root(),
+            60,
+            RData::PTR(rdata::PTR(
+                Name::from_ascii("localhost.").expect("valid fixture DNS name"),
+            )),
+        );
+        assert!(matches!(
+            ReversePtrLookup::hostname_from_ptr_answers(&ip, &[invalid_answer]),
+            Err(TlsError::InvalidInput { .. })
+        ));
+    }
+
+    #[test]
     fn forward_answer_match_filters_record_types_and_address_families() {
         let ipv4: IpAddr = "192.0.2.1".parse().expect("valid IPv4 address");
         let ipv6: IpAddr = "2001:db8::1".parse().expect("valid IPv6 address");
