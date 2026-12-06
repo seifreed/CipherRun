@@ -141,13 +141,8 @@ impl FallbackScsvTester<'_> {
             _ => {
                 let fallback = self.select_fallback_protocol(supported_protocols, max_protocol);
                 let Some(fallback) = fallback else {
-                    tracing::warn!(
-                        event_name = "tls_fallback_scsv.inconclusive",
-                        protocol = max_protocol.name(),
-                        reason = "no_lower_protocol",
-                        outcome = "inconclusive",
-                        "No lower supported protocol is available for the SCSV test"
-                    );
+                    #[rustfmt::skip]
+                    tracing::warn!(event_name = "tls_fallback_scsv.inconclusive", protocol = max_protocol.name(), reason = "no_lower_protocol", outcome = "inconclusive", "No lower supported protocol is available for the SCSV test");
                     return Ok(ScsvSupport::inconclusive());
                 };
                 fallback
