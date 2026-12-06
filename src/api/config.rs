@@ -268,10 +268,7 @@ fn persist_runtime_config(config: &ApiConfig, path: Option<&Path>) -> Result<()>
             source,
         })?;
     write_runtime_config(&mut file, serialized.as_bytes(), path)?;
-    file.sync_all().map_err(|source| TlsError::FileSystemError {
-        path: path.display().to_string(),
-        source,
-    })
+    sync_runtime_config(path, file.sync_all())
 }
 
 fn write_runtime_config(writer: &mut impl Write, contents: &[u8], path: &Path) -> Result<()> {
@@ -282,6 +279,13 @@ fn write_runtime_config(writer: &mut impl Write, contents: &[u8], path: &Path) -
             source,
         })?;
     Ok(())
+}
+
+fn sync_runtime_config(path: &Path, result: std::io::Result<()>) -> Result<()> {
+    result.map_err(|source| TlsError::FileSystemError {
+        path: path.display().to_string(),
+        source,
+    })
 }
 
 const fn default_true() -> bool {
@@ -798,6 +802,18 @@ mod tests {
             !output.contains(directory.path().to_str().unwrap()),
             "{output}"
         );
+    }
+
+    #[test]
+    fn sync_runtime_config_preserves_the_path_for_sync_failures() {
+        let path = Path::new("api.toml");
+        let error = sync_runtime_config(path, Err(std::io::Error::other("sync failed")))
+            .expect_err("failed sync should be returned to the caller");
+
+        assert!(matches!(
+            error,
+            TlsError::FileSystemError { path: ref error_path, .. } if error_path == "api.toml"
+        ));
     }
 
     #[test]
