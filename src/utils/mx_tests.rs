@@ -136,7 +136,7 @@ async fn default_mx_resolver_uses_dig_fallback_and_reports_missing_commands() {
         match mode.as_str() {
             "dig" => assert_mx_records(&result.unwrap(), &[(10, "mx.example.com")]),
             "fallback" => assert_mx_records(&result.unwrap(), &[(20, "mx.example.org")]),
-            "empty" | "missing" => assert!(result.is_err()),
+            "empty" | "missing" | "missing_commands" => assert!(result.is_err()),
             _ => panic!("unknown MX resolver fixture mode"),
         }
         return;
@@ -152,6 +152,7 @@ async fn default_mx_resolver_uses_dig_fallback_and_reports_missing_commands() {
         ),
         ("empty", Some("printf '; no MX records\\n'"), None),
         ("missing", Some("exit 1"), None),
+        ("missing_commands", None, None),
     ];
 
     for (mode, dig_script, nslookup_script) in scenarios {

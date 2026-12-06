@@ -132,9 +132,7 @@ impl MxTester {
                 continue;
             }
             let mut parts = line.split_whitespace();
-            let Some(priority_str) = parts.next() else {
-                continue;
-            };
+            let priority_str = parts.next().unwrap_or_default();
             let Some(hostname_raw) = parts.next() else {
                 return Err(crate::error::TlsError::ParseError {
                     message: format!("Malformed dig MX line: {line}"),
@@ -163,11 +161,9 @@ impl MxTester {
         for line in output_str.lines() {
             if line.to_ascii_lowercase().contains("mail exchanger =") {
                 // Format: "example.com    mail exchanger = 10 mx.example.com."
-                let Some((_, right_side)) = line.split_once('=') else {
-                    return Err(crate::error::TlsError::ParseError {
-                        message: format!("Malformed nslookup MX line: {line}"),
-                    });
-                };
+                let right_side = line
+                    .split_once('=')
+                    .map_or("", |(_, right_side)| right_side);
                 let mut mx_parts = right_side.split_whitespace();
                 let Some(priority_str) = mx_parts.next() else {
                     return Err(crate::error::TlsError::ParseError {
