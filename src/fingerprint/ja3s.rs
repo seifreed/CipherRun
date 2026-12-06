@@ -700,6 +700,41 @@ mod tests {
     }
 
     #[test]
+    fn test_vendor_headers_identify_cdn_and_load_balancer_when_first() {
+        let fingerprint = Ja3sFingerprint {
+            ja3s_string: String::new(),
+            ja3s_hash: String::new(),
+            ssl_version: 0x0304,
+            cipher: 0x1301,
+            extensions: Vec::new(),
+        };
+
+        for (header, expected_provider) in [
+            ("X-Fastly-Request-ID", "Fastly"),
+            ("X-Amz-Cf-Id", "AWS CloudFront"),
+        ] {
+            let headers = HashMap::from([(header.to_string(), "edge-id".to_string())]);
+            let detection = CdnDetection::from_ja3s_and_headers(&fingerprint, None, &headers);
+            assert_eq!(detection.cdn_provider.as_deref(), Some(expected_provider));
+        }
+
+        for (header, expected_type) in [
+            ("X-Haproxy-Server-State", "HAProxy"),
+            ("X-Upstream-Addr", "nginx"),
+        ] {
+            let headers = HashMap::from([(header.to_string(), "backend".to_string())]);
+            let detection = LoadBalancerInfo::from_ja3s_and_headers(None, &headers);
+            assert_eq!(detection.lb_type.as_deref(), Some(expected_type));
+        }
+
+        for cookie in ["sticky=backend", "persist=backend"] {
+            let headers = HashMap::from([("Set-Cookie".to_string(), cookie.to_string())]);
+            let detection = LoadBalancerInfo::from_ja3s_and_headers(None, &headers);
+            assert!(detection.sticky_sessions, "{cookie}");
+        }
+    }
+
+    #[test]
     fn test_load_balancer_detection_recognizes_vendor_and_sticky_cookie_headers() {
         let headers = HashMap::from([
             ("X-Haproxy-Server-State".to_string(), "UP".to_string()),
