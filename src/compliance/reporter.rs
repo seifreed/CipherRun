@@ -154,9 +154,8 @@ impl Reporter {
                 ));
             }
 
-            if passed_reqs.len() > 5 {
-                output.push_str(&format!("  ... and {} more\n", passed_reqs.len() - 5));
-            }
+            let extra = passed_reqs.len().saturating_sub(5);
+            let _ = (extra > 0).then(|| output.push_str(&format!("  ... and {extra} more\n")));
         }
 
         output.push_str(&format!("\n{}\n", "=".repeat(70).cyan()));
