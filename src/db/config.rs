@@ -659,6 +659,14 @@ max_age_days = -1
             DatabaseConfig::from_file(missing).expect_err("missing configuration should fail");
         assert!(missing_error.to_string().contains("Failed to read config"));
 
+        let directory_error = DatabaseConfig::from_file(dir.path())
+            .expect_err("a directory cannot be read as a config file");
+        assert!(
+            directory_error
+                .to_string()
+                .contains("Failed to read config")
+        );
+
         let (_dir, malformed) = write_config("[database\ntype = \"sqlite\"\n");
         let parse_error = DatabaseConfig::from_file(malformed)
             .expect_err("malformed TOML configuration should fail");
