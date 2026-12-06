@@ -276,6 +276,27 @@ async fn test_grease_baseline_ignores_certificate_validation_errors() {
 }
 
 #[tokio::test]
+async fn test_grease_report_runs_all_probes_against_a_local_tls_server() {
+    crate::utils::insecure_tls::ensure_ring_provider();
+    let addr = spawn_self_signed_tls_server(8).await;
+    let target = Target::with_ips(
+        "localhost".to_string(),
+        addr.port(),
+        vec![IpAddr::from([127, 0, 0, 1])],
+    )
+    .unwrap();
+
+    let report = GreaseTester::new(target)
+        .get_comprehensive_report()
+        .await
+        .expect("local GREASE report should complete");
+
+    assert!(report.grease_result.direct_grease_test_performed);
+    assert_eq!(report.grease_result.tests_performed.len(), 4);
+    assert!(!report.recommendations.is_empty());
+}
+
+#[tokio::test]
 async fn test_grease_tester_baseline_failure_path() {
     crate::utils::insecure_tls::ensure_ring_provider();
     let addr = spawn_dummy_server(5).await;
