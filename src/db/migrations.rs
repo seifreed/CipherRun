@@ -374,6 +374,14 @@ mod tests {
                 .await
                 .expect_err("invalid PostgreSQL SQL should fail");
             assert!(error.to_string().contains("PostgreSQL migration failed"));
+
+            let invalid_name = tempfile::tempdir().expect("migration directory should be created");
+            fs::write(invalid_name.path().join("invalid.sql"), "SELECT 1;")
+                .expect("invalid migration name should be written");
+            let error = run_migrations_from(&database, invalid_name.path())
+                .await
+                .expect_err("invalid PostgreSQL migration name should fail");
+            assert!(error.to_string().contains("Failed to create migrator"));
             Ok::<(), crate::TlsError>(())
         }
         .await;
@@ -678,7 +686,7 @@ mod tests {
             assert!(error.to_string().contains("Failed to read migration file"));
         }
 
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         {
             use std::os::unix::ffi::OsStringExt;
 
