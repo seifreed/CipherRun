@@ -255,21 +255,8 @@ impl MassScanner {
             let (target, result) = match task.await {
                 Ok(r) => r,
                 Err(join_err) => {
-                    tracing::error!(
-                        event_name = "scan.target.task.failed",
-                        error_type = if join_err.is_panic() {
-                            "panic"
-                        } else {
-                            "cancelled"
-                        },
-                        error_code = if join_err.is_panic() {
-                            "task_panicked"
-                        } else {
-                            "task_cancelled"
-                        },
-                        outcome = "failed",
-                        "Scan task failed before returning a result"
-                    );
+                    #[rustfmt::skip]
+                    tracing::error!(event_name = "scan.target.task.failed", error_type = if join_err.is_panic() { "panic" } else { "cancelled" }, error_code = if join_err.is_panic() { "task_panicked" } else { "task_cancelled" }, outcome = "failed", "Scan task failed before returning a result");
                     main_pb.inc(1);
                     if let Some(ref callback) = self.callback {
                         callback.on_parallel_progress(results.len() + 1, total, &target_name);
