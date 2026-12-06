@@ -89,12 +89,17 @@ impl Ja3sFingerprint {
 
     /// Get cipher suite name (basic mapping)
     pub fn cipher_name(&self) -> String {
-        use crate::data::cipher_db;
+        self.cipher_name_from_database(crate::data::cipher_db())
+    }
 
+    fn cipher_name_from_database(
+        &self,
+        database: Result<std::sync::Arc<crate::data::CipherDatabase>>,
+    ) -> String {
         // Convert decimal cipher value to hex string (lowercase, no 0x prefix)
         let hexcode = format!("{:04x}", self.cipher);
 
-        match cipher_db() {
+        match database {
             Ok(db) => db
                 .get_by_hexcode(&hexcode)
                 .map(|cipher_info| cipher_info.openssl_name)
@@ -511,6 +516,23 @@ mod tests {
         let database = Ja3sDatabase::load_default().expect("embedded JA3S data should load");
 
         assert!(database.signature_count() > 0);
+    }
+
+    #[test]
+    fn test_cipher_name_reports_database_initialization_error() {
+        let fingerprint = Ja3sFingerprint {
+            ja3s_string: "771,4865,".to_string(),
+            ja3s_hash: "d41d8cd98f00b204e9800998ecf8427e".to_string(),
+            ssl_version: 0x0303,
+            cipher: 4865,
+            extensions: vec![],
+        };
+
+        let name = fingerprint.cipher_name_from_database(Err(TlsError::Other(
+            "embedded database unavailable".to_string(),
+        )));
+
+        assert_eq!(name, "Cipher database error: embedded database unavailable");
     }
 
     #[test]
