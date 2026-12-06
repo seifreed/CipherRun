@@ -119,15 +119,8 @@ async fn run_cli() -> cipherrun::Result<CommandExit> {
                 ),
                 Err(error) => {
                     command_failure_logged = true;
-                    tracing::error!(
-                        event_name = "cli.starttls_only.failed",
-                        operation = "starttls_only",
-                        duration_ms,
-                        error_type = "TlsError",
-                        error_code = error.observability_code(),
-                        outcome = "error",
-                        "STARTTLS-only operation failed"
-                    );
+                    #[rustfmt::skip]
+                    tracing::error!(event_name = "cli.starttls_only.failed", operation = "starttls_only", duration_ms, error_type = "TlsError", error_code = error.observability_code(), outcome = "error", "STARTTLS-only operation failed");
                 }
             }
             return result;
