@@ -321,20 +321,20 @@ impl ClientSimulator {
         let parsed = X509Certificate::from_der(cert.as_ref());
         if let Ok((_, cert)) = parsed {
             // Get public key algorithm
-            let key_algo = cert.public_key().algorithm.algorithm.to_id_string();
+            let key_algo = &cert.public_key().algorithm.algorithm;
 
             // Get signature algorithm
-            let sig_algo = cert.signature_algorithm.algorithm.to_id_string();
+            let sig_algo = &cert.signature_algorithm.algorithm;
 
             // Determine key type and size
-            let key_info = if key_algo.contains("rsaEncryption") {
+            let key_info = if key_algo == &x509_parser::oid_registry::OID_PKCS1_RSAENCRYPTION {
                 // RSA key — use parsed() for accurate key size (modulus bit length)
                 let key_size = match cert.public_key().parsed() {
                     Ok(x509_parser::public_key::PublicKey::RSA(rsa)) => rsa.key_size(),
                     _ => cert.public_key().subject_public_key.data.len() * 8,
                 };
                 format!("RSA {}", key_size)
-            } else if key_algo.contains("ecPublicKey") {
+            } else if key_algo == &x509_parser::oid_registry::OID_KEY_TYPE_EC_PUBLIC_KEY {
                 // ECDSA key — determine curve from parsed key
                 let curve_name = match cert.public_key().parsed() {
                     // x509-parser's key_size() returns 8 * bytes-per-coordinate,
@@ -362,13 +362,21 @@ impl ClientSimulator {
             };
 
             // Determine signature hash
-            let hash = if sig_algo.contains("sha256") {
+            let hash = if sig_algo == &x509_parser::oid_registry::OID_PKCS1_SHA256WITHRSA
+                || sig_algo == &x509_parser::oid_registry::OID_SIG_ECDSA_WITH_SHA256
+            {
                 "SHA256"
-            } else if sig_algo.contains("sha384") {
+            } else if sig_algo == &x509_parser::oid_registry::OID_PKCS1_SHA384WITHRSA
+                || sig_algo == &x509_parser::oid_registry::OID_SIG_ECDSA_WITH_SHA384
+            {
                 "SHA384"
-            } else if sig_algo.contains("sha512") {
+            } else if sig_algo == &x509_parser::oid_registry::OID_PKCS1_SHA512WITHRSA
+                || sig_algo == &x509_parser::oid_registry::OID_SIG_ECDSA_WITH_SHA512
+            {
                 "SHA512"
-            } else if sig_algo.contains("sha1") || sig_algo.contains("sha-1") {
+            } else if sig_algo == &x509_parser::oid_registry::OID_PKCS1_SHA1WITHRSA
+                || sig_algo == &x509_parser::oid_registry::OID_SHA1_WITH_RSA
+            {
                 "SHA1"
             } else {
                 "Unknown"
@@ -695,8 +703,65 @@ mod tests {
         let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
         let cert_der = rustls_pki_types::CertificateDer::from(cert.cert.der().as_ref().to_vec());
         let info = ClientSimulator::extract_certificate_info(&cert_der).unwrap();
-        assert!(info.contains('('));
-        assert!(info.contains(')'));
+        assert_eq!(info, "ECDSA P-256 (SHA256)");
+    }
+
+    #[test]
+    fn test_extract_certificate_info_rsa_key_and_sha256() {
+        let key =
+            openssl::pkey::PKey::from_rsa(openssl::rsa::Rsa::generate(2048).unwrap()).unwrap();
+        let mut name = openssl::x509::X509NameBuilder::new().unwrap();
+        name.append_entry_by_text("CN", "rsa.example.test").unwrap();
+        let name = name.build();
+
+        let mut builder = openssl::x509::X509::builder().unwrap();
+        builder.set_subject_name(&name).unwrap();
+        builder.set_issuer_name(&name).unwrap();
+        builder.set_pubkey(&key).unwrap();
+        builder
+            .set_not_before(openssl::asn1::Asn1Time::days_from_now(0).unwrap().as_ref())
+            .unwrap();
+        builder
+            .set_not_after(openssl::asn1::Asn1Time::days_from_now(1).unwrap().as_ref())
+            .unwrap();
+        builder
+            .sign(&key, openssl::hash::MessageDigest::sha256())
+            .unwrap();
+        let cert_der = rustls_pki_types::CertificateDer::from(builder.build().to_der().unwrap());
+
+        assert_eq!(
+            ClientSimulator::extract_certificate_info(&cert_der).as_deref(),
+            Some("RSA 2048 (SHA256)")
+        );
+    }
+
+    #[test]
+    fn test_extract_certificate_info_ecdsa_curves_and_unknown_key() {
+        for (algorithm, curve, hash) in [(&rcgen::PKCS_ECDSA_P384_SHA384, "P-384", "SHA384")] {
+            let key = rcgen::KeyPair::generate_for(algorithm).unwrap();
+            let cert = rcgen::CertificateParams::new(vec!["localhost".to_string()])
+                .unwrap()
+                .self_signed(&key)
+                .unwrap();
+            let cert_der = rustls_pki_types::CertificateDer::from(cert.der().as_ref().to_vec());
+
+            assert_eq!(
+                ClientSimulator::extract_certificate_info(&cert_der).as_deref(),
+                Some(format!("ECDSA {curve} ({hash})").as_str())
+            );
+        }
+
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
+        let cert = rcgen::CertificateParams::new(vec!["localhost".to_string()])
+            .unwrap()
+            .self_signed(&key)
+            .unwrap();
+        let cert_der = rustls_pki_types::CertificateDer::from(cert.der().as_ref().to_vec());
+
+        assert_eq!(
+            ClientSimulator::extract_certificate_info(&cert_der).as_deref(),
+            Some("Unknown (Unknown)")
+        );
     }
 
     #[test]
