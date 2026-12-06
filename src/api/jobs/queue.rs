@@ -361,9 +361,10 @@ impl InMemoryJobQueue {
                         .completed_at
                         .is_some_and(|completed| completed + retention <= Utc::now())
             }) {
-                if let Some(storage) = &storage {
-                    storage.delete_job(&job.id)?;
-                }
+                let _ = storage
+                    .as_ref()
+                    .map(|storage| storage.delete_job(&job.id))
+                    .transpose()?;
                 expired_jobs += 1;
                 continue;
             }
@@ -372,9 +373,10 @@ impl InMemoryJobQueue {
             }
             if matches!(job.status, ScanStatus::Running) {
                 job.mark_queued();
-                if let Some(storage) = &storage {
-                    storage.save_job(&job)?;
-                }
+                let _ = storage
+                    .as_ref()
+                    .map(|storage| storage.save_job(&job))
+                    .transpose()?;
                 recovered_jobs += 1;
             }
             if matches!(job.status, ScanStatus::Queued) {
