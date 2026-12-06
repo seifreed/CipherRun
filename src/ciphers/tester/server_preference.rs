@@ -271,12 +271,8 @@ impl CipherTester {
             });
         }
 
-        let session_id_len = received
-            .get(SESSION_ID_LENGTH_OFFSET)
-            .copied()
-            .ok_or_else(|| crate::TlsError::ParseError {
-                message: "ServerHello truncated before session ID length".to_string(),
-            })? as usize;
+        // SERVER_HELLO_MIN_SIZE guarantees the session ID length byte exists.
+        let session_id_len = received[SESSION_ID_LENGTH_OFFSET] as usize;
         if session_id_len > 32 {
             return Err(crate::TlsError::ParseError {
                 message: format!("Invalid ServerHello session_id_len: {}", session_id_len),
@@ -302,6 +298,8 @@ impl CipherTester {
 mod tests {
     use super::*;
     use crate::utils::test_support::example_com_loopback_target;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
 
     fn tester() -> CipherTester {
         CipherTester::new(example_com_loopback_target(443))
@@ -356,6 +354,74 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("Invalid cipher hexcode"));
+    }
+
+    #[tokio::test]
+    async fn all_ip_preference_probe_returns_none_for_a_short_server_hello() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut client_hello = [0; 4096];
+            stream.read(&mut client_hello).await.unwrap();
+            stream
+                .write_all(&[0x16, 0x03, 0x03, 0, 1, 0])
+                .await
+                .unwrap();
+        });
+        let target = crate::utils::network::Target::with_ips(
+            "example.test".to_string(),
+            addr.port(),
+            vec![addr.ip()],
+        )
+        .unwrap();
+        let tester = CipherTester::new(target).with_test_all_ips(true);
+
+        assert_eq!(
+            tester
+                .get_server_chosen_cipher(Protocol::TLS12, &[0xc02f])
+                .await
+                .unwrap(),
+            None
+        );
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn all_ip_preference_probe_returns_the_last_connection_error() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let target = crate::utils::network::Target {
+            hostname: "example.test".to_string(),
+            port,
+            ip_addresses: vec!["127.0.0.1".parse().unwrap(), "127.0.0.2".parse().unwrap()],
+        };
+        let tester = CipherTester::new(target).with_test_all_ips(true);
+
+        assert!(
+            tester
+                .get_server_chosen_cipher(Protocol::TLS12, &[0xc02f])
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn all_ip_preference_probe_rejects_a_target_without_addresses() {
+        let target = crate::utils::network::Target {
+            hostname: "example.test".to_string(),
+            port: 443,
+            ip_addresses: Vec::new(),
+        };
+        let tester = CipherTester::new(target).with_test_all_ips(true);
+
+        assert!(matches!(
+            tester
+                .get_server_chosen_cipher(Protocol::TLS12, &[0xc02f])
+                .await,
+            Err(crate::TlsError::NoSocketAddresses)
+        ));
     }
 
     #[test]
