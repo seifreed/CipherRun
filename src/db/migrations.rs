@@ -834,4 +834,35 @@ mod tests {
 
         pool.close().await;
     }
+
+    #[tokio::test]
+    async fn sqlite_migrations_report_read_only_tracking_table_failure() {
+        use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+
+        let directory = tempfile::tempdir().expect("SQLite test directory should be created");
+        let database_path = directory.path().join("read-only.sqlite");
+        std::fs::File::create(&database_path).expect("SQLite database file should be created");
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(&database_path)
+                    .read_only(true)
+                    .create_if_missing(false),
+            )
+            .await
+            .expect("read-only SQLite database should connect");
+        let migrations = tempfile::tempdir().expect("migration directory should be created");
+
+        let error = run_sqlite_migrations_manual(&pool, migrations.path())
+            .await
+            .expect_err("read-only database should reject migration tracking setup");
+
+        assert!(
+            error
+                .to_string()
+                .contains("Failed to create migrations table")
+        );
+        pool.close().await;
+    }
 }
