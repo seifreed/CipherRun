@@ -915,6 +915,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_send_probe_classifies_starttls_connection_failure_as_inconclusive() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        let fingerprinter =
+            JarmFingerprinter::with_database(Duration::from_secs(1), JarmDatabase::new())
+                .with_starttls(
+                    Some(crate::starttls::StarttlsProtocol::SMTP),
+                    Some("override.example.test".to_string()),
+                );
+        let probe = get_probes("example.test", addr.port()).unwrap().remove(0);
+
+        let response = fingerprinter
+            .send_probe(addr, "example.test", &probe)
+            .await
+            .expect("a failed local STARTTLS connection should remain an inconclusive probe");
+
+        assert_eq!(response, "|||");
+    }
+
+    #[tokio::test]
     async fn test_send_probe_classifies_alert_as_inconclusive() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
