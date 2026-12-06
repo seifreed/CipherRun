@@ -686,7 +686,9 @@ mod tests {
             assert!(error.to_string().contains("Failed to read migration file"));
         }
 
-        #[cfg(unix)]
+        // macOS filesystems reject non-UTF-8 filenames with EILSEQ; Linux can
+        // create them and exercises the parser's invalid-filename path.
+        #[cfg(target_os = "linux")]
         {
             use std::os::unix::ffi::OsStringExt;
 

@@ -1856,4 +1856,4 @@ The full locked workspace/all-features/all-targets LLVM run passes after these p
 
 The WebSocket progress integration tests also flood a scan-specific broadcast channel and verify that a lagged stream tells the client to reconnect/poll and then closes. The focused test and full locked workspace/all-features/all-targets LLVM run pass (4,798 main-crate tests, 11 ignored, plus enabled integration, workspace, and benchmark targets). The lag path was already covered by other tests, so the global result remains 94.97% (55,731/58,682 lines), with 2,951 lines uncovered. Project-wide 100% remains open.
 
-Database migration coverage now includes non-UTF-8 migration filenames on Unix and PostgreSQL migrator-construction failure for malformed filenames. Both focused migration tests pass; the global LLVM report will be refreshed in the next full run.
+Database migration coverage now includes PostgreSQL migrator-construction failure for malformed filenames. The non-UTF-8 filename fixture remains Linux-only because macOS filesystems reject such paths; the focused PostgreSQL test passes, and the global LLVM report will be refreshed in the next full run.
