@@ -74,4 +74,25 @@ mod tests {
             Some("198.51.100.8".parse().unwrap())
         );
     }
+
+    #[test]
+    fn falls_back_to_trusted_peer_when_forwarded_address_is_invalid() {
+        let config = ApiConfig {
+            trusted_proxy_cidrs: vec!["192.0.2.0/24".parse().unwrap()],
+            ..Default::default()
+        };
+        let state = Arc::new(AppState::new(config).unwrap());
+        let mut request = Request::builder()
+            .header("x-forwarded-for", "not-an-ip")
+            .body(())
+            .unwrap();
+        request
+            .extensions_mut()
+            .insert(ConnectInfo(PeerAddr("192.0.2.10:443".parse().unwrap())));
+
+        assert_eq!(
+            client_ip(&request, &state),
+            Some("192.0.2.10".parse().unwrap())
+        );
+    }
 }
