@@ -344,6 +344,17 @@ mod tests {
     }
 
     #[test]
+    fn test_nonmatching_prohibited_cipher_pattern_has_no_violation() {
+        let policy = prohibited_pattern(".*_RC4_.*");
+        let results = tls12_results(test_summary(
+            vec![create_test_cipher("TLS_AES_128_GCM_SHA256")],
+            CipherCounts::default(),
+        ));
+
+        assert!(violations(&policy, &results).is_empty());
+    }
+
+    #[test]
     fn test_invalid_patterns_fail_closed_with_violation() {
         for (case, policy, cipher, rule_path, description) in [
             (
