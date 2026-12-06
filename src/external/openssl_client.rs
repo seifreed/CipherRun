@@ -399,15 +399,8 @@ impl OpenSslClient {
             );
             Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
         } else {
-            tracing::debug!(
-                event_name = "subprocess.openssl.version.completed",
-                operation = "version",
-                duration_ms,
-                exit_code = output.status.code().unwrap_or(-1),
-                outcome = "nonzero_exit",
-                error_code = "nonzero_exit",
-                "OpenSSL version command failed"
-            );
+            #[rustfmt::skip]
+            tracing::debug!(event_name = "subprocess.openssl.version.completed", operation = "version", duration_ms, exit_code = output.status.code().unwrap_or(-1), outcome = "nonzero_exit", error_code = "nonzero_exit", "OpenSSL version command failed");
             Err(crate::error::TlsError::Other(
                 "Failed to get OpenSSL version".to_string(),
             ))
@@ -423,15 +416,8 @@ impl OpenSslClient {
         let duration_ms = u64::try_from(process_started.elapsed().as_millis()).unwrap_or(u64::MAX);
 
         if !output.status.success() {
-            tracing::debug!(
-                event_name = "subprocess.openssl.ciphers.completed",
-                operation = "ciphers",
-                duration_ms,
-                exit_code = output.status.code().unwrap_or(-1),
-                outcome = "nonzero_exit",
-                error_code = "nonzero_exit",
-                "OpenSSL cipher listing failed"
-            );
+            #[rustfmt::skip]
+            tracing::debug!(event_name = "subprocess.openssl.ciphers.completed", operation = "ciphers", duration_ms, exit_code = output.status.code().unwrap_or(-1), outcome = "nonzero_exit", error_code = "nonzero_exit", "OpenSSL cipher listing failed");
             return Err(crate::error::TlsError::Other(
                 "Failed to list local OpenSSL ciphers".to_string(),
             ));
@@ -473,14 +459,8 @@ fn validate_file_path_arg(value: &std::ffi::OsStr, flag: &str) -> crate::Result<
 }
 
 fn report_openssl_kill_failure() {
-    tracing::warn!(
-        event_name = "subprocess.openssl.termination.failed",
-        operation = "kill",
-        error_type = "process_control",
-        error_code = "kill_failed",
-        outcome = "waiting_for_child",
-        "Could not stop timed-out OpenSSL subprocess"
-    );
+    #[rustfmt::skip]
+    tracing::warn!(event_name = "subprocess.openssl.termination.failed", operation = "kill", error_type = "process_control", error_code = "kill_failed", outcome = "waiting_for_child", "Could not stop timed-out OpenSSL subprocess");
 }
 
 fn reject_private_or_local_host(
