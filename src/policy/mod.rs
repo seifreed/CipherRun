@@ -158,9 +158,7 @@ impl PolicyResult {
     /// Format the result for display
     pub fn format(&self, format: &str) -> crate::Result<String> {
         match format.trim().to_ascii_lowercase().as_str() {
-            "json" => serde_json::to_string_pretty(self).map_err(|e| crate::TlsError::ParseError {
-                message: format!("Failed to serialize policy result to JSON: {}", e),
-            }),
+            "json" => Ok(serde_json::to_string_pretty(self)?),
             "csv" => self.to_csv(),
             "terminal" => self.to_terminal(),
             other => Err(crate::TlsError::InvalidInput {
