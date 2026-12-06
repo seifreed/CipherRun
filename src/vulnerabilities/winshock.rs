@@ -592,6 +592,43 @@ mod tests {
         assert_eq!(status, MalformedHandshakeStatus::Handled);
     }
 
+    #[tokio::test]
+    async fn malformed_handshake_probe_without_server_hello_is_inconclusive() {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test listener should bind");
+        let addr = listener.local_addr().expect("listener address");
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener
+                .accept()
+                .await
+                .expect("malformed probe should connect");
+            let mut hello_header = [0u8; 5];
+            stream
+                .read_exact(&mut hello_header)
+                .await
+                .expect("ClientHello record header should arrive");
+            let hello_length = u16::from_be_bytes([hello_header[3], hello_header[4]]) as usize;
+            let mut hello_body = vec![0u8; hello_length];
+            stream
+                .read_exact(&mut hello_body)
+                .await
+                .expect("ClientHello record body should arrive");
+        });
+
+        let tester = WinshockTester::new(
+            Target::with_ips("localhost".to_string(), addr.port(), vec![addr.ip()])
+                .expect("loopback target should be valid"),
+        );
+        let status = tester
+            .test_malformed_handshake()
+            .await
+            .expect("missing ServerHello should produce an inconclusive outcome");
+        server.await.expect("test server should complete");
+
+        assert_eq!(status, MalformedHandshakeStatus::Inconclusive);
+    }
+
     #[cfg_attr(windows, ignore = "TCP reset semantics differ on Windows")]
     #[tokio::test]
     async fn test_winshock_read_complete_tls_record_handles_fragmented_response() {
