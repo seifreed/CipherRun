@@ -545,10 +545,32 @@ mod tests {
             extensions: vec![],
         };
 
-        assert_eq!(fp.version_name(), "TLS 1.2");
+        for (version, expected) in [
+            (0x0002, "SSL 2.0"),
+            (0x0300, "SSL 3.0"),
+            (0x0301, "TLS 1.0"),
+            (0x0302, "TLS 1.1"),
+            (0x0303, "TLS 1.2"),
+            (0x0304, "TLS 1.3"),
+        ] {
+            fp.ssl_version = version;
+            assert_eq!(fp.version_name(), expected);
+        }
+    }
 
-        fp.ssl_version = 0x0304;
-        assert_eq!(fp.version_name(), "TLS 1.3");
+    #[test]
+    fn server_type_displays_every_classification() {
+        for (server_type, expected) in [
+            (ServerType::CDN, "CDN"),
+            (ServerType::LoadBalancer, "Load Balancer"),
+            (ServerType::WebServer, "Web Server"),
+            (ServerType::ApplicationServer, "Application Server"),
+            (ServerType::Firewall, "Firewall"),
+            (ServerType::ReverseProxy, "Reverse Proxy"),
+            (ServerType::Unknown, "Unknown"),
+        ] {
+            assert_eq!(server_type.to_string(), expected);
+        }
     }
 
     #[test]
