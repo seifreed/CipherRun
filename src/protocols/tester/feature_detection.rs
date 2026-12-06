@@ -608,6 +608,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn all_ips_feature_detection_returns_unknown_when_every_connection_fails() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test listener should bind");
+        let port = listener
+            .local_addr()
+            .expect("test listener should have an address")
+            .port();
+        drop(listener);
+
+        let target = crate::utils::network::Target::with_ips(
+            "localhost".to_string(),
+            port,
+            vec!["127.0.0.2".parse().unwrap(), "127.0.0.3".parse().unwrap()],
+        )
+        .expect("test target should be valid");
+        let tester = ProtocolTester::new(target)
+            .with_connect_timeout(std::time::Duration::from_millis(100))
+            .with_test_all_ips(true);
+
+        assert_eq!(
+            tester
+                .detect_secure_renegotiation(Protocol::TLS12)
+                .await
+                .expect("all failed addresses should leave the feature unknown"),
+            None
+        );
+    }
+
+    #[tokio::test]
     async fn feature_detection_is_inconclusive_when_rdp_preamble_fails() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
