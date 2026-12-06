@@ -1054,3 +1054,100 @@ fn test_aggregate_scan_results_warns_when_clean_mx_coverage_is_partial() {
             .any(|warning| warning.contains("Incomplete MX coverage"))
     );
 }
+
+#[tokio::test]
+async fn scan_mx_record_runs_a_valid_loopback_scan_request() {
+    let request = ScanRequest {
+        scan: crate::application::scan_request::ScanRequestScan {
+            prefs: crate::application::scan_request::ScanRequestPrefs {
+                probe_status: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        network: crate::application::scan_request::ScanRequestNetwork {
+            allow_private: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    let result = MxTester::scan_mx_record(&request, &mx(10, "127.0.0.1")).await;
+
+    assert!(result.is_ok(), "valid loopback scan failed: {result:?}");
+}
+
+#[test]
+fn aggregate_scan_results_merges_vulnerabilities_and_preserves_existing_coverage_context() {
+    use crate::vulnerabilities::{Severity, VulnerabilityResult, VulnerabilityType};
+
+    let findings = vec![
+        (
+            mx(10, "mx1.example.com"),
+            Ok(ScanResults {
+                certificate_chain: Some(certificate_result(Some(CertificateInfo::default()))),
+                vulnerabilities: vec![VulnerabilityResult {
+                    vuln_type: VulnerabilityType::Heartbleed,
+                    vulnerable: true,
+                    inconclusive: false,
+                    details: "first host is vulnerable".to_string(),
+                    cve: None,
+                    cwe: None,
+                    severity: Severity::Medium,
+                }],
+                ..Default::default()
+            }),
+        ),
+        (
+            mx(20, "mx2.example.com"),
+            Ok(ScanResults {
+                vulnerabilities: vec![
+                    VulnerabilityResult {
+                        vuln_type: VulnerabilityType::Heartbleed,
+                        vulnerable: true,
+                        inconclusive: false,
+                        details: "second host is vulnerable".to_string(),
+                        cve: None,
+                        cwe: None,
+                        severity: Severity::High,
+                    },
+                    VulnerabilityResult {
+                        vuln_type: VulnerabilityType::POODLE,
+                        vulnerable: false,
+                        inconclusive: false,
+                        details: "incomplete MX coverage already recorded".to_string(),
+                        cve: None,
+                        cwe: None,
+                        severity: Severity::Info,
+                    },
+                ],
+                ..Default::default()
+            }),
+        ),
+        (
+            mx(30, "mx3.example.com"),
+            Err(TlsError::Other("connection failed".to_string())),
+        ),
+    ];
+
+    let aggregate = MxTester::aggregate_scan_results_for_domain("example.com", &findings).unwrap();
+
+    assert!(aggregate.certificate_chain.is_some());
+    let heartbleed = aggregate
+        .vulnerabilities
+        .iter()
+        .find(|finding| finding.vuln_type == VulnerabilityType::Heartbleed)
+        .unwrap();
+    assert!(heartbleed.vulnerable);
+    assert!(heartbleed.inconclusive);
+    assert!(heartbleed.details.contains("first host is vulnerable"));
+    assert!(heartbleed.details.contains("second host is vulnerable"));
+
+    let poodle = aggregate
+        .vulnerabilities
+        .iter()
+        .find(|finding| finding.vuln_type == VulnerabilityType::POODLE)
+        .unwrap();
+    assert!(poodle.inconclusive);
+    assert_eq!(poodle.details.matches("incomplete MX coverage").count(), 1);
+}

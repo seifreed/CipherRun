@@ -394,6 +394,8 @@ MX server scan summaries emit the same `dns.mx.scan.completed` event for full
 success and partial failure, with counts and duration but no hostnames.
 Serial and parallel fan-out tests use a loopback DNS responder to preserve a
 host-level resolution error and verify partial-failure summaries without external DNS.
+MX aggregation tests also cover duplicate vulnerability merging, preservation of existing
+incomplete-coverage context, certificate-derived ratings, and a valid loopback scan request.
 CT stream shutdown events include elapsed time and a terminal outcome, both for
 the overall stream and each source. Signal, output, and stats tasks inherit the
 current command span; each source task has its own `ct_log.source` span. Dropping
@@ -617,6 +619,8 @@ Cipher probe tests exercise clean peer closure, truncated TLS record headers, ov
 The certificate formatter tests exercise certificate transparency and expiry output, per-certificate trust, empty and complete chains, trusted and untrusted platform states, OCSP stapling details, and OCSP/CRL/none revocation methods across all revocation statuses. The 35-test formatter suite measures `src/output/scanner_formatter/certificates.rs` at 282/282 lines (100%) with LLVM.
 
 Mass-scan command tests also exercise serial and parallel error reporting and verify that failed per-target results are written to compact and pretty JSON exports.
+
+The latest local all-workspace/all-features/all-targets LLVM run passed with 4,724 main-crate tests and 11 ignored, measuring 93.12% line coverage (55,259/59,343) in the reported Rust coverage set. `src/utils/mx.rs` now has 100% line coverage (458/458); the workspace still has uncovered lines and is not fully covered. Earlier workspace measurements in this document use a different coverage denominator and are not directly comparable. Coverage artifacts are retained locally under `/tmp/cipherrun-coverage-mx-final-aggregate.log`.
 
 At commit `093f7684`, the local all-workspace/all-features/all-targets LLVM run passed at 93.476378% line coverage (121,939/130,449). A raw TCP WebSocket integration test sends an invalid compressed-frame flag to both global and scan-specific streams, verifies clean closure, and checks their structured receive-failure events. The next local full run passed at 93.476994% (121,937/130,446) after removing a redundant pre-wait monitor state check; `Notify::notify_one` stores a permit when shutdown is requested before a waiter exists. The following full run passed at 93.489456% (122,000/130,496): a loopback test now exercises both bulk client simulation APIs and their failure results using the embedded current-client profiles. CI runs these tests in its workspace job and enforces the 93.47% floor.
 
