@@ -462,6 +462,39 @@ async fn async_header_check_skips_preload_lookup_without_preload_directive() {
     );
 }
 
+#[tokio::test]
+async fn async_header_check_reports_preload_validation_errors_and_keeps_other_findings() {
+    let headers = headers(&[(
+        "Strict-Transport-Security",
+        "max-age=31536000; includeSubDomains; preload",
+    )]);
+
+    let issues = SecurityHeaderChecker::check_all_headers_with_preload(&headers, "bad host").await;
+    let hsts_issue = issues
+        .iter()
+        .find(|issue| issue.header_name == "Strict-Transport-Security")
+        .expect("invalid preload lookup should still report the HSTS issue");
+
+    assert!(matches!(hsts_issue.issue_type, IssueType::Invalid));
+    assert!(
+        hsts_issue
+            .description
+            .contains("preload status check failed")
+    );
+    assert!(matches!(
+        hsts_issue
+            .preload_status
+            .as_ref()
+            .map(|status| &status.source),
+        Some(PreloadSource::Error(_))
+    ));
+    assert!(
+        issues
+            .iter()
+            .any(|issue| issue.header_name == "Content-Security-Policy")
+    );
+}
+
 #[test]
 fn issue_severity_colored_display_covers_each_level() {
     for (severity, expected) in [
