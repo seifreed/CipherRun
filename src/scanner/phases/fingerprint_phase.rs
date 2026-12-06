@@ -239,10 +239,9 @@ impl FingerprintPhase {
         fingerprints.ja3s_match = ja3s_match;
 
         // Store raw ServerHello when requested for JSON inclusion or --export-hello.
-        if context.args.fingerprint.server_hello || context.args.fingerprint.export_hello.is_some()
-        {
-            fingerprints.server_hello_raw = Some(server_hello_raw);
-        }
+        fingerprints.server_hello_raw = (context.args.fingerprint.server_hello
+            || context.args.fingerprint.export_hello.is_some())
+        .then_some(server_hello_raw);
 
         Ok(())
     }
@@ -696,6 +695,48 @@ mod tests {
                 .as_ref()
                 .is_some_and(|advanced| { advanced.load_balancer_info.is_some() })
         );
+    }
+
+    #[tokio::test]
+    async fn test_capture_ja3s_continues_without_custom_database_when_raw_hello_is_not_requested() {
+        use std::io::{Read, Write};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut header = [0; 5];
+            stream.read_exact(&mut header).unwrap();
+            let mut client_hello = vec![0; u16::from_be_bytes([header[3], header[4]]) as usize];
+            stream.read_exact(&mut client_hello).unwrap();
+            stream.write_all(&server_hello_response()).unwrap();
+        });
+
+        let missing_database = std::env::temp_dir().join(format!(
+            "cipherrun_missing_ja3s_fallback_{}_{}.json",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mut args = ScanRequest::default();
+        args.fingerprint.ja3s_database = Some(missing_database);
+        let mut context = ScanContext::new(localhost_target(port), Arc::new(args), None, None);
+
+        FingerprintPhase::new()
+            .capture_ja3s(&mut context)
+            .await
+            .expect("JA3S capture should continue without its optional signature database");
+        server
+            .join()
+            .expect("local ServerHello fixture should finish");
+
+        let fingerprints = context.results.fingerprints.as_ref().unwrap();
+        assert!(fingerprints.ja3s_fingerprint.is_some());
+        assert!(fingerprints.ja3s_match.is_none());
+        assert!(fingerprints.server_hello_raw.is_none());
+        assert_eq!(context.results.scan_metadata.human_warnings.len(), 2);
     }
 
     #[tokio::test]
