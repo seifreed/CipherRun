@@ -46,14 +46,8 @@ fn classify_pattern_divergence(
     let byte_differences = content_differences + len_difference;
 
     if content_differences == 0 && len_difference > 0 {
-        tracing::debug!(
-            event_name = "vulnerability.robot.response_divergence",
-            response_pattern_count = response_patterns.len(),
-            content_byte_differences = content_differences,
-            length_difference = len_difference,
-            outcome = "length_only_noise",
-            "ROBOT response patterns differ only by length"
-        );
+        #[rustfmt::skip]
+        tracing::debug!(event_name = "vulnerability.robot.response_divergence", response_pattern_count = response_patterns.len(), content_byte_differences = content_differences, length_difference = len_difference, outcome = "length_only_noise", "ROBOT response patterns differ only by length");
         return RobotStatus::NotVulnerable;
     }
 
@@ -65,39 +59,18 @@ fn classify_pattern_divergence(
     };
 
     if byte_differences >= MIN_BYTE_DIFFERENCES || relative_diff >= MIN_RELATIVE_DIFFERENCE {
-        tracing::debug!(
-            event_name = "vulnerability.robot.response_divergence",
-            response_pattern_count = response_patterns.len(),
-            byte_differences,
-            relative_difference_percent = relative_diff * 100.0,
-            pattern_length = pattern_len,
-            outcome = "weak_oracle",
-            "ROBOT response patterns diverged"
-        );
+        #[rustfmt::skip]
+        tracing::debug!(event_name = "vulnerability.robot.response_divergence", response_pattern_count = response_patterns.len(), byte_differences, relative_difference_percent = relative_diff * 100.0, pattern_length = pattern_len, outcome = "weak_oracle", "ROBOT response patterns diverged");
         return RobotStatus::WeakOracle;
     }
 
     if byte_differences >= 2 {
-        tracing::info!(
-            event_name = "vulnerability.robot.response_divergence",
-            byte_differences,
-            relative_difference_percent = relative_diff * 100.0,
-            pattern_length = pattern_len,
-            outcome = "borderline",
-            "ROBOT response divergence is borderline"
-        );
+        #[rustfmt::skip]
+        tracing::info!(event_name = "vulnerability.robot.response_divergence", byte_differences, relative_difference_percent = relative_diff * 100.0, pattern_length = pattern_len, outcome = "borderline", "ROBOT response divergence is borderline");
     }
 
-    tracing::debug!(
-        event_name = "vulnerability.robot.response_divergence",
-        response_pattern_count = response_patterns.len(),
-        byte_differences,
-        relative_difference_percent = relative_diff * 100.0,
-        minimum_byte_differences = MIN_BYTE_DIFFERENCES,
-        minimum_relative_difference_percent = MIN_RELATIVE_DIFFERENCE * 100.0,
-        outcome = "noise",
-        "ROBOT response divergence is below the oracle threshold"
-    );
+    #[rustfmt::skip]
+    tracing::debug!(event_name = "vulnerability.robot.response_divergence", response_pattern_count = response_patterns.len(), byte_differences, relative_difference_percent = relative_diff * 100.0, minimum_byte_differences = MIN_BYTE_DIFFERENCES, minimum_relative_difference_percent = MIN_RELATIVE_DIFFERENCE * 100.0, outcome = "noise", "ROBOT response divergence is below the oracle threshold");
     RobotStatus::NotVulnerable
 }
 
