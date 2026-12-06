@@ -188,6 +188,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn webhook_client_surfaces_builder_failures() {
+        let builder = reqwest::Client::builder().use_preconfigured_tls(());
+
+        assert!(build_webhook_http_client(builder).is_err());
+    }
+
+    #[test]
     fn test_webhook_lookup_target_brackets_ipv6() {
         assert_eq!(
             webhook_lookup_target("2001:db8::1", 443),
