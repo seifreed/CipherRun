@@ -253,6 +253,28 @@ jobs:
           cargo +nightly llvm-cov --workspace --all-features --all-targets --locked --lcov --output-path lcov.info
           cargo +nightly llvm-cov --workspace report --json --output-path coverage.json
           cargo +nightly llvm-cov --workspace report --text --show-missing-lines --output-path coverage-missing-lines.txt
+          mkdir -p coverage-packages
+          printf '\n### Rust line coverage by package\n\n| Package | Covered lines | Coverage |\n| --- | ---: | ---: |\n' >> "$GITHUB_STEP_SUMMARY"
+          for package in cipherrun cipherrun-core cipherrun-cli cipherrun-data cipherrun-probes cipherrun-server cipherrun-worker cipherrun-policy cipherrun-protocol; do
+            cargo +nightly llvm-cov report --package "$package" --json --output-path "coverage-packages/$package.json"
+            cargo +nightly llvm-cov report --package "$package" --text --show-missing-lines --output-path "coverage-packages/$package.txt"
+            package_lines="$(jq -r '.data[0].totals.lines.count' "coverage-packages/$package.json")"
+            package_covered="$(jq -r '.data[0].totals.lines.covered' "coverage-packages/$package.json")"
+            if [[ "$package_lines" == 0 ]]; then
+              package_percent=n/a
+            else
+              package_percent="$(jq -r '.data[0].totals.lines.percent' "coverage-packages/$package.json")%"
+            fi
+            printf '| %s | %s/%s | %s |\n' "$package" "$package_covered" "$package_lines" "$package_percent" >> "$GITHUB_STEP_SUMMARY"
+          done
+          package_lines="$(jq -s '[.[].data[0].totals.lines.count] | add' coverage-packages/*.json)"
+          package_covered="$(jq -s '[.[].data[0].totals.lines.covered] | add' coverage-packages/*.json)"
+          workspace_lines="$(jq -r '.data[0].totals.lines.count' coverage.json)"
+          workspace_covered="$(jq -r '.data[0].totals.lines.covered' coverage.json)"
+          if [[ "$package_lines" != "$workspace_lines" || "$package_covered" != "$workspace_covered" ]]; then
+            echo "::error::Per-package coverage totals ($package_covered/$package_lines) do not match workspace totals ($workspace_covered/$workspace_lines)"
+            exit 1
+          fi
           coverage_percent="$(jq -r '.data[0].totals.lines.percent' coverage.json)"
           coverage_floor=92.35
           printf '### Rust production-source line coverage\n\nMeasured: %s%% (gate: %s%%)\n' "$coverage_percent" "$coverage_floor" >> "$GITHUB_STEP_SUMMARY"
@@ -270,6 +292,7 @@ jobs:
             coverage.json
             lcov.info
             coverage-missing-lines.txt
+            coverage-packages/
           retention-days: 14
           if-no-files-found: ignore
 
