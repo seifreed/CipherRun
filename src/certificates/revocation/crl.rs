@@ -26,6 +26,10 @@ fn log_crl_completed(status: RevocationStatus, duration_ms: u64) {
     }
 }
 
+fn crl_next_update_is_expired(next_update: Option<ASN1Time>) -> bool {
+    next_update.is_some_and(|next_update| ASN1Time::now() > next_update)
+}
+
 fn parse_crl_der_exact(der: &[u8]) -> Result<CertificateRevocationList<'_>> {
     let (rest, crl) = CertificateRevocationList::from_der(der).map_err(|e| {
         crate::error::TlsError::ParseError {
@@ -175,16 +179,14 @@ impl RevocationChecker {
         }
 
         // Validate CRL is not expired (check nextUpdate)
-        if let Some(next_update) = crl.next_update() {
-            let now = ASN1Time::now();
-            if now > next_update {
-                #[rustfmt::skip]
-                tracing::warn!(event_name = "certificate.revocation.crl.expired", error_type = "expired_crl", "CRL has expired; not trusting it");
-                return Err(crate::error::TlsError::Other(format!(
-                    "CRL has expired (nextUpdate: {:?})",
-                    next_update
-                )));
-            }
+        let next_update = crl.next_update();
+        if crl_next_update_is_expired(next_update) {
+            #[rustfmt::skip]
+            tracing::warn!(event_name = "certificate.revocation.crl.expired", error_type = "expired_crl", "CRL has expired; not trusting it");
+            return Err(crate::error::TlsError::Other(format!(
+                "CRL has expired (nextUpdate: {:?})",
+                next_update
+            )));
         }
 
         // Check if certificate serial number is in revoked list
@@ -459,6 +461,14 @@ mod tests {
         };
 
         assert!(checker.extract_crl_url(&cert).unwrap().is_none());
+    }
+
+    #[test]
+    fn crl_expiration_accepts_missing_next_update_and_rejects_expired_dates() {
+        assert!(!crl_next_update_is_expired(None));
+        assert!(crl_next_update_is_expired(Some(
+            ASN1Time::from_timestamp(0).expect("epoch timestamp should parse")
+        )));
     }
 
     #[test]
