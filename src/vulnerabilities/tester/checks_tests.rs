@@ -498,13 +498,56 @@ async fn test_beast_open_tcp_with_rejected_legacy_probes_is_not_inconclusive() {
 }
 
 #[tokio::test]
+async fn test_beast_open_tcp_with_malformed_legacy_responses_is_inconclusive() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        for index in 0..3 {
+            let (mut socket, _) =
+                tokio::time::timeout(std::time::Duration::from_secs(3), listener.accept())
+                    .await
+                    .expect("scanner should make both protocol probes and a TCP check")
+                    .expect("listener should accept scanner connection");
+            if index < 2 {
+                let mut client_hello = [0; 5];
+                socket
+                    .read_exact(&mut client_hello)
+                    .await
+                    .expect("legacy probe should send a TLS record");
+                socket
+                    .write_all(&[0x16, 0x03, 0x03, 0x00, 0x01, 0x01])
+                    .await
+                    .expect("server should send malformed handshake response");
+            }
+        }
+    });
+    let target = Target::with_ips("localhost".to_string(), addr.port(), vec![addr.ip()]).unwrap();
+
+    let result = super::VulnerabilityScanner::new(target)
+        .test_beast()
+        .await
+        .unwrap();
+
+    server.await.unwrap();
+    assert!(!result.vulnerable);
+    assert!(result.inconclusive);
+    assert!(
+        result
+            .details
+            .contains("could not determine TLS 1.0 / SSL 3.0 support")
+    );
+}
+
+#[tokio::test]
 async fn test_beast_detects_cbc_on_a_local_tls10_server() {
     use openssl::asn1::Asn1Time;
     use openssl::bn::BigNum;
     use openssl::hash::MessageDigest;
     use openssl::pkey::PKey;
     use openssl::rsa::Rsa;
-    use openssl::ssl::{SslAcceptor, SslMethod, SslVersion};
+    use openssl::ssl::{SslAcceptor, SslMethod, SslOptions, SslVersion};
     use openssl::x509::{X509Builder, X509NameBuilder};
     use std::sync::{
         Arc,
@@ -565,6 +608,7 @@ async fn test_beast_detects_cbc_on_a_local_tls10_server() {
     acceptor
         .set_max_proto_version(Some(SslVersion::TLS1))
         .expect("TLS 1.0 maximum should be set");
+    acceptor.clear_options(SslOptions::NO_TLSV1);
 
     let listener = TcpListener::bind("127.0.0.1:0").expect("local listener should bind");
     listener
