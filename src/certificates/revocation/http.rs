@@ -107,6 +107,22 @@ fn validate_resolved_revocation_http_url(
     timeout: Duration,
     addrs: Vec<SocketAddr>,
 ) -> Result<ValidatedRevocationHttp> {
+    validate_resolved_revocation_http_url_with_client_builder(
+        url,
+        host,
+        timeout,
+        addrs,
+        reqwest::Client::builder(),
+    )
+}
+
+fn validate_resolved_revocation_http_url_with_client_builder(
+    url: Url,
+    host: &str,
+    timeout: Duration,
+    addrs: Vec<SocketAddr>,
+    client_builder: reqwest::ClientBuilder,
+) -> Result<ValidatedRevocationHttp> {
     if addrs.is_empty() {
         return Err(TlsError::InvalidInput {
             message: "Revocation URL host did not resolve".to_string(),
@@ -123,7 +139,7 @@ fn validate_resolved_revocation_http_url(
         }
     }
 
-    let mut client_builder = reqwest::Client::builder()
+    let mut client_builder = client_builder
         .timeout(timeout)
         .redirect(reqwest::redirect::Policy::none());
     for addr in ordered_addrs(&addrs) {
@@ -383,6 +399,23 @@ mod tests {
         let builder = reqwest::Client::builder().use_preconfigured_tls(());
 
         assert!(build_revocation_http_client(builder).is_err());
+    }
+
+    #[test]
+    fn resolved_revocation_url_propagates_client_builder_failures() {
+        let url = Url::parse("https://crl.example.com/revocation").unwrap();
+        let address = "93.184.216.34:443".parse().unwrap();
+
+        let error = validate_resolved_revocation_http_url_with_client_builder(
+            url,
+            "crl.example.com",
+            Duration::from_secs(1),
+            vec![address],
+            reqwest::Client::builder().use_preconfigured_tls(()),
+        )
+        .expect_err("client configuration failures should propagate");
+
+        assert!(error.to_string().contains("builder error"));
     }
 
     #[test]
