@@ -1711,3 +1711,34 @@ mod tests {
         assert_state_config_rejected(config, "empty keys");
     }
 }
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn app_state_background_tasks_start_and_shutdown_cleanly() {
+        let state = Arc::new(AppState::new(ApiConfig::default()).unwrap());
+        assert_eq!(state.active_scans().await.unwrap(), 0);
+        assert_eq!(state.queued_scans().await.unwrap(), 0);
+
+        state
+            .record_request_for_owner(Some("coverage-test"), Some("tenant-a"))
+            .await;
+        state
+            .record_http_response_for_owner(Some("coverage-test"), Some("tenant-a"), 7, 401)
+            .await;
+        let stats = state.stats.read().await;
+        assert_eq!(stats.total_requests, 1);
+        assert_eq!(stats.http_auth_failures, 1);
+        drop(stats);
+
+        state
+            .start_executor()
+            .await
+            .unwrap()
+            .shutdown()
+            .await
+            .unwrap();
+    }
+}
