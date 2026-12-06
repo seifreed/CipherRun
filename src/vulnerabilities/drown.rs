@@ -486,6 +486,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_export_cipher_probe_treats_short_response_and_refusal_as_inconclusive() {
+        let (port, server) = spawn_sslv2_response_server(vec![0x80]).await;
+        let short_response = DrownTester::new(localhost_target(port))
+            .test_sslv2_export_ciphers()
+            .await
+            .expect("a short SSLv2 export response should be classified");
+        server.await.expect("short-response server");
+        assert_eq!(short_response, Sslv2Status::Inconclusive);
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+        let port = listener.local_addr().expect("listener address").port();
+        drop(listener);
+
+        let refused_connection = DrownTester::new(localhost_target(port))
+            .test_sslv2_export_ciphers()
+            .await
+            .expect("a refused SSLv2 export connection should be classified");
+        assert_eq!(refused_connection, Sslv2Status::Inconclusive);
+    }
+
+    #[tokio::test]
     async fn test_sslv2_all_ips_uses_any_vulnerable_ip() {
         let (port, server) = spawn_sslv2_response_server(sslv2_server_hello_response()).await;
 
