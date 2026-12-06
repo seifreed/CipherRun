@@ -551,6 +551,18 @@ mod tests {
             HstsPreloadChecker::normalize_domain("https://[2001:db8::1]:443/path"),
             "2001:db8::1"
         );
+        assert_eq!(
+            HstsPreloadChecker::normalize_domain("https://example.com:invalid"),
+            "example.com"
+        );
+        assert_eq!(
+            HstsPreloadChecker::normalize_domain("http://example.com:invalid"),
+            "example.com"
+        );
+        assert_eq!(
+            HstsPreloadChecker::normalize_domain("example.com/path?query#fragment"),
+            "example.com"
+        );
     }
 
     #[tokio::test]
