@@ -170,11 +170,7 @@ impl HstsPreloadChecker {
         let encoded_domain = urlencoding::encode(domain);
         let url = format!("{api_base_url}/api/v2/status?domain={encoded_domain}");
 
-        // Create HTTP client with timeout
-        let client = reqwest::Client::builder()
-            .timeout(HTTP_REQUEST_TIMEOUT)
-            .build()
-            .map_err(|e| format!("Failed to create HTTP client: {}", e))?;
+        let client = Self::build_http_client(reqwest::Client::builder())?;
 
         // Make request
         let response = client
@@ -201,6 +197,13 @@ impl HstsPreloadChecker {
 
         // Convert to PreloadStatus
         Ok(Self::convert_api_response(api_response))
+    }
+
+    fn build_http_client(builder: reqwest::ClientBuilder) -> Result<reqwest::Client, String> {
+        builder
+            .timeout(HTTP_REQUEST_TIMEOUT)
+            .build()
+            .map_err(|e| format!("Failed to create HTTP client: {}", e))
     }
 
     /// Convert API response to PreloadStatus
@@ -500,6 +503,17 @@ mod tests {
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
         }
+    }
+
+    #[test]
+    fn client_builder_configuration_failures_are_reported() {
+        let error = HstsPreloadChecker::build_http_client(
+            reqwest::Client::builder().use_preconfigured_tls(()),
+        )
+        .err()
+        .expect("invalid TLS configuration should fail client construction");
+
+        assert!(error.contains("Failed to create HTTP client"));
     }
 
     async fn serve_api_response(
