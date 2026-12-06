@@ -592,6 +592,11 @@ mod tests {
     }
 
     #[test]
+    fn certificate_phase_default_uses_the_standard_constructor() {
+        assert_eq!(CertificatePhase::default().name(), "Analyzing Certificate");
+    }
+
+    #[test]
     fn test_certificate_phase_tls_hostname_prefers_explicit_sni() {
         let target = crate::utils::network::Target::with_ips(
             "93.184.216.34".to_string(),
@@ -730,6 +735,70 @@ mod tests {
             None,
         );
         assert_eq!(CertificatePhase::openssl_starttls(&context), None);
+    }
+
+    #[tokio::test]
+    async fn revocation_request_without_phone_out_reports_must_staple_and_stapling_data() {
+        let generated = rcgen::generate_simple_self_signed(vec!["example.com".to_string()])
+            .expect("test certificate should generate");
+        let certificate = CertificateParser::parse_certificate(generated.cert.der().as_ref())
+            .expect("test certificate should parse");
+        let mut args = ScanRequest::default();
+        args.scan.certs.ocsp = true;
+        let pre_handshake = crate::protocols::pre_handshake::PreHandshakeScanResult {
+            success: true,
+            certificate_data: None,
+            server_hello_data: None,
+            handshake_data: Vec::new(),
+            handshake_time_ms: 0,
+            protocol_version: None,
+            cipher_suite: None,
+            compression_method: None,
+        };
+        let context = ScanContext::new(
+            example_com_loopback_target(443),
+            Arc::new(args),
+            None,
+            Some(pre_handshake),
+        );
+        let chain = CertificateChain {
+            certificates: vec![certificate.clone(), certificate],
+            chain_length: 2,
+            chain_size_bytes: 0,
+        };
+
+        let result = CertificatePhase::new()
+            .check_revocation_status(&context, &chain)
+            .await
+            .expect("local stapling analysis should succeed")
+            .expect("OCSP was requested");
+
+        assert_eq!(
+            result.status,
+            crate::certificates::revocation::RevocationStatus::NotChecked
+        );
+        assert!(result.ocsp_stapling_details.is_some());
+    }
+
+    #[test]
+    fn certificate_validation_reports_an_invalid_additional_ca_path() {
+        let mut args = ScanRequest::default();
+        args.tls.add_ca = Some(std::path::PathBuf::from(
+            "/path/that/does/not/exist/cipherrun-test-ca.pem",
+        ));
+        let context =
+            ScanContext::new(example_com_loopback_target(443), Arc::new(args), None, None);
+        let chain = CertificateChain {
+            certificates: Vec::new(),
+            chain_length: 0,
+            chain_size_bytes: 0,
+        };
+
+        let error = CertificatePhase::new()
+            .validate_certificate_chain(&context, &chain)
+            .expect_err("a missing additional CA file should be rejected");
+
+        assert!(error.to_string().contains("Invalid additional CA path"));
     }
 
     #[tokio::test]
