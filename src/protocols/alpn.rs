@@ -324,15 +324,8 @@ impl AlpnTester {
                 let (_, connection) = tls_stream.get_ref();
                 if let Some(protocol) = connection.alpn_protocol() {
                     let proto_str = String::from_utf8_lossy(protocol).to_string();
-                    tracing::debug!(
-                        event_name = "alpn.probe.completed",
-                        requested_protocols = ?protocols,
-                        negotiated_protocol = %proto_str,
-                        outcome = "negotiated",
-                        address_count,
-                        duration_ms = started.elapsed().as_millis() as u64,
-                        "ALPN probe completed"
-                    );
+                    #[rustfmt::skip]
+                    tracing::debug!(event_name = "alpn.probe.completed", requested_protocols = ?protocols, negotiated_protocol = %proto_str, outcome = "negotiated", address_count, duration_ms = started.elapsed().as_millis() as u64, "ALPN probe completed");
                     return Ok(AlpnProbeOutcome::Negotiated(proto_str));
                 }
                 saw_not_negotiated = true;
@@ -340,14 +333,8 @@ impl AlpnTester {
         }
 
         if saw_not_negotiated {
-            tracing::debug!(
-                event_name = "alpn.probe.completed",
-                requested_protocols = ?protocols,
-                outcome = "not_negotiated",
-                address_count,
-                duration_ms = started.elapsed().as_millis() as u64,
-                "ALPN probe completed"
-            );
+            #[rustfmt::skip]
+            tracing::debug!(event_name = "alpn.probe.completed", requested_protocols = ?protocols, outcome = "not_negotiated", address_count, duration_ms = started.elapsed().as_millis() as u64, "ALPN probe completed");
             Ok(AlpnProbeOutcome::NotNegotiated)
         } else {
             tracing::debug!(
