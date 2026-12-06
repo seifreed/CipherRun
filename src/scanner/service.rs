@@ -176,16 +176,8 @@ impl Scanner {
                 Ok(())
             }
             Err(error) => {
-                tracing::warn!(
-                    event_name = "scanner.target.initialization_failed",
-                    operation = "resolve_target",
-                    resolution_mode,
-                    duration_ms,
-                    error_type = "TlsError",
-                    error_code = error.observability_code(),
-                    outcome = "failed",
-                    "Scanner target initialization failed"
-                );
+                #[rustfmt::skip]
+                tracing::warn!(event_name = "scanner.target.initialization_failed", operation = "resolve_target", resolution_mode, duration_ms, error_type = "TlsError", error_code = error.observability_code(), outcome = "failed", "Scanner target initialization failed");
                 Err(error)
             }
         }
@@ -415,15 +407,8 @@ impl Scanner {
                     }));
                 }
                 Err(error) => {
-                    tracing::debug!(
-                        event_name = "scan.preflight.capture.failed",
-                        operation = "pre_handshake_capture",
-                        duration_ms =
-                            u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-                        outcome = "unavailable",
-                        error_type = ?ErrorType::from_tls_error(&error),
-                        "Preflight pre-handshake capture failed"
-                    );
+                    #[rustfmt::skip]
+                    tracing::debug!(event_name = "scan.preflight.capture.failed", operation = "pre_handshake_capture", duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX), outcome = "unavailable", error_type = ?ErrorType::from_tls_error(&error), "Preflight pre-handshake capture failed");
                     if self.request.scan.prefs.probe_status {
                         return Ok(Some(PreflightCapture {
                             probe_status: ProbeStatus::failure_string(
