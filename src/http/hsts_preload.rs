@@ -902,6 +902,10 @@ mod tests {
             .await
             .expect("rate-limited request should complete after its interval");
         assert!(checker.last_request.lock().await.is_some());
+
+        *checker.last_request.lock().await = Some(Instant::now() - Duration::from_secs(11));
+        checker.wait_for_rate_limit().await;
+        assert!(checker.last_request.lock().await.unwrap().elapsed() < Duration::from_secs(1));
     }
 
     #[tokio::test]
