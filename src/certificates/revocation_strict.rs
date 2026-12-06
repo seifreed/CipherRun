@@ -429,6 +429,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_revocation_chain_propagates_soft_and_hard_failures() {
+        let invalid_certificate = CertificateInfo {
+            der_bytes: vec![0x30, 0x01, 0x00],
+            ..Default::default()
+        };
+
+        let soft_fail = StrictRevocationChecker::new(true, false);
+        let error = soft_fail
+            .check_revocation_chain(std::slice::from_ref(&invalid_certificate))
+            .await
+            .expect_err("an unparseable must-staple certificate must remain an error");
+        assert!(error.to_string().contains("Failed to parse certificate"));
+
+        let hard_fail = StrictRevocationChecker::new(true, true);
+        let error = hard_fail
+            .check_revocation_chain(std::slice::from_ref(&invalid_certificate))
+            .await
+            .expect_err("hard-fail chains must stop at the first certificate error");
+        assert!(error.to_string().contains("Hard fail mode"));
+    }
+
+    #[tokio::test]
     async fn test_revocation_chain_with_no_certificates_returns_empty_results() {
         let checker = StrictRevocationChecker::new(false, false);
 
