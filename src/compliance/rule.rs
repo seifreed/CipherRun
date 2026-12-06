@@ -158,13 +158,10 @@ impl Rule {
         for pattern in &self.preferred_patterns {
             match compile_rule_pattern(pattern) {
                 Ok(re) if re.is_match(value) => return true,
-                Err(_) => tracing::warn!(
-                    event_name = "compliance.pattern.invalid",
-                    pattern_kind = "preferred",
-                    error_code = "invalid_pattern",
-                    outcome = "ignored",
-                    "Invalid compliance pattern"
-                ),
+                Err(_) => {
+                    #[rustfmt::skip]
+                    tracing::warn!(event_name = "compliance.pattern.invalid", pattern_kind = "preferred", error_code = "invalid_pattern", outcome = "ignored", "Invalid compliance pattern");
+                }
                 _ => {}
             }
         }
