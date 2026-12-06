@@ -1850,4 +1850,4 @@ Delegated-credential role tests now verify the distinct RFC 9345 context strings
 
 DROWN adapter tests now exercise a confirmed local SSLv2 ServerHello and a rejected SSLv2 probe, checking vulnerability severity and inconclusive status. The focused cases and full locked workspace/all-features/all-targets LLVM run pass (4,797 main-crate tests, 11 ignored, plus enabled integration, workspace, and benchmark targets). `src/vulnerabilities/tester/checks.rs` measures 547/592 lines; workspace coverage is 94.96% (55,722/58,682 lines), 90.68% (53,780/59,307 regions), and 95.06% (6,156/6,476 functions), with 2,960 lines uncovered. Project-wide 100% remains open.
 
-Certificate parser SAN tests also include RFC822 email names and verify they remain excluded from the parser's DNS/IP SAN output. The focused parser test passes; project-wide coverage remains open pending the next full LLVM run.
+Certificate parser tests include RFC822 email names, verifying they remain excluded from the DNS/IP SAN output, and duplicate SAN, key-usage, and extended-key-usage rejection paths. Both focused tests pass; project-wide coverage remains open pending the next full LLVM run.

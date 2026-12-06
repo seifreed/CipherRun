@@ -473,7 +473,9 @@ impl CertificateParser {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::certificates::revocation::cert_with_raw_extension_der;
+    use crate::certificates::revocation::{
+        cert_with_raw_extension_der, cert_with_raw_extensions_der,
+    };
     use crate::utils::test_support::example_com_loopback_target;
 
     fn certificate_with_public_key(
@@ -1098,6 +1100,22 @@ mod tests {
             let der = cert_with_raw_extension_der(oid, contents).der_bytes;
             let error = CertificateParser::parse_certificate(&der)
                 .expect_err("malformed extension should fail");
+
+            assert!(error.to_string().contains(expected));
+        }
+    }
+
+    #[test]
+    fn test_parse_certificate_rejects_duplicate_usage_extensions() {
+        for (oid, expected) in [
+            ("2.5.29.17", "Invalid subject alternative name extension"),
+            ("2.5.29.15", "Invalid key usage extension"),
+            ("2.5.29.37", "Invalid extended key usage extension"),
+        ] {
+            let der =
+                cert_with_raw_extensions_der(&[(oid, b"\x05\x00"), (oid, b"\x05\x00")]).der_bytes;
+            let error = CertificateParser::parse_certificate(&der)
+                .expect_err("duplicate extensions should fail closed");
 
             assert!(error.to_string().contains(expected));
         }
