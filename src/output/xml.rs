@@ -569,8 +569,8 @@ mod tests {
         let mut results = ScanResults {
             certificate_chain: Some(crate::scanner::CertificateAnalysisResult {
                 chain: crate::certificates::parser::CertificateChain {
-                    certificates: Vec::new(),
-                    chain_length: 0,
+                    certificates: vec![crate::certificates::parser::CertificateInfo::default()],
+                    chain_length: 1,
                     chain_size_bytes: 0,
                 },
                 validation: crate::certificates::validator::ValidationResult {
@@ -616,7 +616,26 @@ mod tests {
 
         assert!(xml.contains("<certificate>"));
         assert!(xml.contains("<valid>false</valid>"));
-        assert!(!xml.contains("<subject>"));
+        assert!(xml.contains("<subject></subject>"));
+        for optional_field in [
+            "expires",
+            "public_key_size",
+            "rsa_exponent",
+            "sans",
+            "key_usage",
+            "extended_key_usage",
+            "ev_oids",
+            "fingerprint_sha256",
+            "pin_sha256",
+            "debian_weak_key",
+            "aia_url",
+            "certificate_transparency",
+        ] {
+            assert!(
+                !xml.contains(&format!("<{optional_field}>")),
+                "absent certificate metadata should omit <{optional_field}>"
+            );
+        }
         assert!(!xml.contains("<revocation>"));
         assert!(xml.contains("<finding_id>"));
         assert!(!xml.contains("<cve>"));
