@@ -196,9 +196,7 @@ impl DrownTester {
         .await
         {
             Ok(Ok(n)) if n > 0 => {
-                let response = buffer.get(..n).ok_or_else(|| crate::TlsError::ParseError {
-                    message: "DROWN SSLv2 response read length exceeded buffer".to_string(),
-                })?;
+                let response = &buffer[..n];
                 sslv2::analyze_response(response)
             }
             Ok(Ok(_)) => {
@@ -248,9 +246,7 @@ impl DrownTester {
         .await
         {
             Ok(Ok(n)) if n >= 2 => {
-                let response = buffer.get(..n).ok_or_else(|| crate::TlsError::ParseError {
-                    message: "DROWN export response read length exceeded buffer".to_string(),
-                })?;
+                let response = &buffer[..n];
                 sslv2::analyze_response(response)
             }
             _ => Ok(Sslv2Status::Inconclusive),
