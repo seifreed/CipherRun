@@ -319,6 +319,28 @@ async fn test_connection_succeeds_against_loopback_listener() {
 }
 
 #[tokio::test]
+async fn test_connection_succeeds_with_retry_configuration() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("loopback listener should bind");
+    let addr = listener
+        .local_addr()
+        .expect("listener address should exist");
+    let server = tokio::spawn(async move {
+        let _accepted = listener.accept().await.expect("connection should arrive");
+    });
+
+    test_connection(
+        addr,
+        Duration::from_secs(1),
+        Some(&crate::utils::retry::RetryConfig::no_retry()),
+    )
+    .await
+    .expect("connection probe with retry configuration should succeed");
+    server.await.expect("loopback peer should finish");
+}
+
+#[tokio::test]
 async fn connect_with_timeout_routes_through_the_scoped_http_proxy() {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
