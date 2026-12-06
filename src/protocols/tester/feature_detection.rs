@@ -704,6 +704,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn feature_detection_rejects_targets_without_socket_addresses() {
+        let target = crate::utils::network::Target {
+            hostname: "example.com".to_string(),
+            port: 443,
+            ip_addresses: Vec::new(),
+        };
+        let tester = ProtocolTester::new(target);
+
+        assert!(matches!(
+            tester.fetch_server_hello(Protocol::TLS12).await,
+            Err(crate::TlsError::NoSocketAddresses)
+        ));
+    }
+
+    #[tokio::test]
     async fn feature_detection_is_inconclusive_when_rdp_preamble_fails() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
