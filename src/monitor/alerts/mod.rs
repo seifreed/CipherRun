@@ -811,29 +811,13 @@ impl AlertManager {
             let channel_name = channel.channel_name();
             match channel.send_alert(alert).await {
                 Ok(_) => {
-                    tracing::info!(
-                        event_name = "monitor.alert.delivered",
-                        channel = channel_name,
-                        alert_type = alert.alert_type.kind(),
-                        duration_ms =
-                            u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-                        outcome = "delivered",
-                        "Alert sent"
-                    );
+                    #[rustfmt::skip]
+                    tracing::info!(event_name = "monitor.alert.delivered", channel = channel_name, alert_type = alert.alert_type.kind(), duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX), outcome = "delivered", "Alert sent");
                     success_count += 1;
                 }
                 Err(error) => {
-                    tracing::error!(
-                        event_name = "monitor.alert.delivery.failed",
-                        channel = channel_name,
-                        alert_type = alert.alert_type.kind(),
-                        duration_ms =
-                            u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-                        error_type = "alert_channel",
-                        error_code = error.observability_code(),
-                        outcome = "failed",
-                        "Failed to send alert"
-                    );
+                    #[rustfmt::skip]
+                    tracing::error!(event_name = "monitor.alert.delivery.failed", channel = channel_name, alert_type = alert.alert_type.kind(), duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX), error_type = "alert_channel", error_code = error.observability_code(), outcome = "failed", "Failed to send alert");
                 }
             }
         }
