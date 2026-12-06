@@ -78,16 +78,8 @@ impl MassScanProgressCallback for TerminalMassProgress {
                 }
             }
             Err(error) => {
-                debug!(
-                    event_name = "mass_scan.target.failed",
-                    scan_index = progress.index,
-                    total_targets = progress.total,
-                    duration_ms = u64::try_from(progress.duration.as_millis()).unwrap_or(u64::MAX),
-                    error_type = "scan",
-                    error_code = error.observability_code(),
-                    outcome = "failed",
-                    "Mass scan target failed"
-                );
+                #[rustfmt::skip]
+                debug!(event_name = "mass_scan.target.failed", scan_index = progress.index, total_targets = progress.total, duration_ms = u64::try_from(progress.duration.as_millis()).unwrap_or(u64::MAX), error_type = "scan", error_code = error.observability_code(), outcome = "failed", "Mass scan target failed");
                 println!("  {} Scan failed", "ERR".red());
             }
         }
