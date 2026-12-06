@@ -369,28 +369,30 @@ impl InconsistencyDetector {
         // Compare cipher sets
         if cipher_sets.len() > 1 {
             // Check if all sets are identical
-            if let Some(first_ciphers) = cipher_sets.values().next() {
-                let first_set: std::collections::HashSet<_> = first_ciphers.iter().collect();
+            let first_ciphers = cipher_sets
+                .values()
+                .next()
+                .expect("multiple cipher sets guarantee a first set");
+            let first_set: std::collections::HashSet<_> = first_ciphers.iter().collect();
 
-                let all_identical = cipher_sets.values().all(|set| {
-                    let current_set: std::collections::HashSet<_> = set.iter().collect();
-                    current_set == first_set
+            let all_identical = cipher_sets.values().all(|set| {
+                let current_set: std::collections::HashSet<_> = set.iter().collect();
+                current_set == first_set
+            });
+
+            if !all_identical {
+                inconsistencies.push(Inconsistency {
+                    inconsistency_type: InconsistencyType::CipherSuites,
+                    severity: Severity::Medium,
+                    description: format!(
+                        "Different cipher suites available across {} backends",
+                        cipher_sets.len()
+                    ),
+                    ips_affected: sort_ips(cipher_sets.keys().copied().collect()),
+                    details: InconsistencyDetails::CipherSuites {
+                        differences: cipher_sets,
+                    },
                 });
-
-                if !all_identical {
-                    inconsistencies.push(Inconsistency {
-                        inconsistency_type: InconsistencyType::CipherSuites,
-                        severity: Severity::Medium,
-                        description: format!(
-                            "Different cipher suites available across {} backends",
-                            cipher_sets.len()
-                        ),
-                        ips_affected: sort_ips(cipher_sets.keys().copied().collect()),
-                        details: InconsistencyDetails::CipherSuites {
-                            differences: cipher_sets,
-                        },
-                    });
-                }
             }
         }
 
@@ -599,27 +601,29 @@ impl InconsistencyDetector {
         // If we have at least 2 IPs with ALPN, check for protocol differences
         if protocols_by_ip.len() > 1 {
             // Check if all protocol lists are identical
-            if let Some(first_protocols_vec) = protocols_by_ip.values().next() {
-                let first_protocols: std::collections::HashSet<_> =
-                    first_protocols_vec.iter().collect();
+            let first_protocols_vec = protocols_by_ip
+                .values()
+                .next()
+                .expect("multiple protocol lists guarantee a first list");
+            let first_protocols: std::collections::HashSet<_> =
+                first_protocols_vec.iter().collect();
 
-                let all_identical = protocols_by_ip.values().all(|protocols| {
-                    let current_set: std::collections::HashSet<_> = protocols.iter().collect();
-                    current_set == first_protocols
+            let all_identical = protocols_by_ip.values().all(|protocols| {
+                let current_set: std::collections::HashSet<_> = protocols.iter().collect();
+                current_set == first_protocols
+            });
+
+            if !all_identical {
+                inconsistencies.push(Inconsistency {
+                    inconsistency_type: InconsistencyType::Alpn,
+                    severity: Severity::Medium,
+                    description: format!(
+                        "Different ALPN protocols available across {} backends",
+                        protocols_by_ip.len()
+                    ),
+                    ips_affected: sort_ips(protocols_by_ip.keys().copied().collect()),
+                    details: InconsistencyDetails::Alpn { protocols_by_ip },
                 });
-
-                if !all_identical {
-                    inconsistencies.push(Inconsistency {
-                        inconsistency_type: InconsistencyType::Alpn,
-                        severity: Severity::Medium,
-                        description: format!(
-                            "Different ALPN protocols available across {} backends",
-                            protocols_by_ip.len()
-                        ),
-                        ips_affected: sort_ips(protocols_by_ip.keys().copied().collect()),
-                        details: InconsistencyDetails::Alpn { protocols_by_ip },
-                    });
-                }
             }
         }
 
