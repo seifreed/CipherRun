@@ -625,6 +625,30 @@ mod tests {
         }
     }
 
+    struct ErrorReader {
+        kind: std::io::ErrorKind,
+        send_partial_bytes: bool,
+        sent_partial_bytes: bool,
+    }
+
+    impl AsyncRead for ErrorReader {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            buffer: &mut ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            if self.send_partial_bytes && !self.sent_partial_bytes {
+                self.sent_partial_bytes = true;
+                buffer.put_slice(&[0x16, 0x03, 0x03]);
+                return Poll::Ready(Ok(()));
+            }
+            Poll::Ready(Err(std::io::Error::new(
+                self.kind,
+                "synthetic read failure",
+            )))
+        }
+    }
+
     #[tokio::test]
     async fn jarm_completion_event_reports_inconclusive_probes_without_target_data() {
         use std::{
@@ -1218,5 +1242,58 @@ mod tests {
         let bytes_read = read.await.unwrap().unwrap();
 
         assert_eq!(bytes_read, 3);
+    }
+
+    #[tokio::test]
+    async fn test_read_complete_response_classifies_io_errors_by_partial_response() {
+        use std::io::ErrorKind;
+
+        for kind in [ErrorKind::TimedOut, ErrorKind::WouldBlock] {
+            let bytes_read = JarmFingerprinter::read_complete_response(
+                &mut ErrorReader {
+                    kind,
+                    send_partial_bytes: false,
+                    sent_partial_bytes: false,
+                },
+                &mut [0u8; 32],
+                Duration::from_secs(1),
+            )
+            .await
+            .expect("an initial timeout or would-block error is inconclusive, not fatal");
+            assert_eq!(bytes_read, 0);
+        }
+
+        for kind in [
+            ErrorKind::TimedOut,
+            ErrorKind::WouldBlock,
+            ErrorKind::UnexpectedEof,
+            ErrorKind::ConnectionReset,
+        ] {
+            let bytes_read = JarmFingerprinter::read_complete_response(
+                &mut ErrorReader {
+                    kind,
+                    send_partial_bytes: true,
+                    sent_partial_bytes: false,
+                },
+                &mut [0u8; 32],
+                Duration::from_secs(1),
+            )
+            .await
+            .expect("a recoverable error after response bytes preserves the partial response");
+            assert_eq!(bytes_read, 3);
+        }
+
+        let error = JarmFingerprinter::read_complete_response(
+            &mut ErrorReader {
+                kind: ErrorKind::PermissionDenied,
+                send_partial_bytes: true,
+                sent_partial_bytes: false,
+            },
+            &mut [0u8; 32],
+            Duration::from_secs(1),
+        )
+        .await
+        .expect_err("non-recoverable reader errors must propagate");
+        assert_eq!(error.kind(), ErrorKind::PermissionDenied);
     }
 }
