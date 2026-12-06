@@ -375,3 +375,64 @@ async fn trend_detail_queries_report_missing_table_errors() {
         .unwrap();
     assert!(analyzer.get_ciphers(1).await.is_err());
 }
+
+#[cfg(feature = "db-postgres")]
+#[tokio::test]
+async fn trend_detail_queries_read_postgres_tables() {
+    use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+    use std::str::FromStr;
+
+    let Ok(url) = std::env::var("CIPHERRUN_TEST_POSTGRES_URL") else {
+        return;
+    };
+    let options = PgConnectOptions::from_str(&url).expect("test URL should be valid");
+    let admin = PgPoolOptions::new()
+        .connect_with(options.clone())
+        .await
+        .expect("test PostgreSQL should accept connections");
+    let schema = format!("cipherrun_trend_{}", uuid::Uuid::new_v4().simple());
+    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
+        .execute(&admin)
+        .await
+        .expect("test schema should be created");
+    let pool = PgPoolOptions::new()
+        .connect_with(options.options([("search_path", schema.as_str())]))
+        .await
+        .expect("test schema should accept connections");
+    for statement in [
+        "CREATE TABLE vulnerabilities (vuln_id BIGSERIAL PRIMARY KEY, scan_id BIGINT NOT NULL, vulnerability_type TEXT NOT NULL, severity TEXT NOT NULL, description TEXT, cve_id TEXT, affected_component TEXT)",
+        "CREATE TABLE protocols (protocol_id BIGSERIAL PRIMARY KEY, scan_id BIGINT NOT NULL, protocol_name TEXT NOT NULL, enabled BOOLEAN NOT NULL, preferred BOOLEAN NOT NULL)",
+        "CREATE TABLE cipher_suites (cipher_id BIGSERIAL PRIMARY KEY, scan_id BIGINT NOT NULL, protocol_name TEXT NOT NULL, cipher_name TEXT NOT NULL, key_exchange TEXT, authentication TEXT, encryption TEXT, mac TEXT, bits INTEGER, forward_secrecy BOOLEAN NOT NULL, strength TEXT NOT NULL)",
+    ] {
+        sqlx::query(statement)
+            .execute(&pool)
+            .await
+            .expect("trend detail table should be created");
+    }
+    sqlx::query("INSERT INTO vulnerabilities (scan_id, vulnerability_type, severity) VALUES (7, 'ROBOT', 'high')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO protocols (scan_id, protocol_name, enabled, preferred) VALUES (7, 'TLS 1.3', TRUE, TRUE)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO cipher_suites (scan_id, protocol_name, cipher_name, forward_secrecy, strength) VALUES (7, 'TLS 1.3', 'TLS_AES_128_GCM_SHA256', TRUE, 'strong')")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let db = Arc::new(crate::db::CipherRunDatabase::from_pool(
+        crate::db::DatabasePool::Postgres(pool.clone()),
+    ));
+    let analyzer = TrendAnalyzer::new(db);
+    assert_eq!(analyzer.get_vulnerabilities(7).await.unwrap().len(), 1);
+    assert_eq!(analyzer.get_protocols(7).await.unwrap().len(), 1);
+    assert_eq!(analyzer.get_ciphers(7).await.unwrap().len(), 1);
+
+    pool.close().await;
+    sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+        .execute(&admin)
+        .await
+        .expect("test schema should be removed");
+}

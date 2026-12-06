@@ -621,17 +621,22 @@ async fn test_beast_detects_cbc_on_a_local_tls10_server() {
     let server_accepting = accepting.clone();
     let acceptor = acceptor.build();
     let server = std::thread::spawn(move || {
+        let mut handshakes = Vec::new();
         while server_accepting.load(Ordering::Relaxed) {
             match listener.accept() {
                 Ok((stream, _)) => {
                     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-                    let _ = acceptor.accept(stream);
+                    let acceptor = acceptor.clone();
+                    handshakes.push(std::thread::spawn(move || acceptor.accept(stream)));
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                     std::thread::sleep(Duration::from_millis(2));
                 }
                 Err(_) => break,
             }
+        }
+        for handshake in handshakes {
+            let _ = handshake.join();
         }
     });
 
