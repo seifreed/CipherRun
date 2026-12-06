@@ -389,6 +389,71 @@ mod tests {
     }
 
     #[cfg(feature = "otel")]
+    #[tokio::test]
+    async fn valid_trace_parent_is_preserved_through_http_middleware() {
+        use opentelemetry::trace::{TraceContextExt, TracerProvider};
+        use tracing::instrument::WithSubscriber;
+        use tracing_opentelemetry::OpenTelemetrySpanExt;
+        use tracing_subscriber::prelude::*;
+
+        let traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+        let observed_trace_id = Arc::new(Mutex::new(None));
+        let route_trace_id = Arc::clone(&observed_trace_id);
+        let state = Arc::new(AppState::new(ApiConfig::default()).unwrap());
+        let app = Router::new()
+            .route(
+                "/trace",
+                get(move || {
+                    let route_trace_id = Arc::clone(&route_trace_id);
+                    async move {
+                        *route_trace_id.lock().unwrap() = Some(
+                            tracing::Span::current()
+                                .context()
+                                .span()
+                                .span_context()
+                                .trace_id()
+                                .to_string(),
+                        );
+                        axum::http::StatusCode::OK
+                    }
+                }),
+            )
+            .layer(middleware::from_fn_with_state(state, metrics));
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let provider = opentelemetry_sdk::trace::SdkTracerProvider::builder().build();
+        let subscriber = tracing_subscriber::registry()
+            .with(tracing_opentelemetry::layer().with_tracer(provider.tracer("test")))
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .json()
+                    .with_ansi(false)
+                    .with_writer(CapturedOutput(output.clone()))
+                    .with_filter(tracing_subscriber::filter::LevelFilter::INFO),
+            );
+
+        let response = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/trace")
+                    .header("traceparent", traceparent)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        assert_eq!(
+            observed_trace_id.lock().unwrap().as_deref(),
+            Some("4bf92f3577b34da6a3ce929d0e0e4736")
+        );
+        let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        assert!(!output.contains(traceparent));
+        provider.shutdown().unwrap();
+    }
+
+    #[cfg(feature = "otel")]
     #[test]
     fn extracts_valid_w3c_traceparent_without_logging_header_values() {
         let headers = axum::http::HeaderMap::from_iter([(

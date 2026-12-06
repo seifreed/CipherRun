@@ -785,13 +785,19 @@ protocols:
 
     #[test]
     fn existing_policy_path_returns_not_found_for_missing_file() {
-        let dir = std::env::temp_dir().join("cipherrun_policy_missing_helper");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("policy dir should be created");
+        let dir = tempfile::tempdir().expect("policy temp dir should be created");
 
-        let err = existing_policy_path(&dir, "missing").expect_err("missing policy should error");
+        std::fs::write(dir.path().join("existing.yaml"), "rules: []")
+            .expect("existing policy should be written");
+        let expected = std::fs::canonicalize(dir.path().join("existing.yaml"))
+            .expect("existing policy path should canonicalize");
+        assert_eq!(
+            existing_policy_path(dir.path(), "existing").expect("existing policy should resolve"),
+            expected
+        );
+
+        let err =
+            existing_policy_path(dir.path(), "missing").expect_err("missing policy should error");
         assert!(matches!(err, ApiError::NotFound(_)));
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }
