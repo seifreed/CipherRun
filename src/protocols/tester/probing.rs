@@ -808,6 +808,38 @@ mod legacy_probe_tests {
         assert_eq!(results[0].handshake_time_ms, None);
     }
 
+    #[tokio::test]
+    async fn test_quic_probe_classifies_loopback_version_negotiation() {
+        let responder = UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("QUIC test responder should bind");
+        let addr = responder
+            .local_addr()
+            .expect("QUIC test responder should have an address");
+        let server = tokio::spawn(async move {
+            let mut probe = [0u8; 64];
+            let (length, peer) = responder
+                .recv_from(&mut probe)
+                .await
+                .expect("QUIC probe should arrive");
+            assert_eq!(&probe[..length], &quic_version_probe());
+            responder
+                .send_to(&[0xc0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], peer)
+                .await
+                .expect("version negotiation response should send");
+        });
+        let tester = short_timeout_tester(addr);
+
+        assert_eq!(
+            tester
+                .test_quic_on_ip(addr)
+                .await
+                .expect("loopback QUIC response should be classified"),
+            ProtocolProbeOutcome::Supported
+        );
+        server.await.expect("QUIC responder should finish");
+    }
+
     #[test]
     fn test_legacy_serverhello_matching_version_is_supported() {
         let record = server_hello_record(0x0301);
