@@ -40,7 +40,14 @@ impl<'a> CipherRule<'a> {
                             + summary.counts.low_strength
                     }
                     "LOW" => summary.counts.null_ciphers + summary.counts.export_ciphers,
-                    _ => 0,
+                    _ => {
+                        return Err(crate::error::TlsError::ConfigError {
+                            message: format!(
+                                "Invalid min_strength: {}. Must be LOW, MEDIUM, or HIGH",
+                                min_strength
+                            ),
+                        });
+                    }
                 };
 
                 if weak_ciphers > 0 {
@@ -510,6 +517,39 @@ mod tests {
 
         assert!(!violations.is_empty());
         assert_eq!(violations[0].rule_path, "ciphers.min_strength");
+    }
+
+    #[test]
+    fn invalid_minimum_strength_fails_closed() {
+        let policy = CipherPolicy {
+            min_strength: Some("INVALID".to_string()),
+            ..base_policy()
+        };
+        let results = tls12_results(test_summary(vec![], CipherCounts::default()));
+
+        let error = CipherRule::new(&policy, &results)
+            .evaluate("example.com:443")
+            .expect_err("unknown strength thresholds must not disable validation");
+
+        assert!(error.to_string().contains("Must be LOW, MEDIUM, or HIGH"));
+    }
+
+    #[test]
+    fn minimum_strength_passes_when_all_ciphers_are_high_strength() {
+        let policy = CipherPolicy {
+            min_strength: Some("HIGH".to_string()),
+            ..base_policy()
+        };
+        let results = tls12_results(test_summary(
+            vec![],
+            CipherCounts {
+                total: 4,
+                high_strength: 4,
+                ..Default::default()
+            },
+        ));
+
+        assert!(violations(&policy, &results).is_empty());
     }
 
     #[test]
