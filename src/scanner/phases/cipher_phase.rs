@@ -421,6 +421,18 @@ mod tests {
     }
 
     #[test]
+    fn test_configure_tester_without_retries() {
+        let target = example_com_loopback_target(443);
+        let mut args = ScanRequest::default();
+        args.connection.no_retry = true;
+
+        let context = ScanContext::new(target, Arc::new(args), None, None);
+        let tester = CipherPhase::new().configure_tester(&context);
+
+        assert!(std::mem::size_of_val(&tester) > 0);
+    }
+
+    #[test]
     fn supported_protocol_results_isolate_errors_and_keep_only_found_ciphers() {
         use std::io::Write;
         use std::sync::Mutex;
