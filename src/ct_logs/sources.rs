@@ -539,7 +539,7 @@ mod tests {
 
     #[test]
     fn test_source_manager_creation() {
-        let manager = SourceManager::new();
+        let manager = SourceManager::default();
         assert_eq!(manager.total_sources(), 0);
         assert_eq!(manager.healthy_sources_count(), 0);
     }
