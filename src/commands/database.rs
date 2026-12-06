@@ -259,6 +259,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn database_command_skips_history_when_no_target_is_configured() {
+        let directory = tempfile::tempdir().unwrap();
+        let config_path = write_sqlite_config(&directory);
+        let mut args = Args::default();
+        args.database.config = Some(config_path);
+
+        DatabaseCommand::new(args)
+            .execute()
+            .await
+            .expect("database command without optional operations should succeed");
+    }
+
+    #[tokio::test]
     async fn database_command_rejects_invalid_history_target() {
         let directory = tempfile::tempdir().unwrap();
         let config_path = write_sqlite_config(&directory);
