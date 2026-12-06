@@ -481,6 +481,16 @@ mod tests {
         oversized_header.extend_from_slice(&record_len.to_be_bytes());
         assert_eq!(read_response(vec![oversized_header]).await.unwrap(), None);
 
+        let total_record_limit = crate::constants::BUFFER_SIZE_MAX_WITH_OVERHEAD;
+        let record_len = u16::try_from(total_record_limit - TLS_RECORD_HEADER_SIZE + 1)
+            .expect("record length beyond the bounded allocation limit should fit u16");
+        let mut excessive_record_header = vec![CONTENT_TYPE_HANDSHAKE, 0x03, 0x01];
+        excessive_record_header.extend_from_slice(&record_len.to_be_bytes());
+        assert_eq!(
+            read_response(vec![excessive_record_header]).await.unwrap(),
+            None
+        );
+
         let mut truncated_record = vec![CONTENT_TYPE_HANDSHAKE, 0x03, 0x01, 0, 5];
         truncated_record.push(HANDSHAKE_TYPE_SERVER_HELLO);
         assert_eq!(read_response(vec![truncated_record]).await.unwrap(), None);
