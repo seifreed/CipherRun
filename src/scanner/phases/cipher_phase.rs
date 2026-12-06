@@ -165,14 +165,8 @@ impl CipherPhase {
             let summary = match test_protocol(protocol_result.protocol).await {
                 Ok(summary) => summary,
                 Err(error) => {
-                    tracing::warn!(
-                        event_name = "cipher_phase.protocol.failed",
-                        protocol = %protocol_result.protocol,
-                        error_type = "TlsError",
-                        error_code = error.observability_code(),
-                        outcome = "skipped",
-                        "Cipher probing failed for protocol; skipping it"
-                    );
+                    #[rustfmt::skip]
+                    tracing::warn!(event_name = "cipher_phase.protocol.failed", protocol = %protocol_result.protocol, error_type = "TlsError", error_code = error.observability_code(), outcome = "skipped", "Cipher probing failed for protocol; skipping it");
                     continue;
                 }
             };
