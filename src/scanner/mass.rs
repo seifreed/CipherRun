@@ -595,6 +595,48 @@ mod tests {
         assert!(!output.contains("private-target.example"));
     }
 
+    #[tokio::test]
+    async fn parallel_task_cancellation_is_categorized_and_reports_progress() {
+        use tracing::instrument::WithSubscriber;
+
+        let output = CapturedOutput(Arc::new(Mutex::new(Vec::new())));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .without_time()
+            .with_writer(output.clone())
+            .finish();
+        let scanner = MassScanner::new(
+            ScanRequest::default(),
+            MassScanConfig::default(),
+            Vec::new(),
+        )
+        .with_callback(Arc::new(SilentMassProgress));
+        let task = tokio::spawn(std::future::pending());
+        task.abort();
+
+        let results = scanner
+            .collect_scan_results(
+                vec![("cancelled-target.example".to_string(), task)],
+                &ProgressBar::hidden(),
+                1,
+            )
+            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .await;
+
+        assert!(results[0].1.is_err());
+        assert_eq!(
+            results[0].1.as_ref().unwrap_err().to_string(),
+            "Parse error: Scan task was cancelled"
+        );
+        let output = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
+        let event: serde_json::Value = serde_json::from_str(output.trim()).unwrap();
+        assert_eq!(event["fields"]["event_name"], "scan.target.task.failed");
+        assert_eq!(event["fields"]["error_type"], "cancelled");
+        assert_eq!(event["fields"]["error_code"], "task_cancelled");
+        assert_eq!(event["fields"]["outcome"], "failed");
+        assert!(!output.contains("cancelled-target.example"));
+    }
+
     #[test]
     fn test_effective_parallel_limit() {
         assert_eq!(0usize.clamp(1, MAX_MASS_PARALLEL), 1);
