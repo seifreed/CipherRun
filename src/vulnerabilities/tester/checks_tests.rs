@@ -36,7 +36,69 @@ fn summary_with_ciphers(
     }
 }
 
+async fn sslv2_responder(
+    response: [u8; 3],
+    requests: usize,
+) -> (Target, tokio::task::JoinHandle<()>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("SSLv2 fixture listener should bind");
+    let address = listener
+        .local_addr()
+        .expect("SSLv2 fixture address should exist");
+    let server = tokio::spawn(async move {
+        for _ in 0..requests {
+            let (mut socket, _) = listener.accept().await.expect("DROWN probe should connect");
+            let mut record_header = [0; 2];
+            socket
+                .read_exact(&mut record_header)
+                .await
+                .expect("DROWN probe should send an SSLv2 record");
+            assert_ne!(record_header[0] & 0x80, 0, "expected SSLv2 record framing");
+            socket
+                .write_all(&response)
+                .await
+                .expect("SSLv2 response should send");
+        }
+    });
+    let target = Target::with_ips("localhost".to_string(), address.port(), vec![address.ip()])
+        .expect("SSLv2 fixture target should build");
+    (target, server)
+}
+
 // --- test_drown ---
+
+#[tokio::test]
+async fn test_drown_maps_confirmed_sslv2_oracle_to_high_severity() {
+    let (target, server) = sslv2_responder([0x80, 0x01, 0x04], 2).await;
+
+    let result = super::VulnerabilityScanner::new(target)
+        .test_drown()
+        .await
+        .expect("confirmed SSLv2 probes should produce a DROWN result");
+    server.await.expect("SSLv2 responder should finish");
+
+    assert!(result.vulnerable);
+    assert!(!result.inconclusive);
+    assert_eq!(result.severity, Severity::High);
+}
+
+#[tokio::test]
+async fn test_drown_maps_rejected_sslv2_probe_to_inconclusive() {
+    let (target, server) = sslv2_responder([0x80, 0x01, 0x00], 1).await;
+
+    let result = super::VulnerabilityScanner::new(target)
+        .test_drown()
+        .await
+        .expect("rejected SSLv2 probes should produce a DROWN result");
+    server.await.expect("SSLv2 responder should finish");
+
+    assert!(!result.vulnerable);
+    assert!(result.inconclusive);
+    assert_eq!(result.severity, Severity::Info);
+}
 
 #[tokio::test]
 async fn test_drown_inactive_target_is_inconclusive() {
