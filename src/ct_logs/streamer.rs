@@ -455,16 +455,8 @@ impl CtStreamer {
             };
 
             let fetch_duration = fetch_start.elapsed();
-            debug!(
-                event_name = "ct_log.entries.fetched",
-                source = %source_id,
-                start_index = current_index,
-                end_index = batch_end,
-                entry_count = entries.len(),
-                tree_size_duration_ms,
-                duration_ms = u64::try_from(fetch_duration.as_millis()).unwrap_or(u64::MAX),
-                "Fetched CT log entries"
-            );
+            #[rustfmt::skip]
+            debug!(event_name = "ct_log.entries.fetched", source = %source_id, start_index = current_index, end_index = batch_end, entry_count = entries.len(), tree_size_duration_ms, duration_ms = u64::try_from(fetch_duration.as_millis()).unwrap_or(u64::MAX), "Fetched CT log entries");
 
             // Update stats
             stats.update_source_stats(&source_id, current_index, tree_size, fetch_duration);
