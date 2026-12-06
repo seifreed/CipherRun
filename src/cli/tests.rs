@@ -55,6 +55,27 @@ fn test_starttls_protocol_enables_protocol_phase() {
 }
 
 #[test]
+fn cli_scan_accessors_derive_values_from_the_validated_request() {
+    let args = Args {
+        target: Some("mail.example.test:587".to_string()),
+        starttls: StarttlsArgs {
+            protocol: Some("smtp".to_string()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    assert_eq!(
+        args.starttls_protocol().unwrap(),
+        Some(crate::starttls::StarttlsProtocol::SMTP)
+    );
+    assert!(args.run_default_suite().is_ok());
+    assert!(args.test_vulnerabilities().is_ok());
+    assert!(args.protocols_to_test().is_ok());
+    assert!(args.retry_config().is_ok());
+}
+
+#[test]
 fn test_default_scan_without_compliance_does_not_force_full() {
     let args = Args::default();
     let request = args.to_scan_request().expect("scan request should build");
