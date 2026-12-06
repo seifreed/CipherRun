@@ -97,6 +97,53 @@ async fn dns_cache_hit_diagnostics_are_trace_only_and_redacted() {
 }
 
 #[tokio::test]
+async fn dns_cache_miss_resolves_validates_and_caches_results() {
+    use std::{net::Ipv4Addr, time::Duration};
+
+    let cache = crate::utils::dns_cache::DnsCache::new(Duration::from_secs(60));
+    let public_ip = IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8));
+    let resolved = cache_dns_result("cache-miss.example", false, &cache, Ok(vec![public_ip]))
+        .await
+        .expect("public DNS results should resolve");
+    assert_eq!(resolved, vec![public_ip]);
+    assert_eq!(cache.get("cache-miss.example").await, Some(vec![public_ip]));
+
+    let empty_cache = crate::utils::dns_cache::DnsCache::new(Duration::from_secs(60));
+    let empty = cache_dns_result("empty-dns.example", false, &empty_cache, Ok(Vec::new()))
+        .await
+        .expect_err("empty DNS results should fail");
+    assert!(empty.to_string().contains("No IP addresses found"));
+
+    let private_cache = crate::utils::dns_cache::DnsCache::new(Duration::from_secs(60));
+    let private_ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    let private = cache_dns_result(
+        "private-dns.example",
+        false,
+        &private_cache,
+        Ok(vec![private_ip]),
+    )
+    .await
+    .expect_err("private DNS results should fail SSRF validation");
+    assert!(private.to_string().contains("SSRF validation failed"));
+    assert!(private_cache.get("private-dns.example").await.is_none());
+
+    let failure_cache = crate::utils::dns_cache::DnsCache::new(Duration::from_secs(60));
+    let resolver_error = cache_dns_result(
+        "failed-dns.example",
+        false,
+        &failure_cache,
+        Err(TlsError::DnsResolutionFailed {
+            hostname: "failed-dns.example".to_string(),
+            source: std::io::Error::other("synthetic DNS failure"),
+        }),
+    )
+    .await
+    .expect_err("resolver errors should propagate");
+    assert!(resolver_error.to_string().contains("synthetic DNS failure"));
+    assert!(failure_cache.get("failed-dns.example").await.is_none());
+}
+
+#[tokio::test]
 async fn test_split_target_host_port_hostname() {
     let (hostname, port) =
         split_target_host_port("example.com").expect("test assertion should succeed");

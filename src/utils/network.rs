@@ -237,20 +237,26 @@ async fn resolve_hostname_with_ssrf_check(
         return Ok(cached_ips);
     }
 
-    // Cache miss - perform DNS lookup
     tracing::trace!(event_name = "dns_cache.miss", "DNS cache miss");
     let resolver = build_system_resolver()?;
+    let resolved_ips = resolver
+        .lookup_ip(hostname)
+        .await
+        .map(|response| response.iter().collect())
+        .map_err(|e| TlsError::DnsResolutionFailed {
+            hostname: hostname.to_string(),
+            source: std::io::Error::other(e.to_string()),
+        });
+    cache_dns_result(hostname, allow_private_ips, cache, resolved_ips).await
+}
 
-    let response =
-        resolver
-            .lookup_ip(hostname)
-            .await
-            .map_err(|e| TlsError::DnsResolutionFailed {
-                hostname: hostname.to_string(),
-                source: std::io::Error::other(e.to_string()),
-            })?;
-
-    let ips: Vec<IpAddr> = response.iter().collect();
+async fn cache_dns_result(
+    hostname: &str,
+    allow_private_ips: bool,
+    cache: &super::dns_cache::DnsCache,
+    resolved_ips: Result<Vec<IpAddr>>,
+) -> Result<Vec<IpAddr>> {
+    let ips = resolved_ips?;
 
     if ips.is_empty() {
         crate::tls_bail!("No IP addresses found for {}", hostname);
