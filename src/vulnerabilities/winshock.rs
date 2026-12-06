@@ -383,6 +383,90 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_winshock_detected_schannel_completes_malformed_handshake_probe() {
+        let _ = crate::utils::rustls_provider::install_default();
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test listener should bind");
+        let port = listener.local_addr().expect("listener address").port();
+        let generated = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
+            .expect("test certificate should generate");
+        let mut provider = rustls::crypto::ring::default_provider();
+        provider.cipher_suites.retain(|suite| {
+            suite.suite() == rustls::CipherSuite::TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256
+        });
+        let server_config =
+            rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(provider))
+                .with_protocol_versions(&[&rustls::version::TLS12])
+                .expect("TLS 1.2 server config should build")
+                .with_no_client_auth()
+                .with_single_cert(
+                    vec![generated.cert.der().clone()],
+                    rustls::pki_types::PrivateKeyDer::Pkcs8(
+                        rustls::pki_types::PrivatePkcs8KeyDer::from(
+                            generated.signing_key.serialize_der(),
+                        ),
+                    ),
+                )
+                .expect("test server config should build");
+        let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(server_config));
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener
+                .accept()
+                .await
+                .expect("Schannel detection should connect");
+            acceptor
+                .accept(stream)
+                .await
+                .expect("TLS 1.2 Schannel cipher handshake should complete");
+
+            let (mut stream, _) = listener
+                .accept()
+                .await
+                .expect("malformed handshake probe should reconnect");
+            let mut hello_header = [0u8; 5];
+            stream
+                .read_exact(&mut hello_header)
+                .await
+                .expect("ClientHello header should arrive");
+            let hello_length = u16::from_be_bytes([hello_header[3], hello_header[4]]) as usize;
+            let mut hello_body = vec![0u8; hello_length];
+            stream
+                .read_exact(&mut hello_body)
+                .await
+                .expect("ClientHello body should arrive");
+            stream
+                .write_all(&[0x16, 0x03, 0x03, 0x00, 0x01, 0x02])
+                .await
+                .expect("complete TLS record should be sent");
+
+            let cke_remaining_len = messages::malformed_client_key_exchange().len() - 6;
+            let mut cke = vec![0u8; 6 + cke_remaining_len];
+            stream
+                .read_exact(&mut cke)
+                .await
+                .expect("malformed ClientKeyExchange should arrive");
+            assert_eq!(cke[0], 0x16);
+            assert_eq!(cke[5], 0x10);
+            stream
+                .write_all(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28])
+                .await
+                .expect("TLS alert should be sent");
+        });
+
+        let result = WinshockTester::new(localhost_target(port))
+            .test()
+            .await
+            .expect("detected Schannel should produce a classification");
+        server.await.expect("local Schannel fixture should finish");
+
+        assert!(result.schannel_detected, "{result:?}");
+        assert!(!result.vulnerable, "{result:?}");
+        assert!(!result.inconclusive, "{result:?}");
+        assert!(result.details.contains("Likely patched or protected"));
+    }
+
+    #[tokio::test]
     async fn malformed_handshake_probe_treats_tls_alert_as_handled() {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
