@@ -1861,3 +1861,5 @@ Database migration coverage includes PostgreSQL migrator-construction failure fo
 Certificate parser tests now cover the unknown signature-algorithm OID fallback using a valid certificate whose matching signature OIDs are replaced with a same-length unknown OID. The focused test and formatting check pass; project-wide coverage will be updated after the next full LLVM run.
 
 Protocol probing tests now exercise a real local UDP QUIC version-negotiation exchange and assert that the emitted probe packet is classified as supported. The focused test and formatting check pass; workspace coverage will be measured in the next full LLVM run.
+
+The unknown signature-algorithm case now executes the parser's numeric OID fallback. The full locked workspace/all-features/all-targets LLVM run passes (4,800 main-crate tests, 11 ignored, plus enabled integration, workspace, and benchmark targets). `src/certificates/parser/parsing.rs` measures 259/293 lines; workspace coverage is 94.98% (55,736/58,682 lines), 90.71% (53,797/59,307 regions), and 95.14% (6,161/6,476 functions), with 2,946 lines uncovered. Project-wide 100% remains open.
