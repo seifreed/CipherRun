@@ -743,6 +743,15 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn test_ct_log_url_resolves_publicly_rejects_missing_host() {
+        let error = ct_log_url_resolves_publicly("file:///logs/list.json")
+            .await
+            .expect_err("a CT source URL without a network host must be rejected");
+
+        assert!(error.to_string().contains("CT log URL missing host"));
+    }
+
     #[test]
     fn resolved_addresses_must_be_nonempty_and_public() {
         use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
