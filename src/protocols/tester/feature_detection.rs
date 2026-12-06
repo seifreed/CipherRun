@@ -594,6 +594,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn session_resumption_all_ips_skips_targets_with_invalid_hostnames() {
+        let target = crate::utils::network::Target {
+            hostname: String::new(),
+            port: 443,
+            ip_addresses: vec!["127.0.0.1".parse().unwrap()],
+        };
+        let tester = ProtocolTester::new(target).with_test_all_ips(true);
+
+        assert_eq!(
+            tester
+                .detect_session_resumption(Protocol::TLS12)
+                .await
+                .expect("an invalid hostname should skip that address without failing"),
+            (None, None)
+        );
+    }
+
+    #[tokio::test]
     async fn all_ips_feature_detection_continues_after_connection_failure() {
         let (addr, server) = local_server(valid_server_hello()).await;
         let target = crate::utils::network::Target::with_ips(
