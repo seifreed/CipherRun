@@ -52,11 +52,8 @@ fn classify_pattern_divergence(
     }
 
     let pattern_len = left.len().max(right.len());
-    let relative_diff = if pattern_len > 0 {
-        byte_differences as f64 / pattern_len as f64
-    } else {
-        0.0
-    };
+    // A selected pair contains distinct byte vectors, so they cannot both be empty.
+    let relative_diff = byte_differences as f64 / pattern_len as f64;
 
     if byte_differences >= MIN_BYTE_DIFFERENCES || relative_diff >= MIN_RELATIVE_DIFFERENCE {
         #[rustfmt::skip]
@@ -207,6 +204,15 @@ mod tests {
         let mut patterns = std::collections::BTreeSet::new();
         patterns.insert(vec![1; PATTERN_PREFIX_LEN]);
         patterns.insert(two_differences);
+        assert_eq!(
+            classify_pattern_divergence(&patterns),
+            RobotStatus::NotVulnerable
+        );
+
+        let mut one_difference = vec![1; PATTERN_PREFIX_LEN];
+        one_difference[0] = 2;
+        let patterns =
+            std::collections::BTreeSet::from([vec![1; PATTERN_PREFIX_LEN], one_difference]);
         assert_eq!(
             classify_pattern_divergence(&patterns),
             RobotStatus::NotVulnerable
