@@ -653,6 +653,15 @@ MIIDXTCCAkWgAwIBAgIJAKJ
         assert!(!options.debug);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn test_default_client_uses_openssl_executable() {
+        assert_eq!(
+            OpenSslClient::default().openssl_path(),
+            std::ffi::OsStr::new("openssl")
+        );
+    }
+
     #[test]
     fn test_parse_connection_info() {
         let stdout = r#"
