@@ -725,6 +725,22 @@ SSL-Session:
 
         let options = OpenSslClientOptions {
             host: "example.com".to_string(),
+            xmpphost: Some("bad host".to_string()),
+            ..Default::default()
+        };
+        let err = client.run(&options).expect_err("should fail");
+        assert!(err.to_string().contains("Invalid xmpphost"));
+
+        let options = OpenSslClientOptions {
+            host: "example.com".to_string(),
+            servername: Some("bad host".to_string()),
+            ..Default::default()
+        };
+        let err = client.run(&options).expect_err("should fail");
+        assert!(err.to_string().contains("Invalid servername"));
+
+        let options = OpenSslClientOptions {
+            host: "example.com".to_string(),
             cipher: Some("AES128-SHA;rm".to_string()),
             ..Default::default()
         };
@@ -738,6 +754,14 @@ SSL-Session:
         };
         let err = client.run(&options).expect_err("should fail");
         assert!(err.to_string().contains("Invalid STARTTLS"));
+
+        let options = OpenSslClientOptions {
+            host: "example.com".to_string(),
+            tls_version: Some("-ssl3;rm".to_string()),
+            ..Default::default()
+        };
+        let err = client.run(&options).expect_err("should fail");
+        assert!(err.to_string().contains("Invalid TLS version flag"));
 
         let options = OpenSslClientOptions {
             host: "example.com".to_string(),
