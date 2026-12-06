@@ -83,13 +83,8 @@ impl FallbackScsvTester<'_> {
                 let baseline =
                     timeout(Duration::from_secs(3), Self::read_tls_record(&mut stream)).await;
                 if !self.baseline_fallback_accepted_record(baseline) {
-                    tracing::debug!(
-                        event_name = "tls_fallback_scsv.baseline.completed",
-                        protocol_version = test_version,
-                        outcome = "inconclusive",
-                        reason = "baseline_not_accepted",
-                        "Baseline fallback without SCSV did not complete cleanly"
-                    );
+                    #[rustfmt::skip]
+                    tracing::debug!(event_name = "tls_fallback_scsv.baseline.completed", protocol_version = test_version, outcome = "inconclusive", reason = "baseline_not_accepted", "Baseline fallback without SCSV did not complete cleanly");
                     return Ok(ScsvSupport::inconclusive());
                 }
 
@@ -117,13 +112,8 @@ impl FallbackScsvTester<'_> {
 
                 match timeout(Duration::from_secs(3), Self::read_tls_record(&mut stream)).await {
                     Ok(Ok(Some(response))) => {
-                        tracing::debug!(
-                            event_name = "tls_fallback_scsv.response.received",
-                            response_bytes = response.len(),
-                            content_type = response.first().copied(),
-                            outcome = "received",
-                            "Received SCSV test response"
-                        );
+                        #[rustfmt::skip]
+                        tracing::debug!(event_name = "tls_fallback_scsv.response.received", response_bytes = response.len(), content_type = response.first().copied(), outcome = "received", "Received SCSV test response");
 
                         let support = classify_scsv_response(&response);
                         if support.supported {
@@ -144,13 +134,8 @@ impl FallbackScsvTester<'_> {
                         Ok(support)
                     }
                     Ok(Ok(None)) => {
-                        tracing::debug!(
-                            event_name = "tls_fallback_scsv.response.empty",
-                            protocol_version = test_version,
-                            outcome = "inconclusive",
-                            reason = "empty_or_truncated",
-                            "SCSV test response was empty or truncated"
-                        );
+                        #[rustfmt::skip]
+                        tracing::debug!(event_name = "tls_fallback_scsv.response.empty", protocol_version = test_version, outcome = "inconclusive", reason = "empty_or_truncated", "SCSV test response was empty or truncated");
                         Ok(ScsvSupport::inconclusive())
                     }
                     Err(_) => {
