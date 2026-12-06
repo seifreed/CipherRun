@@ -836,6 +836,7 @@ mod tests {
 
         let mut san = SubjectAlternativeName::new();
         san.dns("extensions.example.com")
+            .email("ops@example.com")
             .ip("127.0.0.1")
             .ip("2001:db8::1")
             .uri("https://extensions.example.com");
