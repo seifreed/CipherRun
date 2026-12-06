@@ -13,6 +13,12 @@ use tokio::sync::RwLock;
 
 const MAX_API_CONFIG_BYTES: u64 = 1024 * 1024;
 
+fn serialize_example_config(config: &impl Serialize) -> Result<String> {
+    toml::to_string_pretty(config).map_err(|error| TlsError::ConfigError {
+        message: format!("Failed to serialize API config: {error}"),
+    })
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ApiConfig {
     /// Server host address
@@ -440,9 +446,7 @@ impl ApiConfig {
             Some("default".to_string()),
             Permission::Admin,
         )];
-        let toml = toml::to_string_pretty(&config).map_err(|e| TlsError::ConfigError {
-            message: format!("Failed to serialize API config: {e}"),
-        })?;
+        let toml = serialize_example_config(&config)?;
 
         let token_file = open_owner_only_new(&token_path)?;
         let config_file = match open_owner_only_new(path) {
@@ -745,6 +749,17 @@ fn open_owner_only_new(path: &Path) -> Result<std::fs::File> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct FailingConfigSerialization;
+
+    impl Serialize for FailingConfigSerialization {
+        fn serialize<S>(&self, _serializer: S) -> std::result::Result<S::Ok, S::Error>
+        where
+            S: serde::Serializer,
+        {
+            Err(serde::ser::Error::custom("synthetic serialization failure"))
+        }
+    }
 
     struct CapturedOutput(Arc<std::sync::Mutex<Vec<u8>>>);
 
@@ -1088,6 +1103,15 @@ mod tests {
             .expect("bootstrap token should authenticate");
         assert_eq!(authenticated.key_id, "bootstrap-admin");
         assert_eq!(authenticated.tenant_id.as_deref(), Some("default"));
+    }
+
+    #[test]
+    fn test_serialize_example_config_reports_serializer_failure() {
+        let error = serialize_example_config(&FailingConfigSerialization)
+            .expect_err("serialization failure should be returned");
+
+        assert!(matches!(error, TlsError::ConfigError { .. }));
+        assert!(error.to_string().contains("Failed to serialize API config"));
     }
 
     #[test]
