@@ -550,6 +550,17 @@ mod tests {
     }
 
     #[test]
+    fn test_color_grade_handles_remaining_categories() {
+        for grade in ["A+", "A-", "C", "D", "E", "M", "custom"] {
+            assert!(
+                MultiIpScanReport::color_grade(grade, 50)
+                    .to_string()
+                    .contains(grade)
+            );
+        }
+    }
+
+    #[test]
     fn test_display_report_includes_header_and_target() {
         let target = example_target("192.0.2.10");
 
@@ -818,5 +829,76 @@ mod tests {
         );
         assert!(output.contains("✗ Not all measured backends"));
         assert!(output.contains("? Inconclusive / not measured"));
+    }
+
+    #[test]
+    fn test_display_per_ip_results_includes_failed_and_successful_scans() {
+        use crate::protocols::{Protocol, ProtocolTestResult};
+        use crate::scanner::ScanResults;
+
+        let ip_a: IpAddr = "192.0.2.10".parse().unwrap();
+        let ip_b: IpAddr = "192.0.2.11".parse().unwrap();
+        let mut scan_result = ScanResults::default();
+        scan_result.protocols = vec![
+            ProtocolTestResult {
+                protocol: Protocol::TLS13,
+                supported: true,
+                inconclusive: false,
+                preferred: true,
+                ciphers_count: 2,
+                handshake_time_ms: Some(12),
+                heartbeat_enabled: None,
+                session_resumption_caching: None,
+                session_resumption_tickets: None,
+                secure_renegotiation: None,
+            },
+            ProtocolTestResult {
+                protocol: Protocol::TLS12,
+                supported: false,
+                inconclusive: false,
+                preferred: false,
+                ciphers_count: 0,
+                handshake_time_ms: None,
+                heartbeat_enabled: None,
+                session_resumption_caching: None,
+                session_resumption_tickets: None,
+                secure_renegotiation: None,
+            },
+        ];
+        let mut report = report(
+            example_target("192.0.2.10"),
+            (2, 1, 1, 120),
+            aggregated_result("B", 80, true),
+            Vec::new(),
+        );
+        report.per_ip_results = HashMap::from([
+            (
+                ip_a,
+                SingleIpScanResult {
+                    ip: ip_a,
+                    scan_result,
+                    scan_duration_ms: 20,
+                    error: None,
+                },
+            ),
+            (
+                ip_b,
+                SingleIpScanResult {
+                    ip: ip_b,
+                    scan_result: ScanResults::default(),
+                    scan_duration_ms: 100,
+                    error: Some("connection refused".to_string()),
+                },
+            ),
+        ]);
+
+        let output = format!("{report}");
+        assert!(output.contains("192.0.2.10"));
+        assert!(output.contains("TLS 1.3: ✓"));
+        assert!(output.contains("TLS 1.2: ✗"));
+        assert!(output.contains("Scan Time: 20ms"));
+        assert!(output.contains("192.0.2.11 - FAILED"));
+        assert!(output.contains("Error: connection refused"));
+        assert!(output.contains("Scan Time: 100ms"));
     }
 }
