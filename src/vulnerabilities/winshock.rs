@@ -289,6 +289,25 @@ mod tests {
     }
 
     #[test]
+    fn winshock_starttls_configuration_is_preserved() {
+        let tester = WinshockTester::new(localhost_target(443)).with_starttls(
+            Some(crate::starttls::StarttlsProtocol::SMTP),
+            Some("mail.example.test".to_string()),
+            true,
+        );
+
+        assert!(matches!(
+            tester.starttls,
+            Some(crate::starttls::StarttlsProtocol::SMTP)
+        ));
+        assert_eq!(
+            tester.starttls_hostname.as_deref(),
+            Some("mail.example.test")
+        );
+        assert!(tester.starttls_server_mode);
+    }
+
+    #[test]
     fn test_winshock_schannel_probe_failure_is_inconclusive() {
         let result = WinshockTestResult::from_probe_status(
             SchannelDetectionStatus::Detected,
