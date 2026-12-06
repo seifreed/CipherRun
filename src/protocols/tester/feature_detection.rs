@@ -734,6 +734,93 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn feature_detection_continues_after_successful_starttls_negotiation() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test listener should bind");
+        let addr = listener
+            .local_addr()
+            .expect("test listener should have an address");
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("test server should accept");
+            socket
+                .write_all(b"220 localhost ready\r\n")
+                .await
+                .expect("server should send SMTP greeting");
+
+            let mut command = Vec::new();
+            loop {
+                let mut byte = [0];
+                socket
+                    .read_exact(&mut byte)
+                    .await
+                    .expect("server should read EHLO");
+                command.push(byte[0]);
+                if byte[0] == b'\n' {
+                    break;
+                }
+            }
+            assert_eq!(command, b"EHLO localhost\r\n");
+            socket
+                .write_all(b"250-localhost\r\n250-STARTTLS\r\n250 OK\r\n")
+                .await
+                .expect("server should advertise STARTTLS");
+
+            command.clear();
+            loop {
+                let mut byte = [0];
+                socket
+                    .read_exact(&mut byte)
+                    .await
+                    .expect("server should read STARTTLS");
+                command.push(byte[0]);
+                if byte[0] == b'\n' {
+                    break;
+                }
+            }
+            assert_eq!(command, b"STARTTLS\r\n");
+            socket
+                .write_all(b"220 begin TLS\r\n")
+                .await
+                .expect("server should accept STARTTLS");
+
+            let mut header = [0; TLS_RECORD_HEADER_SIZE];
+            socket
+                .read_exact(&mut header)
+                .await
+                .expect("server should receive ClientHello header");
+            let mut client_hello = vec![0; u16::from_be_bytes([header[3], header[4]]) as usize];
+            socket
+                .read_exact(&mut client_hello)
+                .await
+                .expect("server should receive ClientHello body");
+            socket
+                .write_all(&tls_record(21, &[2, 40]))
+                .await
+                .expect("server should send a TLS alert");
+        });
+        let target = crate::utils::network::Target::with_ips(
+            "localhost".to_string(),
+            addr.port(),
+            vec![addr.ip()],
+        )
+        .expect("test target should be valid");
+        let tester = ProtocolTester::new(target)
+            .with_starttls(Some(crate::starttls::StarttlsProtocol::SMTP))
+            .with_connect_timeout(std::time::Duration::from_secs(1))
+            .with_read_timeout(std::time::Duration::from_secs(1));
+
+        assert!(
+            tester
+                .fetch_server_hello_addr(Protocol::TLS12, addr)
+                .await
+                .expect("TLS alert after successful STARTTLS should remain inconclusive")
+                .is_none()
+        );
+        server.await.expect("local SMTP fixture should finish");
+    }
+
+    #[tokio::test]
     async fn fetch_server_hello_addr_treats_alert_and_connect_errors_as_unknown() {
         let (alert_addr, alert_server) = local_server(tls_record(21, &[2, 40])).await;
         let alert_target = crate::utils::network::Target::with_ips(
