@@ -1853,3 +1853,5 @@ DROWN adapter tests now exercise a confirmed local SSLv2 ServerHello and a rejec
 Certificate parser tests include RFC822 email names, verifying they remain excluded from the DNS/IP SAN output, and duplicate SAN, key-usage, and extended-key-usage rejection paths. Both focused tests pass; project-wide coverage remains open pending the next full LLVM run.
 
 The full locked workspace/all-features/all-targets LLVM run passes after these parser cases (4,798 main-crate tests, 11 ignored, plus enabled integration, workspace, and benchmark targets). `src/certificates/parser/parsing.rs` measures 258/293 lines; workspace coverage is 94.97% (55,731/58,682 lines), 90.70% (53,792/59,307 regions), and 95.11% (6,159/6,476 functions), with 2,951 lines uncovered. Project-wide 100% remains open.
+
+The WebSocket progress integration tests now also flood a scan-specific broadcast channel and verify that a lagged stream tells the client to reconnect/poll and then closes. The focused test passes; updated project-wide coverage will be recorded with the next full LLVM run.

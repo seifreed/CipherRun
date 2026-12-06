@@ -260,6 +260,52 @@ async fn test_ws_scan_closes_after_failure_and_cancellation() {
 }
 
 #[tokio::test]
+async fn test_ws_scan_lag_notice_closes_stalled_receiver() {
+    let (base_url, tx, shutdown) = start_ws_server().await;
+    let (mut socket, _) = connect_async(format!("{base_url}/stalled-scan"))
+        .await
+        .expect("websocket should connect");
+    let connected = timeout(Duration::from_secs(2), socket.next())
+        .await
+        .expect("connected message should arrive")
+        .expect("socket should remain open")
+        .expect("connected frame should be valid");
+    assert!(connected.into_text().unwrap().contains("connected"));
+
+    timeout(Duration::from_secs(2), async {
+        while tx.receiver_count() == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("scan stream should subscribe before publishing");
+    for progress in 0..32 {
+        tx.send(ProgressMessage::new("stalled-scan", progress, "running"))
+            .expect("progress broadcast should have a receiver");
+    }
+
+    let notice = timeout(Duration::from_secs(2), socket.next())
+        .await
+        .expect("lag notice should arrive")
+        .expect("socket should remain open for the lag notice")
+        .expect("lag notice frame should be valid")
+        .into_text()
+        .expect("lag notice should be text");
+    let notice: serde_json::Value = serde_json::from_str(&notice).unwrap();
+    assert_eq!(notice["type"], "lagged");
+    assert_eq!(notice["scan_id"], "stalled-scan");
+    assert!(matches!(
+        timeout(Duration::from_secs(2), socket.next())
+            .await
+            .expect("lagged stream should close")
+            .expect("close frame should arrive")
+            .expect("close frame should be valid"),
+        ClientMessage::Close(_)
+    ));
+    let _ = shutdown.send(());
+}
+
+#[tokio::test]
 async fn test_ws_receive_handles_client_frames_and_close() {
     let (url, tx, shutdown) = start_ws_server().await;
     let (mut socket, _) = connect_async(&url).await.expect("websocket should connect");
