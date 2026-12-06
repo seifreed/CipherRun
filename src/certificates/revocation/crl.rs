@@ -196,7 +196,9 @@ impl RevocationChecker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::certificates::revocation::cert_with_raw_extension_der;
+    use crate::certificates::revocation::{
+        cert_with_raw_extension_der, cert_with_raw_extensions_der,
+    };
     use std::time::Instant;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::net::TcpListener;
@@ -453,6 +455,23 @@ mod tests {
 
         let err = checker.extract_crl_url(&cert).unwrap_err();
         assert!(format!("{err}").contains("CRL Distribution Points extension"));
+    }
+
+    #[test]
+    fn extract_crl_url_rejects_duplicate_distribution_point_extensions() {
+        let checker = RevocationChecker::new(false);
+        let cert =
+            cert_with_raw_extensions_der(&[("2.5.29.31", b"\x05\x00"), ("2.5.29.31", b"\x05\x00")]);
+
+        let error = checker
+            .extract_crl_url(&cert)
+            .expect_err("duplicate CRL distribution point extensions should fail closed");
+
+        assert!(
+            error
+                .to_string()
+                .contains("CRL Distribution Points extension")
+        );
     }
 
     #[test]
