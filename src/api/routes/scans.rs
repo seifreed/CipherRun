@@ -442,10 +442,16 @@ mod tests {
     }
 
     fn build_state_with_queue(job_queue: Arc<dyn JobQueue>) -> Arc<AppState> {
+        build_state_with_queue_and_webhook_secret(job_queue, Some(vec![b'x'; 32]))
+    }
+
+    fn build_state_with_queue_and_webhook_secret(
+        job_queue: Arc<dyn JobQueue>,
+        webhook_secret: Option<Vec<u8>>,
+    ) -> Arc<AppState> {
         let config = Arc::new(ApiConfig::default());
         let executor = Arc::new(
-            ScanExecutor::new(job_queue.clone(), 1)
-                .with_webhook_signing_secret(Some(vec![b'x'; 32])),
+            ScanExecutor::new(job_queue.clone(), 1).with_webhook_signing_secret(webhook_secret),
         );
 
         Arc::new(AppState {
@@ -1093,6 +1099,26 @@ mod tests {
             .await
             .expect_err("private webhook target should fail");
         assert!(matches!(err, ApiError::BadRequest(_)));
+    }
+
+    #[tokio::test]
+    async fn test_create_scan_requires_signing_secret_for_valid_webhook() {
+        let state =
+            build_state_with_queue_and_webhook_secret(Arc::new(InMemoryJobQueue::new(1000)), None);
+        let request = ScanRequest {
+            target: "example.com".to_string(),
+            options: Some(ScanOptions {
+                test_protocols: true,
+                ..Default::default()
+            }),
+            webhook_url: Some("https://8.8.8.8/callback".to_string()),
+        };
+
+        let error = create_scan(State(state), test_auth(), HeaderMap::new(), Json(request))
+            .await
+            .expect_err("webhooks require a configured signing secret");
+
+        assert!(matches!(error, ApiError::ServiceUnavailable(_)));
     }
 
     struct FailingGetJobQueue;
