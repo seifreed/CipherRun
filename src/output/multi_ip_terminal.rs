@@ -670,4 +670,153 @@ mod tests {
         assert!(output.contains("Different certificates detected"));
         assert!(output.contains("<empty>"));
     }
+
+    #[test]
+    fn test_display_report_covers_all_inconsistency_details_and_recommendations() {
+        use crate::protocols::{Protocol, ProtocolTestResult};
+        use crate::vulnerabilities::Severity;
+
+        let target = example_target("192.0.2.15");
+        let ip_a: IpAddr = "192.0.2.10".parse().unwrap();
+        let ip_b: IpAddr = "192.0.2.11".parse().unwrap();
+        let mut grades = HashMap::new();
+        grades.insert(ip_a, ("A".to_string(), 95));
+        grades.insert(ip_b, ("C".to_string(), 70));
+        let mut differences = HashMap::new();
+        differences.insert(ip_a, vec!["TLS_AES_128_GCM_SHA256".to_string()]);
+        differences.insert(ip_b, vec!["TLS_AES_256_GCM_SHA384".to_string()]);
+        let mut protocols_by_ip = HashMap::new();
+        protocols_by_ip.insert(ip_a, vec!["h2".to_string()]);
+        protocols_by_ip.insert(ip_b, vec!["http/1.1".to_string()]);
+
+        let inconsistencies = vec![
+            Inconsistency {
+                inconsistency_type: InconsistencyType::ProtocolSupport,
+                severity: Severity::Critical,
+                description: "Protocol mismatch".to_string(),
+                ips_affected: vec![ip_a, ip_b],
+                details: InconsistencyDetails::Protocols {
+                    protocol: Protocol::TLS13,
+                    ips_with_support: vec![ip_a],
+                    ips_without_support: vec![ip_b],
+                },
+            },
+            Inconsistency {
+                inconsistency_type: InconsistencyType::Certificates,
+                severity: Severity::High,
+                description: "Certificate mismatch".to_string(),
+                ips_affected: vec![ip_a, ip_b],
+                details: InconsistencyDetails::Certificates {
+                    fingerprints: HashMap::from([
+                        (ip_a, "0123456789abcdef0123".to_string()),
+                        (ip_b, "fedcba9876543210fedc".to_string()),
+                    ]),
+                },
+            },
+            Inconsistency {
+                inconsistency_type: InconsistencyType::SecurityGrade,
+                severity: Severity::Medium,
+                description: "Grade mismatch".to_string(),
+                ips_affected: vec![ip_a, ip_b],
+                details: InconsistencyDetails::Grades { grades },
+            },
+            Inconsistency {
+                inconsistency_type: InconsistencyType::CipherSuites,
+                severity: Severity::Low,
+                description: "Cipher mismatch".to_string(),
+                ips_affected: vec![ip_a, ip_b],
+                details: InconsistencyDetails::CipherSuites { differences },
+            },
+            Inconsistency {
+                inconsistency_type: InconsistencyType::SessionResumption,
+                severity: Severity::Info,
+                description: "Session resumption mismatch".to_string(),
+                ips_affected: vec![ip_a, ip_b],
+                details: InconsistencyDetails::SessionResumption {
+                    ips_with_caching: vec![ip_a],
+                    ips_with_tickets: vec![ip_b],
+                    ips_without: vec![ip_a, ip_b],
+                },
+            },
+            Inconsistency {
+                inconsistency_type: InconsistencyType::Alpn,
+                severity: Severity::Info,
+                description: "ALPN mismatch".to_string(),
+                ips_affected: vec![ip_a, ip_b],
+                details: InconsistencyDetails::Alpn { protocols_by_ip },
+            },
+        ];
+        let mut aggregate = aggregated_result("B", 80, false);
+        aggregate.protocols.push(ProtocolTestResult {
+            protocol: Protocol::TLS13,
+            supported: true,
+            inconclusive: false,
+            preferred: true,
+            ciphers_count: 1,
+            handshake_time_ms: Some(10),
+            heartbeat_enabled: None,
+            session_resumption_caching: None,
+            session_resumption_tickets: None,
+            secure_renegotiation: None,
+        });
+        aggregate.protocols.push(ProtocolTestResult {
+            protocol: Protocol::TLS12,
+            supported: false,
+            inconclusive: false,
+            preferred: false,
+            ciphers_count: 0,
+            handshake_time_ms: None,
+            heartbeat_enabled: None,
+            session_resumption_caching: None,
+            session_resumption_tickets: None,
+            secure_renegotiation: None,
+        });
+        aggregate.alpn_protocols.push("h2".to_string());
+        aggregate.session_resumption_caching = None;
+        aggregate.session_resumption_tickets = Some(true);
+
+        let output = format!(
+            "{}",
+            report(target, (2, 2, 0, 20), aggregate, inconsistencies)
+        );
+
+        for expected in [
+            "CRITICAL",
+            "Different certificates detected",
+            "Grade distribution:",
+            "2 unique cipher configurations detected",
+            "With Caching:",
+            "With Tickets:",
+            "Without Resumption:",
+            "ALPN protocols by IP:",
+            "Enable TLS 1.3 on all backends",
+            "Ensure all backend servers use the same certificate",
+            "Align cipher suite configurations across all backends",
+            "Multiple different certificates detected across backends",
+            "ALPN Protocols (supported by all):",
+            "? Inconclusive / not measured",
+            "✓ All measured backends",
+        ] {
+            assert!(
+                output.contains(expected),
+                "missing {expected:?} in:\n{output}"
+            );
+        }
+        assert!(output.contains("0123456789abcdef"));
+
+        let mut aggregate = aggregated_result("B", 80, true);
+        aggregate.session_resumption_caching = Some(false);
+        aggregate.session_resumption_tickets = None;
+        let output = format!(
+            "{}",
+            report(
+                example_target("192.0.2.16"),
+                (0, 0, 0, 0),
+                aggregate,
+                Vec::new()
+            )
+        );
+        assert!(output.contains("✗ Not all measured backends"));
+        assert!(output.contains("? Inconclusive / not measured"));
+    }
 }
