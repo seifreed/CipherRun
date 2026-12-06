@@ -769,6 +769,21 @@ mod tests {
             assert_eq!(detection.cdn_provider.as_deref(), Some(expected_provider));
         }
 
+        let cdn_signature = Ja3sSignature {
+            name: "Signature CDN".to_string(),
+            server_type: ServerType::CDN,
+            description: String::new(),
+            common_ports: Vec::new(),
+            indicators: Vec::new(),
+        };
+        let headers = HashMap::from([
+            ("CF-Ray".to_string(), "edge-id".to_string()),
+            ("X-Akamai-Request-ID".to_string(), "akamai-id".to_string()),
+        ]);
+        let detection =
+            CdnDetection::from_ja3s_and_headers(&fingerprint, Some(&cdn_signature), &headers);
+        assert_eq!(detection.cdn_provider.as_deref(), Some("Signature CDN"));
+
         for (header, expected_type) in [
             ("X-Haproxy-Server-State", "HAProxy"),
             ("X-Upstream-Addr", "nginx"),
@@ -785,8 +800,10 @@ mod tests {
             common_ports: Vec::new(),
             indicators: Vec::new(),
         };
-        let headers =
-            HashMap::from([("X-Haproxy-Server-State".to_string(), "backend".to_string())]);
+        let headers = HashMap::from([
+            ("X-Amzn-Trace-Id".to_string(), "Root=trace".to_string()),
+            ("X-Haproxy-Server-State".to_string(), "backend".to_string()),
+        ]);
         let detection = LoadBalancerInfo::from_ja3s_and_headers(Some(&signature), &headers);
         assert_eq!(detection.lb_type.as_deref(), Some("Signature provider"));
 
