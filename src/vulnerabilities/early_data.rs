@@ -774,6 +774,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_probe_zero_rtt_keeps_inconclusive_when_an_ip_is_unreachable() {
+        crate::utils::insecure_tls::ensure_ring_provider();
+        let addr = spawn_tls13_server(0).await;
+        let target = Target::with_ips(
+            "localhost".to_string(),
+            addr.port(),
+            vec![IpAddr::from([127, 0, 0, 2]), addr.ip()],
+        )
+        .unwrap();
+
+        let status = EarlyDataTester::new(&target)
+            .with_test_all_ips(true)
+            .probe_zero_rtt_early_data()
+            .await
+            .unwrap();
+
+        assert_eq!(status, EarlyDataSupportStatus::Inconclusive);
+    }
+
+    #[tokio::test]
     async fn test_probe_zero_rtt_with_early_data_reports_supported() {
         crate::utils::insecure_tls::ensure_ring_provider();
         let addr = spawn_tls13_server(16384).await;
