@@ -195,15 +195,8 @@ impl MonitorConfig {
         })();
 
         if let Err(error) = &result {
-            tracing::warn!(
-                event_name = "monitor.configuration.load_failed",
-                operation = "load_monitor_configuration",
-                duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-                error_type = "TlsError",
-                error_code = error.observability_code(),
-                outcome = "failed",
-                "Failed to load monitoring configuration"
-            );
+            #[rustfmt::skip]
+            tracing::warn!(event_name = "monitor.configuration.load_failed", operation = "load_monitor_configuration", duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX), error_type = "TlsError", error_code = error.observability_code(), outcome = "failed", "Failed to load monitoring configuration");
         }
 
         result
