@@ -45,14 +45,8 @@ impl ProtocolTester {
                 match self.test_protocol(protocol).await {
                     Ok(result) => result,
                     Err(error) => {
-                        tracing::warn!(
-                            event_name = "protocol.probe.failed",
-                            protocol = %protocol,
-                            error_type = "TlsError",
-                            error_code = error.observability_code(),
-                            outcome = "inconclusive",
-                            "Protocol probe failed; other protocol results are preserved"
-                        );
+                        #[rustfmt::skip]
+                        tracing::warn!(event_name = "protocol.probe.failed", protocol = %protocol, error_type = "TlsError", error_code = error.observability_code(), outcome = "inconclusive", "Protocol probe failed; other protocol results are preserved");
                         ProtocolTestResult {
                             protocol,
                             supported: false,
@@ -183,29 +177,11 @@ impl ProtocolTester {
         };
 
         if inconsistent {
-            tracing::warn!(
-                event_name = "protocol.probe.inconsistent_results",
-                protocol = %protocol,
-                outcome = outcome_name,
-                address_count,
-                supported_count,
-                not_supported_count,
-                inconclusive_count,
-                duration_ms = started.elapsed().as_millis() as u64,
-                "Protocol support differs across target addresses"
-            );
+            #[rustfmt::skip]
+            tracing::warn!(event_name = "protocol.probe.inconsistent_results", protocol = %protocol, outcome = outcome_name, address_count, supported_count, not_supported_count, inconclusive_count, duration_ms = started.elapsed().as_millis() as u64, "Protocol support differs across target addresses");
         } else {
-            tracing::debug!(
-                event_name = "protocol.probe.completed",
-                protocol = %protocol,
-                outcome = outcome_name,
-                address_count,
-                supported_count,
-                not_supported_count,
-                inconclusive_count,
-                duration_ms = started.elapsed().as_millis() as u64,
-                "Protocol probe completed across target addresses"
-            );
+            #[rustfmt::skip]
+            tracing::debug!(event_name = "protocol.probe.completed", protocol = %protocol, outcome = outcome_name, address_count, supported_count, not_supported_count, inconclusive_count, duration_ms = started.elapsed().as_millis() as u64, "Protocol probe completed across target addresses");
         }
 
         Ok(outcome)

@@ -353,14 +353,8 @@ impl PhaseOrchestrator {
                     if let Err(error) = &result
                         && !is_fatal_phase_error(error)
                     {
-                        tracing::warn!(
-                            event_name = "scan.phase.failed",
-                            phase = phase.name(),
-                            error_type = "TlsError",
-                            error_code = error.observability_code(),
-                            outcome = "partial_error",
-                            "Scan phase failed"
-                        );
+                        #[rustfmt::skip]
+                        tracing::warn!(event_name = "scan.phase.failed", phase = phase.name(), error_type = "TlsError", error_code = error.observability_code(), outcome = "partial_error", "Scan phase failed");
                     }
                     result
                 }
