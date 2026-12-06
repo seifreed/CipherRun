@@ -95,17 +95,9 @@ impl SecurityHeaderChecker {
 
         // Only check preload status if preload directive is present
         let preload_status = if has_preload {
-            match checker.check_preload_status(domain).await {
-                Ok(status) => Some(status),
-                Err(error) => Some(PreloadStatus {
-                    in_chrome: false,
-                    in_firefox: false,
-                    in_edge: false,
-                    in_safari: false,
-                    chromium_status: Some("unknown".to_string()),
-                    source: PreloadSource::Error(error),
-                }),
-            }
+            Some(preload_status_from_result(
+                checker.check_preload_status(domain).await,
+            ))
         } else {
             None
         };
@@ -592,6 +584,20 @@ impl SecurityHeaderChecker {
             let name = part.split_whitespace().next().unwrap_or("");
             name.eq_ignore_ascii_case(directive)
         })
+    }
+}
+
+fn preload_status_from_result(result: Result<PreloadStatus, String>) -> PreloadStatus {
+    match result {
+        Ok(status) => status,
+        Err(error) => PreloadStatus {
+            in_chrome: false,
+            in_firefox: false,
+            in_edge: false,
+            in_safari: false,
+            chromium_status: Some("unknown".to_string()),
+            source: PreloadSource::Error(error),
+        },
     }
 }
 

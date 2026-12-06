@@ -319,6 +319,34 @@ fn test_hsts_preload_missing_only_from_safari_is_reported() {
 }
 
 #[test]
+fn test_hsts_preload_missing_from_three_browsers_has_medium_severity() {
+    use crate::http::hsts_preload::{PreloadSource, PreloadStatus};
+
+    let headers = headers(&[(
+        "Strict-Transport-Security",
+        "max-age=31536000; includeSubDomains; preload",
+    )]);
+    let status = PreloadStatus {
+        in_chrome: false,
+        in_firefox: false,
+        in_edge: false,
+        in_safari: true,
+        chromium_status: None,
+        source: PreloadSource::Api,
+    };
+    let mut issues = Vec::new();
+
+    SecurityHeaderChecker::check_hsts(&headers, &mut issues, Some(status));
+
+    let issue = issues
+        .iter()
+        .find(|issue| issue.header_name == "Strict-Transport-Security")
+        .expect("missing browser preload entries should be reported");
+    assert_eq!(issue.severity, IssueSeverity::Medium);
+    assert!(issue.description.contains("Chrome, Firefox, Edge"));
+}
+
+#[test]
 fn test_hsts_preload_check_error_is_reported() {
     use crate::http::hsts_preload::{PreloadSource, PreloadStatus};
 
@@ -460,6 +488,31 @@ async fn async_header_check_skips_preload_lookup_without_preload_directive() {
             .iter()
             .any(|issue| issue.header_name == "Content-Security-Policy")
     );
+
+    let issues =
+        SecurityHeaderChecker::check_all_headers_with_preload(&HashMap::new(), "bad host").await;
+    assert!(issues.iter().any(|issue| {
+        issue.header_name == "Strict-Transport-Security"
+            && matches!(issue.issue_type, IssueType::Missing)
+    }));
+}
+
+#[test]
+fn preload_status_conversion_preserves_successful_api_result() {
+    use crate::http::hsts_preload::{PreloadSource, PreloadStatus};
+
+    let status = preload_status_from_result(Ok(PreloadStatus {
+        in_chrome: true,
+        in_firefox: true,
+        in_edge: true,
+        in_safari: true,
+        chromium_status: Some("preloaded".to_string()),
+        source: PreloadSource::Api,
+    }));
+
+    assert!(status.in_chrome && status.in_firefox && status.in_edge && status.in_safari);
+    assert_eq!(status.chromium_status.as_deref(), Some("preloaded"));
+    assert_eq!(status.source, PreloadSource::Api);
 }
 
 #[tokio::test]
