@@ -324,13 +324,7 @@ impl DatabasePool {
             ));
         }
 
-        let connect_options = sqlx::postgres::PgConnectOptions::from_str(&connection_string)
-            .map_err(|_| {
-                crate::TlsError::DatabaseError(
-                    "PostgreSQL connection options are invalid".to_string(),
-                )
-            })?
-            .disable_statement_logging();
+        let connect_options = postgres_connect_options(&connection_string)?;
         let pool = sqlx::postgres::PgPoolOptions::new()
             .max_connections(max_connections)
             .acquire_timeout(acquire_timeout)
@@ -713,6 +707,17 @@ impl DatabasePool {
     }
 }
 
+#[cfg(feature = "db-postgres")]
+fn postgres_connect_options(
+    connection_string: &str,
+) -> crate::Result<sqlx::postgres::PgConnectOptions> {
+    sqlx::postgres::PgConnectOptions::from_str(connection_string)
+        .map(|options| options.disable_statement_logging())
+        .map_err(|_| {
+            crate::TlsError::DatabaseError("PostgreSQL connection options are invalid".to_string())
+        })
+}
+
 /// Enum to hold different bind value types for database-agnostic query binding
 #[derive(Debug, Clone)]
 pub enum BindValue {
@@ -771,6 +776,36 @@ mod tests {
     use super::*;
     #[cfg(any(feature = "db-sqlite", feature = "db-postgres"))]
     use std::path::PathBuf;
+    #[cfg(feature = "db-postgres")]
+    use std::{
+        io::Write,
+        sync::{Arc, Mutex},
+    };
+
+    #[cfg(feature = "db-postgres")]
+    #[derive(Clone)]
+    struct CapturedOutput(Arc<Mutex<Vec<u8>>>);
+
+    #[cfg(feature = "db-postgres")]
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapturedOutput {
+        type Writer = Self;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    #[cfg(feature = "db-postgres")]
+    impl Write for CapturedOutput {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
 
     #[test]
     fn test_query_builder_placeholders_postgres() {
@@ -863,6 +898,19 @@ mod tests {
     #[should_panic(expected = "must be 1-128 chars")]
     fn test_sanitize_identifier_too_long() {
         sanitize_identifier(&"a".repeat(200));
+    }
+
+    #[test]
+    #[cfg(feature = "db-postgres")]
+    fn postgres_connect_options_reject_malformed_connection_strings() {
+        let error = postgres_connect_options("not a PostgreSQL connection string")
+            .expect_err("malformed PostgreSQL connection string should be rejected");
+
+        assert!(
+            error
+                .to_string()
+                .contains("PostgreSQL connection options are invalid")
+        );
     }
 
     #[tokio::test]
@@ -1218,6 +1266,8 @@ mod tests {
     #[tokio::test]
     #[cfg(feature = "db-postgres")]
     async fn postgres_pool_creation_uses_the_configured_backend_when_available() {
+        use tracing::instrument::WithSubscriber;
+
         let Ok(url) = std::env::var("CIPHERRUN_TEST_POSTGRES_URL") else {
             return;
         };
@@ -1232,11 +1282,32 @@ mod tests {
             url.password().unwrap_or_default().to_string(),
         );
 
+        let output = CapturedOutput(Arc::new(Mutex::new(Vec::new())));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .without_time()
+            .with_writer(output.clone())
+            .finish();
         let pool = DatabasePool::new(&config)
+            .with_subscriber(tracing::Dispatch::new(subscriber))
             .await
             .expect("configured PostgreSQL should initialize a pool");
 
         assert_eq!(pool.db_type(), DatabaseType::Postgres);
+        let output = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
+        let events: Vec<serde_json::Value> = output
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let event = events
+            .iter()
+            .find(|event| event["fields"]["event_name"] == "database.pool.connected")
+            .expect("successful pool creation should emit a structured event");
+        assert_eq!(event["fields"]["event_name"], "database.pool.connected");
+        assert_eq!(event["fields"]["database_backend"], "postgres");
+        assert_eq!(event["fields"]["outcome"], "connected");
+        assert!(event["fields"]["duration_ms"].is_number());
+        assert!(!output.contains("cipherrun-ci-only"));
         pool.health_check()
             .await
             .expect("configured PostgreSQL pool should pass its health check");
