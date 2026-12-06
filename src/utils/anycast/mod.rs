@@ -83,27 +83,14 @@ impl AnycastScanner {
             });
         }
 
-        info!(
-            event_name = "anycast.dns_resolution.completed",
-            operation = "resolve_all_ips",
-            total_ips = ip_addresses.len(),
-            duration_ms =
-                u64::try_from(resolution_started.elapsed().as_millis()).unwrap_or(u64::MAX),
-            outcome = "success",
-            "Anycast addresses resolved"
-        );
+        #[rustfmt::skip]
+        info!(event_name = "anycast.dns_resolution.completed", operation = "resolve_all_ips", total_ips = ip_addresses.len(), duration_ms = u64::try_from(resolution_started.elapsed().as_millis()).unwrap_or(u64::MAX), outcome = "success", "Anycast addresses resolved");
 
         // 2. Scan each IP individually
         let mut ip_results = Vec::new();
         for (index, ip) in ip_addresses.iter().enumerate() {
-            debug!(
-                event_name = "anycast.ip_scan.started",
-                operation = "scan_single_ip",
-                scan_index = index + 1,
-                total_ips = ip_addresses.len(),
-                outcome = "started",
-                "Starting Anycast scan for resolved address"
-            );
+            #[rustfmt::skip]
+            debug!(event_name = "anycast.ip_scan.started", operation = "scan_single_ip", scan_index = index + 1, total_ips = ip_addresses.len(), outcome = "started", "Starting Anycast scan for resolved address");
 
             let ip_scan_started = Instant::now();
             let scan_result = self.scan_single_ip(ip).await;
@@ -256,17 +243,8 @@ fn ip_scan_result(
             }
         }
         Err(error) => {
-            debug!(
-                event_name = "anycast.ip_scan.failed",
-                operation = "scan_single_ip",
-                scan_index,
-                total_ips,
-                duration_ms,
-                error_type = "scan",
-                error_code = error.observability_code(),
-                outcome = "partial_failure",
-                "Anycast scan failed for one resolved address"
-            );
+            #[rustfmt::skip]
+            debug!(event_name = "anycast.ip_scan.failed", operation = "scan_single_ip", scan_index, total_ips, duration_ms, error_type = "scan", error_code = error.observability_code(), outcome = "partial_failure", "Anycast scan failed for one resolved address");
             IpScanResult {
                 ip,
                 results: ScanResults::default(),
@@ -284,56 +262,22 @@ fn log_anycast_scan_summary(
 ) {
     let failed_scans = total_ips.saturating_sub(successful_scans);
     if failed_scans == 0 {
-        info!(
-            event_name = "anycast.scan.completed",
-            operation = "scan_all_ips",
-            total_ips,
-            successful_scans,
-            failed_scans,
-            is_anycast,
-            duration_ms,
-            outcome = "success",
-            "Anycast scan completed"
-        );
+        #[rustfmt::skip]
+        info!(event_name = "anycast.scan.completed", operation = "scan_all_ips", total_ips, successful_scans, failed_scans, is_anycast, duration_ms, outcome = "success", "Anycast scan completed");
     } else {
-        tracing::warn!(
-            event_name = "anycast.scan.completed",
-            operation = "scan_all_ips",
-            total_ips,
-            successful_scans,
-            failed_scans,
-            is_anycast,
-            duration_ms,
-            error_type = "partial_scan",
-            error_code = "address_scan_failed",
-            outcome = "partial_failure",
-            "Anycast scan completed with address failures"
-        );
+        #[rustfmt::skip]
+        tracing::warn!(event_name = "anycast.scan.completed", operation = "scan_all_ips", total_ips, successful_scans, failed_scans, is_anycast, duration_ms, error_type = "partial_scan", error_code = "address_scan_failed", outcome = "partial_failure", "Anycast scan completed with address failures");
     }
 }
 
 fn log_anycast_dns_resolution_failed(duration_ms: u64, error_code: &'static str) {
-    tracing::warn!(
-        event_name = "anycast.dns_resolution.failed",
-        operation = "resolve_all_ips",
-        duration_ms,
-        error_type = "resolution",
-        error_code,
-        outcome = "failed",
-        "Anycast address resolution failed"
-    );
+    #[rustfmt::skip]
+    tracing::warn!(event_name = "anycast.dns_resolution.failed", operation = "resolve_all_ips", duration_ms, error_type = "resolution", error_code, outcome = "failed", "Anycast address resolution failed");
 }
 
 fn log_anycast_ip_scan_completed(scan_index: usize, total_ips: usize, duration_ms: u64) {
-    debug!(
-        event_name = "anycast.ip_scan.completed",
-        operation = "scan_single_ip",
-        scan_index,
-        total_ips,
-        duration_ms,
-        outcome = "success",
-        "Anycast scan completed for resolved address"
-    );
+    #[rustfmt::skip]
+    debug!(event_name = "anycast.ip_scan.completed", operation = "scan_single_ip", scan_index, total_ips, duration_ms, outcome = "success", "Anycast scan completed for resolved address");
 }
 
 fn anycast_target_for_ip(ip: &IpAddr, port: u16) -> String {
