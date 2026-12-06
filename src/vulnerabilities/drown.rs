@@ -452,6 +452,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_sslv2_read_timeout_without_response_is_inconclusive() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+        let port = listener.local_addr().expect("listener address").port();
+        let server = tokio::spawn(async move {
+            let (_socket, _) = listener.accept().await.expect("accept");
+            sleep(Duration::from_secs(4)).await;
+        });
+
+        let result = DrownTester::new(localhost_target(port))
+            .test_sslv2()
+            .await
+            .expect("a response timeout should be classified");
+        server.await.expect("timeout server");
+
+        assert_eq!(result, Sslv2Status::Inconclusive);
+    }
+
+    #[tokio::test]
     async fn test_sslv2_reads_fragmented_response_record() {
         let (port, server) =
             spawn_fragmented_sslv2_response_server(sslv2_server_hello_response()).await;
