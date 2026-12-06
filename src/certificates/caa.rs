@@ -513,7 +513,7 @@ mod tests {
     #[test]
     fn test_parse_dig_caa_output() {
         let checker = CaaChecker::new("example.com".to_string());
-        let output = b"0 issue \"letsencrypt.org\"\n128 issuewild \"ca.example.com\"";
+        let output = b"\n  \n0 issue \"letsencrypt.org\"\n128 issuewild \"ca.example.com\"";
         let records = checker
             .parse_dig_caa_output(output)
             .expect("parse should succeed");
@@ -730,6 +730,32 @@ mod tests {
                 .iter()
                 .any(|rec| rec.contains("issuewild"))
         );
+    }
+
+    #[test]
+    fn test_analyze_caa_records_without_issuers_reports_ineffective_configuration() {
+        let checker = CaaChecker::new("example.com".to_string());
+        let mut result = CaaCheckResult {
+            has_caa_records: true,
+            records: vec![CaaRecord {
+                flags: 0,
+                tag: "iodef".to_string(),
+                value: "mailto:security@example.com".to_string(),
+            }],
+            compliant: true,
+            issues: Vec::new(),
+            recommendations: Vec::new(),
+        };
+
+        checker.analyze_caa_records(&mut result);
+
+        assert!(
+            result
+                .issues
+                .iter()
+                .any(|issue| issue.contains("No 'issue' or 'issuewild'"))
+        );
+        assert!(!result.compliant);
     }
 
     #[test]
