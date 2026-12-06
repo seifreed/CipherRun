@@ -196,7 +196,7 @@ impl<'a> ScanFingerprintView<'a> {
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
-    use super::ScanFingerprintView;
+    use super::{ScanExportView, ScanFeatureView, ScanFingerprintView, ScanPrimaryTlsView};
     use crate::scanner::ScanResults;
     use crate::scanner::results::AdvancedResults;
 
@@ -225,5 +225,48 @@ mod tests {
         assert!(view.should_render());
         assert!(view.cdn_detection().is_some());
         assert!(view.load_balancer_info().is_some());
+    }
+
+    #[test]
+    fn empty_results_are_not_renderable_or_exportable() {
+        let results = ScanResults::default();
+        let primary = ScanPrimaryTlsView { results: &results };
+        let features = ScanFeatureView { results: &results };
+        let fingerprints = ScanFingerprintView { results: &results };
+        let export = ScanExportView {
+            results: &results,
+            has_any_exportable_results: false,
+            should_export_multi_ip_json: false,
+        };
+
+        assert!(!primary.should_render());
+        assert!(primary.protocols().is_none());
+        assert!(primary.ciphers().is_none());
+        assert!(primary.certificate_results().is_none());
+        assert!(primary.http_header_results().is_none());
+        assert!(primary.vulnerabilities().is_none());
+
+        assert!(!features.should_render());
+        assert!(features.client_simulations().is_none());
+        assert!(features.signature_results().is_none());
+        assert!(features.group_results().is_none());
+        assert!(features.client_ca_results().is_none());
+        assert!(features.intolerance_results().is_none());
+        assert!(features.pqc_readiness().is_none());
+
+        assert!(!fingerprints.should_render());
+        assert!(fingerprints.ja3_results().is_none());
+        assert!(fingerprints.ja3s_results().is_none());
+        assert!(fingerprints.jarm_results().is_none());
+        assert!(fingerprints.cdn_detection().is_none());
+        assert!(fingerprints.load_balancer_info().is_none());
+        assert!(fingerprints.alpn_results().is_none());
+        assert!(fingerprints.rating_results().is_none());
+
+        assert!(std::ptr::eq(export.results(), &results));
+        assert!(!export.has_exportable_results());
+        assert!(!export.should_build_export_plan());
+        assert!(!export.has_multi_ip_export_data());
+        assert!(!export.should_export_multi_ip_json());
     }
 }
