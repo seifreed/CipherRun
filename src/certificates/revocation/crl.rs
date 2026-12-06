@@ -102,10 +102,27 @@ impl RevocationChecker {
         issuer: Option<&CertificateInfo>,
         crl_url: &str,
     ) -> Result<RevocationStatus> {
+        self.check_crl_with_url_validator(cert, issuer, crl_url, |url, timeout| async move {
+            validate_revocation_http_url(&url, timeout).await
+        })
+        .await
+    }
+
+    async fn check_crl_with_url_validator<F, Fut>(
+        &self,
+        cert: &CertificateInfo,
+        issuer: Option<&CertificateInfo>,
+        crl_url: &str,
+        validate: F,
+    ) -> Result<RevocationStatus>
+    where
+        F: FnOnce(String, std::time::Duration) -> Fut,
+        Fut: std::future::Future<Output = Result<ValidatedRevocationHttp>>,
+    {
         let started = std::time::Instant::now();
         // Download CRL. The URL comes from the untrusted certificate, so validate
         // and pin resolution before making the request.
-        let validated = validate_revocation_http_url(crl_url, self.check_timeout).await?;
+        let validated = validate(crl_url.to_owned(), self.check_timeout).await?;
         self.check_crl_with_validated_http(cert, issuer, validated, started)
             .await
     }
@@ -637,7 +654,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn check_crl_with_validated_http_returns_good_or_revoked_from_signed_list() {
+    async fn check_crl_with_url_validator_returns_good_or_revoked_from_signed_list() {
         let checker = RevocationChecker::new(false);
         for (is_revoked, expected) in [
             (false, RevocationStatus::Good),
@@ -646,11 +663,11 @@ mod tests {
             let (certificate, crl) = signed_crl(is_revoked, false);
             let (validated, responder) = serve_crl(crl).await;
             let status = checker
-                .check_crl_with_validated_http(
+                .check_crl_with_url_validator(
                     &certificate,
                     Some(&certificate),
-                    validated,
-                    Instant::now(),
+                    "https://crl.example.test/root.crl",
+                    |_, _| async { Ok(validated) },
                 )
                 .await
                 .expect("a current signed CRL should be accepted");
