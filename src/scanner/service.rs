@@ -86,13 +86,10 @@ impl Scanner {
         reporter: Arc<dyn phases::ScanProgressReporter>,
     ) -> Result<Self> {
         request.validate_for_scan()?;
-        let target_str =
-            request
-                .target
-                .as_ref()
-                .ok_or_else(|| crate::error::TlsError::InvalidInput {
-                    message: "No target specified".into(),
-                })?;
+        let target_str = request
+            .target
+            .as_ref()
+            .expect("validate_for_scan ensures target is present");
 
         // Use a placeholder target with sentinel IP (0.0.0.0) since DNS resolution requires async.
         // The actual IPs are resolved in initialize() which is called by run() before any scanning.
