@@ -15,18 +15,15 @@ use std::time::Duration;
 /// Helper to lock mutex with poisoning recovery
 /// Returns the guard, recovering from poisoning if necessary
 pub fn lock_mutex<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    match mutex.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => {
-            // Mutex is poisoned - recover the guard anyway (data is still valid)
-            // The panic that caused poisoning already propagated its error
-            let event_name = "adaptive_controller.mutex.poisoned";
-            let outcome = "recovered";
-            let message = "Adaptive controller recovered a poisoned mutex";
-            tracing::warn!(event_name, outcome, message);
-            poisoned.into_inner()
-        }
-    }
+    mutex.lock().unwrap_or_else(|poisoned| {
+        // Mutex is poisoned - recover the guard anyway (data is still valid)
+        // The panic that caused poisoning already propagated its error
+        let event_name = "adaptive_controller.mutex.poisoned";
+        let outcome = "recovered";
+        let message = "Adaptive controller recovered a poisoned mutex";
+        tracing::warn!(event_name, outcome, message);
+        poisoned.into_inner()
+    })
 }
 
 #[derive(Debug, Clone, Copy)]
