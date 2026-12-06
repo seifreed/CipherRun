@@ -141,13 +141,8 @@ impl<'a> CipherRule<'a> {
                     Err(e) => {
                         // Fail closed: a misconfigured prohibited pattern must not silently
                         // allow forbidden ciphers to pass the policy. Surface it as a violation.
-                        tracing::warn!(
-                            event_name = "policy.cipher_pattern.invalid",
-                            pattern_kind = "prohibited",
-                            error_code = "invalid_pattern",
-                            outcome = "fail_closed",
-                            "Invalid cipher policy pattern"
-                        );
+                        #[rustfmt::skip]
+                        tracing::warn!(event_name = "policy.cipher_pattern.invalid", pattern_kind = "prohibited", error_code = "invalid_pattern", outcome = "fail_closed", "Invalid cipher policy pattern");
                         violations.push(
                             PolicyViolation::new(
                                 "ciphers.prohibited_patterns",
@@ -202,13 +197,8 @@ impl<'a> CipherRule<'a> {
                         Err(e) => {
                             // Fail closed: an invalid required pattern means we cannot confirm
                             // the required cipher is present, so the requirement is unmet.
-                            tracing::warn!(
-                                event_name = "policy.cipher_pattern.invalid",
-                                pattern_kind = "required",
-                                error_code = "invalid_pattern",
-                                outcome = "fail_closed",
-                                "Invalid cipher policy pattern"
-                            );
+                            #[rustfmt::skip]
+                            tracing::warn!(event_name = "policy.cipher_pattern.invalid", pattern_kind = "required", error_code = "invalid_pattern", outcome = "fail_closed", "Invalid cipher policy pattern");
                             violations.push(
                                 PolicyViolation::new(
                                     "ciphers.required_patterns",

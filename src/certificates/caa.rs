@@ -301,15 +301,8 @@ impl CaaChecker {
 }
 
 fn log_caa_check_failure(error: &TlsError, duration_ms: u64) {
-    tracing::warn!(
-        event_name = "certificate.caa.check.failed",
-        operation = "query_caa_records",
-        error_type = "dns_lookup",
-        error_code = error.observability_code(),
-        duration_ms,
-        outcome = "failed",
-        "CAA lookup failed"
-    );
+    #[rustfmt::skip]
+    tracing::warn!(event_name = "certificate.caa.check.failed", operation = "query_caa_records", error_type = "dns_lookup", error_code = error.observability_code(), duration_ms, outcome = "failed", "CAA lookup failed");
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
