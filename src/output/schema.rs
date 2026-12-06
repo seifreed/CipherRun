@@ -446,6 +446,13 @@ mod tests {
         })
     }
 
+    fn versioned_finding_json() -> Value {
+        serde_json::from_str(include_str!(
+            "../../fixtures/scan-results/1.1-potential-exposure.json"
+        ))
+        .expect("versioned fixture should be valid JSON")
+    }
+
     #[test]
     fn test_schema_generation() {
         let schema = CipherRunSchema::get_schema();
@@ -476,6 +483,17 @@ mod tests {
         data["schema_version"] = json!(11);
 
         assert_validation_error(data, "schema_version must be a string");
+    }
+
+    #[test]
+    fn test_validation_rejects_empty_or_non_string_version_metadata() {
+        for field in ["scanner_version", "ruleset_version", "data_version"] {
+            for value in [json!(""), json!(null)] {
+                let mut data = valid_scan_json();
+                data[field] = value;
+                assert_validation_error(data, &format!("{field} must be a non-empty string"));
+            }
+        }
     }
 
     #[test]
@@ -802,6 +820,104 @@ mod tests {
     }
 
     #[test]
+    fn test_validation_accepts_all_finding_statuses_consistent_with_legacy_flags() {
+        for (vuln_type, vulnerable, inconclusive, status) in [
+            ("BREACH", true, false, "confirmed_vulnerable"),
+            ("BREACH", true, true, "potential_exposure"),
+            ("BREACH", false, true, "inconclusive"),
+            ("BREACH", false, false, "not_vulnerable"),
+            ("GREASE", false, false, "not_applicable"),
+            ("BREACH", false, false, "not_executed"),
+        ] {
+            let mut data = versioned_finding_json();
+            let finding = &mut data["vulnerabilities"][0];
+            finding["vuln_type"] = json!(vuln_type);
+            finding["vulnerable"] = json!(vulnerable);
+            finding["inconclusive"] = json!(inconclusive);
+            finding["status"] = json!(status);
+
+            CipherRunSchema::validate(&data)
+                .unwrap_or_else(|errors| panic!("{status} should validate: {errors:?}"));
+        }
+    }
+
+    #[test]
+    fn test_validation_rejects_invalid_finding_evidence_fields() {
+        for (field, invalid_value, expected) in [
+            ("observed", json!(1), "field observed must be a string"),
+            (
+                "expected_result",
+                json!(false),
+                "field expected_result must be a string",
+            ),
+            (
+                "probe_version",
+                json!(null),
+                "field probe_version must be a string",
+            ),
+            (
+                "remediation",
+                json!([]),
+                "field remediation must be a string",
+            ),
+            (
+                "limitations",
+                json!(["valid", 1]),
+                "field limitations must be an array of strings",
+            ),
+            (
+                "references",
+                json!("https://example.test"),
+                "field references must be an array of strings",
+            ),
+            ("sni", json!(false), "field sni must be null or a string"),
+            (
+                "protocol",
+                json!(7),
+                "field protocol must be null or a string",
+            ),
+            (
+                "cipher_suite",
+                json!([]),
+                "field cipher_suite must be null or a string",
+            ),
+            (
+                "affected_ip",
+                json!("127.1"),
+                "field affected_ip must be null or an IP address",
+            ),
+            (
+                "potentially_intrusive",
+                json!("false"),
+                "field potentially_intrusive must be boolean",
+            ),
+            (
+                "attempts",
+                json!(0),
+                "field attempts must be null or positive",
+            ),
+            (
+                "attempts",
+                json!(-1),
+                "field attempts must be null or positive",
+            ),
+            ("port", json!(0), "field port must be null or 1-65535"),
+            ("port", json!(65536), "field port must be null or 1-65535"),
+        ] {
+            let mut data = versioned_finding_json();
+            data["vulnerabilities"][0]["evidence"][field] = invalid_value;
+            assert_validation_error(data, expected);
+        }
+
+        let mut data = versioned_finding_json();
+        data["vulnerabilities"][0]["evidence"]
+            .as_object_mut()
+            .unwrap()
+            .remove("attempts");
+        assert_validation_error(data, "evidence missing required fields");
+    }
+
+    #[test]
     fn test_validation_rejects_protocol_missing_inconclusive() {
         let mut data = valid_scan_json();
         data["protocols"] = json!([{
@@ -827,6 +943,11 @@ mod tests {
                 "vulnerabilities",
                 json!("Heartbleed"),
                 "vulnerabilities must be an array",
+            ),
+            (
+                "vulnerabilities",
+                json!([null]),
+                "Vulnerability at index 0 must be an object",
             ),
             ("ciphers", json!([]), "ciphers must be an object"),
         ] {
