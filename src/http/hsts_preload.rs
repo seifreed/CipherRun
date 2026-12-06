@@ -504,7 +504,7 @@ mod tests {
 
     async fn serve_api_response(
         status: StatusCode,
-        body: &'static str,
+        body: String,
     ) -> (String, tokio::task::JoinHandle<()>) {
         let app = Router::new().route("/api/v2/status", get(move || async move { (status, body) }));
         let listener = TcpListener::bind("127.0.0.1:0")
@@ -725,7 +725,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_query_api_uses_local_server_and_handles_failures() {
-        let (api, server) = serve_api_response(StatusCode::OK, r#"{"status":"pending"}"#).await;
+        let (api, server) =
+            serve_api_response(StatusCode::OK, r#"{"status":"pending"}"#.to_string()).await;
         let status = HstsPreloadChecker::query_api_from("example.com", &api)
             .await
             .expect("valid HSTS status response should parse");
@@ -735,18 +736,26 @@ mod tests {
         server.abort();
 
         let (api, server) =
-            serve_api_response(StatusCode::SERVICE_UNAVAILABLE, "unavailable").await;
+            serve_api_response(StatusCode::SERVICE_UNAVAILABLE, "unavailable".to_string()).await;
         let error = HstsPreloadChecker::query_api_from("example.com", &api)
             .await
             .expect_err("failed HSTS API responses should be returned");
         assert!(error.contains("503"));
         server.abort();
 
-        let (api, server) = serve_api_response(StatusCode::OK, "not json").await;
+        let (api, server) = serve_api_response(StatusCode::OK, "not json".to_string()).await;
         let error = HstsPreloadChecker::query_api_from("example.com", &api)
             .await
             .expect_err("malformed HSTS API responses should be returned");
         assert!(error.contains("parse API response"));
+        server.abort();
+
+        let oversized = "x".repeat(1024 * 1024 + 1);
+        let (api, server) = serve_api_response(StatusCode::OK, oversized).await;
+        let error = HstsPreloadChecker::query_api_from("example.com", &api)
+            .await
+            .expect_err("oversized HSTS API responses should be rejected");
+        assert!(error.contains("response too large"));
         server.abort();
 
         let error = HstsPreloadChecker::query_api_from("example.com", "not a URL")
@@ -768,7 +777,8 @@ mod tests {
             .finish();
         let dispatch = tracing::Dispatch::new(subscriber);
 
-        let (api, server) = serve_api_response(StatusCode::OK, r#"{"status":"preloaded"}"#).await;
+        let (api, server) =
+            serve_api_response(StatusCode::OK, r#"{"status":"preloaded"}"#.to_string()).await;
         let mut checker = HstsPreloadChecker::new();
         checker.rate_limit_duration = Duration::ZERO;
         let status = checker
@@ -787,7 +797,8 @@ mod tests {
         assert_eq!(cached.source, PreloadSource::Cache);
         server.abort();
 
-        let (api, server) = serve_api_response(StatusCode::BAD_GATEWAY, "gateway failure").await;
+        let (api, server) =
+            serve_api_response(StatusCode::BAD_GATEWAY, "gateway failure".to_string()).await;
         let mut checker = HstsPreloadChecker::new();
         checker.rate_limit_duration = Duration::ZERO;
         let status = checker
@@ -884,12 +895,14 @@ mod tests {
     #[tokio::test]
     async fn test_rate_limiter_waits_after_a_recent_request() {
         let mut checker = HstsPreloadChecker::new();
-        checker.rate_limit_duration = Duration::from_millis(1);
+        checker.rate_limit_duration = Duration::from_secs(60);
         *checker.last_request.lock().await = Some(Instant::now());
 
-        checker.wait_for_rate_limit().await;
-
-        assert!(checker.last_request.lock().await.is_some());
+        tokio::select! {
+            biased;
+            () = checker.wait_for_rate_limit() => panic!("rate-limited request returned before its interval"),
+            () = tokio::task::yield_now() => {}
+        }
     }
 
     #[tokio::test]
@@ -910,7 +923,7 @@ mod tests {
     }
 
     #[test]
-    fn test_poisoned_cache_stats_lock_returns_error() {
+    fn test_poisoned_cache_write_and_stats_locks_return_errors() {
         let checker = HstsPreloadChecker::new();
         let cache = checker.cache.clone();
         let _ = std::thread::spawn(move || {
@@ -918,6 +931,11 @@ mod tests {
             panic!("poison cache lock");
         })
         .join();
+
+        let err = checker
+            .cache_status("example.com", preloaded_api_status())
+            .expect_err("poisoned cache write lock should fail");
+        assert!(err.contains("HSTS preload cache lock poisoned"));
 
         let err = checker
             .cache_stats()
