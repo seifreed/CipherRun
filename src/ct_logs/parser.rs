@@ -572,6 +572,15 @@ mod tests {
     }
 
     #[test]
+    fn test_parse_entry_rejects_malformed_x509_and_precertificate_der() {
+        let x509_entry = entry(build_leaf_input(&[0xff]));
+        assert_parse_entry_error(&x509_entry, "Failed to parse X.509 certificate");
+
+        let precert_entry = entry(build_precert_leaf_input(&[0xff]));
+        assert_parse_entry_error(&precert_entry, "Failed to parse precertificate TBS");
+    }
+
+    #[test]
     fn test_parse_entry_invalid_version() {
         let mut leaf = vec![1u8, 0u8];
         leaf.extend_from_slice(&0u64.to_be_bytes());
