@@ -175,9 +175,11 @@ impl StatsTracker {
     pub fn get_snapshot(&self) -> Stats {
         if let Ok(mut stats) = self.stats.lock() {
             // Update processing time
-            if let Some(start_time) = stats.start_time {
-                stats.processing_time_secs = start_time.elapsed().as_secs();
-            }
+            stats.processing_time_secs = stats
+                .start_time
+                .map_or(stats.processing_time_secs, |start_time| {
+                    start_time.elapsed().as_secs()
+                });
 
             stats.clone()
         } else {
@@ -191,9 +193,9 @@ impl StatsTracker {
             && let Some(start_time) = stats.start_time
         {
             let elapsed_secs = start_time.elapsed().as_secs_f64();
-            if elapsed_secs > 0.0 {
-                return stats.total_processed as f64 / elapsed_secs;
-            }
+            return (elapsed_secs > 0.0)
+                .then(|| stats.total_processed as f64 / elapsed_secs)
+                .unwrap_or(0.0);
         }
         0.0
     }
