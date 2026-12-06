@@ -498,6 +498,22 @@ mod tests {
             .collect()
     }
 
+    async fn wait_for_event(log_start: usize, event_name: &str) -> serde_json::Value {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if let Some(event) = events_since(log_start)
+                    .into_iter()
+                    .find(|event| event["fields"]["event_name"] == event_name)
+                {
+                    return event;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("websocket failure event should be logged")
+    }
+
     #[tokio::test]
     async fn test_ws_state_broadcast_sends_progress() {
         let (tx, mut rx) = broadcast::channel(8);
@@ -605,6 +621,38 @@ mod tests {
                 "{event_name} event missing"
             );
         }
+
+        let _ = shutdown.send(());
+    }
+
+    #[tokio::test]
+    async fn websocket_send_task_panics_are_logged_at_both_boundaries() {
+        let (tx, _) = broadcast::channel(8);
+        let state = Arc::new(WsState {
+            progress_tx: tx,
+            ping_interval_seconds: 0,
+        });
+        let (url, shutdown) = start_test_server(state).await;
+        let log_start = TEST_LOGS
+            .get()
+            .expect("test log output should be installed")
+            .lock()
+            .expect("test log buffer should remain available")
+            .len();
+
+        let (global_socket, _) = tokio_tungstenite::connect_async(&url)
+            .await
+            .expect("global websocket should connect");
+        let global_error = wait_for_event(log_start, "websocket.send_task.failed").await;
+        assert_eq!(global_error["fields"]["error_code"], "panic");
+        drop(global_socket);
+
+        let (mut scan_socket, _) = tokio_tungstenite::connect_async(format!("{url}/panic-scan"))
+            .await
+            .expect("scan websocket should connect");
+        assert_eq!(next_text(&mut scan_socket).await["type"], "connected");
+        let scan_error = wait_for_event(log_start, "websocket.scan.send_task.failed").await;
+        assert_eq!(scan_error["fields"]["error_code"], "panic");
 
         let _ = shutdown.send(());
     }
