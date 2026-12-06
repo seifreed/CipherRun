@@ -330,6 +330,14 @@ mod tests {
     }
 
     #[test]
+    fn extract_crl_url_ignores_distribution_points_without_a_name() {
+        let checker = RevocationChecker::new(false);
+        let cert = cert_with_raw_extension_der("2.5.29.31", b"\x30\x02\x30\x00");
+
+        assert!(checker.extract_crl_url(&cert).unwrap().is_none());
+    }
+
+    #[test]
     fn crl_url_validation_accepts_only_http_without_credentials() {
         assert!(is_http_crl_url("http://crl.example.test/root.crl"));
         assert!(is_http_crl_url("https://crl.example.test/root.crl"));
