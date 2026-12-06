@@ -727,6 +727,18 @@ mod tests {
             assert_eq!(detection.lb_type.as_deref(), Some(expected_type));
         }
 
+        let signature = Ja3sSignature {
+            name: "Signature provider".to_string(),
+            server_type: ServerType::LoadBalancer,
+            description: String::new(),
+            common_ports: Vec::new(),
+            indicators: Vec::new(),
+        };
+        let headers =
+            HashMap::from([("X-Haproxy-Server-State".to_string(), "backend".to_string())]);
+        let detection = LoadBalancerInfo::from_ja3s_and_headers(Some(&signature), &headers);
+        assert_eq!(detection.lb_type.as_deref(), Some("Signature provider"));
+
         for cookie in ["sticky=backend", "persist=backend"] {
             let headers = HashMap::from([("Set-Cookie".to_string(), cookie.to_string())]);
             let detection = LoadBalancerInfo::from_ja3s_and_headers(None, &headers);
