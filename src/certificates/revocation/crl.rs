@@ -18,19 +18,11 @@ fn log_crl_completed(status: RevocationStatus, duration_ms: u64) {
     };
 
     if status == RevocationStatus::Revoked {
-        tracing::warn!(
-            event_name = "certificate.revocation.crl.completed",
-            outcome,
-            duration_ms,
-            "CRL revocation check completed"
-        );
+        #[rustfmt::skip]
+        tracing::warn!(event_name = "certificate.revocation.crl.completed", outcome, duration_ms, "CRL revocation check completed");
     } else {
-        tracing::debug!(
-            event_name = "certificate.revocation.crl.completed",
-            outcome,
-            duration_ms,
-            "CRL revocation check completed"
-        );
+        #[rustfmt::skip]
+        tracing::debug!(event_name = "certificate.revocation.crl.completed", outcome, duration_ms, "CRL revocation check completed");
     }
 }
 
@@ -158,11 +150,8 @@ impl RevocationChecker {
         })?;
         let issuer_cert = parse_x509_der_exact(&issuer.der_bytes, "issuer certificate")?;
         if crl.verify_signature(issuer_cert.public_key()).is_err() {
-            tracing::warn!(
-                event_name = "certificate.revocation.crl.signature.failed",
-                error_type = "signature_verification",
-                "CRL signature verification failed; not trusting it"
-            );
+            #[rustfmt::skip]
+            tracing::warn!(event_name = "certificate.revocation.crl.signature.failed", error_type = "signature_verification", "CRL signature verification failed; not trusting it");
             return Err(crate::error::TlsError::Other(
                 "CRL signature verification failed".into(),
             ));
@@ -172,11 +161,8 @@ impl RevocationChecker {
         if let Some(next_update) = crl.next_update() {
             let now = ASN1Time::now();
             if now > next_update {
-                tracing::warn!(
-                    event_name = "certificate.revocation.crl.expired",
-                    error_type = "expired_crl",
-                    "CRL has expired; not trusting it"
-                );
+                #[rustfmt::skip]
+                tracing::warn!(event_name = "certificate.revocation.crl.expired", error_type = "expired_crl", "CRL has expired; not trusting it");
                 return Err(crate::error::TlsError::Other(format!(
                     "CRL has expired (nextUpdate: {:?})",
                     next_update

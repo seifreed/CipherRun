@@ -238,17 +238,8 @@ impl AlpnTester {
             }
         }
 
-        tracing::debug!(
-            event_name = "http3.request.inconclusive",
-            outcome = "inconclusive",
-            attempt_count = attempts,
-            address_count,
-            timeout_failures,
-            connect_failures,
-            request_failures,
-            duration_ms = started.elapsed().as_millis() as u64,
-            "HTTP/3 request did not complete"
-        );
+        #[rustfmt::skip]
+        tracing::debug!(event_name = "http3.request.inconclusive", outcome = "inconclusive", attempt_count = attempts, address_count, timeout_failures, connect_failures, request_failures, duration_ms = started.elapsed().as_millis() as u64, "HTTP/3 request did not complete");
         Ok(AlpnProbeOutcome::Inconclusive)
     }
 
@@ -337,13 +328,8 @@ impl AlpnTester {
             tracing::debug!(event_name = "alpn.probe.completed", requested_protocols = ?protocols, outcome = "not_negotiated", address_count, duration_ms = started.elapsed().as_millis() as u64, "ALPN probe completed");
             Ok(AlpnProbeOutcome::NotNegotiated)
         } else {
-            tracing::debug!(
-                event_name = "alpn.probe.inconclusive",
-                requested_protocols = ?protocols,
-                address_count,
-                duration_ms = started.elapsed().as_millis() as u64,
-                "ALPN probe could not complete"
-            );
+            #[rustfmt::skip]
+            tracing::debug!(event_name = "alpn.probe.inconclusive", requested_protocols = ?protocols, address_count, duration_ms = started.elapsed().as_millis() as u64, "ALPN probe could not complete");
             Ok(AlpnProbeOutcome::Inconclusive)
         }
     }

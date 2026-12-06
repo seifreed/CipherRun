@@ -216,11 +216,8 @@ impl Scanner {
             > 1;
 
         if has_inconsistencies {
-            tracing::warn!(
-                event_name = "certificate.chain.inconsistent_across_addresses",
-                outcome = "representative_chain_selected",
-                "Different certificate chains were served across target addresses"
-            );
+            #[rustfmt::skip]
+            tracing::warn!(event_name = "certificate.chain.inconsistent_across_addresses", outcome = "representative_chain_selected", "Different certificate chains were served across target addresses");
         }
 
         let target_leaf_fingerprint =

@@ -291,15 +291,8 @@ impl CipherTester {
                 message: "ServerHello truncated before cipher_suite".to_string(),
             })?;
         let cipher = u16::from_be_bytes(cipher_bytes);
-        tracing::debug!(
-            event_name = "cipher.preference_probe.server_hello",
-            session_id_len,
-            cipher_offset,
-            response_bytes = bytes_read,
-            server_choice = cipher,
-            outcome = "parsed",
-            "ServerHello cipher choice parsed"
-        );
+        #[rustfmt::skip]
+        tracing::debug!(event_name = "cipher.preference_probe.server_hello", session_id_len, cipher_offset, response_bytes = bytes_read, server_choice = cipher, outcome = "parsed", "ServerHello cipher choice parsed");
         Ok(Some(cipher))
     }
 }

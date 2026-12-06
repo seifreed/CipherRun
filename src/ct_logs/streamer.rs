@@ -475,22 +475,14 @@ impl CtStreamer {
 
                         // Send to output channel
                         if tx.send(entry).await.is_err() {
-                            warn!(
-                                event_name = "ct_log.output_channel.closed",
-                                source = %source_id,
-                                "CT log output channel closed"
-                            );
+                            #[rustfmt::skip]
+                            warn!(event_name = "ct_log.output_channel.closed", source = %source_id, "CT log output channel closed");
                             return;
                         }
                     }
                     Err(e) => {
-                        debug!(
-                            event_name = "ct_log.entry.parse_failed",
-                            entry_index,
-                            error_type = "TlsError",
-                            error_code = e.observability_code(),
-                            "Failed to parse CT log entry"
-                        );
+                        #[rustfmt::skip]
+                        debug!(event_name = "ct_log.entry.parse_failed", entry_index, error_type = "TlsError", error_code = e.observability_code(), "Failed to parse CT log entry");
                     }
                 }
             }

@@ -140,12 +140,8 @@ impl ScanJob {
     /// Update progress
     pub fn update_progress(&mut self, progress: u8, stage: String) {
         if progress > 100 {
-            tracing::warn!(
-                event_name = "scan_job.progress.rejected",
-                progress,
-                error_type = "out_of_range",
-                "Ignoring out-of-range job progress"
-            );
+            #[rustfmt::skip]
+            tracing::warn!(event_name = "scan_job.progress.rejected", progress, error_type = "out_of_range", "Ignoring out-of-range job progress");
             return;
         }
 
@@ -162,11 +158,8 @@ impl ScanJob {
 
             // Guard against clock skew (started_at in the future)
             if elapsed_signed < 0 {
-                tracing::warn!(
-                    event_name = "job.eta.unavailable",
-                    reason = "start_time_in_future",
-                    "Job ETA unavailable due to future start time"
-                );
+                #[rustfmt::skip]
+                tracing::warn!(event_name = "job.eta.unavailable", reason = "start_time_in_future", "Job ETA unavailable due to future start time");
                 return;
             }
 
@@ -209,11 +202,8 @@ impl ScanJob {
             };
             let Some(estimated_completion) = Utc::now().checked_add_signed(remaining_duration)
             else {
-                tracing::debug!(
-                    event_name = "job.eta.unavailable",
-                    reason = "completion_time_out_of_range",
-                    "Job ETA calculation skipped"
-                );
+                #[rustfmt::skip]
+                tracing::debug!(event_name = "job.eta.unavailable", reason = "completion_time_out_of_range", "Job ETA calculation skipped");
                 return;
             };
 
@@ -414,18 +404,8 @@ impl InMemoryJobQueue {
             );
         }
 
-        tracing::info!(
-            event_name = "scan_jobs.initialized",
-            storage_enabled,
-            loaded_jobs,
-            queued_jobs = queue.len(),
-            pending_jobs = active,
-            recovered_jobs,
-            expired_jobs,
-            duration_ms = started.elapsed().as_millis() as u64,
-            outcome = "ready",
-            "Scan job queue initialized"
-        );
+        #[rustfmt::skip]
+        tracing::info!(event_name = "scan_jobs.initialized", storage_enabled, loaded_jobs, queued_jobs = queue.len(), pending_jobs = active, recovered_jobs, expired_jobs, duration_ms = started.elapsed().as_millis() as u64, outcome = "ready", "Scan job queue initialized");
 
         Ok(Self {
             queue: Arc::new(RwLock::new(queue)),
@@ -489,12 +469,8 @@ impl InMemoryJobQueue {
             .count();
         if terminal_count <= self.max_capacity {
             if persistence_failures > 0 {
-                tracing::warn!(
-                    event_name = "scan_jobs.prune_storage_failed",
-                    failure_count = persistence_failures,
-                    error_type = "queue_storage",
-                    "Failed to remove pruned scan jobs from storage"
-                );
+                #[rustfmt::skip]
+                tracing::warn!(event_name = "scan_jobs.prune_storage_failed", failure_count = persistence_failures, error_type = "queue_storage", "Failed to remove pruned scan jobs from storage");
             }
             return;
         }
@@ -516,12 +492,8 @@ impl InMemoryJobQueue {
             }
         }
         if persistence_failures > 0 {
-            tracing::warn!(
-                event_name = "scan_jobs.prune_storage_failed",
-                failure_count = persistence_failures,
-                error_type = "queue_storage",
-                "Failed to remove pruned scan jobs from storage"
-            );
+            #[rustfmt::skip]
+            tracing::warn!(event_name = "scan_jobs.prune_storage_failed", failure_count = persistence_failures, error_type = "queue_storage", "Failed to remove pruned scan jobs from storage");
         }
     }
 }

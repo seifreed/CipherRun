@@ -72,13 +72,8 @@ impl RobotTester {
             RobotStatus::NotVulnerable => "not_vulnerable",
             RobotStatus::Inconclusive => "inconclusive",
         };
-        tracing::info!(
-            event_name = "vulnerability.robot.completed",
-            duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-            outcome,
-            vulnerable = matches!(status, RobotStatus::Vulnerable),
-            "ROBOT vulnerability probe completed"
-        );
+        #[rustfmt::skip]
+        tracing::info!(event_name = "vulnerability.robot.completed", duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX), outcome, vulnerable = matches!(status, RobotStatus::Vulnerable), "ROBOT vulnerability probe completed");
         Ok(RobotTestResult::from_status(status))
     }
 

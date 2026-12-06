@@ -182,11 +182,8 @@ impl ProtocolTester {
         match ServerHelloParser::parse(&response) {
             Ok(server_hello) => Ok(Some(server_hello)),
             Err(_) => {
-                tracing::debug!(
-                    event_name = "protocol.feature_detection.parse_failed",
-                    outcome = "unknown",
-                    "Non-ServerHello response during feature detection"
-                );
+                #[rustfmt::skip]
+                tracing::debug!(event_name = "protocol.feature_detection.parse_failed", outcome = "unknown", "Non-ServerHello response during feature detection");
                 Ok(None)
             }
         }

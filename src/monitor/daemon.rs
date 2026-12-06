@@ -195,12 +195,8 @@ impl MonitorDaemon {
 
         #[rustfmt::skip]
         tracing::info!(event_name = "monitor.inventory.ready", domains = enabled_count, "Monitoring inventory ready");
-        tracing::info!(
-            event_name = "monitor.configuration.loaded",
-            alert_channels = ?self.config.enabled_channels(),
-            concurrency = self.config.monitor.max_concurrent_scans,
-            "Monitoring configuration loaded"
-        );
+        #[rustfmt::skip]
+        tracing::info!(event_name = "monitor.configuration.loaded", alert_channels = ?self.config.enabled_channels(), concurrency = self.config.monitor.max_concurrent_scans, "Monitoring configuration loaded");
         #[rustfmt::skip]
         tracing::info!(event_name = "monitor.started", duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX), outcome = "running", "Certificate monitoring daemon started");
 
@@ -235,10 +231,8 @@ impl MonitorDaemon {
 
     /// Stop the daemon
     pub fn stop(&self) {
-        tracing::info!(
-            event_name = "monitor.shutdown_requested",
-            "Monitoring shutdown requested"
-        );
+        #[rustfmt::skip]
+        tracing::info!(event_name = "monitor.shutdown_requested", "Monitoring shutdown requested");
         self.running.store(false, Ordering::SeqCst);
         self.shutdown_notify.notify_one();
     }
@@ -291,12 +285,8 @@ impl MonitorDaemon {
                 let _permit = match semaphore_clone.acquire().await {
                     Ok(permit) => permit,
                     Err(_) => {
-                        tracing::warn!(
-                            event_name = "monitor.scan.skipped",
-                            error_type = "semaphore_closed",
-                            outcome = "skipped",
-                            "Skipping monitoring scan"
-                        );
+                        #[rustfmt::skip]
+                        tracing::warn!(event_name = "monitor.scan.skipped", error_type = "semaphore_closed", outcome = "skipped", "Skipping monitoring scan");
                         return Ok(());
                     }
                 };
@@ -378,10 +368,8 @@ impl MonitorDaemon {
         let identifier = domain.identifier();
         let scan_started = std::time::Instant::now();
 
-        tracing::debug!(
-            event_name = "monitor.domain_scan.started",
-            "Domain scan started"
-        );
+        #[rustfmt::skip]
+        tracing::debug!(event_name = "monitor.domain_scan.started", "Domain scan started");
 
         // Parse target
         let target = match fetcher.parse_target(&identifier).await {
@@ -444,11 +432,8 @@ impl MonitorDaemon {
             let changes = detector.detect_changes(&prev, &current_cert);
 
             if !changes.is_empty() {
-                tracing::info!(
-                    event_name = "monitor.certificate_changes.detected",
-                    changes = changes.len(),
-                    "Certificate changes detected"
-                );
+                #[rustfmt::skip]
+                tracing::info!(event_name = "monitor.certificate_changes.detected", changes = changes.len(), "Certificate changes detected");
 
                 // Send change alert if configured
                 if domain.alert_thresholds.on_change {
@@ -476,12 +461,8 @@ impl MonitorDaemon {
         )
         .await
         {
-            tracing::error!(
-                event_name = "monitor.expiry_check.failed",
-                error_type = "expiry_check",
-                error_code = error.observability_code(),
-                "Failed to check certificate expiry"
-            );
+            #[rustfmt::skip]
+            tracing::error!(event_name = "monitor.expiry_check.failed", error_type = "expiry_check", error_code = error.observability_code(), "Failed to check certificate expiry");
         }
 
         // Re-acquire lock to update inventory
@@ -490,12 +471,8 @@ impl MonitorDaemon {
             domain_mut.update_scan(Some(current_cert));
         }
 
-        tracing::debug!(
-            event_name = "monitor.domain_scan.completed",
-            duration_ms = u64::try_from(scan_started.elapsed().as_millis()).unwrap_or(u64::MAX),
-            outcome = "complete",
-            "Domain scan completed"
-        );
+        #[rustfmt::skip]
+        tracing::debug!(event_name = "monitor.domain_scan.completed", duration_ms = u64::try_from(scan_started.elapsed().as_millis()).unwrap_or(u64::MAX), outcome = "complete", "Domain scan completed");
 
         Ok(())
     }
@@ -510,11 +487,8 @@ impl MonitorDaemon {
         let expiry = match parse_cert_date(&cert.not_after) {
             Some(dt) => dt,
             None => {
-                tracing::warn!(
-                    event_name = "monitor.certificate_expiry.parse_failed",
-                    error_type = "certificate_expiry",
-                    "Failed to parse certificate expiry date"
-                );
+                #[rustfmt::skip]
+                tracing::warn!(event_name = "monitor.certificate_expiry.parse_failed", error_type = "certificate_expiry", "Failed to parse certificate expiry date");
                 // Alert on unparseable date if expiry warnings are enabled
                 if thresholds.expiry_1d
                     || thresholds.expiry_7d

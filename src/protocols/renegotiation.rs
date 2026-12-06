@@ -267,12 +267,8 @@ impl<'a> RenegotiationTester<'a> {
                                 // 1. Be vulnerable to insecure renegotiation (CVE-2009-3555)
                                 // 2. Simply not support renegotiation at all (modern, secure behavior)
                                 // Mark as inconclusive and recommend manual verification.
-                                tracing::warn!(
-                                    event_name = "protocol.renegotiation.inconclusive",
-                                    reason = "renegotiation_info_missing",
-                                    outcome = "inconclusive",
-                                    "Server response lacked renegotiation_info"
-                                );
+                                #[rustfmt::skip]
+                                tracing::warn!(event_name = "protocol.renegotiation.inconclusive", reason = "renegotiation_info_missing", outcome = "inconclusive", "Server response lacked renegotiation_info");
                                 return Ok(InsecureRenegotiationResult::Inconclusive);
                             }
                         }

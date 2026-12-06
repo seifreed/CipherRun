@@ -117,25 +117,11 @@ impl ApiBackgroundTasks {
         };
         let duration_ms = started.elapsed().as_millis() as u64;
         if outcome == "complete" {
-            tracing::info!(
-                event_name = "api_server.background_tasks.shutdown",
-                operation = "shutdown",
-                task_count,
-                task_failures,
-                duration_ms,
-                outcome,
-                "API background tasks stopped"
-            );
+            #[rustfmt::skip]
+            tracing::info!(event_name = "api_server.background_tasks.shutdown", operation = "shutdown", task_count, task_failures, duration_ms, outcome, "API background tasks stopped");
         } else {
-            tracing::warn!(
-                event_name = "api_server.background_tasks.shutdown",
-                operation = "shutdown",
-                task_count,
-                task_failures,
-                duration_ms,
-                outcome,
-                "API background task shutdown was incomplete"
-            );
+            #[rustfmt::skip]
+            tracing::warn!(event_name = "api_server.background_tasks.shutdown", operation = "shutdown", task_count, task_failures, duration_ms, outcome, "API background task shutdown was incomplete");
         }
         if task_failures > 0 {
             return Err(crate::TlsError::Other(format!(
@@ -178,15 +164,8 @@ impl Drop for ApiBackgroundTasks {
                 "API background tasks dropped before graceful shutdown completed"
             );
         } else {
-            tracing::warn!(
-                event_name = "api_server.background_tasks.drop_cleanup",
-                operation = "shutdown_fallback",
-                task_count,
-                signal_sent,
-                executor_shutdown_scheduled = false,
-                outcome = "runtime_unavailable",
-                "API background tasks dropped without an active runtime"
-            );
+            #[rustfmt::skip]
+            tracing::warn!(event_name = "api_server.background_tasks.drop_cleanup", operation = "shutdown_fallback", task_count, signal_sent, executor_shutdown_scheduled = false, outcome = "runtime_unavailable", "API background tasks dropped without an active runtime");
         }
     }
 }

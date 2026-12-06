@@ -130,13 +130,8 @@ impl CaaChecker {
             Ok(_) => "nonzero_exit",
             Err(_) => "command_unavailable",
         };
-        tracing::debug!(
-            event_name = "dns.caa.lookup.fallback",
-            from_resolver = "dig",
-            to_resolver = "host",
-            reason_code,
-            "Falling back to alternate CAA resolver"
-        );
+        #[rustfmt::skip]
+        tracing::debug!(event_name = "dns.caa.lookup.fallback", from_resolver = "dig", to_resolver = "host", reason_code, "Falling back to alternate CAA resolver");
 
         // Fallback to host command
         let (success, stdout) = run("host", &["-t", "CAA", &self.domain])?;

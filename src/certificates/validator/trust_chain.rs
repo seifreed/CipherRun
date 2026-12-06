@@ -206,11 +206,8 @@ impl CertificateValidator {
                     });
                     return (false, None);
                 } else {
-                    tracing::warn!(
-                        event_name = "certificate.validation.weak_mode",
-                        error_type = "signature_verification_skipped",
-                        "Weak certificate validation is enabled; remove CIPHERUN_ALLOW_WEAK_CERT_VALIDATION to restore strict validation"
-                    );
+                    #[rustfmt::skip]
+                    tracing::warn!(event_name = "certificate.validation.weak_mode", error_type = "signature_verification_skipped", "Weak certificate validation is enabled; remove CIPHERUN_ALLOW_WEAK_CERT_VALIDATION to restore strict validation");
                     issues.push(ValidationIssue {
                         severity: IssueSeverity::Medium,
                         issue_type: IssueType::UntrustedCA,
@@ -271,12 +268,8 @@ impl CertificateValidator {
                 });
                 return (false, None);
             } else {
-                tracing::warn!(
-                    event_name = "certificate.validation.weak_mode",
-                    certificate_role = "root_ca",
-                    error_type = "signature_verification_skipped",
-                    "Weak certificate validation is enabled; remove CIPHERUN_ALLOW_WEAK_CERT_VALIDATION to restore strict validation"
-                );
+                #[rustfmt::skip]
+                tracing::warn!(event_name = "certificate.validation.weak_mode", certificate_role = "root_ca", error_type = "signature_verification_skipped", "Weak certificate validation is enabled; remove CIPHERUN_ALLOW_WEAK_CERT_VALIDATION to restore strict validation");
                 issues.push(ValidationIssue {
                     severity: IssueSeverity::High,
                     issue_type: IssueType::UntrustedCA,

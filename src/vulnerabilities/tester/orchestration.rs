@@ -11,13 +11,8 @@ fn log_vulnerability_test_completed(test_name: &str, result: &VulnerabilityResul
         (false, true) => "inconclusive",
         (false, false) => "not_vulnerable",
     };
-    tracing::debug!(
-        event_name = "vulnerability.test.completed",
-        test = test_name,
-        finding_id = result.finding_id(),
-        outcome,
-        "Vulnerability test completed"
-    );
+    #[rustfmt::skip]
+    tracing::debug!(event_name = "vulnerability.test.completed", test = test_name, finding_id = result.finding_id(), outcome, "Vulnerability test completed");
 }
 
 fn log_vulnerability_tests_completed(results: &[VulnerabilityResult], duration_ms: u64) {
@@ -69,13 +64,8 @@ pub(super) fn collect_result(
             results.push(r);
         }
         Err(e) => {
-            tracing::warn!(
-                event_name = "vulnerability.test.failed",
-                test = test_name,
-                error_type = "TlsError",
-                error_code = e.observability_code(),
-                "Vulnerability test failed"
-            );
+            #[rustfmt::skip]
+            tracing::warn!(event_name = "vulnerability.test.failed", test = test_name, error_type = "TlsError", error_code = e.observability_code(), "Vulnerability test failed");
             // Add inconclusive result so user knows the test was attempted but failed
             results.push(inconclusive_test_error(vuln_type, &e));
         }
@@ -98,13 +88,8 @@ pub(super) fn collect_results(
             results.extend(r);
         }
         Err(e) => {
-            tracing::warn!(
-                event_name = "vulnerability.test.failed",
-                test = test_name,
-                error_type = "TlsError",
-                error_code = e.observability_code(),
-                "Vulnerability test failed"
-            );
+            #[rustfmt::skip]
+            tracing::warn!(event_name = "vulnerability.test.failed", test = test_name, error_type = "TlsError", error_code = e.observability_code(), "Vulnerability test failed");
             // Add inconclusive results for each expected vulnerability type
             // so users know these tests were attempted but failed
             for vuln_type in vuln_types {
@@ -127,13 +112,8 @@ pub(super) fn collect_optional_result(
         }
         Ok(None) => {}
         Err(e) => {
-            tracing::warn!(
-                event_name = "vulnerability.test.failed",
-                test = test_name,
-                error_type = "TlsError",
-                error_code = e.observability_code(),
-                "Vulnerability test failed"
-            );
+            #[rustfmt::skip]
+            tracing::warn!(event_name = "vulnerability.test.failed", test = test_name, error_type = "TlsError", error_code = e.observability_code(), "Vulnerability test failed");
             // Add inconclusive result so user knows the test was attempted but failed
             results.push(inconclusive_test_error(vuln_type, &e));
         }

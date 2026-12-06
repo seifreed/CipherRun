@@ -242,11 +242,8 @@ impl CertificateValidator {
                     .map(|cert| vec![cert])
             });
         let Some(certificates) = certificates else {
-            tracing::debug!(
-                event_name = "certificate.ca_file.skipped",
-                error_type = "parse_error",
-                "Skipping additional CA file"
-            );
+            #[rustfmt::skip]
+            tracing::debug!(event_name = "certificate.ca_file.skipped", error_type = "parse_error", "Skipping additional CA file");
             return Ok(());
         };
 

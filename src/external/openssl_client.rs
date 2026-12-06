@@ -346,24 +346,11 @@ impl OpenSslClient {
             "nonzero_exit"
         };
         if timed_out {
-            tracing::warn!(
-                event_name = "subprocess.openssl.s_client.completed",
-                operation = "s_client",
-                duration_ms,
-                exit_code,
-                outcome,
-                error_code = "timeout",
-                "OpenSSL subprocess timed out"
-            );
+            #[rustfmt::skip]
+            tracing::warn!(event_name = "subprocess.openssl.s_client.completed", operation = "s_client", duration_ms, exit_code, outcome, error_code = "timeout", "OpenSSL subprocess timed out");
         } else {
-            tracing::debug!(
-                event_name = "subprocess.openssl.s_client.completed",
-                operation = "s_client",
-                duration_ms,
-                exit_code,
-                outcome,
-                "OpenSSL subprocess completed"
-            );
+            #[rustfmt::skip]
+            tracing::debug!(event_name = "subprocess.openssl.s_client.completed", operation = "s_client", duration_ms, exit_code, outcome, "OpenSSL subprocess completed");
         }
 
         // OpenSSL may exit non-zero even after a completed handshake (e.g. server closes
@@ -390,13 +377,8 @@ impl OpenSslClient {
         let duration_ms = u64::try_from(process_started.elapsed().as_millis()).unwrap_or(u64::MAX);
 
         if output.status.success() {
-            tracing::debug!(
-                event_name = "subprocess.openssl.version.completed",
-                operation = "version",
-                duration_ms,
-                outcome = "success",
-                "OpenSSL version command completed"
-            );
+            #[rustfmt::skip]
+            tracing::debug!(event_name = "subprocess.openssl.version.completed", operation = "version", duration_ms, outcome = "success", "OpenSSL version command completed");
             Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
         } else {
             #[rustfmt::skip]
@@ -429,14 +411,8 @@ impl OpenSslClient {
             .filter(|line| !line.is_empty())
             .map(ToString::to_string)
             .collect::<Vec<_>>();
-        tracing::debug!(
-            event_name = "subprocess.openssl.ciphers.completed",
-            operation = "ciphers",
-            duration_ms,
-            cipher_count = ciphers.len(),
-            outcome = "success",
-            "OpenSSL cipher listing completed"
-        );
+        #[rustfmt::skip]
+        tracing::debug!(event_name = "subprocess.openssl.ciphers.completed", operation = "ciphers", duration_ms, cipher_count = ciphers.len(), outcome = "success", "OpenSSL cipher listing completed");
         Ok(ciphers)
     }
 }

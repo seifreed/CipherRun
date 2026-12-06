@@ -182,18 +182,8 @@ impl ScanWorkflow {
                     "configuration_error" | "invalid_input"
                 ) =>
             {
-                tracing::warn!(
-                    event_name = "scan.workflow.failed",
-                    operation = "scan_workflow",
-                    compliance_requested,
-                    policy_requested,
-                    persistence_requested,
-                    duration_ms,
-                    error_type = "TlsError",
-                    error_code = error.observability_code(),
-                    outcome = "failed",
-                    "Scan workflow failed"
-                );
+                #[rustfmt::skip]
+                tracing::warn!(event_name = "scan.workflow.failed", operation = "scan_workflow", compliance_requested, policy_requested, persistence_requested, duration_ms, error_type = "TlsError", error_code = error.observability_code(), outcome = "failed", "Scan workflow failed");
             }
             Err(error) => tracing::error!(
                 event_name = "scan.workflow.failed",

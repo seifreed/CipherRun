@@ -164,15 +164,8 @@ impl Scanner {
             Ok(target) => {
                 let resolved_address_count = target.ip_addresses.len();
                 *self.target.write() = target;
-                tracing::info!(
-                    event_name = "scanner.target.initialized",
-                    operation = "resolve_target",
-                    resolution_mode,
-                    resolved_address_count,
-                    duration_ms,
-                    outcome = "success",
-                    "Scanner target initialized"
-                );
+                #[rustfmt::skip]
+                tracing::info!(event_name = "scanner.target.initialized", operation = "resolve_target", resolution_mode, resolved_address_count, duration_ms, outcome = "success", "Scanner target initialized");
                 Ok(())
             }
             Err(error) => {

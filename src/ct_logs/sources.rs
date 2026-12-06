@@ -128,24 +128,15 @@ impl SourceManager {
             .send()
             .await
             .map_err(|error| {
-                warn!(
-                    event_name = "ct_log.sources.fetch.failed",
-                    error_type = "transport",
-                    duration_ms = started.elapsed().as_millis() as u64,
-                    "CT log source list request failed"
-                );
+                #[rustfmt::skip]
+                warn!(event_name = "ct_log.sources.fetch.failed", error_type = "transport", duration_ms = started.elapsed().as_millis() as u64, "CT log source list request failed");
                 TlsError::Other(format!("Failed to fetch CT log list: {}", error))
             })?;
 
         if !response.status().is_success() {
             let status = response.status();
-            warn!(
-                event_name = "ct_log.sources.fetch.failed",
-                error_type = "http_status",
-                http_status = status.as_u16(),
-                duration_ms = started.elapsed().as_millis() as u64,
-                "CT log source list request failed"
-            );
+            #[rustfmt::skip]
+            warn!(event_name = "ct_log.sources.fetch.failed", error_type = "http_status", http_status = status.as_u16(), duration_ms = started.elapsed().as_millis() as u64, "CT log source list request failed");
             return Err(TlsError::HttpError {
                 status: status.as_u16(),
                 details: format!("CT log list request failed with status: {}", status),
@@ -160,20 +151,12 @@ impl SourceManager {
         )
         .await
         .inspect_err(|_| {
-            warn!(
-                event_name = "ct_log.sources.fetch.failed",
-                error_type = "response_body",
-                duration_ms = started.elapsed().as_millis() as u64,
-                "CT log source list response could not be read"
-            );
+            #[rustfmt::skip]
+            warn!(event_name = "ct_log.sources.fetch.failed", error_type = "response_body", duration_ms = started.elapsed().as_millis() as u64, "CT log source list response could not be read");
         })?;
         let log_list: GoogleCtLogList = serde_json::from_slice(&body).map_err(|error| {
-            warn!(
-                event_name = "ct_log.sources.fetch.failed",
-                error_type = "invalid_json",
-                duration_ms = started.elapsed().as_millis() as u64,
-                "CT log source list response was invalid"
-            );
+            #[rustfmt::skip]
+            warn!(event_name = "ct_log.sources.fetch.failed", error_type = "invalid_json", duration_ms = started.elapsed().as_millis() as u64, "CT log source list response was invalid");
             TlsError::ParseError {
                 message: format!("Failed to parse CT log list: {}", error),
             }
@@ -188,29 +171,20 @@ impl SourceManager {
                     && state.usable.is_some()
                 {
                     if !is_valid_ct_log_url(&log.url) {
-                        warn!(
-                            event_name = "ct_log.skipped",
-                            reason = "invalid_url",
-                            "Skipping CT log source"
-                        );
+                        #[rustfmt::skip]
+                        warn!(event_name = "ct_log.skipped", reason = "invalid_url", "Skipping CT log source");
                         continue;
                     }
                     match resolve(log.url.clone()).await {
                         Ok(true) => {}
                         Ok(false) => {
-                            warn!(
-                                event_name = "ct_log.skipped",
-                                reason = "private_resolution",
-                                "Skipping CT log source"
-                            );
+                            #[rustfmt::skip]
+                            warn!(event_name = "ct_log.skipped", reason = "private_resolution", "Skipping CT log source");
                             continue;
                         }
                         Err(_) => {
-                            warn!(
-                                event_name = "ct_log.skipped",
-                                reason = "dns_resolution",
-                                "Skipping CT log source"
-                            );
+                            #[rustfmt::skip]
+                            warn!(event_name = "ct_log.skipped", reason = "dns_resolution", "Skipping CT log source");
                             continue;
                         }
                     }
@@ -237,14 +211,8 @@ impl SourceManager {
             }
         }
 
-        info!(
-            event_name = "ct_log.sources.fetch.completed",
-            outcome = "success",
-            operator_count,
-            source_count = self.sources.len(),
-            duration_ms = started.elapsed().as_millis() as u64,
-            "CT log sources loaded"
-        );
+        #[rustfmt::skip]
+        info!(event_name = "ct_log.sources.fetch.completed", outcome = "success", operator_count, source_count = self.sources.len(), duration_ms = started.elapsed().as_millis() as u64, "CT log sources loaded");
         Ok(())
     }
 
@@ -269,13 +237,8 @@ impl SourceManager {
     pub fn mark_source_failed(&mut self, id: &str, error: String) {
         if let Some(source) = self.sources.get_mut(id) {
             source.mark_failed(error);
-            warn!(
-                event_name = "ct_log.source.marked_failed",
-                source_id = %id,
-                failure_count = source.failure_count,
-                usable = source.usable,
-                "CT log source marked as failed"
-            );
+            #[rustfmt::skip]
+            warn!(event_name = "ct_log.source.marked_failed", source_id = %id, failure_count = source.failure_count, usable = source.usable, "CT log source marked as failed");
         }
     }
 

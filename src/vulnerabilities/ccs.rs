@@ -113,12 +113,8 @@ impl CcsInjectionTester {
                         return Ok(TestStatus::HandshakeFailed);
                     }
                     Ok(Err(e)) => {
-                        tracing::debug!(
-                            event_name = "vulnerability.ccs.server_hello.read_failed",
-                            error_type = "TlsError",
-                            error_code = e.observability_code(),
-                            "CCS ServerHello read failed"
-                        );
+                        #[rustfmt::skip]
+                        tracing::debug!(event_name = "vulnerability.ccs.server_hello.read_failed", error_type = "TlsError", error_code = e.observability_code(), "CCS ServerHello read failed");
                         return Ok(TestStatus::HandshakeFailed);
                     }
                     Err(_) => {
@@ -249,13 +245,8 @@ impl CcsInjectionTester {
                                         // Normal handshake continuation — skip this record
                                         reads_remaining = reads_remaining.saturating_sub(1);
                                         if reads_remaining == 0 {
-                                            tracing::debug!(
-                                                event_name =
-                                                    "vulnerability.ccs.response.inconclusive",
-                                                reason = "handshake_message_limit",
-                                                handshake_message_limit = MAX_HANDSHAKE_MESSAGES,
-                                                "CCS probe reached handshake message limit"
-                                            );
+                                            #[rustfmt::skip]
+                                            tracing::debug!(event_name = "vulnerability.ccs.response.inconclusive", reason = "handshake_message_limit", handshake_message_limit = MAX_HANDSHAKE_MESSAGES, "CCS probe reached handshake message limit");
                                             result = Some(TestStatus::Inconclusive);
                                             break;
                                         }

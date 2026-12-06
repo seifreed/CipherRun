@@ -58,13 +58,8 @@ fn authorize_policy(policy_path: &std::path::Path, auth: &AuthExtension) -> Resu
 }
 
 fn audit_policy_transition(event_name: &'static str, auth: &AuthExtension, enabled: bool) {
-    tracing::info!(
-        event_name,
-        actor_permission = ?auth.permission,
-        tenant_scoped = auth.tenant_id.is_some(),
-        enabled,
-        "API policy configuration changed"
-    );
+    #[rustfmt::skip]
+    tracing::info!(event_name, actor_permission = ?auth.permission, tenant_scoped = auth.tenant_id.is_some(), enabled, "API policy configuration changed");
 }
 
 #[cfg_attr(coverage_nightly, inline(never))]

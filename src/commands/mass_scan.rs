@@ -138,13 +138,8 @@ impl MassScanCommand {
         let (enumerable, skipped) = Self::partition_prefixes(&networks)?;
 
         if !skipped.is_empty() {
-            tracing::warn!(
-                event_name = "mass_scan.prefixes.skipped",
-                skipped_prefix_count = skipped.len(),
-                announced_prefix_count = networks.len(),
-                max_hosts_per_prefix = MAX_EXPANDED_TARGETS,
-                "Skipped announced prefixes that exceed the per-prefix enumeration limit"
-            );
+            #[rustfmt::skip]
+            tracing::warn!(event_name = "mass_scan.prefixes.skipped", skipped_prefix_count = skipped.len(), announced_prefix_count = networks.len(), max_hosts_per_prefix = MAX_EXPANDED_TARGETS, "Skipped announced prefixes that exceed the per-prefix enumeration limit");
         }
 
         if enumerable.is_empty() {

@@ -288,11 +288,8 @@ impl CertificateParser {
                                 san.push(addr_str);
                             }
                             _ => {
-                                debug!(
-                                    event_name = "certificate.san.skipped",
-                                    reason = "unsupported_name_type",
-                                    "Skipping unsupported subject alternative name type"
-                                );
+                                #[rustfmt::skip]
+                                debug!(event_name = "certificate.san.skipped", reason = "unsupported_name_type", "Skipping unsupported subject alternative name type");
                             }
                         }
                     }

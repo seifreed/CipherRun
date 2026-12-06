@@ -11,20 +11,13 @@ impl FallbackScsvTester<'_> {
         let addrs = self.target.socket_addrs();
 
         if addrs.is_empty() {
-            tracing::debug!(
-                event_name = "tls_fallback_scsv.completed",
-                outcome = "inconclusive",
-                reason = "no_socket_addresses",
-                "SCSV test has no resolved socket addresses"
-            );
+            #[rustfmt::skip]
+            tracing::debug!(event_name = "tls_fallback_scsv.completed", outcome = "inconclusive", reason = "no_socket_addresses", "SCSV test has no resolved socket addresses");
             return Ok(ScsvSupport::inconclusive());
         }
 
-        tracing::info!(
-            event_name = "tls_fallback_scsv.started",
-            ip_count = addrs.len(),
-            "Testing TLS_FALLBACK_SCSV"
-        );
+        #[rustfmt::skip]
+        tracing::info!(event_name = "tls_fallback_scsv.started", ip_count = addrs.len(), "Testing TLS_FALLBACK_SCSV");
 
         let mut all_support = true;
         let mut inconclusive = false;
@@ -72,11 +65,8 @@ impl FallbackScsvTester<'_> {
                 let client_hello_no_scsv =
                     self.build_client_hello_with_scsv(test_version, false)?;
 
-                tracing::debug!(
-                    event_name = "tls_fallback_scsv.baseline.started",
-                    protocol_version = format!("0x{test_version:04x}"),
-                    "Sending baseline ClientHello"
-                );
+                #[rustfmt::skip]
+                tracing::debug!(event_name = "tls_fallback_scsv.baseline.started", protocol_version = format!("0x{test_version:04x}"), "Sending baseline ClientHello");
 
                 stream.write_all(&client_hello_no_scsv).await?;
 
@@ -102,11 +92,8 @@ impl FallbackScsvTester<'_> {
 
                 let client_hello_scsv = self.build_client_hello_with_scsv(test_version, true)?;
 
-                tracing::debug!(
-                    event_name = "tls_fallback_scsv.probe.started",
-                    protocol_version = format!("0x{test_version:04x}"),
-                    "Sending TLS_FALLBACK_SCSV ClientHello"
-                );
+                #[rustfmt::skip]
+                tracing::debug!(event_name = "tls_fallback_scsv.probe.started", protocol_version = format!("0x{test_version:04x}"), "Sending TLS_FALLBACK_SCSV ClientHello");
 
                 stream.write_all(&client_hello_scsv).await?;
 
@@ -117,19 +104,11 @@ impl FallbackScsvTester<'_> {
 
                         let support = classify_scsv_response(&response);
                         if support.supported {
-                            tracing::info!(
-                                event_name = "tls_fallback_scsv.supported",
-                                protocol_version = test_version,
-                                outcome = "protected",
-                                "Server rejected inappropriate TLS fallback"
-                            );
+                            #[rustfmt::skip]
+                            tracing::info!(event_name = "tls_fallback_scsv.supported", protocol_version = test_version, outcome = "protected", "Server rejected inappropriate TLS fallback");
                         } else if support.vulnerable {
-                            tracing::warn!(
-                                event_name = "tls_fallback_scsv.vulnerable",
-                                protocol_version = test_version,
-                                outcome = "vulnerable",
-                                "Server accepted inappropriate TLS fallback"
-                            );
+                            #[rustfmt::skip]
+                            tracing::warn!(event_name = "tls_fallback_scsv.vulnerable", protocol_version = test_version, outcome = "vulnerable", "Server accepted inappropriate TLS fallback");
                         }
                         Ok(support)
                     }
@@ -139,12 +118,8 @@ impl FallbackScsvTester<'_> {
                         Ok(ScsvSupport::inconclusive())
                     }
                     Err(_) => {
-                        tracing::debug!(
-                            event_name = "tls_fallback_scsv.timeout",
-                            protocol_version = test_version,
-                            outcome = "inconclusive",
-                            "Timed out reading SCSV response"
-                        );
+                        #[rustfmt::skip]
+                        tracing::debug!(event_name = "tls_fallback_scsv.timeout", protocol_version = test_version, outcome = "inconclusive", "Timed out reading SCSV response");
                         Ok(ScsvSupport::inconclusive())
                     }
                     Ok(Err(_)) => {

@@ -156,13 +156,8 @@ pub async fn create_scan(
 
     // Enqueue via adapter
     let scan_id = scan_adapter::enqueue_scan(state.job_queue.as_ref(), job).await?;
-    info!(
-        event_name = "scan.request.queued",
-        job_id = %scan_id,
-        duration_ms = u64::try_from(enqueue_started.elapsed().as_millis()).unwrap_or(u64::MAX),
-        outcome = "queued",
-        "Scan request queued"
-    );
+    #[rustfmt::skip]
+    info!(event_name = "scan.request.queued", job_id = %scan_id, duration_ms = u64::try_from(enqueue_started.elapsed().as_millis()).unwrap_or(u64::MAX), outcome = "queued", "Scan request queued");
     state
         .record_scan_for_owner(&auth.principal_id, tenant_id.as_deref())
         .await;
@@ -299,12 +294,8 @@ pub async fn cancel_scan(
     })?;
 
     if cancelled {
-        info!(
-            event_name = "scan.request.cancelled",
-            job_id = %id,
-            outcome = "cancelled",
-            "Scan cancellation requested"
-        );
+        #[rustfmt::skip]
+        info!(event_name = "scan.request.cancelled", job_id = %id, outcome = "cancelled", "Scan cancellation requested");
         Ok(Json(serde_json::json!({
             "message": "Scan cancelled successfully",
             "scan_id": id

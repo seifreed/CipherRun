@@ -82,10 +82,8 @@ impl<'a> FallbackScsvTester<'a> {
 
     pub async fn test(&mut self) -> Result<FallbackScsvTestResult> {
         let started = Instant::now();
-        tracing::debug!(
-            event_name = "tls_fallback_scsv.protocol_detection.started",
-            "Detecting maximum supported protocol version"
-        );
+        #[rustfmt::skip]
+        tracing::debug!(event_name = "tls_fallback_scsv.protocol_detection.started", "Detecting maximum supported protocol version");
         let protocol_tester = ProtocolTester::new(self.target.clone())
             .with_sni(self.sni_hostname.clone())
             .with_starttls(self.starttls)
@@ -103,13 +101,8 @@ impl<'a> FallbackScsvTester<'a> {
                 );
             }
             None => {
-                tracing::warn!(
-                    event_name = "tls_fallback_scsv.protocol_detection.completed",
-                    duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-                    error_type = "no_supported_protocol",
-                    outcome = "inconclusive",
-                    "Could not detect any supported protocol"
-                );
+                #[rustfmt::skip]
+                tracing::warn!(event_name = "tls_fallback_scsv.protocol_detection.completed", duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX), error_type = "no_supported_protocol", outcome = "inconclusive", "Could not detect any supported protocol");
                 return Ok(FallbackScsvTestResult {
                     supported: false,
                     accepts_downgrade: false,

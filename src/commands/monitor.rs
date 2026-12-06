@@ -57,10 +57,8 @@ impl MonitorCommand {
     ) -> Result<CommandExit> {
         use crate::monitor::MonitorDaemon;
 
-        info!(
-            event_name = "monitor.alert_test.started",
-            "Testing alert channels"
-        );
+        #[rustfmt::skip]
+        info!(event_name = "monitor.alert_test.started", "Testing alert channels");
         let daemon = MonitorDaemon::new(monitor_config).await?;
         let results = daemon.test_alerts().await;
         self.print_alert_test_results(results);

@@ -117,24 +117,15 @@ impl CipherTester {
         max_retries: usize,
     ) -> bool {
         if *retry_round >= max_retries {
-            tracing::warn!(
-                event_name = "cipher_test.retry_exhausted",
-                max_retries,
-                untested_cipher_count = retry_queue.len(),
-                "Cipher retries exhausted"
-            );
+            #[rustfmt::skip]
+            tracing::warn!(event_name = "cipher_test.retry_exhausted", max_retries, untested_cipher_count = retry_queue.len(), "Cipher retries exhausted");
             return false;
         }
         *retry_round += 1;
         let count = retry_queue.len();
         *cipher_queue = std::mem::take(retry_queue);
-        tracing::info!(
-            event_name = "cipher_test.retry_started",
-            cipher_count = count,
-            retry_round = *retry_round,
-            max_retries,
-            "Retrying ciphers after network errors"
-        );
+        #[rustfmt::skip]
+        tracing::info!(event_name = "cipher_test.retry_started", cipher_count = count, retry_round = *retry_round, max_retries, "Retrying ciphers after network errors");
         tokio::time::sleep(std::time::Duration::from_secs(RETRY_BACKOFF_SECS)).await;
         true
     }
@@ -180,14 +171,8 @@ impl CipherTester {
             max_concurrent_tests = adaptive.max_concurrency().max(1);
         }
 
-        tracing::debug!(
-            event_name = "cipher_test.batch_prepared",
-            protocol = ?protocol,
-            cipher_count = compatible_ciphers.len(),
-            max_concurrent_tests,
-            connection_pool_size = self.connection_pool_size,
-            "Prepared cipher test batch"
-        );
+        #[rustfmt::skip]
+        tracing::debug!(event_name = "cipher_test.batch_prepared", protocol = ?protocol, cipher_count = compatible_ciphers.len(), max_concurrent_tests, connection_pool_size = self.connection_pool_size, "Prepared cipher test batch");
 
         let connection_pool = match self.target.socket_addrs().first().copied() {
             Some(addr) if self.connection_pool_size > 0 => Some(Arc::new(TlsConnectionPool::new(
@@ -298,10 +283,8 @@ impl CipherTester {
             let old_size = current_batch_size;
             if current_batch_size <= 1 {
                 // Already at minimum — can't reduce further, rely on retry_round limit
-                tracing::warn!(
-                    event_name = "cipher_test.concurrency.minimum",
-                    "Concurrency is already at minimum; applying retry backoff"
-                );
+                #[rustfmt::skip]
+                tracing::warn!(event_name = "cipher_test.concurrency.minimum", "Concurrency is already at minimum; applying retry backoff");
             } else if batch_enetdown > current_batch_size / 2 {
                 current_batch_size = (current_batch_size / 3).max(1);
             } else {
@@ -315,31 +298,19 @@ impl CipherTester {
             let jitter = rand::rng().random_range(0..=(base_delay_ms / 4));
             let total_delay_ms = base_delay_ms + jitter;
 
-            tracing::warn!(
-                event_name = "cipher_test.concurrency.reduced",
-                network_error_count = batch_enetdown,
-                previous_concurrency = old_size,
-                concurrency = current_batch_size,
-                backoff_ms = total_delay_ms,
-                "Reduced concurrency after network errors"
-            );
+            #[rustfmt::skip]
+            tracing::warn!(event_name = "cipher_test.concurrency.reduced", network_error_count = batch_enetdown, previous_concurrency = old_size, concurrency = current_batch_size, backoff_ms = total_delay_ms, "Reduced concurrency after network errors");
 
             tokio::time::sleep(std::time::Duration::from_millis(total_delay_ms)).await;
         } else if current_batch_size < max_concurrent_tests && batch_other_errors == 0 {
             current_batch_size = (current_batch_size + 1).min(max_concurrent_tests);
-            tracing::debug!(
-                event_name = "cipher_test.concurrency.increased",
-                concurrency = current_batch_size,
-                "Increased concurrency after successful batch"
-            );
+            #[rustfmt::skip]
+            tracing::debug!(event_name = "cipher_test.concurrency.increased", concurrency = current_batch_size, "Increased concurrency after successful batch");
         }
 
         if batch_other_errors > 0 {
-            tracing::debug!(
-                event_name = "cipher_test.batch.errors_ignored",
-                error_count = batch_other_errors,
-                "Batch contained errors that were not retried"
-            );
+            #[rustfmt::skip]
+            tracing::debug!(event_name = "cipher_test.batch.errors_ignored", error_count = batch_other_errors, "Batch contained errors that were not retried");
         }
 
         current_batch_size
@@ -379,12 +350,8 @@ impl CipherTester {
             .map(|(_, cipher)| cipher)
             .collect();
 
-        tracing::debug!(
-            event_name = "cipher_test.results_aggregated",
-            protocol = ?protocol,
-            supported_cipher_count = supported.len(),
-            "Aggregated cipher test results"
-        );
+        #[rustfmt::skip]
+        tracing::debug!(event_name = "cipher_test.results_aggregated", protocol = ?protocol, supported_cipher_count = supported.len(), "Aggregated cipher test results");
 
         // Server-preference detection is a best-effort enhancement (cipher
         // ordering). A server that refuses the follow-up probe handshakes must
@@ -392,12 +359,8 @@ impl CipherTester {
         let server_preference = match self.determine_server_preference(protocol, &supported).await {
             Ok(preference) => preference,
             Err(_error) => {
-                tracing::debug!(
-                    event_name = "cipher_test.server_preference.unavailable",
-                    protocol = ?protocol,
-                    error_type = "server_preference_probe",
-                    "Could not determine server cipher preference"
-                );
+                #[rustfmt::skip]
+                tracing::debug!(event_name = "cipher_test.server_preference.unavailable", protocol = ?protocol, error_type = "server_preference_probe", "Could not determine server cipher preference");
                 Vec::new()
             }
         };

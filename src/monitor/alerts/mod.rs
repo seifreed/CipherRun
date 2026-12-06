@@ -785,21 +785,14 @@ impl AlertManager {
     pub async fn send_alert(&self, alert: &Alert) -> Result<()> {
         // Skip if an identical alert was already delivered within the dedup window.
         if self.is_duplicate(alert).await {
-            tracing::debug!(
-                event_name = "monitor.alert.deduplicated",
-                alert_type = alert.alert_type.kind(),
-                "Duplicate alert suppressed"
-            );
+            #[rustfmt::skip]
+            tracing::debug!(event_name = "monitor.alert.deduplicated", alert_type = alert.alert_type.kind(), "Duplicate alert suppressed");
             return Ok(());
         }
 
         if self.channels.is_empty() {
-            tracing::warn!(
-                event_name = "monitor.alert.not_delivered",
-                alert_type = alert.alert_type.kind(),
-                reason = "no_channels_configured",
-                "No alert channels configured; alert not delivered"
-            );
+            #[rustfmt::skip]
+            tracing::warn!(event_name = "monitor.alert.not_delivered", alert_type = alert.alert_type.kind(), reason = "no_channels_configured", "No alert channels configured; alert not delivered");
             return Ok(());
         }
 

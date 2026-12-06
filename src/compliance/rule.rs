@@ -122,13 +122,8 @@ impl Rule {
                     }
                 }
                 Err(_) => {
-                    tracing::warn!(
-                        event_name = "compliance.pattern.invalid",
-                        pattern_kind = "allowed",
-                        error_code = "invalid_pattern",
-                        outcome = "fail_closed",
-                        "Invalid compliance pattern"
-                    );
+                    #[rustfmt::skip]
+                    tracing::warn!(event_name = "compliance.pattern.invalid", pattern_kind = "allowed", error_code = "invalid_pattern", outcome = "fail_closed", "Invalid compliance pattern");
                     return false;
                 }
             }
@@ -149,13 +144,8 @@ impl Rule {
                     }
                 }
                 Err(_) => {
-                    tracing::warn!(
-                        event_name = "compliance.pattern.invalid",
-                        pattern_kind = "denied",
-                        error_code = "invalid_pattern",
-                        outcome = "fail_closed",
-                        "Invalid compliance pattern"
-                    );
+                    #[rustfmt::skip]
+                    tracing::warn!(event_name = "compliance.pattern.invalid", pattern_kind = "denied", error_code = "invalid_pattern", outcome = "fail_closed", "Invalid compliance pattern");
                     return true;
                 }
             }

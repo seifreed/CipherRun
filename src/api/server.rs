@@ -38,13 +38,8 @@ fn next_accept_retry_delay(current: Duration) -> Duration {
 }
 
 fn log_listener_accept_failure(retry_delay: Duration) {
-    tracing::warn!(
-        event_name = "api.tls_listener.accept_failed",
-        error_type = "tls_listener",
-        retry_delay_ms = u64::try_from(retry_delay.as_millis()).unwrap_or(u64::MAX),
-        outcome = "retrying",
-        "TLS listener accept failed"
-    );
+    #[rustfmt::skip]
+    tracing::warn!(event_name = "api.tls_listener.accept_failed", error_type = "tls_listener", retry_delay_ms = u64::try_from(retry_delay.as_millis()).unwrap_or(u64::MAX), outcome = "retrying", "TLS listener accept failed");
 }
 
 struct TlsListener {

@@ -114,12 +114,8 @@ impl CtClient {
             .append_pair("start", &start.to_string())
             .append_pair("end", &end.to_string());
 
-        debug!(
-            event_name = "ct_log.entries.fetch_started",
-            start_index = start,
-            end_index = end,
-            "Fetching CT log entries"
-        );
+        #[rustfmt::skip]
+        debug!(event_name = "ct_log.entries.fetch_started", start_index = start, end_index = end, "Fetching CT log entries");
 
         let mut response = self
             .retry_request(|| async { self.client.get(url.clone()).send().await })

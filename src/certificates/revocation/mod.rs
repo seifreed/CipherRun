@@ -12,13 +12,8 @@ use std::time::Duration;
 use x509_parser::prelude::{FromDer, X509Certificate};
 
 fn log_crl_failed(error: &crate::error::TlsError, duration_ms: u64) {
-    tracing::debug!(
-        event_name = "certificate.revocation.crl.failed",
-        error_type = "revocation_check",
-        error_code = error.observability_code(),
-        duration_ms,
-        "CRL check failed"
-    );
+    #[rustfmt::skip]
+    tracing::debug!(event_name = "certificate.revocation.crl.failed", error_type = "revocation_check", error_code = error.observability_code(), duration_ms, "CRL check failed");
 }
 
 fn parse_x509_der_exact<'a>(der: &'a [u8], context: &str) -> Result<X509Certificate<'a>> {
@@ -179,12 +174,8 @@ impl RevocationChecker {
                     });
                 }
                 Err(e) => {
-                    tracing::debug!(
-                        event_name = "certificate.revocation.ocsp.failed",
-                        outcome = "fallback_to_crl",
-                        error_type = "revocation_check",
-                        "OCSP check failed; falling back to CRL"
-                    );
+                    #[rustfmt::skip]
+                    tracing::debug!(event_name = "certificate.revocation.ocsp.failed", outcome = "fallback_to_crl", error_type = "revocation_check", "OCSP check failed; falling back to CRL");
                     failed_methods.push((RevocationMethod::OCSP, e.to_string()));
                 }
             }

@@ -223,21 +223,13 @@ impl HeaderAnalyzer {
 
         // Capture HTTP status code
         let status_code = response.status().as_u16();
-        tracing::debug!(
-            event_name = "http.headers.fetch.completed",
-            http_status = status_code,
-            duration_ms = request_started.elapsed().as_millis() as u64,
-            "HTTP header request completed"
-        );
+        #[rustfmt::skip]
+        tracing::debug!(event_name = "http.headers.fetch.completed", http_status = status_code, duration_ms = request_started.elapsed().as_millis() as u64, "HTTP header request completed");
 
         // Capture redirect location if this is a redirect (3xx status code)
         let redirect_location = if response.status().is_redirection() {
-            tracing::info!(
-                event_name = "http.headers.redirect.detected",
-                http_status = status_code,
-                reason = response.status().canonical_reason().unwrap_or("Unknown"),
-                "HTTP redirect detected"
-            );
+            #[rustfmt::skip]
+            tracing::info!(event_name = "http.headers.redirect.detected", http_status = status_code, reason = response.status().canonical_reason().unwrap_or("Unknown"), "HTTP redirect detected");
 
             response
                 .headers()

@@ -117,28 +117,13 @@ impl DatabaseCommand {
 }
 
 fn log_cleanup_completed(days: i64, deleted_count: u64, duration_ms: u64) {
-    info!(
-        event_name = "database.cleanup.completed",
-        operation = "cleanup_old_scans",
-        days,
-        deleted_count,
-        duration_ms,
-        outcome = "success",
-        "Old scan cleanup completed"
-    );
+    #[rustfmt::skip]
+    info!(event_name = "database.cleanup.completed", operation = "cleanup_old_scans", days, deleted_count, duration_ms, outcome = "success", "Old scan cleanup completed");
 }
 
 fn log_history_query_completed(port: u16, limit: i64, result_count: usize, duration_ms: u64) {
-    debug!(
-        event_name = "database.history.query.completed",
-        operation = "get_scan_history",
-        port,
-        limit,
-        result_count,
-        duration_ms,
-        outcome = "success",
-        "Scan history query completed"
-    );
+    #[rustfmt::skip]
+    debug!(event_name = "database.history.query.completed", operation = "get_scan_history", port, limit, result_count, duration_ms, outcome = "success", "Scan history query completed");
 }
 
 #[async_trait]

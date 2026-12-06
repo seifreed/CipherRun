@@ -117,12 +117,8 @@ impl RevocationChecker {
             Ok(Err(http_err)) => {
                 // HTTP error (connection failed, DNS resolution, etc.)
                 // Return Err to allow caller to fall back to CRL
-                tracing::warn!(
-                    event_name = "certificate.revocation.ocsp.request.failed",
-                    error_type = "transport",
-                    outcome = "fallback_to_crl",
-                    "OCSP HTTP request failed"
-                );
+                #[rustfmt::skip]
+                tracing::warn!(event_name = "certificate.revocation.ocsp.request.failed", error_type = "transport", outcome = "fallback_to_crl", "OCSP HTTP request failed");
                 return Err(crate::error::TlsError::Other(format!(
                     "OCSP HTTP request failed: {}",
                     http_err
@@ -131,12 +127,8 @@ impl RevocationChecker {
             Err(_) => {
                 // Timeout occurred - OCSP server might be slow
                 // Log and return Unknown status - caller may want to retry or use CRL
-                tracing::warn!(
-                    event_name = "certificate.revocation.ocsp.request.timeout",
-                    outcome = "fallback_to_crl",
-                    timeout_ms = self.check_timeout.as_millis() as u64,
-                    "OCSP request timed out"
-                );
+                #[rustfmt::skip]
+                tracing::warn!(event_name = "certificate.revocation.ocsp.request.timeout", outcome = "fallback_to_crl", timeout_ms = self.check_timeout.as_millis() as u64, "OCSP request timed out");
                 return Err(crate::error::TlsError::Timeout {
                     duration: Some(self.check_timeout),
                 });
@@ -293,11 +285,8 @@ impl RevocationChecker {
             .verify(&empty_chain, &store, OcspFlag::empty())
             .is_err()
         {
-            tracing::warn!(
-                event_name = "certificate.revocation.ocsp.signature.failed",
-                error_type = "signature_verification",
-                "OCSP response signature could not be verified; not trusting status"
-            );
+            #[rustfmt::skip]
+            tracing::warn!(event_name = "certificate.revocation.ocsp.signature.failed", error_type = "signature_verification", "OCSP response signature could not be verified; not trusting status");
             return Ok(RevocationStatus::Error);
         }
 
@@ -314,38 +303,27 @@ impl RevocationChecker {
             // fetch and trusted, producing a false-negative revocation verdict.
             // This mirrors the CRL path, which rejects an expired nextUpdate.
             if status.check_validity(OCSP_CLOCK_SKEW_SECS, None).is_err() {
-                tracing::warn!(
-                    event_name = "certificate.revocation.ocsp.invalid_window",
-                    error_type = "validity_window",
-                    "OCSP response is outside its validity window"
-                );
+                #[rustfmt::skip]
+                tracing::warn!(event_name = "certificate.revocation.ocsp.invalid_window", error_type = "validity_window", "OCSP response is outside its validity window");
                 return Ok(RevocationStatus::Error);
             }
 
             // Check the certificate status
             match status.status {
                 openssl::ocsp::OcspCertStatus::GOOD => {
-                    tracing::debug!(
-                        event_name = "certificate.revocation.ocsp.completed",
-                        outcome = "good",
-                        "OCSP revocation check completed"
-                    );
+                    #[rustfmt::skip]
+                    tracing::debug!(event_name = "certificate.revocation.ocsp.completed", outcome = "good", "OCSP revocation check completed");
                     return Ok(RevocationStatus::Good);
                 }
                 openssl::ocsp::OcspCertStatus::REVOKED => {
-                    tracing::warn!(
-                        event_name = "certificate.revocation.ocsp.revoked",
-                        "OCSP reports certificate revoked"
-                    );
+                    #[rustfmt::skip]
+                    tracing::warn!(event_name = "certificate.revocation.ocsp.revoked", "OCSP reports certificate revoked");
 
                     return Ok(RevocationStatus::Revoked);
                 }
                 openssl::ocsp::OcspCertStatus::UNKNOWN => {
-                    tracing::debug!(
-                        event_name = "certificate.revocation.ocsp.completed",
-                        outcome = "unknown",
-                        "OCSP revocation check completed"
-                    );
+                    #[rustfmt::skip]
+                    tracing::debug!(event_name = "certificate.revocation.ocsp.completed", outcome = "unknown", "OCSP revocation check completed");
                     return Ok(RevocationStatus::Unknown);
                 }
                 _ => {

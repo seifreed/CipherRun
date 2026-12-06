@@ -80,12 +80,8 @@ impl CipherRunDatabase {
         // Run migrations
         run_migrations(&pool).await?;
 
-        tracing::info!(
-            event_name = "database.initialized",
-            database_backend = ?pool.db_type(),
-            duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-            "Database connection and migrations are ready"
-        );
+        #[rustfmt::skip]
+        tracing::info!(event_name = "database.initialized", database_backend = ?pool.db_type(), duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX), "Database connection and migrations are ready");
 
         let scan_repo = ScanRepositoryImpl::new(pool.clone());
 
@@ -107,13 +103,8 @@ impl CipherRunDatabase {
     pub async fn close(self) {
         let started = std::time::Instant::now();
         self.pool.close().await;
-        tracing::info!(
-            event_name = "database.closed",
-            database_backend = ?self.pool.db_type(),
-            duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-            outcome = "closed",
-            "Database connection closed"
-        );
+        #[rustfmt::skip]
+        tracing::info!(event_name = "database.closed", database_backend = ?self.pool.db_type(), duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX), outcome = "closed", "Database connection closed");
     }
 
     /// Store complete scan results

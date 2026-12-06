@@ -153,13 +153,8 @@ pub fn initialize(args: &Args) -> Result<LoggingGuard> {
                     .with(fmt_layer)
                     .try_init()
                     .map_err(|_| TlsError::Other("Failed to set tracing subscriber".to_string()))?;
-                tracing::warn!(
-                    event_name = "telemetry.exporter.initialization_failed",
-                    error_type = "otlp_exporter",
-                    error_code = error.observability_code(),
-                    outcome = "local_logging_only",
-                    "OpenTelemetry setup failed; continuing with local logging"
-                );
+                #[rustfmt::skip]
+                tracing::warn!(event_name = "telemetry.exporter.initialization_failed", error_type = "otlp_exporter", error_code = error.observability_code(), outcome = "local_logging_only", "OpenTelemetry setup failed; continuing with local logging");
                 None
             }
         }

@@ -36,13 +36,8 @@ impl FallbackScsvTester<'_> {
             })?;
             let protocol_name = max_protocol.name();
             let has_tls13 = matches!(max_protocol, Protocol::TLS13);
-            tracing::debug!(
-                event_name = "tls_fallback_scsv.inconclusive",
-                protocol = protocol_name,
-                reason = "insufficient_protocol_count",
-                outcome = "inconclusive",
-                "SCSV protection cannot be determined"
-            );
+            #[rustfmt::skip]
+            tracing::debug!(event_name = "tls_fallback_scsv.inconclusive", protocol = protocol_name, reason = "insufficient_protocol_count", outcome = "inconclusive", "SCSV protection cannot be determined");
             return Ok(FallbackScsvTestResult {
                 supported: false,
                 accepts_downgrade: false,
@@ -129,33 +124,18 @@ impl FallbackScsvTester<'_> {
 
         let fallback_protocol = match max_protocol {
             Protocol::SSLv3 => {
-                tracing::warn!(
-                    event_name = "tls_fallback_scsv.not_applicable",
-                    protocol = max_protocol.name(),
-                    reason = "no_lower_protocol",
-                    outcome = "inconclusive",
-                    "Cannot test SCSV without a lower fallback protocol"
-                );
+                #[rustfmt::skip]
+                tracing::warn!(event_name = "tls_fallback_scsv.not_applicable", protocol = max_protocol.name(), reason = "no_lower_protocol", outcome = "inconclusive", "Cannot test SCSV without a lower fallback protocol");
                 return Ok(ScsvSupport::inconclusive());
             }
             Protocol::SSLv2 => {
-                tracing::warn!(
-                    event_name = "tls_fallback_scsv.not_applicable",
-                    protocol = max_protocol.name(),
-                    reason = "protocol_not_applicable",
-                    outcome = "not_applicable",
-                    "SCSV is not applicable to the negotiated protocol"
-                );
+                #[rustfmt::skip]
+                tracing::warn!(event_name = "tls_fallback_scsv.not_applicable", protocol = max_protocol.name(), reason = "protocol_not_applicable", outcome = "not_applicable", "SCSV is not applicable to the negotiated protocol");
                 return Ok(ScsvSupport::not_applicable());
             }
             Protocol::QUIC => {
-                tracing::warn!(
-                    event_name = "tls_fallback_scsv.not_applicable",
-                    protocol = max_protocol.name(),
-                    reason = "protocol_not_applicable",
-                    outcome = "not_applicable",
-                    "SCSV is not applicable to the negotiated protocol"
-                );
+                #[rustfmt::skip]
+                tracing::warn!(event_name = "tls_fallback_scsv.not_applicable", protocol = max_protocol.name(), reason = "protocol_not_applicable", outcome = "not_applicable", "SCSV is not applicable to the negotiated protocol");
                 return Ok(ScsvSupport::not_applicable());
             }
             _ => {
@@ -175,12 +155,8 @@ impl FallbackScsvTester<'_> {
         };
 
         let test_version = fallback_protocol.as_hex();
-        tracing::debug!(
-            event_name = "tls_fallback_scsv.probe.started",
-            max_protocol = max_protocol.name(),
-            fallback_protocol = fallback_protocol.name(),
-            "Testing TLS_FALLBACK_SCSV"
-        );
+        #[rustfmt::skip]
+        tracing::debug!(event_name = "tls_fallback_scsv.probe.started", max_protocol = max_protocol.name(), fallback_protocol = fallback_protocol.name(), "Testing TLS_FALLBACK_SCSV");
 
         if self.test_all_ips {
             self.test_scsv_all_ips(test_version).await

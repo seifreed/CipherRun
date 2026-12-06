@@ -133,11 +133,8 @@ impl DatabaseConfig {
                 // SECURITY WARNING: Log when embedding credentials in connection string
                 // Consider using environment variables or secret managers instead
                 if !password.is_empty() {
-                    tracing::warn!(
-                        event_name = "database.config.password_in_connection_string",
-                        database_backend = "postgres",
-                        "Database password is embedded in the connection string"
-                    );
+                    #[rustfmt::skip]
+                    tracing::warn!(event_name = "database.config.password_in_connection_string", database_backend = "postgres", "Database password is embedded in the connection string");
                 }
 
                 Ok(format!(

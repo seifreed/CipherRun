@@ -262,14 +262,8 @@ async fn run_cli() -> cipherrun::Result<CommandExit> {
             ),
             Err(error) => {
                 command_failure_logged = true;
-                tracing::error!(
-                    event_name = "cli.command.failed",
-                    operation,
-                    duration_ms,
-                    error_type = "TlsError",
-                    error_code = error.observability_code(),
-                    outcome = "error",
-                );
+                #[rustfmt::skip]
+                tracing::error!(event_name = "cli.command.failed", operation, duration_ms, error_type = "TlsError", error_code = error.observability_code(), outcome = "error",);
             }
         }
         result
@@ -278,12 +272,8 @@ async fn run_cli() -> cipherrun::Result<CommandExit> {
     if let Err(error) = &result
         && !command_failure_logged
     {
-        tracing::error!(
-            event_name = "cli.failed",
-            error_type = "TlsError",
-            error_code = error.observability_code(),
-            "CLI command failed"
-        );
+        #[rustfmt::skip]
+        tracing::error!(event_name = "cli.failed", error_type = "TlsError", error_code = error.observability_code(), "CLI command failed");
     }
     result
 }
@@ -295,25 +285,13 @@ fn log_cli_operation<T>(
 ) -> bool {
     match result {
         Ok(_) => {
-            info!(
-                event_name = "cli.operation.completed",
-                operation,
-                duration_ms,
-                outcome = "success",
-                "CLI operation completed"
-            );
+            #[rustfmt::skip]
+            info!(event_name = "cli.operation.completed", operation, duration_ms, outcome = "success", "CLI operation completed");
             false
         }
         Err(error) => {
-            tracing::error!(
-                event_name = "cli.operation.failed",
-                operation,
-                duration_ms,
-                error_type = "TlsError",
-                error_code = error.observability_code(),
-                outcome = "error",
-                "CLI operation failed"
-            );
+            #[rustfmt::skip]
+            tracing::error!(event_name = "cli.operation.failed", operation, duration_ms, error_type = "TlsError", error_code = error.observability_code(), outcome = "error", "CLI operation failed");
             true
         }
     }
