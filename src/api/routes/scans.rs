@@ -72,6 +72,13 @@ fn serialize_scan_request_fingerprint<T: serde::Serialize>(value: &T) -> Result<
     })
 }
 
+#[cfg_attr(coverage_nightly, inline(never))]
+fn serialize_scan_results<T: serde::Serialize>(results: &T) -> Result<serde_json::Value, ApiError> {
+    serde_json::to_value(results).map_err(|_| {
+        ApiError::internal_with_diagnostic("serialize_scan_results", "serialization_error")
+    })
+}
+
 fn normalize_scan_options(
     options: Option<crate::api::models::request::ScanOptions>,
 ) -> Result<crate::api::models::request::ScanOptions, ApiError> {
@@ -101,6 +108,7 @@ fn normalize_scan_options(
         ("api_key" = [])
     )
 )]
+#[cfg_attr(coverage_nightly, inline(never))]
 pub async fn create_scan(
     State(state): State<Arc<AppState>>,
     Extension(auth): Extension<AuthExtension>,
@@ -120,9 +128,9 @@ pub async fn create_scan(
 
     let options = normalize_scan_options(request.options)?;
     let validated_request = scan_request_from_target_and_options(&request.target, &options)?;
-    let final_target = validated_request.target.clone().ok_or_else(|| {
-        ApiError::internal_with_diagnostic("validate_scan_request", "missing_validated_target")
-    })?;
+    let final_target = validated_request
+        .target
+        .expect("validated scan requests always contain a target");
 
     if let Some(webhook_url) = request.webhook_url.as_deref() {
         validate_webhook_url(webhook_url)
@@ -138,10 +146,14 @@ pub async fn create_scan(
 
     // Create scan job with validated target
     let idempotency_key = idempotency_key(&headers)?;
-    let request_fingerprint = idempotency_key
-        .as_ref()
-        .map(|_| scan_request_fingerprint(&final_target, &options, request.webhook_url.as_deref()))
-        .transpose()?;
+    let request_fingerprint = match idempotency_key.as_ref() {
+        Some(_) => Some(scan_request_fingerprint(
+            &final_target,
+            &options,
+            request.webhook_url.as_deref(),
+        )?),
+        None => None,
+    };
     let tenant_id = auth.tenant_id.clone();
     let mut job = ScanJob::new_owned(
         final_target.clone(),
@@ -222,6 +234,7 @@ pub async fn get_scan_status(
         ("api_key" = [])
     )
 )]
+#[cfg_attr(coverage_nightly, inline(never))]
 pub async fn get_scan_results(
     State(state): State<Arc<AppState>>,
     Extension(auth): Extension<AuthExtension>,
@@ -231,31 +244,28 @@ pub async fn get_scan_results(
     let job = scan_adapter::get_scan(state.job_queue.as_ref(), &id).await?;
     authorize_scan(&job, &auth)?;
 
-    // Check if scan is completed
-    if matches!(job.status, ScanStatus::Queued | ScanStatus::Running) {
-        return Err(ApiError::BadRequest(format!(
-            "Scan is not completed yet (status: {:?})",
-            job.status
-        )));
-    }
-    if !matches!(job.status, ScanStatus::Completed) {
-        let message = match job.status {
-            ScanStatus::Failed => "Scan failed, no results available".to_string(),
-            ScanStatus::Cancelled => "Scan was cancelled".to_string(),
-            _ => format!("Scan is not completed yet (status: {:?})", job.status),
-        };
-        return Err(ApiError::BadRequest(message));
-    }
-
-    // Get results
-    let results = job.results.ok_or_else(|| {
-        ApiError::internal_with_diagnostic("get_scan_results", "completed_results_missing")
-    })?;
+    let results = match job.status {
+        ScanStatus::Queued | ScanStatus::Running => {
+            return Err(ApiError::BadRequest(format!(
+                "Scan is not completed yet (status: {:?})",
+                job.status
+            )));
+        }
+        ScanStatus::Failed => {
+            return Err(ApiError::BadRequest(
+                "Scan failed, no results available".to_string(),
+            ));
+        }
+        ScanStatus::Cancelled => {
+            return Err(ApiError::BadRequest("Scan was cancelled".to_string()));
+        }
+        ScanStatus::Completed => job.results.ok_or_else(|| {
+            ApiError::internal_with_diagnostic("get_scan_results", "completed_results_missing")
+        })?,
+    };
 
     // Convert to JSON
-    let json = serde_json::to_value(&results).map_err(|_| {
-        ApiError::internal_with_diagnostic("serialize_scan_results", "serialization_error")
-    })?;
+    let json = serialize_scan_results(&results)?;
 
     Ok(Json(json))
 }
@@ -504,6 +514,26 @@ mod tests {
     }
 
     #[test]
+    fn scan_results_serialization_failure_is_safely_mapped() {
+        struct FailingSerialize;
+
+        impl serde::Serialize for FailingSerialize {
+            fn serialize<S>(&self, _serializer: S) -> Result<S::Ok, S::Error>
+            where
+                S: serde::Serializer,
+            {
+                Err(serde::ser::Error::custom("private result detail"))
+            }
+        }
+
+        let error = serialize_scan_results(&FailingSerialize)
+            .expect_err("failed result serialization should map to an internal diagnostic");
+
+        assert!(matches!(error, ApiError::Internal(_)));
+        assert!(!error.to_string().contains("private result detail"));
+    }
+
+    #[test]
     fn scan_ownership_requires_matching_tenant() {
         let job = ScanJob::new_owned(
             "example.com:443".to_string(),
@@ -679,6 +709,7 @@ mod tests {
     #[tokio::test]
     async fn test_get_scan_results_reports_failed_and_cancelled_outcomes() {
         for (outcome, expected_message) in [
+            ("running", "Scan is not completed yet (status: Running)"),
             ("failed", "Scan failed, no results available"),
             ("cancelled", "Scan was cancelled"),
         ] {
@@ -686,6 +717,7 @@ mod tests {
             let mut job = ScanJob::new("example.com:443".to_string(), ScanOptions::full(), None);
             job.principal_id = "test-principal".to_string();
             match outcome {
+                "running" => job.mark_started(),
                 "failed" => job.mark_failed("private diagnostic details"),
                 "cancelled" => job.mark_cancelled(),
                 _ => unreachable!("test case must define a known terminal outcome"),
