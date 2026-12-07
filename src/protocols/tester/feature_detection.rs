@@ -281,8 +281,8 @@ impl ProtocolTester {
         {
             return None;
         }
-        let bytes: [u8; 3] = record.get(6..9)?.try_into().ok()?;
-        let [high, mid, low] = bytes;
+        let length = record.get(6..9)?;
+        let [high, mid, low] = [length[0], length[1], length[2]];
         let body_len = ((high as usize) << 16) | ((mid as usize) << 8) | low as usize;
         4usize.checked_add(body_len)
     }
