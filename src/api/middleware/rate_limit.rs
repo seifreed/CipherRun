@@ -407,16 +407,21 @@ pub async fn rate_limit(
                 let mut response = next.run(req).await;
                 let headers = response.headers_mut();
 
-                // Insert rate limit headers - these should always be valid ASCII
-                if let Ok(header_val) = HeaderValue::from_str(&limit.to_string()) {
-                    headers.insert("X-RateLimit-Limit", header_val);
-                }
-                if let Ok(header_val) = HeaderValue::from_str(&remaining.to_string()) {
-                    headers.insert("X-RateLimit-Remaining", header_val);
-                }
-                if let Ok(header_val) = HeaderValue::from_str(&reset_at.to_string()) {
-                    headers.insert("X-RateLimit-Reset", header_val);
-                }
+                headers.insert(
+                    "X-RateLimit-Limit",
+                    HeaderValue::from_str(&limit.to_string())
+                        .expect("decimal rate limit is a valid header value"),
+                );
+                headers.insert(
+                    "X-RateLimit-Remaining",
+                    HeaderValue::from_str(&remaining.to_string())
+                        .expect("decimal remaining count is a valid header value"),
+                );
+                headers.insert(
+                    "X-RateLimit-Reset",
+                    HeaderValue::from_str(&reset_at.to_string())
+                        .expect("decimal reset time is a valid header value"),
+                );
 
                 Ok(response)
             }
@@ -436,24 +441,27 @@ pub async fn rate_limit(
 
                 // Build response with proper headers
                 let json_body = serde_json::to_string(&error_body)
-                    .unwrap_or_else(|_| r#"{"error":"Rate limit exceeded"}"#.to_string());
-
-                let response = Response::builder()
-                    .status(StatusCode::TOO_MANY_REQUESTS)
-                    .header("Content-Type", "application/json")
-                    .header("X-RateLimit-Limit", limit.to_string())
-                    .header("X-RateLimit-Remaining", "0")
-                    .header("X-RateLimit-Reset", reset_at.to_string())
-                    .header("Retry-After", retry_after.to_string())
-                    .body(Body::from(json_body))
-                    .unwrap_or_else(|_| {
-                        // Fallback if response building fails. Response::new is
-                        // infallible (no builder), so this cannot panic.
-                        let mut resp =
-                            Response::new(Body::from(r#"{"error":"Rate limit exceeded"}"#));
-                        *resp.status_mut() = StatusCode::TOO_MANY_REQUESTS;
-                        resp
-                    });
+                    .expect("rate limit error response contains only serializable fields");
+                let mut response = Response::new(Body::from(json_body));
+                *response.status_mut() = StatusCode::TOO_MANY_REQUESTS;
+                let headers = response.headers_mut();
+                headers.insert("Content-Type", HeaderValue::from_static("application/json"));
+                headers.insert(
+                    "X-RateLimit-Limit",
+                    HeaderValue::from_str(&limit.to_string())
+                        .expect("decimal rate limit is a valid header value"),
+                );
+                headers.insert("X-RateLimit-Remaining", HeaderValue::from_static("0"));
+                headers.insert(
+                    "X-RateLimit-Reset",
+                    HeaderValue::from_str(&reset_at.to_string())
+                        .expect("decimal reset time is a valid header value"),
+                );
+                headers.insert(
+                    "Retry-After",
+                    HeaderValue::from_str(&retry_after.to_string())
+                        .expect("decimal retry delay is a valid header value"),
+                );
 
                 Err(response)
             }
