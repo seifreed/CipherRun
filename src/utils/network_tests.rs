@@ -839,6 +839,18 @@ async fn test_vuln_ssl_connection_outcome_closed_port_is_inconclusive() {
     assert_eq!(outcome, None);
 }
 
+#[test]
+fn vuln_ssl_setup_failure_is_inconclusive() {
+    let error = openssl::ssl::HandshakeError::<std::net::TcpStream>::SetupFailure(
+        openssl::error::ErrorStack::get(),
+    );
+
+    assert!(matches!(
+        classify_vuln_ssl_handshake_error(error),
+        VulnSslResult::Inconclusive
+    ));
+}
+
 #[tokio::test]
 async fn test_vuln_ssl_connection_outcome_handshake_failure_is_inconclusive() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
