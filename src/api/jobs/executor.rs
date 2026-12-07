@@ -630,10 +630,20 @@ impl ScanExecutor {
                     .unwrap_or_default()
             })
             .unwrap_or_default();
+        let failed_outcome = if final_status_persisted {
+            "failed"
+        } else {
+            "persistence_failed"
+        };
+        let completed_outcome = if final_status_persisted {
+            "complete"
+        } else {
+            "persistence_failed"
+        };
         match &job.status {
             ScanStatus::Failed => {
                 #[rustfmt::skip]
-                info!(event_name = "scan_job.finished", job_id = %job.id, duration_ms, error_code = outcome_error_code, outcome = if final_status_persisted { "failed" } else { "persistence_failed" }, "Scan job finished");
+                info!(event_name = "scan_job.finished", job_id = %job.id, duration_ms, error_code = outcome_error_code, outcome = failed_outcome, "Scan job finished");
             }
             ScanStatus::Cancelled => {
                 #[rustfmt::skip]
@@ -641,7 +651,7 @@ impl ScanExecutor {
             }
             _ => {
                 #[rustfmt::skip]
-                info!(event_name = "scan_job.finished", job_id = %job.id, duration_ms, outcome = if final_status_persisted { "complete" } else { "persistence_failed" }, "Scan job finished");
+                info!(event_name = "scan_job.finished", job_id = %job.id, duration_ms, outcome = completed_outcome, "Scan job finished");
             }
         }
     }
