@@ -71,20 +71,23 @@ pub struct SourceManager {
     client: reqwest::Client,
 }
 
+fn build_http_client(builder: reqwest::ClientBuilder) -> reqwest::Client {
+    builder.build().unwrap_or_else(|_| {
+        warn!(
+            event_name = "ct_log.sources.client.degraded_fallback",
+            error_type = "client_builder",
+            "HTTP client setup failed; using default client"
+        );
+        reqwest::Client::new()
+    })
+}
+
 impl SourceManager {
     /// Create a new SourceManager
     pub fn new() -> Self {
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(30))
-            .build()
-            .unwrap_or_else(|_| {
-                warn!(
-                    event_name = "ct_log.sources.client.degraded_fallback",
-                    error_type = "client_builder",
-                    "HTTP client setup failed; using default client"
-                );
-                reqwest::Client::new()
-            });
+        let client = build_http_client(
+            reqwest::Client::builder().timeout(std::time::Duration::from_secs(30)),
+        );
 
         Self {
             sources: HashMap::new(),
@@ -367,8 +370,56 @@ struct UsableState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
+    use std::sync::{Arc, Mutex};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+
+    #[derive(Clone)]
+    struct CapturedLogs(Arc<Mutex<Vec<u8>>>);
+
+    struct CapturedLogsWriter(Arc<Mutex<Vec<u8>>>);
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapturedLogs {
+        type Writer = CapturedLogsWriter;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            CapturedLogsWriter(self.0.clone())
+        }
+    }
+
+    impl Write for CapturedLogsWriter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .map_err(|_| std::io::Error::other("test log buffer lock poisoned"))?
+                .extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn failed_http_client_builder_logs_and_uses_default_client() {
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .without_time()
+            .with_writer(CapturedLogs(output.clone()))
+            .finish();
+
+        let client = tracing::subscriber::with_default(subscriber, || {
+            build_http_client(reqwest::Client::builder().user_agent("\n"))
+        });
+
+        assert!(client.get("http://127.0.0.1/").build().is_ok());
+        let logs = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        assert!(logs.contains("ct_log.sources.client.degraded_fallback"));
+        assert!(logs.contains("client_builder"));
+    }
 
     async fn serve_ct_log_response(status: u16, body: &'static str) -> String {
         let listener = TcpListener::bind("127.0.0.1:0")
