@@ -428,6 +428,15 @@ mod tests {
     }
 
     #[test]
+    fn test_parse_proxy_rejects_non_utf8_encoded_credentials() {
+        let error = ProxyConfig::parse("http://user%FF:pass@proxy.example.com:3128")
+            .expect_err("encoded credentials must decode to valid UTF-8");
+
+        assert!(error.to_string().contains("Invalid proxy credentials"));
+        assert!(!error.to_string().contains("user%FF"));
+    }
+
+    #[test]
     fn test_parse_proxy_trims_outer_whitespace() {
         let proxy = ProxyConfig::parse("  user:pass@proxy.example.com:3128\t")
             .expect("proxy should be trimmed");
