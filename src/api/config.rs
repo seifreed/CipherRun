@@ -888,6 +888,16 @@ mod tests {
     }
 
     #[test]
+    fn authenticate_key_rejects_a_same_length_nonmatching_key() {
+        let mut config = ApiConfig::default();
+        config.api_keys.clear();
+        config.credentials.clear();
+        config.add_key("secret1".to_string(), Permission::User);
+
+        assert!(config.authenticate_key("wrongxx").is_none());
+    }
+
+    #[test]
     fn test_cors_requires_explicit_allowed_origin() {
         let config = ApiConfig {
             enable_cors: true,
