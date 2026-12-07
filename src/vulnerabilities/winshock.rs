@@ -183,9 +183,6 @@ impl WinshockTester {
 
         // Send normal ClientHello first
         let client_hello = client_hello::tls12_rsa()?;
-        if client_hello.is_empty() {
-            return Ok(MalformedHandshakeStatus::Inconclusive);
-        }
         stream.write_all(&client_hello).await?;
 
         // Read the full ServerHello record so a fragmented handshake does not
