@@ -266,6 +266,38 @@ async fn spawn_self_signed_tls_server(max_accepts: usize) -> std::net::SocketAdd
 }
 
 #[tokio::test]
+async fn baseline_handshake_maps_success_failure_and_timeout() {
+    let success = await_baseline_handshake(
+        async { Ok::<_, std::io::Error>(()) },
+        Duration::from_secs(1),
+    )
+    .await;
+    assert!(success.is_ok());
+
+    let failure = await_baseline_handshake(
+        async { Err::<(), _>(std::io::Error::other("rejected")) },
+        Duration::from_secs(1),
+    )
+    .await;
+    assert!(matches!(
+        failure,
+        Err(crate::TlsError::InvalidHandshake { .. })
+    ));
+
+    let timeout = await_baseline_handshake(
+        std::future::pending::<std::result::Result<(), std::io::Error>>(),
+        Duration::ZERO,
+    )
+    .await;
+    assert!(matches!(
+        timeout,
+        Err(crate::TlsError::Timeout {
+            duration: Some(duration)
+        }) if duration.is_zero()
+    ));
+}
+
+#[tokio::test]
 async fn test_grease_baseline_ignores_certificate_validation_errors() {
     crate::utils::insecure_tls::ensure_ring_provider();
     let addr = spawn_self_signed_tls_server(1).await;

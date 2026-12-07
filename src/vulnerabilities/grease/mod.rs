@@ -8,6 +8,8 @@ use crate::constants::TLS_HANDSHAKE_TIMEOUT;
 use crate::utils::insecure_tls::NoCertVerifier;
 use crate::utils::network::Target;
 use serde::{Deserialize, Serialize};
+use std::fmt::Display;
+use std::future::Future;
 use std::sync::Arc;
 use tokio::time::{Duration, timeout};
 
@@ -280,20 +282,12 @@ impl GreaseTester {
         .unwrap_or_else(|| self.target.hostname.clone());
         let server_name = crate::utils::network::server_name_for_hostname(&sni_host)?;
 
-        match timeout(
-            Duration::from_secs(10),
+        await_baseline_handshake(
             connector.connect(server_name, stream),
+            Duration::from_secs(10),
         )
         .await
-        {
-            Ok(Ok(_)) => Ok(()),
-            Ok(Err(error)) => Err(crate::TlsError::InvalidHandshake {
-                details: format!("GREASE baseline TLS handshake failed: {}", error),
-            }),
-            Err(_) => Err(crate::TlsError::Timeout {
-                duration: Some(Duration::from_secs(10)),
-            }),
-        }
+        .map(|_| ())
     }
 
     /// Generate comprehensive GREASE report
@@ -335,6 +329,22 @@ impl GreaseTester {
         }
 
         recommendations
+    }
+}
+
+async fn await_baseline_handshake<T, E, F>(future: F, timeout_duration: Duration) -> Result<T>
+where
+    F: Future<Output = std::result::Result<T, E>>,
+    E: Display,
+{
+    match timeout(timeout_duration, future).await {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(error)) => Err(crate::TlsError::InvalidHandshake {
+            details: format!("GREASE baseline TLS handshake failed: {error}"),
+        }),
+        Err(_) => Err(crate::TlsError::Timeout {
+            duration: Some(timeout_duration),
+        }),
     }
 }
 
