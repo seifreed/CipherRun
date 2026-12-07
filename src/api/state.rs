@@ -983,19 +983,21 @@ mod tests {
             .unwrap();
         let remaining_task_joined = Arc::new(AtomicBool::new(false));
         let task_joined = remaining_task_joined.clone();
-        let (cancelled, remaining) = runtime.block_on(async move {
+        let (cancelled, panicked, remaining) = runtime.block_on(async move {
             let cancelled = tokio::spawn(std::future::pending::<()>());
             cancelled.abort();
+            let panicked = tokio::spawn(async { panic!("synthetic background task panic") });
             let remaining = tokio::spawn(async move {
                 task_joined.store(true, Ordering::SeqCst);
             });
-            (cancelled, remaining)
+            (cancelled, panicked, remaining)
         });
         let background_tasks = ApiBackgroundTasks {
             shutdown,
             executor,
             tasks: vec![
                 ("cancelled_test_task", cancelled),
+                ("panicked_test_task", panicked),
                 ("remaining_test_task", remaining),
             ],
             stopped: false,
@@ -1060,13 +1062,23 @@ mod tests {
         assert_eq!(event["fields"]["error_type"], "cancelled");
         assert_eq!(event["fields"]["error_code"], "task_cancelled");
         assert_eq!(event["fields"]["outcome"], "shutdown_incomplete");
+        let panic_event = events
+            .iter()
+            .find(|event| {
+                event["fields"]["event_name"] == "api_server.background_task.join_failed"
+                    && event["fields"]["component"] == "panicked_test_task"
+            })
+            .expect("panicked background task should be observable");
+        assert_eq!(panic_event["fields"]["error_type"], "panic");
+        assert_eq!(panic_event["fields"]["error_code"], "task_panicked");
+        assert_eq!(panic_event["fields"]["outcome"], "shutdown_incomplete");
         let summary = events
             .iter()
             .find(|event| event["fields"]["event_name"] == "api_server.background_tasks.shutdown")
             .unwrap();
         assert_eq!(summary["fields"]["operation"], "shutdown");
-        assert_eq!(summary["fields"]["task_count"], 2);
-        assert_eq!(summary["fields"]["task_failures"], 1);
+        assert_eq!(summary["fields"]["task_count"], 3);
+        assert_eq!(summary["fields"]["task_failures"], 2);
         assert!(summary["fields"]["duration_ms"].as_u64().is_some());
         assert_eq!(summary["fields"]["outcome"], "incomplete");
         let successful_summary = events
