@@ -306,6 +306,78 @@ mod tests {
     };
     use tracing_subscriber::fmt::MakeWriter;
 
+    #[cfg(unix)]
+    #[test]
+    fn caa_command_runner_child() {
+        let mode = std::env::var("CIPHERRUN_CAA_COMMAND_CHILD").unwrap_or_default();
+        if mode.is_empty() {
+            return;
+        }
+
+        let checker = CaaChecker::new("example.com".to_string());
+        if mode == "error" {
+            assert!(matches!(
+                checker.query_caa_records(),
+                Err(TlsError::IoError { .. })
+            ));
+        } else {
+            let records = checker
+                .query_caa_records()
+                .expect("temporary dig command should return a valid CAA record");
+            assert_eq!(records.len(), 1);
+            assert_eq!(records[0].value, "letsencrypt.org");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn caa_command_runner_executes_dig_from_process_path() -> std::io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir()?;
+        let dig = directory.path().join("dig");
+        std::fs::write(
+            &dig,
+            "#!/bin/sh\nprintf '%s\\n' '0 issue \"letsencrypt.org\"'\n",
+        )?;
+        std::fs::set_permissions(&dig, std::fs::Permissions::from_mode(0o755))?;
+
+        let output = std::process::Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "certificates::caa::tests::caa_command_runner_child",
+                "--nocapture",
+            ])
+            .env("PATH", directory.path())
+            .env("CIPHERRUN_CAA_COMMAND_CHILD", "1")
+            .output()?;
+
+        assert!(
+            output.status.success(),
+            "child test failed: {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        std::fs::remove_file(dig)?;
+        let output = std::process::Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "certificates::caa::tests::caa_command_runner_child",
+                "--nocapture",
+            ])
+            .env("PATH", directory.path())
+            .env("CIPHERRUN_CAA_COMMAND_CHILD", "error")
+            .output()?;
+        assert!(
+            output.status.success(),
+            "child error-path test failed: {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(())
+    }
+
     #[derive(Clone)]
     struct CapturedOutput(Arc<Mutex<Vec<u8>>>);
 
