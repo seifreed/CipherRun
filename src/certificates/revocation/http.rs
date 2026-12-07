@@ -278,6 +278,7 @@ mod tests {
     #[tokio::test]
     async fn test_validate_revocation_http_url_rejects_invalid_input() {
         for (uri, expected) in [
+            ("not-a-url", "Invalid revocation URL"),
             ("http://", "Invalid revocation URL"),
             ("ftp://crl.example.com/file", "must use http or https"),
             ("http://bad..host/file", "Invalid revocation URL host"),
