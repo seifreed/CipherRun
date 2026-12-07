@@ -350,6 +350,38 @@ async fn trend_detail_queries_read_all_scan_data_tables() {
 }
 
 #[tokio::test]
+async fn trend_detail_queries_preserve_database_errors() {
+    let db = setup_db("trend-query-errors").await;
+    let analyzer = TrendAnalyzer::new(db.clone());
+
+    for (table, drop_sql) in [
+        ("vulnerabilities", "DROP TABLE vulnerabilities"),
+        ("protocols", "DROP TABLE protocols"),
+        ("cipher_suites", "DROP TABLE cipher_suites"),
+    ] {
+        let crate::db::DatabasePool::Sqlite(pool) = db.pool() else {
+            panic!("trend test fixture must use SQLite");
+        };
+        sqlx::query(drop_sql)
+            .execute(pool)
+            .await
+            .expect("test table should be removed");
+
+        let error = match table {
+            "vulnerabilities" => analyzer.get_vulnerabilities(1).await.map(|_| ()),
+            "protocols" => analyzer.get_protocols(1).await.map(|_| ()),
+            "cipher_suites" => analyzer.get_ciphers(1).await.map(|_| ()),
+            _ => unreachable!("table list is fixed"),
+        }
+        .expect_err("missing table should fail the query");
+        assert!(
+            matches!(&error, crate::TlsError::DatabaseError(message) if message.contains("Failed to fetch")),
+            "query error should retain its operation context: {error}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn trend_detail_queries_report_missing_table_errors() {
     let db = setup_db("trend-missing-detail-tables").await;
     let analyzer = TrendAnalyzer::new(db.clone());
