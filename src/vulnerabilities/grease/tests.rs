@@ -151,6 +151,14 @@ fn test_generate_recommendations_variants() {
 }
 
 #[test]
+fn baseline_only_result_has_no_grease_recommendations() {
+    let tester = loopback_tester();
+    let result = grease_result(false, false, false, &[], &[], &["Baseline TLS"]);
+
+    assert!(tester.generate_recommendations(&result).is_empty());
+}
+
+#[test]
 fn test_grease_result() {
     let result = grease_result(true, false, true, &[], &["Test"], &["GREASE cipher suites"]);
 
