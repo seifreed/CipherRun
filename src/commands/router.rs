@@ -390,6 +390,93 @@ mod tests {
         assert_routes_to(args, "PqcScanCommand");
     }
 
+    #[test]
+    fn test_route_diff_and_remediation_subcommands() {
+        for (subcommand, expected) in [
+            (
+                CipherRunSubcommand::Diff {
+                    previous: "previous.json".into(),
+                    current: "current.json".into(),
+                    json: true,
+                },
+                "ScanDiffCommand",
+            ),
+            (
+                CipherRunSubcommand::Remediate {
+                    input: "scan.json".into(),
+                    format: "nginx".to_string(),
+                    output: Some("remediation.conf".into()),
+                    overwrite: true,
+                },
+                "RemediationCommand",
+            ),
+        ] {
+            assert_routes_to(
+                Args {
+                    subcommand: Some(subcommand),
+                    ..Default::default()
+                },
+                expected,
+            );
+        }
+    }
+
+    #[test]
+    fn test_validate_worker_requires_exclusive_mode_and_both_configs() {
+        let both_modes = Args {
+            api_server: ApiServerArgs {
+                enable: true,
+                worker: true,
+                config: Some("api.toml".into()),
+                ..Default::default()
+            },
+            database: DatabaseArgs {
+                config: Some("database.toml".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(
+            CommandRouter::validate_routing(&both_modes)
+                .expect_err("serve and worker cannot be combined")
+                .to_string()
+                .contains("Cannot combine --serve and --worker")
+        );
+
+        let missing_api_config = Args {
+            api_server: ApiServerArgs {
+                worker: true,
+                ..Default::default()
+            },
+            database: DatabaseArgs {
+                config: Some("database.toml".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(
+            CommandRouter::validate_routing(&missing_api_config)
+                .expect_err("worker mode requires API config")
+                .to_string()
+                .contains("--worker requires --api-config")
+        );
+
+        let missing_database_config = Args {
+            api_server: ApiServerArgs {
+                worker: true,
+                config: Some("api.toml".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(
+            CommandRouter::validate_routing(&missing_database_config)
+                .expect_err("worker mode requires database config")
+                .to_string()
+                .contains("--worker requires --db-config")
+        );
+    }
+
     #[cfg(feature = "monitoring")]
     #[test]
     fn test_route_modes() {
