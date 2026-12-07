@@ -313,15 +313,15 @@ impl CertificateParser {
         {
             match ext.parsed_extension() {
                 ParsedExtension::KeyUsage(ku) => {
-                    if ku.digital_signature() {
-                        key_usage.push("Digital Signature".to_string());
-                    }
-                    if ku.key_encipherment() {
-                        key_usage.push("Key Encipherment".to_string());
-                    }
-                    if ku.key_cert_sign() {
-                        key_usage.push("Certificate Sign".to_string());
-                    }
+                    key_usage.extend(
+                        [
+                            (ku.digital_signature(), "Digital Signature"),
+                            (ku.key_encipherment(), "Key Encipherment"),
+                            (ku.key_cert_sign(), "Certificate Sign"),
+                        ]
+                        .into_iter()
+                        .filter_map(|(enabled, usage)| enabled.then(|| usage.to_string())),
+                    );
                 }
                 other => {
                     return Err(crate::CertificateValidationError::ParseError {
@@ -685,6 +685,57 @@ mod tests {
         let leaf = chain.leaf().expect("Chain should have a leaf certificate");
         assert!(!leaf.subject.is_empty());
         assert!(!leaf.san.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_get_certificate_chain_rejects_more_than_one_hundred_certificates() {
+        use tokio::net::TcpListener;
+
+        let _ = crate::utils::rustls_provider::install_default();
+        let generated = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
+            .expect("test certificate should generate");
+        let cert_der = generated.cert.der().clone();
+        let key_der = rustls_pki_types::PrivateKeyDer::Pkcs8(
+            rustls_pki_types::PrivatePkcs8KeyDer::from(generated.signing_key.serialize_der()),
+        );
+        let server_config = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert_der; 101], key_der)
+            .expect("server should accept the long fixture chain");
+        let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(server_config));
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test listener should bind");
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener
+                .accept()
+                .await
+                .expect("test connection should arrive");
+            acceptor
+                .accept(stream)
+                .await
+                .expect("server should finish the oversized-chain handshake");
+        });
+        let target = Target::with_ips(
+            "localhost".to_string(),
+            port,
+            vec!["127.0.0.1".parse().unwrap()],
+        )
+        .unwrap();
+
+        let error = CertificateParser::new(target)
+            .get_certificate_chain()
+            .await
+            .expect_err("oversized certificate chains should be rejected");
+        server
+            .await
+            .expect("test server task should complete after the handshake");
+        assert!(
+            error
+                .to_string()
+                .contains("Certificate chain too long (101 certs)")
+        );
     }
 
     #[tokio::test]
