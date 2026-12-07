@@ -907,6 +907,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_zero_rtt_probe_invalid_hostname_is_inconclusive() {
+        crate::utils::insecure_tls::ensure_ring_provider();
+        let target = Target {
+            hostname: "invalid..host".to_string(),
+            port: 443,
+            ip_addresses: vec![IpAddr::from([127, 0, 0, 1])],
+        };
+
+        assert_eq!(
+            EarlyDataTester::new(&target)
+                .probe_zero_rtt_early_data()
+                .await
+                .unwrap(),
+            EarlyDataSupportStatus::Inconclusive
+        );
+    }
+
+    #[tokio::test]
     async fn test_connect_tls13_transport_anomaly_is_inconclusive() {
         crate::utils::insecure_tls::ensure_ring_provider();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -952,6 +970,28 @@ mod tests {
             .await
             .expect("test assertion should succeed");
         assert!(!info.tls13_supported);
+        assert!(info.max_early_data_size.is_none());
+    }
+
+    #[tokio::test]
+    async fn test_max_early_data_size_marks_failed_tls13_handshake_inconclusive() {
+        crate::utils::insecure_tls::ensure_ring_provider();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            if let Ok((mut socket, _)) = listener.accept().await {
+                let _ = socket.shutdown().await;
+            }
+        });
+        let target = localhost_target(addr.port());
+
+        let info = EarlyDataTester::new(&target)
+            .get_max_early_data_size()
+            .await
+            .expect("a failed TLS 1.3 probe should be classified, not propagated");
+
+        assert!(!info.tls13_supported);
+        assert!(info.inconclusive);
         assert!(info.max_early_data_size.is_none());
     }
 
