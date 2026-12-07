@@ -32,6 +32,12 @@ use crate::application::ScanResultsStore;
 use async_trait::async_trait;
 use repositories::ScanRepositoryImpl;
 
+fn serialize_revocation<T: serde::Serialize>(revocation: &T) -> crate::Result<String> {
+    serde_json::to_string(revocation).map_err(|error| crate::TlsError::ParseError {
+        message: format!("Failed to serialize revocation for persistence: {}", error),
+    })
+}
+
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 pub(crate) fn create_unique_test_db_path(prefix: &str) -> std::path::PathBuf {
@@ -130,11 +136,7 @@ impl CipherRunDatabase {
         }
         scan = scan.with_duration(results.scan_duration_ms)?;
         let revocation_json = match &results.revocation {
-            Some(revocation) => Some(serde_json::to_string(revocation).map_err(|error| {
-                crate::TlsError::ParseError {
-                    message: format!("Failed to serialize revocation for persistence: {}", error),
-                }
-            })?),
+            Some(revocation) => Some(serialize_revocation(revocation)?),
             None => None,
         };
         scan = scan.with_revocation_json(revocation_json);
@@ -209,6 +211,29 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use tracing::instrument::WithSubscriber;
     use tracing_subscriber::fmt::MakeWriter;
+
+    struct FailingRevocationSerialization;
+
+    impl serde::Serialize for FailingRevocationSerialization {
+        fn serialize<S>(&self, _serializer: S) -> std::result::Result<S::Ok, S::Error>
+        where
+            S: serde::Serializer,
+        {
+            Err(serde::ser::Error::custom("controlled serializer failure"))
+        }
+    }
+
+    #[test]
+    fn revocation_serialization_failure_keeps_persistence_context() {
+        let error = serialize_revocation(&FailingRevocationSerialization)
+            .expect_err("test serializer should fail");
+
+        assert!(matches!(
+            error,
+            crate::TlsError::ParseError { message }
+                if message.contains("Failed to serialize revocation for persistence")
+        ));
+    }
 
     #[derive(Clone)]
     struct CapturedOutput(Arc<Mutex<Vec<u8>>>);
