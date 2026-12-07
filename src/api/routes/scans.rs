@@ -61,11 +61,15 @@ fn scan_request_fingerprint(
     options: &crate::api::models::request::ScanOptions,
     webhook_url: Option<&str>,
 ) -> Result<String, ApiError> {
-    let encoded = serde_json::to_vec(&(target, options, webhook_url)).map_err(|_| {
-        ApiError::internal_with_diagnostic("fingerprint_scan_request", "serialization_error")
-    })?;
+    let encoded = serialize_scan_request_fingerprint(&(target, options, webhook_url))?;
     let digest = ring::digest::digest(&ring::digest::SHA256, &encoded);
     Ok(hex::encode(digest.as_ref()))
+}
+
+fn serialize_scan_request_fingerprint<T: serde::Serialize>(value: &T) -> Result<Vec<u8>, ApiError> {
+    serde_json::to_vec(value).map_err(|_| {
+        ApiError::internal_with_diagnostic("fingerprint_scan_request", "serialization_error")
+    })
 }
 
 fn normalize_scan_options(
@@ -477,6 +481,26 @@ mod tests {
             principal_id: "test-principal".to_string(),
             tenant_id: None,
         })
+    }
+
+    #[test]
+    fn scan_request_fingerprint_serialization_failure_is_safely_mapped() {
+        struct FailingSerialize;
+
+        impl serde::Serialize for FailingSerialize {
+            fn serialize<S>(&self, _serializer: S) -> Result<S::Ok, S::Error>
+            where
+                S: serde::Serializer,
+            {
+                Err(serde::ser::Error::custom("private serialization detail"))
+            }
+        }
+
+        let error = serialize_scan_request_fingerprint(&FailingSerialize)
+            .expect_err("failed serialization should become an internal diagnostic");
+
+        assert!(matches!(error, ApiError::Internal(_)));
+        assert!(!error.to_string().contains("private serialization detail"));
     }
 
     #[test]
