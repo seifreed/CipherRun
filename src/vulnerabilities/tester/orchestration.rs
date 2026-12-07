@@ -18,6 +18,11 @@ fn log_vulnerability_test_completed(test_name: &str, result: &VulnerabilityResul
 fn log_vulnerability_tests_completed(results: &[VulnerabilityResult], duration_ms: u64) {
     let vulnerable_count = results.iter().filter(|result| result.vulnerable).count();
     let inconclusive_count = results.iter().filter(|result| result.inconclusive).count();
+    let outcome = if inconclusive_count == 0 {
+        "success"
+    } else {
+        "partial"
+    };
     tracing::info!(
         event_name = "vulnerability.tests.completed",
         operation = "test_requested",
@@ -25,11 +30,7 @@ fn log_vulnerability_tests_completed(results: &[VulnerabilityResult], duration_m
         vulnerable_count,
         inconclusive_count,
         duration_ms,
-        outcome = if inconclusive_count == 0 {
-            "success"
-        } else {
-            "partial"
-        },
+        outcome,
         "Requested vulnerability tests completed"
     );
 }
