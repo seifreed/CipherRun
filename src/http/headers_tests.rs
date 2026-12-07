@@ -164,6 +164,47 @@ fn test_permissions_policy_missing() {
 }
 
 #[test]
+fn valid_security_headers_and_complete_hsts_preload_status_are_accepted() {
+    use crate::http::hsts_preload::{PreloadSource, PreloadStatus};
+
+    let headers = headers(&[
+        (
+            "Strict-Transport-Security",
+            "max-age=31536000; includeSubDomains; preload",
+        ),
+        ("X-Frame-Options", "DENY"),
+        ("X-Content-Type-Options", "nosniff"),
+        ("Referrer-Policy", "strict-origin-when-cross-origin"),
+        ("Permissions-Policy", "geolocation=()"),
+    ]);
+
+    let issues = SecurityHeaderChecker::check_all_headers(&headers);
+    for header in [
+        "X-Frame-Options",
+        "X-Content-Type-Options",
+        "Referrer-Policy",
+        "Permissions-Policy",
+    ] {
+        assert!(
+            !issues.iter().any(|issue| issue.header_name == header),
+            "valid {header} should not produce an issue"
+        );
+    }
+
+    let preload = PreloadStatus {
+        in_chrome: true,
+        in_firefox: true,
+        in_edge: true,
+        in_safari: true,
+        chromium_status: Some("preloaded".to_string()),
+        source: PreloadSource::Api,
+    };
+    let mut hsts_issues = Vec::new();
+    SecurityHeaderChecker::check_hsts(&headers, &mut hsts_issues, Some(preload));
+    assert!(hsts_issues.is_empty());
+}
+
+#[test]
 fn test_expect_ct_and_expect_staple_deprecated() {
     let headers = headers(&[("Expect-CT", "max-age=0"), ("Expect-Staple", "max-age=0")]);
 
