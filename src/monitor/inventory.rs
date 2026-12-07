@@ -308,9 +308,7 @@ impl CertificateInventory {
             // Parse line: hostname[:port] [interval]
             // IPv6 with port must be bracketed, e.g. [2001:db8::1]:443
             let mut parts = line.split_whitespace();
-            let Some(host_port) = parts.next() else {
-                continue;
-            };
+            let host_port = parts.next().unwrap_or(line);
 
             let (hostname, port) = split_target_host_port(host_port)?;
             let port = port.unwrap_or(443);
@@ -863,6 +861,34 @@ mod tests {
         assert!(inventory.load_from_json(&missing_path).is_err());
         assert_eq!(inventory.len(), 1);
         assert!(inventory.get_domain("existing.example").is_some());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_load_from_file_reports_open_failure_after_metadata() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp_file = NamedTempFile::new()?;
+        let mut permissions = fs::metadata(temp_file.path())?.permissions();
+        permissions.set_mode(0);
+        fs::set_permissions(temp_file.path(), permissions)?;
+
+        if fs::File::open(temp_file.path()).is_ok() {
+            let mut permissions = fs::metadata(temp_file.path())?.permissions();
+            permissions.set_mode(0o600);
+            fs::set_permissions(temp_file.path(), permissions)?;
+            return Ok(());
+        }
+
+        let error = CertificateInventory::new()
+            .load_from_file(temp_file.path(), 3600)
+            .expect_err("unreadable file should fail after metadata validation");
+        let mut permissions = fs::metadata(temp_file.path())?.permissions();
+        permissions.set_mode(0o600);
+        fs::set_permissions(temp_file.path(), permissions)?;
+
+        assert!(matches!(error, TlsError::FileSystemError { .. }));
         Ok(())
     }
 
