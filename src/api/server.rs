@@ -1188,6 +1188,33 @@ mod tests {
         assert_eq!(stats.http_responses_4xx, 1);
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn test_router_slow_endpoint_completes_when_timeout_allows_it() {
+        let config = ApiConfig {
+            request_timeout_seconds: 3,
+            ..Default::default()
+        };
+        let server = ApiServer::new(config).expect("server should build");
+        let app = server.router().expect("router should build");
+        let response = app.oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/__test/slow")
+                .body(Body::empty())
+                .expect("request should build"),
+        );
+        tokio::pin!(response);
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(2)).await;
+
+        let response = response.await.expect("slow response should complete");
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("response body should be readable");
+        assert_eq!(body, "ok");
+    }
+
     #[tokio::test]
     async fn cors_preflight_is_included_in_request_metrics() {
         let config = ApiConfig {
