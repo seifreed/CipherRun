@@ -614,6 +614,37 @@ mod tests {
         assert!(error.to_string().contains("Failed to connect to proxy"));
     }
 
+    #[tokio::test]
+    async fn test_connect_via_proxy_rejects_too_many_headers() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("loopback proxy should bind");
+        let address = listener.local_addr().expect("bound address should exist");
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("client should connect");
+            let mut response = b"HTTP/1.1 200 OK\r\n".to_vec();
+            for _ in 0..101 {
+                response.extend_from_slice(b"X-Test: value\r\n");
+            }
+            stream
+                .write_all(&response)
+                .await
+                .expect("response headers should write");
+        });
+        let proxy = ProxyConfig {
+            host: address.ip().to_string(),
+            port: address.port(),
+            username: None,
+            password: None,
+        };
+
+        let error = connect_via_proxy(&proxy, "example.com", 443, Duration::from_secs(1))
+            .await
+            .expect_err("header count is bounded");
+        assert!(error.to_string().contains("too many response headers"));
+        server.await.expect("loopback proxy should finish");
+    }
+
     #[test]
     fn test_build_connect_request_normalizes_bracketed_ipv6() {
         let request = build_connect_request("[2001:db8::1]", 443, &None, &None);
