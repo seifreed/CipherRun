@@ -257,6 +257,23 @@ mod tests {
     }
 
     #[test]
+    fn test_calculate_pin_sha256_rejects_unsupported_public_key_algorithm() {
+        let mut der = include_bytes!("../revocation/testdata/ocsp/leaf.der").to_vec();
+        let rsa_public_key_oid = [
+            0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01,
+        ];
+        let oid_start = der
+            .windows(rsa_public_key_oid.len())
+            .position(|window| window == rsa_public_key_oid)
+            .expect("fixture should contain the RSA public-key identifier");
+        der[oid_start + rsa_public_key_oid.len() - 1] = 0x7f;
+
+        let error = calculate_pin_sha256(&der)
+            .expect_err("pin calculation should reject an unsupported public-key algorithm");
+        assert!(error.to_string().contains("Failed to extract public key"));
+    }
+
+    #[test]
     fn test_calculate_fingerprint_sha256_formats_uppercase_colons() {
         let fingerprint = calculate_fingerprint_sha256(b"test")
             .expect("hashing certificate bytes should succeed")
