@@ -51,4 +51,24 @@ mod tests {
         assert_eq!(proxy.host, "proxy.example.com");
         assert_eq!(proxy.port, 8080);
     }
+
+    #[tokio::test]
+    async fn test_scope_proxy_rejects_invalid_proxy_configuration() {
+        let error = scope_proxy(Some("https://proxy.example.com:443".to_string()), async {
+            Ok(())
+        })
+        .await
+        .expect_err("unsupported proxy schemes should fail before entering the scope");
+
+        assert!(error.to_string().contains("Unsupported proxy scheme"));
+    }
+
+    #[tokio::test]
+    async fn test_scope_proxy_clears_proxy_when_none_is_configured() {
+        let observed = scope_proxy(None, async { Ok(current_proxy()) })
+            .await
+            .expect("a request without a proxy should succeed");
+
+        assert!(observed.is_none());
+    }
 }
