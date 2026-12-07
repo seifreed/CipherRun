@@ -36,6 +36,14 @@ mod tests {
     use std::net::SocketAddr;
 
     #[test]
+    fn returns_none_when_request_has_no_peer_address() {
+        let state = Arc::new(AppState::new(ApiConfig::default()).unwrap());
+        let request = Request::new(());
+
+        assert_eq!(client_ip(&request, &state), None);
+    }
+
+    #[test]
     fn ignores_forwarded_address_from_untrusted_peer() {
         let state = Arc::new(AppState::new(ApiConfig::default()).unwrap());
         let request = Request::builder()
