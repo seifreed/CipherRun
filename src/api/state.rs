@@ -92,19 +92,16 @@ impl ApiBackgroundTasks {
         for (component, task) in self.tasks.drain(..) {
             if let Err(error) = task.await {
                 task_failures += 1;
+                let (error_type, error_code) = if error.is_panic() {
+                    ("panic", "task_panicked")
+                } else {
+                    ("cancelled", "task_cancelled")
+                };
                 tracing::error!(
                     event_name = "api_server.background_task.join_failed",
                     component,
-                    error_type = if error.is_panic() {
-                        "panic"
-                    } else {
-                        "cancelled"
-                    },
-                    error_code = if error.is_panic() {
-                        "task_panicked"
-                    } else {
-                        "task_cancelled"
-                    },
+                    error_type,
+                    error_code,
                     outcome = "shutdown_incomplete",
                     "API background task failed during shutdown"
                 );
@@ -141,6 +138,11 @@ impl Drop for ApiBackgroundTasks {
         let task_count = self.tasks.len();
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             let executor = self.executor.clone();
+            let outcome = if signal_sent {
+                "shutdown_signaled"
+            } else {
+                "signal_failed"
+            };
             runtime.spawn(async move {
                 if executor.shutdown().await.is_err() {
                     tracing::warn!(
@@ -156,11 +158,7 @@ impl Drop for ApiBackgroundTasks {
                 task_count,
                 signal_sent,
                 executor_shutdown_scheduled = true,
-                outcome = if signal_sent {
-                    "shutdown_signaled"
-                } else {
-                    "signal_failed"
-                },
+                outcome,
                 "API background tasks dropped before graceful shutdown completed"
             );
         } else {
