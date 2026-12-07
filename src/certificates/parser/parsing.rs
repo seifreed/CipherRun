@@ -630,6 +630,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_get_certificate_chain_propagates_mtls_connector_configuration_error() {
+        use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test listener should bind");
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let _ = listener
+                .accept()
+                .await
+                .expect("test connection should arrive");
+        });
+        let target = Target::with_ips(
+            "localhost".to_string(),
+            port,
+            vec!["127.0.0.1".parse().unwrap()],
+        )
+        .unwrap();
+        let config = MtlsConfig {
+            cert_chain: vec![CertificateDer::from(vec![1, 2, 3])],
+            private_key: PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(vec![4, 5, 6])),
+        };
+
+        let error = CertificateParser::with_mtls(target, config)
+            .get_certificate_chain()
+            .await
+            .expect_err("invalid mTLS material should fail before the TLS handshake");
+        server
+            .await
+            .expect("test server should accept the TCP connection");
+
+        assert!(matches!(error, crate::TlsError::MtlsError { .. }));
+    }
+
+    #[tokio::test]
     async fn test_get_certificate_chain() {
         let (parser, server) = local_tls_parser().await;
 
