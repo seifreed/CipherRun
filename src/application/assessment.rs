@@ -72,6 +72,43 @@ mod tests {
     }
 
     #[test]
+    fn maps_only_supported_protocol_results() {
+        let results = ScanResults {
+            protocols: vec![
+                ProtocolTestResult {
+                    protocol: Protocol::TLS12,
+                    supported: true,
+                    inconclusive: false,
+                    preferred: false,
+                    ciphers_count: 0,
+                    handshake_time_ms: None,
+                    heartbeat_enabled: None,
+                    session_resumption_caching: None,
+                    session_resumption_tickets: None,
+                    secure_renegotiation: None,
+                },
+                ProtocolTestResult {
+                    protocol: Protocol::TLS13,
+                    supported: false,
+                    inconclusive: false,
+                    preferred: false,
+                    ciphers_count: 0,
+                    handshake_time_ms: None,
+                    heartbeat_enabled: None,
+                    session_resumption_caching: None,
+                    session_resumption_tickets: None,
+                    secure_renegotiation: None,
+                },
+            ],
+            ..Default::default()
+        };
+
+        let assessment = ScanAssessment::from_scan_results(&results);
+
+        assert_eq!(assessment.any_supported_protocols, vec![Protocol::TLS12]);
+    }
+
+    #[test]
     fn maps_protocols_supported_on_any_backend_from_inconsistencies() {
         let results = ScanResults {
             target: "example.com:443".to_string(),
