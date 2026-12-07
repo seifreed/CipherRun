@@ -24,6 +24,15 @@ impl FallbackScsvTester<'_> {
 
         for (idx, addr) in addrs.iter().enumerate() {
             let ip_supports = self.test_scsv_on_ip(test_version, *addr).await?;
+            let outcome = if ip_supports.inconclusive {
+                "inconclusive"
+            } else if ip_supports.vulnerable {
+                "vulnerable"
+            } else if ip_supports.supported {
+                "protected"
+            } else {
+                "not_supported"
+            };
 
             tracing::debug!(
                 event_name = "tls_fallback_scsv.ip.completed",
@@ -31,15 +40,7 @@ impl FallbackScsvTester<'_> {
                 total = addrs.len(),
                 supported = ip_supports.supported,
                 inconclusive = ip_supports.inconclusive,
-                outcome = if ip_supports.inconclusive {
-                    "inconclusive"
-                } else if ip_supports.vulnerable {
-                    "vulnerable"
-                } else if ip_supports.supported {
-                    "protected"
-                } else {
-                    "not_supported"
-                },
+                outcome,
                 "TLS_FALLBACK_SCSV test completed for address"
             );
 
