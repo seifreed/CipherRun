@@ -122,7 +122,7 @@ impl WinshockTester {
 
         let (hostname, use_sni) =
             crate::utils::network::openssl_hostname_and_sni(&self.target.hostname, None);
-        crate::utils::task::spawn_blocking_with_current_span(
+        let task_result = crate::utils::task::spawn_blocking_with_current_span(
             move || -> Result<SchannelDetectionStatus> {
                 let mut builder = SslConnector::builder(SslMethod::tls())?;
                 // Certificate validity is irrelevant to which cipher a Schannel server
@@ -168,8 +168,8 @@ impl WinshockTester {
                 }
             },
         )
-        .await
-        .map_err(|e| crate::TlsError::Other(format!("Winshock blocking task failed: {}", e)))?
+        .await;
+        map_schannel_task_result(task_result)
     }
 
     /// Test with malformed handshake that triggers Winshock
@@ -239,6 +239,14 @@ impl WinshockTester {
     }
 }
 
+fn map_schannel_task_result(
+    result: std::result::Result<Result<SchannelDetectionStatus>, tokio::task::JoinError>,
+) -> Result<SchannelDetectionStatus> {
+    result.map_err(|error| {
+        crate::TlsError::Other(format!("Winshock blocking task failed: {}", error))
+    })?
+}
+
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
@@ -302,6 +310,17 @@ mod tests {
             Some("mail.example.test")
         );
         assert!(tester.starttls_server_mode);
+    }
+
+    #[tokio::test]
+    async fn cancelled_schannel_task_maps_to_a_domain_error() {
+        let task = tokio::spawn(async {});
+        task.abort();
+        let join_error = task.await.expect_err("aborted task should fail to join");
+
+        let error = map_schannel_task_result(Err(join_error))
+            .expect_err("join failure should become a domain error");
+        assert!(error.to_string().contains("Winshock blocking task failed"));
     }
 
     #[test]
