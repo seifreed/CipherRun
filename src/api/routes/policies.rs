@@ -19,7 +19,7 @@ use crate::api::{
     },
     state::AppState,
 };
-use crate::application::PolicySource as _;
+use crate::application::{PolicyEvaluatorPort, PolicySource as _, ScannerPort};
 use crate::policy::FilesystemPolicySource;
 use crate::policy::parser::PolicyLoader;
 use axum::{
@@ -233,6 +233,28 @@ pub async fn evaluate_policy(
     Extension(auth): Extension<AuthExtension>,
     Json(request): Json<PolicyEvaluationRequest>,
 ) -> Result<Json<PolicyEvaluationResponse>, ApiError> {
+    let scanner = crate::scanner::DefaultScannerPort;
+    let evaluator = crate::policy::evaluator::DefaultPolicyEvaluator;
+
+    evaluate_policy_with_services(
+        State(state),
+        Path(id),
+        Extension(auth),
+        Json(request),
+        &scanner,
+        &evaluator,
+    )
+    .await
+}
+
+async fn evaluate_policy_with_services(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Extension(auth): Extension<AuthExtension>,
+    Json(request): Json<PolicyEvaluationRequest>,
+    scanner: &dyn ScannerPort,
+    evaluator: &dyn PolicyEvaluatorPort,
+) -> Result<Json<PolicyEvaluationResponse>, ApiError> {
     let policy_dir = policy_dir_from_state(&state)?;
     let policy_path = existing_policy_path(policy_dir, &id)?;
     authorize_policy(&policy_path, &auth)?;
@@ -250,14 +272,13 @@ pub async fn evaluate_policy(
         .options
         .unwrap_or_else(crate::api::models::request::ScanOptions::full);
     let scan_request = scan_request_from_target_and_options(&request.target, &options)?;
-
     let (scan_results, policy_result) =
-        policy_adapter::run_policy_check_with_defaults(&policy, scan_request).await?;
+        policy_adapter::run_policy_check(scanner, evaluator, &policy, scan_request).await?;
 
     Ok(Json(present_policy_evaluation(
         id,
         policy.name,
-        scan_results.target.clone(),
+        scan_results.target,
         &policy_result,
     )))
 }
@@ -381,6 +402,54 @@ protocols:
             rules: rules.into(),
             enabled: true,
         }
+    }
+
+    struct SuccessfulPolicyScanner;
+
+    #[async_trait::async_trait]
+    impl crate::application::ports::ScannerPort for SuccessfulPolicyScanner {
+        async fn scan(
+            &self,
+            _request: crate::application::ScanRequest,
+        ) -> crate::Result<crate::scanner::ScanResults> {
+            Ok(crate::scanner::ScanResults {
+                target: "example.test:443".to_string(),
+                ..Default::default()
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn test_evaluate_policy_returns_presented_success_result() {
+        let (_dir, state) = policy_state();
+        let (_, Json(created)) = create_policy(
+            State(state.clone()),
+            test_auth(),
+            Json(policy_request("Test Policy", sample_policy_yaml())),
+        )
+        .await
+        .expect("policy should be created");
+        let evaluator = crate::policy::evaluator::DefaultPolicyEvaluator;
+        let Json(response) = evaluate_policy_with_services(
+            State(state),
+            Path(created.id.clone()),
+            test_auth(),
+            Json(PolicyEvaluationRequest {
+                target: "example.test:443".to_string(),
+                options: None,
+            }),
+            &SuccessfulPolicyScanner,
+            &evaluator,
+        )
+        .await
+        .expect("successful scan and evaluation should return a response");
+
+        assert_eq!(response.policy_id, created.id);
+        assert_eq!(response.policy_name, "Test Policy");
+        assert_eq!(response.target, "example.test:443");
+        assert!(!response.compliant);
+        assert_eq!(response.checks.len(), 1);
+        assert!(!response.scan_id.is_empty());
     }
 
     fn auth_for(principal_id: &str, permission: Permission) -> Extension<AuthExtension> {
