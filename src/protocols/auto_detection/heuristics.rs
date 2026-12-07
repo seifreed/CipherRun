@@ -43,9 +43,7 @@ pub(super) fn analyze_banner(banner: &[u8]) -> (ApplicationProtocol, f64) {
         return (ApplicationProtocol::ImapStartTls, 0.95);
     }
 
-    if lower.starts_with("220")
-        && (lower.contains("ftp") || lower.contains("filezilla") || lower.contains("proftpd"))
-    {
+    if lower.starts_with("220") && (lower.contains("ftp") || lower.contains("filezilla")) {
         return (ApplicationProtocol::FtpStartTls, 0.90);
     }
 
@@ -267,6 +265,12 @@ mod tests {
                 0.95,
             ),
             (
+                b"+OK Dovecot ready",
+                ApplicationProtocol::Pop3StartTls,
+                0.95,
+            ),
+            (b"+OK Cyrus ready", ApplicationProtocol::Pop3StartTls, 0.95),
+            (
                 b"* OK IMAP4rev1 ready",
                 ApplicationProtocol::ImapStartTls,
                 0.95,
@@ -275,6 +279,21 @@ mod tests {
                 b"220 ftp.example FTP server",
                 ApplicationProtocol::FtpStartTls,
                 0.90,
+            ),
+            (
+                b"220 FileZilla Server ready",
+                ApplicationProtocol::FtpStartTls,
+                0.90,
+            ),
+            (
+                b"220 ProFTPD server ready",
+                ApplicationProtocol::FtpStartTls,
+                0.90,
+            ),
+            (
+                b"220 unknown service ready",
+                ApplicationProtocol::Unknown,
+                0.0,
             ),
             (
                 b"<stream:stream jabber:server>",
@@ -291,6 +310,7 @@ mod tests {
             (b"+PONG", ApplicationProtocol::Redis, 0.85),
             (&mongo, ApplicationProtocol::MongoDB, 0.80),
             (&[0xff, 0x00], ApplicationProtocol::Unknown, 0.0),
+            (b"SSH-2.0-OpenSSH_9.6", ApplicationProtocol::Unknown, 0.0),
         ];
 
         for (banner, expected, confidence) in cases {
