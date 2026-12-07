@@ -810,6 +810,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cancel_scan_maps_queue_failures_to_safe_internal_errors() {
+        let queue = InMemoryJobQueue::new(1000);
+        let mut job = ScanJob::new("example.com:443".to_string(), ScanOptions::full(), None);
+        job.principal_id = "test-principal".to_string();
+        let id = job.id.clone();
+        queue.enqueue(job).await.unwrap();
+        let state = build_state_with_queue(Arc::new(FailingCancelJobQueue(queue)));
+
+        let error = cancel_scan(State(state), test_auth(), Path(id))
+            .await
+            .expect_err("queue cancellation errors should be mapped");
+
+        assert!(matches!(error, ApiError::Internal(_)));
+        assert!(!error.to_string().contains("secret backend failure"));
+    }
+
+    #[tokio::test]
     async fn cancel_scan_logs_safe_cancellation_event() {
         use tracing::instrument::WithSubscriber;
 
@@ -1214,6 +1231,47 @@ mod tests {
 
         async fn active_jobs_count(&self) -> crate::Result<usize> {
             panic!("active_jobs_count should not be called")
+        }
+    }
+
+    struct FailingCancelJobQueue(InMemoryJobQueue);
+
+    #[async_trait]
+    impl JobQueue for FailingCancelJobQueue {
+        async fn enqueue(&self, job: ScanJob) -> crate::Result<String> {
+            self.0.enqueue(job).await
+        }
+
+        async fn dequeue(&self) -> crate::Result<Option<ScanJob>> {
+            self.0.dequeue().await
+        }
+
+        async fn get_job(&self, id: &str) -> crate::Result<Option<ScanJob>> {
+            self.0.get_job(id).await
+        }
+
+        async fn update_job(&self, job: &ScanJob) -> crate::Result<()> {
+            self.0.update_job(job).await
+        }
+
+        async fn update_job_preserving_cancelled(&self, job: &ScanJob) -> crate::Result<bool> {
+            self.0.update_job_preserving_cancelled(job).await
+        }
+
+        async fn cancel_job(&self, _id: &str) -> crate::Result<bool> {
+            Err(crate::TlsError::Other("secret backend failure".to_string()))
+        }
+
+        async fn queue_length(&self) -> crate::Result<usize> {
+            self.0.queue_length().await
+        }
+
+        async fn list_jobs(&self) -> crate::Result<Vec<ScanJob>> {
+            self.0.list_jobs().await
+        }
+
+        async fn active_jobs_count(&self) -> crate::Result<usize> {
+            self.0.active_jobs_count().await
         }
     }
 

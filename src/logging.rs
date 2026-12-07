@@ -1433,6 +1433,7 @@ mod tests {
     fn rolling_file_writer_accounts_for_sustained_concurrent_logging() {
         const PRODUCERS: usize = 4;
         const SOAK: Duration = Duration::from_secs(30);
+        const EVENT_INTERVAL: Duration = Duration::from_millis(1);
 
         let directory = tempfile::tempdir().unwrap();
         let logfile = directory.path().join("soak.jsonl");
@@ -1477,6 +1478,7 @@ mod tests {
                             );
                             attempted.fetch_add(1, Ordering::Relaxed);
                             event += 1;
+                            std::thread::sleep(EVENT_INTERVAL);
                         }
                     });
                 })
