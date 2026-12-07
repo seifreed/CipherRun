@@ -484,6 +484,22 @@ fn rejects_incomplete_separate_mtls_files() {
 }
 
 #[test]
+fn accepts_complete_separate_mtls_files() {
+    let request = ScanRequest {
+        tls: ScanRequestTls {
+            client_key: Some("client.key".into()),
+            client_certs: Some("client.crt".into()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    request
+        .validate_common()
+        .expect("a matching client key and certificate chain should be valid");
+}
+
+#[test]
 fn rejects_conflicting_mtls_modes() {
     let request = ScanRequest {
         tls: ScanRequestTls {
