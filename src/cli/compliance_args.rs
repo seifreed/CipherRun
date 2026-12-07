@@ -177,6 +177,19 @@ mod tests {
     }
 
     #[test]
+    fn test_validate_accepts_omitted_severity_as_unfiltered() {
+        let args = ComplianceArgs {
+            format: "terminal".to_string(),
+            policy_format: "terminal".to_string(),
+            ..Default::default()
+        };
+
+        args.validate()
+            .expect("omitting the severity filter should be valid");
+        assert_eq!(args.minimum_severity().unwrap(), None);
+    }
+
+    #[test]
     fn test_minimum_severity_accepts_each_supported_level_case_insensitively() {
         for (value, expected) in [
             (" LOW ", Severity::Low),
@@ -206,6 +219,7 @@ mod tests {
             },
             ComplianceArgs {
                 format: "terminal".to_string(),
+                policy_format: "terminal".to_string(),
                 severity: Some("info".to_string()),
                 ..Default::default()
             },
