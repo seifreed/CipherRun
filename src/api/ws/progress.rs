@@ -19,6 +19,14 @@ pub struct WsState {
     pub ping_interval_seconds: u64,
 }
 
+fn log_send_task_failure(result: std::result::Result<(), tokio::task::JoinError>) {
+    if let Err(error) = result {
+        let error_code = if error.is_panic() { "panic" } else { "other" };
+        #[rustfmt::skip]
+        error!(event_name = "websocket.send_task.failed", error_type = "join_error", error_code, "WebSocket send task failed");
+    }
+}
+
 /// Handle WebSocket upgrade
 pub async fn handle_websocket(ws: WebSocketUpgrade, State(state): State<Arc<WsState>>) -> Response {
     let span = Span::current();
@@ -114,11 +122,7 @@ async fn websocket_handler(socket: WebSocket, state: Arc<WsState>) {
     // Wait for either task to complete
     tokio::select! {
         result = (&mut send_task) => {
-            if let Err(error) = result {
-                let error_code = if error.is_panic() { "panic" } else { "other" };
-                #[rustfmt::skip]
-                error!(event_name = "websocket.send_task.failed", error_type = "join_error", error_code, "WebSocket send task failed");
-            }
+            log_send_task_failure(result);
             recv_task.abort();
         }
         result = (&mut recv_task) => {
@@ -638,6 +642,31 @@ mod tests {
         let scan_error = wait_for_event(log_start, "websocket.scan.send_task.failed").await;
         assert_eq!(scan_error["fields"]["error_code"], "panic");
 
+        let _ = shutdown.send(());
+    }
+
+    #[tokio::test]
+    async fn successful_send_task_does_not_log_a_failure() {
+        let (tx, _) = broadcast::channel(8);
+        let state = Arc::new(WsState {
+            progress_tx: tx,
+            ping_interval_seconds: 30,
+        });
+        let (_, shutdown) = start_test_server(state).await;
+        let log_start = TEST_LOGS
+            .get()
+            .expect("test log output should be installed")
+            .lock()
+            .expect("test log buffer should remain available")
+            .len();
+
+        log_send_task_failure(Ok(()));
+
+        assert!(
+            events_since(log_start)
+                .iter()
+                .all(|event| event["fields"]["event_name"] != "websocket.send_task.failed")
+        );
         let _ = shutdown.send(());
     }
 
