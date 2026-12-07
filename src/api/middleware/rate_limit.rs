@@ -114,27 +114,7 @@ impl PerKeyRateLimiter {
             .limiter
             .clone();
 
-        // Update access index for LRU eviction (write lock, brief)
-        if let Ok(mut index) = self.access_index.write() {
-            // Remove previous index entry for this key to prevent unbounded growth
-            if let Some(ts) = old_timestamp
-                && ts != now
-            {
-                let should_remove_bucket = if let Some(keys) = index.get_mut(&ts) {
-                    keys.retain(|k| k != key);
-                    keys.is_empty()
-                } else {
-                    false
-                };
-                if should_remove_bucket {
-                    index.remove(&ts);
-                }
-            }
-            let keys = index.entry(now).or_default();
-            if !keys.iter().any(|k| k == key) {
-                keys.push(key.to_string());
-            }
-        }
+        self.record_access_index(key, old_timestamp, now);
 
         // Try to consume a token from the rate limiter
         // With StateInformationMiddleware, check() returns StateSnapshot on success
@@ -179,6 +159,30 @@ impl PerKeyRateLimiter {
                     retry_after,
                     reset_at,
                 }
+            }
+        }
+    }
+
+    fn record_access_index(&self, key: &str, old_timestamp: Option<Instant>, now: Instant) {
+        // Update access index for LRU eviction (write lock, brief)
+        if let Ok(mut index) = self.access_index.write() {
+            // Remove previous index entry for this key to prevent unbounded growth
+            if let Some(ts) = old_timestamp
+                && ts != now
+            {
+                let should_remove_bucket = if let Some(keys) = index.get_mut(&ts) {
+                    keys.retain(|k| k != key);
+                    keys.is_empty()
+                } else {
+                    false
+                };
+                if should_remove_bucket {
+                    index.remove(&ts);
+                }
+            }
+            let keys = index.entry(now).or_default();
+            if !keys.iter().any(|k| k == key) {
+                keys.push(key.to_string());
             }
         }
     }
@@ -866,6 +870,18 @@ mod tests {
             .count();
         assert_eq!(references, 1);
         assert!(!index.contains_key(&old_timestamp));
+    }
+
+    #[test]
+    fn same_timestamp_access_does_not_duplicate_lru_index_key() {
+        let limiter = PerKeyRateLimiter::new(10);
+        let now = Instant::now();
+
+        limiter.record_access_index("same-key", None, now);
+        limiter.record_access_index("same-key", Some(now), now);
+
+        let index = limiter.access_index.read().unwrap();
+        assert_eq!(index.get(&now).unwrap(), &vec!["same-key".to_string()]);
     }
 
     #[test]
