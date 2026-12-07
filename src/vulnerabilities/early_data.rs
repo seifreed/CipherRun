@@ -996,6 +996,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_max_early_data_size_marks_failed_resumption_inconclusive() {
+        crate::utils::insecure_tls::ensure_ring_provider();
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+        let cert_der = cert.cert.der().clone();
+        let key_der = rustls::pki_types::PrivateKeyDer::Pkcs8(
+            rustls::pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()),
+        );
+        let server_config = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert_der], key_der)
+            .unwrap();
+        let acceptor = TlsAcceptor::from(Arc::new(server_config));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            acceptor.accept(stream).await.unwrap();
+            let (stream, _) = listener.accept().await.unwrap();
+            drop(stream);
+        });
+        let target = localhost_target(addr.port());
+
+        let info = EarlyDataTester::new(&target)
+            .get_max_early_data_size()
+            .await
+            .expect("a failed session resumption should be classified, not propagated");
+
+        assert!(info.tls13_supported);
+        assert!(info.inconclusive);
+        assert!(info.max_early_data_size.is_none());
+    }
+
+    #[tokio::test]
     async fn test_max_early_data_size_stays_empty_when_tls13_rejects_early_data() {
         crate::utils::insecure_tls::ensure_ring_provider();
         let addr = spawn_tls13_server(0).await;
