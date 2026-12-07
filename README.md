@@ -1872,4 +1872,6 @@ Certificate parser validation now exercises malformed key-usage and extended-key
 
 Certificate-chain retrieval now has a loopback TLS test that sends 101 certificate entries and verifies the configured maximum of 100 is enforced. Key-usage mapping also uses an ordered field table; focused chain and extension tests pass. Global coverage will be recorded after the next full LLVM run.
 
+The oversized-chain test passes in the full locked workspace/all-features/all-targets LLVM run (4,803 main-crate tests, 11 ignored, plus enabled integration, workspace, and benchmark targets). `src/certificates/parser/parsing.rs` measures 277/285 lines; workspace coverage is 95.03% (55,755/58,674 lines), 90.73% (53,799/59,293 regions), and 95.14% (6,165/6,480 functions), with 2,919 lines uncovered. Project-wide 100% remains open.
+
 The full locked workspace/all-features/all-targets LLVM run passes after the EKU refactor and malformed-extension cases (4,802 main-crate tests, 11 ignored, plus enabled integration, workspace, and benchmark targets). `src/certificates/parser/parsing.rs` measures 267/285 lines; workspace coverage is 95.01% (55,745/58,674 lines), 90.73% (53,799/59,296 regions), and 95.14% (6,163/6,478 functions), with 2,929 lines uncovered. Project-wide 100% remains open.
