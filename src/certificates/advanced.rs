@@ -1216,6 +1216,32 @@ mod tests {
     }
 
     #[test]
+    fn capture_callback_ignores_a_poisoned_message_lock() {
+        let capture = HandshakeCapture::default();
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _messages = capture.messages.lock().unwrap();
+            panic!("poison the capture lock for this test");
+        }));
+
+        let byte = 0x16u8;
+        unsafe {
+            capture_tls_message(
+                0,
+                TLS_1_3_VERSION,
+                22,
+                (&byte as *const u8).cast::<c_void>(),
+                1,
+                std::ptr::null_mut(),
+                (&capture as *const HandshakeCapture)
+                    .cast_mut()
+                    .cast::<c_void>(),
+            );
+        }
+
+        assert!(capture.messages.is_poisoned());
+    }
+
+    #[test]
     fn delegated_credential_parser_rejects_invalid_lengths_and_fields() {
         let mut zero_valid_time = vec![0; 16];
         zero_valid_time[8] = 1;
