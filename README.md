@@ -1867,3 +1867,5 @@ The unknown signature-algorithm case now executes the parser's numeric OID fallb
 IPv4 and IPv6 QUIC probe tests pass in the full locked workspace/all-features/all-targets LLVM run (4,801 main-crate tests, 11 ignored, plus enabled integration, workspace, and benchmark targets). `src/protocols/tester/probing.rs` measures 375/420 lines; workspace coverage is 94.98% (55,737/58,682 lines), 90.71% (53,799/59,307 regions), and 95.14% (6,161/6,476 functions), with 2,945 lines uncovered. Project-wide 100% remains open.
 
 Certificate retrieval now has a focused test that connects to a local TCP listener, supplies invalid mTLS material, and verifies the connector configuration error is returned before the TLS handshake. The focused test and formatting pass; global coverage will be measured in the next full run.
+
+Certificate parser validation now exercises malformed key-usage and extended-key-usage extensions. EKU mapping uses a single ordered field table, preserving output order and avoiding seven duplicated branches; parser tests and formatting pass. Global coverage will be recorded after the next full LLVM run.

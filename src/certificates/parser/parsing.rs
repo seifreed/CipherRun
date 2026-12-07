@@ -346,27 +346,19 @@ impl CertificateParser {
                     // boolean fields; only genuinely unrecognized OIDs land in `other`.
                     // Reading the booleans is therefore the only reliable way to report
                     // Code Signing / Email Protection / Time Stamping / OCSP Signing.
-                    if eku.any {
-                        extended_key_usage.push("Any".to_string());
-                    }
-                    if eku.server_auth {
-                        extended_key_usage.push("Server Authentication".to_string());
-                    }
-                    if eku.client_auth {
-                        extended_key_usage.push("Client Authentication".to_string());
-                    }
-                    if eku.code_signing {
-                        extended_key_usage.push("Code Signing".to_string());
-                    }
-                    if eku.email_protection {
-                        extended_key_usage.push("Email Protection".to_string());
-                    }
-                    if eku.time_stamping {
-                        extended_key_usage.push("Time Stamping".to_string());
-                    }
-                    if eku.ocsp_signing {
-                        extended_key_usage.push("OCSP Signing".to_string());
-                    }
+                    extended_key_usage.extend(
+                        [
+                            (eku.any, "Any"),
+                            (eku.server_auth, "Server Authentication"),
+                            (eku.client_auth, "Client Authentication"),
+                            (eku.code_signing, "Code Signing"),
+                            (eku.email_protection, "Email Protection"),
+                            (eku.time_stamping, "Time Stamping"),
+                            (eku.ocsp_signing, "OCSP Signing"),
+                        ]
+                        .into_iter()
+                        .filter_map(|(enabled, usage)| enabled.then(|| usage.to_string())),
+                    );
                     for oid in eku.other.iter() {
                         extended_key_usage.push(format!("Unknown ({})", oid));
                     }
@@ -1143,6 +1135,16 @@ mod tests {
                 "2.5.29.17",
                 b"\x30\x07\x87\x05\x01\x02\x03\x04\x05".as_slice(),
                 "Invalid subject alternative name extension",
+            ),
+            (
+                "2.5.29.15",
+                b"\x05\x00".as_slice(),
+                "Invalid key usage extension",
+            ),
+            (
+                "2.5.29.37",
+                b"\x05\x00".as_slice(),
+                "Invalid extended key usage extension",
             ),
             (
                 "2.5.29.32",
