@@ -141,6 +141,17 @@ mod tests {
         IntoleranceTester::new(example_com_target())
     }
 
+    fn ip_literal_tester() -> IntoleranceTester {
+        IntoleranceTester::new(
+            Target::with_ips(
+                "127.0.0.1".to_string(),
+                443,
+                vec!["127.0.0.1".parse().expect("valid IP")],
+            )
+            .expect("IP target should build"),
+        )
+    }
+
     #[test]
     fn test_load_common_primes() {
         let primes =
@@ -260,6 +271,48 @@ mod tests {
             .collect();
 
         assert!(types.contains(&0x0015));
+    }
+
+    #[test]
+    fn test_client_hello_sni_and_large_padding_paths() {
+        let tester = ip_literal_tester();
+        let extended = tester
+            .build_extended_client_hello()
+            .expect("ClientHello should build");
+        assert!(
+            parse_client_hello_extensions(&extended)
+                .iter()
+                .all(|(extension, _)| *extension != EXTENSION_SERVER_NAME)
+        );
+        let long_without_sni = tester
+            .build_long_client_hello()
+            .expect("IP target ClientHello should build");
+        assert!(
+            parse_client_hello_extensions(&long_without_sni)
+                .iter()
+                .all(|(extension, _)| *extension != EXTENSION_SERVER_NAME)
+        );
+
+        let long = example_tester()
+            .with_sni(Some("a".repeat(300)))
+            .build_long_client_hello()
+            .expect("long ClientHello should build");
+        let padding = parse_client_hello_extensions(&long)
+            .into_iter()
+            .find(|(extension, _)| *extension == 0x0015)
+            .expect("padding extension should exist");
+        assert_eq!(padding.1.len(), 100);
+    }
+
+    #[test]
+    fn test_sni_extension_rejects_nested_length_overflow() {
+        for hostname_len in [65_531, 65_533] {
+            let mut extension = bytes::BytesMut::new();
+            let error = example_tester()
+                .add_sni_extension(&mut extension, &"a".repeat(hostname_len))
+                .expect_err("nested SNI lengths must fit in 16 bits");
+            assert!(error.to_string().contains("SNI"));
+        }
     }
 
     #[test]

@@ -136,18 +136,12 @@ impl IntoleranceTester {
         let total_length = result.len() - length_pos - 2;
         let hs_length = result.len() - hs_length_pos - 3;
 
-        if let Some(len_bytes) = result.get_mut(length_pos..length_pos + 2) {
-            len_bytes.copy_from_slice(
-                &crate::protocols::tls_vector::u16_len(total_length, "TLS record")?.to_be_bytes(),
-            );
-        }
-
-        if let Some(len_bytes) = result.get_mut(hs_length_pos..hs_length_pos + 3) {
-            len_bytes.copy_from_slice(&crate::protocols::tls_vector::u24_len(
-                hs_length,
-                "handshake",
-            )?);
-        }
+        result[length_pos..length_pos + 2].copy_from_slice(
+            &crate::protocols::tls_vector::u16_len(total_length, "TLS record")?.to_be_bytes(),
+        );
+        result[hs_length_pos..hs_length_pos + 3].copy_from_slice(
+            &crate::protocols::tls_vector::u24_len(hs_length, "handshake")?,
+        );
 
         Ok(result)
     }
@@ -176,9 +170,7 @@ impl IntoleranceTester {
         let curves = vec![0x0017, 0x0018, 0x0019];
         let curves_len =
             crate::protocols::tls_vector::u16_byte_len(curves.len(), "supported groups")?;
-        buf.put_u16(curves_len.checked_add(2).ok_or_else(|| {
-            TlsError::Other("supported groups extension exceeds maximum length".to_string())
-        })?);
+        buf.put_u16(curves_len + 2);
         buf.put_u16(curves_len);
         for curve in curves {
             buf.put_u16(curve);
@@ -205,9 +197,7 @@ impl IntoleranceTester {
 
         let algorithms_len =
             crate::protocols::tls_vector::u16_byte_len(algorithms.len(), "signature algorithms")?;
-        buf.put_u16(algorithms_len.checked_add(2).ok_or_else(|| {
-            TlsError::Other("signature algorithms extension exceeds maximum length".to_string())
-        })?);
+        buf.put_u16(algorithms_len + 2);
         buf.put_u16(algorithms_len);
         for (hash, sig) in algorithms {
             buf.put_u8(hash);
