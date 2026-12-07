@@ -715,6 +715,15 @@ mod tests {
         assert!(error.to_string().contains("CT log URL missing host"));
     }
 
+    #[tokio::test]
+    async fn test_ct_log_url_resolves_publicly_rejects_malformed_url() {
+        let error = ct_log_url_resolves_publicly("")
+            .await
+            .expect_err("a malformed CT source URL must be rejected before DNS resolution");
+
+        assert!(!error.to_string().contains("Failed to resolve CT log host"));
+    }
+
     #[test]
     fn resolved_addresses_must_be_nonempty_and_public() {
         use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
