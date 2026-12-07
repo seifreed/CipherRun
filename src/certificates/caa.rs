@@ -80,15 +80,16 @@ impl CaaChecker {
             self.analyze_caa_records(&mut result);
         }
 
+        let outcome = if result.has_caa_records {
+            "records_found"
+        } else {
+            "no_records"
+        };
         tracing::debug!(
             event_name = "certificate.caa.check.completed",
             duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
             record_count = result.records.len(),
-            outcome = if result.has_caa_records {
-                "records_found"
-            } else {
-                "no_records"
-            },
+            outcome,
             "CAA check completed"
         );
         Ok(result)
