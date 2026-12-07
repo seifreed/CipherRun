@@ -16,35 +16,36 @@ pub(super) async fn read_complete_sslv2_record<R: AsyncRead + Unpin>(
 ) -> std::io::Result<usize> {
     let mut total = 0;
     while total < buffer.len() {
-        match timeout(Duration::from_secs(3), stream.read(&mut buffer[total..])).await {
-            Ok(Ok(0)) => break,
-            Ok(Ok(n)) => {
-                total += n;
-                if total >= 2 {
-                    let Some((header_len, _record_len, record_total)) =
-                        sslv2::record_shape(&buffer[..total])
-                    else {
-                        continue;
-                    };
-                    if total < header_len {
-                        continue;
-                    }
-                    if record_total > buffer.len() {
-                        return Err(std::io::Error::new(
-                            ErrorKind::InvalidData,
-                            "DROWN SSLv2 response length exceeds buffer",
-                        ));
-                    }
-                    if total >= record_total {
-                        break;
-                    }
-                }
+        let bytes_read =
+            match timeout(Duration::from_secs(3), stream.read(&mut buffer[total..])).await {
+                Ok(Ok(0)) => break,
+                Ok(Ok(n)) => n,
+                Ok(Err(err)) if total == 0 && is_empty_read_timeout(err.kind()) => return Ok(0),
+                Ok(Err(err)) if total > 0 && is_partial_read_end(err.kind()) => break,
+                Ok(Err(err)) => return Err(err),
+                Err(_) if total > 0 => break,
+                Err(_) => return Ok(0),
+            };
+
+        total += bytes_read;
+        if total >= 2 {
+            let Some((header_len, _record_len, record_total)) =
+                sslv2::record_shape(&buffer[..total])
+            else {
+                continue;
+            };
+            if total < header_len {
+                continue;
             }
-            Ok(Err(err)) if total == 0 && is_empty_read_timeout(err.kind()) => return Ok(0),
-            Ok(Err(err)) if total > 0 && is_partial_read_end(err.kind()) => break,
-            Ok(Err(err)) => return Err(err),
-            Err(_) if total > 0 => break,
-            Err(_) => return Ok(0),
+            if record_total > buffer.len() {
+                return Err(std::io::Error::new(
+                    ErrorKind::InvalidData,
+                    "DROWN SSLv2 response length exceeds buffer",
+                ));
+            }
+            if total >= record_total {
+                break;
+            }
         }
     }
 
