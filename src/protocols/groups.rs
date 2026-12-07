@@ -437,6 +437,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn group_probe_skips_addresses_that_refuse_tcp_connections() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("loopback listener should bind");
+        let address = listener
+            .local_addr()
+            .expect("listener address should exist");
+        drop(listener);
+
+        let target = Target::with_ips(
+            "example.com".to_string(),
+            address.port(),
+            vec![address.ip()],
+        )
+        .expect("loopback target should be valid");
+
+        assert_eq!(
+            GroupTester::new(target).probe_group("P-256").await,
+            GroupProbeOutcome::Inconclusive
+        );
+    }
+
+    #[tokio::test]
     async fn group_probe_skips_the_probe_when_starttls_negotiation_fails() {
         let address = crate::vulnerabilities::test_support::spawn_dummy_server(1).await;
         let target = Target::with_ips(
