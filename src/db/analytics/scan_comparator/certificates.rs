@@ -423,6 +423,67 @@ mod tests {
         assert!(error.to_string().contains("Failed to fetch certificate"));
     }
 
+    #[tokio::test]
+    async fn sqlite_comparison_maps_invalid_certificate_id_type() {
+        let db = setup_db("scan-comparator-invalid-certificate-id").await;
+        let DatabasePool::Sqlite(pool) = db.pool() else {
+            panic!("test database should use SQLite");
+        };
+        sqlx::query("DROP TABLE scan_certificates")
+            .execute(pool)
+            .await
+            .expect("certificate links table should be dropped");
+        sqlx::query("DROP TABLE certificates")
+            .execute(pool)
+            .await
+            .expect("certificate table should be dropped");
+        sqlx::query(
+            "CREATE TABLE certificates (
+                cert_id BLOB, fingerprint_sha256 TEXT, subject TEXT, issuer TEXT,
+                serial_number TEXT, not_before TEXT, not_after TEXT,
+                signature_algorithm TEXT, public_key_algorithm TEXT,
+                public_key_size INTEGER, san_domains TEXT, is_ca INTEGER,
+                key_usage TEXT, extended_key_usage TEXT, der_bytes BLOB, created_at TEXT
+            )",
+        )
+        .execute(pool)
+        .await
+        .expect("corrupt certificate schema should be created");
+        sqlx::query(
+            "CREATE TABLE scan_certificates (
+                scan_id INTEGER, cert_id BLOB, chain_position INTEGER
+            )",
+        )
+        .execute(pool)
+        .await
+        .expect("corrupt certificate link schema should be created");
+        sqlx::query(
+            "INSERT INTO certificates VALUES (
+                X'01', 'fingerprint', 'subject', 'issuer', NULL,
+                '2024-01-01T00:00:00Z', '2025-01-01T00:00:00Z',
+                NULL, NULL, 2048, '[]', 0, '[]', '[]', NULL,
+                '2024-01-01T00:00:00Z'
+            )",
+        )
+        .execute(pool)
+        .await
+        .expect("malformed certificate row should be inserted");
+        sqlx::query("INSERT INTO scan_certificates VALUES (1, X'01', 0)")
+            .execute(pool)
+            .await
+            .expect("malformed certificate should be linked to a scan");
+
+        let error = ScanComparator::new(db)
+            .compare_certificates(1, 2)
+            .await
+            .expect_err("BLOB certificate IDs cannot be decoded as integers");
+        assert!(
+            error
+                .to_string()
+                .contains("Invalid certificate field cert_id")
+        );
+    }
+
     #[cfg(feature = "db-postgres")]
     #[tokio::test]
     async fn postgres_comparison_reads_leaf_certificates_and_maps_query_errors() {
