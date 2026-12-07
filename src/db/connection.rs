@@ -1567,6 +1567,43 @@ mod tests {
                 .contains("Invalid owned top domain name")
         );
 
+        sqlx::query("DROP TABLE scans")
+            .execute(&pool)
+            .await
+            .expect("test scans table should be replaced for timestamp validation");
+        sqlx::query(
+            "CREATE TABLE scans (target_hostname TEXT, scan_timestamp TIMESTAMPTZ, principal_id TEXT, tenant_id TEXT)",
+        )
+        .execute(&pool)
+        .await
+        .expect("timestamp validation scans table should be created");
+        sqlx::query(
+            "INSERT INTO scans (target_hostname, scan_timestamp, principal_id, tenant_id) VALUES ('infinite-time.example', 'infinity', 'alice', 'tenant-a')",
+        )
+        .execute(&pool)
+        .await
+        .expect("infinite PostgreSQL timestamps should insert");
+        let global_timestamp_error = database
+            .get_top_domains(10)
+            .await
+            .expect_err("infinite aggregate timestamps must not decode as concrete timestamps");
+        assert!(
+            global_timestamp_error
+                .to_string()
+                .contains("Invalid top domain field last_scan")
+        );
+        let owned_timestamp_error = database
+            .get_top_domains_for_owner(10, "alice", Some("tenant-a"))
+            .await
+            .expect_err(
+                "infinite owned aggregate timestamps must not decode as concrete timestamps",
+            );
+        assert!(
+            owned_timestamp_error
+                .to_string()
+                .contains("Invalid owned top domain timestamp")
+        );
+
         database
             .execute(
                 "SELECT $1::BIGINT, $2::INTEGER, $3::SMALLINT, $4::TEXT, $5::BOOLEAN, $6::INTEGER, $7::INTEGER, $8::TEXT, $9::TEXT, $10::BYTEA, $11::BYTEA, $12::TIMESTAMPTZ",
