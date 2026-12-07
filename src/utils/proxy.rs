@@ -522,6 +522,106 @@ mod tests {
     }
 
     #[test]
+    fn test_parse_proxy_rejects_hostless_authority_with_port() {
+        let error = ProxyConfig::parse(":8080").expect_err("proxy host is required");
+        assert!(error.to_string().contains("Target host cannot be empty"));
+    }
+
+    #[test]
+    fn test_proxy_url_without_credentials() {
+        let proxy = ProxyConfig::parse("proxy.example.com:3128").expect("proxy should parse");
+        assert_eq!(proxy.url(), "http://proxy.example.com:3128");
+
+        let username_only = ProxyConfig::parse("user@proxy.example.com:3128")
+            .expect("username-only proxy should parse");
+        assert_eq!(username_only.url(), "http://user@proxy.example.com:3128");
+    }
+
+    #[tokio::test]
+    async fn test_read_proxy_line_rejects_invalid_and_incomplete_lines() {
+        let mut invalid_utf8 = BufReader::new(&b"\xff\n"[..]);
+        let error = read_proxy_line(&mut invalid_utf8, &mut String::new())
+            .await
+            .expect_err("proxy line must be UTF-8");
+        assert!(error.to_string().contains("not valid UTF-8"));
+
+        let mut closed = BufReader::new(&b""[..]);
+        let error = read_proxy_line(&mut closed, &mut String::new())
+            .await
+            .expect_err("closed proxy must fail");
+        assert!(error.to_string().contains("closed connection"));
+
+        let mut unterminated = BufReader::new(&b"HTTP/1.1 200 OK"[..]);
+        let error = read_proxy_line(&mut unterminated, &mut String::new())
+            .await
+            .expect_err("proxy lines must end with newline");
+        assert!(error.to_string().contains("ended before newline"));
+
+        let oversized_line = vec![b'a'; 8193];
+        let mut oversized = BufReader::new(oversized_line.as_slice());
+        let error = read_proxy_line(&mut oversized, &mut String::new())
+            .await
+            .expect_err("proxy line length is bounded");
+        assert!(error.to_string().contains("line too long"));
+    }
+
+    #[tokio::test]
+    async fn test_connect_proxy_rejects_malformed_and_non_success_status_lines() {
+        for (response, expected) in [
+            ("HTTP/1.1\r\n", "missing status code"),
+            ("HTTP/1.1 nope\r\n", "invalid status code"),
+            ("HTTP/1.1 403 Forbidden\r\n", "Proxy CONNECT failed"),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("loopback proxy should bind");
+            let address = listener.local_addr().expect("bound address should exist");
+            let response = response.to_string();
+            let server = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.expect("client should connect");
+                let _ = stream.write_all(response.as_bytes()).await;
+            });
+            let proxy = ProxyConfig {
+                host: address.ip().to_string(),
+                port: address.port(),
+                username: None,
+                password: None,
+            };
+
+            let error = connect_via_proxy(&proxy, "example.com", 443, Duration::from_secs(1))
+                .await
+                .expect_err("malformed or rejected status must fail");
+            assert!(error.to_string().contains(expected), "{error}");
+            server.await.expect("loopback proxy should finish");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_connect_to_any_socket_addr_rejects_empty_and_refused_addresses() {
+        let error = connect_to_any_socket_addr(&[], Duration::from_secs(1))
+            .await
+            .expect_err("empty address list must fail");
+        assert!(error.to_string().contains("No IP addresses"));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("loopback listener should bind");
+        let address = listener.local_addr().expect("bound address should exist");
+        drop(listener);
+        let error = connect_to_any_socket_addr(&[address], Duration::from_secs(1))
+            .await
+            .expect_err("refused proxy connection must fail");
+        assert!(error.to_string().contains("Failed to connect to proxy"));
+    }
+
+    #[test]
+    fn test_build_connect_request_normalizes_bracketed_ipv6() {
+        let request = build_connect_request("[2001:db8::1]", 443, &None, &None);
+        assert!(request.contains("CONNECT [2001:db8::1]:443"));
+        assert!(request.contains("Host: [2001:db8::1]:443"));
+    }
+
+    #[test]
     fn test_parse_proxy_username_only() {
         let proxy =
             ProxyConfig::parse("user@proxy.local:8080").expect("test assertion should succeed");
