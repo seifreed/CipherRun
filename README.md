@@ -1869,3 +1869,5 @@ IPv4 and IPv6 QUIC probe tests pass in the full locked workspace/all-features/al
 Certificate retrieval now has a focused test that connects to a local TCP listener, supplies invalid mTLS material, and verifies the connector configuration error is returned before the TLS handshake. The focused test and formatting pass; global coverage will be measured in the next full run.
 
 Certificate parser validation now exercises malformed key-usage and extended-key-usage extensions. EKU mapping uses a single ordered field table, preserving output order and avoiding seven duplicated branches; parser tests and formatting pass. Global coverage will be recorded after the next full LLVM run.
+
+The full locked workspace/all-features/all-targets LLVM run passes after the EKU refactor and malformed-extension cases (4,802 main-crate tests, 11 ignored, plus enabled integration, workspace, and benchmark targets). `src/certificates/parser/parsing.rs` measures 267/285 lines; workspace coverage is 95.01% (55,745/58,674 lines), 90.73% (53,799/59,296 regions), and 95.14% (6,163/6,478 functions), with 2,929 lines uncovered. Project-wide 100% remains open.
