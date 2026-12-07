@@ -67,11 +67,15 @@ fn classify_cbc_handshake_error_string(error: &str) -> CbcSupportStatus {
     }
 }
 
-fn cbc_protocol_bounds_are_supported(
-    minimum_supported: bool,
-    set_maximum: impl FnOnce() -> bool,
-) -> bool {
-    minimum_supported && set_maximum()
+fn probe_with_cbc_protocol_bounds(
+    bounds_supported: bool,
+    probe: impl FnOnce() -> Result<CbcSupportStatus>,
+) -> Result<CbcSupportStatus> {
+    if bounds_supported {
+        probe()
+    } else {
+        Ok(CbcSupportStatus::Inconclusive)
+    }
 }
 
 fn map_cbc_probe_task<T>(result: std::result::Result<T, tokio::task::JoinError>) -> Result<T> {
@@ -220,32 +224,28 @@ impl<'a> PaddingOracle2016Tester<'a> {
                 builder.set_cipher_list(aes_cbc_ciphers)?;
 
                 // Try TLS 1.0, 1.1, 1.2 (CVE affects these versions)
-                if !cbc_protocol_bounds_are_supported(
-                    builder
-                        .set_min_proto_version(Some(SslVersion::TLS1))
-                        .is_ok(),
-                    || {
-                        builder
-                            .set_max_proto_version(Some(SslVersion::TLS1_2))
-                            .is_ok()
-                    },
-                ) {
-                    return Ok(CbcSupportStatus::Inconclusive);
-                }
+                let bounds_supported = builder
+                    .set_min_proto_version(Some(SslVersion::TLS1))
+                    .is_ok()
+                    && builder
+                        .set_max_proto_version(Some(SslVersion::TLS1_2))
+                        .is_ok();
 
-                let connector = builder.build();
+                probe_with_cbc_protocol_bounds(bounds_supported, || {
+                    let connector = builder.build();
 
-                match connector
-                    .configure()?
-                    .use_server_name_indication(use_sni)
-                    .connect(&hostname, std_stream)
-                {
-                    Ok(_ssl_stream) => {
-                        // Successfully connected with AES-CBC cipher
-                        Ok(CbcSupportStatus::Supported)
+                    match connector
+                        .configure()?
+                        .use_server_name_indication(use_sni)
+                        .connect(&hostname, std_stream)
+                    {
+                        Ok(_ssl_stream) => {
+                            // Successfully connected with AES-CBC cipher
+                            Ok(CbcSupportStatus::Supported)
+                        }
+                        Err(error) => Ok(classify_cbc_handshake_error(error)),
                     }
-                    Err(e) => Ok(classify_cbc_handshake_error(e)),
-                }
+                })
             },
         )
         .await;
@@ -335,15 +335,22 @@ mod tests {
     fn test_cbc_protocol_bounds_treat_each_openssl_failure_as_inconclusive() {
         use std::cell::Cell;
 
-        let maximum_called = Cell::new(false);
-        assert!(!cbc_protocol_bounds_are_supported(false, || {
-            maximum_called.set(true);
-            true
-        },));
-        assert!(!maximum_called.get(), "minimum failure should stop setup");
+        let probe_called = Cell::new(false);
+        assert_eq!(
+            probe_with_cbc_protocol_bounds(false, || {
+                probe_called.set(true);
+                Ok(CbcSupportStatus::Supported)
+            })
+            .expect("unsupported protocol bounds should be inconclusive"),
+            CbcSupportStatus::Inconclusive
+        );
+        assert!(!probe_called.get(), "unsupported bounds must skip probing");
 
-        assert!(!cbc_protocol_bounds_are_supported(true, || false));
-        assert!(cbc_protocol_bounds_are_supported(true, || true));
+        assert_eq!(
+            probe_with_cbc_protocol_bounds(true, || Ok(CbcSupportStatus::Supported))
+                .expect("supported protocol bounds should run the probe"),
+            CbcSupportStatus::Supported
+        );
     }
 
     #[tokio::test]
