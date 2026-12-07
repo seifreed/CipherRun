@@ -625,6 +625,68 @@ mod tests {
         .expect("scanner should build")
     }
 
+    #[test]
+    fn scanner_construction_propagates_both_mtls_file_configuration_errors() {
+        let directory = tempfile::tempdir().expect("mTLS fixture directory should be created");
+        let cert_path = directory.path().join("client.crt");
+        let key_path = directory.path().join("client.key");
+        std::fs::write(&cert_path, b"invalid certificate PEM")
+            .expect("certificate fixture should be written");
+        std::fs::write(&key_path, b"invalid private key PEM")
+            .expect("key fixture should be written");
+
+        let separate_files_error = match Scanner::new(ScanRequest {
+            target: Some("example.com:443".to_string()),
+            scan: crate::application::scan_request::ScanRequestScan {
+                scope: crate::application::scan_request::ScanRequestScope {
+                    full: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            tls: crate::application::scan_request::ScanRequestTls {
+                client_certs: Some(cert_path),
+                client_key: Some(key_path),
+                ..Default::default()
+            },
+            ..Default::default()
+        }) {
+            Ok(_) => panic!("invalid separate mTLS files must be rejected"),
+            Err(error) => error,
+        };
+        assert!(
+            separate_files_error
+                .to_string()
+                .contains("No certificates found in certificate file"),
+            "{separate_files_error:?}"
+        );
+
+        let bundle_path = directory.path().join("client.pem");
+        let bundle_error = match Scanner::new(ScanRequest {
+            target: Some("example.com:443".to_string()),
+            scan: crate::application::scan_request::ScanRequestScan {
+                scope: crate::application::scan_request::ScanRequestScope {
+                    full: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            tls: crate::application::scan_request::ScanRequestTls {
+                mtls_cert: Some(bundle_path),
+                ..Default::default()
+            },
+            ..Default::default()
+        }) {
+            Ok(_) => panic!("a missing mTLS bundle must be rejected"),
+            Err(error) => error,
+        };
+        assert!(
+            bundle_error
+                .to_string()
+                .contains("Failed to open mTLS PEM file")
+        );
+    }
+
     fn dns_response(query: &[u8]) -> Vec<u8> {
         let mut question_end = 12;
         loop {
