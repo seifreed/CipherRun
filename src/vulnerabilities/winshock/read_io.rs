@@ -9,10 +9,7 @@ pub(super) async fn complete_tls_record<R: AsyncRead + Unpin>(
     timeout_duration: Duration,
 ) -> std::io::Result<usize> {
     let mut total = 0usize;
-    loop {
-        if total >= buffer.len() {
-            break;
-        }
+    while total < buffer.len() {
         let n = match timeout(timeout_duration, stream.read(&mut buffer[total..])).await {
             Ok(Ok(n)) => n,
             Ok(Err(err)) => return Err(err),
