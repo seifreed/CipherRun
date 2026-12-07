@@ -1439,6 +1439,44 @@ enable_swagger = true
     }
 
     #[tokio::test]
+    async fn runtime_store_rejects_rotation_and_revocation_for_unknown_keys() {
+        let store = ApiCredentialStore::new(&ApiConfig::default());
+        let initial_credentials: Vec<_> = store
+            .list()
+            .await
+            .into_iter()
+            .map(|credential| (credential.key_id, credential.secret_hash, credential.active))
+            .collect();
+
+        let rotate_error = store
+            .rotate("missing-key", "replacement-secret", None)
+            .await
+            .expect_err("unknown credentials must not be rotated");
+        assert!(
+            rotate_error
+                .to_string()
+                .contains("unknown credential key_id")
+        );
+
+        let revoke_error = store
+            .revoke("missing-key")
+            .await
+            .expect_err("unknown credentials must not be revoked");
+        assert!(
+            revoke_error
+                .to_string()
+                .contains("unknown credential key_id")
+        );
+        let credentials_after_errors: Vec<_> = store
+            .list()
+            .await
+            .into_iter()
+            .map(|credential| (credential.key_id, credential.secret_hash, credential.active))
+            .collect();
+        assert_eq!(credentials_after_errors, initial_credentials);
+    }
+
+    #[tokio::test]
     async fn runtime_store_rolls_back_rejected_and_unpersisted_credential_changes() {
         let dir = tempfile::tempdir().expect("tempdir should be created");
         let missing_path = dir.path().join("missing").join("api.toml");
