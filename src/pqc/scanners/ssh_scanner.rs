@@ -182,6 +182,14 @@ mod tests {
     }
 
     #[test]
+    fn test_ssh_scan_rejects_non_utf8_config() {
+        let mut f = tempfile::NamedTempFile::new().expect("create temp file");
+        f.write_all(&[0xff]).expect("write invalid UTF-8");
+
+        assert!(SshScanner::scan(f.path()).is_err());
+    }
+
+    #[test]
     fn test_ssh_ed25519_hostkey_is_quantum_vulnerable() {
         // PQC kex but a classical Ed25519 host key: the host key must still be
         // counted vulnerable (Shor breaks Ed25519), so the config is not 100/100.
