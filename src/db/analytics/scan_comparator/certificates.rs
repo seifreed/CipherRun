@@ -376,6 +376,7 @@ mod tests {
             ("signature_algorithm", "X'00'"),
             ("public_key_algorithm", "X'00'"),
             ("public_key_size", "X'00'"),
+            ("der_bytes", "1"),
         ]
         .into_iter()
         .enumerate()
@@ -402,6 +403,24 @@ mod tests {
                 "unexpected error for {field}: {error}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn sqlite_comparison_maps_certificate_query_errors() {
+        let db = setup_db("scan-comparator-certificate-query-error").await;
+        let DatabasePool::Sqlite(pool) = db.pool() else {
+            panic!("test database should use SQLite");
+        };
+        sqlx::query("DROP TABLE certificates")
+            .execute(pool)
+            .await
+            .expect("certificate table should be dropped for query-error test");
+
+        let error = ScanComparator::new(db)
+            .compare_certificates(1, 2)
+            .await
+            .expect_err("query against the missing table should fail");
+        assert!(error.to_string().contains("Failed to fetch certificate"));
     }
 
     #[cfg(feature = "db-postgres")]
