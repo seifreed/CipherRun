@@ -322,6 +322,14 @@ mod tests {
     }
 
     async fn spawn_heartbleed_probe_server(response_size: usize) -> u16 {
+        spawn_heartbleed_probe_server_with(Some(heartbeat_response(response_size)), Duration::ZERO)
+            .await
+    }
+
+    async fn spawn_heartbleed_probe_server_with(
+        heartbeat_response: Option<Vec<u8>>,
+        response_delay: Duration,
+    ) -> u16 {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
 
@@ -332,8 +340,10 @@ mod tests {
                 let _ = socket.write_all(&server_hello_with_heartbeat()).await;
                 let _ = socket.read(&mut buffer).await;
 
-                let response = heartbeat_response(response_size);
-                let _ = socket.write_all(&response).await;
+                tokio::time::sleep(response_delay).await;
+                if let Some(response) = heartbeat_response {
+                    let _ = socket.write_all(&response).await;
+                }
             }
         });
 
@@ -410,6 +420,71 @@ mod tests {
                 .details
                 .contains("unexpected TLS response while probing heartbeat extension")
         );
+    }
+
+    #[tokio::test]
+    async fn test_heartbleed_protocol_rejects_target_without_addresses() {
+        let target = Target {
+            hostname: "example.test".to_string(),
+            port: 443,
+            ip_addresses: Vec::new(),
+        };
+
+        let error = HeartbleedTester::new(&target)
+            .test_protocol(Protocol::TLS12)
+            .await
+            .expect_err("protocol probe requires a resolved socket address");
+
+        assert!(matches!(error, crate::TlsError::NoSocketAddresses));
+    }
+
+    #[tokio::test]
+    async fn test_heartbleed_reports_serverhello_timeout() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buffer = [0u8; 4096];
+            let _ = socket.read(&mut buffer).await;
+        });
+        let target = localhost_target(port);
+
+        let result = short_timeout_tester(&target, false)
+            .test_protocol(Protocol::TLS12)
+            .await
+            .unwrap();
+
+        assert!(!result.tested);
+        assert!(result.details.contains("ServerHello timeout"));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_heartbleed_distinguishes_missing_and_malformed_heartbeat_extensions() {
+        for (extensions, expected, tested) in [
+            (&[][..], "Heartbeat extension not supported", true),
+            (&[0x00, 0x0f, 0x00][..], "malformed ServerHello", false),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let response = server_hello_with_extensions(extensions);
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut client_hello = [0u8; 4096];
+                let _ = socket.read(&mut client_hello).await;
+                let _ = socket.write_all(&response).await;
+            });
+            let target = localhost_target(port);
+
+            let result = short_timeout_tester(&target, false)
+                .test_protocol(Protocol::TLS12)
+                .await
+                .unwrap();
+
+            assert_eq!(result.tested, tested);
+            assert!(result.details.contains(expected), "{result:?}");
+            server.await.unwrap();
+        }
     }
 
     #[tokio::test]
@@ -756,5 +831,18 @@ mod tests {
         let result = tester.send_malicious_heartbeat(&mut stream).await.unwrap();
         assert!(!result.vulnerable);
         assert!(!result.tested);
+    }
+
+    #[tokio::test]
+    async fn test_send_malicious_heartbeat_reports_timeout() {
+        let port = spawn_heartbleed_probe_server_with(None, Duration::from_millis(300)).await;
+        let target = localhost_target(port);
+        let tester = short_timeout_tester(&target, false);
+
+        let result = tester.test_protocol(Protocol::TLS12).await.unwrap();
+
+        assert!(!result.tested, "{result:?}");
+        assert!(result.details.contains("Timeout waiting"), "{result:?}");
+        assert_eq!(result.bytes_sent, heartbeat_probe::BYTES_SENT);
     }
 }
