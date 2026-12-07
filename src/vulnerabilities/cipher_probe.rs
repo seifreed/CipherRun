@@ -375,6 +375,126 @@ mod tests {
             classify_probe_response(&[], 0),
             CipherProbeStatus::Inconclusive
         );
+        assert_eq!(
+            classify_probe_response(&[CONTENT_TYPE_ALERT], 2),
+            CipherProbeStatus::Inconclusive
+        );
+    }
+
+    #[tokio::test]
+    async fn probe_cipher_rejects_an_oversized_sni_override() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = listener.accept().await.unwrap();
+        });
+        let target = Target::with_ips(
+            "example.test".to_string(),
+            address.port(),
+            vec![address.ip()],
+        )
+        .unwrap();
+        let sni_override = "x".repeat(usize::from(u16::MAX) + 1);
+
+        let status = probe_cipher_at_protocol(
+            &target,
+            0x1301,
+            Protocol::TLS12,
+            CipherProbeOptions {
+                starttls: None,
+                sni_override: Some(&sni_override),
+                starttls_hostname: None,
+                starttls_server_mode: false,
+                test_all_ips: false,
+            },
+        )
+        .await;
+
+        assert_eq!(status, CipherProbeStatus::Inconclusive);
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn probe_cipher_treats_oversized_and_truncated_records_as_inconclusive() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for record_len in [BUFFER_SIZE_MAX_WITH_OVERHEAD as u16, 2] {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut client_hello = [0u8; 4096];
+                let _ = socket.read(&mut client_hello).await.unwrap();
+                socket
+                    .write_all(&[
+                        CONTENT_TYPE_HANDSHAKE,
+                        0x03,
+                        0x03,
+                        (record_len >> 8) as u8,
+                        record_len as u8,
+                    ])
+                    .await
+                    .unwrap();
+            }
+        });
+        let target = Target::with_ips(
+            "example.test".to_string(),
+            address.port(),
+            vec![address.ip()],
+        )
+        .unwrap();
+
+        for _ in 0..2 {
+            let status = probe_cipher_at_protocol(
+                &target,
+                0x1301,
+                Protocol::TLS12,
+                CipherProbeOptions {
+                    starttls: None,
+                    sni_override: None,
+                    starttls_hostname: None,
+                    starttls_server_mode: false,
+                    test_all_ips: false,
+                },
+            )
+            .await;
+            assert_eq!(status, CipherProbeStatus::Inconclusive);
+        }
+
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn probe_cipher_read_timeout_is_inconclusive() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut client_hello = [0u8; 4096];
+            let _ = socket.read(&mut client_hello).await.unwrap();
+            tokio::time::sleep(PROBE_READ_TIMEOUT + Duration::from_millis(100)).await;
+        });
+        let target = Target::with_ips(
+            "example.test".to_string(),
+            address.port(),
+            vec![address.ip()],
+        )
+        .unwrap();
+
+        let status = probe_cipher_at_protocol(
+            &target,
+            0x1301,
+            Protocol::TLS12,
+            CipherProbeOptions {
+                starttls: None,
+                sni_override: None,
+                starttls_hostname: None,
+                starttls_server_mode: false,
+                test_all_ips: false,
+            },
+        )
+        .await;
+
+        assert_eq!(status, CipherProbeStatus::Inconclusive);
+        server.await.unwrap();
     }
 
     #[tokio::test]
