@@ -85,13 +85,8 @@ impl CaaChecker {
         } else {
             "no_records"
         };
-        tracing::debug!(
-            event_name = "certificate.caa.check.completed",
-            duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-            record_count = result.records.len(),
-            outcome,
-            "CAA check completed"
-        );
+        #[rustfmt::skip]
+        tracing::debug!(event_name = "certificate.caa.check.completed", duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX), record_count = result.records.len(), outcome, "CAA check completed");
         Ok(result)
     }
 
@@ -368,6 +363,36 @@ mod tests {
         assert_eq!(event["fields"]["error_code"], "http_error");
         assert!(event["fields"]["duration_ms"].is_number());
         assert!(!output.contains("private resolver detail"));
+    }
+
+    #[test]
+    fn successful_caa_check_emits_structured_completion_event() {
+        let output = CapturedOutput(Arc::new(Mutex::new(Vec::new())));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .without_time()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(output.clone())
+            .finish();
+        let checker = CaaChecker::new("example.com".to_string());
+
+        tracing::subscriber::with_default(subscriber, || {
+            let result = checker
+                .check_with(|| Ok(Vec::new()))
+                .expect("an empty successful lookup should complete");
+            assert!(!result.has_caa_records);
+        });
+
+        let output = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
+        let event: serde_json::Value = serde_json::from_str(output.trim()).unwrap();
+        assert_eq!(event["level"], "DEBUG");
+        assert_eq!(
+            event["fields"]["event_name"],
+            "certificate.caa.check.completed"
+        );
+        assert_eq!(event["fields"]["record_count"], 0);
+        assert_eq!(event["fields"]["outcome"], "no_records");
+        assert!(event["fields"]["duration_ms"].is_number());
     }
 
     #[test]
