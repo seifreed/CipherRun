@@ -434,10 +434,13 @@ impl ApiConfig {
 
     /// Create example config file
     pub fn create_example(path: impl AsRef<Path>) -> Result<PathBuf> {
+        Self::create_example_with_config(path, Self::default())
+    }
+
+    fn create_example_with_config(path: impl AsRef<Path>, mut config: Self) -> Result<PathBuf> {
         let path = path.as_ref();
         let token_path = path.with_extension("token");
         let secret = generate_secure_api_key();
-        let mut config = Self::default();
         config.api_keys.clear();
         config.credentials = vec![ApiCredential::from_secret(
             "bootstrap-admin".to_string(),
@@ -1112,6 +1115,45 @@ mod tests {
 
         assert!(matches!(error, TlsError::ConfigError { .. }));
         assert!(error.to_string().contains("Failed to serialize API config"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_create_example_reports_config_serialization_failure_before_creating_files() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+
+        let directory = tempfile::tempdir().expect("tempdir should be created");
+        let config_path = directory.path().join("api.toml");
+        let config = ApiConfig {
+            job_storage_dir: Some(PathBuf::from(OsString::from_vec(vec![b'j', 0xff]))),
+            ..Default::default()
+        };
+
+        let error = ApiConfig::create_example_with_config(&config_path, config)
+            .expect_err("an unserializable config should fail before file creation");
+
+        assert!(matches!(error, TlsError::ConfigError { .. }));
+        assert!(!config_path.exists());
+        assert!(!config_path.with_extension("token").exists());
+    }
+
+    #[test]
+    fn test_create_example_preserves_existing_token_file() {
+        let directory = tempfile::tempdir().expect("tempdir should be created");
+        let config_path = directory.path().join("api.toml");
+        let token_path = config_path.with_extension("token");
+        std::fs::write(&token_path, "existing token")
+            .expect("existing token fixture should be written");
+
+        ApiConfig::create_example(&config_path)
+            .expect_err("an existing bootstrap token must not be overwritten");
+
+        assert!(!config_path.exists());
+        assert_eq!(
+            std::fs::read_to_string(token_path).unwrap(),
+            "existing token"
+        );
     }
 
     #[test]
