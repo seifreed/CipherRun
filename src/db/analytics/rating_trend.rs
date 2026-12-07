@@ -181,4 +181,18 @@ mod tests {
 
         assert!(err.to_string().contains("No rating scores found"));
     }
+
+    #[tokio::test]
+    async fn rating_trend_propagates_database_query_failures() {
+        let db = setup_db("rating-trend-query-failure").await;
+        let analyzer = TrendAnalyzer::new(db.clone());
+        db.pool().close().await;
+
+        let err = analyzer
+            .analyze_rating_trend("closed.example.com", 443, 30)
+            .await
+            .expect_err("a closed database pool should fail the scan query");
+
+        assert!(matches!(err, crate::TlsError::DatabaseError(_)));
+    }
 }
