@@ -175,4 +175,14 @@ mod tests {
         assert!(!args.should_run_protocol_phase());
         assert!(!args.should_run_certificate_phase());
     }
+
+    #[test]
+    fn show_groups_counts_as_work_only_when_group_scanning_is_enabled() {
+        let mut args = ScanRequest::default();
+        args.scan.ciphers.show_groups = true;
+        assert!(args.has_effective_scan_workload());
+
+        args.scan.ciphers.no_groups = true;
+        assert!(!args.has_effective_scan_workload());
+    }
 }
