@@ -462,6 +462,28 @@ async fn trend_detail_queries_read_postgres_tables() {
     assert_eq!(analyzer.get_protocols(7).await.unwrap().len(), 1);
     assert_eq!(analyzer.get_ciphers(7).await.unwrap().len(), 1);
 
+    for (table, drop_sql) in [
+        ("vulnerabilities", "DROP TABLE vulnerabilities"),
+        ("protocols", "DROP TABLE protocols"),
+        ("cipher_suites", "DROP TABLE cipher_suites"),
+    ] {
+        sqlx::query(drop_sql)
+            .execute(&pool)
+            .await
+            .expect("test table should be removed");
+        let error = match table {
+            "vulnerabilities" => analyzer.get_vulnerabilities(7).await.map(|_| ()),
+            "protocols" => analyzer.get_protocols(7).await.map(|_| ()),
+            "cipher_suites" => analyzer.get_ciphers(7).await.map(|_| ()),
+            _ => unreachable!("table list is fixed"),
+        }
+        .expect_err("missing PostgreSQL table should fail the query");
+        assert!(
+            matches!(&error, crate::TlsError::DatabaseError(message) if message.contains("Failed to fetch")),
+            "PostgreSQL query error should retain its operation context: {error}"
+        );
+    }
+
     pool.close().await;
     sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
         .execute(&admin)
