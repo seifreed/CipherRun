@@ -119,12 +119,7 @@ pub async fn create_policy(
         .map_err(|e| ApiError::BadRequest(format!("Invalid policy YAML: {}", e)))?;
 
     let policy_id = policy_id_from_request_name(&request.name)?;
-    let policy_path = sanitized_policy_path(policy_dir, &policy_id).map_err(|e| match e {
-        ApiError::BadRequest(_) => {
-            ApiError::BadRequest(format!("Invalid policy filename: {}", policy_id))
-        }
-        other => other,
-    })?;
+    let policy_path = sanitized_policy_path(policy_dir, &policy_id)?;
     // This handler creates or updates a policy. Report 200 OK when overwriting an
     // existing policy and 201 Created only for a genuinely new one.
     let existed = policy_path.exists();
