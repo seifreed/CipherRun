@@ -316,6 +316,18 @@ mod tests {
         }
     }
 
+    struct FailingEvaluator;
+
+    impl ComplianceEvaluatorPort for FailingEvaluator {
+        fn evaluate(
+            &self,
+            _framework: &crate::compliance::ComplianceFramework,
+            _assessment: &ScanAssessment,
+        ) -> Result<crate::compliance::ComplianceReport> {
+            Err(crate::TlsError::Other("evaluation failed".to_string()))
+        }
+    }
+
     struct TestPolicyProvider;
 
     impl PolicySource for TestPolicyProvider {
@@ -347,6 +359,16 @@ mod tests {
             let mut result = crate::policy::PolicyResult::new(policy.clone(), Vec::new());
             result.target = assessment.target.clone();
             Ok(result)
+        }
+    }
+
+    impl PolicyEvaluatorPort for FailingEvaluator {
+        fn evaluate(
+            &self,
+            _policy: &crate::policy::Policy,
+            _assessment: &ScanAssessment,
+        ) -> Result<crate::policy::PolicyResult> {
+            Err(crate::TlsError::Other("evaluation failed".to_string()))
         }
     }
 
@@ -405,6 +427,51 @@ mod tests {
 
         assert!(report.has_compliance_report());
         assert!(report.has_policy_result());
+    }
+
+    #[tokio::test]
+    async fn execute_propagates_compliance_and_policy_evaluation_errors() {
+        let framework_source = Arc::new(TestFrameworkSource);
+        let policy_source = Arc::new(TestPolicyProvider);
+        let failing_evaluator = Arc::new(FailingEvaluator);
+        let compliance_services = ScanWorkflowServices {
+            scanner_port: Arc::new(ValidTargetScanner),
+            compliance_framework_source: Some(framework_source),
+            compliance_evaluator: Some(failing_evaluator.clone()),
+            policy_source: None,
+            policy_evaluator: None,
+            scan_results_store_factory: None,
+        };
+        let policy_services = ScanWorkflowServices {
+            scanner_port: Arc::new(ValidTargetScanner),
+            compliance_framework_source: None,
+            compliance_evaluator: None,
+            policy_source: Some(policy_source),
+            policy_evaluator: Some(failing_evaluator),
+            scan_results_store_factory: None,
+        };
+
+        for (input, services) in [
+            (
+                ScanWorkflowInput {
+                    compliance_framework: Some("baseline".to_string()),
+                    ..default_input()
+                },
+                &compliance_services,
+            ),
+            (
+                ScanWorkflowInput {
+                    policy_path: Some(PathBuf::from("policy.yml")),
+                    ..default_input()
+                },
+                &policy_services,
+            ),
+        ] {
+            assert!(matches!(
+                ScanWorkflow::execute(input, services).await,
+                Err(crate::TlsError::Other(message)) if message == "evaluation failed"
+            ));
+        }
     }
 
     #[tokio::test]
