@@ -227,7 +227,6 @@ impl<'a> EarlyDataTester<'a> {
             Err(_) => return Ok(EarlyDataSupportStatus::Inconclusive),
         };
 
-        let mut saw_not_supported = false;
         let mut saw_inconclusive = false;
         for addr in addrs {
             match self
@@ -235,17 +234,15 @@ impl<'a> EarlyDataTester<'a> {
                 .await
             {
                 EarlyDataSupportStatus::Supported => return Ok(EarlyDataSupportStatus::Supported),
-                EarlyDataSupportStatus::NotSupported => saw_not_supported = true,
+                EarlyDataSupportStatus::NotSupported => {}
                 EarlyDataSupportStatus::Inconclusive => saw_inconclusive = true,
             }
         }
 
         if saw_inconclusive {
             Ok(EarlyDataSupportStatus::Inconclusive)
-        } else if saw_not_supported {
-            Ok(EarlyDataSupportStatus::NotSupported)
         } else {
-            Ok(EarlyDataSupportStatus::Inconclusive)
+            Ok(EarlyDataSupportStatus::NotSupported)
         }
     }
 
@@ -439,14 +436,12 @@ impl<'a> EarlyDataTester<'a> {
             }
         };
 
-        let mut saw_inconclusive = false;
         for addr in addrs {
             if self
                 .warm_up_session(addr, &config, domain.clone())
                 .await
                 .is_err()
             {
-                saw_inconclusive = true;
                 continue;
             }
 
@@ -463,20 +458,11 @@ impl<'a> EarlyDataTester<'a> {
                 | (EarlyDataSupportStatus::NotSupported, _) => {
                     return Ok(replay::classify_pair(first, second));
                 }
-                _ => saw_inconclusive = true,
+                _ => {}
             }
         }
 
-        if saw_inconclusive {
-            Ok(replay::inconclusive_with_size(&early_data_info))
-        } else {
-            Ok(ReplayTestResult {
-                tested: false,
-                vulnerable: false,
-                inconclusive: true,
-                details: "Early Data replay test inconclusive - no probe result".to_string(),
-            })
-        }
+        Ok(replay::inconclusive_with_size(&early_data_info))
     }
 
     /// Attempt to connect with TLS 1.3
@@ -484,7 +470,6 @@ impl<'a> EarlyDataTester<'a> {
         let addrs = self.probe_addrs()?;
 
         let domain = crate::utils::network::server_name_for_hostname(&self.target.hostname)?;
-        let mut saw_not_supported = false;
         let mut saw_inconclusive = false;
         for addr in addrs {
             let stream = match self.starttls_connect(addr, TLS_HANDSHAKE_TIMEOUT).await {
@@ -510,7 +495,6 @@ impl<'a> EarlyDataTester<'a> {
                     if connection.protocol_version() == Some(rustls::ProtocolVersion::TLSv1_3) {
                         return Ok(Tls13SupportStatus::Supported);
                     }
-                    saw_not_supported = true;
                 }
                 Ok(Err(_)) | Err(_) => saw_inconclusive = true,
             }
@@ -518,10 +502,8 @@ impl<'a> EarlyDataTester<'a> {
 
         if saw_inconclusive {
             Ok(Tls13SupportStatus::Inconclusive)
-        } else if saw_not_supported {
-            Ok(Tls13SupportStatus::NotSupported)
         } else {
-            Ok(Tls13SupportStatus::Inconclusive)
+            Ok(Tls13SupportStatus::NotSupported)
         }
     }
 }
