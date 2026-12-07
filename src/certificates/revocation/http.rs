@@ -427,6 +427,7 @@ mod tests {
             ),
             ("http://[2001:db8::1]:80/path", Some("2001:db8::1")),
             ("http://example.com/path#fragment", Some("example.com")),
+            ("http://[2001:db8::1/path", None),
             ("not-a-url", None),
         ] {
             assert_eq!(raw_revocation_host(uri), expected, "{uri}");
