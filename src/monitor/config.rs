@@ -212,9 +212,7 @@ impl MonitorConfig {
 
     /// Save configuration to TOML file
     pub fn save_to_file<P: AsRef<Path>>(&self, path: P) -> Result<()> {
-        let toml_str = toml::to_string_pretty(self).map_err(|e| TlsError::ConfigError {
-            message: format!("Failed to serialize config: {e}"),
-        })?;
+        let toml_str = serialize_to_toml(self)?;
 
         fs::write(path.as_ref(), toml_str).map_err(|e| TlsError::FileSystemError {
             path: path.as_ref().display().to_string(),
@@ -261,6 +259,12 @@ impl MonitorConfig {
 
         channels
     }
+}
+
+fn serialize_to_toml<T: Serialize>(value: &T) -> Result<String> {
+    toml::to_string_pretty(value).map_err(|error| TlsError::ConfigError {
+        message: format!("Failed to serialize config: {error}"),
+    })
 }
 
 impl MonitorConfig {
@@ -833,6 +837,23 @@ webhook_url = "https://user:pass@outlook.office.com/webhook/TEST"
                 .save_to_file(directory.path().join("missing/monitor.toml"))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn toml_serialization_errors_are_mapped_to_configuration_errors() {
+        struct FailingSerialize;
+
+        impl Serialize for FailingSerialize {
+            fn serialize<S>(&self, _serializer: S) -> std::result::Result<S::Ok, S::Error>
+            where
+                S: serde::Serializer,
+            {
+                Err(serde::ser::Error::custom("synthetic serialization failure"))
+            }
+        }
+
+        let error = serialize_to_toml(&FailingSerialize).expect_err("serialization should fail");
+        assert!(error.to_string().contains("Failed to serialize config"));
     }
 
     #[test]
