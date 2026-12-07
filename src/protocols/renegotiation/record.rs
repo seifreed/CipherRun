@@ -9,7 +9,7 @@ pub(super) async fn read_tls_record(
         return Ok(None);
     }
 
-    let Some(total_len) = total_len(&header)? else {
+    let Some(total_len) = total_len(&header) else {
         return Ok(None);
     };
     let mut response = vec![0u8; total_len];
@@ -25,13 +25,13 @@ pub(super) async fn read_tls_record(
     Ok(Some(response))
 }
 
-pub(super) fn total_len(header: &[u8; TLS_RECORD_HEADER_SIZE]) -> std::io::Result<Option<usize>> {
+pub(super) fn total_len(header: &[u8; TLS_RECORD_HEADER_SIZE]) -> Option<usize> {
     let record_len = u16::from_be_bytes([header[3], header[4]]) as usize;
     let total_len = TLS_RECORD_HEADER_SIZE + record_len;
     if total_len > BUFFER_SIZE_MAX_WITH_OVERHEAD {
-        return Ok(None);
+        return None;
     }
-    Ok(Some(total_len))
+    Some(total_len)
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -69,7 +69,7 @@ mod tests {
     #[test]
     fn record_length_rejects_payloads_over_the_configured_limit() {
         let header = [0x16, 0x03, 0x03, 0xff, 0xff];
-        assert_eq!(total_len(&header).unwrap(), None);
+        assert_eq!(total_len(&header), None);
     }
 
     #[tokio::test]

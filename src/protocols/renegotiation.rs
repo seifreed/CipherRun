@@ -341,15 +341,12 @@ mod tests {
 
         let allowed_header = [0x16, 0x03, 0x03, (allowed >> 8) as u8, allowed as u8];
         assert_eq!(
-            record::total_len(&allowed_header).expect("length should parse"),
+            record::total_len(&allowed_header),
             Some(crate::constants::BUFFER_SIZE_MAX_WITH_OVERHEAD)
         );
 
         let rejected_header = [0x16, 0x03, 0x03, (rejected >> 8) as u8, rejected as u8];
-        assert_eq!(
-            record::total_len(&rejected_header).expect("length should parse"),
-            None
-        );
+        assert_eq!(record::total_len(&rejected_header), None);
     }
 
     #[test]
