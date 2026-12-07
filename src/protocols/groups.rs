@@ -170,6 +170,26 @@ enum GroupProbeOutcome {
     Unprobeable,
 }
 
+#[cfg_attr(coverage_nightly, inline(never))]
+fn group_probe_task_outcome(
+    result: std::result::Result<GroupProbeOutcome, tokio::task::JoinError>,
+    group: &str,
+) -> GroupProbeOutcome {
+    match result {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            let error_code = if error.is_panic() {
+                "panic"
+            } else {
+                "cancelled"
+            };
+            #[rustfmt::skip]
+            tracing::warn!(event_name = "tls.group.probe_task.failed", group, error_type = "join_error", error_code, outcome = "inconclusive", "TLS key exchange group probe task failed");
+            GroupProbeOutcome::Inconclusive
+        }
+    }
+}
+
 /// Classify an OpenSSL handshake error string as a transient transport problem
 /// (inconclusive) versus a genuine protocol-level rejection (not supported).
 fn is_operational_tls_error(error: &str) -> bool {
@@ -322,8 +342,9 @@ impl GroupTester {
                 &self.target.hostname,
                 self.starttls_hostname.as_deref(),
             );
-            let openssl_name = openssl_name.clone();
-            let outcome = match crate::utils::task::spawn_blocking_with_current_span(move || {
+            let group_name = openssl_name.clone();
+            let openssl_name = group_name.clone();
+            let task_result = crate::utils::task::spawn_blocking_with_current_span(move || {
                 let mut builder = match SslConnector::builder(SslMethod::tls()) {
                     Ok(builder) => builder,
                     Err(_) => return GroupProbeOutcome::Inconclusive,
@@ -359,11 +380,8 @@ impl GroupTester {
                     }
                 }
             })
-            .await
-            {
-                Ok(outcome) => outcome,
-                Err(_) => GroupProbeOutcome::Inconclusive,
-            };
+            .await;
+            let outcome = group_probe_task_outcome(task_result, &group_name);
 
             match outcome {
                 GroupProbeOutcome::Supported => saw_supported = true,
@@ -421,6 +439,73 @@ fn build_details(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{
+        io::Write,
+        sync::{Arc, Mutex},
+    };
+
+    #[derive(Clone)]
+    struct CapturedLogs(Arc<Mutex<Vec<u8>>>);
+
+    struct CapturedLogsWriter(Arc<Mutex<Vec<u8>>>);
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapturedLogs {
+        type Writer = CapturedLogsWriter;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            CapturedLogsWriter(self.0.clone())
+        }
+    }
+
+    impl Write for CapturedLogsWriter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .map_err(|_| std::io::Error::other("test log buffer lock poisoned"))?
+                .extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn cancelled_group_probe_task_is_logged_and_inconclusive() {
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .without_time()
+            .with_writer(CapturedLogs(output.clone()))
+            .finish();
+        let task = tokio::spawn(async { GroupProbeOutcome::Supported });
+        task.abort();
+        let cancelled = task.await;
+        let panicked = tokio::spawn(async {
+            panic!("controlled group probe task panic");
+            #[allow(unreachable_code)]
+            GroupProbeOutcome::Supported
+        })
+        .await;
+
+        let (successful_outcome, cancelled_outcome, panicked_outcome) =
+            tracing::subscriber::with_default(subscriber, || {
+                (
+                    group_probe_task_outcome(Ok(GroupProbeOutcome::Supported), "P-521"),
+                    group_probe_task_outcome(cancelled, "P-256"),
+                    group_probe_task_outcome(panicked, "P-384"),
+                )
+            });
+
+        assert_eq!(successful_outcome, GroupProbeOutcome::Supported);
+        assert_eq!(cancelled_outcome, GroupProbeOutcome::Inconclusive);
+        assert_eq!(panicked_outcome, GroupProbeOutcome::Inconclusive);
+        let logs = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        assert_eq!(logs.matches("tls.group.probe_task.failed").count(), 2);
+        assert!(logs.contains("\"error_code\":\"cancelled\""));
+        assert!(logs.contains("\"error_code\":\"panic\""));
+    }
 
     #[tokio::test]
     async fn group_probe_without_addresses_is_inconclusive() {
