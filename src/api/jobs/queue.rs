@@ -1187,6 +1187,38 @@ mod tests {
         assert!(InMemoryJobQueue::with_options(1, Some(save_failure), None).is_err());
     }
 
+    #[test]
+    fn persisted_queue_propagates_initial_load_failure() {
+        struct FailingLoadStorage;
+
+        impl JobStorage for FailingLoadStorage {
+            fn save_job(&self, _: &ScanJob) -> crate::Result<()> {
+                Ok(())
+            }
+
+            fn load_job(&self, _: &str) -> crate::Result<Option<ScanJob>> {
+                Ok(None)
+            }
+
+            fn load_all_jobs(&self) -> crate::Result<Vec<ScanJob>> {
+                Err(crate::TlsError::Other(
+                    "synthetic initial load failure".to_string(),
+                ))
+            }
+
+            fn delete_job(&self, _: &str) -> crate::Result<()> {
+                Ok(())
+            }
+        }
+
+        let error = match InMemoryJobQueue::with_storage(1, Arc::new(FailingLoadStorage)) {
+            Ok(_) => panic!("queue initialization should propagate a storage load failure"),
+            Err(error) => error,
+        };
+
+        assert!(error.to_string().contains("synthetic initial load failure"));
+    }
+
     #[tokio::test]
     async fn test_terminal_job_history_is_bounded_and_keeps_active_jobs() {
         let cap = 2;
