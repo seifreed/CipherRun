@@ -371,10 +371,15 @@ mod tests {
 
     #[tokio::test]
     async fn test_validate_webhook_url_rejects_credentials() {
-        let err = validate_webhook_url("https://user:pass@example.com/callback")
-            .await
-            .expect_err("credentials should fail");
-        assert!(err.to_string().contains("credentials"));
+        for url in [
+            "https://user:pass@example.com/callback",
+            "https://:pass@example.com/callback",
+        ] {
+            let err = validate_webhook_url(url)
+                .await
+                .expect_err("credentials should fail");
+            assert!(err.to_string().contains("credentials"));
+        }
     }
 
     #[tokio::test]
