@@ -24,6 +24,7 @@ impl RevocationChecker {
     }
 
     /// Check if certificate has OCSP Must-Staple extension
+    #[cfg_attr(coverage_nightly, inline(never))]
     pub(crate) fn check_must_staple(&self, cert: &CertificateInfo) -> Result<bool> {
         // Handle empty DER bytes gracefully
         if cert.der_bytes.is_empty() {
@@ -35,11 +36,8 @@ impl RevocationChecker {
         // Look for TLS Feature extension (OCSP Must-Staple)
         // OID: 1.3.6.1.5.5.7.1.24
         use x509_parser::der_parser::oid::Oid;
-        let tls_feature_oid = Oid::from(&[1, 3, 6, 1, 5, 5, 7, 1, 24]).map_err(|_| {
-            crate::error::TlsError::ParseError {
-                message: "Invalid OID".into(),
-            }
-        })?;
+        let tls_feature_oid =
+            Oid::from(&[1, 3, 6, 1, 5, 5, 7, 1, 24]).expect("TLS Feature OID is valid");
 
         if let Some(ext) = parsed_cert
             .get_extension_unique(&tls_feature_oid)
@@ -65,9 +63,7 @@ impl RevocationChecker {
             }
             let items = seq
                 .as_sequence()
-                .map_err(|error| crate::TlsError::ParseError {
-                    message: format!("Failed to parse TLS Feature extension: {error}"),
-                })?;
+                .expect("parse_der_sequence returns a sequence");
             for item in items {
                 let val = item.as_u64().map_err(|error| crate::TlsError::ParseError {
                     message: format!("Failed to parse TLS Feature extension: {error}"),
