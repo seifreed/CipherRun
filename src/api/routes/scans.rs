@@ -1145,6 +1145,37 @@ mod tests {
         assert!(matches!(error, ApiError::ServiceUnavailable(_)));
     }
 
+    #[tokio::test]
+    async fn create_scan_accepts_signed_webhook_and_idempotency_key() {
+        let state = build_state();
+        let request = ScanRequest {
+            target: "example.com".to_string(),
+            options: Some(ScanOptions {
+                test_protocols: true,
+                ..Default::default()
+            }),
+            webhook_url: Some("https://8.8.8.8/callback".to_string()),
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert("Idempotency-Key", "scan-with-webhook".parse().unwrap());
+
+        let (status, Json(response)) =
+            create_scan(State(state.clone()), test_auth(), headers, Json(request))
+                .await
+                .expect("a valid signed webhook scan should be queued");
+        let job = state
+            .job_queue
+            .get_job(&response.scan_id)
+            .await
+            .expect("job lookup should succeed")
+            .expect("queued scan should exist");
+
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(job.idempotency_key.as_deref(), Some("scan-with-webhook"));
+        assert!(job.request_fingerprint.is_some());
+        assert_eq!(job.webhook_url.as_deref(), Some("https://8.8.8.8/callback"));
+    }
+
     struct FailingGetJobQueue;
 
     #[async_trait]
