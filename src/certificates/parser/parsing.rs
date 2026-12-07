@@ -13,6 +13,13 @@ const ED25519_OID: &str = "1.3.101.112";
 /// Algorithm OID for Ed448 signing/public keys (RFC 8410).
 const ED448_OID: &str = "1.3.101.113";
 
+fn require_peer_certificates<'a>(
+    certificates: Option<&'a [rustls_pki_types::CertificateDer<'static>]>,
+) -> Result<&'a [rustls_pki_types::CertificateDer<'static>]> {
+    certificates
+        .ok_or_else(|| crate::error::TlsError::Other("No certificates received from server".into()))
+}
+
 /// Map a certificate's public-key algorithm to a stable, human-readable name.
 ///
 /// x509-parser exposes the algorithm only as a numeric OID (e.g.
@@ -191,17 +198,7 @@ impl CertificateParser {
 
         // Get peer certificates
         let (_io, connection) = tls_stream.into_inner();
-        let peer_certificates = connection.peer_certificates();
-
-        if peer_certificates.is_none() {
-            return Err(crate::error::TlsError::Other(
-                "No certificates received from server".into(),
-            ));
-        }
-
-        let certs = peer_certificates.ok_or_else(|| {
-            crate::error::TlsError::Other("No certificates received from server".into())
-        })?;
+        let certs = require_peer_certificates(connection.peer_certificates())?;
 
         // Limit certificate chain size to prevent DoS and potential bypass attacks
         // A chain with >100 certs could hide a malicious cert after 99 valid ones
@@ -619,6 +616,18 @@ mod tests {
         let parser = CertificateParser::with_mtls(example_com_loopback_target(443), config);
 
         assert!(parser.mtls_config.is_some());
+    }
+
+    #[test]
+    fn test_missing_peer_certificates_returns_diagnostic_error() {
+        let error = require_peer_certificates(None)
+            .expect_err("a TLS connection without peer certificates must fail");
+
+        assert!(
+            error
+                .to_string()
+                .contains("No certificates received from server")
+        );
     }
 
     #[tokio::test]
