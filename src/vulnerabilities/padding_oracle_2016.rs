@@ -67,6 +67,17 @@ fn classify_cbc_handshake_error_string(error: &str) -> CbcSupportStatus {
     }
 }
 
+fn cbc_protocol_bounds_are_supported(
+    minimum_supported: bool,
+    set_maximum: impl FnOnce() -> bool,
+) -> bool {
+    minimum_supported && set_maximum()
+}
+
+fn map_cbc_probe_task<T>(result: std::result::Result<T, tokio::task::JoinError>) -> Result<T> {
+    result.map_err(|error| crate::TlsError::Other(format!("Spawn blocking failed: {error}")))
+}
+
 /// Padding oracle timing analysis result
 #[derive(Debug, Clone)]
 pub struct PaddingOracleTimingResult {
@@ -196,47 +207,49 @@ impl<'a> PaddingOracle2016Tester<'a> {
 
         let (hostname, use_sni) =
             crate::utils::network::openssl_hostname_and_sni(&self.target.hostname, None);
-        crate::utils::task::spawn_blocking_with_current_span(move || -> Result<CbcSupportStatus> {
-            let mut builder = SslConnector::builder(SslMethod::tls())?;
-            // Certificate validity is irrelevant to CBC cipher support; a verifying
-            // connector would surface a "certificate verify failed" handshake error
-            // that the classifier treats as NotSupported, false-negativing bad-cert
-            // hosts.
-            builder.set_verify(SslVerifyMode::NONE);
+        let result = crate::utils::task::spawn_blocking_with_current_span(
+            move || -> Result<CbcSupportStatus> {
+                let mut builder = SslConnector::builder(SslMethod::tls())?;
+                // Certificate validity is irrelevant to CBC cipher support; a verifying
+                // connector would surface a "certificate verify failed" handshake error
+                // that the classifier treats as NotSupported, false-negativing bad-cert
+                // hosts.
+                builder.set_verify(SslVerifyMode::NONE);
 
-            // Set cipher list to only CBC mode
-            builder.set_cipher_list(aes_cbc_ciphers)?;
+                // Set cipher list to only CBC mode
+                builder.set_cipher_list(aes_cbc_ciphers)?;
 
-            // Try TLS 1.0, 1.1, 1.2 (CVE affects these versions)
-            if builder
-                .set_min_proto_version(Some(SslVersion::TLS1))
-                .is_err()
-            {
-                return Ok(CbcSupportStatus::Inconclusive);
-            }
-            if builder
-                .set_max_proto_version(Some(SslVersion::TLS1_2))
-                .is_err()
-            {
-                return Ok(CbcSupportStatus::Inconclusive);
-            }
-
-            let connector = builder.build();
-
-            match connector
-                .configure()?
-                .use_server_name_indication(use_sni)
-                .connect(&hostname, std_stream)
-            {
-                Ok(_ssl_stream) => {
-                    // Successfully connected with AES-CBC cipher
-                    Ok(CbcSupportStatus::Supported)
+                // Try TLS 1.0, 1.1, 1.2 (CVE affects these versions)
+                if !cbc_protocol_bounds_are_supported(
+                    builder
+                        .set_min_proto_version(Some(SslVersion::TLS1))
+                        .is_ok(),
+                    || {
+                        builder
+                            .set_max_proto_version(Some(SslVersion::TLS1_2))
+                            .is_ok()
+                    },
+                ) {
+                    return Ok(CbcSupportStatus::Inconclusive);
                 }
-                Err(e) => Ok(classify_cbc_handshake_error(e)),
-            }
-        })
-        .await
-        .map_err(|e| crate::TlsError::Other(format!("Spawn blocking failed: {e}")))?
+
+                let connector = builder.build();
+
+                match connector
+                    .configure()?
+                    .use_server_name_indication(use_sni)
+                    .connect(&hostname, std_stream)
+                {
+                    Ok(_ssl_stream) => {
+                        // Successfully connected with AES-CBC cipher
+                        Ok(CbcSupportStatus::Supported)
+                    }
+                    Err(e) => Ok(classify_cbc_handshake_error(e)),
+                }
+            },
+        )
+        .await;
+        map_cbc_probe_task(result)?
     }
 
     /// Perform timing analysis to detect padding oracle
@@ -316,6 +329,34 @@ mod tests {
         ] {
             assert_eq!(left.merge(right), expected);
         }
+    }
+
+    #[test]
+    fn test_cbc_protocol_bounds_treat_each_openssl_failure_as_inconclusive() {
+        use std::cell::Cell;
+
+        let maximum_called = Cell::new(false);
+        assert!(!cbc_protocol_bounds_are_supported(false, || {
+            maximum_called.set(true);
+            true
+        },));
+        assert!(!maximum_called.get(), "minimum failure should stop setup");
+
+        assert!(!cbc_protocol_bounds_are_supported(true, || false));
+        assert!(cbc_protocol_bounds_are_supported(true, || true));
+    }
+
+    #[tokio::test]
+    async fn test_cbc_probe_task_cancellation_maps_to_an_error() {
+        let task = tokio::spawn(async { std::future::pending::<()>().await });
+        task.abort();
+
+        let error = map_cbc_probe_task(task.await)
+            .expect_err("cancelled blocking work should become a diagnostic error");
+
+        assert!(
+            matches!(error, crate::TlsError::Other(message) if message.contains("Spawn blocking failed"))
+        );
     }
 
     #[test]
