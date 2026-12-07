@@ -671,6 +671,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cancelled_send_task_logs_a_non_panic_failure() {
+        let (tx, _) = broadcast::channel(8);
+        let state = Arc::new(WsState {
+            progress_tx: tx,
+            ping_interval_seconds: 30,
+        });
+        let (_, shutdown) = start_test_server(state).await;
+        let log_start = TEST_LOGS
+            .get()
+            .expect("test log output should be installed")
+            .lock()
+            .expect("test log buffer should remain available")
+            .len();
+        let task = tokio::spawn(async { std::future::pending::<()>().await });
+        task.abort();
+
+        log_send_task_failure(Err(task.await.expect_err("task should be cancelled")));
+
+        let event = events_since(log_start)
+            .into_iter()
+            .find(|event| event["fields"]["event_name"] == "websocket.send_task.failed")
+            .expect("cancelled send task should be logged");
+        assert_eq!(event["fields"]["error_code"], "other");
+        let _ = shutdown.send(());
+    }
+
+    #[tokio::test]
     async fn malformed_client_frames_are_logged_for_global_and_scan_streams() {
         let (tx, _) = broadcast::channel(8);
         let state = Arc::new(WsState {
