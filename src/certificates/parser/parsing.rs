@@ -20,6 +20,14 @@ fn require_peer_certificates<'a>(
         .ok_or_else(|| crate::error::TlsError::Other("No certificates received from server".into()))
 }
 
+fn leaf_certificate_from_chain(chain: CertificateChain) -> Result<CertificateInfo> {
+    chain
+        .certificates
+        .into_iter()
+        .next()
+        .ok_or_else(|| crate::error::TlsError::Other("No certificates in chain".into()))
+}
+
 /// Map a certificate's public-key algorithm to a stable, human-readable name.
 ///
 /// x509-parser exposes the algorithm only as a numeric OID (e.g.
@@ -449,12 +457,7 @@ impl CertificateParser {
 
     /// Get leaf certificate (first in chain)
     pub async fn get_leaf_certificate(&self) -> Result<CertificateInfo> {
-        let chain = self.get_certificate_chain().await?;
-        chain
-            .certificates
-            .first()
-            .cloned()
-            .ok_or_else(|| crate::error::TlsError::Other("No certificates in chain".into()))
+        leaf_certificate_from_chain(self.get_certificate_chain().await?)
     }
 }
 
@@ -627,6 +630,31 @@ mod tests {
             error
                 .to_string()
                 .contains("No certificates received from server")
+        );
+    }
+
+    #[test]
+    fn test_leaf_certificate_from_chain_reports_empty_chain_and_moves_leaf() {
+        let empty = CertificateChain {
+            certificates: Vec::new(),
+            chain_length: 0,
+            chain_size_bytes: 0,
+        };
+        let error = leaf_certificate_from_chain(empty)
+            .expect_err("empty certificate chains should not yield a leaf");
+        assert!(error.to_string().contains("No certificates in chain"));
+
+        let chain = CertificateChain {
+            certificates: vec![CertificateInfo {
+                subject: "CN=leaf.example".to_string(),
+                ..Default::default()
+            }],
+            chain_length: 1,
+            chain_size_bytes: 0,
+        };
+        assert_eq!(
+            leaf_certificate_from_chain(chain).unwrap().subject,
+            "CN=leaf.example"
         );
     }
 
