@@ -366,6 +366,20 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn test_without_socket_addresses_returns_an_error() {
+        let target = Target {
+            hostname: "example.com".to_string(),
+            port: 443,
+            ip_addresses: Vec::new(),
+        };
+
+        assert!(matches!(
+            PaddingOracle2016Tester::new(&target).test().await,
+            Err(crate::TlsError::NoSocketAddresses)
+        ));
+    }
+
     #[test]
     fn test_padding_oracle_handshake_error_classification() {
         assert_eq!(
