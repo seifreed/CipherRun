@@ -21,15 +21,24 @@ pub struct PagerDutyChannel {
 impl PagerDutyChannel {
     /// Create new PagerDuty channel
     pub fn new(config: PagerDutyConfig) -> Result<Self> {
+        Self::new_with_client_builder(
+            config,
+            reqwest::Client::builder()
+                .timeout(ALERT_SEND_TIMEOUT)
+                .redirect(reqwest::redirect::Policy::none()),
+        )
+    }
+
+    fn new_with_client_builder(
+        config: PagerDutyConfig,
+        builder: reqwest::ClientBuilder,
+    ) -> Result<Self> {
         if config.integration_key.trim().is_empty() {
             return Err(TlsError::ConfigError {
                 message: "enabled PagerDuty alerts require integration_key".to_string(),
             });
         }
-        let client = reqwest::Client::builder()
-            .timeout(ALERT_SEND_TIMEOUT)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()?;
+        let client = builder.build()?;
         Ok(Self {
             config,
             client,
@@ -243,6 +252,19 @@ mod tests {
         config.integration_key = " \t ".to_string();
 
         assert!(PagerDutyChannel::new(config).is_err());
+    }
+
+    #[test]
+    fn test_pagerduty_channel_maps_client_build_error() {
+        let error = match PagerDutyChannel::new_with_client_builder(
+            create_test_config(),
+            reqwest::Client::builder().user_agent("\n"),
+        ) {
+            Err(error) => error,
+            Ok(_) => panic!("invalid user-agent should fail client construction"),
+        };
+
+        assert!(matches!(error, TlsError::RequestError(_)));
     }
 
     #[test]
