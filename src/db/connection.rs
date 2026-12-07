@@ -962,6 +962,26 @@ mod tests {
             .expect_err("fetching an ID from a missing table should fail");
         assert!(fetch_error.to_string().contains("Query failed"));
 
+        let global_domains_error = pool
+            .get_top_domains(10)
+            .await
+            .expect_err("top-domain queries against a missing table should fail");
+        assert!(
+            global_domains_error
+                .to_string()
+                .contains("Failed to query top domains")
+        );
+
+        let owned_domains_error = pool
+            .get_top_domains_for_owner(10, "principal", None)
+            .await
+            .expect_err("owner-scoped top-domain queries against a missing table should fail");
+        assert!(
+            owned_domains_error
+                .to_string()
+                .contains("Failed to query owned top domains")
+        );
+
         pool.close().await;
     }
 
