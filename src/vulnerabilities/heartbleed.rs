@@ -845,4 +845,27 @@ mod tests {
         assert!(result.details.contains("Timeout waiting"), "{result:?}");
         assert_eq!(result.bytes_sent, heartbeat_probe::BYTES_SENT);
     }
+
+    #[tokio::test]
+    async fn test_send_malicious_heartbeat_reports_connection_reset() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0; heartbeat_probe::BYTES_SENT];
+            socket.read_exact(&mut request).await.unwrap();
+            #[allow(deprecated)]
+            socket.set_linger(Some(Duration::ZERO)).unwrap();
+        });
+        let target = localhost_target(port);
+        let tester = HeartbleedTester::new(&target);
+        let mut stream = connect_to_target(&target).await;
+
+        let result = tester.send_malicious_heartbeat(&mut stream).await.unwrap();
+        server.await.unwrap();
+
+        assert!(!result.tested, "{result:?}");
+        assert!(result.details.contains("Connection error"), "{result:?}");
+        assert_eq!(result.bytes_sent, heartbeat_probe::BYTES_SENT);
+    }
 }
