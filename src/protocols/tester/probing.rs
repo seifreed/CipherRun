@@ -648,7 +648,7 @@ mod legacy_probe_tests {
     use crate::utils::mtls::MtlsConfig;
     use crate::utils::network::Target;
     use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
-    use std::net::{Ipv4Addr, SocketAddr};
+    use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
     use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
@@ -838,6 +838,45 @@ mod legacy_probe_tests {
             ProtocolProbeOutcome::Supported
         );
         server.await.expect("QUIC responder should finish");
+    }
+
+    #[tokio::test]
+    async fn test_quic_probe_uses_ipv6_socket_for_ipv6_target() {
+        let Ok(responder) = UdpSocket::bind("[::1]:0").await else {
+            let addr = SocketAddr::new(Ipv6Addr::LOCALHOST.into(), 0);
+            assert_eq!(
+                short_timeout_tester(addr)
+                    .test_quic_on_ip(addr)
+                    .await
+                    .expect("unavailable IPv6 should remain inconclusive"),
+                ProtocolProbeOutcome::Inconclusive
+            );
+            return;
+        };
+        let addr = responder
+            .local_addr()
+            .expect("IPv6 QUIC responder should have an address");
+        let server = tokio::spawn(async move {
+            let mut probe = [0u8; 64];
+            let (length, peer) = responder
+                .recv_from(&mut probe)
+                .await
+                .expect("IPv6 QUIC probe should arrive");
+            assert_eq!(&probe[..length], &quic_version_probe());
+            responder
+                .send_to(&[0xc0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], peer)
+                .await
+                .expect("IPv6 version negotiation response should send");
+        });
+
+        assert_eq!(
+            short_timeout_tester(addr)
+                .test_quic_on_ip(addr)
+                .await
+                .expect("IPv6 QUIC response should be classified"),
+            ProtocolProbeOutcome::Supported
+        );
+        server.await.expect("IPv6 QUIC responder should finish");
     }
 
     #[test]
