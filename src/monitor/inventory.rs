@@ -22,6 +22,19 @@ const MAX_FILE_SIZE: u64 = 10 * 1024 * 1024;
 /// Maximum number of domains in inventory
 const MAX_DOMAINS: usize = 100_000;
 
+fn validate_json_domain_count(domain_count: usize) -> Result<()> {
+    if domain_count > MAX_DOMAINS {
+        return Err(TlsError::InvalidInput {
+            message: format!(
+                "Inventory JSON contains {} domains (max {})",
+                domain_count, MAX_DOMAINS
+            ),
+        });
+    }
+
+    Ok(())
+}
+
 pub(crate) fn canonical_inventory_key(hostname: &str, port: u16) -> String {
     let hostname = hostname
         .strip_prefix('[')
@@ -362,15 +375,7 @@ impl CertificateInventory {
 
         let domains: HashMap<String, MonitoredDomain> = serde_json::from_str(&contents)?;
 
-        if domains.len() > MAX_DOMAINS {
-            return Err(TlsError::InvalidInput {
-                message: format!(
-                    "Inventory JSON contains {} domains (max {})",
-                    domains.len(),
-                    MAX_DOMAINS
-                ),
-            });
-        }
+        validate_json_domain_count(domains.len())?;
 
         let mut normalized_inventory = Self::new();
         for domain in domains.into_values() {
@@ -991,6 +996,19 @@ mod tests {
         assert!(inventory.get_domain("existing.example").is_some());
         assert!(inventory.get_domain("host0.example").is_none());
         Ok(())
+    }
+
+    #[test]
+    fn test_json_domain_count_limit_accepts_boundary_and_rejects_excess() {
+        assert!(validate_json_domain_count(MAX_DOMAINS).is_ok());
+
+        let error = validate_json_domain_count(MAX_DOMAINS + 1)
+            .expect_err("JSON inventory should reject more than the configured domain limit");
+        assert!(
+            error
+                .to_string()
+                .contains("Inventory JSON contains 100001 domains")
+        );
     }
 
     #[test]
