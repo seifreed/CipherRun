@@ -152,6 +152,18 @@ mod tests {
         assert!(!is_partial_read_end(ErrorKind::InvalidData));
     }
 
+    #[tokio::test]
+    async fn empty_buffer_returns_without_reading() {
+        let mut reader = ScriptedReader(VecDeque::from([Ok(vec![0x16])]));
+        assert_eq!(
+            read_complete_sslv2_record(&mut reader, &mut [])
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(reader.0.len(), 1);
+    }
+
     async fn read_response(response: &'static [u8]) -> (usize, Vec<u8>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
