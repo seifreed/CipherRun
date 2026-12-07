@@ -67,19 +67,10 @@ fn datetime_from_unix(timestamp_secs: i64, nanos: u32, field: &str) -> Result<Da
 
 fn datetime_from_millis(timestamp_ms: u64, field: &str) -> Result<DateTime<Utc>> {
     let secs = timestamp_ms / 1000;
-    if secs > i64::MAX as u64 {
-        return Err(TlsError::ParseError {
-            message: format!("Invalid {field} timestamp: {timestamp_ms}ms"),
-        });
-    }
-
+    // Dividing u64 milliseconds by 1000 always fits in i64; the remainder is below 1000.
     datetime_from_unix(
-        i64::try_from(secs).map_err(|_| TlsError::ParseError {
-            message: format!("Invalid {field} timestamp: {timestamp_ms}ms"),
-        })?,
-        u32::try_from((timestamp_ms % 1000) * 1_000_000).map_err(|_| TlsError::ParseError {
-            message: format!("Invalid {field} timestamp nanos: {timestamp_ms}ms"),
-        })?,
+        secs as i64,
+        ((timestamp_ms % 1000) * 1_000_000) as u32,
         field,
     )
 }
@@ -154,11 +145,6 @@ impl Parser {
         //            then 3-byte TBS length at bytes 44-46, TBS starts at byte 47
         let (cert_len, cert_start) = match cert_type {
             CertType::X509Certificate => {
-                if leaf_bytes.len() < 15 {
-                    return Err(TlsError::ParseError {
-                        message: "Leaf too short for X.509 certificate".to_string(),
-                    });
-                }
                 let len = read_u24_at(&leaf_bytes, 12, "X.509 certificate length")?;
                 (len, 15usize)
             }
@@ -174,12 +160,8 @@ impl Parser {
                 (len, 47usize)
             }
         };
-        let cert_end =
-            cert_start
-                .checked_add(cert_len as usize)
-                .ok_or_else(|| TlsError::ParseError {
-                    message: "Certificate length overflow".to_string(),
-                })?;
+        // The wire length is 24-bit and every supported target has a 64-bit usize.
+        let cert_end = cert_start + cert_len as usize;
 
         if cert_end > leaf_bytes.len() {
             return Err(TlsError::ParseError {
@@ -196,12 +178,7 @@ impl Parser {
             });
         }
 
-        let cert_der = leaf_bytes
-            .get(cert_start..cert_end)
-            .ok_or_else(|| TlsError::ParseError {
-                message: "Certificate range exceeds leaf size".to_string(),
-            })?
-            .to_vec();
+        let cert_der = leaf_bytes[cert_start..cert_end].to_vec();
 
         // Parse certificate to extract metadata
         let certificate = self.parse_certificate(&cert_der, cert_type)?;
