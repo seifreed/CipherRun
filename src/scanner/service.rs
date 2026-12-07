@@ -450,15 +450,16 @@ impl Scanner {
             ),
         };
 
+        let outcome = if status.success {
+            "connected"
+        } else {
+            "unreachable"
+        };
         tracing::info!(
             event_name = "scan.connectivity_probe.completed",
             operation = "probe_connectivity",
             duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-            outcome = if status.success {
-                "connected"
-            } else {
-                "unreachable"
-            },
+            outcome,
             error_type = ?status.error_type,
             attempts = status.attempts,
             "Connectivity probe completed"
@@ -896,6 +897,58 @@ mod tests {
         assert!(event["fields"]["duration_ms"].is_number());
         assert!(event["fields"]["error_type"].is_string());
         assert!(!output.contains(&addr.ip().to_string()));
+    }
+
+    #[tokio::test]
+    async fn connectivity_probe_logs_connected_outcome() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let addr = listener
+            .local_addr()
+            .expect("listener should expose address");
+        let server = tokio::spawn(async move {
+            let _ = listener.accept().await.expect("probe should connect");
+        });
+        let scanner = Scanner::new(ScanRequest {
+            target: Some("private.example.test:443".to_string()),
+            scan: ScanRequestScan {
+                prefs: crate::application::scan_request::ScanRequestPrefs {
+                    probe_status: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .expect("scanner should build");
+        *scanner.target.write() = Target::with_ips(
+            "private.example.test".to_string(),
+            addr.port(),
+            vec![addr.ip()],
+        )
+        .expect("loopback target should build");
+        let output = CapturedOutput(Arc::new(Mutex::new(Vec::new())));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .without_time()
+            .with_writer(output.clone())
+            .finish();
+
+        let status = scanner
+            .probe_connectivity(Duration::from_secs(1))
+            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .await;
+        server.await.expect("probe server should finish");
+
+        assert!(status.success);
+        let output = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
+        let event: serde_json::Value = serde_json::from_str(output.trim()).unwrap();
+        assert_eq!(
+            event["fields"]["event_name"],
+            "scan.connectivity_probe.completed"
+        );
+        assert_eq!(event["fields"]["outcome"], "connected");
     }
 
     #[tokio::test]

@@ -36,14 +36,15 @@ pub(super) fn tls_compression_status(response: &[u8]) -> CompressionProbeStatus 
     let Some(compression_method) = response.get(compression_offset).copied() else {
         return CompressionProbeStatus::Inconclusive;
     };
+    let outcome = if compression_method == 0x01 {
+        "enabled"
+    } else {
+        "disabled"
+    };
     tracing::debug!(
         event_name = "vulnerability.crime.server_hello.compression_classified",
         compression_method,
-        outcome = if compression_method == 0x01 {
-            "enabled"
-        } else {
-            "disabled"
-        },
+        outcome,
         "CRIME compression method classified"
     );
     if compression_method == 0x01 {
