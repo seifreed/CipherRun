@@ -553,6 +553,67 @@ mod tests {
     }
 
     #[test]
+    fn output_all_exports_multi_ip_json_when_report_data_exists() {
+        let temp = tempdir().expect("tempdir should be created");
+        let mut results = crate::scanner::ScanResults {
+            target: "example.com:443".to_string(),
+            ..Default::default()
+        };
+        results.scan_metadata.multi_ip_report = Some(crate::scanner::multi_ip::MultiIpScanReport {
+            target: crate::utils::network::Target::with_ips(
+                "example.com".to_string(),
+                443,
+                vec!["192.0.2.1".parse().expect("test IP should parse")],
+            )
+            .expect("test target should be valid"),
+            per_ip_results: std::collections::HashMap::new(),
+            total_ips: 1,
+            successful_scans: 0,
+            failed_scans: 0,
+            total_duration_ms: 0,
+            inconsistencies: Vec::new(),
+            aggregated: crate::scanner::aggregation::AggregatedScanResult {
+                protocols: Vec::new(),
+                ciphers: std::collections::HashMap::new(),
+                grade: ("N/A".to_string(), 0),
+                certificate_info: None,
+                certificate_consistent: true,
+                inconsistencies: Vec::new(),
+                alpn_protocols: Vec::new(),
+                session_resumption_caching: None,
+                session_resumption_tickets: None,
+            },
+        });
+        let args = Args {
+            output: crate::cli::OutputArgs {
+                output_all: Some(temp.path().join("report")),
+                quiet: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let view = crate::application::ScanExportView {
+            results: &results,
+            has_any_exportable_results: true,
+            should_export_multi_ip_json: true,
+        };
+        let exporter = ScanExporter::new(&args);
+        let plan = exporter
+            .build_plan_from_view(view)
+            .expect("multi-IP export plan should build");
+        let multi_ip_path = temp.path().join("report.multi-ip.json");
+
+        let outcome = exporter.export(plan).expect("all artifacts should export");
+
+        assert!(outcome.exported());
+        let json: serde_json::Value = serde_json::from_slice(
+            &fs::read(multi_ip_path).expect("multi-IP artifact should exist"),
+        )
+        .expect("multi-IP artifact should be valid JSON");
+        assert_eq!(json["total_ips"], 1);
+    }
+
+    #[test]
     fn export_without_targets_reports_no_output() {
         let results = crate::scanner::ScanResults::default();
         let plan = ScanExportPlan {
@@ -859,10 +920,7 @@ mod tests {
                 export_hello: Some("hex".to_string()),
                 ..Default::default()
             },
-            output: crate::cli::OutputArgs {
-                quiet: true,
-                ..Default::default()
-            },
+            output: crate::cli::OutputArgs::default(),
             ..Default::default()
         };
         let exporter = ScanExporter::new(&args);
