@@ -161,11 +161,7 @@ async fn probe_cipher_at_protocol_on_addr(
         }
 
         let record_len = u16::from_be_bytes([header[3], header[4]]) as usize;
-        let total_len = TLS_RECORD_HEADER_SIZE
-            .checked_add(record_len)
-            .ok_or_else(|| crate::TlsError::ParseError {
-                message: "Cipher probe record length overflow".to_string(),
-            })?;
+        let total_len = TLS_RECORD_HEADER_SIZE + record_len;
         if total_len > BUFFER_SIZE_MAX_WITH_OVERHEAD {
             return Ok::<_, crate::TlsError>((Vec::new(), 0));
         }
@@ -198,24 +194,8 @@ fn classify_probe_response(response: &[u8], n: usize) -> CipherProbeStatus {
     };
 
     if n >= MIN_SERVER_HELLO_LEN && response.first() == Some(&CONTENT_TYPE_HANDSHAKE) {
-        let Some(record_len) = response
-            .get(3..5)
-            .and_then(|bytes| bytes.try_into().ok())
-            .map(u16::from_be_bytes)
-            .map(usize::from)
-        else {
-            return CipherProbeStatus::Inconclusive;
-        };
-        let Some(handshake_len) = response
-            .get(6..9)
-            .and_then(|bytes| <&[u8; 3]>::try_from(bytes).ok())
-            .map(|bytes| {
-                let [high, mid, low] = *bytes;
-                u32::from_be_bytes([0, high, mid, low]) as usize
-            })
-        else {
-            return CipherProbeStatus::Inconclusive;
-        };
+        let record_len = u16::from_be_bytes([response[3], response[4]]) as usize;
+        let handshake_len = u32::from_be_bytes([0, response[6], response[7], response[8]]) as usize;
         let record_end = record_len + 5;
         if response.get(5) == Some(&HANDSHAKE_TYPE_SERVER_HELLO)
             && record_end <= n
@@ -226,14 +206,7 @@ fn classify_probe_response(response: &[u8], n: usize) -> CipherProbeStatus {
     }
 
     if n >= 7 && response.first() == Some(&CONTENT_TYPE_ALERT) {
-        let Some(alert_record_len) = response
-            .get(3..5)
-            .and_then(|bytes| bytes.try_into().ok())
-            .map(u16::from_be_bytes)
-            .map(usize::from)
-        else {
-            return CipherProbeStatus::Inconclusive;
-        };
+        let alert_record_len = u16::from_be_bytes([response[3], response[4]]) as usize;
         if alert_record_len != 2 {
             return CipherProbeStatus::Inconclusive;
         }
