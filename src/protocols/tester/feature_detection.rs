@@ -731,6 +731,14 @@ mod tests {
             tester.fetch_server_hello(Protocol::TLS12).await,
             Err(crate::TlsError::NoSocketAddresses)
         ));
+        assert!(matches!(
+            tester.detect_heartbeat_extension(Protocol::TLS12).await,
+            Err(crate::TlsError::NoSocketAddresses)
+        ));
+        assert!(matches!(
+            tester.detect_secure_renegotiation(Protocol::TLS12).await,
+            Err(crate::TlsError::NoSocketAddresses)
+        ));
     }
 
     #[tokio::test]
