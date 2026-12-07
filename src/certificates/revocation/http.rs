@@ -263,14 +263,16 @@ mod tests {
 
     #[tokio::test]
     async fn test_validate_revocation_http_url_rejects_credentials() {
-        let err = validate_revocation_http_url(
+        for uri in [
             "https://user:pass@example.com/ocsp",
-            Duration::from_secs(1),
-        )
-        .await
-        .expect_err("credentialed revocation URL should be rejected");
+            "https://:pass@example.com/ocsp",
+        ] {
+            let err = validate_revocation_http_url(uri, Duration::from_secs(1))
+                .await
+                .expect_err("credentialed revocation URL should be rejected");
 
-        assert!(err.to_string().contains("credentials"));
+            assert!(err.to_string().contains("credentials"));
+        }
     }
 
     #[tokio::test]
