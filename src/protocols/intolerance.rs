@@ -182,6 +182,22 @@ mod tests {
         assert_eq!(hello[5], 0x01);
     }
 
+    #[test]
+    fn test_timestamp_from_system_time_handles_out_of_range_values() {
+        use std::time::{Duration, UNIX_EPOCH};
+
+        assert_eq!(
+            client_hello::timestamp_from_system_time(UNIX_EPOCH - Duration::from_secs(1)),
+            0
+        );
+        assert_eq!(
+            client_hello::timestamp_from_system_time(
+                UNIX_EPOCH + Duration::from_secs(u64::from(u32::MAX) + 1)
+            ),
+            u32::MAX
+        );
+    }
+
     #[tokio::test]
     async fn test_build_extended_client_hello() {
         let tester = example_tester();

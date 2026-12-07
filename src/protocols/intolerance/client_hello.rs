@@ -8,6 +8,14 @@ use crate::constants::{
 };
 use bytes::{BufMut, BytesMut};
 
+pub(super) fn timestamp_from_system_time(now: std::time::SystemTime) -> u32 {
+    let timestamp = now
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_else(|_| std::time::Duration::from_secs(0))
+        .as_secs();
+    u32::try_from(timestamp).unwrap_or(u32::MAX)
+}
+
 impl IntoleranceTester {
     pub(super) fn build_minimal_client_hello(&self) -> Result<Vec<u8>> {
         let mut buf = self.begin_client_hello(VERSION_TLS_1_0);
@@ -106,12 +114,7 @@ impl IntoleranceTester {
     }
 
     fn write_randomized_hello_prefix(&self, buf: &mut BytesMut, ciphers: Vec<u16>) -> Result<()> {
-        let timestamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_else(|_| std::time::Duration::from_secs(0))
-            .as_secs();
-        let timestamp = u32::try_from(timestamp).unwrap_or(u32::MAX);
-        buf.put_u32(timestamp);
+        buf.put_u32(timestamp_from_system_time(std::time::SystemTime::now()));
         buf.put_slice(&[0u8; 28]);
         buf.put_u8(0);
 
