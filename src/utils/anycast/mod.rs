@@ -901,6 +901,52 @@ mod tests {
     }
 
     #[test]
+    fn test_anycast_detection_ignores_missing_certificate_fingerprints() {
+        let mut empty_chain = build_scan_with_fingerprint(
+            "unused-empty-chain",
+            "TLS_AES_128_GCM_SHA256",
+            vec![Protocol::TLS12],
+        );
+        empty_chain
+            .certificate_chain
+            .as_mut()
+            .expect("certificate analysis should exist")
+            .chain
+            .certificates
+            .clear();
+
+        let mut missing_fingerprint = build_scan_with_fingerprint(
+            "unused-missing-fingerprint",
+            "TLS_AES_128_GCM_SHA256",
+            vec![Protocol::TLS12],
+        );
+        missing_fingerprint
+            .certificate_chain
+            .as_mut()
+            .expect("certificate analysis should exist")
+            .chain
+            .certificates[0]
+            .fingerprint_sha256 = None;
+
+        let detection = AnycastScanner::detect_anycast(&[
+            IpScanResult {
+                ip: "1.1.1.1".parse().unwrap(),
+                results: empty_chain,
+                error: None,
+            },
+            IpScanResult {
+                ip: "2.2.2.2".parse().unwrap(),
+                results: missing_fingerprint,
+                error: None,
+            },
+        ]);
+
+        assert!(detection.certificate_fingerprints.is_empty());
+        assert!(!detection.is_anycast);
+        assert_eq!(detection.confidence, 0.5);
+    }
+
+    #[test]
     fn test_anycast_detection_identical_results_reasons_count() {
         let results = vec![
             IpScanResult {
