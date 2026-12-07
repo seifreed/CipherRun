@@ -207,19 +207,20 @@ impl JarmFingerprinter {
             .iter()
             .filter(|response| response.as_str() == "|||")
             .count();
+        let outcome = if inconclusive_probe_count == 0 {
+            "complete"
+        } else if inconclusive_probe_count == raw_responses.len() {
+            "inconclusive"
+        } else {
+            "partial"
+        };
         tracing::debug!(
             event_name = "fingerprint.jarm.completed",
             operation = "active_tls_fingerprint",
             probe_count = raw_responses.len(),
             inconclusive_probe_count,
             duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-            outcome = if inconclusive_probe_count == 0 {
-                "complete"
-            } else if inconclusive_probe_count == raw_responses.len() {
-                "inconclusive"
-            } else {
-                "partial"
-            },
+            outcome,
             "JARM fingerprint probes completed"
         );
 
