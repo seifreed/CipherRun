@@ -647,18 +647,20 @@ mod tests {
     async fn sqlite_scan_history_rejects_limit_overflow_after_counting() {
         let pool = sqlite_pool().await;
 
-        let error = ScanHistoryService::new(&pool)
-            .get_history(&ScanHistoryQuery {
-                hostname: "empty-history.test".to_string(),
-                port: 443,
-                limit: usize::MAX,
-                principal_id: None,
-                tenant_id: None,
-            })
-            .await
-            .expect_err("an overflowing limit should fail before issuing the page query");
+        for principal_id in [None, Some("alice".to_string())] {
+            let error = ScanHistoryService::new(&pool)
+                .get_history(&ScanHistoryQuery {
+                    hostname: "empty-history.test".to_string(),
+                    port: 443,
+                    limit: usize::MAX,
+                    principal_id,
+                    tenant_id: None,
+                })
+                .await
+                .expect_err("an overflowing limit should fail before issuing the page query");
 
-        assert!(error.to_string().contains("Invalid scan history limit"));
+            assert!(error.to_string().contains("Invalid scan history limit"));
+        }
     }
 
     #[tokio::test]
