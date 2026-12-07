@@ -73,11 +73,8 @@ pub struct SourceManager {
 
 fn build_http_client(builder: reqwest::ClientBuilder) -> reqwest::Client {
     builder.build().unwrap_or_else(|_| {
-        warn!(
-            event_name = "ct_log.sources.client.degraded_fallback",
-            error_type = "client_builder",
-            "HTTP client setup failed; using default client"
-        );
+        #[rustfmt::skip]
+        warn!(event_name = "ct_log.sources.client.degraded_fallback", error_type = "client_builder", "HTTP client setup failed; using default client");
         reqwest::Client::new()
     })
 }
