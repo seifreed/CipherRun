@@ -716,6 +716,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_websocket_logs_send_task_panic() {
+        let (tx, _) = broadcast::channel(8);
+        let state = Arc::new(WsState {
+            progress_tx: tx,
+            ping_interval_seconds: 0,
+        });
+        let (url, shutdown) = start_test_server(state).await;
+        let log_start = TEST_LOGS
+            .get()
+            .expect("test log output should be installed")
+            .lock()
+            .expect("test log buffer should remain available")
+            .len();
+        let (_socket, _) = tokio_tungstenite::connect_async(&url)
+            .await
+            .expect("websocket should connect");
+
+        let event = wait_for_event(log_start, "websocket.send_task.failed").await;
+        assert_eq!(event["fields"]["error_code"], "panic");
+        let _ = shutdown.send(());
+    }
+
+    #[tokio::test]
     async fn test_websocket_sends_periodic_ping_without_progress_messages() {
         let (tx, _) = broadcast::channel(8);
         let state = Arc::new(WsState {
