@@ -110,35 +110,33 @@ impl ScanWorkflow {
 
             let request = input.request.clone();
             let scan_results = RunScan::execute(request, services.scanner_port.as_ref()).await?;
-            let assessment = if input.compliance_framework.is_some() || input.policy_path.is_some()
-            {
-                Some(Self::build_assessment(&scan_results))
-            } else {
-                None
-            };
+            let mut assessment = None;
 
             let compliance_report = match input.compliance_framework.as_deref() {
-                Some(framework_id) => Some(EvaluateCompliance::execute_with_provider(
-                    Self::compliance_evaluator(services)?,
-                    Self::compliance_source(services)?,
-                    framework_id,
-                    assessment.as_ref().ok_or_else(|| crate::TlsError::ConfigError {
-                        message: "assessment should exist when compliance is requested"
-                            .to_string(),
-                    })?,
-                )?),
+                Some(framework_id) => {
+                    let assessment =
+                        assessment.get_or_insert_with(|| Self::build_assessment(&scan_results));
+                    Some(EvaluateCompliance::execute_with_provider(
+                        Self::compliance_evaluator(services)?,
+                        Self::compliance_source(services)?,
+                        framework_id,
+                        assessment,
+                    )?)
+                }
                 None => None,
             };
 
             let policy_result = match input.policy_path.as_deref() {
-                Some(policy_path) => Some(EvaluatePolicy::execute_with_provider(
-                    Self::policy_evaluator(services)?,
-                    Self::policy_source(services)?,
-                    policy_path,
-                    assessment.as_ref().ok_or_else(|| crate::TlsError::ConfigError {
-                        message: "assessment should exist when policy is requested".to_string(),
-                    })?,
-                )?),
+                Some(policy_path) => {
+                    let assessment =
+                        assessment.get_or_insert_with(|| Self::build_assessment(&scan_results));
+                    Some(EvaluatePolicy::execute_with_provider(
+                        Self::policy_evaluator(services)?,
+                        Self::policy_source(services)?,
+                        policy_path,
+                        assessment,
+                    )?)
+                }
                 None => None,
             };
 
@@ -192,7 +190,10 @@ impl ScanWorkflow {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::application::{ComplianceEvaluatorPort, ScanResults, ScannerPort};
+    use crate::application::{
+        ComplianceEvaluatorPort, ComplianceFrameworkSource, PolicyEvaluatorPort, PolicySource,
+        ScanResults, ScannerPort,
+    };
     use async_trait::async_trait;
 
     struct EmptyScanner;
@@ -283,6 +284,72 @@ mod tests {
         }
     }
 
+    struct TestFrameworkSource;
+
+    impl ComplianceFrameworkSource for TestFrameworkSource {
+        fn load_framework(
+            &self,
+            framework_id: &str,
+        ) -> Result<crate::compliance::ComplianceFramework> {
+            Ok(crate::compliance::ComplianceFramework {
+                id: framework_id.to_string(),
+                name: "Test framework".to_string(),
+                version: "1".to_string(),
+                description: String::new(),
+                organization: String::new(),
+                effective_date: None,
+                requirements: Vec::new(),
+            })
+        }
+    }
+
+    impl ComplianceEvaluatorPort for TestFrameworkSource {
+        fn evaluate(
+            &self,
+            framework: &crate::compliance::ComplianceFramework,
+            assessment: &ScanAssessment,
+        ) -> Result<crate::compliance::ComplianceReport> {
+            Ok(crate::compliance::ComplianceReport::new(
+                framework,
+                assessment.target.clone(),
+            ))
+        }
+    }
+
+    struct TestPolicyProvider;
+
+    impl PolicySource for TestPolicyProvider {
+        fn load_policy(&self, _path: &std::path::Path) -> Result<crate::policy::Policy> {
+            Ok(crate::policy::Policy {
+                name: "test-policy".to_string(),
+                version: "1".to_string(),
+                description: None,
+                organization: None,
+                effective_date: None,
+                extends: None,
+                protocols: None,
+                ciphers: None,
+                certificates: None,
+                vulnerabilities: None,
+                rating: None,
+                compliance: None,
+                exceptions: Vec::new(),
+            })
+        }
+    }
+
+    impl PolicyEvaluatorPort for TestPolicyProvider {
+        fn evaluate(
+            &self,
+            policy: &crate::policy::Policy,
+            assessment: &ScanAssessment,
+        ) -> Result<crate::policy::PolicyResult> {
+            let mut result = crate::policy::PolicyResult::new(policy.clone(), Vec::new());
+            result.target = assessment.target.clone();
+            Ok(result)
+        }
+    }
+
     fn make_services(scanner_port: Arc<dyn ScannerPort>) -> ScanWorkflowServices {
         ScanWorkflowServices {
             scanner_port,
@@ -313,6 +380,31 @@ mod tests {
         assert!(!report.has_compliance_report());
         assert!(!report.has_policy_result());
         assert!(!report.has_stored_scan());
+    }
+
+    #[tokio::test]
+    async fn execute_evaluates_compliance_and_policy_from_one_scan_assessment() {
+        let provider = Arc::new(TestFrameworkSource);
+        let services = ScanWorkflowServices {
+            scanner_port: Arc::new(ValidTargetScanner),
+            compliance_framework_source: Some(provider.clone()),
+            compliance_evaluator: Some(provider),
+            policy_source: Some(Arc::new(TestPolicyProvider)),
+            policy_evaluator: Some(Arc::new(TestPolicyProvider)),
+            scan_results_store_factory: None,
+        };
+        let input = ScanWorkflowInput {
+            compliance_framework: Some("baseline".to_string()),
+            policy_path: Some(PathBuf::from("policy.yml")),
+            ..default_input()
+        };
+
+        let report = ScanWorkflow::execute(input, &services)
+            .await
+            .expect("both optional evaluations should succeed");
+
+        assert!(report.has_compliance_report());
+        assert!(report.has_policy_result());
     }
 
     #[tokio::test]
