@@ -697,9 +697,15 @@ async fn test_beast_detects_cbc_on_a_local_tls10_server() {
                 Err(_) => break,
             }
         }
+        let mut handshake_errors = Vec::new();
         for handshake in handshakes {
-            let _ = handshake.join();
+            match handshake.join() {
+                Ok(Ok(_)) => {}
+                Ok(Err(error)) => handshake_errors.push(error.to_string()),
+                Err(_) => handshake_errors.push("handshake thread panicked".to_string()),
+            }
         }
+        handshake_errors
     });
 
     let result = super::VulnerabilityScanner::new(target)
@@ -708,10 +714,10 @@ async fn test_beast_detects_cbc_on_a_local_tls10_server() {
         .expect("local TLS 1.0 BEAST scan should complete");
 
     accepting.store(false, Ordering::Relaxed);
-    server.join().expect("local TLS server should stop");
+    let handshake_errors = server.join().expect("local TLS server should stop");
     assert!(
         result.vulnerable,
-        "TLS 1.0 CBC should be detected: {result:?}"
+        "TLS 1.0 CBC should be detected: {result:?}; server handshake errors: {handshake_errors:?}"
     );
     assert!(
         !result.inconclusive,

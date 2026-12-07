@@ -182,13 +182,11 @@ impl RevocationChecker {
                             msg_len,
                             "ServerHello body",
                         )?;
-                        if let Some(has_extension) =
-                            Self::parse_server_hello_extensions(body, EXTENSION_STATUS_REQUEST)?
-                        {
-                            result.stapling_supported = has_extension;
-                            if has_extension {
-                                result.details.push_str("Server advertised OCSP stapling support (status_request extension). ");
-                            }
+                        let has_extension =
+                            Self::parse_server_hello_extensions(body, EXTENSION_STATUS_REQUEST)?;
+                        result.stapling_supported = has_extension;
+                        if has_extension {
+                            result.details.push_str("Server advertised OCSP stapling support (status_request extension). ");
                         }
                     }
                     HANDSHAKE_TYPE_CERTIFICATE_STATUS => {
@@ -259,10 +257,7 @@ impl RevocationChecker {
     }
 
     /// Parse ServerHello to find specific extension
-    fn parse_server_hello_extensions(
-        server_hello: &[u8],
-        extension_type: u16,
-    ) -> Result<Option<bool>> {
+    fn parse_server_hello_extensions(server_hello: &[u8], extension_type: u16) -> Result<bool> {
         // ServerHello structure: version (2) + random (32) + session_id_len (1) +
         // session_id (variable) + cipher_suites_len (2) + cipher_suites (variable) +
         // compression_method (1) + extensions_len (2) + extensions (variable)
@@ -328,7 +323,7 @@ impl RevocationChecker {
         offset = end;
 
         if offset == server_hello.len() {
-            return Ok(Some(false));
+            return Ok(false);
         }
 
         // Extensions length (2 bytes)
@@ -368,7 +363,7 @@ impl RevocationChecker {
             )? as usize;
 
             if ext_type == extension_type {
-                return Ok(Some(true));
+                return Ok(true);
             }
 
             let ext_end = ext_header_end + ext_len;
@@ -385,7 +380,7 @@ impl RevocationChecker {
             });
         }
 
-        Ok(Some(false))
+        Ok(false)
     }
 }
 
@@ -437,7 +432,7 @@ mod tests {
                 0x0005,
             )
             .unwrap(),
-            Some(true)
+            true
         );
         assert_eq!(
             RevocationChecker::parse_server_hello_extensions(
@@ -445,7 +440,7 @@ mod tests {
                 0x0005,
             )
             .unwrap(),
-            Some(false)
+            false
         );
 
         let error = RevocationChecker::parse_server_hello_extensions(
@@ -641,6 +636,26 @@ mod tests {
         let result = checker.check_ocsp_stapling(&data).unwrap();
         assert!(!result.stapling_supported);
         assert!(!result.stapled_response_present);
+    }
+
+    #[test]
+    fn check_ocsp_stapling_ignores_server_hello_without_status_request() {
+        let checker = RevocationChecker::new(false);
+        let body = server_hello_body(&[0x00, 0x0a, 0x00, 0x00]);
+        let mut server_hello = vec![0x02];
+        let body_len = u32::try_from(body.len()).unwrap().to_be_bytes();
+        server_hello.extend_from_slice(&body_len[1..]);
+        server_hello.extend_from_slice(&body);
+
+        let mut record = vec![0x16, 0x03, 0x03];
+        record.extend_from_slice(&u16::try_from(server_hello.len()).unwrap().to_be_bytes());
+        record.extend_from_slice(&server_hello);
+
+        let result = checker.check_ocsp_stapling(&record).unwrap();
+
+        assert!(!result.stapling_supported);
+        assert!(!result.stapled_response_present);
+        assert!(result.details.contains("No OCSP stapling detected"));
     }
 
     #[test]
