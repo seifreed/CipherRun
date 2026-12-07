@@ -167,7 +167,24 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::io::AsyncWriteExt;
+    use std::{
+        io,
+        pin::Pin,
+        task::{Context, Poll},
+    };
+    use tokio::io::{AsyncRead, AsyncWriteExt, ReadBuf};
+
+    struct FailingReader;
+
+    impl AsyncRead for FailingReader {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _context: &mut Context<'_>,
+            _buffer: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            Poll::Ready(Err(io::Error::other("reader failure")))
+        }
+    }
 
     fn response_client(capacity: usize, response: Vec<u8>) -> tokio::io::DuplexStream {
         let (client, mut server) = tokio::io::duplex(capacity);
@@ -200,6 +217,16 @@ mod tests {
             .await
             .expect_err("closed connection should not be an empty line");
         assert!(format!("{err}").contains("Connection closed"));
+    }
+
+    #[tokio::test]
+    async fn test_read_line_propagates_reader_error() {
+        let mut stream = FailingReader;
+        let mut reader = BufReader::new(&mut stream);
+        let err = read_line(&mut reader)
+            .await
+            .expect_err("reader failures should be propagated");
+        assert!(format!("{err}").contains("reader failure"));
     }
 
     #[tokio::test]
