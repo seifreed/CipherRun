@@ -84,6 +84,7 @@ impl MultiIpScanner {
     }
 
     /// Scan all IP addresses in parallel with inconsistency detection
+    #[cfg_attr(coverage_nightly, inline(never))]
     pub async fn scan_all_ips(&self) -> Result<MultiIpScanReport> {
         let total_start = Instant::now();
         let total_ips = self.target.ip_addresses.len();
@@ -224,6 +225,7 @@ impl MultiIpScanner {
     }
 
     /// Scan a single IP address
+    #[cfg_attr(coverage_nightly, inline(never))]
     async fn scan_single_ip(
         ip: IpAddr,
         target: Target,
@@ -520,6 +522,41 @@ mod tests {
         };
 
         assert_eq!(report.avg_scan_duration_ms(), Some(u64::MAX / 2));
+    }
+
+    #[tokio::test]
+    async fn test_scan_single_ip_reports_scanner_creation_errors() {
+        let ip: IpAddr = "127.0.0.1".parse().unwrap();
+        let result = MultiIpScanner::scan_single_ip(
+            ip,
+            target_with_ips(&["127.0.0.1"]),
+            ScanRequest::default(),
+        )
+        .await;
+
+        assert_eq!(result.ip, ip);
+        assert!(result.scan_result.vulnerabilities.is_empty());
+        assert!(result.error.as_deref().is_some_and(|error| {
+            error.contains("Failed to create scanner") && error.contains("target")
+        }));
+    }
+
+    #[tokio::test]
+    async fn test_scan_all_ips_overwrites_duplicate_address_results() {
+        let target = target_with_ips(&["127.0.0.1", "127.0.0.1"]);
+        let report = MultiIpScanner::new(target, ScanRequest::default())
+            .scan_all_ips()
+            .await
+            .expect("scanner creation failures should be returned as per-IP results");
+
+        assert_eq!(report.total_ips, 2);
+        assert_eq!(report.per_ip_results.len(), 1);
+        assert_eq!(report.failed_scans, 1);
+        assert!(
+            report.per_ip_results[&"127.0.0.1".parse().unwrap()]
+                .error
+                .is_some()
+        );
     }
 
     #[test]
