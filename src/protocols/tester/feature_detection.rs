@@ -592,6 +592,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn fetch_server_hello_addr_treats_tls_alert_as_unknown() {
+        let (addr, server) = local_server(tls_record(21, &[2, 40])).await;
+        let target = crate::utils::network::Target::with_ips(
+            "localhost".to_string(),
+            addr.port(),
+            vec![addr.ip()],
+        )
+        .expect("test target should be valid");
+        let tester = ProtocolTester::new(target)
+            .with_connect_timeout(std::time::Duration::from_secs(1))
+            .with_read_timeout(std::time::Duration::from_secs(1));
+
+        assert!(
+            tester
+                .fetch_server_hello_addr(Protocol::TLS12, addr)
+                .await
+                .expect("a TLS alert should leave feature detection inconclusive")
+                .is_none()
+        );
+        server.await.expect("mock server should finish");
+    }
+
+    #[tokio::test]
     async fn session_resumption_is_unknown_after_connection_failure() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
