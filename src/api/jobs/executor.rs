@@ -838,7 +838,8 @@ impl ScanExecutor {
         let signature = webhook_signature(secret, &timestamp, &payload);
         let max_attempts = max_attempts.max(1);
 
-        for attempt in 1..=max_attempts {
+        let mut attempt = 1;
+        loop {
             let response = client
                 .post(webhook_url)
                 .header("Content-Type", "application/json")
@@ -883,9 +884,8 @@ impl ScanExecutor {
                 .checked_shl(u32::from(attempt.saturating_sub(1)))
                 .unwrap_or(u32::MAX);
             tokio::time::sleep(retry_delay.saturating_mul(multiplier)).await;
+            attempt += 1;
         }
-
-        unreachable!("max_attempts is clamped to at least one")
     }
 
     /// Shutdown the executor gracefully
@@ -3876,7 +3876,7 @@ mod tests {
             &format!("http://{address}/hook"),
             &job,
             &state.secret,
-            3,
+            0,
             Duration::from_millis(1),
         )
         .await
