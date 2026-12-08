@@ -1143,6 +1143,7 @@ mod legacy_probe_tests {
         for (response, expected) in [
             (Vec::new(), ProtocolProbeOutcome::NotSupported),
             (vec![0x80], ProtocolProbeOutcome::Inconclusive),
+            (vec![0x00, 0x04, 0x00], ProtocolProbeOutcome::Inconclusive),
             (
                 vec![CONTENT_TYPE_HANDSHAKE, 0x03, 0x03, 0x00, 0x00],
                 ProtocolProbeOutcome::NotSupported,
@@ -1387,7 +1388,7 @@ mod legacy_probe_tests {
             .local_addr()
             .expect("test listener should have an address");
         let server = tokio::spawn(async move {
-            for _ in 0..2 {
+            for _ in 0..3 {
                 let (mut socket, _) = listener.accept().await.expect("test server should accept");
                 socket
                     .write_all(b"invalid SMTP greeting\r\n")
@@ -1403,6 +1404,13 @@ mod legacy_probe_tests {
                 .test_tls12_with_openssl_on_ip(addr)
                 .await
                 .expect("TLS 1.2 should treat STARTTLS failure as inconclusive"),
+            ProtocolProbeOutcome::Inconclusive
+        );
+        assert_eq!(
+            tester
+                .test_tls_legacy_raw_on_ip(Protocol::TLS10, addr)
+                .await
+                .expect("legacy TLS should treat STARTTLS failure as inconclusive"),
             ProtocolProbeOutcome::Inconclusive
         );
         assert_eq!(
