@@ -556,6 +556,27 @@ policy:
     }
 
     #[test]
+    fn valid_certificate_entries_and_exception_dates_pass_validation() {
+        let yaml = r#"
+policy:
+  name: "Test Policy"
+  version: "1.0"
+  certificates:
+    prohibited_signature_algorithms: ["MD5"]
+    action: FAIL
+  exceptions:
+    - domain: "example.com"
+      rules: ["protocols.prohibited"]
+      reason: "Approved test exception"
+      expires: "2030-01-01"
+      approved_by: "Admin"
+"#;
+
+        PolicyLoader::load_from_string(yaml)
+            .expect("valid policy entries and exception expiry should pass validation");
+    }
+
+    #[test]
     fn invalid_certificate_grade_and_exception_approver_are_rejected() {
         for (yaml, expected) in [
             (
