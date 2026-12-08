@@ -1369,6 +1369,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn successful_scan_finalizes_when_status_lookup_fails() {
+        let job = ScanJob::new("example.com:443".to_string(), ScanOptions::full(), None);
+        let queue = Arc::new(GatedJobQueue {
+            job: tokio::sync::Mutex::new(None),
+            cancelled_job: job.clone(),
+            entered: tokio::sync::Mutex::new(None),
+            release: tokio::sync::Mutex::new(None),
+            renew_lease_error: false,
+            dequeue_error: false,
+            get_job_error: true,
+            get_job_panics: false,
+            cancel_on_get: false,
+            final_update_cancelled: false,
+            final_update_error: false,
+            retry_result: Ok(RetryDisposition::DeadLettered),
+            dequeue_calls: AtomicUsize::new(0),
+        });
+        let executor = ScanExecutor::new(queue.clone(), 1);
+        let mut progress = executor.subscribe_progress();
+        let queue_port: Arc<dyn JobQueue> = queue;
+
+        executor
+            .finalize_scan(queue_port, job, Ok(ScanResults::default()))
+            .await;
+
+        assert_eq!(
+            progress
+                .try_recv()
+                .expect("a successful scan should publish its terminal progress")
+                .msg_type,
+            "completed"
+        );
+    }
+
+    #[tokio::test]
     async fn repeated_status_poll_failures_are_rate_limited_and_scan_still_completes() {
         use tracing::instrument::WithSubscriber;
 
