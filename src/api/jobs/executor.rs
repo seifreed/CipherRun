@@ -1094,6 +1094,61 @@ mod tests {
         assert!(!output.contains("queue unavailable"));
     }
 
+    #[tokio::test]
+    async fn executor_logs_panicked_job_task_from_its_join_set() {
+        use tracing::instrument::WithSubscriber;
+
+        let mut job = ScanJob::new("example.com".to_string(), ScanOptions::full(), None);
+        job.mark_queued();
+        let queue = Arc::new(PanickingExecutorQueue {
+            queued_job: tokio::sync::Mutex::new(Some(job)),
+            dequeue_calls: AtomicUsize::new(0),
+        });
+        let executor = Arc::new(ScanExecutor::new(queue, 1));
+        let output = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::ERROR)
+            .with_ansi(false)
+            .with_writer(CapturedOutput(output.clone()))
+            .finish();
+        let worker = tokio::spawn(
+            Arc::clone(&executor)
+                .start()
+                .with_subscriber(tracing::Dispatch::new(subscriber)),
+        );
+
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if String::from_utf8_lossy(&output.lock().unwrap())
+                    .contains("scan_job.task.join_failed")
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("executor should log the failed job task");
+        executor
+            .shutdown()
+            .await
+            .expect("shutdown should stop the idle executor");
+        worker
+            .await
+            .expect("executor task should stop cleanly")
+            .expect("shutdown should not fail");
+
+        let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        let event = output
+            .lines()
+            .find_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .expect("join failure should be a structured event");
+        assert_eq!(event["fields"]["event_name"], "scan_job.task.join_failed");
+        assert_eq!(event["fields"]["error_code"], "task_panicked");
+        assert_eq!(event["fields"]["error_type"], "panic");
+    }
+
     #[cfg(feature = "otel")]
     #[test]
     fn scan_job_trace_parent_preserves_the_request_trace() {
@@ -3626,6 +3681,56 @@ mod tests {
                 .with_webhook_signing_secret(None)
                 .has_webhook_signing_secret()
         );
+    }
+
+    struct PanickingExecutorQueue {
+        queued_job: tokio::sync::Mutex<Option<ScanJob>>,
+        dequeue_calls: AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl JobQueue for PanickingExecutorQueue {
+        async fn enqueue(&self, job: ScanJob) -> Result<String> {
+            let id = job.id.clone();
+            *self.queued_job.lock().await = Some(job);
+            Ok(id)
+        }
+
+        async fn dequeue(&self) -> Result<Option<ScanJob>> {
+            if self.dequeue_calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                Ok(self.queued_job.lock().await.take())
+            } else {
+                std::future::pending().await
+            }
+        }
+
+        async fn get_job(&self, _id: &str) -> Result<Option<ScanJob>> {
+            panic!("simulated queue panic while starting scan job");
+        }
+
+        async fn update_job(&self, _job: &ScanJob) -> Result<()> {
+            Ok(())
+        }
+
+        async fn update_job_preserving_cancelled(&self, _job: &ScanJob) -> Result<bool> {
+            Ok(true)
+        }
+
+        async fn cancel_job(&self, _id: &str) -> Result<bool> {
+            Ok(false)
+        }
+
+        async fn queue_length(&self) -> Result<usize> {
+            Ok(0)
+        }
+
+        async fn list_jobs(&self) -> Result<Vec<ScanJob>> {
+            Ok(Vec::new())
+        }
+
+        async fn active_jobs_count(&self) -> Result<usize> {
+            Ok(0)
+        }
     }
 
     struct GatedJobQueue {
