@@ -506,35 +506,12 @@ impl ScanExecutor {
                 let mut cancelled = false;
                 let current =
                     get_job_for_status_check(queue.as_ref(), &job.id, "failure_finalization").await;
-                if let Some(current) = current {
-                    if matches!(current.status, ScanStatus::Cancelled) {
-                        cancelled = true;
-                        job = current;
-                        info!(event_name = "scan_job.cancelled", job_id = %job.id, outcome = "cancelled", "Scan failed after cancellation; preserving cancelled status");
-                    } else {
-                        match queue
-                            .retry_or_dead_letter(&job, &error_msg, MAX_SCAN_ATTEMPTS)
-                            .await
-                        {
-                            Ok(RetryDisposition::Requeued) => {
-                                info!(event_name = "scan_job.retry.scheduled", job_id = %job.id, attempt = job.attempts, max_attempts = MAX_SCAN_ATTEMPTS, error_code = outcome_error_code, outcome = "requeued", "Scan retry scheduled");
-                                let mut message = ProgressMessage::new(&job.id, 0, "retrying");
-                                message.details = Some(error_msg);
-                                let _ = self.progress_tx.send(message);
-                                return;
-                            }
-                            Ok(RetryDisposition::DeadLettered) => {
-                                error!(event_name = "scan_job.dead_lettered", job_id = %job.id, error_code = outcome_error_code, outcome = "failed", "Scan job exhausted retry attempts");
-                                job.mark_dead_letter(error_msg);
-                                failed = true;
-                            }
-                            Err(error) => {
-                                error!(event_name = "scan_job.retry.schedule_failed", job_id = %job.id, error_type = "queue", error_code = error.observability_code(), "Failed to schedule scan retry");
-                                job.mark_failed(error_msg);
-                                failed = true;
-                            }
-                        }
-                    }
+                if let Some(current) =
+                    current.filter(|current| matches!(current.status, ScanStatus::Cancelled))
+                {
+                    cancelled = true;
+                    job = current;
+                    info!(event_name = "scan_job.cancelled", job_id = %job.id, outcome = "cancelled", "Scan failed after cancellation; preserving cancelled status");
                 } else {
                     match queue
                         .retry_or_dead_letter(&job, &error_msg, MAX_SCAN_ATTEMPTS)
@@ -3004,6 +2981,66 @@ mod tests {
             .expect("requeued scan should emit a retry event");
         assert_eq!(event["fields"]["event_name"], "scan_job.retry.scheduled");
         assert_eq!(event["fields"]["outcome"], "requeued");
+    }
+
+    #[tokio::test]
+    async fn retryable_scan_failure_is_requeued_when_status_lookup_fails() {
+        use tracing::instrument::WithSubscriber;
+
+        let mut job = ScanJob::new(
+            "invalid target with spaces".to_string(),
+            ScanOptions::full(),
+            None,
+        );
+        job.mark_queued();
+        let queue = Arc::new(GatedJobQueue {
+            job: tokio::sync::Mutex::new(None),
+            cancelled_job: job.clone(),
+            entered: tokio::sync::Mutex::new(None),
+            release: tokio::sync::Mutex::new(None),
+            renew_lease_error: false,
+            dequeue_error: false,
+            get_job_error: true,
+            get_job_panics: false,
+            cancel_on_get: false,
+            final_update_cancelled: false,
+            final_update_error: false,
+            retry_result: Ok(RetryDisposition::Requeued),
+            dequeue_calls: AtomicUsize::new(0),
+        });
+        let executor = ScanExecutor::new(queue.clone(), 1);
+        let mut progress = executor.subscribe_progress();
+        let output = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::INFO)
+            .with_writer(CapturedOutput(output.clone()))
+            .finish();
+
+        executor
+            .execute_scan(queue, job)
+            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .await;
+
+        assert!(
+            std::iter::from_fn(|| progress.try_recv().ok())
+                .any(|message| message.stage == "retrying")
+        );
+        let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        let events = output
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .collect::<Vec<_>>();
+        let status_check = events
+            .iter()
+            .find(|event| event["fields"]["event_name"] == "scan_job.status_check.failed")
+            .expect("status lookup failure should be observable");
+        assert_eq!(status_check["fields"]["error_code"], "other");
+        assert!(events.iter().any(|event| {
+            event["fields"]["event_name"] == "scan_job.retry.scheduled"
+                && event["fields"]["outcome"] == "requeued"
+        }));
+        assert!(!output.contains("password=must-not-appear"));
     }
 
     #[tokio::test]
