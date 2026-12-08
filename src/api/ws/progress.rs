@@ -167,9 +167,8 @@ pub async fn scan_websocket_handler(socket: WebSocket, scan_id: String, state: A
         "message": "Connected to scan progress stream"
     });
 
-    if let Ok(json) = serde_json::to_string(&init_msg)
-        && sender.send(Message::Text(json.into())).await.is_err()
-    {
+    let json = init_msg.to_string();
+    if sender.send(Message::Text(json.into())).await.is_err() {
         debug!(
             event_name = "websocket.scan.connection.closed",
             scan_id = %scan_id,
@@ -248,9 +247,8 @@ pub async fn scan_websocket_handler(socket: WebSocket, scan_id: String, state: A
                                 "message": "Progress stream fell behind and was closed; \
                                             reconnect or poll the scan status endpoint for the final result",
                             });
-                            if let Ok(json) = serde_json::to_string(&notice)
-                                && sender.send(Message::Text(json.into())).await.is_err()
-                            {
+                            let json = notice.to_string();
+                            if sender.send(Message::Text(json.into())).await.is_err() {
                                 debug!(
                                     event_name = "websocket.scan.connection.closed",
                                     scan_id = %scan_id_clone,
@@ -383,6 +381,7 @@ mod tests {
 
     static TEST_SUBSCRIBER: OnceLock<()> = OnceLock::new();
     static TEST_LOGS: OnceLock<Arc<Mutex<Vec<u8>>>> = OnceLock::new();
+    static SERVER_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     #[derive(Clone)]
     struct TestLogWriter(Arc<Mutex<Vec<u8>>>);
@@ -424,6 +423,7 @@ mod tests {
     }
 
     async fn start_test_server(state: Arc<WsState>) -> (String, oneshot::Sender<()>) {
+        let server_test_guard = SERVER_TEST_LOCK.lock().await;
         let app = Router::new()
             .route("/", get(websocket_route))
             .route("/{scan_id}", get(scan_websocket_route))
@@ -447,6 +447,7 @@ mod tests {
                 .expect("test log output should install once");
         });
         let server = async move {
+            let _server_test_guard = server_test_guard;
             let _ = axum::serve(listener, app)
                 .with_graceful_shutdown(async {
                     let _ = shutdown_rx.await;
