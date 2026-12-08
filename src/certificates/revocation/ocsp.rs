@@ -26,6 +26,7 @@ fn is_http_ocsp_url(uri: &str) -> bool {
     })
 }
 
+#[cfg_attr(coverage_nightly, inline(never))]
 fn openssl_x509_from_der_exact(der: &[u8], context: &str) -> Result<X509> {
     parse_x509_der_exact(der, context)?;
     X509::from_der(der).map_err(|e| crate::error::TlsError::ParseError {
@@ -76,6 +77,7 @@ impl RevocationChecker {
     }
 
     /// Check OCSP revocation status
+    #[cfg_attr(coverage_nightly, inline(never))]
     pub(crate) async fn check_ocsp(
         &self,
         cert: &CertificateInfo,
@@ -154,6 +156,7 @@ impl RevocationChecker {
     }
 
     /// Build OCSP request using OpenSSL
+    #[cfg_attr(coverage_nightly, inline(never))]
     fn build_ocsp_request(
         &self,
         cert: &CertificateInfo,
@@ -193,6 +196,7 @@ impl RevocationChecker {
     }
 
     /// Parse OCSP response using OpenSSL
+    #[cfg_attr(coverage_nightly, inline(never))]
     fn parse_ocsp_response(
         &self,
         response_bytes: &[u8],
@@ -679,6 +683,14 @@ mod tests {
             .expect_err("invalid OCSP DER should fail");
 
         assert!(format!("{err}").contains("Failed to parse OCSP response"));
+    }
+
+    #[test]
+    fn test_openssl_x509_parser_rejects_non_certificate_der() {
+        let error = openssl_x509_from_der_exact(b"\x30\x00", "certificate")
+            .expect_err("a DER sequence without an X.509 certificate must fail parsing");
+
+        assert!(matches!(error, crate::error::TlsError::ParseError { .. }));
     }
 
     #[test]
