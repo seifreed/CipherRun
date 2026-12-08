@@ -112,10 +112,8 @@ impl MonitorCommand {
         &self,
         monitor_config: crate::monitor::MonitorConfig,
     ) -> Result<CommandExit> {
-        info!(
-            event_name = "monitor.command.started",
-            "Starting certificate monitoring daemon"
-        );
+        #[rustfmt::skip]
+        info!(event_name = "monitor.command.started", "Starting certificate monitoring daemon");
 
         let daemon = self.prepare_monitor(monitor_config).await?;
         daemon.start().await?;
@@ -156,6 +154,31 @@ impl Command for MonitorCommand {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
+    use std::sync::{Arc, Mutex};
+
+    struct CapturedLog(Arc<Mutex<Vec<u8>>>);
+
+    struct CapturedLogWriter(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for CapturedLogWriter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapturedLog {
+        type Writer = CapturedLogWriter;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            CapturedLogWriter(self.0.clone())
+        }
+    }
 
     #[test]
     fn test_monitor_command_name() {
@@ -173,9 +196,12 @@ mod tests {
                 ..Default::default()
             },
         };
+        let output = Arc::new(Mutex::new(Vec::new()));
         let subscriber = tracing_subscriber::fmt()
+            .json()
+            .without_time()
             .with_max_level(tracing::Level::INFO)
-            .with_test_writer()
+            .with_writer(CapturedLog(output.clone()))
             .finish();
 
         let error = MonitorCommand::new(Args::default())
@@ -185,6 +211,18 @@ mod tests {
             .expect_err("invalid monitor configuration must stop startup");
 
         assert!(error.to_string().contains("max_concurrent_scans"));
+
+        let events: Vec<serde_json::Value> = String::from_utf8(output.lock().unwrap().clone())
+            .expect("captured logs should be UTF-8")
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("log event should be valid JSON"))
+            .collect();
+        assert_eq!(events[0]["fields"]["event_name"], "monitor.command.started");
+        assert_eq!(
+            events[1]["fields"]["event_name"],
+            "monitor.initialization.failed"
+        );
+        assert_eq!(events[1]["fields"]["stage"], "configuration_validation");
     }
 
     #[test]
