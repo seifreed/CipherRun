@@ -455,12 +455,8 @@ impl ApiServer {
         let listener = TcpListener::bind(&addr).await?;
 
         let tls_enabled = self.config.tls_cert_file.is_some();
-        info!(
-            event_name = "api_server.listening",
-            bind_address = %addr,
-            transport = if tls_enabled { "https" } else { "http" },
-            "API server listening"
-        );
+        #[rustfmt::skip]
+        info!(event_name = "api_server.listening", bind_address = %addr, transport = if tls_enabled { "https" } else { "http" }, "API server listening");
         // Serve with native TLS when both certificate paths are configured.
         if let (Some(cert_file), Some(key_file)) =
             (&self.config.tls_cert_file, &self.config.tls_key_file)
@@ -820,6 +816,8 @@ mod tests {
 
     #[tokio::test]
     async fn server_serves_health_and_gracefully_stops_on_shutdown_future() {
+        use tracing::instrument::WithSubscriber;
+
         let reservation = TcpListener::bind("127.0.0.1:0")
             .await
             .expect("test port should be reserved");
@@ -832,9 +830,19 @@ mod tests {
         };
         let server = ApiServer::new(config).expect("server configuration should be valid");
         let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
-        let server_task = tokio::spawn(server.run_with_shutdown(async move {
-            let _ = shutdown_rx.await;
-        }));
+        let output = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_ansi(false)
+            .with_writer(TlsListenerOutput(output.clone()))
+            .finish();
+        let server_task = tokio::spawn(
+            server
+                .run_with_shutdown(async move {
+                    let _ = shutdown_rx.await;
+                })
+                .with_subscriber(tracing::Dispatch::new(subscriber)),
+        );
 
         let mut connection = tokio::time::timeout(Duration::from_secs(2), async {
             loop {
@@ -863,6 +871,21 @@ mod tests {
             .expect("server should shut down gracefully")
             .expect("server task should not panic")
             .expect("server should stop successfully");
+
+        let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        let events = output
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .collect::<Vec<_>>();
+        let listening = events
+            .iter()
+            .find(|event| event["fields"]["event_name"] == "api_server.listening")
+            .expect("server startup should emit a listening event");
+        assert_eq!(
+            listening["fields"]["bind_address"],
+            format!("127.0.0.1:{port}")
+        );
+        assert_eq!(listening["fields"]["transport"], "http");
     }
 
     #[tokio::test]
