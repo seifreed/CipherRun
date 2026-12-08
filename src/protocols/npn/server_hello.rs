@@ -3,6 +3,7 @@ use crate::utils::result_byte_parse as parse_bytes;
 
 const MAX_PROTOCOLS: usize = 100;
 
+#[cfg_attr(coverage_nightly, inline(never))]
 pub(super) fn is_parseable(response: &[u8]) -> bool {
     if response.len() < 47 || response.first() != Some(&0x16) || response.get(5) != Some(&0x02) {
         return false;
@@ -40,6 +41,7 @@ pub(super) fn is_parseable(response: &[u8]) -> bool {
     min_after_sid <= handshake_end
 }
 
+#[cfg_attr(coverage_nightly, inline(never))]
 pub(super) fn parse_npn_protocols(response: &[u8]) -> Result<Vec<String>> {
     let mut protocols = Vec::new();
     if response.len() < 44 || response.first() != Some(&0x16) || response.get(5) != Some(&0x02) {
@@ -152,6 +154,7 @@ pub(super) fn parse_npn_protocols(response: &[u8]) -> Result<Vec<String>> {
     Ok(protocols)
 }
 
+#[cfg_attr(coverage_nightly, inline(never))]
 fn parse_protocol_list(
     response: &[u8],
     mut npn_pos: usize,
@@ -288,6 +291,10 @@ mod tests {
         handshake_past_record[8] = handshake_past_record[8].saturating_add(1);
         assert!(!is_parseable(&handshake_past_record));
         assert!(parse_npn_protocols(&handshake_past_record).is_err());
+
+        let mut oversized_session_id = server_hello(&[]);
+        oversized_session_id[43] = 33;
+        assert!(!is_parseable(&oversized_session_id));
     }
 
     #[test]
@@ -296,12 +303,34 @@ mod tests {
         too_short_handshake[8] = 37;
         assert!(parse_npn_protocols(&too_short_handshake).is_err());
 
+        let mut truncated_extension_length = server_hello(&[]);
+        truncated_extension_length.push(0);
+        truncated_extension_length[3..5].copy_from_slice(&43_u16.to_be_bytes());
+        truncated_extension_length[6..9].copy_from_slice(&[0, 0, 39]);
+        let error = parse_npn_protocols(&truncated_extension_length)
+            .expect_err("truncated extension-length field should be rejected");
+        assert!(
+            error
+                .to_string()
+                .contains("NPN extensions length truncated")
+        );
+
         let mut missing_extension_length = server_hello(&[]);
         missing_extension_length[8] = 38;
         assert!(
             parse_npn_protocols(&missing_extension_length)
                 .unwrap()
                 .is_empty()
+        );
+
+        let mut extension_block_overrun = server_hello(&npn_extension(&[0x01, b'h']));
+        extension_block_overrun[48] += 1;
+        let error = parse_npn_protocols(&extension_block_overrun)
+            .expect_err("extension block exceeding the handshake should fail");
+        assert!(
+            error
+                .to_string()
+                .contains("extends beyond handshake length")
         );
 
         let mut extension_data_overrun = server_hello(&npn_extension(&[0x02, b'h']));
@@ -325,6 +354,9 @@ mod tests {
         zero_protocol_name[0] = 2;
         let response = server_hello(&npn_extension(&zero_protocol_name));
         assert!(parse_npn_protocols(&response).is_err());
+
+        let unknown_extension = server_hello(&[0x00, 0x0a, 0x00, 0x01, 0x42]);
+        assert!(parse_npn_protocols(&unknown_extension).unwrap().is_empty());
     }
 
     #[test]
