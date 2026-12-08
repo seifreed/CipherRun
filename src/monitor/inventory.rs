@@ -645,6 +645,7 @@ mod tests {
         assert!(retrieved.is_some());
         assert_eq!(retrieved.unwrap().hostname, "example.com");
         assert!(inventory.get_domain("missing.example:443").is_none());
+        assert!(inventory.get_domain("example.com:notaport").is_none());
     }
 
     #[test]
@@ -713,6 +714,7 @@ mod tests {
         assert_eq!(updated.interval_seconds, 120);
         assert!(inventory.get_domain_mut("missing.example").is_none());
         assert!(inventory.get_domain_mut("missing.example:443").is_none());
+        assert!(inventory.get_domain_mut("example.com:notaport").is_none());
     }
 
     #[test]
@@ -816,6 +818,25 @@ mod tests {
         let result = inventory.load_from_file(temp_file.path(), 3600);
 
         assert!(result.is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn test_load_from_file_rejects_invalid_interval_without_mutating_inventory() -> Result<()> {
+        let mut temp_file = NamedTempFile::new()?;
+        writeln!(temp_file, "replacement.example 5x")?;
+
+        let mut inventory = CertificateInventory::new();
+        inventory.add_domain(MonitoredDomain::new("existing.example".to_string(), 443))?;
+
+        let error = inventory
+            .load_from_file(temp_file.path(), 3600)
+            .expect_err("invalid interval should reject the staged file");
+
+        assert!(error.to_string().contains("Invalid interval"));
+        assert_eq!(inventory.len(), 1);
+        assert!(inventory.get_domain("existing.example").is_some());
+        assert!(inventory.get_domain("replacement.example").is_none());
         Ok(())
     }
 
