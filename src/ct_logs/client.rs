@@ -366,7 +366,7 @@ mod tests {
 
     #[test]
     fn test_client_creation() {
-        let client = CtClient::new();
+        let client = CtClient::default();
         assert!(std::ptr::addr_of!(client.client) as usize != 0);
     }
 
