@@ -750,5 +750,14 @@ mod coverage_tests {
             .expect_err("historical invalid scores must fail summary generation");
 
         assert!(error.to_string().contains("overall_score"));
+
+        let mut invalid_latest = ScanRecord::new("example.com".to_string(), 443);
+        invalid_latest.overall_score = Some(101);
+        let error = generator
+            .generate_summary("example.com", 443, 30, &[&invalid_latest], &[])
+            .await
+            .expect_err("an invalid latest score must fail summary generation");
+
+        assert!(error.to_string().contains("overall_score"));
     }
 }
