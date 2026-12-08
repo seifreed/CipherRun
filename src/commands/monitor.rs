@@ -165,15 +165,22 @@ mod tests {
 
     #[tokio::test]
     async fn monitor_start_reports_invalid_configuration() {
+        use tracing::instrument::WithSubscriber;
+
         let config = crate::monitor::MonitorConfig {
             monitor: crate::monitor::config::MonitorSettings {
                 max_concurrent_scans: 0,
                 ..Default::default()
             },
         };
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::INFO)
+            .with_test_writer()
+            .finish();
 
         let error = MonitorCommand::new(Args::default())
             .handle_monitor_start(config)
+            .with_subscriber(tracing::Dispatch::new(subscriber))
             .await
             .expect_err("invalid monitor configuration must stop startup");
 
