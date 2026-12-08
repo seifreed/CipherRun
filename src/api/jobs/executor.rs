@@ -1223,6 +1223,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn shutdown_requeue_failure_is_logged_without_queue_details() {
+        use tracing::instrument::WithSubscriber;
+
+        let queue = Arc::new(EnqueueFailingJobQueue::with_job());
+        let executor = Arc::new(ScanExecutor::new(queue.clone(), 0));
+        let output = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::ERROR)
+            .with_ansi(false)
+            .with_writer(CapturedOutput(output.clone()))
+            .finish();
+        let worker = tokio::spawn(
+            Arc::clone(&executor)
+                .start()
+                .with_subscriber(tracing::Dispatch::new(subscriber)),
+        );
+
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while queue.dequeue_calls.load(Ordering::SeqCst) == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("executor should dequeue before waiting for a slot");
+        executor.shutdown().await.unwrap();
+        worker.await.unwrap().unwrap();
+
+        let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        let events = output
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(events.len(), 1, "{output}");
+        assert_eq!(events[0]["fields"]["event_name"], "scan_job.requeue_failed");
+        assert_eq!(events[0]["fields"]["error_code"], "other");
+        assert!(!output.contains("private queue detail"));
+    }
+
+    #[tokio::test]
     async fn scan_task_join_errors_have_static_diagnostic_codes() {
         let panic = tokio::spawn(async { panic!("test panic") })
             .await
@@ -3799,6 +3839,99 @@ mod tests {
         let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
         assert!(output.contains("scan_job.execution_slot.unavailable"));
         assert!(output.contains("requeue_attempted"));
+    }
+
+    #[tokio::test]
+    async fn closed_semaphore_requeue_failure_is_logged_without_queue_details() {
+        use tracing::instrument::WithSubscriber;
+
+        let queue = Arc::new(EnqueueFailingJobQueue::with_job());
+        let output = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::ERROR)
+            .with_ansi(false)
+            .with_writer(CapturedOutput(output.clone()))
+            .finish();
+        let executor = Arc::new(ScanExecutor::new(queue.clone(), 1));
+        executor.semaphore.close();
+
+        executor
+            .clone()
+            .start()
+            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .await
+            .expect("closed semaphore should stop the executor cleanly");
+
+        let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        let events = output
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(events.len(), 2, "{output}");
+        assert_eq!(
+            events[0]["fields"]["event_name"],
+            "scan_job.execution_slot.unavailable"
+        );
+        assert_eq!(events[1]["fields"]["event_name"], "scan_job.requeue_failed");
+        assert_eq!(events[1]["fields"]["error_code"], "other");
+        assert!(!output.contains("private queue detail"));
+    }
+
+    struct EnqueueFailingJobQueue {
+        job: tokio::sync::Mutex<Option<ScanJob>>,
+        dequeue_calls: AtomicUsize,
+    }
+
+    impl EnqueueFailingJobQueue {
+        fn with_job() -> Self {
+            let mut job = ScanJob::new("example.com".to_string(), ScanOptions::full(), None);
+            job.mark_queued();
+            Self {
+                job: tokio::sync::Mutex::new(Some(job)),
+                dequeue_calls: AtomicUsize::new(0),
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl JobQueue for EnqueueFailingJobQueue {
+        async fn enqueue(&self, _job: ScanJob) -> Result<String> {
+            Err(TlsError::Other("private queue detail".into()))
+        }
+
+        async fn dequeue(&self) -> Result<Option<ScanJob>> {
+            self.dequeue_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(self.job.lock().await.take())
+        }
+
+        async fn get_job(&self, _id: &str) -> Result<Option<ScanJob>> {
+            Ok(None)
+        }
+
+        async fn update_job(&self, _job: &ScanJob) -> Result<()> {
+            Ok(())
+        }
+
+        async fn update_job_preserving_cancelled(&self, _job: &ScanJob) -> Result<bool> {
+            Ok(true)
+        }
+
+        async fn cancel_job(&self, _id: &str) -> Result<bool> {
+            Ok(false)
+        }
+
+        async fn queue_length(&self) -> Result<usize> {
+            Ok(0)
+        }
+
+        async fn list_jobs(&self) -> Result<Vec<ScanJob>> {
+            Ok(Vec::new())
+        }
+
+        async fn active_jobs_count(&self) -> Result<usize> {
+            Ok(0)
+        }
     }
 
     struct RecordingResultsStore(AtomicUsize);
