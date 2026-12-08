@@ -1019,4 +1019,32 @@ mod tests {
         );
         assert!(output.contains("Caching: ✓ All measured backends"));
     }
+
+    #[test]
+    fn test_display_successful_scan_omits_unavailable_optional_details() {
+        use crate::scanner::ScanResults;
+
+        let ip: IpAddr = "192.0.2.18".parse().unwrap();
+        let mut per_ip_report = report(
+            example_target("192.0.2.18"),
+            (1, 1, 0, 1),
+            aggregated_result("A", 95, true),
+            Vec::new(),
+        );
+        per_ip_report.per_ip_results.insert(
+            ip,
+            SingleIpScanResult {
+                ip,
+                scan_result: ScanResults::default(),
+                scan_duration_ms: 1,
+                error: None,
+            },
+        );
+
+        let output = format!("{per_ip_report}");
+        assert!(output.contains("192.0.2.18"));
+        assert!(!output.contains("    Grade:"));
+        assert!(!output.contains("    Cipher Suites:"));
+        assert!(!output.contains("    Certificate:"));
+    }
 }
