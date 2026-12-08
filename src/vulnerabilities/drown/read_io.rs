@@ -213,6 +213,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn complete_read_waits_for_the_rest_of_a_split_sslv2_record() {
+        let chunks = VecDeque::from([Ok(vec![0x80, 0x04]), Ok(vec![1, 2, 3, 4])]);
+        let mut reader = ScriptedReader(chunks);
+        let mut buffer = [0; 8];
+
+        assert_eq!(
+            read_complete_sslv2_record(&mut reader, &mut buffer)
+                .await
+                .expect("split SSLv2 record should be read completely"),
+            6
+        );
+        assert_eq!(&buffer[..6], &[0x80, 0x04, 1, 2, 3, 4]);
+    }
+
+    #[tokio::test]
     async fn incomplete_record_returns_partial_bytes_after_peer_eof() {
         let mut reader = ScriptedReader(VecDeque::from([Ok(vec![0x80, 0x03])]));
         let mut buffer = [0; 8];
