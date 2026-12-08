@@ -94,6 +94,7 @@ impl MxTestCommand {
         Ok(true)
     }
 
+    #[cfg_attr(coverage_nightly, inline(never))]
     async fn build_execution_report(
         &self,
         mx_tester: &crate::utils::mx::MxTester,
@@ -431,6 +432,60 @@ mod tests {
 
         assert!(report.compliance_report().is_some());
         assert!(report.policy_result().is_none());
+    }
+
+    #[tokio::test]
+    async fn aggregate_report_evaluates_requested_policy_file() {
+        let mut args = Args::default();
+        args.compliance.policy = Some(std::path::PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/examples/policies/development.yaml"
+        )));
+        let command = MxTestCommand::new(args);
+        let tester = crate::utils::mx::MxTester::new("example.com".to_string());
+        let results = vec![(
+            MxRecord {
+                priority: 10,
+                hostname: "mx1.example.com".to_string(),
+            },
+            Ok(ScanResults {
+                target: "mx1.example.com:25".to_string(),
+                ..Default::default()
+            }),
+        )];
+
+        let report = command
+            .build_execution_report(&tester, &results)
+            .await
+            .expect("valid policy should be evaluated");
+
+        assert!(report.policy_result().is_some());
+        assert!(report.compliance_report().is_none());
+    }
+
+    #[tokio::test]
+    async fn aggregate_report_requires_database_config_before_persisting() {
+        let mut args = Args::default();
+        args.database.store_results = true;
+        let command = MxTestCommand::new(args);
+        let tester = crate::utils::mx::MxTester::new("example.com".to_string());
+        let results = vec![(
+            MxRecord {
+                priority: 10,
+                hostname: "mx1.example.com".to_string(),
+            },
+            Ok(ScanResults {
+                target: "mx1.example.com:25".to_string(),
+                ..Default::default()
+            }),
+        )];
+
+        let error = match command.build_execution_report(&tester, &results).await {
+            Ok(_) => panic!("persistence without a database config path must fail"),
+            Err(error) => error,
+        };
+
+        assert!(error.to_string().contains("database_config_path"));
     }
 
     #[test]
