@@ -323,6 +323,9 @@ request outcome instead.
 CRL revocation checks emit `certificate.revocation.crl.completed` with `good` or
 `revoked` outcome and duration; CRL failures include a stable error code and
 duration without logging the distribution-point URL.
+OCSP now uses the same injectable URL-validation boundary as CRL, so its full
+validated HTTP flow is tested against a signed loopback responder without
+relaxing production URL validation or making external network requests.
 OpenSSL certificate-fetch and BEAST probe events retain the active scan-phase
 span while their blocking work runs on Tokio's worker pool.
 Set `CIPHERRUN_LOG_FORMAT=json` to emit newline-delimited JSON; text is the
@@ -598,7 +601,7 @@ Coverage runs with nightly Rust and excludes inline test-harness code from the d
 
 At commit `04b8ceef`, a local all-workspace/all-features/all-targets LLVM run passed with 4,974 main-crate tests and 11 ignored, measuring 96.376898% line coverage (56,553/58,679). Dashboard JSON tests exercise compact and pretty output and serializer failure propagation; the workspace had 2,126 uncovered lines. Artifacts are retained at `/tmp/cipherrun-cov-after-dashboard-error.json`.
 
-The latest local all-workspace/all-features/all-targets LLVM run passes with 4,976 main-crate tests and 11 ignored, measuring 96.470267% line coverage (56,602/58,673), with 2,071 uncovered lines. WebSocket progress-frame send results now share a non-generic reporter that preserves global and scan-specific failure events; a deterministic test covers both success and failure outcomes for both contexts. The focused WebSocket suite passes 17 tests. Artifacts are retained at `/tmp/cipherrun-cov-after-ws-sync-helper.json`.
+The latest local all-workspace/all-features/all-targets LLVM run passes with 4,977 main-crate tests and 11 ignored, measuring 96.476522% line coverage (56,624/58,692), with 2,068 uncovered lines. OCSP's validated HTTP flow now uses the same injectable URL-validation boundary as CRL and is exercised against a signed loopback responder. The focused OCSP suite passes 35 tests. Artifacts are retained at `/tmp/cipherrun-cov-after-ocsp-helper.json`.
 
 The multi-IP feature-detection test now makes one address fail and a later address return a valid TLS ServerHello, verifying that probing continues and detects secure renegotiation. The full workspace run above includes this test.
 

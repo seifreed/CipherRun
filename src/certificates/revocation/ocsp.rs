@@ -9,6 +9,8 @@ use openssl::ocsp::{OcspCertId, OcspFlag, OcspRequest, OcspResponse, OcspRespons
 use openssl::stack::Stack;
 use openssl::x509::X509;
 use openssl::x509::store::X509StoreBuilder;
+use std::future::Future;
+use std::pin::Pin;
 use tokio::time::timeout;
 use x509_parser::prelude::*;
 
@@ -17,6 +19,13 @@ use x509_parser::prelude::*;
 /// CRL `nextUpdate` checks so a small amount of clock drift between the
 /// responder and this host does not reject otherwise-fresh responses.
 const OCSP_CLOCK_SKEW_SECS: u32 = 300;
+type RevocationUrlValidation = Box<
+    dyn FnOnce(
+            String,
+            std::time::Duration,
+        ) -> Pin<Box<dyn Future<Output = Result<ValidatedRevocationHttp>> + Send>>
+        + Send,
+>;
 
 fn is_http_ocsp_url(uri: &str) -> bool {
     url::Url::parse(uri).is_ok_and(|url| {
@@ -84,7 +93,25 @@ impl RevocationChecker {
         issuer: Option<&CertificateInfo>,
         ocsp_url: &str,
     ) -> Result<RevocationStatus> {
-        let validated = validate_revocation_http_url(ocsp_url, self.check_timeout).await?;
+        self.check_ocsp_with_url_validator(
+            cert,
+            issuer,
+            ocsp_url,
+            Box::new(|url, timeout| {
+                Box::pin(async move { validate_revocation_http_url(&url, timeout).await })
+            }),
+        )
+        .await
+    }
+
+    async fn check_ocsp_with_url_validator(
+        &self,
+        cert: &CertificateInfo,
+        issuer: Option<&CertificateInfo>,
+        ocsp_url: &str,
+        validate: RevocationUrlValidation,
+    ) -> Result<RevocationStatus> {
+        let validated = validate(ocsp_url.to_owned(), self.check_timeout).await?;
         self.check_ocsp_with_validated_http(cert, issuer, validated)
             .await
     }
@@ -950,6 +977,33 @@ mod tests {
                 .check_ocsp_with_validated_http(&cert, Some(&issuer), validated)
                 .await
                 .expect("valid signed response should be parsed after HTTP delivery"),
+            RevocationStatus::Good
+        );
+        responder.await.expect("responder task should finish");
+    }
+
+    #[tokio::test]
+    async fn test_check_ocsp_with_url_validator_accepts_signed_response() {
+        let checker = RevocationChecker::new(false);
+        let (validated, responder) =
+            local_ocsp_responder(Some(include_bytes!("testdata/ocsp/good-response.der"))).await;
+        let (cert, issuer) = signed_response_certificates();
+
+        assert_eq!(
+            checker
+                .check_ocsp_with_url_validator(
+                    &cert,
+                    Some(&issuer),
+                    "https://ocsp.example.test/status",
+                    Box::new(|url, _| {
+                        Box::pin(async move {
+                            assert_eq!(url, "https://ocsp.example.test/status");
+                            Ok(validated)
+                        })
+                    }),
+                )
+                .await
+                .expect("validated signed OCSP response should produce a verdict"),
             RevocationStatus::Good
         );
         responder.await.expect("responder task should finish");
