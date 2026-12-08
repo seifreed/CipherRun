@@ -1185,5 +1185,6 @@ mod tests {
     fn test_alert_manager_rejects_invalid_dedup_windows() {
         assert!(AlertManager::new(0).is_err());
         assert!(AlertManager::new(u64::MAX).is_err());
+        assert!(AlertManager::new(i64::MAX as u64).is_err());
     }
 }
