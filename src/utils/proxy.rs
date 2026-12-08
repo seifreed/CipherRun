@@ -196,18 +196,24 @@ pub async fn connect_via_proxy(
         crate::tls_bail!("Proxy CONNECT failed: {}", status_line.trim());
     }
 
-    // Read remaining headers until empty line.
+    read_proxy_response_headers(&mut reader, Duration::from_secs(10)).await?;
+
+    // Return the underlying stream
+    Ok(reader.into_inner())
+}
+
+async fn read_proxy_response_headers<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+    read_timeout: Duration,
+) -> Result<()> {
     // Guard against a slow or malicious proxy sending headers indefinitely.
     const MAX_PROXY_HEADERS: usize = 100;
     let mut header_count = 0usize;
     loop {
         let mut header = String::new();
-        timeout(
-            Duration::from_secs(10),
-            read_proxy_line(&mut reader, &mut header),
-        )
-        .await
-        .map_err(|_| TlsError::Other("Proxy header read timeout".to_string()))??;
+        timeout(read_timeout, read_proxy_line(reader, &mut header))
+            .await
+            .map_err(|_| TlsError::Other("Proxy header read timeout".to_string()))??;
         header_count += 1;
         if header_count > MAX_PROXY_HEADERS {
             crate::tls_bail!("Proxy returned too many response headers");
@@ -216,9 +222,7 @@ pub async fn connect_via_proxy(
             break;
         }
     }
-
-    // Return the underlying stream
-    Ok(reader.into_inner())
+    Ok(())
 }
 
 async fn read_proxy_line<R: AsyncBufRead + Unpin>(
@@ -656,6 +660,19 @@ mod tests {
             .expect_err("header count is bounded");
         assert!(error.to_string().contains("too many response headers"));
         server.await.expect("loopback proxy should finish");
+    }
+
+    #[tokio::test]
+    async fn test_connect_via_proxy_times_out_while_reading_headers() {
+        let (_writer, reader) = tokio::io::duplex(64);
+        let mut reader = BufReader::new(reader);
+        let error = read_proxy_response_headers(&mut reader, Duration::ZERO)
+            .await
+            .expect_err("pending response headers should time out");
+        assert!(
+            error.to_string().contains("Proxy header read timeout"),
+            "unexpected proxy error: {error}"
+        );
     }
 
     #[test]
