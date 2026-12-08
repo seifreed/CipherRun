@@ -2200,6 +2200,15 @@ mod tests {
         .await
         .expect("status poll failure should be logged while the scan continues");
 
+        tokio::time::sleep(Duration::from_millis(450)).await;
+        let repeated_output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        assert_eq!(
+            repeated_output
+                .matches("Failed to poll scan job status")
+                .count(),
+            1
+        );
+
         release.notify_one();
         tokio::time::timeout(Duration::from_secs(1), worker)
             .await
