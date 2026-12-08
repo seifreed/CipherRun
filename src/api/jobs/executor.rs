@@ -2357,6 +2357,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn finalizing_success_after_cancellation_preserves_cancelled_status() {
+        use tracing::instrument::WithSubscriber;
+
+        let mut job = ScanJob::new("example.com:443".to_string(), ScanOptions::full(), None);
+        job.mark_started();
+        let queue = Arc::new(GatedJobQueue {
+            job: tokio::sync::Mutex::new(None),
+            cancelled_job: job.clone(),
+            entered: tokio::sync::Mutex::new(None),
+            release: tokio::sync::Mutex::new(None),
+            renew_lease_error: false,
+            dequeue_error: false,
+            get_job_error: false,
+            get_job_panics: false,
+            cancel_on_get: true,
+            final_update_cancelled: false,
+            final_update_error: false,
+            retry_result: Ok(RetryDisposition::DeadLettered),
+            dequeue_calls: AtomicUsize::new(0),
+        });
+        let stats = Arc::new(RwLock::new(ApiStats::default()));
+        let executor = ScanExecutor::new(queue.clone(), 1).with_stats(stats.clone());
+        let mut progress = executor.subscribe_progress();
+        let output = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::INFO)
+            .with_writer(CapturedOutput(output.clone()))
+            .finish();
+        let results = ScanResults {
+            target: job.target.clone(),
+            ..Default::default()
+        };
+
+        executor
+            .finalize_scan(queue, job, Ok(results))
+            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .await;
+
+        assert_eq!(
+            progress
+                .try_recv()
+                .expect("cancelled outcome should be broadcast")
+                .msg_type,
+            "cancelled"
+        );
+        assert_eq!(stats.read().await.completed_scans, 0);
+        assert_eq!(stats.read().await.failed_scans, 0);
+        let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        let events = output
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .collect::<Vec<_>>();
+        assert!(events.iter().any(|event| {
+            event["fields"]["event_name"] == "scan_job.cancelled"
+                && event["fields"]["outcome"] == "cancelled"
+        }));
+    }
+
+    #[tokio::test]
     async fn finalizing_scan_failure_after_cancellation_preserves_cancelled_outcome() {
         let mut job = ScanJob::new("example.com:443".to_string(), ScanOptions::full(), None);
         job.mark_started();
