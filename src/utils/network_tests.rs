@@ -986,6 +986,33 @@ async fn test_resolve_hostname_short_circuit_ip() {
 }
 
 #[tokio::test]
+async fn dns_cache_hits_return_public_ips_and_reject_private_ips() {
+    let cache = crate::utils::dns_cache::global_cache();
+    let public_host = "coverage-cache-hit-public.invalid";
+    let public_ip = "8.8.8.8".parse::<IpAddr>().unwrap();
+    cache.insert(public_host.to_string(), vec![public_ip]).await;
+
+    assert_eq!(
+        resolve_hostname(public_host)
+            .await
+            .expect("a public cached result should be returned without DNS lookup"),
+        vec![public_ip]
+    );
+
+    let private_host = "coverage-cache-hit-private.invalid";
+    cache
+        .insert(private_host.to_string(), vec!["127.0.0.1".parse().unwrap()])
+        .await;
+    let error = resolve_hostname(private_host)
+        .await
+        .expect_err("a private cached result must be rejected by SSRF validation");
+    assert!(
+        error.to_string().contains("DNS rebinding attack"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
 async fn test_resolve_hostname_rejects_obfuscated_ip_notation() {
     let err = resolve_hostname("127.1")
         .await
