@@ -132,6 +132,10 @@ impl DashboardGenerator {
 
     /// Convert dashboard data to JSON
     pub fn to_json(&self, dashboard: &DashboardData, pretty: bool) -> crate::Result<String> {
+        Self::to_json_value(dashboard, pretty)
+    }
+
+    fn to_json_value<T: serde::Serialize>(dashboard: &T, pretty: bool) -> crate::Result<String> {
         Ok(if pretty {
             serde_json::to_string_pretty(dashboard)
         } else {
@@ -575,6 +579,25 @@ mod tests {
 mod coverage_tests {
     use super::*;
 
+    struct FailingSerialize;
+
+    impl serde::Serialize for FailingSerialize {
+        fn serialize<S>(&self, _serializer: S) -> std::result::Result<S::Ok, S::Error>
+        where
+            S: serde::Serializer,
+        {
+            Err(serde::ser::Error::custom("injected serialization failure"))
+        }
+    }
+
+    #[test]
+    fn dashboard_json_propagates_serializer_errors() {
+        let error = DashboardGenerator::to_json_value(&FailingSerialize, false)
+            .expect_err("serializer errors should propagate");
+
+        assert!(error.to_string().contains("injected serialization failure"));
+    }
+
     #[tokio::test]
     async fn dashboard_details_skip_scans_without_persisted_ids() {
         let pool = sqlx::SqlitePool::connect("sqlite::memory:")
@@ -706,7 +729,8 @@ mod coverage_tests {
         .await
         .expect("dashboard cipher fixture should be inserted");
 
-        let dashboard = DashboardGenerator::new(Arc::new(database))
+        let generator = DashboardGenerator::new(Arc::new(database));
+        let dashboard = generator
             .generate_dashboard("example.com", 443, 30)
             .await
             .expect("dashboard should aggregate SQLite scan details");
@@ -730,6 +754,21 @@ mod coverage_tests {
         assert_eq!(dashboard.top_issues.len(), 2);
         assert_eq!(dashboard.summary.total_scans, 1);
         assert_eq!(dashboard.summary.critical_vulnerabilities, 1);
+
+        let compact = generator
+            .to_json(&dashboard, false)
+            .expect("dashboard should serialize as compact JSON");
+        let pretty = generator
+            .to_json(&dashboard, true)
+            .expect("dashboard should serialize as pretty JSON");
+        assert_eq!(
+            serde_json::from_str::<DashboardData>(&compact)
+                .unwrap()
+                .summary
+                .total_scans,
+            1
+        );
+        assert!(pretty.contains('\n'));
     }
 
     #[tokio::test]
