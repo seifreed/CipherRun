@@ -203,6 +203,7 @@ impl ProtocolTester {
         }
     }
 
+    #[cfg_attr(coverage_nightly, inline(never))]
     pub(super) async fn test_sslv2_on_ip(
         &self,
         addr: std::net::SocketAddr,
@@ -304,6 +305,7 @@ impl ProtocolTester {
     /// so the ClientHello is assembled and classified at the byte level. Support
     /// is confirmed only when the server returns a ServerHello whose negotiated
     /// version equals the probed version.
+    #[cfg_attr(coverage_nightly, inline(never))]
     pub(super) async fn test_tls_legacy_raw_on_ip(
         &self,
         protocol: Protocol,
@@ -1060,6 +1062,43 @@ mod legacy_probe_tests {
             .expect("fragmented ServerHello should be classified");
 
         assert_eq!(outcome, ProtocolProbeOutcome::Supported);
+    }
+
+    #[tokio::test]
+    async fn test_tls_legacy_raw_probe_maps_clean_peer_close_to_not_supported() {
+        let addr = spawn_probe_response_server(Vec::new()).await;
+
+        assert_eq!(
+            short_timeout_tester(addr)
+                .test_tls_legacy_raw_on_ip(Protocol::TLS10, addr)
+                .await
+                .expect("a clean peer close should be classified"),
+            ProtocolProbeOutcome::NotSupported
+        );
+    }
+
+    #[tokio::test]
+    async fn test_tls_legacy_raw_probe_rejects_oversized_sni() {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test listener should bind");
+        let addr = listener
+            .local_addr()
+            .expect("test listener should have an address");
+        let server = tokio::spawn(async move {
+            let _ = listener.accept().await.expect("test server should accept");
+        });
+        let tester =
+            short_timeout_tester(addr).with_sni(Some("x".repeat(usize::from(u16::MAX) + 1)));
+
+        assert_eq!(
+            tester
+                .test_tls_legacy_raw_on_ip(Protocol::TLS10, addr)
+                .await
+                .expect("an oversized SNI should be an inconclusive probe"),
+            ProtocolProbeOutcome::Inconclusive
+        );
+        server.await.expect("test server should finish");
     }
 
     #[tokio::test]
