@@ -2190,6 +2190,12 @@ async fn test_dashboard_generator_output() {
         .to_json(&dashboard, true)
         .expect("test assertion should succeed");
     assert!(json_output.contains("\"summary\""));
+
+    let compact_json = generator
+        .to_json(&dashboard, false)
+        .expect("compact dashboard JSON should serialize");
+    assert!(compact_json.contains("\"summary\""));
+    assert!(!compact_json.contains('\n'));
 }
 
 #[tokio::test]

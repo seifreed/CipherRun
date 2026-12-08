@@ -132,12 +132,11 @@ impl DashboardGenerator {
 
     /// Convert dashboard data to JSON
     pub fn to_json(&self, dashboard: &DashboardData, pretty: bool) -> crate::Result<String> {
-        if pretty {
+        Ok(if pretty {
             serde_json::to_string_pretty(dashboard)
         } else {
             serde_json::to_string(dashboard)
-        }
-        .map_err(|e| crate::TlsError::DatabaseError(format!("JSON serialization failed: {}", e)))
+        }?)
     }
 
     // Helper methods
