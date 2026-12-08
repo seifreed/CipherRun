@@ -114,41 +114,42 @@ impl MxTestCommand {
         results: &[(MxRecord, Result<ScanResults>)],
     ) -> Result<ScanExecutionReport> {
         let aggregated_results = mx_tester.aggregate_scan_results(results)?;
-        let assessment =
-            if self.args.compliance.framework.is_some() || self.args.compliance.policy.is_some() {
-                Some(ScanAssessment::from_scan_results(&aggregated_results))
-            } else {
-                None
-            };
         let dependencies = self.workflow_dependencies();
-
-        let compliance_report = match self.args.compliance.framework.as_deref() {
-            Some(framework_id) => Some(EvaluateCompliance::execute_with_provider(
-                dependencies.compliance_evaluator.as_ref(),
-                dependencies.compliance_framework_source.as_ref(),
-                framework_id,
-                assessment
-                    .as_ref()
-                    .ok_or_else(|| crate::TlsError::ConfigError {
-                        message: "assessment should exist when compliance is requested".to_string(),
-                    })?,
-            )?),
-            None => None,
-        };
-
-        let policy_result = match self.args.compliance.policy.as_deref() {
-            Some(policy_path) => Some(EvaluatePolicy::execute_with_provider(
-                dependencies.policy_evaluator.as_ref(),
-                dependencies.policy_source.as_ref(),
-                policy_path,
-                assessment
-                    .as_ref()
-                    .ok_or_else(|| crate::TlsError::ConfigError {
-                        message: "assessment should exist when policy is requested".to_string(),
-                    })?,
-            )?),
-            None => None,
-        };
+        let (compliance_report, policy_result) =
+            if self.args.compliance.framework.is_some() || self.args.compliance.policy.is_some() {
+                let assessment = ScanAssessment::from_scan_results(&aggregated_results);
+                let compliance_report = self
+                    .args
+                    .compliance
+                    .framework
+                    .as_deref()
+                    .map(|framework_id| {
+                        EvaluateCompliance::execute_with_provider(
+                            dependencies.compliance_evaluator.as_ref(),
+                            dependencies.compliance_framework_source.as_ref(),
+                            framework_id,
+                            &assessment,
+                        )
+                    })
+                    .transpose()?;
+                let policy_result = self
+                    .args
+                    .compliance
+                    .policy
+                    .as_deref()
+                    .map(|policy_path| {
+                        EvaluatePolicy::execute_with_provider(
+                            dependencies.policy_evaluator.as_ref(),
+                            dependencies.policy_source.as_ref(),
+                            policy_path,
+                            &assessment,
+                        )
+                    })
+                    .transpose()?;
+                (compliance_report, policy_result)
+            } else {
+                (None, None)
+            };
 
         let stored_scan_id = if self.args.database.store_results {
             let config_path = self.args.database.config.as_deref().ok_or_else(|| {
@@ -453,6 +454,10 @@ mod tests {
     async fn aggregate_report_evaluates_requested_builtin_compliance() {
         let mut args = Args::default();
         args.compliance.framework = Some("pci-dss-v4".to_string());
+        args.compliance.policy = Some(std::path::PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/examples/policies/development.yaml"
+        )));
         let command = MxTestCommand::new(args);
         let tester = crate::utils::mx::MxTester::new("example.com".to_string());
         let results = vec![(
@@ -472,7 +477,7 @@ mod tests {
             .unwrap();
 
         assert!(report.compliance_report().is_some());
-        assert!(report.policy_result().is_none());
+        assert!(report.policy_result().is_some());
     }
 
     #[tokio::test]
@@ -502,6 +507,44 @@ mod tests {
 
         assert!(report.policy_result().is_some());
         assert!(report.compliance_report().is_none());
+    }
+
+    #[tokio::test]
+    async fn aggregate_report_propagates_compliance_and_policy_load_errors() {
+        let tester = crate::utils::mx::MxTester::new("example.com".to_string());
+        let results = vec![(
+            MxRecord {
+                priority: 10,
+                hostname: "mx1.example.com".to_string(),
+            },
+            Ok(ScanResults {
+                target: "mx1.example.com:25".to_string(),
+                ..Default::default()
+            }),
+        )];
+
+        let mut args = Args::default();
+        args.compliance.framework = Some("missing-framework".to_string());
+        let error = match MxTestCommand::new(args)
+            .build_execution_report(&tester, &results)
+            .await
+        {
+            Err(error) => error,
+            Ok(_) => panic!("unknown framework errors should propagate"),
+        };
+        assert!(error.to_string().contains("missing-framework"));
+
+        let temp_dir = tempfile::tempdir().expect("temporary directory should exist");
+        let mut args = Args::default();
+        args.compliance.policy = Some(temp_dir.path().join("missing-policy.yaml"));
+        let error = match MxTestCommand::new(args)
+            .build_execution_report(&tester, &results)
+            .await
+        {
+            Err(error) => error,
+            Ok(_) => panic!("policy load errors should propagate"),
+        };
+        assert!(matches!(error, crate::TlsError::IoError { .. }));
     }
 
     #[tokio::test]
