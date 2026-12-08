@@ -272,6 +272,7 @@ pub struct VulnerabilitySummary {
 }
 
 impl std::fmt::Display for VulnerabilitySummary {
+    #[cfg_attr(coverage_nightly, inline(never))]
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         writeln!(f, "Vulnerability Scan Summary:")?;
         writeln!(f, "  Planned Checks: {}", self.total_expected)?;
@@ -589,6 +590,43 @@ mod tests {
         assert_eq!(summary.medium, 1);
         assert_eq!(summary.low, 1);
         assert_eq!(summary.info, 1);
+    }
+
+    #[test]
+    fn test_vulnerability_summary_displays_severity_and_review_notices() {
+        let summary = VulnerabilitySummary {
+            total_expected: 7,
+            total_tested: 5,
+            total_not_executed: 2,
+            total_vulnerable: 5,
+            total_inconclusive: 1,
+            critical: 1,
+            high: 1,
+            medium: 1,
+            low: 1,
+            info: 1,
+        };
+
+        let output = summary.to_string();
+        for expected in [
+            "Planned Checks: 7",
+            "Executed Checks: 5",
+            "Not Executed: 2",
+            "Vulnerabilities Found: 5",
+            "Inconclusive Checks: 1",
+            "Critical: 1",
+            "High:     1",
+            "Medium:   1",
+            "Low:      1",
+            "Info:     1",
+            "Review inconclusive checks before treating the scan as a clean pass.",
+            "Some checks were skipped or failed before producing a result.",
+        ] {
+            assert!(
+                output.contains(expected),
+                "missing {expected:?} in:\n{output}"
+            );
+        }
     }
 
     #[test]
