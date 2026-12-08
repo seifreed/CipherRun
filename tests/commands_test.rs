@@ -483,6 +483,13 @@ fn test_validate_rejects_remaining_incompatible_cli_options() {
 
     assert_rejected(
         Args {
+            mx_domain: Some("example..test".to_string()),
+            ..Default::default()
+        },
+        "Invalid hostname",
+    );
+    assert_rejected(
+        Args {
             network: NetworkArgs {
                 scan_all_ips: true,
                 first_ip_only: true,
@@ -517,6 +524,26 @@ fn test_validate_rejects_remaining_incompatible_cli_options() {
     assert_rejected(
         Args {
             starttls: StarttlsArgs {
+                xmpphost: Some("invalid..example".to_string()),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        "Invalid hostname",
+    );
+    assert_rejected(
+        Args {
+            starttls: StarttlsArgs {
+                xmpphost: Some("xmpp.example.com.".to_string()),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        "--xmpphost must not include a trailing dot",
+    );
+    assert_rejected(
+        Args {
+            starttls: StarttlsArgs {
                 xmpphost: Some("xmpp.example.com".to_string()),
                 ..Default::default()
             },
@@ -546,6 +573,34 @@ fn test_validate_rejects_remaining_incompatible_cli_options() {
         },
         "Mass scan only supports JSON collection export",
     );
+
+    for output in [
+        OutputArgs {
+            html: Some(PathBuf::from("results.html")),
+            ..Default::default()
+        },
+        OutputArgs {
+            xml: Some(PathBuf::from("results.xml")),
+            ..Default::default()
+        },
+        OutputArgs {
+            sarif: Some(PathBuf::from("results.sarif")),
+            ..Default::default()
+        },
+        OutputArgs {
+            junit: Some(PathBuf::from("results.junit.xml")),
+            ..Default::default()
+        },
+    ] {
+        assert_rejected(
+            Args {
+                input_file: Some(PathBuf::from("targets.txt")),
+                output,
+                ..Default::default()
+            },
+            "Mass scan only supports JSON collection export",
+        );
+    }
 }
 
 #[test]
