@@ -56,6 +56,19 @@ impl MxTestCommand {
             || self.args.output.fail_on.is_some()
     }
 
+    fn findings_exit(&self, results: &ScanResults) -> CommandExit {
+        if self
+            .args
+            .output
+            .fail_on
+            .is_some_and(|threshold| threshold.is_met_by(results))
+        {
+            CommandExit::findings_failure()
+        } else {
+            CommandExit::success()
+        }
+    }
+
     fn export_collection_json(
         &self,
         mx_domain: &str,
@@ -258,13 +271,7 @@ impl Command for MxTestCommand {
         }
 
         let report = self.build_execution_report(&mx_tester, &results).await?;
-        let findings_exit = self
-            .args
-            .output
-            .fail_on
-            .filter(|threshold| threshold.is_met_by(report.results()))
-            .map(|_| CommandExit::findings_failure())
-            .unwrap_or_else(CommandExit::success);
+        let findings_exit = self.findings_exit(report.results());
         let cli_view = report.cli_view(self.args.compliance.enforce);
         let post_exit = if self.args.output.quiet {
             ScanPostPresenter::new(&self.args).exit_for_post_view(&cli_view.post_view())
@@ -380,6 +387,38 @@ mod tests {
             enable(&mut args);
             assert!(MxTestCommand::new(args.clone()).needs_aggregated_post_processing());
         }
+    }
+
+    #[test]
+    fn findings_exit_applies_the_configured_severity_threshold() {
+        let results = ScanResults {
+            vulnerabilities: vec![crate::vulnerabilities::VulnerabilityResult {
+                vuln_type: crate::vulnerabilities::VulnerabilityType::Heartbleed,
+                vulnerable: true,
+                inconclusive: false,
+                details: "confirmed test finding".to_string(),
+                cve: None,
+                cwe: None,
+                severity: crate::vulnerabilities::Severity::High,
+            }],
+            ..Default::default()
+        };
+        let command = MxTestCommand::new(Args {
+            output: crate::cli::OutputArgs {
+                fail_on: Some(crate::cli::FailOnSeverity::High),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+
+        assert_eq!(
+            command.findings_exit(&results),
+            CommandExit::findings_failure()
+        );
+        assert_eq!(
+            MxTestCommand::new(Args::default()).findings_exit(&results),
+            CommandExit::success()
+        );
     }
 
     #[tokio::test]
