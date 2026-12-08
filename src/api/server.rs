@@ -98,14 +98,23 @@ fn load_api_tls_config(
     key_file: &std::path::Path,
     client_ca_file: Option<&std::path::Path>,
 ) -> Result<rustls::ServerConfig> {
-    let material = crate::utils::mtls::MtlsConfig::from_separate_files(cert_file, key_file, None)
-        .map_err(|error| crate::error::TlsError::ConfigError {
-        message: format!("Failed to load API TLS material: {error}"),
-    })?;
     #[cfg(feature = "rustls")]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     #[cfg(not(feature = "rustls"))]
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    load_api_tls_config_with_provider(cert_file, key_file, client_ca_file, provider)
+}
+
+fn load_api_tls_config_with_provider(
+    cert_file: &std::path::Path,
+    key_file: &std::path::Path,
+    client_ca_file: Option<&std::path::Path>,
+    provider: Arc<rustls::crypto::CryptoProvider>,
+) -> Result<rustls::ServerConfig> {
+    let material = crate::utils::mtls::MtlsConfig::from_separate_files(cert_file, key_file, None)
+        .map_err(|error| crate::error::TlsError::ConfigError {
+        message: format!("Failed to load API TLS material: {error}"),
+    })?;
     let builder = rustls::ServerConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()
         .map_err(|error| crate::error::TlsError::ConfigError {
@@ -614,6 +623,24 @@ mod tests {
         let error = load_api_tls_config(&cert_path, &other_key_path, None)
             .expect_err("mismatched server certificate and key must fail");
         assert!(error.to_string().contains("Invalid API TLS material"));
+    }
+
+    #[test]
+    fn api_tls_config_rejects_provider_without_compatible_cipher_suites() {
+        let directory = tempfile::tempdir().expect("test directory should be created");
+        let (cert_path, key_path, _) = write_test_tls_pair(directory.path(), "empty-provider");
+        let mut provider = rustls::crypto::ring::default_provider();
+        provider.cipher_suites.clear();
+
+        let error =
+            load_api_tls_config_with_provider(&cert_path, &key_path, None, Arc::new(provider))
+                .expect_err("a provider without cipher suites cannot configure protocol versions");
+
+        assert!(
+            error
+                .to_string()
+                .contains("Failed to configure API TLS protocol versions")
+        );
     }
 
     #[tokio::test]
