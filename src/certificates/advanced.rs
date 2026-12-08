@@ -2131,12 +2131,16 @@ mod tests {
 
         let mut acceptor = SslAcceptor::mozilla_intermediate(SslMethod::tls())
             .expect("TLS acceptor should initialize");
+        acceptor.clear_options(openssl::ssl::SslOptions::NO_TLSV1_3);
         acceptor
             .set_private_key(&key)
             .expect("server private key should be set");
         acceptor
             .set_certificate(&certificate.build())
             .expect("server certificate should be set");
+        acceptor
+            .set_max_proto_version(Some(SslVersion::TLS1_3))
+            .expect("TLS 1.3 maximum should be set");
         acceptor
             .check_private_key()
             .expect("server key should match certificate");
@@ -2148,7 +2152,7 @@ mod tests {
         let addr = listener.local_addr().expect("local address should exist");
         let server = tokio::spawn(async move {
             let mut accepted = 0;
-            for _ in 0..11 {
+            for _ in 0..12 {
                 let Ok(Ok((socket, _))) =
                     tokio::time::timeout(Duration::from_secs(3), listener.accept()).await
                 else {
@@ -2194,6 +2198,14 @@ mod tests {
             .expect("a supported TLS 1.2 cipher should be negotiated");
         assert_eq!(selected_cipher, "ECDHE-RSA-AES128-GCM-SHA256");
 
+        let compression = tester
+            .test_certificate_compression()
+            .await
+            .expect("TLS 1.3 certificate compression probe should complete");
+        assert!(compression.inconclusive);
+        assert!(!compression.compression_supported);
+        assert!(compression.original_size.is_some());
+
         let cipher_order = tester
             .test_cipher_order_enforcement()
             .await
@@ -2207,7 +2219,7 @@ mod tests {
             .await
             .expect("successful handshakes should produce a certificate analysis");
 
-        assert_eq!(server.await.expect("test server should finish"), 11);
+        assert_eq!(server.await.expect("test server should finish"), 12);
         assert_eq!(result.certificates_count, 1);
         assert!(!result.virtual_hosts_detected);
         assert!(!result.sni_required);
