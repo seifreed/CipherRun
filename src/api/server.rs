@@ -68,11 +68,10 @@ impl axum::serve::Listener for TlsListener {
             };
             match self.acceptor.accept(stream).await {
                 Ok(stream) => return (stream, address),
-                Err(_) => tracing::debug!(
-                    event_name = "api.tls_listener.handshake_rejected",
-                    error_type = "tls_handshake",
-                    "TLS handshake rejected"
-                ),
+                Err(_) => {
+                    #[rustfmt::skip]
+                    tracing::debug!(event_name = "api.tls_listener.handshake_rejected", error_type = "tls_handshake", "TLS handshake rejected");
+                }
             }
         }
     }
