@@ -108,13 +108,11 @@ impl fmt::Display for MultiIpScanReport {
         writeln!(f)?;
 
         // Sort IPs for consistent display
-        let mut ips: Vec<_> = self.per_ip_results.keys().collect();
-        ips.sort();
+        let mut results: Vec<_> = self.per_ip_results.values().collect();
+        results.sort_by_key(|result| result.ip);
 
-        for ip in ips {
-            if let Some(result) = self.per_ip_results.get(ip) {
-                self.display_single_ip_result(f, result)?;
-            }
+        for result in results {
+            self.display_single_ip_result(f, result)?;
         }
 
         // Inconsistencies Section
@@ -485,6 +483,37 @@ mod tests {
     use super::*;
     use crate::utils::network::Target;
     use std::collections::HashMap;
+    use std::fmt::Write as _;
+
+    struct FailingWriter {
+        fail_after: usize,
+        writes: usize,
+    }
+
+    impl fmt::Write for FailingWriter {
+        fn write_str(&mut self, _value: &str) -> fmt::Result {
+            if self.writes == self.fail_after {
+                return Err(fmt::Error);
+            }
+            self.writes += 1;
+            Ok(())
+        }
+    }
+
+    fn assert_write_failures_are_propagated(report: &MultiIpScanReport) {
+        let mut reached_end = false;
+        for fail_after in 0..512 {
+            let mut writer = FailingWriter {
+                fail_after,
+                writes: 0,
+            };
+            if write!(&mut writer, "{report}").is_ok() {
+                reached_end = true;
+                break;
+            }
+        }
+        assert!(reached_end, "the failure sweep should pass the final write");
+    }
 
     fn aggregated_result(
         grade: &str,
@@ -750,6 +779,17 @@ mod tests {
                 },
             },
             Inconsistency {
+                inconsistency_type: InconsistencyType::SessionResumption,
+                severity: Severity::Info,
+                description: "Session resumption unknown".to_string(),
+                ips_affected: Vec::new(),
+                details: InconsistencyDetails::SessionResumption {
+                    ips_with_caching: Vec::new(),
+                    ips_with_tickets: Vec::new(),
+                    ips_without: Vec::new(),
+                },
+            },
+            Inconsistency {
                 inconsistency_type: InconsistencyType::Alpn,
                 severity: Severity::Info,
                 description: "ALPN mismatch".to_string(),
@@ -786,10 +826,8 @@ mod tests {
         aggregate.session_resumption_caching = None;
         aggregate.session_resumption_tickets = Some(true);
 
-        let output = format!(
-            "{}",
-            report(target, (2, 2, 0, 20), aggregate, inconsistencies)
-        );
+        let full_report = report(target, (2, 2, 0, 20), aggregate, inconsistencies);
+        let output = format!("{full_report}");
 
         for expected in [
             "CRITICAL",
@@ -815,6 +853,8 @@ mod tests {
         }
         assert!(output.contains("0123456789abcdef"));
 
+        assert_write_failures_are_propagated(&full_report);
+
         let mut aggregate = aggregated_result("B", 80, true);
         aggregate.session_resumption_caching = Some(false);
         aggregate.session_resumption_tickets = None;
@@ -839,6 +879,56 @@ mod tests {
         let ip_a: IpAddr = "192.0.2.10".parse().unwrap();
         let ip_b: IpAddr = "192.0.2.11".parse().unwrap();
         let mut scan_result = ScanResults::default();
+        scan_result.rating_mut().ssl_rating = Some(crate::rating::scoring::RatingResult {
+            grade: crate::rating::grader::Grade::A,
+            score: 95,
+            certificate_score: 95,
+            protocol_score: 95,
+            key_exchange_score: 95,
+            cipher_strength_score: 95,
+            warnings: Vec::new(),
+        });
+        scan_result.certificate_chain = Some(crate::scanner::CertificateAnalysisResult {
+            chain: crate::certificates::parser::CertificateChain {
+                certificates: Vec::new(),
+                chain_length: 0,
+                chain_size_bytes: 0,
+            },
+            validation: crate::certificates::validator::ValidationResult {
+                valid: false,
+                issues: Vec::new(),
+                trust_chain_valid: false,
+                hostname_match: false,
+                not_expired: false,
+                signature_valid: false,
+                trusted_ca: None,
+                platform_trust: None,
+            },
+            revocation: None,
+        });
+        scan_result.ciphers.insert(
+            Protocol::TLS13,
+            crate::ciphers::tester::ProtocolCipherSummary {
+                protocol: Protocol::TLS13,
+                supported_ciphers: vec![crate::ciphers::CipherSuite {
+                    hexcode: "1301".to_string(),
+                    openssl_name: "AES128-GCM-SHA256".to_string(),
+                    iana_name: "TLS_AES_128_GCM_SHA256".to_string(),
+                    protocol: "TLSv1.3".to_string(),
+                    key_exchange: "any".to_string(),
+                    authentication: "any".to_string(),
+                    encryption: "AES128-GCM".to_string(),
+                    mac: "AEAD".to_string(),
+                    bits: 128,
+                    export: false,
+                }],
+                server_ordered: true,
+                server_preference: Vec::new(),
+                preferred_cipher: None,
+                counts: Default::default(),
+                avg_handshake_time_ms: None,
+            },
+        );
         scan_result.protocols = vec![
             ProtocolTestResult {
                 protocol: Protocol::TLS13,
@@ -865,13 +955,13 @@ mod tests {
                 secure_renegotiation: None,
             },
         ];
-        let mut report = report(
+        let mut per_ip_report = report(
             example_target("192.0.2.10"),
             (2, 1, 1, 120),
             aggregated_result("B", 80, true),
             Vec::new(),
         );
-        report.per_ip_results = HashMap::from([
+        per_ip_report.per_ip_results = HashMap::from([
             (
                 ip_a,
                 SingleIpScanResult {
@@ -892,7 +982,7 @@ mod tests {
             ),
         ]);
 
-        let output = format!("{report}");
+        let output = format!("{per_ip_report}");
         assert!(output.contains("192.0.2.10"));
         assert!(output.contains("TLS 1.3: ✓"));
         assert!(output.contains("TLS 1.2: ✗"));
@@ -900,5 +990,33 @@ mod tests {
         assert!(output.contains("192.0.2.11 - FAILED"));
         assert!(output.contains("Error: connection refused"));
         assert!(output.contains("Scan Time: 100ms"));
+        assert!(output.contains("Grade: A (95/100)"));
+        assert!(output.contains("Certificate: Invalid"));
+        assert!(output.contains("Cipher Suites: 1 total"));
+        assert_write_failures_are_propagated(&per_ip_report);
+        per_ip_report
+            .per_ip_results
+            .get_mut(&ip_a)
+            .expect("the successful scan should exist")
+            .scan_result
+            .certificate_chain
+            .as_mut()
+            .expect("the test scan has a certificate")
+            .validation
+            .valid = true;
+        assert!(format!("{per_ip_report}").contains("Certificate: Valid"));
+
+        let mut aggregate = aggregated_result("A", 95, true);
+        aggregate.session_resumption_caching = Some(true);
+        let output = format!(
+            "{}",
+            report(
+                example_target("192.0.2.17"),
+                (0, 0, 0, 0),
+                aggregate,
+                Vec::new()
+            )
+        );
+        assert!(output.contains("Caching: ✓ All measured backends"));
     }
 }
