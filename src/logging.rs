@@ -576,9 +576,9 @@ mod tests {
         LogWriter, SafeTextFormat, SanitizingWriter, format_dropped_log_event,
         format_log_file_fallback_event, format_log_file_write_fallback_event,
         install_safe_panic_hook, is_sqlx_query, join_drop_monitor, json_logs_enabled,
-        monitor_dropped_log_lines, report_drop_monitor_start_failure, report_panic,
-        report_subscriber_initialized, report_subscriber_reused, resolve_log_filter,
-        rolling_log_file, write_to_destinations,
+        monitor_dropped_log_lines, report_drop_monitor_start_failure, report_dropped_log_lines,
+        report_log_file_write_fallback, report_panic, report_subscriber_initialized,
+        report_subscriber_reused, resolve_log_filter, rolling_log_file, write_to_destinations,
     };
     use std::fmt::Write as FmtWrite;
     use std::io::Write;
@@ -1212,6 +1212,12 @@ mod tests {
         );
         assert_eq!(event["fields"]["error_code"], "filesystem_error");
         assert_eq!(event["fields"]["outcome"], "stderr_only");
+    }
+
+    #[test]
+    fn fallback_reporters_emit_without_panicking() {
+        report_dropped_log_lines(1, true);
+        report_log_file_write_fallback();
     }
 
     #[test]
