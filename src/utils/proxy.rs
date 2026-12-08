@@ -88,9 +88,6 @@ impl ProxyConfig {
             crate::tls_bail!("Proxy host must be host[:port], not a URL");
         }
         let (host, port) = split_target_host_port(hostport)?;
-        if host.is_empty() {
-            crate::tls_bail!("Proxy host cannot be empty");
-        }
         crate::security::validate_hostname(&host).map_err(|error| TlsError::InvalidInput {
             message: format!("Invalid proxy host: {error}"),
         })?;
