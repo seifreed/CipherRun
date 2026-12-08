@@ -337,8 +337,6 @@ impl DashboardGenerator {
                 .cmp(&severity_priority(&b.severity))
                 .then_with(|| b.count.cmp(&a.count))
                 .then_with(|| a.title.cmp(&b.title))
-                .then_with(|| a.first_seen.cmp(&b.first_seen))
-                .then_with(|| a.last_seen.cmp(&b.last_seen))
         });
 
         Ok(issues)
@@ -577,6 +575,46 @@ mod tests {
 #[cfg(test)]
 mod coverage_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn dashboard_details_skip_scans_without_persisted_ids() {
+        let pool = sqlx::SqlitePool::connect("sqlite::memory:")
+            .await
+            .expect("in-memory SQLite should connect");
+        let database = Arc::new(CipherRunDatabase::from_pool(DatabasePool::Sqlite(pool)));
+        let generator = DashboardGenerator::new(database);
+        let scan = ScanRecord::new("example.com".to_string(), 443);
+        let scans = [&scan];
+
+        assert!(
+            generator
+                .generate_vulnerability_distribution(&scans)
+                .await
+                .expect("unpersisted scans have no vulnerability rows")
+                .is_empty()
+        );
+        assert!(
+            generator
+                .generate_protocol_distribution(&scans)
+                .await
+                .expect("unpersisted scans have no protocol rows")
+                .is_empty()
+        );
+        assert!(
+            generator
+                .generate_cipher_strength_distribution(&scans)
+                .await
+                .expect("unpersisted scans have no cipher rows")
+                .is_empty()
+        );
+        assert!(
+            generator
+                .generate_top_issues(&scans)
+                .await
+                .expect("unpersisted scans have no issue rows")
+                .is_empty()
+        );
+    }
 
     #[tokio::test]
     async fn dashboard_detail_queries_preserve_sqlite_errors() {
