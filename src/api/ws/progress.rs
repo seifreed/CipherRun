@@ -27,6 +27,25 @@ fn log_send_task_failure(result: std::result::Result<(), tokio::task::JoinError>
     }
 }
 
+fn log_receive_task_failure(result: std::result::Result<(), tokio::task::JoinError>) {
+    if let Err(error) = result {
+        let error_code = if error.is_panic() { "panic" } else { "other" };
+        #[rustfmt::skip]
+        error!(event_name = "websocket.receive_task.failed", error_type = "join_error", error_code, "WebSocket receive task failed");
+    }
+}
+
+fn log_scan_receive_task_failure(
+    result: std::result::Result<(), tokio::task::JoinError>,
+    scan_id: &str,
+) {
+    if let Err(error) = result {
+        let error_code = if error.is_panic() { "panic" } else { "other" };
+        #[rustfmt::skip]
+        error!(event_name = "websocket.scan.receive_task.failed", scan_id = %scan_id, error_type = "join_error", error_code, "Scan WebSocket receive task failed");
+    }
+}
+
 /// Handle WebSocket upgrade
 pub async fn handle_websocket(ws: WebSocketUpgrade, State(state): State<Arc<WsState>>) -> Response {
     let span = Span::current();
@@ -126,11 +145,7 @@ async fn websocket_handler(socket: WebSocket, state: Arc<WsState>) {
             recv_task.abort();
         }
         result = (&mut recv_task) => {
-            if let Err(error) = result {
-                let error_code = if error.is_panic() { "panic" } else { "other" };
-                #[rustfmt::skip]
-                error!(event_name = "websocket.receive_task.failed", error_type = "join_error", error_code, "WebSocket receive task failed");
-            }
+            log_receive_task_failure(result);
             send_task.abort();
         }
     }
@@ -337,9 +352,7 @@ pub async fn scan_websocket_handler(socket: WebSocket, scan_id: String, state: A
             if wait_for_close {
                 match tokio::time::timeout(Duration::from_secs(1), &mut recv_task).await {
                     Ok(Err(error)) => {
-                        let error_code = if error.is_panic() { "panic" } else { "other" };
-                        #[rustfmt::skip]
-                        error!(event_name = "websocket.scan.receive_task.failed", scan_id = %scan_id, error_type = "join_error", error_code, "Scan WebSocket receive task failed");
+                        log_scan_receive_task_failure(Err(error), &scan_id);
                     }
                     Err(_) => {
                         #[rustfmt::skip]
@@ -353,11 +366,7 @@ pub async fn scan_websocket_handler(socket: WebSocket, scan_id: String, state: A
             }
         }
         result = (&mut recv_task) => {
-            if let Err(error) = result {
-                let error_code = if error.is_panic() { "panic" } else { "other" };
-                #[rustfmt::skip]
-                error!(event_name = "websocket.scan.receive_task.failed", scan_id = %scan_id, error_type = "join_error", error_code, "Scan WebSocket receive task failed");
-            }
+            log_scan_receive_task_failure(result, &scan_id);
             send_task.abort();
         }
     }
@@ -695,6 +704,51 @@ mod tests {
             .find(|event| event["fields"]["event_name"] == "websocket.send_task.failed")
             .expect("cancelled send task should be logged");
         assert_eq!(event["fields"]["error_code"], "other");
+        let _ = shutdown.send(());
+    }
+
+    #[tokio::test]
+    async fn receive_task_join_failures_log_error_type_and_scan_context() {
+        let (tx, _) = broadcast::channel(8);
+        let state = Arc::new(WsState {
+            progress_tx: tx,
+            ping_interval_seconds: 30,
+        });
+        let (_, shutdown) = start_test_server(state).await;
+        let log_start = TEST_LOGS
+            .get()
+            .expect("test log output should be installed")
+            .lock()
+            .expect("test log buffer should remain available")
+            .len();
+
+        let panicked = tokio::spawn(async { panic!("test receive task panic") })
+            .await
+            .expect_err("test task should panic");
+        log_receive_task_failure(Err(panicked));
+
+        let cancelled = tokio::spawn(async { std::future::pending::<()>().await });
+        cancelled.abort();
+        log_scan_receive_task_failure(
+            Err(cancelled.await.expect_err("test task should be cancelled")),
+            "scan-123",
+        );
+
+        let events = events_since(log_start);
+        let global = events
+            .iter()
+            .find(|event| event["fields"]["event_name"] == "websocket.receive_task.failed")
+            .expect("global receive task failure should be logged");
+        assert_eq!(global["fields"]["error_code"], "panic");
+        assert_eq!(global["fields"]["error_type"], "join_error");
+
+        let scan = events
+            .iter()
+            .find(|event| event["fields"]["event_name"] == "websocket.scan.receive_task.failed")
+            .expect("scan receive task failure should be logged");
+        assert_eq!(scan["fields"]["scan_id"], "scan-123");
+        assert_eq!(scan["fields"]["error_code"], "other");
+        assert_eq!(scan["fields"]["error_type"], "join_error");
         let _ = shutdown.send(());
     }
 
