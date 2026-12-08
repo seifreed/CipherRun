@@ -1102,6 +1102,60 @@ mod legacy_probe_tests {
     }
 
     #[tokio::test]
+    async fn test_tls_legacy_raw_probe_classifies_oversized_and_truncated_records() {
+        for response in [
+            vec![CONTENT_TYPE_HANDSHAKE, 0x03, 0x03, 0xff, 0xff],
+            vec![
+                CONTENT_TYPE_HANDSHAKE,
+                0x03,
+                0x03,
+                0x00,
+                0x05,
+                HANDSHAKE_TYPE_SERVER_HELLO,
+            ],
+        ] {
+            let addr = spawn_probe_response_server(response).await;
+
+            assert_eq!(
+                short_timeout_tester(addr)
+                    .test_tls_legacy_raw_on_ip(Protocol::TLS10, addr)
+                    .await
+                    .expect("incomplete TLS records should be classified"),
+                ProtocolProbeOutcome::NotSupported
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_tls_legacy_raw_probe_times_out_without_server_response() {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test listener should bind");
+        let addr = listener
+            .local_addr()
+            .expect("test listener should have an address");
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("test server should accept");
+            let mut client_hello = [0; 512];
+            let _ = socket
+                .read(&mut client_hello)
+                .await
+                .expect("test server should observe ClientHello");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        });
+        let tester = short_timeout_tester(addr).with_read_timeout(Duration::from_millis(10));
+
+        assert_eq!(
+            tester
+                .test_tls_legacy_raw_on_ip(Protocol::TLS10, addr)
+                .await
+                .expect("a missing TLS response should remain inconclusive"),
+            ProtocolProbeOutcome::Inconclusive
+        );
+        server.await.expect("test server should finish");
+    }
+
+    #[tokio::test]
     async fn test_sslv2_probe_handles_fragmented_server_hello() {
         let addr =
             spawn_fragmented_probe_response_server(vec![0x80, 0x04, 0x04, 0x00, 0x00, 0x00], 2)
