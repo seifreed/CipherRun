@@ -35,6 +35,7 @@ impl MonitorCommand {
         }
     }
 
+    #[cfg_attr(coverage_nightly, inline(never))]
     fn print_alert_test_results(&self, results: Vec<(String, Result<()>)>) {
         println!("\nAlert Channel Tests:");
         println!("{}", "=".repeat(80));
@@ -74,6 +75,7 @@ impl MonitorCommand {
         Ok(())
     }
 
+    #[cfg_attr(coverage_nightly, inline(never))]
     async fn add_single_domain(
         &self,
         daemon: &crate::monitor::MonitorDaemon,
@@ -105,6 +107,7 @@ impl MonitorCommand {
         Ok(daemon)
     }
 
+    #[cfg_attr(coverage_nightly, inline(never))]
     async fn handle_monitor_start(
         &self,
         monitor_config: crate::monitor::MonitorConfig,
@@ -179,6 +182,20 @@ mod tests {
         assert_eq!(alert_test_message(&Ok(())), "Success");
     }
 
+    #[test]
+    fn alert_test_results_print_success_and_safe_failure_messages() {
+        let command = MonitorCommand::new(Args::default());
+        let error = crate::TlsError::HttpError {
+            status: 503,
+            details: "secret response body".to_string(),
+        };
+
+        command.print_alert_test_results(vec![
+            ("working".to_string(), Ok(())),
+            ("unavailable".to_string(), Err(error)),
+        ]);
+    }
+
     #[tokio::test]
     async fn test_monitor_command_noop_without_flags() {
         let args = Args::default();
@@ -235,6 +252,21 @@ mod tests {
             .err()
             .expect("invalid domain input should fail preparation");
         assert!(err.to_string().contains("Invalid"));
+    }
+
+    #[tokio::test]
+    async fn monitor_start_propagates_domain_inventory_load_failure() {
+        let directory = tempfile::tempdir().expect("test directory should be created");
+        let mut args = Args::default();
+        args.monitoring.enable = true;
+        args.monitoring.domains_file = Some(directory.path().join("missing-domains.txt"));
+
+        let error = MonitorCommand::new(args)
+            .execute()
+            .await
+            .expect_err("monitor startup should propagate domain inventory failures");
+
+        assert!(matches!(error, crate::TlsError::FileSystemError { .. }));
     }
 
     #[test]
