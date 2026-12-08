@@ -170,6 +170,19 @@ async fn handle_timeout_error(error: BoxError) -> ApiError {
     }
 }
 
+fn log_shutdown_signal_result(result: std::io::Result<&'static str>) {
+    let signal = match result {
+        Ok(signal) => signal,
+        Err(_) => {
+            #[rustfmt::skip]
+            tracing::warn!(event_name = "api_server.shutdown_signal.failed", error_type = "signal_handler", error_code = "signal_wait_failed", "Failed to receive shutdown signal");
+            "unknown"
+        }
+    };
+    #[rustfmt::skip]
+    tracing::info!(event_name = "api_server.shutdown_requested", signal, "API server shutdown requested");
+}
+
 impl ApiServer {
     /// Create new API server without database persistence.
     ///
@@ -413,22 +426,7 @@ impl ApiServer {
     /// Run the server
     pub async fn run(self) -> Result<()> {
         self.run_with_shutdown(async {
-            let signal = match crate::utils::shutdown::shutdown_signal().await {
-                Ok(signal) => signal,
-                Err(_) => {
-                    tracing::warn!(
-                        event_name = "api_server.shutdown_signal.failed",
-                        error_type = "signal_handler",
-                        error_code = "signal_wait_failed",
-                        "Failed to receive shutdown signal"
-                    );
-                    "unknown"
-                }
-            };
-            info!(
-                event_name = "api_server.shutdown_requested",
-                signal, "API server shutdown requested"
-            );
+            log_shutdown_signal_result(crate::utils::shutdown::shutdown_signal().await);
         })
         .await
     }
@@ -787,6 +785,41 @@ mod tests {
         let config = ApiConfig::default();
         let server = ApiServer::new(config);
         assert!(server.is_ok());
+    }
+
+    #[test]
+    fn shutdown_signal_results_emit_safe_structured_events() {
+        use tracing_subscriber::prelude::*;
+
+        let output = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_ansi(false)
+            .with_writer(TlsListenerOutput(output.clone()))
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            log_shutdown_signal_result(Ok("SIGTERM"));
+            log_shutdown_signal_result(Err(std::io::Error::other("private signal detail")));
+        });
+
+        let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        let events = output
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(events.len(), 3, "{output}");
+        assert_eq!(
+            events[0]["fields"]["event_name"],
+            "api_server.shutdown_requested"
+        );
+        assert_eq!(events[0]["fields"]["signal"], "SIGTERM");
+        assert_eq!(
+            events[1]["fields"]["event_name"],
+            "api_server.shutdown_signal.failed"
+        );
+        assert_eq!(events[1]["fields"]["error_code"], "signal_wait_failed");
+        assert_eq!(events[2]["fields"]["signal"], "unknown");
+        assert!(!output.contains("private signal detail"));
     }
 
     #[tokio::test]
