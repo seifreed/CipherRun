@@ -342,11 +342,8 @@ impl RevocationChecker {
         }
 
         // No certificate status found in response for this cert_id
-        tracing::warn!(
-            event_name = "certificate.revocation.ocsp.status_missing",
-            outcome = "unknown",
-            "OCSP response contained no status for the certificate"
-        );
+        #[rustfmt::skip]
+        tracing::warn!(event_name = "certificate.revocation.ocsp.status_missing", outcome = "unknown", "OCSP response contained no status for the certificate");
         Ok(RevocationStatus::Unknown)
     }
 }
@@ -815,11 +812,16 @@ mod tests {
         let (_, issuer) = signed_response_certificates();
         let unlisted_cert = unlisted_response_certificate();
         let response = include_bytes!("testdata/ocsp/good-response.der");
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_max_level(tracing::Level::WARN)
+            .finish();
 
+        let result = tracing::subscriber::with_default(subscriber, || {
+            checker.parse_ocsp_response(response, &unlisted_cert, Some(&issuer))
+        });
         assert_eq!(
-            checker
-                .parse_ocsp_response(response, &unlisted_cert, Some(&issuer))
-                .expect("a valid response without this certificate status is unknown"),
+            result.expect("a valid response without this certificate status is unknown"),
             RevocationStatus::Unknown
         );
     }
