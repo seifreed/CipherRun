@@ -13,6 +13,32 @@ use std::time::Duration;
 use tokio::sync::broadcast;
 use tracing::{Instrument, Span, debug, error, info, trace, warn};
 
+enum SendFailure<'a> {
+    Global(&'static str),
+    Scan {
+        scan_id: &'a str,
+        reason: &'static str,
+    },
+}
+
+fn report_send_failure(result: Result<(), ()>, context: SendFailure<'_>) -> bool {
+    if result.is_ok() {
+        return false;
+    }
+    match context {
+        SendFailure::Global(reason) => {
+            debug!(
+                event_name = "websocket.connection.closed",
+                reason, "WebSocket client disconnected"
+            );
+        }
+        SendFailure::Scan { scan_id, reason } => {
+            debug!(event_name = "websocket.scan.connection.closed", scan_id = %scan_id, reason, "WebSocket client disconnected");
+        }
+    }
+    true
+}
+
 /// AppState subset for WebSocket
 pub struct WsState {
     pub progress_tx: broadcast::Sender<ProgressMessage>,
@@ -78,10 +104,10 @@ async fn websocket_handler(socket: WebSocket, state: Arc<WsState>) {
                                 .expect("ProgressMessage fields are serializable");
 
                             // Send as text message
-                            if sender.send(Message::Text(json.into())).await.is_err() {
-                                debug!(event_name = "websocket.connection.closed", reason = "send_failed", "WebSocket client disconnected");
-                                break;
-                            }
+                            if report_send_failure(
+                                sender.send(Message::Text(json.into())).await.map_err(|_| ()),
+                                SendFailure::Global("send_failed"),
+                            ) { break; }
                         }
                         Err(broadcast::error::RecvError::Lagged(skipped)) => {
                             // Receiver fell behind; newer messages are still available
@@ -93,10 +119,10 @@ async fn websocket_handler(socket: WebSocket, state: Arc<WsState>) {
                     }
                 }
                 _ = ping_interval.tick() => {
-                    if sender.send(Message::Ping(Vec::new().into())).await.is_err() {
-                        debug!(event_name = "websocket.connection.closed", reason = "ping_send_failed", "WebSocket client disconnected");
-                        break;
-                    }
+                    if report_send_failure(
+                        sender.send(Message::Ping(Vec::new().into())).await.map_err(|_| ()),
+                        SendFailure::Global("ping_send_failed"),
+                    ) { break; }
                 }
             }
         }
@@ -183,13 +209,16 @@ pub async fn scan_websocket_handler(socket: WebSocket, scan_id: String, state: A
     });
 
     let json = init_msg.to_string();
-    if sender.send(Message::Text(json.into())).await.is_err() {
-        debug!(
-            event_name = "websocket.scan.connection.closed",
-            scan_id = %scan_id,
-            reason = "initial_message_send_failed",
-            "WebSocket client disconnected before initial scan message"
-        );
+    if report_send_failure(
+        sender
+            .send(Message::Text(json.into()))
+            .await
+            .map_err(|_| ()),
+        SendFailure::Scan {
+            scan_id: &scan_id,
+            reason: "initial_message_send_failed",
+        },
+    ) {
         return;
     }
 
@@ -215,15 +244,13 @@ pub async fn scan_websocket_handler(socket: WebSocket, scan_id: String, state: A
                                 .expect("ProgressMessage fields are serializable");
 
                             // Send as text message
-                            if sender.send(Message::Text(json.into())).await.is_err() {
-                                debug!(
-                                    event_name = "websocket.scan.connection.closed",
-                                    scan_id = %scan_id_clone,
-                                    reason = "progress_send_failed",
-                                    "WebSocket client disconnected"
-                                );
-                                break;
-                            }
+                            if report_send_failure(
+                                sender.send(Message::Text(json.into())).await.map_err(|_| ()),
+                                SendFailure::Scan {
+                                    scan_id: &scan_id_clone,
+                                    reason: "progress_send_failed",
+                                },
+                            ) { break; }
 
                             // Close connection on completion or failure
                             if progress.msg_type == "completed"
@@ -232,15 +259,13 @@ pub async fn scan_websocket_handler(socket: WebSocket, scan_id: String, state: A
                             {
                                 #[rustfmt::skip]
                                 debug!(event_name = "websocket.scan.stream.completed", scan_id = %scan_id_clone, progress_type = %progress.msg_type, "Closing completed scan progress stream");
-                                wait_for_close = sender.send(Message::Close(None)).await.is_ok();
-                                if !wait_for_close {
-                                    debug!(
-                                        event_name = "websocket.scan.connection.closed",
-                                        scan_id = %scan_id_clone,
-                                        reason = "close_send_failed",
-                                        "WebSocket client disconnected while closing scan stream"
-                                    );
-                                }
+                                wait_for_close = !report_send_failure(
+                                    sender.send(Message::Close(None)).await.map_err(|_| ()),
+                                    SendFailure::Scan {
+                                        scan_id: &scan_id_clone,
+                                        reason: "close_send_failed",
+                                    },
+                                );
                                 break;
                             }
                         }
@@ -263,39 +288,33 @@ pub async fn scan_websocket_handler(socket: WebSocket, scan_id: String, state: A
                                             reconnect or poll the scan status endpoint for the final result",
                             });
                             let json = notice.to_string();
-                            if sender.send(Message::Text(json.into())).await.is_err() {
-                                debug!(
-                                    event_name = "websocket.scan.connection.closed",
-                                    scan_id = %scan_id_clone,
-                                    reason = "lag_notice_send_failed",
-                                    "WebSocket client disconnected while sending lag notice"
-                                );
-                                break;
-                            }
-                            wait_for_close = sender.send(Message::Close(None)).await.is_ok();
-                            if !wait_for_close {
-                                debug!(
-                                    event_name = "websocket.scan.connection.closed",
-                                    scan_id = %scan_id_clone,
-                                    reason = "lag_close_send_failed",
-                                    "WebSocket client disconnected while closing lagged scan stream"
-                                );
-                            }
+                            if report_send_failure(
+                                sender.send(Message::Text(json.into())).await.map_err(|_| ()),
+                                SendFailure::Scan {
+                                    scan_id: &scan_id_clone,
+                                    reason: "lag_notice_send_failed",
+                                },
+                            ) { break; }
+                            wait_for_close = !report_send_failure(
+                                sender.send(Message::Close(None)).await.map_err(|_| ()),
+                                SendFailure::Scan {
+                                    scan_id: &scan_id_clone,
+                                    reason: "lag_close_send_failed",
+                                },
+                            );
                             break;
                         }
                         Err(broadcast::error::RecvError::Closed) => break,
                     }
                 }
                 _ = ping_interval.tick() => {
-                    if sender.send(Message::Ping(Vec::new().into())).await.is_err() {
-                        debug!(
-                            event_name = "websocket.scan.connection.closed",
-                            scan_id = %scan_id_clone,
-                            reason = "ping_send_failed",
-                            "WebSocket client disconnected"
-                        );
-                        break;
-                    }
+                    if report_send_failure(
+                        sender.send(Message::Ping(Vec::new().into())).await.map_err(|_| ()),
+                        SendFailure::Scan {
+                            scan_id: &scan_id_clone,
+                            reason: "ping_send_failed",
+                        },
+                    ) { break; }
                 }
             }
         }
@@ -391,6 +410,25 @@ mod tests {
     static TEST_SUBSCRIBER: OnceLock<()> = OnceLock::new();
     static TEST_LOGS: OnceLock<Arc<Mutex<Vec<u8>>>> = OnceLock::new();
     static SERVER_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    #[test]
+    fn websocket_send_failure_is_reported_without_changing_success() {
+        assert!(!report_send_failure(
+            Ok(()),
+            SendFailure::Global("send_failed")
+        ));
+        assert!(report_send_failure(
+            Err(()),
+            SendFailure::Global("send_failed")
+        ));
+        assert!(report_send_failure(
+            Err(()),
+            SendFailure::Scan {
+                scan_id: "scan-test",
+                reason: "send_failed",
+            }
+        ));
+    }
 
     #[derive(Clone)]
     struct TestLogWriter(Arc<Mutex<Vec<u8>>>);
