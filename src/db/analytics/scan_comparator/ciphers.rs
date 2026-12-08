@@ -297,4 +297,79 @@ mod tests {
             .expect_err("missing cipher table should fail the comparison");
         assert!(error.to_string().contains("Failed to fetch ciphers"));
     }
+
+    #[cfg(feature = "db-postgres")]
+    #[tokio::test]
+    async fn compare_ciphers_loads_postgres_rows_and_reports_query_errors() {
+        use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+        use std::str::FromStr;
+
+        let Ok(url) = std::env::var("CIPHERRUN_TEST_POSTGRES_URL") else {
+            return;
+        };
+        let admin = PgPoolOptions::new()
+            .connect_with(PgConnectOptions::from_str(&url).expect("test URL should be valid"))
+            .await
+            .expect("test PostgreSQL should accept connections");
+        let schema = format!("cipherrun_ciphers_test_{}", uuid::Uuid::new_v4().simple());
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
+            .execute(&admin)
+            .await
+            .expect("test schema should be created");
+        let pool = PgPoolOptions::new()
+            .connect_with(
+                PgConnectOptions::from_str(&url)
+                    .expect("test URL should be valid")
+                    .options([("search_path", schema.as_str())]),
+            )
+            .await
+            .expect("test PostgreSQL schema should accept connections");
+        sqlx::query(
+            "CREATE TABLE cipher_suites (
+                cipher_id BIGSERIAL PRIMARY KEY, scan_id BIGINT NOT NULL,
+                protocol_name TEXT NOT NULL, cipher_name TEXT NOT NULL,
+                key_exchange TEXT, authentication TEXT, encryption TEXT, mac TEXT,
+                bits INTEGER, forward_secrecy BOOLEAN NOT NULL, strength TEXT NOT NULL
+            )",
+        )
+        .execute(&pool)
+        .await
+        .expect("cipher table should be created");
+        for (scan_id, protocol) in [(1_i64, "TLS 1.2"), (2, "TLSv1.2")] {
+            sqlx::query(
+                "INSERT INTO cipher_suites
+                 (scan_id, protocol_name, cipher_name, forward_secrecy, strength)
+                 VALUES ($1, $2, 'AES128-SHA', TRUE, 'strong')",
+            )
+            .bind(scan_id)
+            .bind(protocol)
+            .execute(&pool)
+            .await
+            .expect("cipher row should insert");
+        }
+        let database = std::sync::Arc::new(crate::db::CipherRunDatabase::from_pool(
+            DatabasePool::Postgres(pool.clone()),
+        ));
+        let diff = ScanComparator::new(database.clone())
+            .compare_ciphers(1, 2)
+            .await
+            .expect("PostgreSQL ciphers should compare");
+        assert_eq!(diff.unchanged.len(), 1);
+
+        sqlx::query("DROP TABLE cipher_suites")
+            .execute(&pool)
+            .await
+            .expect("test should remove the cipher table");
+        let error = ScanComparator::new(database)
+            .compare_ciphers(1, 2)
+            .await
+            .expect_err("missing PostgreSQL cipher table should fail comparison");
+        assert!(error.to_string().contains("Failed to fetch ciphers"));
+
+        drop(pool);
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+            .execute(&admin)
+            .await
+            .expect("test schema should be removed");
+    }
 }
