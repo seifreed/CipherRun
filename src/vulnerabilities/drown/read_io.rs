@@ -252,6 +252,18 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn non_timeout_read_errors_are_propagated() {
+        let mut reader = ScriptedReader(VecDeque::from([Err(io::Error::from(
+            ErrorKind::InvalidData,
+        ))]));
+        let error = read_complete_sslv2_record(&mut reader, &mut [0; 8])
+            .await
+            .expect_err("non-recoverable reader errors should propagate");
+
+        assert_eq!(error.kind(), ErrorKind::InvalidData);
+    }
+
+    #[tokio::test]
     async fn incomplete_long_header_returns_when_buffer_fills() {
         let mut reader = ScriptedReader(VecDeque::from([Ok(vec![0x00, 0x03])]));
         let mut buffer = [0; 2];
