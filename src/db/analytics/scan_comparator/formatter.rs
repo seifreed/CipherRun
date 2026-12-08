@@ -637,10 +637,14 @@ mod tests {
             assert!(output.contains(expected), "missing {expected:?} in output");
         }
 
+        comparison.protocol_diff.preferred_change = None;
         comparison.certificate_diff.scan_1_cert = None;
+        comparison.certificate_diff.scan_2_cert = None;
         let output = ScanComparator::format_terminal(&comparison)
-            .expect("a missing old certificate remains formatable");
-        assert!(output.contains("New Certificate:"));
+            .expect("missing optional comparison details remain formatable");
+        assert!(output.contains("PROTOCOL CHANGES"));
+        assert!(!output.contains("Preferred:"));
         assert!(!output.contains("Old Certificate:"));
+        assert!(!output.contains("New Certificate:"));
     }
 }
