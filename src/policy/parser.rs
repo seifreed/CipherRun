@@ -379,6 +379,47 @@ mod tests {
     }
 
     #[test]
+    fn load_from_string_rejects_unavailable_inheritance_source() {
+        let loader = PolicyLoader::from_source(".", &NoopPolicyDocumentSource);
+        let error = loader
+            .load(Path::new("policy.yaml"))
+            .expect_err("loading requires a configured document source");
+
+        assert!(
+            error
+                .to_string()
+                .contains("No policy document source configured")
+        );
+    }
+
+    #[test]
+    fn malformed_policy_shape_is_rejected() {
+        let error = PolicyLoader::load_from_string("policy: []\n")
+            .expect_err("policy must deserialize from a mapping");
+
+        assert!(error.to_string().contains("Failed to parse policy YAML"));
+    }
+
+    #[test]
+    fn resolve_path_uses_base_path_when_policy_path_has_no_parent() {
+        let directory = tempfile::tempdir().expect("temporary directory should be created");
+        let loader = PolicyLoader::from_source(directory.path(), &NoopPolicyDocumentSource);
+
+        let resolved = loader
+            .resolve_path(Path::new(""), "parent.yaml")
+            .expect("a relative parent should resolve against the configured base path");
+
+        assert_eq!(
+            resolved,
+            directory
+                .path()
+                .canonicalize()
+                .expect("temporary directory should canonicalize")
+                .join("parent.yaml")
+        );
+    }
+
+    #[test]
     fn test_parse_basic_policy() {
         let yaml = r#"
 policy:
@@ -512,6 +553,28 @@ policy:
 "#;
 
         assert_policy_err(yaml);
+    }
+
+    #[test]
+    fn invalid_certificate_grade_and_exception_approver_are_rejected() {
+        for (yaml, expected) in [
+            (
+                "policy:\n  name: Test\n  version: '1.0'\n  certificates:\n    min_key_size: 512\n    action: FAIL\n",
+                "min_key_size must be at least 1024",
+            ),
+            (
+                "policy:\n  name: Test\n  version: '1.0'\n  rating:\n    min_grade: Z\n    action: FAIL\n",
+                "Invalid min_grade",
+            ),
+            (
+                "policy:\n  name: Test\n  version: '1.0'\n  exceptions:\n    - rules: ['protocols.prohibited']\n      reason: approved exception\n      approved_by: '   '\n",
+                "Exception approved_by cannot be empty",
+            ),
+        ] {
+            let error = PolicyLoader::load_from_string(yaml)
+                .expect_err("invalid policy values should fail validation");
+            assert!(error.to_string().contains(expected), "{error}");
+        }
     }
 
     #[test]
