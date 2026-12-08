@@ -98,6 +98,10 @@ impl ProxyConfig {
     /// Get socket address for proxy
     pub async fn socket_addr(&self) -> Result<SocketAddr> {
         let addrs = self.socket_addrs().await?;
+        Self::first_socket_addr(addrs)
+    }
+
+    fn first_socket_addr(addrs: Vec<SocketAddr>) -> Result<SocketAddr> {
         addrs
             .into_iter()
             .next()
@@ -728,6 +732,18 @@ mod tests {
             .expect("private proxy IP should be allowed");
         assert_eq!(addr.ip().to_string(), "127.0.0.1");
         assert_eq!(addr.port(), 8080);
+    }
+
+    #[test]
+    fn test_socket_addr_rejects_empty_dns_results() {
+        let error = ProxyConfig::first_socket_addr(Vec::new())
+            .expect_err("empty DNS results should not produce a socket address");
+
+        assert!(
+            error
+                .to_string()
+                .contains("No IP addresses found for proxy")
+        );
     }
 
     #[tokio::test]
