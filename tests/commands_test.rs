@@ -14,6 +14,7 @@
 //! All tests use real Args structures and actual command implementations.
 
 use cipherrun::Args;
+use cipherrun::cli::{DatabaseArgs, NetworkArgs, OutputArgs, StarttlsArgs};
 use cipherrun::commands::{
     AnalyticsCommand, ApiServerCommand, Command, CommandRouter, CtLogsCommand, DatabaseCommand,
     MassScanCommand, MonitorCommand, MxTestCommand, ScanCommand,
@@ -463,6 +464,88 @@ fn test_validate_mass_scan_with_parallel() {
         args.input_file = Some(PathBuf::from("targets.txt"));
         args.network.parallel = true;
     }));
+}
+
+#[test]
+fn test_validate_rejects_remaining_incompatible_cli_options() {
+    let assert_rejected = |args: Args, expected: &str| {
+        let mut args = args;
+        args.compliance.format = "terminal".to_string();
+        args.compliance.policy_format = "terminal".to_string();
+        let error = args
+            .validate()
+            .expect_err("incompatible options must be rejected");
+        assert!(
+            error.to_string().contains(expected),
+            "expected {expected:?}, got {error}"
+        );
+    };
+
+    assert_rejected(
+        Args {
+            network: NetworkArgs {
+                scan_all_ips: true,
+                first_ip_only: true,
+                ..Default::default()
+            },
+            target: Some("example.com".to_string()),
+            ..Default::default()
+        },
+        "Cannot use --scan-all-ips with --first-ip-only",
+    );
+    assert_rejected(
+        Args {
+            database: DatabaseArgs {
+                history: Some("example.com:443".to_string()),
+                history_limit: 0,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        "--history-limit must be positive",
+    );
+    assert_rejected(
+        Args {
+            database: DatabaseArgs {
+                cleanup_days: Some(-1),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        "--cleanup-days cannot be negative",
+    );
+    assert_rejected(
+        Args {
+            starttls: StarttlsArgs {
+                xmpphost: Some("xmpp.example.com".to_string()),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        "--xmpphost requires an XMPP STARTTLS mode",
+    );
+    assert_rejected(
+        Args {
+            output: OutputArgs {
+                append: true,
+                overwrite: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        "Cannot combine --append with --overwrite",
+    );
+    assert_rejected(
+        Args {
+            input_file: Some(PathBuf::from("targets.txt")),
+            output: OutputArgs {
+                csv: Some(PathBuf::from("results.csv")),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        "Mass scan only supports JSON collection export",
+    );
 }
 
 #[test]
