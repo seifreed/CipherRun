@@ -99,36 +99,14 @@ impl CipherTester {
         let first_choice = self
             .get_server_chosen_cipher(protocol, cipher_hexcodes)
             .await?;
-        tracing::debug!(
-            event_name = "cipher.preference_probe.completed",
-            protocol = protocol.name(),
-            order = "original",
-            offered_cipher_count = cipher_hexcodes.len(),
-            server_choice = first_choice,
-            outcome = if first_choice.is_some() {
-                "selected"
-            } else {
-                "no_selection"
-            },
-            "Cipher preference probe completed"
-        );
+        #[rustfmt::skip]
+        tracing::debug!(event_name = "cipher.preference_probe.completed", protocol = protocol.name(), order = "original", offered_cipher_count = cipher_hexcodes.len(), server_choice = first_choice, outcome = if first_choice.is_some() { "selected" } else { "no_selection" }, "Cipher preference probe completed");
 
         let mut reversed = cipher_hexcodes.to_vec();
         reversed.reverse();
         let second_choice = self.get_server_chosen_cipher(protocol, &reversed).await?;
-        tracing::debug!(
-            event_name = "cipher.preference_probe.completed",
-            protocol = protocol.name(),
-            order = "reversed",
-            offered_cipher_count = reversed.len(),
-            server_choice = second_choice,
-            outcome = if second_choice.is_some() {
-                "selected"
-            } else {
-                "no_selection"
-            },
-            "Cipher preference probe completed"
-        );
+        #[rustfmt::skip]
+        tracing::debug!(event_name = "cipher.preference_probe.completed", protocol = protocol.name(), order = "reversed", offered_cipher_count = reversed.len(), server_choice = second_choice, outcome = if second_choice.is_some() { "selected" } else { "no_selection" }, "Cipher preference probe completed");
 
         let (third_choice, rotated) = if cipher_hexcodes.len() >= 3 {
             let mut rotated = cipher_hexcodes.to_vec();
@@ -136,19 +114,8 @@ impl CipherTester {
                 rotated.insert(0, last);
             }
             let choice = self.get_server_chosen_cipher(protocol, &rotated).await?;
-            tracing::debug!(
-                event_name = "cipher.preference_probe.completed",
-                protocol = protocol.name(),
-                order = "rotated",
-                offered_cipher_count = rotated.len(),
-                server_choice = choice,
-                outcome = if choice.is_some() {
-                    "selected"
-                } else {
-                    "no_selection"
-                },
-                "Cipher preference probe completed"
-            );
+            #[rustfmt::skip]
+            tracing::debug!(event_name = "cipher.preference_probe.completed", protocol = protocol.name(), order = "rotated", offered_cipher_count = rotated.len(), server_choice = choice, outcome = if choice.is_some() { "selected" } else { "no_selection" }, "Cipher preference probe completed");
             (choice, Some(rotated))
         } else {
             (None, None)
@@ -300,6 +267,7 @@ mod tests {
     use crate::utils::test_support::example_com_loopback_target;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+    use tracing::instrument::WithSubscriber;
 
     fn tester() -> CipherTester {
         CipherTester::new(example_com_loopback_target(443))
@@ -345,6 +313,64 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("Invalid cipher hexcode"));
+    }
+
+    #[tokio::test]
+    async fn preference_probe_classifies_a_stable_server_cipher_choice() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for _ in 0..3 {
+                let (mut stream, _) =
+                    tokio::time::timeout(std::time::Duration::from_secs(2), listener.accept())
+                        .await
+                        .expect("probe should open each connection")
+                        .unwrap();
+                let mut client_hello = [0; 4096];
+                let bytes_read = tokio::time::timeout(
+                    std::time::Duration::from_secs(2),
+                    stream.read(&mut client_hello),
+                )
+                .await
+                .expect("probe should send a ClientHello")
+                .unwrap();
+                assert!(bytes_read > 0);
+
+                let mut response = vec![0; CIPHER_SUITE_BASE_OFFSET + 2];
+                response[0] = CONTENT_TYPE_HANDSHAKE;
+                let record_length = (response.len() - 5) as u16;
+                response[3..5].copy_from_slice(&record_length.to_be_bytes());
+                response[5] = HANDSHAKE_TYPE_SERVER_HELLO;
+                response[CIPHER_SUITE_BASE_OFFSET..].copy_from_slice(&0xc02f_u16.to_be_bytes());
+                stream.write_all(&response).await.unwrap();
+            }
+        });
+        let target = crate::utils::network::Target::with_ips(
+            "example.test".to_string(),
+            addr.port(),
+            vec![addr.ip()],
+        )
+        .unwrap();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(std::io::sink)
+            .finish();
+
+        let order = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            CipherTester::new(target)
+                .determine_server_preference(
+                    Protocol::TLS12,
+                    &[cipher("c02f"), cipher("c030"), cipher("c031")],
+                )
+                .with_subscriber(tracing::Dispatch::new(subscriber)),
+        )
+        .await
+        .expect("preference probes should finish")
+        .unwrap();
+
+        server.await.unwrap();
+        assert_eq!(order, ["c02f", "c030", "c031"]);
     }
 
     #[tokio::test]

@@ -736,6 +736,37 @@ mod tests {
     }
 
     #[test]
+    fn test_extract_certificate_info_ecdsa_p521_sha512() {
+        let group = openssl::ec::EcGroup::from_curve_name(openssl::nid::Nid::SECP521R1).unwrap();
+        let key = openssl::pkey::PKey::from_ec_key(openssl::ec::EcKey::generate(&group).unwrap())
+            .unwrap();
+        let mut name = openssl::x509::X509NameBuilder::new().unwrap();
+        name.append_entry_by_text("CN", "p521.example.test")
+            .unwrap();
+        let name = name.build();
+
+        let mut builder = openssl::x509::X509::builder().unwrap();
+        builder.set_subject_name(&name).unwrap();
+        builder.set_issuer_name(&name).unwrap();
+        builder.set_pubkey(&key).unwrap();
+        builder
+            .set_not_before(openssl::asn1::Asn1Time::days_from_now(0).unwrap().as_ref())
+            .unwrap();
+        builder
+            .set_not_after(openssl::asn1::Asn1Time::days_from_now(1).unwrap().as_ref())
+            .unwrap();
+        builder
+            .sign(&key, openssl::hash::MessageDigest::sha512())
+            .unwrap();
+        let cert_der = rustls_pki_types::CertificateDer::from(builder.build().to_der().unwrap());
+
+        assert_eq!(
+            ClientSimulator::extract_certificate_info(&cert_der).as_deref(),
+            Some("ECDSA P-521 (SHA512)")
+        );
+    }
+
+    #[test]
     fn test_extract_certificate_info_ecdsa_curves_and_unknown_key() {
         for (algorithm, curve, hash) in [(&rcgen::PKCS_ECDSA_P384_SHA384, "P-384", "SHA384")] {
             let key = rcgen::KeyPair::generate_for(algorithm).unwrap();
@@ -776,6 +807,16 @@ mod tests {
         let simulator = sample_simulator();
         let profile = sample_profile(Some("tls1_3"));
         let config = simulator.build_client_config(&profile).unwrap();
+        assert!(config.enable_sni);
+    }
+
+    #[test]
+    fn test_build_client_config_defaults_when_protocol_is_unspecified() {
+        let _ = crate::utils::rustls_provider::install_default();
+        let config = sample_simulator()
+            .build_client_config(&sample_profile(None))
+            .unwrap();
+
         assert!(config.enable_sni);
     }
 

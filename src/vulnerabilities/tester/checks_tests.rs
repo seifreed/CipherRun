@@ -709,6 +709,7 @@ async fn test_beast_detects_cbc_on_a_local_tls10_server() {
     acceptor
         .set_cipher_list("AES128-SHA:@SECLEVEL=0")
         .expect("CBC cipher should be enabled");
+    acceptor.set_security_level(0);
     acceptor
         .set_min_proto_version(Some(SslVersion::TLS1))
         .expect("TLS 1.0 minimum should be set");
