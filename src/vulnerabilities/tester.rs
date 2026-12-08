@@ -574,19 +574,21 @@ mod tests {
             summary_result(Severity::High, true),
             summary_result(Severity::Medium, true),
             summary_result(Severity::Low, true),
+            summary_result(Severity::Info, true),
             summary_result(Severity::High, false),
         ];
 
         let summary = VulnerabilityScanner::summarize_results(&results);
-        assert_eq!(summary.total_expected, 5);
-        assert_eq!(summary.total_tested, 5);
+        assert_eq!(summary.total_expected, 6);
+        assert_eq!(summary.total_tested, 6);
         assert_eq!(summary.total_not_executed, 0);
-        assert_eq!(summary.total_vulnerable, 4);
+        assert_eq!(summary.total_vulnerable, 5);
         assert_eq!(summary.total_inconclusive, 0);
         assert_eq!(summary.critical, 1);
         assert_eq!(summary.high, 1);
         assert_eq!(summary.medium, 1);
         assert_eq!(summary.low, 1);
+        assert_eq!(summary.info, 1);
     }
 
     #[test]
@@ -812,20 +814,24 @@ mod tests {
         let summary = VulnerabilitySummary {
             total_expected: 10,
             total_tested: 10,
-            total_not_executed: 0,
-            total_vulnerable: 2,
+            total_not_executed: 1,
+            total_vulnerable: 5,
             total_inconclusive: 1,
             critical: 1,
             high: 1,
-            medium: 0,
-            low: 0,
-            info: 0,
+            medium: 1,
+            low: 1,
+            info: 1,
         };
 
         let rendered = format!("{}", summary);
         assert!(rendered.contains("Planned Checks"));
         assert!(rendered.contains("Critical"));
         assert!(rendered.contains("High"));
+        assert!(rendered.contains("Medium"));
+        assert!(rendered.contains("Low"));
+        assert!(rendered.contains("Info"));
+        assert!(rendered.contains("Some checks were skipped"));
     }
 
     #[test]
@@ -833,6 +839,12 @@ mod tests {
         let mut request = ScanRequest::default();
         request.scan.scope.all = true;
         request.scan.vulns.heartbleed = true;
+        request.network.test_all_ips = true;
+        request.tls.sni_name = Some("scan.example.test".to_string());
+        request.tls.ech = true;
+        request.starttls.smtp = true;
+        request.starttls.xmpp_server = true;
+        request.starttls.xmpphost = Some("xmpp.example.test".to_string());
 
         let scanner = VulnerabilityScanner::with_args(example_target(), &request);
         assert!(!scanner.broad_scan);
@@ -842,6 +854,28 @@ mod tests {
                 .is_enabled(&VulnerabilityType::Heartbleed)
         );
         assert_eq!(scanner.planned_test_count(), 1);
+        assert!(scanner.test_all_ips);
+        assert_eq!(scanner.sni_hostname.as_deref(), Some("scan.example.test"));
+        assert_eq!(
+            scanner.starttls,
+            Some(crate::starttls::StarttlsProtocol::SMTP)
+        );
+        assert!(scanner.starttls_server_mode);
+        assert_eq!(
+            scanner.starttls_hostname.as_deref(),
+            Some("xmpp.example.test")
+        );
+    }
+
+    #[test]
+    fn test_summarize_execution_uses_fast_scan_count() {
+        let mut scanner = VulnerabilityScanner::new(example_target());
+        scanner.fast_mode = true;
+
+        assert_eq!(
+            scanner.summarize_execution(&[]).total_expected,
+            FAST_SCAN_TEST_COUNT
+        );
     }
 
     #[test]
