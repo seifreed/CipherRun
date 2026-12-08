@@ -598,7 +598,9 @@ Coverage runs with nightly Rust and excludes inline test-harness code from the d
 
 At commit `04b8ceef`, a local all-workspace/all-features/all-targets LLVM run passed with 4,974 main-crate tests and 11 ignored, measuring 96.376898% line coverage (56,553/58,679). Dashboard JSON tests exercise compact and pretty output and serializer failure propagation; the workspace had 2,126 uncovered lines. Artifacts are retained at `/tmp/cipherrun-cov-after-dashboard-error.json`.
 
-The latest local all-workspace/all-features/all-targets LLVM run passes with 4,975 main-crate tests and 11 ignored, measuring 96.411952% line coverage (56,562/58,667), with 2,105 uncovered lines. CT streamer task-failure handling now has tests for panicked and cancelled source tasks, panicked stats tasks, and shutdown task failures; assertions verify structured outcomes and that panic details are not logged. Artifacts are retained at `/tmp/cipherrun-cov-after-ct-task-join-final.json`.
+The latest local all-workspace/all-features/all-targets LLVM run passes with 4,975 main-crate tests and 11 ignored, measuring 96.410248% line coverage (56,561/58,667), with 2,106 uncovered lines. GREASE ClientHello coverage was unchanged across two focused runs; the full-run report differed by one covered line from the prior run in `src/vulnerabilities/grease/client_hello.rs`, so investigate that global-run variation before treating it as deterministic progress. Artifacts are retained at `/tmp/cipherrun-cov-after-multiip-serverhello.json`.
+
+The multi-IP feature-detection test now makes one address fail and a later address return a valid TLS ServerHello, verifying that probing continues and detects secure renegotiation. The full workspace run above includes this test.
 
 Linux CI run 46870821725 measured 92.902523% workspace line coverage (119,468/128,595), providing evidence for raising the gate to 92.90%; that run itself enforced the prior 92.83% threshold. A local full-workspace run with the PostgreSQL fixture and Winshock loopback handshake test measured 92.928060% (119,525/128,621).
 

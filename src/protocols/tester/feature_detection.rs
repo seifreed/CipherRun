@@ -324,9 +324,9 @@ mod tests {
     use std::net::SocketAddr;
 
     fn valid_server_hello() -> Vec<u8> {
-        let mut payload = vec![HANDSHAKE_TYPE_SERVER_HELLO, 0, 0, 38, 0x03, 0x03];
+        let mut payload = vec![HANDSHAKE_TYPE_SERVER_HELLO, 0, 0, 45, 0x03, 0x03];
         payload.extend_from_slice(&[0; 32]);
-        payload.extend_from_slice(&[0, 0x13, 0x01, 0]);
+        payload.extend_from_slice(&[0, 0x13, 0x01, 0, 0, 5, 0xff, 0x01, 0, 1, 0]);
         tls_record(CONTENT_TYPE_HANDSHAKE, &payload)
     }
 
@@ -379,7 +379,7 @@ mod tests {
 
     fn tls_record(content_type: u8, payload: &[u8]) -> Vec<u8> {
         let length = u16::try_from(payload.len()).expect("test record should fit TLS length");
-        let mut record = vec![content_type, 0x03, 0x01];
+        let mut record = vec![content_type, 0x03, 0x03];
         record.extend_from_slice(&length.to_be_bytes());
         record.extend_from_slice(payload);
         record
@@ -706,7 +706,7 @@ mod tests {
                 .detect_secure_renegotiation(Protocol::TLS12)
                 .await
                 .expect("connection failure at one address should not stop probing"),
-            None
+            Some(true)
         );
         server.await.expect("mock server should finish");
     }
