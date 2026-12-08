@@ -1138,6 +1138,26 @@ mod legacy_probe_tests {
         assert_eq!(outcome, ProtocolProbeOutcome::Inconclusive);
     }
 
+    #[tokio::test]
+    async fn test_sslv2_probe_classifies_empty_partial_and_non_sslv2_responses() {
+        for (response, expected) in [
+            (Vec::new(), ProtocolProbeOutcome::NotSupported),
+            (vec![0x80], ProtocolProbeOutcome::Inconclusive),
+            (
+                vec![CONTENT_TYPE_HANDSHAKE, 0x03, 0x03, 0x00, 0x00],
+                ProtocolProbeOutcome::NotSupported,
+            ),
+        ] {
+            let addr = spawn_probe_response_server(response).await;
+            let outcome = short_timeout_tester(addr)
+                .test_sslv2_on_ip(addr)
+                .await
+                .expect("SSLv2 response should be classified");
+
+            assert_eq!(outcome, expected);
+        }
+    }
+
     #[test]
     fn test_connection_reset_is_handshake_refusal() {
         use std::io::{Error, ErrorKind};
