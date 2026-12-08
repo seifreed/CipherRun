@@ -16,7 +16,10 @@ impl AsnCidrParser {
         Self::expand_asn_with_api(asn, "https://stat.ripe.net").await
     }
 
-    async fn expand_asn_with_api(asn: &str, api_base_url: &str) -> Result<Vec<IpNetwork>> {
+    pub(crate) async fn expand_asn_with_api(
+        asn: &str,
+        api_base_url: &str,
+    ) -> Result<Vec<IpNetwork>> {
         let asn_number = Self::parse_asn_number(asn)?;
 
         // Query BGP tables via RIPEstat API

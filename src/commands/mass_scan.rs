@@ -121,6 +121,17 @@ impl MassScanCommand {
         request: ScanRequest,
         config: MassScanConfig,
     ) -> Result<(MassScanner, &'static str)> {
+        self.build_mass_scanner_with_asn_api(request, config, "https://stat.ripe.net")
+            .await
+    }
+
+    #[cfg_attr(coverage_nightly, inline(never))]
+    async fn build_mass_scanner_with_asn_api(
+        &self,
+        request: ScanRequest,
+        config: MassScanConfig,
+        api_base_url: &str,
+    ) -> Result<(MassScanner, &'static str)> {
         if let Some(input_file) = self.args.input_file.as_ref() {
             let scanner = MassScanner::from_file(request, config, input_file)?;
             return Ok((scanner, "file"));
@@ -138,7 +149,7 @@ impl MassScanCommand {
         }
 
         if let Some(asn) = self.args.asn.as_deref() {
-            let networks = AsnCidrParser::expand_asn(asn).await?;
+            let networks = AsnCidrParser::expand_asn_with_api(asn, api_base_url).await?;
             return self.build_mass_scanner_from_asn(asn, networks, request, config);
         }
 
@@ -576,6 +587,57 @@ mod tests {
         let (scanner, _) = build_scanner(args).await;
 
         assert_eq!(scanner.targets, vec!["198.51.100.5:25".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn test_build_mass_scanner_expands_asn_from_local_ripestat() {
+        use axum::{Json, Router, routing::get};
+
+        let app = Router::new().route(
+            "/data/announced-prefixes/data.json",
+            get(|| async {
+                Json(serde_json::json!({
+                    "data": {"prefixes": [{"prefix": "192.0.2.0/30"}]}
+                }))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("local RIPEstat fixture should bind");
+        let address = listener
+            .local_addr()
+            .expect("local RIPEstat fixture should have an address");
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app)
+                .await
+                .expect("local RIPEstat server should run");
+        });
+        let command = MassScanCommand::new(Args {
+            asn: Some("AS64496".to_string()),
+            port: Some(8443),
+            ..Default::default()
+        });
+
+        let (scanner, source_type) = command
+            .build_mass_scanner_with_asn_api(
+                ScanRequest::default(),
+                MassScanConfig::default(),
+                &format!("http://{address}"),
+            )
+            .await
+            .expect("local ASN announcement should build a scanner");
+        server.abort();
+
+        assert_eq!(source_type, "asn");
+        assert_eq!(
+            scanner.targets,
+            [
+                "192.0.2.0:8443",
+                "192.0.2.1:8443",
+                "192.0.2.2:8443",
+                "192.0.2.3:8443"
+            ]
+        );
     }
 
     #[test]
