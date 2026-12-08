@@ -504,6 +504,43 @@ mod tests {
         (addr, handle)
     }
 
+    async fn start_oversized_chunked_response() -> (SocketAddr, tokio::task::JoinHandle<()>) {
+        const CHUNK_SIZE: usize = 1024 * 1024;
+        const CHUNK_COUNT: usize = 51;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0; 1024];
+            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                let bytes_read = socket.read(&mut buffer).await.unwrap();
+                assert_ne!(bytes_read, 0);
+                request.extend_from_slice(&buffer[..bytes_read]);
+            }
+
+            socket
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .unwrap();
+            let chunk = vec![b'x'; CHUNK_SIZE];
+            for _ in 0..CHUNK_COUNT {
+                let header = format!("{:X}\r\n", chunk.len());
+                if socket.write_all(header.as_bytes()).await.is_err()
+                    || socket.write_all(&chunk).await.is_err()
+                    || socket.write_all(b"\r\n").await.is_err()
+                {
+                    return;
+                }
+            }
+            let _ = socket.write_all(b"0\r\n\r\n").await;
+        });
+        (addr, handle)
+    }
+
     #[tokio::test]
     async fn test_get_tree_size_retries_on_429() {
         let state = TestState {
@@ -606,6 +643,23 @@ mod tests {
             .unwrap_err();
         assert!(format!("{error}").contains("Failed to read entries response body"));
         handle.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_get_entries_stops_oversized_chunked_response() {
+        let (addr, handle) = start_oversized_chunked_response().await;
+        let error = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            CtClient::new().get_entries(&format!("http://{addr}"), 0, 0),
+        )
+        .await
+        .expect("oversized response should be rejected promptly")
+        .expect_err("chunked response must respect the size limit");
+
+        assert!(format!("{error}").contains("Entries response body too large"));
+        handle
+            .await
+            .expect("chunked response fixture should stop cleanly");
     }
 
     #[tokio::test]
