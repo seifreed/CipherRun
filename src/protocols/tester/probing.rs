@@ -1353,6 +1353,32 @@ mod legacy_probe_tests {
     }
 
     #[tokio::test]
+    async fn rdp_preamble_failures_leave_sslv2_and_legacy_tls_inconclusive() {
+        for protocol in [Protocol::SSLv2, Protocol::TLS10] {
+            let listener = TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("test listener should bind");
+            let addr = listener
+                .local_addr()
+                .expect("test listener should have an address");
+            let server = tokio::spawn(async move {
+                let _ = listener.accept().await.expect("test server should accept");
+            });
+            let tester = short_timeout_tester(addr).with_rdp(true);
+
+            let outcome = match protocol {
+                Protocol::SSLv2 => tester.test_sslv2_on_ip(addr).await,
+                Protocol::TLS10 => tester.test_tls_legacy_raw_on_ip(protocol, addr).await,
+                _ => unreachable!("fixture only tests RDP preambles for legacy probes"),
+            }
+            .expect("RDP negotiation failures should remain inconclusive");
+
+            assert_eq!(outcome, ProtocolProbeOutcome::Inconclusive);
+            server.await.expect("test server should finish");
+        }
+    }
+
+    #[tokio::test]
     async fn tls12_and_tls13_probes_are_inconclusive_when_starttls_fails() {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
