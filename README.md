@@ -2115,3 +2115,5 @@ An OpenTelemetry-enabled API route test now verifies that `create_scan` persists
 Mass scan summary logging now has a structured success-event test in addition to the partial-failure case. The full locked workspace/all-features/all-targets LLVM run passes (4,902 main-crate tests passed, 11 ignored); line coverage rises to 56,128/58,664 (95.68%), with 2,536 lines missed. Project-wide 100% remains open.
 
 HTTP proxy connection timeout handling now has an offline deterministic test using a pending connector shared with the production path. The full locked workspace/all-features/all-targets LLVM run passes (4,903 main-crate tests passed, 11 ignored); coverage is 56,139/58,675 lines (95.68%), with 2,536 missed. Project-wide 100% remains open.
+
+A Unix CLI integration test now starts the monitor with an empty inventory, waits for `monitor.started`, sends SIGTERM, and verifies a successful graceful exit. The full locked workspace/all-features/all-targets LLVM run passes (4,903 main-crate tests passed, 11 ignored); coverage rises to 56,148/58,675 lines (95.69%), with 2,527 missed. Project-wide 100% remains open.
