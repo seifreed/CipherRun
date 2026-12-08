@@ -591,6 +591,55 @@ mod coverage_tests {
     use super::*;
 
     #[tokio::test]
+    async fn dashboard_detail_queries_preserve_sqlite_errors() {
+        let directory = tempfile::tempdir().expect("temporary database directory should exist");
+        let database = CipherRunDatabase::new(&crate::db::DatabaseConfig::sqlite(
+            directory.path().join("dashboard-errors.db"),
+        ))
+        .await
+        .expect("SQLite database should initialize");
+        let database = Arc::new(database);
+        let DatabasePool::Sqlite(pool) = database.pool() else {
+            unreachable!("SQLite configuration should create a SQLite pool");
+        };
+        let generator = DashboardGenerator::new(Arc::clone(&database));
+
+        sqlx::query("DROP TABLE vulnerabilities")
+            .execute(pool)
+            .await
+            .expect("vulnerability table should be dropped");
+        let error = generator
+            .get_vulnerabilities(1)
+            .await
+            .expect_err("missing vulnerability table should fail the query");
+        assert!(
+            error
+                .to_string()
+                .contains("Failed to fetch vulnerabilities")
+        );
+
+        sqlx::query("DROP TABLE protocols")
+            .execute(pool)
+            .await
+            .expect("protocol table should be dropped");
+        let error = generator
+            .get_protocols(1)
+            .await
+            .expect_err("missing protocol table should fail the query");
+        assert!(error.to_string().contains("Failed to fetch protocols"));
+
+        sqlx::query("DROP TABLE cipher_suites")
+            .execute(pool)
+            .await
+            .expect("cipher table should be dropped");
+        let error = generator
+            .get_ciphers(1)
+            .await
+            .expect_err("missing cipher table should fail the query");
+        assert!(error.to_string().contains("Failed to fetch ciphers"));
+    }
+
+    #[tokio::test]
     async fn dashboard_generation_aggregates_sqlite_scan_details() {
         let directory = tempfile::tempdir().expect("temporary database directory should exist");
         let database = CipherRunDatabase::new(&crate::db::DatabaseConfig::sqlite(
