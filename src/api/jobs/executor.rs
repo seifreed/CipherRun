@@ -1498,6 +1498,27 @@ mod tests {
         }
     }
 
+    struct PanickingRunScanSession;
+
+    #[async_trait::async_trait]
+    impl ScanSession for PanickingRunScanSession {
+        async fn initialize(&self) -> Result<()> {
+            Ok(())
+        }
+
+        async fn run(&self) -> Result<ScanResults> {
+            panic!("private scanner panic detail");
+        }
+    }
+
+    struct PanickingRunScanSessionFactory;
+
+    impl ScanSessionFactory for PanickingRunScanSessionFactory {
+        fn create(&self, _request: ScanRequest) -> Result<Box<dyn ScanSession>> {
+            Ok(Box::new(PanickingRunScanSession))
+        }
+    }
+
     struct FailingScanSessionCreation;
 
     impl ScanSessionFactory for FailingScanSessionCreation {
@@ -1630,6 +1651,97 @@ mod tests {
             .map(|message| message.progress)
             .collect::<Vec<_>>();
         assert_eq!(progress, [5, 10, 15]);
+    }
+
+    #[tokio::test]
+    async fn panicking_scan_session_is_redacted_and_retried() {
+        use tracing::instrument::WithSubscriber;
+
+        let mut job = ScanJob::new("example.com:443".to_string(), ScanOptions::full(), None);
+        job.mark_queued();
+        let queue = Arc::new(super::super::InMemoryJobQueue::new(1));
+        queue
+            .enqueue(job.clone())
+            .await
+            .expect("scan job should be queued");
+        let executor = ScanExecutor::new(queue.clone(), 1);
+        let mut progress = executor.subscribe_progress();
+        let output = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::INFO)
+            .with_writer(CapturedOutput(output.clone()))
+            .finish();
+
+        executor
+            .execute_scan_with_factory(
+                queue.clone(),
+                job.clone(),
+                Arc::new(PanickingRunScanSessionFactory),
+            )
+            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .await;
+
+        assert!(
+            std::iter::from_fn(|| progress.try_recv().ok())
+                .any(|message| message.stage == "retrying")
+        );
+        assert_eq!(
+            queue
+                .get_job(&job.id)
+                .await
+                .expect("job lookup should succeed")
+                .expect("job should remain queued")
+                .status,
+            ScanStatus::Queued
+        );
+
+        let cancelled_task = tokio::spawn(async { panic!("private cancellation panic detail") });
+        let join_error = cancelled_task.await.expect_err("test task should panic");
+        let mut scan_job = job.clone();
+        scan_job.mark_started();
+        let mut cancelled_job = scan_job.clone();
+        cancelled_job.mark_cancelled();
+        let cancellation_subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::INFO)
+            .with_writer(CapturedOutput(output.clone()))
+            .finish();
+        let queue_port: Arc<dyn JobQueue> = queue.clone();
+        executor
+            .finalize_cancelled_scan_task(
+                &mut scan_job,
+                cancelled_job,
+                Err(join_error),
+                &queue_port,
+            )
+            .with_subscriber(tracing::Dispatch::new(cancellation_subscriber))
+            .await;
+        assert!(
+            std::iter::from_fn(|| progress.try_recv().ok())
+                .any(|message| message.msg_type == "cancelled")
+        );
+
+        let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        let events = output
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .collect::<Vec<_>>();
+        assert!(events.iter().any(|event| {
+            event["fields"]["event_name"] == "scan_job.task.join_failed"
+                && event["fields"]["error_type"] == "panic"
+                && event["fields"]["error_code"] == "task_panicked"
+        }));
+        assert!(events.iter().any(|event| {
+            event["fields"]["event_name"] == "scan_job.retry.scheduled"
+                && event["fields"]["outcome"] == "requeued"
+        }));
+        assert!(events.iter().any(|event| {
+            event["fields"]["event_name"] == "scan_job.task.join_failed"
+                && event["fields"]["error_code"] == "task_panicked"
+        }));
+        assert!(!output.contains("private scanner panic detail"));
+        assert!(!output.contains("private cancellation panic detail"));
     }
 
     #[tokio::test]
