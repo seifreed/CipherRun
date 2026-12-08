@@ -193,11 +193,7 @@ impl DashboardGenerator {
 
         for (severity, color) in severity_order.iter().zip(severity_colors.iter()) {
             if let Some(&count) = severity_counts.get(*severity) {
-                let percentage = if total > 0 {
-                    (count as f64 / total as f64) * 100.0
-                } else {
-                    0.0
-                };
+                let percentage = (count as f64 / total as f64) * 100.0;
 
                 distribution.push(DistributionPoint {
                     label: severity.to_string(),
@@ -234,11 +230,7 @@ impl DashboardGenerator {
         let mut distribution: Vec<DistributionPoint> = protocol_counts
             .into_iter()
             .map(|(label, value)| {
-                let percentage = if total > 0 {
-                    (value as f64 / total as f64) * 100.0
-                } else {
-                    0.0
-                };
+                let percentage = (value as f64 / total as f64) * 100.0;
 
                 let color = if label.contains("TLS 1.3") {
                     Some("#28a745".to_string())
@@ -291,11 +283,7 @@ impl DashboardGenerator {
 
         for (strength, color) in strength_order.iter().zip(strength_colors.iter()) {
             if let Some(&count) = strength_counts.get(*strength) {
-                let percentage = if total > 0 {
-                    (count as f64 / total as f64) * 100.0
-                } else {
-                    0.0
-                };
+                let percentage = (count as f64 / total as f64) * 100.0;
 
                 distribution.push(DistributionPoint {
                     label: strength.to_string(),
@@ -689,9 +677,19 @@ mod coverage_tests {
         assert_eq!(dashboard.rating_timeseries.len(), 1);
         assert_eq!(dashboard.rating_timeseries[0].value, 95.0);
         assert_eq!(dashboard.vulnerability_distribution.len(), 2);
+        assert_eq!(
+            dashboard
+                .vulnerability_distribution
+                .iter()
+                .map(|point| point.percentage)
+                .sum::<f64>(),
+            100.0
+        );
         assert_eq!(dashboard.protocol_distribution.len(), 1);
         assert_eq!(dashboard.protocol_distribution[0].label, "TLS 1.3");
+        assert_eq!(dashboard.protocol_distribution[0].percentage, 100.0);
         assert_eq!(dashboard.cipher_strength[0].label, "strong");
+        assert_eq!(dashboard.cipher_strength[0].percentage, 100.0);
         assert_eq!(dashboard.top_issues.len(), 2);
         assert_eq!(dashboard.summary.total_scans, 1);
         assert_eq!(dashboard.summary.critical_vulnerabilities, 1);
