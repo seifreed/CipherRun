@@ -328,6 +328,15 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn system_revocation_resolver_propagates_invalid_host_errors() {
+        assert!(
+            resolve_revocation_host("example.com\0invalid".to_string(), 80)
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
     async fn test_validate_revocation_http_url_propagates_dns_failures() {
         let error = validate_revocation_http_url_with_resolver(
             "https://crl.example.com/revocation",
