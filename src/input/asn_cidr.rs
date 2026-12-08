@@ -54,13 +54,11 @@ impl AsnCidrParser {
         let result = async {
             let url = format!("{api_base_url}/data/announced-prefixes/data.json?resource=AS{asn}");
 
-            let client = reqwest::Client::builder()
-                .user_agent("CipherRun/1.0")
-                .timeout(crate::constants::HTTP_CLIENT_TIMEOUT)
-                .build()
-                .map_err(|e| TlsError::ConfigError {
-                    message: format!("Failed to create HTTP client: {}", e),
-                })?;
+            let client = Self::build_ripestat_client(
+                reqwest::Client::builder()
+                    .user_agent("CipherRun/1.0")
+                    .timeout(crate::constants::HTTP_CLIENT_TIMEOUT),
+            )?;
 
             let response = client
                 .get(&url)
@@ -102,6 +100,12 @@ impl AsnCidrParser {
             Err(_) => tracing::warn!(event_name = "external_lookup.failed", operation = "ripestat.announced_prefixes", outcome = "error", error_type = "external_lookup", duration_ms, "RIPEstat lookup failed"),
         }
         result
+    }
+
+    fn build_ripestat_client(builder: reqwest::ClientBuilder) -> Result<reqwest::Client> {
+        builder.build().map_err(|error| TlsError::ConfigError {
+            message: format!("Failed to create HTTP client: {error}"),
+        })
     }
 
     fn parse_ripestat_prefixes(asn: u32, json: &serde_json::Value) -> Result<Vec<IpNetwork>> {
@@ -556,6 +560,17 @@ mod tests {
             );
             server.abort();
         }
+    }
+
+    #[test]
+    fn ripestat_client_configuration_errors_are_mapped() {
+        let error = AsnCidrParser::build_ripestat_client(
+            reqwest::Client::builder().use_preconfigured_tls(()),
+        )
+        .expect_err("invalid TLS client configuration should fail");
+
+        assert!(matches!(error, TlsError::ConfigError { .. }));
+        assert!(error.to_string().contains("Failed to create HTTP client"));
     }
 
     #[test]
