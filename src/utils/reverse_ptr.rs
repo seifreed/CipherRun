@@ -251,7 +251,7 @@ mod tests {
     use hickory_resolver::proto::rr::{Name, Record, RecordType, rdata};
     use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 
-    async fn local_resolver_for(
+    pub(super) async fn local_resolver_for(
         ptr_name: Option<&str>,
         ipv4: Ipv4Addr,
         ipv6: Ipv6Addr,
@@ -823,4 +823,50 @@ mod tests {
 
     // Note: Actual PTR lookups require network access and working DNS
     // These tests would be integration tests rather than unit tests
+}
+
+#[cfg(test)]
+mod production_coverage_tests {
+    use super::{ReversePtrLookup, TEST_RESOLVER, tests::local_resolver_for};
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+    #[tokio::test]
+    async fn public_lookup_paths_use_the_resolver_and_preserve_fallbacks() {
+        let ipv4 = Ipv4Addr::new(192, 0, 2, 1);
+        let ipv6: Ipv6Addr = "2001:db8::1".parse().expect("valid IPv6 address");
+        let resolver = local_resolver_for(Some("ptr.example.com."), ipv4, ipv6, true).await;
+
+        TEST_RESOLVER
+            .scope(Ok(resolver), async {
+                assert_eq!(
+                    ReversePtrLookup::lookup_ptr(&ipv4.into())
+                        .await
+                        .expect("PTR lookup should succeed"),
+                    "ptr.example.com"
+                );
+                assert_eq!(
+                    ReversePtrLookup::get_sni_for_ip(&ipv4.into()).await,
+                    "ptr.example.com"
+                );
+                assert_eq!(
+                    ReversePtrLookup::lookup_batch(&[ipv4.into(), ipv6.into()]).await,
+                    vec![
+                        (ipv4.into(), Some("ptr.example.com".to_string())),
+                        (ipv6.into(), Some("ptr.example.com".to_string()))
+                    ]
+                );
+                assert!(ReversePtrLookup::lookup_batch(&[]).await.is_empty());
+                assert!(
+                    ReversePtrLookup::validate_ptr_forward_match(&IpAddr::V4(ipv4))
+                        .await
+                        .expect("IPv4 forward lookup should match")
+                );
+                assert!(
+                    ReversePtrLookup::validate_ptr_forward_match(&IpAddr::V6(ipv6))
+                        .await
+                        .expect("IPv6 forward lookup should match")
+                );
+            })
+            .await;
+    }
 }
