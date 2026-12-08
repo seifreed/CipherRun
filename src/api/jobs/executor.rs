@@ -1368,6 +1368,110 @@ mod tests {
         assert!(!output.contains("password=must-not-appear"), "{output}");
     }
 
+    #[tokio::test]
+    async fn repeated_status_poll_failures_are_rate_limited_and_scan_still_completes() {
+        use tracing::instrument::WithSubscriber;
+
+        let job = ScanJob::new("example.com:443".to_string(), ScanOptions::full(), None);
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let release = Arc::new(Notify::new());
+        let queue = Arc::new(GatedJobQueue {
+            job: tokio::sync::Mutex::new(None),
+            cancelled_job: job.clone(),
+            entered: tokio::sync::Mutex::new(None),
+            release: tokio::sync::Mutex::new(None),
+            renew_lease_error: false,
+            dequeue_error: false,
+            get_job_error: true,
+            get_job_panics: false,
+            cancel_on_get: false,
+            final_update_cancelled: false,
+            final_update_error: false,
+            retry_result: Ok(RetryDisposition::DeadLettered),
+            dequeue_calls: AtomicUsize::new(0),
+        });
+        let output = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::WARN)
+            .with_ansi(false)
+            .with_writer(CapturedOutput(output.clone()))
+            .finish();
+        let executor = Arc::new(ScanExecutor::new(queue.clone(), 1));
+        let mut progress = executor.subscribe_progress();
+        let executor_for_scan = Arc::clone(&executor);
+        let factory = Arc::new(BlockingScanSessionFactory {
+            started: Arc::new(tokio::sync::Mutex::new(Some(started_tx))),
+            release: release.clone(),
+        });
+        let scan = async move {
+            executor_for_scan
+                .execute_scan_with_factory(queue, job, factory)
+                .await;
+        };
+        let worker = tokio::spawn(scan.with_subscriber(tracing::Dispatch::new(subscriber)));
+
+        tokio::time::timeout(Duration::from_secs(1), started_rx)
+            .await
+            .expect("scan session should start")
+            .expect("start signal should be sent");
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let text = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+                let status_failures = text
+                    .lines()
+                    .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                    .filter(|event| event["fields"]["event_name"] == "scan_job.status_check.failed")
+                    .count();
+                if status_failures >= 2 {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("a status poll should occur while the scan is blocked");
+        release.notify_one();
+        tokio::time::timeout(Duration::from_secs(2), worker)
+            .await
+            .expect("scan execution should finish")
+            .expect("scan task should not panic");
+
+        let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        let events = output
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| event["fields"]["event_name"] == "scan_job.status_check.failed")
+                .count(),
+            3,
+            "{output}"
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| {
+                    event["fields"]["event_name"] == "scan_job.status_check.failed"
+                        && event["fields"]["operation"].is_null()
+                })
+                .count(),
+            2,
+            "{output}"
+        );
+        assert!(events.iter().any(|event| {
+            event["fields"]["operation"] == "success_finalization"
+                && event["fields"]["outcome"] == "continue_without_status"
+        }));
+        assert!(
+            std::iter::from_fn(|| progress.try_recv().ok())
+                .any(|message| message.msg_type == "completed")
+        );
+        assert!(!output.contains("password=must-not-appear"));
+    }
+
     #[test]
     fn cancelled_job_before_start_emits_safe_outcome_event() {
         let output = Arc::new(std::sync::Mutex::new(Vec::new()));
