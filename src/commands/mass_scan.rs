@@ -38,6 +38,25 @@ impl MassScanCommand {
         Self { args }
     }
 
+    fn apply_fail_on_threshold(
+        &self,
+        exit: CommandExit,
+        results: &[(String, Result<crate::scanner::ScanResults>)],
+    ) -> CommandExit {
+        if exit.is_success()
+            && self.args.output.fail_on.is_some_and(|threshold| {
+                results
+                    .iter()
+                    .filter_map(|(_, result)| result.as_ref().ok())
+                    .any(|results| threshold.is_met_by(results))
+            })
+        {
+            CommandExit::findings_failure()
+        } else {
+            exit
+        }
+    }
+
     /// Port applied to expanded CIDR/ASN host addresses.
     fn scan_port(&self) -> u16 {
         self.args
@@ -258,18 +277,7 @@ impl Command for MassScanCommand {
             exporter.write_text_file(&json_file, &json, "JSON", ExportKind::Json)?;
         }
 
-        if exit.is_success()
-            && self.args.output.fail_on.is_some_and(|threshold| {
-                filtered_results
-                    .iter()
-                    .filter_map(|(_, result)| result.as_ref().ok())
-                    .any(|results| threshold.is_met_by(results))
-            })
-        {
-            return Ok(CommandExit::findings_failure());
-        }
-
-        Ok(exit)
+        Ok(self.apply_fail_on_threshold(exit, &filtered_results))
     }
 
     fn name(&self) -> &'static str {
@@ -397,6 +405,53 @@ mod tests {
     fn test_mass_scan_command_name() {
         let cmd = MassScanCommand::new(Args::default());
         assert_eq!(cmd.name(), "MassScanCommand");
+    }
+
+    #[test]
+    fn fail_on_threshold_changes_only_successful_matching_results() {
+        let results = vec![
+            (
+                "example.test:443".to_string(),
+                Ok(crate::scanner::ScanResults {
+                    vulnerabilities: vec![crate::vulnerabilities::VulnerabilityResult {
+                        vuln_type: crate::vulnerabilities::VulnerabilityType::Heartbleed,
+                        vulnerable: true,
+                        inconclusive: false,
+                        details: "confirmed test finding".to_string(),
+                        cve: None,
+                        cwe: None,
+                        severity: crate::vulnerabilities::Severity::High,
+                    }],
+                    ..Default::default()
+                }),
+            ),
+            (
+                "failed.test:443".to_string(),
+                Err(TlsError::InvalidInput {
+                    message: "expected test failure".to_string(),
+                }),
+            ),
+        ];
+        let command = MassScanCommand::new(Args {
+            output: crate::cli::OutputArgs {
+                fail_on: Some(crate::cli::FailOnSeverity::High),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+
+        assert_eq!(
+            command
+                .apply_fail_on_threshold(CommandExit::success(), &results)
+                .code(),
+            CommandExit::FINDINGS_FAILURE
+        );
+        assert_eq!(
+            command
+                .apply_fail_on_threshold(CommandExit::failure(7), &results)
+                .code(),
+            7
+        );
     }
 
     #[tokio::test]
