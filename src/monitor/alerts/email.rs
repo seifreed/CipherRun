@@ -214,6 +214,7 @@ impl EmailChannel {
 
 #[async_trait]
 impl AlertChannel for EmailChannel {
+    #[cfg_attr(coverage_nightly, inline(never))]
     async fn send_alert(&self, alert: &Alert) -> Result<()> {
         let message = self.build_message(alert)?;
         let transport = self.get_transport()?;
@@ -233,6 +234,7 @@ impl AlertChannel for EmailChannel {
         "email"
     }
 
+    #[cfg_attr(coverage_nightly, inline(never))]
     async fn test_connection(&self) -> Result<()> {
         let transport = self.get_transport()?;
 
@@ -401,6 +403,39 @@ mod tests {
                 .expect("plain SMTP config should be valid")
                 .get_transport()
                 .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn test_smtp_operations_report_connection_failures() {
+        let listener =
+            std::net::TcpListener::bind("127.0.0.1:0").expect("reserve an unused local SMTP port");
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+
+        let mut config = create_test_config();
+        config.smtp_server = "127.0.0.1".to_string();
+        config.smtp_port = port;
+        config.use_tls = false;
+        let channel = EmailChannel::new(config).expect("loopback SMTP config should be valid");
+
+        let send_error = channel
+            .send_alert(&Alert::scan_failure(
+                "example.test".to_string(),
+                "test failure".to_string(),
+            ))
+            .await
+            .expect_err("sending must report a refused local connection");
+        assert!(send_error.to_string().contains("Failed to send email"));
+
+        let connection_error = channel
+            .test_connection()
+            .await
+            .expect_err("connection test must report a refused local connection");
+        assert!(
+            connection_error
+                .to_string()
+                .contains("SMTP connection test failed")
         );
     }
 
