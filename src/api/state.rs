@@ -97,14 +97,8 @@ impl ApiBackgroundTasks {
                 } else {
                     ("cancelled", "task_cancelled")
                 };
-                tracing::error!(
-                    event_name = "api_server.background_task.join_failed",
-                    component,
-                    error_type,
-                    error_code,
-                    outcome = "shutdown_incomplete",
-                    "API background task failed during shutdown"
-                );
+                #[rustfmt::skip]
+                tracing::error!(event_name = "api_server.background_task.join_failed", component, error_type, error_code, outcome = "shutdown_incomplete", "API background task failed during shutdown");
             }
         }
         let outcome = if task_failures > 0 || executor_result.is_err() {
@@ -152,15 +146,8 @@ impl Drop for ApiBackgroundTasks {
                     );
                 }
             });
-            tracing::warn!(
-                event_name = "api_server.background_tasks.drop_cleanup",
-                operation = "shutdown_fallback",
-                task_count,
-                signal_sent,
-                executor_shutdown_scheduled = true,
-                outcome,
-                "API background tasks dropped before graceful shutdown completed"
-            );
+            #[rustfmt::skip]
+            tracing::warn!(event_name = "api_server.background_tasks.drop_cleanup", operation = "shutdown_fallback", task_count, signal_sent, executor_shutdown_scheduled = true, outcome, "API background tasks dropped before graceful shutdown completed");
         } else {
             #[rustfmt::skip]
             tracing::warn!(event_name = "api_server.background_tasks.drop_cleanup", operation = "shutdown_fallback", task_count, signal_sent, executor_shutdown_scheduled = false, outcome = "runtime_unavailable", "API background tasks dropped without an active runtime");
