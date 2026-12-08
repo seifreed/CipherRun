@@ -26,6 +26,7 @@ enum AlpnProbeOutcome {
     Inconclusive,
 }
 
+#[cfg_attr(coverage_nightly, inline(never))]
 fn http3_error_category(error: &reqwest::Error) -> &'static str {
     if error.is_timeout() {
         "timeout"
@@ -426,6 +427,38 @@ pub struct AlpnReport {
 mod tests {
     use super::*;
     use std::net::IpAddr;
+
+    #[tokio::test]
+    async fn http3_error_category_distinguishes_timeout_and_request_failures() {
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_millis(20))
+            .build()
+            .expect("test HTTP client should build");
+        let request_error = client
+            .get("not a URL")
+            .send()
+            .await
+            .expect_err("invalid URL should fail before connecting");
+        assert_eq!(http3_error_category(&request_error), "request");
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("HTTP fixture should bind");
+        let address = listener
+            .local_addr()
+            .expect("fixture should have an address");
+        let server = tokio::spawn(async move {
+            let (_stream, _) = listener.accept().await.expect("request should connect");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        });
+        let timeout_error = client
+            .get(format!("http://{address}"))
+            .send()
+            .await
+            .expect_err("the fixture should time out before sending a response");
+        assert_eq!(http3_error_category(&timeout_error), "timeout");
+        server.await.expect("HTTP fixture should stop");
+    }
 
     #[test]
     fn test_alpn_tester_creation() {
