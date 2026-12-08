@@ -601,7 +601,7 @@ Coverage runs with nightly Rust and excludes inline test-harness code from the d
 
 At commit `04b8ceef`, a local all-workspace/all-features/all-targets LLVM run passed with 4,974 main-crate tests and 11 ignored, measuring 96.376898% line coverage (56,553/58,679). Dashboard JSON tests exercise compact and pretty output and serializer failure propagation; the workspace had 2,126 uncovered lines. Artifacts are retained at `/tmp/cipherrun-cov-after-dashboard-error.json`.
 
-The latest local all-workspace/all-features/all-targets LLVM run passes with 4,977 main-crate tests and 11 ignored, measuring 96.476522% line coverage (56,624/58,692), with 2,068 uncovered lines. OCSP's validated HTTP flow now uses the same injectable URL-validation boundary as CRL and is exercised against a signed loopback responder. The focused OCSP suite passes 35 tests. Artifacts are retained at `/tmp/cipherrun-cov-after-ocsp-helper.json`.
+The latest local all-workspace/all-features/all-targets LLVM run passes with 4,977 main-crate tests and 11 ignored, measuring 96.478525% line coverage (56,630/58,697), with 2,067 uncovered lines. OCSP's validated HTTP flow is exercised against a signed loopback responder. The advanced certificate probe now performs a real no-SNI baseline handshake, and its SNI fixture detects three distinct certificates while deduplicating repeated alternative-host responses. Artifacts are retained at `/tmp/cipherrun-cov-after-sni-virtual-hosts.json`.
 
 The multi-IP feature-detection test now makes one address fail and a later address return a valid TLS ServerHello, verifying that probing continues and detects secure renegotiation. The full workspace run above includes this test.
 

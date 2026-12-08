@@ -730,8 +730,13 @@ impl CertificateAdvancedTester {
 
         let std_stream = crate::utils::network::into_blocking_std_stream(stream, connect_timeout)?;
 
-        let (hostname_to_use, use_sni) =
-            crate::utils::network::openssl_hostname_and_sni(&self.target.hostname, sni_hostname);
+        let (hostname_to_use, use_sni) = match sni_hostname {
+            Some(hostname) => crate::utils::network::openssl_hostname_and_sni(
+                &self.target.hostname,
+                Some(hostname),
+            ),
+            None => (self.target.hostname.clone(), false),
+        };
         crate::utils::task::spawn_blocking_with_current_span(
             move || -> Result<(X509, HandshakeTranscript)> {
                 let mut builder = SslConnector::builder(SslMethod::tls())?;
@@ -2090,44 +2095,50 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn local_certificate_handshakes_cover_fallback_and_deduplication() {
-        use openssl::ssl::{SslAcceptor, SslMethod};
+    async fn local_certificate_handshakes_detect_sni_virtual_hosts_and_deduplicate() {
+        use openssl::ssl::{NameType, SniError, SslAcceptor, SslMethod};
 
         let rsa = Rsa::generate(2048).expect("test RSA key should generate");
         let key = PKey::from_rsa(rsa).expect("RSA key should convert");
-        let mut name = X509NameBuilder::new().expect("X509 name builder should initialize");
-        name.append_entry_by_text("CN", "localhost")
-            .expect("common name should be valid");
-        let name = name.build();
-        let mut certificate = X509Builder::new().expect("X509 builder should initialize");
-        certificate
-            .set_version(2)
-            .expect("X509 version should be valid");
-        let serial = openssl::bn::BigNum::from_u32(1)
-            .expect("serial number should fit")
-            .to_asn1_integer()
-            .expect("serial number should convert");
-        certificate
-            .set_serial_number(&serial)
-            .expect("serial number should be set");
-        certificate
-            .set_subject_name(&name)
-            .expect("subject should be set");
-        certificate
-            .set_issuer_name(&name)
-            .expect("issuer should be set");
-        certificate
-            .set_pubkey(&key)
-            .expect("public key should be set");
-        certificate
-            .set_not_before(&Asn1Time::days_from_now(0).expect("start time should be valid"))
-            .expect("start time should be set");
-        certificate
-            .set_not_after(&Asn1Time::days_from_now(1).expect("end time should be valid"))
-            .expect("end time should be set");
-        certificate
-            .sign(&key, MessageDigest::sha256())
-            .expect("certificate should be signed");
+        let make_certificate = |common_name: &str, serial_number: u32| {
+            let mut name = X509NameBuilder::new().expect("X509 name builder should initialize");
+            name.append_entry_by_text("CN", common_name)
+                .expect("common name should be valid");
+            let name = name.build();
+            let mut certificate = X509Builder::new().expect("X509 builder should initialize");
+            certificate
+                .set_version(2)
+                .expect("X509 version should be valid");
+            let serial = openssl::bn::BigNum::from_u32(serial_number)
+                .expect("serial number should fit")
+                .to_asn1_integer()
+                .expect("serial number should convert");
+            certificate
+                .set_serial_number(&serial)
+                .expect("serial number should be set");
+            certificate
+                .set_subject_name(&name)
+                .expect("subject should be set");
+            certificate
+                .set_issuer_name(&name)
+                .expect("issuer should be set");
+            certificate
+                .set_pubkey(&key)
+                .expect("public key should be set");
+            certificate
+                .set_not_before(&Asn1Time::days_from_now(0).expect("start time should be valid"))
+                .expect("start time should be set");
+            certificate
+                .set_not_after(&Asn1Time::days_from_now(1).expect("end time should be valid"))
+                .expect("end time should be set");
+            certificate
+                .sign(&key, MessageDigest::sha256())
+                .expect("certificate should be signed");
+            certificate.build()
+        };
+        let default_certificate = make_certificate("default.example.test", 1);
+        let target_certificate = make_certificate("target.example.test", 2);
+        let alternative_certificate = make_certificate("alternative.example.test", 3);
 
         let mut acceptor = SslAcceptor::mozilla_intermediate(SslMethod::tls())
             .expect("TLS acceptor should initialize");
@@ -2136,8 +2147,23 @@ mod tests {
             .set_private_key(&key)
             .expect("server private key should be set");
         acceptor
-            .set_certificate(&certificate.build())
+            .set_certificate(&default_certificate)
             .expect("server certificate should be set");
+        acceptor.set_servername_callback(move |ssl, _| {
+            let Some(servername) = ssl.servername(NameType::HOST_NAME) else {
+                return Ok(());
+            };
+            let certificate = if servername == "target.example.test" {
+                &target_certificate
+            } else {
+                &alternative_certificate
+            };
+            ssl.set_certificate(certificate)
+                .map_err(|_| SniError::ALERT_FATAL)?;
+            ssl.set_private_key(&key)
+                .map_err(|_| SniError::ALERT_FATAL)?;
+            Ok(())
+        });
         acceptor
             .set_max_proto_version(Some(SslVersion::TLS1_3))
             .expect("TLS 1.3 maximum should be set");
@@ -2181,8 +2207,12 @@ mod tests {
             accepted
         });
 
-        let target = Target::with_ips("localhost".to_string(), addr.port(), vec![addr.ip()])
-            .expect("target should build");
+        let target = Target::with_ips(
+            "target.example.test".to_string(),
+            addr.port(),
+            vec![addr.ip()],
+        )
+        .expect("target should build");
         let tester = CertificateAdvancedTester::new(target);
         let delegated = tester
             .test_delegated_credentials()
@@ -2220,8 +2250,17 @@ mod tests {
             .expect("successful handshakes should produce a certificate analysis");
 
         assert_eq!(server.await.expect("test server should finish"), 12);
-        assert_eq!(result.certificates_count, 1);
-        assert!(!result.virtual_hosts_detected);
+        assert_eq!(
+            result.certificates_count,
+            3,
+            "observed subjects: {:?}",
+            result
+                .certificates
+                .iter()
+                .map(|certificate| &certificate.subject)
+                .collect::<Vec<_>>()
+        );
+        assert!(result.virtual_hosts_detected);
         assert!(!result.sni_required);
     }
 
