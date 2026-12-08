@@ -425,6 +425,10 @@ mod tests {
         .expect("valid CT log API URL");
 
         assert_eq!(url.as_str(), "https://ct.example.com/ct/v1/get-entries");
+
+        let error = ct_log_api_url("https://ct.example.com", "http://[::1")
+            .expect_err("invalid API paths should be rejected");
+        assert!(error.to_string().contains("Invalid CT log API path"));
     }
 
     #[derive(Clone)]
