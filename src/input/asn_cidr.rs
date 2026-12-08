@@ -96,22 +96,10 @@ impl AsnCidrParser {
 
         let duration_ms = started.elapsed().as_millis() as u64;
         match &result {
-            Ok(prefixes) => tracing::info!(
-                event_name = "external_lookup.completed",
-                operation = "ripestat.announced_prefixes",
-                outcome = "success",
-                prefix_count = prefixes.len(),
-                duration_ms,
-                "RIPEstat lookup completed"
-            ),
-            Err(_) => tracing::warn!(
-                event_name = "external_lookup.failed",
-                operation = "ripestat.announced_prefixes",
-                outcome = "error",
-                error_type = "external_lookup",
-                duration_ms,
-                "RIPEstat lookup failed"
-            ),
+            #[rustfmt::skip]
+            Ok(prefixes) => tracing::info!(event_name = "external_lookup.completed", operation = "ripestat.announced_prefixes", outcome = "success", prefix_count = prefixes.len(), duration_ms, "RIPEstat lookup completed"),
+            #[rustfmt::skip]
+            Err(_) => tracing::warn!(event_name = "external_lookup.failed", operation = "ripestat.announced_prefixes", outcome = "error", error_type = "external_lookup", duration_ms, "RIPEstat lookup failed"),
         }
         result
     }
@@ -379,7 +367,32 @@ impl ExpandedInput {
 mod tests {
     use super::*;
     use axum::{Router, http::StatusCode, routing::get};
+    use std::sync::Arc;
     use tokio::net::TcpListener;
+
+    #[derive(Clone)]
+    struct CapturedOutput(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    struct CapturedOutputWriter(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapturedOutput {
+        type Writer = CapturedOutputWriter;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            CapturedOutputWriter(Arc::clone(&self.0))
+        }
+    }
+
+    impl std::io::Write for CapturedOutputWriter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
 
     async fn serve_ripestat_response(
         status: StatusCode,
@@ -436,6 +449,59 @@ mod tests {
             .expect_err("RIPEstat HTTP failures should be surfaced");
         assert!(error.to_string().contains("503"));
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn ripestat_lookup_emits_structured_success_and_failure_events() {
+        use tracing::instrument::WithSubscriber;
+
+        let output = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::INFO)
+            .with_ansi(false)
+            .with_writer(CapturedOutput(output.clone()))
+            .finish();
+        let dispatch = tracing::Dispatch::new(subscriber);
+        let (api, server) = serve_ripestat_response(
+            StatusCode::OK,
+            r#"{"data":{"prefixes":[{"prefix":"192.0.2.0/24"}]}}"#,
+        )
+        .await;
+        AsnCidrParser::expand_asn_with_api("AS64496", &api)
+            .with_subscriber(dispatch.clone())
+            .await
+            .expect("valid RIPEstat response should succeed");
+        server.abort();
+
+        let (api, server) =
+            serve_ripestat_response(StatusCode::SERVICE_UNAVAILABLE, "temporarily unavailable")
+                .await;
+        AsnCidrParser::expand_asn_with_api("AS64496", &api)
+            .with_subscriber(dispatch)
+            .await
+            .expect_err("RIPEstat HTTP failures should be surfaced");
+        server.abort();
+
+        let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        let events = output
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(events.len(), 2, "{output}");
+        assert_eq!(
+            events[0]["fields"]["event_name"],
+            "external_lookup.completed"
+        );
+        assert_eq!(events[0]["fields"]["outcome"], "success");
+        assert_eq!(events[0]["fields"]["prefix_count"], 1);
+        assert_eq!(events[1]["fields"]["event_name"], "external_lookup.failed");
+        assert_eq!(events[1]["fields"]["outcome"], "error");
+        assert_eq!(
+            events[1]["fields"]["operation"],
+            "ripestat.announced_prefixes"
+        );
+        assert!(!output.contains("temporarily unavailable"));
     }
 
     #[tokio::test]
