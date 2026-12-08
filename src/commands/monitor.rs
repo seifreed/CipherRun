@@ -232,6 +232,17 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn domain_sources_allow_no_command_line_domain() {
+        let command = MonitorCommand::new(Args::default());
+        let daemon = command
+            .prepare_monitor(crate::monitor::MonitorConfig::default())
+            .await
+            .expect("an empty domain inventory should be valid");
+
+        assert_eq!(daemon.stats().await.total_domains, 0);
+    }
+
+    #[tokio::test]
     async fn domain_sources_propagate_file_and_input_errors() {
         let mut args = Args::default();
         args.monitoring.domains_file = Some(std::path::PathBuf::from("missing-domains.txt"));
