@@ -2113,3 +2113,5 @@ An API job queue integration test now forces an active scan task to panic while 
 An OpenTelemetry-enabled API route test now verifies that `create_scan` persists the active W3C `traceparent` into the queued background job. The focused test and full locked workspace/all-features/all-targets LLVM run pass (4,901 main-crate tests passed, 11 ignored); aggregate line coverage remains 95.68% (56,127/58,664; 2,537 missed). Project-wide 100% remains open.
 
 Mass scan summary logging now has a structured success-event test in addition to the partial-failure case. The full locked workspace/all-features/all-targets LLVM run passes (4,902 main-crate tests passed, 11 ignored); line coverage rises to 56,128/58,664 (95.68%), with 2,536 lines missed. Project-wide 100% remains open.
+
+HTTP proxy connection timeout handling now has an offline deterministic test using a pending connector shared with the production path. The full locked workspace/all-features/all-targets LLVM run passes (4,903 main-crate tests passed, 11 ignored); coverage is 56,139/58,675 lines (95.68%), with 2,536 missed. Project-wide 100% remains open.

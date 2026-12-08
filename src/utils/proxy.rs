@@ -4,6 +4,7 @@
 use crate::Result;
 use crate::error::TlsError;
 use crate::utils::network::canonical_target;
+use std::future::Future;
 use std::net::SocketAddr;
 use std::time::Duration;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -271,10 +272,22 @@ async fn connect_to_any_socket_addr(
     addrs: &[SocketAddr],
     connect_timeout: Duration,
 ) -> Result<TcpStream> {
+    connect_to_any_socket_addr_with(addrs, connect_timeout, TcpStream::connect).await
+}
+
+async fn connect_to_any_socket_addr_with<F, Fut>(
+    addrs: &[SocketAddr],
+    connect_timeout: Duration,
+    connect: F,
+) -> Result<TcpStream>
+where
+    F: Fn(SocketAddr) -> Fut,
+    Fut: Future<Output = std::io::Result<TcpStream>>,
+{
     let mut last_error: Option<TlsError> = None;
 
     for addr in addrs {
-        match timeout(connect_timeout, TcpStream::connect(*addr)).await {
+        match timeout(connect_timeout, connect(*addr)).await {
             Ok(Ok(stream)) => return Ok(stream),
             Ok(Err(err)) => {
                 last_error = Some(TlsError::Other(format!(
@@ -774,6 +787,18 @@ mod tests {
             .await
             .expect_err("proxy connection failure must not be collapsed to false");
         assert!(!err.to_string().is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_proxy_connection_timeout_is_reported() {
+        let address: SocketAddr = "127.0.0.1:9".parse().expect("valid loopback address");
+        let error = connect_to_any_socket_addr_with(&[address], Duration::ZERO, |_| {
+            std::future::pending::<std::io::Result<TcpStream>>()
+        })
+        .await
+        .expect_err("pending connection should time out");
+
+        assert!(error.to_string().contains("Proxy connection timeout"));
     }
 
     #[tokio::test]
