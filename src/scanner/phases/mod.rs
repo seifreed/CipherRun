@@ -93,6 +93,7 @@ impl TerminalProgressReporter {
 }
 
 impl Default for TerminalProgressReporter {
+    #[cfg_attr(coverage_nightly, inline(never))]
     fn default() -> Self {
         Self::new()
     }
@@ -125,6 +126,7 @@ impl SilentProgressReporter {
 }
 
 impl Default for SilentProgressReporter {
+    #[cfg_attr(coverage_nightly, inline(never))]
     fn default() -> Self {
         Self::new()
     }
@@ -211,6 +213,7 @@ impl ScanContext {
     /// * `target` - Target server to scan
     /// * `args` - CLI arguments wrapped in Arc for efficient sharing
     /// * `mtls_config` - Optional reference to mTLS configuration
+    #[cfg_attr(coverage_nightly, inline(never))]
     pub fn new(
         target: Target,
         args: Arc<ScanRequest>,
@@ -405,6 +408,7 @@ impl PhaseOrchestrator {
 }
 
 impl Default for PhaseOrchestrator {
+    #[cfg_attr(coverage_nightly, inline(never))]
     fn default() -> Self {
         Self::new()
     }
@@ -517,6 +521,7 @@ mod tests {
     #[test]
     fn test_terminal_reporter_creation() {
         let reporter = TerminalProgressReporter::new();
+        let _default_reporter = TerminalProgressReporter::default();
         // Just verify it can be created without panicking
         reporter.on_phase_start("Test Phase");
         reporter.on_phase_complete("Test Phase");
@@ -525,6 +530,7 @@ mod tests {
     #[test]
     fn test_silent_reporter_creation() {
         let reporter = SilentProgressReporter::new();
+        let _default_reporter = SilentProgressReporter::default();
         // Just verify it can be created without panicking
         reporter.on_phase_start("Test Phase");
         reporter.on_phase_complete("Test Phase");
@@ -564,8 +570,18 @@ mod tests {
 
     #[test]
     fn test_orchestrator_default_no_reporter() {
-        let orchestrator = PhaseOrchestrator::new();
+        let orchestrator = PhaseOrchestrator::default();
         assert!(orchestrator.reporter.is_none());
+    }
+
+    #[test]
+    fn test_scan_context_uses_safe_default_cipher_concurrency() {
+        let mut request = ScanRequest::default();
+        request.network.max_concurrent_ciphers = 0;
+
+        let context = test_scan_context(request);
+
+        assert_eq!(context.adaptive.max_concurrency(), 10);
     }
 
     #[test]
