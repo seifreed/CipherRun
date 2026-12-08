@@ -379,9 +379,15 @@ mod tests {
     #[test]
     fn test_ct_log_api_url_rejects_unsafe_base_urls() {
         assert!(ct_log_api_url("https://ct.example.com", "ct/v1/get-sth").is_ok());
-        assert!(ct_log_api_url("file:///tmp/log", "ct/v1/get-sth").is_err());
+        let error = ct_log_api_url("ftp://ct.example.com", "ct/v1/get-sth")
+            .expect_err("non-HTTP schemes must be rejected");
+        assert!(error.to_string().contains("must use http or https"));
         assert!(ct_log_api_url("https://user@example.com", "ct/v1/get-sth").is_err());
         assert!(ct_log_api_url("https://example.com:0", "ct/v1/get-sth").is_err());
+
+        let error = ct_log_api_url("not a URL", "ct/v1/get-sth")
+            .expect_err("malformed URLs must be rejected");
+        assert!(error.to_string().contains("Invalid CT log URL"));
     }
 
     #[test]
@@ -402,6 +408,9 @@ mod tests {
         assert!(ct_log_api_url("https://ct.internal", "ct/v1/get-sth").is_err());
         assert!(ct_log_api_url("https://ct.local", "ct/v1/get-sth").is_err());
         assert!(ct_log_api_url("https://10.0.0.1", "ct/v1/get-sth").is_err());
+        let error = ct_log_api_url("https://%31%30.0.0.1", "ct/v1/get-sth")
+            .expect_err("percent-encoded private IPs must be rejected after URL parsing");
+        assert!(error.to_string().contains("private or local hosts"));
         assert!(ct_log_api_url("https://[fe80::1]", "ct/v1/get-sth").is_err());
         assert!(ct_log_api_url("https://127.0.0.1", "ct/v1/get-sth").is_ok());
         assert!(ct_log_api_url("https://[::1]", "ct/v1/get-sth").is_ok());
