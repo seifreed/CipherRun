@@ -601,3 +601,54 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod production_coverage_tests {
+    use super::DrownTester;
+    use crate::utils::network::Target;
+    use std::net::{IpAddr, Ipv4Addr};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn public_probe_reads_sslv2_records_from_a_loopback_peer() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test listener should bind");
+        let port = listener.local_addr().expect("listener address").port();
+        let server = tokio::spawn(async move {
+            let mut response = vec![0x80, 0x40, 0x04];
+            response.resize(66, 0);
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept().await.expect("probe should connect");
+                let mut client_hello = [0; 128];
+                let length = socket
+                    .read(&mut client_hello)
+                    .await
+                    .expect("client hello should arrive");
+                assert!(length > 0);
+                socket
+                    .write_all(&response)
+                    .await
+                    .expect("SSLv2 response should send");
+            }
+        });
+        let target = Target::with_ips(
+            "example.com".to_string(),
+            port,
+            vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+        )
+        .expect("loopback target should be valid");
+
+        let result = DrownTester::new(target)
+            .test()
+            .await
+            .expect("loopback SSLv2 probes should complete");
+        server
+            .await
+            .expect("test server should complete both probes");
+
+        assert!(result.vulnerable);
+        assert!(result.sslv2_supported);
+        assert!(result.sslv2_export_ciphers);
+    }
+}
