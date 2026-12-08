@@ -183,6 +183,7 @@ impl<'a> PolicyLoader<'a> {
     }
 
     /// Validate policy structure and values
+    #[cfg_attr(coverage_nightly, inline(never))]
     fn validate(&self, policy: &Policy) -> Result<()> {
         // Validate name and version are not empty
         if policy.name.trim().is_empty() {

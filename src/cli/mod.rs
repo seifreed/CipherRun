@@ -223,6 +223,7 @@ impl Args {
     /// Validate CLI arguments for mutual exclusivity and logical consistency
     ///
     /// Returns an error if conflicting flags are used together
+    #[cfg_attr(coverage_nightly, inline(never))]
     pub fn validate(&self) -> crate::Result<()> {
         self.compliance.validate()?;
 
@@ -694,6 +695,36 @@ mod tests;
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod coverage_tests {
     use super::*;
+
+    #[test]
+    fn validate_accepts_supported_scan_all_ips_and_xmpphost_combinations() {
+        let mut scan_all_ips = Args {
+            target: Some("example.com".to_string()),
+            network: NetworkArgs {
+                scan_all_ips: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        scan_all_ips.compliance.format = "terminal".to_string();
+        scan_all_ips.compliance.policy_format = "terminal".to_string();
+        scan_all_ips
+            .validate()
+            .expect("a single-target all-IP JSON scan should be valid");
+
+        let mut xmpp = Args {
+            starttls: StarttlsArgs {
+                xmpp: true,
+                xmpphost: Some("chat.example.com".to_string()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        xmpp.compliance.format = "terminal".to_string();
+        xmpp.compliance.policy_format = "terminal".to_string();
+        xmpp.validate()
+            .expect("an XMPP host should be valid with XMPP STARTTLS enabled");
+    }
 
     #[test]
     fn validate_rejects_incompatible_scan_and_output_options() {
