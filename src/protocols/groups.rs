@@ -2,7 +2,7 @@
 
 use crate::Result;
 use crate::utils::network::Target;
-use openssl::ssl::{SslConnector, SslMethod, SslVerifyMode};
+use openssl::ssl::{SslConnector, SslConnectorBuilder, SslMethod, SslVerifyMode};
 use serde::{Deserialize, Serialize};
 use tokio::time::Duration;
 
@@ -205,6 +205,20 @@ fn is_operational_tls_error(error: &str) -> bool {
         || error.contains("errno=54")
 }
 
+fn configure_group_builder(
+    builder: &mut SslConnectorBuilder,
+    group: &str,
+    cipher_list: &str,
+) -> std::result::Result<(), GroupProbeOutcome> {
+    builder
+        .set_groups_list(group)
+        .map_err(|_| GroupProbeOutcome::Unprobeable)?;
+    builder
+        .set_cipher_list(cipher_list)
+        .map_err(|_| GroupProbeOutcome::Inconclusive)?;
+    Ok(())
+}
+
 pub struct GroupTester {
     target: Target,
     starttls: Option<crate::starttls::StarttlsProtocol>,
@@ -354,11 +368,10 @@ impl GroupTester {
                 // If the local OpenSSL cannot offer this group (e.g. a post-quantum group
                 // on an older build), the server's support cannot be determined — report
                 // it as unprobeable rather than falsely claiming it is unsupported.
-                if builder.set_groups_list(&openssl_name).is_err() {
-                    return GroupProbeOutcome::Unprobeable;
-                }
-                if builder.set_cipher_list(GROUP_KX_CIPHER_LIST).is_err() {
-                    return GroupProbeOutcome::Inconclusive;
+                if let Err(outcome) =
+                    configure_group_builder(&mut builder, &openssl_name, GROUP_KX_CIPHER_LIST)
+                {
+                    return outcome;
                 }
 
                 let connector = builder.build();
@@ -691,6 +704,17 @@ mod tests {
         server.await.expect("loopback server should finish");
 
         assert_eq!(outcome, GroupProbeOutcome::Unprobeable);
+    }
+
+    #[test]
+    fn invalid_group_cipher_configuration_is_inconclusive() {
+        let mut builder = SslConnector::builder(SslMethod::tls())
+            .expect("OpenSSL should create a TLS connector builder");
+
+        let outcome = configure_group_builder(&mut builder, "P-256", "not-a-cipher-suite")
+            .expect_err("an unsupported cipher list should fail configuration");
+
+        assert_eq!(outcome, GroupProbeOutcome::Inconclusive);
     }
 
     #[tokio::test]
