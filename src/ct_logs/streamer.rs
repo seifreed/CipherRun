@@ -60,6 +60,21 @@ impl Drop for SpawnedTaskGuard {
     }
 }
 
+fn log_stream_task_failure(source_id: &str, error: tokio::task::JoinError) {
+    #[rustfmt::skip]
+    error!(event_name = "ct_log.stream_task.failed", source = source_id, error_type = if error.is_panic() { "panic" } else { "cancelled" }, error_code = if error.is_panic() { "task_panicked" } else { "task_cancelled" }, outcome = "failed", "CT log streaming task failed");
+}
+
+fn log_stats_task_failure(error: tokio::task::JoinError) {
+    #[rustfmt::skip]
+    error!(event_name = "ct_log.stats_task.failed", error_type = if error.is_panic() { "panic" } else { "cancelled" }, error_code = if error.is_panic() { "task_panicked" } else { "task_cancelled" }, outcome = "failed", "CT log stats reporter failed");
+}
+
+fn log_shutdown_task_failure() {
+    #[rustfmt::skip]
+    error!(event_name = "ct_log.shutdown_task.failed", error_type = "panic", error_code = "task_panicked", outcome = "failed", "CT log shutdown task failed");
+}
+
 impl Default for CtConfig {
     fn default() -> Self {
         Self {
@@ -295,18 +310,7 @@ impl CtStreamer {
         // Wait for all streaming tasks to complete
         for (source_id, handle) in handles {
             if let Err(error) = handle.await {
-                error!(
-                    event_name = "ct_log.stream_task.failed",
-                    source = %source_id,
-                    error_type = if error.is_panic() { "panic" } else { "cancelled" },
-                    error_code = if error.is_panic() {
-                        "task_panicked"
-                    } else {
-                        "task_cancelled"
-                    },
-                    outcome = "failed",
-                    "CT log streaming task failed"
-                );
+                log_stream_task_failure(&source_id, error);
             }
         }
 
@@ -321,24 +325,10 @@ impl CtStreamer {
             // Source tasks own all live statistics; once they finish, stop the
             // reporter instead of awaiting its next 30-second tick.
             handle.abort();
-            if let Err(error) = handle.await
-                && !error.is_cancelled()
-            {
-                error!(
-                    event_name = "ct_log.stats_task.failed",
-                    error_type = if error.is_panic() {
-                        "panic"
-                    } else {
-                        "cancelled"
-                    },
-                    error_code = if error.is_panic() {
-                        "task_panicked"
-                    } else {
-                        "task_cancelled"
-                    },
-                    outcome = "failed",
-                    "CT log stats reporter failed"
-                );
+            if let Err(error) = handle.await {
+                if !error.is_cancelled() {
+                    log_stats_task_failure(error);
+                }
             }
         }
 
@@ -348,13 +338,7 @@ impl CtStreamer {
         if let Err(error) = signal_handle.await
             && !error.is_cancelled()
         {
-            error!(
-                event_name = "ct_log.shutdown_task.failed",
-                error_type = "panic",
-                error_code = "task_panicked",
-                outcome = "failed",
-                "CT log shutdown task failed"
-            );
+            log_shutdown_task_failure();
         }
 
         // Print final statistics
@@ -812,6 +796,62 @@ mod tests {
                 .expect_err("guard should abort the task")
                 .is_cancelled()
         );
+    }
+
+    #[tokio::test]
+    async fn task_join_failures_are_reported_without_panic_details() {
+        let output = CapturedOutput(Arc::new(Mutex::new(Vec::new())));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .without_time()
+            .with_writer(output.clone())
+            .finish();
+        let dispatch = tracing::Dispatch::new(subscriber);
+
+        let panic_error = tokio::spawn(async { panic!("private task panic detail") })
+            .await
+            .expect_err("test task should panic");
+        let cancelled_task = tokio::spawn(std::future::pending::<()>());
+        cancelled_task.abort();
+        let cancelled_error = cancelled_task
+            .await
+            .expect_err("aborted test task should be cancelled");
+        let stats_error = tokio::spawn(async { panic!("private stats panic detail") })
+            .await
+            .expect_err("stats task should panic");
+
+        tracing::dispatcher::with_default(&dispatch, || {
+            log_stream_task_failure("fixture-source", panic_error);
+            log_stream_task_failure("fixture-source", cancelled_error);
+            log_stats_task_failure(stats_error);
+            log_shutdown_task_failure();
+        });
+
+        let logs = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
+        let events: Vec<serde_json::Value> = logs
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("log events should be JSON"))
+            .collect();
+        assert!(events.iter().any(|event| {
+            event["fields"]["event_name"] == "ct_log.stream_task.failed"
+                && event["fields"]["error_type"] == "panic"
+                && event["fields"]["source"] == "fixture-source"
+        }));
+        assert!(events.iter().any(|event| {
+            event["fields"]["event_name"] == "ct_log.stream_task.failed"
+                && event["fields"]["error_type"] == "cancelled"
+                && event["fields"]["error_code"] == "task_cancelled"
+        }));
+        assert!(events.iter().any(|event| {
+            event["fields"]["event_name"] == "ct_log.stats_task.failed"
+                && event["fields"]["error_code"] == "task_panicked"
+        }));
+        assert!(events.iter().any(|event| {
+            event["fields"]["event_name"] == "ct_log.shutdown_task.failed"
+                && event["fields"]["error_code"] == "task_panicked"
+        }));
+        assert!(!logs.contains("private task panic detail"));
+        assert!(!logs.contains("private stats panic detail"));
     }
 
     #[tokio::test]

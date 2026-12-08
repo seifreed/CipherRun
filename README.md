@@ -596,7 +596,9 @@ CI measures line coverage across every Rust workspace crate, feature, and target
 
 Coverage runs with nightly Rust and excludes inline test-harness code from the denominator. Linux CI run 47449942614 measured 91.0263109% production-source line coverage (54,005/59,329), so the CI floor is 91.02%. The current local macOS run measures 91.07%; historical per-file progress below records earlier runs and is not comparable to the current workspace denominator.
 
-The latest local all-workspace/all-features/all-targets LLVM run passes with 4,974 main-crate tests and 11 ignored, measuring 96.376898% line coverage (56,553/58,679). Dashboard JSON tests exercise compact and pretty output and serializer failure propagation. The workspace still has 2,126 uncovered lines and is not fully covered; artifacts are retained at `/tmp/cipherrun-cov-after-dashboard-error.json`.
+At commit `04b8ceef`, a local all-workspace/all-features/all-targets LLVM run passed with 4,974 main-crate tests and 11 ignored, measuring 96.376898% line coverage (56,553/58,679). Dashboard JSON tests exercise compact and pretty output and serializer failure propagation; the workspace had 2,126 uncovered lines. Artifacts are retained at `/tmp/cipherrun-cov-after-dashboard-error.json`.
+
+The latest local all-workspace/all-features/all-targets LLVM run passes with 4,975 main-crate tests and 11 ignored, measuring 96.411952% line coverage (56,562/58,667), with 2,105 uncovered lines. CT streamer task-failure handling now has tests for panicked and cancelled source tasks, panicked stats tasks, and shutdown task failures; assertions verify structured outcomes and that panic details are not logged. Artifacts are retained at `/tmp/cipherrun-cov-after-ct-task-join-final.json`.
 
 Linux CI run 46870821725 measured 92.902523% workspace line coverage (119,468/128,595), providing evidence for raising the gate to 92.90%; that run itself enforced the prior 92.83% threshold. A local full-workspace run with the PostgreSQL fixture and Winshock loopback handshake test measured 92.928060% (119,525/128,621).
 
