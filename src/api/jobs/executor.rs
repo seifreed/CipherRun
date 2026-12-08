@@ -329,10 +329,6 @@ impl ScanExecutor {
                 joined = &mut scan_task => {
                     break match joined {
                         Ok(result) => result,
-                        Err(err) if err.is_cancelled() => {
-                            info!(event_name = "scan_job.task.cancelled", job_id = %job.id, outcome = "cancelled", "Scan task aborted after cancellation");
-                            return;
-                        }
                         Err(error) => {
                             log_scan_job_task_join_failed(&error);
                             Err(TlsError::Other("Scan task join error".to_string()))
