@@ -630,24 +630,7 @@ impl VulnerabilityScanner {
             });
         }
 
-        Ok(VulnerabilityResult {
-            vuln_type: VulnerabilityType::PaddingOracle2016,
-            vulnerable: result.vulnerable,
-            // The tester already reports `inconclusive` when AES-CBC support
-            // itself could not be determined (e.g. a transport stall on a host
-            // that still accepts TCP). Honour it so such a probe is not
-            // collapsed into a definitive "not vulnerable"; keep treating a
-            // CBC-supported-but-unconfirmed result as inconclusive too.
-            inconclusive: result.inconclusive || (result.cbc_supported && !result.vulnerable),
-            details: result.details,
-            cve: Some("CVE-2016-2107".to_string()),
-            cwe: Some("CWE-203".to_string()),
-            severity: if result.vulnerable {
-                Severity::High
-            } else {
-                Severity::Info
-            },
-        })
+        Ok(padding_oracle_2016_result(result))
     }
 
     pub async fn test_opossum(&self) -> Result<VulnerabilityResult> {
@@ -766,6 +749,26 @@ impl VulnerabilityScanner {
         } else {
             Ok(false)
         }
+    }
+}
+
+fn padding_oracle_2016_result(
+    result: crate::vulnerabilities::padding_oracle_2016::PaddingOracle2016Result,
+) -> VulnerabilityResult {
+    VulnerabilityResult {
+        vuln_type: VulnerabilityType::PaddingOracle2016,
+        vulnerable: result.vulnerable,
+        // Preserve uncertainty when CBC support could not be confirmed or a
+        // supported cipher's timing result did not confirm the oracle.
+        inconclusive: result.inconclusive || (result.cbc_supported && !result.vulnerable),
+        details: result.details,
+        cve: Some("CVE-2016-2107".to_string()),
+        cwe: Some("CWE-203".to_string()),
+        severity: if result.vulnerable {
+            Severity::High
+        } else {
+            Severity::Info
+        },
     }
 }
 

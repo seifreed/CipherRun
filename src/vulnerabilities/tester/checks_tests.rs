@@ -504,6 +504,51 @@ fn poodle_variant_results_map_supported_findings_and_skip_base_probes() {
     }
 }
 
+#[test]
+fn padding_oracle_result_preserves_vulnerability_and_uncertainty() {
+    use crate::vulnerabilities::padding_oracle_2016::PaddingOracle2016Result;
+
+    let vulnerable = super::padding_oracle_2016_result(PaddingOracle2016Result {
+        vulnerable: true,
+        inconclusive: false,
+        cbc_supported: true,
+        timing_oracle_detected: true,
+        details: "confirmed timing oracle".to_string(),
+        average_valid_timing_ms: 15.0,
+        average_invalid_timing_ms: 5.0,
+    });
+    assert!(vulnerable.vulnerable);
+    assert!(!vulnerable.inconclusive);
+    assert_eq!(vulnerable.severity, Severity::High);
+    assert_eq!(vulnerable.cve.as_deref(), Some("CVE-2016-2107"));
+    assert_eq!(vulnerable.cwe.as_deref(), Some("CWE-203"));
+
+    let uncertain = super::padding_oracle_2016_result(PaddingOracle2016Result {
+        vulnerable: false,
+        inconclusive: false,
+        cbc_supported: true,
+        timing_oracle_detected: false,
+        details: "timing evidence inconclusive".to_string(),
+        average_valid_timing_ms: 10.0,
+        average_invalid_timing_ms: 9.0,
+    });
+    assert!(!uncertain.vulnerable);
+    assert!(uncertain.inconclusive);
+    assert_eq!(uncertain.severity, Severity::Info);
+
+    let clean = super::padding_oracle_2016_result(PaddingOracle2016Result {
+        vulnerable: false,
+        inconclusive: false,
+        cbc_supported: false,
+        timing_oracle_detected: false,
+        details: "CBC unsupported".to_string(),
+        average_valid_timing_ms: 0.0,
+        average_invalid_timing_ms: 0.0,
+    });
+    assert!(!clean.inconclusive);
+    assert_eq!(clean.severity, Severity::Info);
+}
+
 #[tokio::test]
 async fn test_beast_inactive_target_is_inconclusive() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
