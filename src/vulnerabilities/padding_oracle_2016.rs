@@ -424,6 +424,20 @@ mod tests {
         assert!(!probe_called);
     }
 
+    #[tokio::test]
+    async fn blocking_probe_join_failures_keep_their_operation_context() {
+        let task = tokio::spawn(async {});
+        task.abort();
+        let join_error = task
+            .await
+            .expect_err("aborted task should return a join error");
+
+        let error = map_cbc_probe_task::<()>(Err(join_error))
+            .expect_err("join errors should map to the probe operation");
+
+        assert!(error.to_string().contains("Spawn blocking failed"));
+    }
+
     fn local_tls_acceptor(cipher_list: &str) -> openssl::ssl::SslAcceptor {
         use openssl::asn1::Asn1Time;
         use openssl::hash::MessageDigest;

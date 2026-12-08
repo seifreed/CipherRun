@@ -2283,3 +2283,5 @@ CLI validation now tests accepted `--scan-all-ips` and XMPP host combinations, a
 The system CRL resolver now has a deterministic test for propagating malformed-host lookup errors. The full locked workspace/all-features/all-targets LLVM run passes (4,971 main-crate tests, 11 ignored, plus enabled workspace targets): 56,537/58,665 lines (96.37%), with 2,128 missed; project-wide 100% remains open.
 
 Padding Oracle CBC connector configuration failures now have a deterministic test proving the error propagates before the handshake probe runs. The full locked workspace/all-features/all-targets LLVM run passes (4,972 main-crate tests, 11 ignored, plus enabled workspace targets): 56,546/58,674 lines (96.37%), with 2,128 missed; project-wide 100% remains open.
+
+The Padding Oracle blocking-task error mapper now has a deterministic cancellation test asserting that its operation context is retained. The full locked workspace/all-features/all-targets LLVM run passes (4,973 main-crate tests, 11 ignored, plus enabled workspace targets): 56,546/58,674 lines (96.37%), with 2,128 missed; project-wide 100% remains open.
