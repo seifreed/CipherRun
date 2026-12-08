@@ -560,6 +560,8 @@ mod tests {
     #[test]
     fn test_trust_store_display() {
         assert_eq!(format!("{}", TrustStore::Mozilla), "Mozilla");
+        assert_eq!(format!("{}", TrustStore::Android), "Android");
+        assert_eq!(format!("{}", TrustStore::Java), "Java");
         assert_eq!(format!("{}", TrustStore::Windows), "Windows");
     }
 
@@ -589,6 +591,7 @@ mod tests {
         let result = result.expect("test assertion should succeed");
         assert!(!result.overall_trusted);
         assert_eq!(result.trusted_count, 0);
+        assert_eq!(result.summary(), "Not trusted by any major platform");
     }
 
     fn cert_with_subject(subject: &str) -> CertificateInfo {
