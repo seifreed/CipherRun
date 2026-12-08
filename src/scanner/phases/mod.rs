@@ -344,12 +344,8 @@ impl PhaseOrchestrator {
                     reporter.on_phase_start(phase.name());
                 }
 
-                let phase_span = tracing::info_span!(
-                    "scan.phase",
-                    phase = phase.name(),
-                    outcome = tracing::field::Empty,
-                    duration_ms = tracing::field::Empty,
-                );
+                #[rustfmt::skip]
+                let phase_span = tracing::info_span!("scan.phase", phase = phase.name(), outcome = tracing::field::Empty, duration_ms = tracing::field::Empty);
                 let phase_start = Instant::now();
                 let phase_result = async {
                     let result = phase.execute(&mut context).await;
