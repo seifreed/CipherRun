@@ -388,6 +388,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rdp_preference_probe_negotiates_x224_before_tls() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut rdp_request = [0; 19];
+            stream.read_exact(&mut rdp_request).await.unwrap();
+            assert_eq!(rdp_request[5], 0xe0, "client should send X.224 CR_TPDU");
+            stream
+                .write_all(&[0x03, 0x00, 0x00, 0x0b, 0x06, 0xd0, 0, 0, 0, 0, 0])
+                .await
+                .unwrap();
+
+            let mut client_hello = [0; 4096];
+            stream.read(&mut client_hello).await.unwrap();
+            assert_eq!(client_hello[0], CONTENT_TYPE_HANDSHAKE);
+            stream
+                .write_all(&[0x16, 0x03, 0x03, 0, 1, 0])
+                .await
+                .unwrap();
+        });
+        let target = crate::utils::network::Target::with_ips(
+            "example.test".to_string(),
+            addr.port(),
+            vec![addr.ip()],
+        )
+        .unwrap();
+        let tester = CipherTester::new(target).with_rdp(true);
+
+        assert_eq!(
+            tester
+                .get_server_chosen_cipher(Protocol::TLS12, &[0xc02f])
+                .await
+                .unwrap(),
+            None
+        );
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn all_ip_preference_probe_returns_the_last_connection_error() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
