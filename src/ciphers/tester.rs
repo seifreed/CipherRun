@@ -664,6 +664,57 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_perform_cipher_handshake_negotiates_rdp_preamble() {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test listener should bind");
+        let addr = listener.local_addr().expect("test listener address");
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("probe should connect");
+            let mut rdp_request = [0; 19];
+            stream
+                .read_exact(&mut rdp_request)
+                .await
+                .expect("RDP negotiation request should be sent");
+            assert_eq!(rdp_request[5], 0xe0);
+            stream
+                .write_all(&[0x03, 0x00, 0x00, 0x0b, 0x06, 0xd0, 0, 0, 0, 0, 0])
+                .await
+                .expect("RDP negotiation response should be sent");
+
+            let mut client_hello = [0; 4096];
+            let bytes_read = stream
+                .read(&mut client_hello)
+                .await
+                .expect("TLS ClientHello should be read");
+            assert!(bytes_read > 0);
+            assert_eq!(client_hello[0], CONTENT_TYPE_HANDSHAKE);
+            stream
+                .write_all(&[0x16, 0x03, 0x03, 0, 1, HANDSHAKE_TYPE_SERVER_HELLO])
+                .await
+                .expect("ServerHello should be sent");
+        });
+        let target = Target::with_ips(
+            "localhost".to_string(),
+            addr.port(),
+            vec![IpAddr::from([127, 0, 0, 1])],
+        )
+        .expect("target should build");
+        let tester = local_cipher_tester(target).with_rdp(true);
+        let mut stream = TcpStream::connect(addr)
+            .await
+            .expect("probe should connect");
+
+        assert!(
+            tester
+                .perform_cipher_handshake(&mut stream, Protocol::TLS12, 0xc02f)
+                .await
+                .expect("RDP-prefaced cipher handshake should complete")
+        );
+        server.await.expect("RDP test server should finish");
+    }
+
+    #[tokio::test]
     async fn test_perform_cipher_handshake_reads_fragmented_server_hello() {
         let addr = spawn_fragmented_fake_tls_server(0xc02f).await;
         let target = localhost_target(addr.port());
