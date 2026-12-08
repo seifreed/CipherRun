@@ -769,6 +769,18 @@ mod coverage_tests {
             Args {
                 target: Some("example.com".into()),
                 network: NetworkArgs {
+                    scan_all_ips: true,
+                    first_ip_only: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            "Cannot use --scan-all-ips with --first-ip-only",
+        );
+        rejects(
+            Args {
+                target: Some("example.com".into()),
+                network: NetworkArgs {
                     parallel: true,
                     ..Default::default()
                 },
@@ -785,6 +797,17 @@ mod coverage_tests {
                 ..Default::default()
             },
             "Invalid --delay value",
+        );
+        rejects(
+            Args {
+                starttls: StarttlsArgs {
+                    protocol: Some("smtp".into()),
+                    xmpphost: Some("chat.example.com".into()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            "--xmpphost requires an XMPP STARTTLS mode",
         );
         rejects(
             Args {
