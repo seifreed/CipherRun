@@ -163,6 +163,23 @@ mod tests {
         assert_eq!(cmd.name(), "MonitorCommand");
     }
 
+    #[tokio::test]
+    async fn monitor_start_reports_invalid_configuration() {
+        let config = crate::monitor::MonitorConfig {
+            monitor: crate::monitor::config::MonitorSettings {
+                max_concurrent_scans: 0,
+                ..Default::default()
+            },
+        };
+
+        let error = MonitorCommand::new(Args::default())
+            .handle_monitor_start(config)
+            .await
+            .expect_err("invalid monitor configuration must stop startup");
+
+        assert!(error.to_string().contains("max_concurrent_scans"));
+    }
+
     #[test]
     fn alert_test_message_does_not_expose_remote_error_body() {
         let error = crate::TlsError::HttpError {
