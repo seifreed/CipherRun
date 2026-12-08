@@ -154,14 +154,12 @@ impl ScanExecutor {
             // This avoids holding a permit while no work is available,
             // which would starve real jobs under high load.
             let result = tokio::select! {
-                result = self.job_queue.dequeue() => result,
+                result = self.job_queue.dequeue() => Some(result),
                 _ = shutdown_rx.changed() => continue,
-                result = active_tasks.join_next(), if !active_tasks.is_empty() => {
-                    if let Some(Err(error)) = result {
-                        log_scan_job_task_join_failed(&error);
-                    }
-                    continue;
-                }
+                result = active_tasks.join_next(), if !active_tasks.is_empty() => log_join_set_result(result),
+            };
+            let Some(result) = result else {
+                continue;
             };
             let mut job = match result {
                 Ok(Some(job)) => {
@@ -174,9 +172,7 @@ impl ScanExecutor {
                         _ = shutdown_rx.changed() => {},
                         _ = tokio::time::sleep(Duration::from_millis(500)) => {},
                         result = active_tasks.join_next(), if !active_tasks.is_empty() => {
-                            if let Some(Err(error)) = result {
-                                log_scan_job_task_join_failed(&error);
-                            }
+                            log_join_set_result(result);
                         }
                     }
                     continue;
@@ -468,20 +464,15 @@ impl ScanExecutor {
 
                 let current =
                     get_job_for_status_check(queue.as_ref(), &job.id, "success_finalization").await;
-                if let Some(current) = current {
-                    if matches!(current.status, ScanStatus::Cancelled) {
-                        cancelled = true;
-                        job = current;
-                        info!(event_name = "scan_job.cancelled", job_id = %job.id, outcome = "cancelled", "Scan finished after cancellation; preserving cancelled status");
-                    } else {
-                        if !failed {
-                            job.mark_completed(results);
-                        }
-                    }
-                } else {
-                    if !failed {
-                        job.mark_completed(results);
-                    }
+                if let Some(current) = current
+                    && matches!(current.status, ScanStatus::Cancelled)
+                {
+                    cancelled = true;
+                    job = current;
+                    info!(event_name = "scan_job.cancelled", job_id = %job.id, outcome = "cancelled", "Scan finished after cancellation; preserving cancelled status");
+                }
+                if !cancelled && !failed {
+                    job.mark_completed(results);
                 }
 
                 let msg = if cancelled {
@@ -907,6 +898,15 @@ fn scan_task_join_error_code(error: &tokio::task::JoinError) -> &'static str {
 fn log_scan_job_task_join_failed(error: &tokio::task::JoinError) {
     #[rustfmt::skip]
     error!(event_name = "scan_job.task.join_failed", error_type = if error.is_panic() { "panic" } else { "cancelled" }, error_code = scan_task_join_error_code(error), outcome = "failed", "Scan job task failed");
+}
+
+fn log_join_set_result(
+    result: Option<std::result::Result<(), tokio::task::JoinError>>,
+) -> Option<Result<Option<ScanJob>>> {
+    if let Some(Err(error)) = result {
+        log_scan_job_task_join_failed(&error);
+    }
+    None
 }
 
 async fn get_job_for_status_check(
