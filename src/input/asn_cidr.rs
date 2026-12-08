@@ -240,9 +240,16 @@ impl AsnCidrParser {
 
     /// Expand a single input type
     async fn expand_input_type(input_type: InputType) -> Result<ExpandedInput> {
+        Self::expand_input_type_with_api(input_type, "https://stat.ripe.net").await
+    }
+
+    async fn expand_input_type_with_api(
+        input_type: InputType,
+        api_base_url: &str,
+    ) -> Result<ExpandedInput> {
         match input_type {
             InputType::Asn(asn) => {
-                let networks = Self::expand_asn(&asn).await?;
+                let networks = Self::expand_asn_with_api(&asn, api_base_url).await?;
                 Ok(ExpandedInput::Asn {
                     asn: asn.clone(),
                     networks,
@@ -448,6 +455,24 @@ mod tests {
             .await
             .expect_err("RIPEstat HTTP failures should be surfaced");
         assert!(error.to_string().contains("503"));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn test_expand_input_type_returns_asn_networks() {
+        let (api, server) = serve_ripestat_response(
+            StatusCode::OK,
+            r#"{"data":{"prefixes":[{"prefix":"192.0.2.0/24"}]}}"#,
+        )
+        .await;
+
+        let expanded =
+            AsnCidrParser::expand_input_type_with_api(InputType::Asn("AS64496".to_string()), &api)
+                .await
+                .expect("ASN input should expand through the configured RIPEstat endpoint");
+        assert!(matches!(expanded, ExpandedInput::Asn { asn, networks }
+            if asn == "AS64496" && networks == vec!["192.0.2.0/24".parse().unwrap()]));
+
         server.abort();
     }
 
