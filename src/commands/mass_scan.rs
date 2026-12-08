@@ -305,18 +305,8 @@ fn log_mass_scan_summary(
 ) {
     let failed_targets = total_targets.saturating_sub(successful_targets);
     if failed_targets == 0 {
-        info!(
-            event_name = "mass_scan.completed",
-            operation = "scan_targets",
-            source_type,
-            parallel,
-            total_targets,
-            successful_targets,
-            failed_targets,
-            duration_ms,
-            outcome = "success",
-            "Mass scan completed"
-        );
+        #[rustfmt::skip]
+        info!(event_name = "mass_scan.completed", operation = "scan_targets", source_type, parallel, total_targets, successful_targets, failed_targets, duration_ms, outcome = "success", "Mass scan completed");
     } else {
         #[rustfmt::skip]
         warn!(event_name = "mass_scan.completed", operation = "scan_targets", source_type, parallel, total_targets, successful_targets, failed_targets, duration_ms, error_type = "partial_scan", error_code = "target_scan_failed", outcome = "partial_failure", "Mass scan completed with target failures");
