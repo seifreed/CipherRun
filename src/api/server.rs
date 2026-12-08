@@ -816,8 +816,6 @@ mod tests {
 
     #[test]
     fn shutdown_signal_results_emit_safe_structured_events() {
-        use tracing_subscriber::prelude::*;
-
         let output = Arc::new(std::sync::Mutex::new(Vec::new()));
         let subscriber = tracing_subscriber::fmt()
             .json()

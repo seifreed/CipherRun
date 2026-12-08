@@ -12,7 +12,7 @@ use crate::db::DatabasePool;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, watch};
 use tokio::task::JoinHandle;
 
@@ -164,6 +164,36 @@ impl Drop for ApiBackgroundTasks {
         } else {
             #[rustfmt::skip]
             tracing::warn!(event_name = "api_server.background_tasks.drop_cleanup", operation = "shutdown_fallback", task_count, signal_sent, executor_shutdown_scheduled = false, outcome = "runtime_unavailable", "API background tasks dropped without an active runtime");
+        }
+    }
+}
+
+async fn run_job_retention_cleanup(
+    job_queue: Arc<dyn JobQueue>,
+    mut shutdown: watch::Receiver<bool>,
+    interval: Duration,
+) {
+    let mut ticker = tokio::time::interval(interval);
+    ticker.tick().await;
+    loop {
+        tokio::select! {
+            changed = shutdown.changed() => {
+                if changed.is_err() || *shutdown.borrow() {
+                    break;
+                }
+            }
+            _ = ticker.tick() => {}
+        }
+        match job_queue.prune_expired().await {
+            Ok(removed) if removed > 0 => {
+                #[rustfmt::skip]
+                tracing::info!(event_name = "scan_jobs.pruned", removed, "Expired scan jobs pruned");
+            }
+            Ok(_) => {}
+            Err(error) => {
+                #[rustfmt::skip]
+                tracing::error!(event_name = "scan_jobs.prune_failed", error_type = "queue", error_code = error.observability_code(), "Failed to prune expired scan jobs");
+            }
         }
     }
 }
@@ -678,40 +708,14 @@ impl AppState {
         tasks.push(("scan_executor", scan_executor_task));
 
         let job_queue = self.job_queue.clone();
-        let mut queue_shutdown = shutdown_rx.clone();
+        let queue_shutdown = shutdown_rx.clone();
         let job_retention_task = crate::utils::task::spawn_with_current_span(async move {
-            let mut ticker = tokio::time::interval(std::time::Duration::from_secs(
-                JOB_RETENTION_CLEANUP_INTERVAL_SECS,
-            ));
-            ticker.tick().await;
-            loop {
-                tokio::select! {
-                    changed = queue_shutdown.changed() => {
-                        if changed.is_err() || *queue_shutdown.borrow() {
-                            break;
-                        }
-                    }
-                    _ = ticker.tick() => {}
-                }
-                match job_queue.prune_expired().await {
-                    Ok(removed) if removed > 0 => {
-                        tracing::info!(
-                            event_name = "scan_jobs.pruned",
-                            removed,
-                            "Expired scan jobs pruned"
-                        );
-                    }
-                    Ok(_) => {}
-                    Err(error) => {
-                        tracing::error!(
-                            event_name = "scan_jobs.prune_failed",
-                            error_type = "queue",
-                            error_code = error.observability_code(),
-                            "Failed to prune expired scan jobs"
-                        )
-                    }
-                }
-            }
+            run_job_retention_cleanup(
+                job_queue,
+                queue_shutdown,
+                Duration::from_secs(JOB_RETENTION_CLEANUP_INTERVAL_SECS),
+            )
+            .await;
         });
         tasks.push(("job_retention_cleanup", job_retention_task));
 
@@ -1768,6 +1772,58 @@ mod tests {
 mod coverage_tests {
     use super::*;
 
+    struct RetentionQueue(std::sync::atomic::AtomicUsize);
+
+    #[async_trait::async_trait]
+    impl JobQueue for RetentionQueue {
+        async fn enqueue(&self, _job: crate::api::jobs::ScanJob) -> Result<String> {
+            unreachable!("retention cleanup does not enqueue jobs")
+        }
+
+        async fn dequeue(&self) -> Result<Option<crate::api::jobs::ScanJob>> {
+            Ok(None)
+        }
+
+        async fn get_job(&self, _id: &str) -> Result<Option<crate::api::jobs::ScanJob>> {
+            Ok(None)
+        }
+
+        async fn update_job(&self, _job: &crate::api::jobs::ScanJob) -> Result<()> {
+            Ok(())
+        }
+
+        async fn update_job_preserving_cancelled(
+            &self,
+            _job: &crate::api::jobs::ScanJob,
+        ) -> Result<bool> {
+            Ok(true)
+        }
+
+        async fn cancel_job(&self, _id: &str) -> Result<bool> {
+            Ok(false)
+        }
+
+        async fn queue_length(&self) -> Result<usize> {
+            Ok(0)
+        }
+
+        async fn list_jobs(&self) -> Result<Vec<crate::api::jobs::ScanJob>> {
+            Ok(Vec::new())
+        }
+
+        async fn active_jobs_count(&self) -> Result<usize> {
+            Ok(0)
+        }
+
+        async fn prune_expired(&self) -> Result<usize> {
+            match self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+                0 => Ok(2),
+                1 => Ok(0),
+                _ => Err(crate::TlsError::Other("private queue detail".into())),
+            }
+        }
+    }
+
     #[tokio::test]
     async fn app_state_background_tasks_start_and_shutdown_cleanly() {
         let state = Arc::new(AppState::new(ApiConfig::default()).unwrap());
@@ -1792,5 +1848,74 @@ mod coverage_tests {
             .shutdown()
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn job_retention_cleanup_logs_removals_and_safe_failures() {
+        use tracing::instrument::WithSubscriber;
+
+        let queue = Arc::new(RetentionQueue(std::sync::atomic::AtomicUsize::new(0)));
+        let queue_trait: Arc<dyn JobQueue> = queue.clone();
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let output = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::INFO)
+            .with_ansi(false)
+            .with_writer({
+                #[derive(Clone)]
+                struct Writer(Arc<std::sync::Mutex<Vec<u8>>>);
+                struct Guard(Arc<std::sync::Mutex<Vec<u8>>>);
+
+                impl std::io::Write for Guard {
+                    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                        self.0.lock().unwrap().extend_from_slice(bytes);
+                        Ok(bytes.len())
+                    }
+
+                    fn flush(&mut self) -> std::io::Result<()> {
+                        Ok(())
+                    }
+                }
+
+                impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Writer {
+                    type Writer = Guard;
+
+                    fn make_writer(&'a self) -> Self::Writer {
+                        Guard(self.0.clone())
+                    }
+                }
+
+                Writer(output.clone())
+            })
+            .finish();
+        let task = tokio::spawn(
+            run_job_retention_cleanup(queue_trait, shutdown_rx, Duration::from_millis(1))
+                .with_subscriber(tracing::Dispatch::new(subscriber)),
+        );
+
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while queue.0.load(std::sync::atomic::Ordering::SeqCst) < 3 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("retention cleanup should exercise success, no-op, and failure results");
+        shutdown_tx
+            .send(true)
+            .expect("cleanup task should be listening");
+        task.await.expect("cleanup task should stop after shutdown");
+
+        let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        let events = output
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(events.len(), 2, "{output}");
+        assert_eq!(events[0]["fields"]["event_name"], "scan_jobs.pruned");
+        assert_eq!(events[0]["fields"]["removed"], 2);
+        assert_eq!(events[1]["fields"]["event_name"], "scan_jobs.prune_failed");
+        assert_eq!(events[1]["fields"]["error_code"], "other");
+        assert!(!output.contains("private queue detail"));
     }
 }
