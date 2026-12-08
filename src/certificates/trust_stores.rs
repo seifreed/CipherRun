@@ -673,6 +673,42 @@ mod tests {
     }
 
     #[test]
+    fn validate_certificate_checks_all_platform_stores() {
+        let validator = TrustStoreValidator::new().expect("validator should initialize");
+        let stores = CA_STORES.as_ref();
+        let subject = stores
+            .mozilla
+            .certificates
+            .first()
+            .expect("Mozilla trust store should contain a certificate")
+            .subject
+            .clone();
+        let certificate = cert_with_subject(&subject);
+        let result = validator.validate_certificate(&certificate, CertificateRole::Leaf);
+
+        let expected_platforms: Vec<_> = [
+            (TrustStore::Mozilla, &stores.mozilla),
+            (TrustStore::Apple, &stores.apple),
+            (TrustStore::Android, &stores.android),
+            (TrustStore::Java, &stores.java),
+            (TrustStore::Windows, &stores.microsoft),
+        ]
+        .into_iter()
+        .filter_map(|(platform, store)| {
+            store
+                .certificates
+                .iter()
+                .any(|ca| ca.subject == subject)
+                .then_some(platform)
+        })
+        .collect();
+
+        assert_eq!(result.platforms, expected_platforms);
+        assert_eq!(result.in_trust_stores, !expected_platforms.is_empty());
+        assert_eq!(result.role, CertificateRole::Leaf);
+    }
+
+    #[test]
     fn test_trust_validation_result_methods() {
         let mut platform_status = BTreeMap::new();
 
