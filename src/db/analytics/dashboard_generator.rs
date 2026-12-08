@@ -590,6 +590,64 @@ mod coverage_tests {
     use super::*;
 
     #[tokio::test]
+    async fn dashboard_generation_aggregates_sqlite_scan_details() {
+        let directory = tempfile::tempdir().expect("temporary database directory should exist");
+        let database = CipherRunDatabase::new(&crate::db::DatabaseConfig::sqlite(
+            directory.path().join("dashboard.db"),
+        ))
+        .await
+        .expect("in-memory SQLite database should initialize");
+        let DatabasePool::Sqlite(pool) = database.pool() else {
+            unreachable!("SQLite configuration should create a SQLite pool");
+        };
+        let now = Utc::now();
+        sqlx::query(
+            "INSERT INTO scans (target_hostname, target_port, scan_timestamp, overall_grade, overall_score) VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind("example.com")
+        .bind(443_i32)
+        .bind(now)
+        .bind("A")
+        .bind(95_i32)
+        .execute(pool)
+        .await
+        .expect("dashboard scan fixture should be inserted");
+        sqlx::query(
+            "INSERT INTO vulnerabilities (scan_id, vulnerability_type, severity) VALUES (1, 'ROBOT', 'HIGH'), (1, 'HEARTBLEED', 'critical')",
+        )
+        .execute(pool)
+        .await
+        .expect("dashboard vulnerability fixtures should be inserted");
+        sqlx::query(
+            "INSERT INTO protocols (scan_id, protocol_name, enabled, preferred) VALUES (1, 'TLS 1.3', TRUE, TRUE), (1, 'TLS 1.2', FALSE, FALSE)",
+        )
+        .execute(pool)
+        .await
+        .expect("dashboard protocol fixtures should be inserted");
+        sqlx::query(
+            "INSERT INTO cipher_suites (scan_id, protocol_name, cipher_name, forward_secrecy, strength) VALUES (1, 'TLS 1.3', 'TLS_AES_128_GCM_SHA256', TRUE, 'strong')",
+        )
+        .execute(pool)
+        .await
+        .expect("dashboard cipher fixture should be inserted");
+
+        let dashboard = DashboardGenerator::new(Arc::new(database))
+            .generate_dashboard("example.com", 443, 30)
+            .await
+            .expect("dashboard should aggregate SQLite scan details");
+
+        assert_eq!(dashboard.rating_timeseries.len(), 1);
+        assert_eq!(dashboard.rating_timeseries[0].value, 95.0);
+        assert_eq!(dashboard.vulnerability_distribution.len(), 2);
+        assert_eq!(dashboard.protocol_distribution.len(), 1);
+        assert_eq!(dashboard.protocol_distribution[0].label, "TLS 1.3");
+        assert_eq!(dashboard.cipher_strength[0].label, "strong");
+        assert_eq!(dashboard.top_issues.len(), 2);
+        assert_eq!(dashboard.summary.total_scans, 1);
+        assert_eq!(dashboard.summary.critical_vulnerabilities, 1);
+    }
+
+    #[tokio::test]
     async fn dashboard_summary_propagates_invalid_historical_scores() {
         let pool = sqlx::SqlitePool::connect("sqlite::memory:")
             .await
