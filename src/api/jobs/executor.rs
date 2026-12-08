@@ -1993,6 +1993,86 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cancellation_race_persistence_errors_are_logged_safely() {
+        use tracing::instrument::WithSubscriber;
+
+        let mut job = ScanJob::new("example.com:443".to_string(), ScanOptions::full(), None);
+        job.mark_started();
+        let mut cancelled_job = job.clone();
+        cancelled_job.mark_cancelled();
+        let queue = Arc::new(GatedJobQueue {
+            job: tokio::sync::Mutex::new(None),
+            cancelled_job: cancelled_job.clone(),
+            entered: tokio::sync::Mutex::new(None),
+            release: tokio::sync::Mutex::new(None),
+            renew_lease_error: false,
+            dequeue_error: false,
+            get_job_error: false,
+            get_job_panics: false,
+            cancel_on_get: false,
+            final_update_cancelled: false,
+            final_update_error: true,
+            retry_result: Ok(RetryDisposition::DeadLettered),
+            dequeue_calls: AtomicUsize::new(0),
+        });
+        let queue_port: Arc<dyn JobQueue> = queue;
+        let executor = ScanExecutor::new(queue_port.clone(), 1);
+        let output = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let success_subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::ERROR)
+            .with_writer(CapturedOutput(output.clone()))
+            .finish();
+        let success_results = ScanResults {
+            target: job.target.clone(),
+            ..Default::default()
+        };
+        let mut failed_job = job.clone();
+
+        executor
+            .finalize_cancelled_scan_task(
+                &mut job,
+                cancelled_job.clone(),
+                Ok(Ok(success_results)),
+                &queue_port,
+            )
+            .with_subscriber(tracing::Dispatch::new(success_subscriber))
+            .await;
+
+        let failure_subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::ERROR)
+            .with_writer(CapturedOutput(output.clone()))
+            .finish();
+        executor
+            .finalize_cancelled_scan_task(
+                &mut failed_job,
+                cancelled_job,
+                Ok(Err(TlsError::Other("scan failed".to_string()))),
+                &queue_port,
+            )
+            .with_subscriber(tracing::Dispatch::new(failure_subscriber))
+            .await;
+
+        let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        let events = output
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .collect::<Vec<_>>();
+        for event_name in [
+            "scan_job.result_persist_failed",
+            "scan_job.failure_persist_failed",
+        ] {
+            let event = events
+                .iter()
+                .find(|event| event["fields"]["event_name"] == event_name)
+                .expect("persistence error should be logged");
+            assert_eq!(event["fields"]["error_code"], "other");
+        }
+        assert!(!output.contains("private queue detail"));
+    }
+
+    #[tokio::test]
     async fn cancellation_race_reports_an_aborted_scan_as_cancelled() {
         let queue: Arc<dyn JobQueue> = Arc::new(super::super::InMemoryJobQueue::new(1));
         let mut job = ScanJob::new("example.com:443".to_string(), ScanOptions::full(), None);
@@ -3310,6 +3390,9 @@ mod tests {
         }
 
         async fn update_job(&self, _job: &ScanJob) -> Result<()> {
+            if self.final_update_error {
+                return Err(TlsError::Other("private queue detail".into()));
+            }
             Ok(())
         }
 
