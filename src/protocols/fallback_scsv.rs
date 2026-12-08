@@ -80,6 +80,7 @@ impl<'a> FallbackScsvTester<'a> {
         self
     }
 
+    #[cfg_attr(coverage_nightly, inline(never))]
     pub async fn test(&mut self) -> Result<FallbackScsvTestResult> {
         let started = Instant::now();
         #[rustfmt::skip]
