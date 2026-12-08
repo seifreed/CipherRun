@@ -55,6 +55,7 @@ fn format_key_size_bits(size: Option<i32>) -> String {
 
 impl ScanComparator {
     /// Format comparison as string
+    #[cfg_attr(coverage_nightly, inline(never))]
     pub fn format_comparison(
         &self,
         comparison: &ScanComparison,
@@ -72,6 +73,7 @@ impl ScanComparator {
         }
     }
 
+    #[cfg_attr(coverage_nightly, inline(never))]
     fn format_terminal(comp: &ScanComparison) -> crate::Result<String> {
         let mut output = String::new();
         let target_port = u16::try_from(comp.scan_1.target_port).map_err(|_| {
@@ -372,7 +374,8 @@ mod tests {
     use super::*;
     use crate::db::ScanRecord;
     use crate::db::analytics::scan_comparator::{
-        CertificateDiff, CipherDiff, ComparisonSummary, ProtocolDiff, RatingDiff, VulnerabilityDiff,
+        CertificateDiff, CipherChangeInfo, CipherDiff, ComparisonSummary, ComponentRatingDiff,
+        ProtocolDiff, RatingDiff, VulnerabilityDiff,
     };
 
     fn minimal_comparison() -> ScanComparison {
@@ -447,5 +450,197 @@ mod tests {
             ScanComparator::format_terminal(&comparison).expect_err("missing scan id should fail");
 
         assert!(err.to_string().contains("missing scan_id"));
+    }
+
+    #[test]
+    fn terminal_formatter_rejects_missing_second_scan_id() {
+        let mut comparison = minimal_comparison();
+        comparison.scan_1.scan_id = Some(1);
+
+        let error = ScanComparator::format_terminal(&comparison)
+            .expect_err("a missing second scan ID should fail");
+
+        assert!(error.to_string().contains("Scan 2 missing scan_id"));
+    }
+
+    #[tokio::test]
+    async fn formatter_covers_supported_formats_and_rejects_unknown_format() {
+        let comparator = ScanComparator::new(
+            crate::db::analytics::test_support::setup_db("scan-comparator-formats").await,
+        );
+        let mut comparison = minimal_comparison();
+        comparison.scan_1.scan_id = Some(1);
+        comparison.scan_2.scan_id = Some(2);
+
+        let json = comparator.format_comparison(&comparison, "JSON");
+        assert!(
+            json.expect("JSON format should serialize")
+                .contains("scan_1")
+        );
+
+        let terminal = comparator.format_comparison(&comparison, "text");
+        assert!(
+            terminal
+                .expect("text is a terminal alias")
+                .contains("SCAN COMPARISON")
+        );
+
+        let error = comparator
+            .format_comparison(&comparison, "yaml")
+            .expect_err("unsupported formats should fail");
+        assert!(error.to_string().contains("Unknown format: yaml"));
+    }
+
+    #[test]
+    fn terminal_formatter_renders_all_change_sections_and_truncates_long_rationale() {
+        let mut comparison = minimal_comparison();
+        comparison.scan_1.scan_id = Some(1);
+        comparison.scan_2.scan_id = Some(2);
+        comparison.scan_1.target_hostname = "example.com".to_string();
+        comparison.scan_1.target_port = 443;
+        comparison.rating_diff.overall_changed = true;
+        comparison.rating_diff.scan_1_grade = Some("B".to_string());
+        comparison.rating_diff.scan_1_score = Some(80);
+        comparison.rating_diff.scan_2_grade = Some("A".to_string());
+        comparison.rating_diff.scan_2_score = Some(95);
+        comparison
+            .rating_diff
+            .component_diffs
+            .push(ComponentRatingDiff {
+                category: "protocol".to_string(),
+                scan_1_score: Some(80),
+                scan_1_grade: Some("B".to_string()),
+                scan_1_rationale: Some("x".repeat(120)),
+                scan_2_score: Some(95),
+                scan_2_grade: Some("A".to_string()),
+                scan_2_rationale: Some("improved".to_string()),
+                changed: true,
+            });
+        comparison
+            .rating_diff
+            .component_diffs
+            .push(ComponentRatingDiff {
+                category: "unknown".to_string(),
+                scan_1_score: None,
+                scan_1_grade: None,
+                scan_1_rationale: None,
+                scan_2_score: None,
+                scan_2_grade: None,
+                scan_2_rationale: None,
+                changed: true,
+            });
+        comparison.protocol_diff.added.push("TLS 1.3".to_string());
+        comparison.protocol_diff.removed.push("TLS 1.0".to_string());
+        comparison.protocol_diff.preferred_change = Some((None, None));
+        comparison.cipher_diff.added = (0..6)
+            .map(|index| crate::db::analytics::scan_comparator::CipherInfo {
+                name: format!("added-{index}"),
+                protocol: "TLS 1.3".to_string(),
+                strength: "strong".to_string(),
+                forward_secrecy: true,
+            })
+            .collect();
+        comparison.cipher_diff.removed = comparison.cipher_diff.added.clone();
+        comparison.cipher_diff.changed.push(CipherChangeInfo {
+            previous: CipherDetailInfo {
+                name: "old-cipher".to_string(),
+                protocol: "TLS 1.2".to_string(),
+                key_exchange: None,
+                authentication: None,
+                encryption: None,
+                mac: None,
+                bits: None,
+                forward_secrecy: false,
+                strength: "weak".to_string(),
+            },
+            current: CipherDetailInfo {
+                name: "new-cipher".to_string(),
+                protocol: "TLS 1.3".to_string(),
+                key_exchange: Some("ECDHE".to_string()),
+                authentication: Some("RSA".to_string()),
+                encryption: Some("AES".to_string()),
+                mac: Some("AEAD".to_string()),
+                bits: Some(256),
+                forward_secrecy: true,
+                strength: "strong".to_string(),
+            },
+            changed_fields: vec!["strength".to_string()],
+        });
+        let mut unchanged_fields = comparison.cipher_diff.changed[0].clone();
+        unchanged_fields.changed_fields.clear();
+        for _ in 0..6 {
+            comparison
+                .cipher_diff
+                .changed
+                .push(unchanged_fields.clone());
+        }
+        comparison.certificate_diff.fingerprint_changed = true;
+        comparison.certificate_diff.scan_1_cert =
+            Some(crate::db::analytics::scan_comparator::CertSummary {
+                subject: "old subject".to_string(),
+                issuer: "old issuer".to_string(),
+                not_before: chrono::Utc::now(),
+                not_after: chrono::Utc::now(),
+                key_size: None,
+                fingerprint: "old".to_string(),
+            });
+        comparison.certificate_diff.scan_2_cert =
+            Some(crate::db::analytics::scan_comparator::CertSummary {
+                subject: "new subject".to_string(),
+                issuer: "new issuer".to_string(),
+                not_before: chrono::Utc::now(),
+                not_after: chrono::Utc::now(),
+                key_size: Some(2048),
+                fingerprint: "new".to_string(),
+            });
+        comparison
+            .vulnerability_diff
+            .new
+            .push(crate::db::analytics::scan_comparator::VulnInfo {
+                vuln_type: "new finding".to_string(),
+                severity: "high".to_string(),
+                description: None,
+            });
+        comparison.vulnerability_diff.resolved.push(
+            crate::db::analytics::scan_comparator::VulnInfo {
+                vuln_type: "resolved finding".to_string(),
+                severity: "low".to_string(),
+                description: None,
+            },
+        );
+        comparison.vulnerability_diff.changed.push(
+            crate::db::analytics::scan_comparator::VulnInfo {
+                vuln_type: "changed finding".to_string(),
+                severity: "medium".to_string(),
+                description: None,
+            },
+        );
+
+        let output =
+            ScanComparator::format_terminal(&comparison).expect("comparison should format");
+
+        for expected in [
+            "example.com:443",
+            "RATING CHANGES",
+            "rationale=",
+            "...",
+            "PROTOCOL CHANGES",
+            "... and 1 more",
+            "CIPHER SUITE CHANGES",
+            "Old Certificate:",
+            "New Certificate:",
+            "VULNERABILITY CHANGES",
+            "new finding",
+            "resolved finding",
+            "changed finding",
+        ] {
+            assert!(output.contains(expected), "missing {expected:?} in output");
+        }
+
+        comparison.certificate_diff.scan_1_cert = None;
+        let output = ScanComparator::format_terminal(&comparison)
+            .expect("a missing old certificate remains formatable");
+        assert!(output.contains("New Certificate:"));
+        assert!(!output.contains("Old Certificate:"));
     }
 }
