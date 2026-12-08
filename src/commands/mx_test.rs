@@ -165,6 +165,7 @@ impl MxTestCommand {
         ))
     }
 
+    #[cfg_attr(coverage_nightly, inline(never))]
     fn export_aggregated_artifacts(
         &self,
         report: &ScanExecutionReport,
@@ -186,6 +187,7 @@ impl MxTestCommand {
         exporter.export(plan)
     }
 
+    #[cfg_attr(coverage_nightly, inline(never))]
     fn render_post_scan_notices(
         &self,
         report: &ScanExecutionReport,
@@ -486,6 +488,47 @@ mod tests {
         };
 
         assert!(error.to_string().contains("database_config_path"));
+    }
+
+    #[tokio::test]
+    async fn aggregate_report_persists_results_to_sqlite() {
+        let directory = tempfile::tempdir().expect("temporary database directory should exist");
+        let config_path = directory.path().join("database.toml");
+        let database_path = directory.path().join("scans.db");
+        let config = crate::db::Config {
+            database: crate::db::DatabaseConfig::sqlite(database_path.clone()),
+            retention: None,
+        };
+        std::fs::write(&config_path, toml::to_string(&config).unwrap())
+            .expect("temporary database config should be written");
+        let args = Args {
+            database: crate::cli::DatabaseArgs {
+                store_results: true,
+                config: Some(config_path),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let command = MxTestCommand::new(args);
+        let tester = crate::utils::mx::MxTester::new("example.com".to_string());
+        let results = vec![(
+            MxRecord {
+                priority: 10,
+                hostname: "mx1.example.com".to_string(),
+            },
+            Ok(ScanResults {
+                target: "mx1.example.com:25".to_string(),
+                ..Default::default()
+            }),
+        )];
+
+        let report = command
+            .build_execution_report(&tester, &results)
+            .await
+            .expect("successful scan results should persist");
+
+        assert!(report.stored_scan_id().is_some());
+        assert!(database_path.exists());
     }
 
     #[test]
