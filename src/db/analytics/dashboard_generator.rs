@@ -584,3 +584,27 @@ mod tests {
         assert_eq!(average_dashboard_score(&scores), 100.0);
     }
 }
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn dashboard_summary_propagates_invalid_historical_scores() {
+        let pool = sqlx::SqlitePool::connect("sqlite::memory:")
+            .await
+            .expect("in-memory SQLite should connect");
+        let db = Arc::new(CipherRunDatabase::from_pool(DatabasePool::Sqlite(pool)));
+        let generator = DashboardGenerator::new(db);
+        let mut invalid = ScanRecord::new("example.com".to_string(), 443);
+        invalid.overall_score = Some(101);
+        let latest = ScanRecord::new("example.com".into(), 443).with_rating("A".into(), 95);
+
+        let error = generator
+            .generate_summary("example.com", 443, 30, &[&invalid, &latest], &[])
+            .await
+            .expect_err("historical invalid scores must fail summary generation");
+
+        assert!(error.to_string().contains("overall_score"));
+    }
+}
