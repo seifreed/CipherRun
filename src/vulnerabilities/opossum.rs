@@ -99,6 +99,7 @@ impl OpossumTester {
     /// This test performs a best-effort heuristic: it connects with a permissive
     /// TLS client and checks if the server's certificate parsing behavior is abnormal.
     /// Results should be treated as indicative, not definitive.
+    #[cfg_attr(coverage_nightly, inline(never))]
     pub async fn test(&self) -> Result<OpossumTestResult> {
         let version_status = self.test_openssl_version().await?;
         let parsing_status = self.test_certificate_parsing().await?;
@@ -110,6 +111,7 @@ impl OpossumTester {
     }
 
     /// Test OpenSSL version detection
+    #[cfg_attr(coverage_nightly, inline(never))]
     async fn test_openssl_version(&self) -> Result<OpossumStatus> {
         let mut best = OpossumStatus::NotVulnerable;
         for addr in self.probe_addrs()? {
@@ -121,6 +123,7 @@ impl OpossumTester {
         Ok(best)
     }
 
+    #[cfg_attr(coverage_nightly, inline(never))]
     async fn test_openssl_version_addr(&self, addr: std::net::SocketAddr) -> Result<OpossumStatus> {
         // Connect and try to extract OpenSSL version from server
         let stream = match self.starttls_connect(addr, TLS_HANDSHAKE_TIMEOUT).await {
@@ -157,6 +160,7 @@ impl OpossumTester {
     }
 
     /// Test certificate parsing for malformed EC parameters
+    #[cfg_attr(coverage_nightly, inline(never))]
     async fn test_certificate_parsing(&self) -> Result<OpossumStatus> {
         let mut best = OpossumStatus::NotVulnerable;
         for addr in self.probe_addrs()? {
@@ -168,6 +172,7 @@ impl OpossumTester {
         Ok(best)
     }
 
+    #[cfg_attr(coverage_nightly, inline(never))]
     async fn test_certificate_parsing_addr(
         &self,
         addr: std::net::SocketAddr,
@@ -219,6 +224,7 @@ impl OpossumTester {
         }
     }
 
+    #[cfg_attr(coverage_nightly, inline(never))]
     async fn control_handshake_completes_without_hang(
         &self,
         addr: std::net::SocketAddr,
@@ -320,6 +326,28 @@ mod tests {
     }
 
     #[test]
+    fn test_opossum_starttls_configuration() {
+        let target = Target::with_ips(
+            "mail.example.com".to_string(),
+            587,
+            vec!["127.0.0.1".parse().unwrap()],
+        )
+        .unwrap();
+        let tester = OpossumTester::new(target).with_starttls(
+            Some(crate::starttls::StarttlsProtocol::SMTP),
+            Some("mx.example.com".to_string()),
+            true,
+        );
+
+        assert_eq!(
+            tester.starttls,
+            Some(crate::starttls::StarttlsProtocol::SMTP)
+        );
+        assert_eq!(tester.starttls_hostname.as_deref(), Some("mx.example.com"));
+        assert!(tester.starttls_server_mode);
+    }
+
+    #[test]
     fn test_opossum_probe_addrs_honors_all_ips() {
         let target = two_ip_example_target(443);
 
@@ -346,6 +374,14 @@ mod tests {
         )
         .unwrap();
         let tester = OpossumTester::new(target);
+        let addr = std::net::SocketAddr::new("127.0.0.1".parse().unwrap(), port);
+
+        assert!(
+            !tester
+                .control_handshake_completes_without_hang(addr, "localhost")
+                .await
+                .expect("a closed control endpoint should not be considered reachable")
+        );
 
         assert_eq!(
             tester.test_openssl_version().await.unwrap(),
