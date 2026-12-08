@@ -158,6 +158,8 @@ fn compare_cipher_records(ciphers1: &[CipherRecord], ciphers2: &[CipherRecord]) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::analytics::test_support::{insert_cipher, insert_scan, setup_db};
+    use chrono::Utc;
 
     fn make_cipher_record(protocol: &str, name: &str, strength: &str) -> CipherRecord {
         CipherRecord::new(
@@ -268,5 +270,31 @@ mod tests {
                 "strength".to_string(),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn compare_ciphers_loads_sqlite_rows_and_reports_query_errors() {
+        let db = setup_db("scan-comparator-ciphers").await;
+        let first = insert_scan(&db, "ciphers.example", 443, Utc::now(), None, None).await;
+        let second = insert_scan(&db, "ciphers.example", 443, Utc::now(), None, None).await;
+        insert_cipher(&db, first, "TLS 1.2", "AES128-SHA", "strong").await;
+        insert_cipher(&db, second, "TLSv1.2", "AES128-SHA", "strong").await;
+
+        let diff = ScanComparator::new(db.clone())
+            .compare_ciphers(first, second)
+            .await
+            .expect("cipher rows should compare");
+        assert_eq!(diff.unchanged.len(), 1);
+        assert_eq!(diff.unchanged[0].name, "AES128-SHA");
+
+        db.pool()
+            .execute("DROP TABLE cipher_suites", Vec::new())
+            .await
+            .expect("test should remove the cipher table");
+        let error = ScanComparator::new(db)
+            .compare_ciphers(first, second)
+            .await
+            .expect_err("missing cipher table should fail the comparison");
+        assert!(error.to_string().contains("Failed to fetch ciphers"));
     }
 }
