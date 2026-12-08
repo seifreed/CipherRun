@@ -359,6 +359,33 @@ mod tests {
         assert!(!output.contains("private.example"), "{output}");
     }
 
+    #[test]
+    fn mass_scan_summary_logs_successful_outcome() {
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .without_time()
+            .with_max_level(tracing::Level::INFO)
+            .with_writer(CapturedLog(output.clone()))
+            .finish();
+
+        tracing::subscriber::with_default(subscriber, || {
+            log_mass_scan_summary("cidr", false, 2, 2, 123);
+        });
+
+        let event: serde_json::Value = serde_json::from_slice(&output.lock().unwrap())
+            .expect("success event should be valid JSON");
+        assert_eq!(event["fields"]["event_name"], "mass_scan.completed");
+        assert_eq!(event["fields"]["source_type"], "cidr");
+        assert_eq!(event["fields"]["parallel"], false);
+        assert_eq!(event["fields"]["total_targets"], 2);
+        assert_eq!(event["fields"]["successful_targets"], 2);
+        assert_eq!(event["fields"]["failed_targets"], 0);
+        assert_eq!(event["fields"]["duration_ms"], 123);
+        assert_eq!(event["fields"]["outcome"], "success");
+        assert_eq!(event["level"], "INFO");
+    }
+
     async fn build_scanner(args: Args) -> (MassScanner, &'static str) {
         MassScanCommand::new(args)
             .build_mass_scanner(ScanRequest::default(), MassScanConfig::default())
