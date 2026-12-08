@@ -78,6 +78,13 @@ fn probe_with_cbc_protocol_bounds(
     }
 }
 
+fn configure_and_probe_cbc<T>(
+    configure: impl FnOnce() -> std::result::Result<T, openssl::error::ErrorStack>,
+    probe: impl FnOnce(T) -> Result<CbcSupportStatus>,
+) -> Result<CbcSupportStatus> {
+    probe(configure()?)
+}
+
 fn map_cbc_probe_task<T>(result: std::result::Result<T, tokio::task::JoinError>) -> Result<T> {
     result.map_err(|error| crate::TlsError::Other(format!("Spawn blocking failed: {error}")))
 }
@@ -234,17 +241,21 @@ impl<'a> PaddingOracle2016Tester<'a> {
                 probe_with_cbc_protocol_bounds(bounds_supported, || {
                     let connector = builder.build();
 
-                    match connector
-                        .configure()?
-                        .use_server_name_indication(use_sni)
-                        .connect(&hostname, std_stream)
-                    {
-                        Ok(_ssl_stream) => {
-                            // Successfully connected with AES-CBC cipher
-                            Ok(CbcSupportStatus::Supported)
-                        }
-                        Err(error) => Ok(classify_cbc_handshake_error(error)),
-                    }
+                    configure_and_probe_cbc(
+                        || connector.configure(),
+                        |configuration| {
+                            match configuration
+                                .use_server_name_indication(use_sni)
+                                .connect(&hostname, std_stream)
+                            {
+                                Ok(_ssl_stream) => {
+                                    // Successfully connected with AES-CBC cipher
+                                    Ok(CbcSupportStatus::Supported)
+                                }
+                                Err(error) => Ok(classify_cbc_handshake_error(error)),
+                            }
+                        },
+                    )
                 })
             },
         )
@@ -396,6 +407,21 @@ mod tests {
             )),
             CbcSupportStatus::Inconclusive
         );
+    }
+
+    #[test]
+    fn connector_configuration_failure_skips_the_cbc_probe() {
+        let mut probe_called = false;
+        let result = configure_and_probe_cbc::<()>(
+            || Err(openssl::error::ErrorStack::get()),
+            |()| {
+                probe_called = true;
+                Ok(CbcSupportStatus::Supported)
+            },
+        );
+
+        assert!(result.is_err());
+        assert!(!probe_called);
     }
 
     fn local_tls_acceptor(cipher_list: &str) -> openssl::ssl::SslAcceptor {

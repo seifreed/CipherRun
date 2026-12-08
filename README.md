@@ -2281,3 +2281,5 @@ Dashboard serialization now propagates the original serde error through `TlsErro
 CLI validation now tests accepted `--scan-all-ips` and XMPP host combinations, and coverage attribution for the CLI and policy validators is kept out of line in nightly coverage builds. The locked full workspace/all-features/all-targets LLVM run passes (4,970 main-crate tests, 11 ignored, plus enabled workspace targets): 56,536/58,665 lines (96.37%), with 2,129 missed; project-wide 100% remains open.
 
 The system CRL resolver now has a deterministic test for propagating malformed-host lookup errors. The full locked workspace/all-features/all-targets LLVM run passes (4,971 main-crate tests, 11 ignored, plus enabled workspace targets): 56,537/58,665 lines (96.37%), with 2,128 missed; project-wide 100% remains open.
+
+Padding Oracle CBC connector configuration failures now have a deterministic test proving the error propagates before the handshake probe runs. The full locked workspace/all-features/all-targets LLVM run passes (4,972 main-crate tests, 11 ignored, plus enabled workspace targets): 56,546/58,674 lines (96.37%), with 2,128 missed; project-wide 100% remains open.
