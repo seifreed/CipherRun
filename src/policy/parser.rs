@@ -578,6 +578,34 @@ policy:
     }
 
     #[test]
+    fn optional_certificate_rules_and_exception_expiry_may_be_omitted() {
+        let yaml = r#"
+policy:
+  name: "Test Policy"
+  version: "1.0"
+  certificates:
+    min_key_size: 2048
+    action: FAIL
+  exceptions:
+    - domain: "example.com"
+      rules: ["protocols.prohibited"]
+      reason: "Approved test exception"
+      approved_by: "Admin"
+"#;
+
+        let policy = PolicyLoader::load_from_string(yaml)
+            .expect("optional certificate algorithms and expiry may be omitted");
+        assert!(
+            policy
+                .certificates
+                .expect("certificate policy should be present")
+                .prohibited_signature_algorithms
+                .is_none()
+        );
+        assert!(policy.exceptions[0].expires.is_none());
+    }
+
+    #[test]
     fn invalid_certificate_grade_and_exception_approver_are_rejected() {
         for (yaml, expected) in [
             (
