@@ -2955,6 +2955,8 @@ mod tests {
 
     #[tokio::test]
     async fn retryable_scan_failure_is_requeued_with_progress_event() {
+        use tracing::instrument::WithSubscriber;
+
         let mut job = ScanJob::new(
             "invalid target with spaces".to_string(),
             ScanOptions::full(),
@@ -2978,13 +2980,30 @@ mod tests {
         });
         let executor = ScanExecutor::new(queue.clone(), 1);
         let mut progress = executor.subscribe_progress();
+        let output = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::INFO)
+            .with_writer(CapturedOutput(output.clone()))
+            .finish();
 
-        executor.execute_scan(queue, job).await;
+        executor
+            .execute_scan(queue, job)
+            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .await;
 
         assert!(
             std::iter::from_fn(|| progress.try_recv().ok())
                 .any(|message| message.stage == "retrying")
         );
+        let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        let event = output
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .find(|event| event["fields"]["event_name"] == "scan_job.retry.scheduled")
+            .expect("requeued scan should emit a retry event");
+        assert_eq!(event["fields"]["event_name"], "scan_job.retry.scheduled");
+        assert_eq!(event["fields"]["outcome"], "requeued");
     }
 
     #[tokio::test]
