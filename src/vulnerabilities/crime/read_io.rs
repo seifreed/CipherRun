@@ -73,7 +73,10 @@ mod tests {
         net::TcpListener,
     };
 
-    struct ScriptedReader(VecDeque<io::Result<Vec<u8>>>);
+    struct ScriptedReader {
+        steps: VecDeque<io::Result<Vec<u8>>>,
+        pending_when_empty: bool,
+    }
 
     impl tokio::io::AsyncRead for ScriptedReader {
         fn poll_read(
@@ -81,12 +84,13 @@ mod tests {
             _cx: &mut std::task::Context<'_>,
             buffer: &mut ReadBuf<'_>,
         ) -> Poll<io::Result<()>> {
-            match self.0.pop_front() {
+            match self.steps.pop_front() {
                 Some(Ok(bytes)) => {
                     buffer.put_slice(&bytes);
                     Poll::Ready(Ok(()))
                 }
                 Some(Err(error)) => Poll::Ready(Err(error)),
+                None if self.pending_when_empty => Poll::Pending,
                 None => Poll::Ready(Ok(())),
             }
         }
@@ -111,7 +115,17 @@ mod tests {
     }
 
     fn scripted_reader(steps: impl IntoIterator<Item = io::Result<Vec<u8>>>) -> ScriptedReader {
-        ScriptedReader(steps.into_iter().collect())
+        ScriptedReader {
+            steps: steps.into_iter().collect(),
+            pending_when_empty: false,
+        }
+    }
+
+    fn pending_reader(steps: impl IntoIterator<Item = io::Result<Vec<u8>>>) -> ScriptedReader {
+        ScriptedReader {
+            steps: steps.into_iter().collect(),
+            pending_when_empty: true,
+        }
     }
 
     async fn connected_pair() -> (tokio::net::TcpStream, tokio::net::TcpStream) {
@@ -241,6 +255,58 @@ mod tests {
                 .await
                 .unwrap(),
             0
+        );
+    }
+
+    #[tokio::test]
+    async fn scripted_reader_completes_a_tls_record() {
+        let mut reader = scripted_reader([Ok(vec![22, 3, 3, 0, 3, 1, 2, 3])]);
+        let mut buffer = [0; 16];
+
+        let length =
+            complete_tls_record_with_timeout(&mut reader, &mut buffer, Duration::from_secs(1))
+                .await
+                .unwrap();
+
+        assert_eq!(length, 8);
+        assert_eq!(&buffer[..length], &[22, 3, 3, 0, 3, 1, 2, 3]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn scripted_reader_covers_oversize_partial_and_timeout_paths() {
+        let mut oversized = scripted_reader([Ok(vec![22, 3, 3, 0, 20])]);
+        let error =
+            complete_tls_record_with_timeout(&mut oversized, &mut [0; 10], Duration::from_secs(1))
+                .await
+                .expect_err("oversized record should fail");
+        assert_eq!(error.kind(), ErrorKind::InvalidData);
+
+        let mut partial = scripted_reader([Ok(vec![22, 3, 3, 0, 3])]);
+        assert_eq!(
+            complete_tls_record_with_timeout(&mut partial, &mut [0; 16], Duration::from_secs(1),)
+                .await
+                .unwrap(),
+            5
+        );
+
+        let mut pending = pending_reader([]);
+        assert_eq!(
+            complete_tls_record_with_timeout(&mut pending, &mut [0; 16], Duration::from_secs(1),)
+                .await
+                .unwrap(),
+            0
+        );
+
+        let mut partial_then_pending = pending_reader([Ok(vec![22, 3])]);
+        assert_eq!(
+            complete_tls_record_with_timeout(
+                &mut partial_then_pending,
+                &mut [0; 16],
+                Duration::from_secs(1),
+            )
+            .await
+            .unwrap(),
+            2
         );
     }
 

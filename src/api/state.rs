@@ -1806,7 +1806,8 @@ mod coverage_tests {
             match self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
                 0 => Ok(2),
                 1 => Ok(0),
-                _ => Err(crate::TlsError::Other("private queue detail".into())),
+                2 => Err(crate::TlsError::Other("private queue detail".into())),
+                _ => Ok(0),
             }
         }
     }
