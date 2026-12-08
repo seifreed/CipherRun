@@ -209,6 +209,24 @@ mod tests {
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
     }
 
+    #[tokio::test]
+    async fn validation_propagates_dns_resolution_failures() {
+        let error = validate_revocation_http_url_with_resolver(
+            "http://crl.example.com/crl",
+            Duration::from_secs(1),
+            |_, _| async {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "test DNS failure",
+                ))
+            },
+        )
+        .await
+        .expect_err("DNS failures should stop revocation URL validation");
+
+        assert!(error.to_string().contains("test DNS failure"));
+    }
+
     #[test]
     fn revocation_client_surfaces_builder_failures() {
         let builder = reqwest::Client::builder().use_preconfigured_tls(());
