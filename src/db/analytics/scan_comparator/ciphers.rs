@@ -272,6 +272,94 @@ mod tests {
         );
     }
 
+    #[test]
+    fn cipher_sorting_uses_all_stable_tiebreakers() {
+        let mut infos = vec![
+            CipherInfo {
+                name: "same".into(),
+                protocol: "TLS 1.2".into(),
+                strength: "strong".into(),
+                forward_secrecy: true,
+            },
+            CipherInfo {
+                name: "same".into(),
+                protocol: "TLS 1.2".into(),
+                strength: "strong".into(),
+                forward_secrecy: false,
+            },
+            CipherInfo {
+                name: "same".into(),
+                protocol: "TLS 1.2".into(),
+                strength: "weak".into(),
+                forward_secrecy: true,
+            },
+            CipherInfo {
+                name: "same".into(),
+                protocol: "TLS 1.3".into(),
+                strength: "strong".into(),
+                forward_secrecy: true,
+            },
+        ];
+        sort_cipher_infos(&mut infos);
+        let keys = infos
+            .iter()
+            .map(|info| {
+                (
+                    info.name.as_str(),
+                    info.protocol.as_str(),
+                    info.strength.as_str(),
+                    info.forward_secrecy,
+                )
+            })
+            .collect::<Vec<_>>();
+        assert!(keys.windows(2).all(|pair| pair[0] <= pair[1]));
+
+        let detail = |protocol: &str, name: &str, strength: &str| CipherDetailInfo {
+            name: name.into(),
+            protocol: protocol.into(),
+            key_exchange: None,
+            authentication: None,
+            encryption: None,
+            mac: None,
+            bits: None,
+            forward_secrecy: false,
+            strength: strength.into(),
+        };
+        let change = |protocol: &str,
+                      name: &str,
+                      fields: &[&str],
+                      previous_strength: &str,
+                      current_strength: &str| {
+            CipherChangeInfo {
+                previous: detail(protocol, name, previous_strength),
+                current: detail(protocol, name, current_strength),
+                changed_fields: fields.iter().map(|field| (*field).into()).collect(),
+            }
+        };
+        let mut changes = vec![
+            change("TLS 1.3", "b", &["strength"], "strong", "weak"),
+            change("TLS 1.2", "a", &["strength"], "strong", "weak"),
+            change("TLS 1.2", "b", &["strength"], "strong", "weak"),
+            change("TLS 1.2", "b", &["bits"], "strong", "weak"),
+            change("TLS 1.2", "b", &["strength"], "weak", "weak"),
+            change("TLS 1.2", "b", &["strength"], "strong", "strong"),
+        ];
+        sort_cipher_changes(&mut changes);
+        let keys = changes
+            .iter()
+            .map(|change| {
+                (
+                    change.current.protocol.as_str(),
+                    change.current.name.as_str(),
+                    change.changed_fields.as_slice(),
+                    change.previous.strength.as_str(),
+                    change.current.strength.as_str(),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert!(keys.windows(2).all(|pair| pair[0] <= pair[1]));
+    }
+
     #[tokio::test]
     async fn compare_ciphers_loads_sqlite_rows_and_reports_query_errors() {
         let db = setup_db("scan-comparator-ciphers").await;
