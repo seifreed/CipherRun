@@ -316,6 +316,7 @@ struct LogWriter {
 }
 
 impl Write for LogWriter {
+    #[cfg_attr(coverage_nightly, inline(never))]
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let mut stderr = io::stderr().lock();
         let Self {
@@ -331,6 +332,7 @@ impl Write for LogWriter {
         })
     }
 
+    #[cfg_attr(coverage_nightly, inline(never))]
     fn flush(&mut self) -> io::Result<()> {
         let stderr = io::stderr();
         let mut stderr = stderr.lock();
@@ -904,6 +906,27 @@ mod tests {
 
         assert!(reported, "file destination failure should be surfaced");
         assert_eq!(*stderr_output.0.lock().unwrap(), b"event\n");
+    }
+
+    #[test]
+    fn log_writer_flushes_events_to_stderr_and_rolling_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = rolling_log_file(&directory.path().join("application.log")).unwrap();
+        let mut writer = LogWriter {
+            file: Some(file),
+            file_failure_reported: false,
+        };
+
+        writer.write(b"writer event\n").unwrap();
+        writer.flush().unwrap();
+        drop(writer);
+
+        let output = std::fs::read_dir(directory.path().join(".application.log.d"))
+            .unwrap()
+            .map(|entry| std::fs::read(entry.unwrap().path()).unwrap())
+            .find(|bytes| bytes == b"writer event\n")
+            .expect("LogWriter should persist the event to its rolling file");
+        assert_eq!(output, b"writer event\n");
     }
 
     #[test]
