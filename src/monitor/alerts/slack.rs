@@ -70,6 +70,7 @@ impl SlackChannel {
     }
 
     /// Format alert as Slack message
+    #[cfg_attr(coverage_nightly, inline(never))]
     fn format_message(&self, alert: &Alert) -> serde_json::Value {
         let color = formatting::severity_color(&alert.severity);
         let emoji = formatting::severity_emoji(&alert.severity);
@@ -180,6 +181,7 @@ impl SlackChannel {
 
 #[async_trait]
 impl AlertChannel for SlackChannel {
+    #[cfg_attr(coverage_nightly, inline(never))]
     async fn send_alert(&self, alert: &Alert) -> Result<()> {
         let message = self.format_message(alert);
         let validated =
@@ -208,6 +210,7 @@ impl AlertChannel for SlackChannel {
         "slack"
     }
 
+    #[cfg_attr(coverage_nightly, inline(never))]
     async fn test_connection(&self) -> Result<()> {
         let test_message = json!({
             "text": "Test message from CipherRun monitoring - connection successful!"
@@ -237,6 +240,7 @@ impl AlertChannel for SlackChannel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::monitor::alerts::AlertDetails;
 
     fn create_test_config() -> SlackConfig {
         SlackConfig {
@@ -258,6 +262,24 @@ mod tests {
         config.webhook_url = "ftp://hooks.slack.com/services/TEST".to_string();
 
         assert!(SlackChannel::new(config).is_err());
+    }
+
+    #[test]
+    fn test_slack_channel_rejects_malformed_and_zero_port_urls() {
+        for webhook_url in [
+            "not a URL",
+            "http://hooks.slack.com:0/services/TEST",
+            "https://invalid..example/services/TEST",
+        ] {
+            let config = SlackConfig {
+                enabled: true,
+                webhook_url: webhook_url.to_string(),
+            };
+            assert!(
+                SlackChannel::new(config).is_err(),
+                "webhook URL should be rejected: {webhook_url}"
+            );
+        }
     }
 
     #[test]
@@ -377,5 +399,80 @@ mod tests {
         let fields = &message["attachments"][0]["fields"];
         assert!(fields.is_array());
         assert!(!fields.as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_format_message_covers_expiry_and_validation_alerts() {
+        let channel = SlackChannel::new(create_test_config()).unwrap();
+        let details = AlertDetails {
+            certificate_serial: None,
+            certificate_issuer: None,
+            certificate_expiry: None,
+            previous_serial: None,
+            scan_time: chrono::Utc::now(),
+        };
+        for alert in [
+            Alert::expiry_warning("example.com".to_string(), 5, details.clone()),
+            Alert::validation_failure(
+                "example.com".to_string(),
+                "invalid chain".to_string(),
+                details.clone(),
+            ),
+        ] {
+            let fields = channel.format_message(&alert)["attachments"][0]["fields"].clone();
+            assert!(fields.is_array());
+            assert!(fields.as_array().unwrap().len() > 3);
+        }
+    }
+
+    #[tokio::test]
+    async fn test_webhook_delivery_and_connection_results() {
+        use axum::{Router, http::StatusCode, routing::post};
+
+        let app = Router::new()
+            .route("/ok", post(|| async { StatusCode::OK }))
+            .route(
+                "/failure",
+                post(|| async { (StatusCode::BAD_GATEWAY, "upstream unavailable") }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("local webhook fixture should bind");
+        let address = listener
+            .local_addr()
+            .expect("local webhook fixture should have an address");
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app)
+                .await
+                .expect("local webhook server should run");
+        });
+        let make_channel = |path: &str| {
+            let mut config = create_test_config();
+            config.webhook_url = format!("http://{address}{path}");
+            SlackChannel::new(config).expect("loopback webhook configuration should be valid")
+        };
+        let alert =
+            Alert::scan_failure("example.com".to_string(), "connection refused".to_string());
+
+        make_channel("/ok")
+            .send_alert(&alert)
+            .await
+            .expect("successful webhook response should be accepted");
+        make_channel("/ok")
+            .test_connection()
+            .await
+            .expect("successful connection test response should be accepted");
+
+        let send_error = make_channel("/failure")
+            .send_alert(&alert)
+            .await
+            .expect_err("failed webhook response should be returned");
+        assert!(send_error.to_string().contains("502"));
+        let connection_error = make_channel("/failure")
+            .test_connection()
+            .await
+            .expect_err("failed connection test response should be returned");
+        assert!(connection_error.to_string().contains("502"));
+        server.abort();
     }
 }
