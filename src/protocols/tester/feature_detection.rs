@@ -538,6 +538,19 @@ mod tests {
     fn server_hello_payload_length_rejects_non_server_hello_and_short_headers() {
         assert_eq!(ProtocolTester::server_hello_payload_len(&[]), None);
 
+        let truncated_server_hello = [
+            CONTENT_TYPE_HANDSHAKE,
+            0x03,
+            0x03,
+            0,
+            1,
+            HANDSHAKE_TYPE_SERVER_HELLO,
+        ];
+        assert_eq!(
+            ProtocolTester::server_hello_payload_len(&truncated_server_hello),
+            None
+        );
+
         let mut not_handshake = [0u8; 9];
         not_handshake[0] = 21;
         not_handshake[5] = HANDSHAKE_TYPE_SERVER_HELLO;
