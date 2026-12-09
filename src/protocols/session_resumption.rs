@@ -851,6 +851,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn quick_probe_without_resolved_addresses_is_unknown() {
+        let target = Target {
+            hostname: "example.test".to_string(),
+            port: 443,
+            ip_addresses: Vec::new(),
+        };
+
+        assert_eq!(
+            SessionResumptionTester::new(target).quick_probe().await,
+            (None, None)
+        );
+    }
+
+    #[tokio::test]
     async fn prepare_stream_maps_starttls_negotiation_failure() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
