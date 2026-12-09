@@ -2291,4 +2291,17 @@ mod tests {
         assert_eq!(result.consistency_score, 0.0);
         assert!(result.details.contains("inconclusive"));
     }
+
+    #[tokio::test]
+    async fn network_certificate_probes_reject_targets_without_addresses() {
+        let tester = CertificateAdvancedTester::new(Target {
+            hostname: "example.test".to_string(),
+            port: 443,
+            ip_addresses: Vec::new(),
+        });
+
+        assert!(tester.test_delegated_credentials().await.is_err());
+        assert!(tester.test_certificate_compression().await.is_err());
+        assert!(tester.test_cipher_selection(&["AES128-SHA"]).await.is_err());
+    }
 }
