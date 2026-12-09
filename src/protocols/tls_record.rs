@@ -1,12 +1,12 @@
 use crate::constants::{BUFFER_SIZE_MAX_WITH_OVERHEAD, TLS_RECORD_HEADER_SIZE};
 
-pub(crate) fn total_len(header: &[u8; TLS_RECORD_HEADER_SIZE]) -> std::io::Result<Option<usize>> {
+pub(crate) fn total_len(header: &[u8; TLS_RECORD_HEADER_SIZE]) -> Option<usize> {
     let record_len = u16::from_be_bytes([header[3], header[4]]) as usize;
     let total_len = TLS_RECORD_HEADER_SIZE + record_len;
     if total_len > BUFFER_SIZE_MAX_WITH_OVERHEAD {
-        return Ok(None);
+        return None;
     }
-    Ok(Some(total_len))
+    Some(total_len)
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -22,14 +22,11 @@ mod tests {
 
         let allowed_header = [0x16, 0x03, 0x03, (allowed >> 8) as u8, allowed as u8];
         assert_eq!(
-            total_len(&allowed_header).expect("length should parse"),
+            total_len(&allowed_header),
             Some(BUFFER_SIZE_MAX_WITH_OVERHEAD)
         );
 
         let rejected_header = [0x16, 0x03, 0x03, (rejected >> 8) as u8, rejected as u8];
-        assert_eq!(
-            total_len(&rejected_header).expect("length should parse"),
-            None
-        );
+        assert_eq!(total_len(&rejected_header), None);
     }
 }

@@ -366,7 +366,7 @@ impl ProtocolTester {
                 return Ok::<Option<Vec<u8>>, std::io::Error>(None);
             }
 
-            let Some(total_len) = crate::protocols::tls_record::total_len(&header)? else {
+            let Some(total_len) = crate::protocols::tls_record::total_len(&header) else {
                 return Ok::<Option<Vec<u8>>, std::io::Error>(None);
             };
 
@@ -667,7 +667,7 @@ mod legacy_probe_tests {
         ];
 
         assert_eq!(
-            crate::protocols::tls_record::total_len(&header).expect("length should parse"),
+            crate::protocols::tls_record::total_len(&header),
             Some(TLS_RECORD_HEADER_SIZE + BUFFER_SIZE_MAX_TLS_RECORD)
         );
     }

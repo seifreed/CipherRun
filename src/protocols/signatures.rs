@@ -166,7 +166,7 @@ impl SignatureTester {
                         return Ok::<Option<Vec<u8>>, std::io::Error>(None);
                     }
 
-                    let Some(total_len) = crate::protocols::tls_record::total_len(&header)? else {
+                    let Some(total_len) = crate::protocols::tls_record::total_len(&header) else {
                         return Ok::<Option<Vec<u8>>, std::io::Error>(None);
                     };
                     let mut response = vec![0u8; total_len];

@@ -259,7 +259,7 @@ impl ProtocolTester {
             return Ok(None);
         }
 
-        let Some(total_len) = crate::protocols::tls_record::total_len(&header)? else {
+        let Some(total_len) = crate::protocols::tls_record::total_len(&header) else {
             return Ok(None);
         };
 
@@ -634,6 +634,70 @@ mod tests {
                 .is_none()
         );
         server.await.expect("mock server should finish");
+    }
+
+    #[tokio::test]
+    async fn heartbeat_extension_detection_reports_server_support() {
+        let mut response = valid_server_hello();
+        let heartbeat_extension = response.len() - 5;
+        response[heartbeat_extension..].copy_from_slice(&[0, 0x0f, 0, 1, 1]);
+        let (addr, server) = local_server(response).await;
+        let target = crate::utils::network::Target::with_ips(
+            "localhost".to_string(),
+            addr.port(),
+            vec![addr.ip()],
+        )
+        .expect("test target should be valid");
+        let tester = ProtocolTester::new(target)
+            .with_connect_timeout(std::time::Duration::from_secs(1))
+            .with_read_timeout(std::time::Duration::from_secs(1));
+
+        assert_eq!(
+            tester
+                .detect_heartbeat_extension(Protocol::TLS12)
+                .await
+                .expect("a valid heartbeat response should be processed"),
+            Some(true)
+        );
+        server.await.expect("mock server should finish");
+    }
+
+    #[tokio::test]
+    async fn fetch_server_hello_addr_returns_unknown_when_server_stalls() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test listener should bind");
+        let addr = listener
+            .local_addr()
+            .expect("test listener should have an address");
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept should succeed");
+            let mut client_hello = [0; 4096];
+            stream
+                .read(&mut client_hello)
+                .await
+                .expect("ClientHello should be read");
+            std::future::pending::<()>().await;
+        });
+        let target = crate::utils::network::Target::with_ips(
+            "localhost".to_string(),
+            addr.port(),
+            vec![addr.ip()],
+        )
+        .expect("test target should be valid");
+        let tester = ProtocolTester::new(target)
+            .with_connect_timeout(std::time::Duration::from_secs(1))
+            .with_read_timeout(std::time::Duration::from_millis(50));
+
+        assert!(
+            tester
+                .fetch_server_hello_addr(Protocol::TLS12, addr)
+                .await
+                .expect("a stalled server should leave feature detection inconclusive")
+                .is_none()
+        );
+        server.abort();
+        let _ = server.await;
     }
 
     #[tokio::test]
