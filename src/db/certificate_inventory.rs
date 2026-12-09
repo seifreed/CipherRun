@@ -679,6 +679,111 @@ mod tests {
         assert!(err.to_string().contains("expiring_within_days"));
     }
 
+    #[tokio::test]
+    async fn sqlite_certificate_row_errors_identify_the_invalid_field() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("in-memory SQLite should connect");
+        let columns = [
+            ("fingerprint_sha256", "'fp'", "X'FF'"),
+            ("subject", "'subject'", "X'FF'"),
+            ("issuer", "'issuer'", "X'FF'"),
+            ("not_before", "'2025-01-01T00:00:00Z'", "'not-a-date'"),
+            ("not_after", "'2025-01-01T00:00:00Z'", "'not-a-date'"),
+            ("san_domains", "NULL", "X'FF'"),
+            ("hostnames", "'example.com'", "X'FF'"),
+        ];
+
+        for (invalid_field, _, _) in columns {
+            let projection = columns
+                .iter()
+                .map(|(field, valid, invalid)| {
+                    format!(
+                        "{} AS {field}",
+                        if *field == invalid_field {
+                            invalid
+                        } else {
+                            valid
+                        }
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let row = sqlx::query(sqlx::AssertSqlSafe(format!("SELECT {projection}")))
+                .fetch_one(&pool)
+                .await
+                .expect("test row should be returned");
+
+            let error = certificate_record_from_sqlite_row(row)
+                .expect_err("invalid certificate fields should fail decoding");
+            assert!(
+                error.to_string().contains(invalid_field),
+                "error should identify {invalid_field}: {error}"
+            );
+        }
+    }
+
+    #[cfg(feature = "db-postgres")]
+    #[tokio::test]
+    async fn postgres_certificate_row_errors_identify_the_invalid_field() {
+        use sqlx::postgres::PgPoolOptions;
+
+        let Ok(url) = std::env::var("CIPHERRUN_TEST_POSTGRES_URL") else {
+            return;
+        };
+        let pool = PgPoolOptions::new()
+            .connect(&url)
+            .await
+            .expect("test PostgreSQL should accept connections");
+        let columns = [
+            ("fingerprint_sha256", "'fp'::TEXT", "NULL::TEXT"),
+            ("subject", "'subject'::TEXT", "NULL::TEXT"),
+            ("issuer", "'issuer'::TEXT", "NULL::TEXT"),
+            (
+                "not_before",
+                "'2025-01-01T00:00:00Z'::TIMESTAMPTZ",
+                "NULL::TIMESTAMPTZ",
+            ),
+            (
+                "not_after",
+                "'2025-01-01T00:00:00Z'::TIMESTAMPTZ",
+                "NULL::TIMESTAMPTZ",
+            ),
+            ("san_domains", "NULL::TEXT", "1::INTEGER"),
+            ("hostnames", "ARRAY['example.com']::TEXT[]", "1::INTEGER"),
+        ];
+
+        for (invalid_field, _, _) in columns {
+            let projection = columns
+                .iter()
+                .map(|(field, valid, invalid)| {
+                    format!(
+                        "{} AS {field}",
+                        if *field == invalid_field {
+                            invalid
+                        } else {
+                            valid
+                        }
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let row = sqlx::query(sqlx::AssertSqlSafe(format!("SELECT {projection}")))
+                .fetch_one(&pool)
+                .await
+                .expect("test row should be returned");
+
+            let error = certificate_record_from_pg_row(row)
+                .expect_err("invalid certificate fields should fail decoding");
+            assert!(
+                error.to_string().contains(invalid_field),
+                "error should identify {invalid_field}: {error}"
+            );
+        }
+    }
+
     #[test]
     fn fingerprint_lookup_normalization_ignores_case_and_colons() {
         assert_eq!(
