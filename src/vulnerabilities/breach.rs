@@ -614,4 +614,30 @@ mod tests {
         assert!(result.inconclusive);
         assert!(!result.vulnerable);
     }
+
+    #[tokio::test]
+    async fn test_tls_handshake_failures_remain_inconclusive() {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let port = listener
+            .local_addr()
+            .expect("listener should have an address")
+            .port();
+        let peer = tokio::spawn(async move {
+            for _ in 0..3 {
+                let (stream, _) = listener.accept().await.expect("probe should connect");
+                drop(stream);
+            }
+        });
+
+        let result = BreachTester::new(localhost_target(port))
+            .test()
+            .await
+            .expect("TLS handshake failures should be inconclusive probe results");
+        peer.await.expect("mock peer should finish");
+
+        assert!(result.inconclusive);
+        assert!(!result.vulnerable);
+    }
 }
