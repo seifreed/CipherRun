@@ -24,9 +24,8 @@ pub(super) fn is_parseable(response: &[u8]) -> bool {
     else {
         return false;
     };
-    let Some(handshake_end) = 9usize.checked_add(handshake_len) else {
-        return false;
-    };
+    // The handshake length is 24-bit, so this sum fits `usize` on supported targets.
+    let handshake_end = 9 + handshake_len;
     if handshake_end > 5 + record_len {
         return false;
     }
@@ -50,11 +49,8 @@ pub(super) fn parse_npn_protocols(response: &[u8]) -> Result<Vec<String>> {
 
     let record_len =
         parse_bytes::read_u16_at(response, 3, "NPN ServerHello record length")? as usize;
-    let record_end = 5usize
-        .checked_add(record_len)
-        .ok_or_else(|| crate::TlsError::ParseError {
-            message: "NPN ServerHello record length overflow".to_string(),
-        })?;
+    // Wire lengths are at most 24 bits and offsets stay within the response slice.
+    let record_end = 5 + record_len;
     if record_end > response.len() {
         return Err(crate::TlsError::ParseError {
             message: "NPN ServerHello record length exceeds available data".to_string(),
@@ -62,12 +58,7 @@ pub(super) fn parse_npn_protocols(response: &[u8]) -> Result<Vec<String>> {
     }
 
     let handshake_len = parse_bytes::read_u24_at(response, 6, "NPN ServerHello handshake length")?;
-    let handshake_end =
-        9usize
-            .checked_add(handshake_len)
-            .ok_or_else(|| crate::TlsError::ParseError {
-                message: "NPN ServerHello handshake length overflow".to_string(),
-            })?;
+    let handshake_end = 9 + handshake_len;
     if handshake_end > record_end {
         return Err(crate::TlsError::ParseError {
             message: "NPN ServerHello handshake length exceeds record length".to_string(),
@@ -76,15 +67,8 @@ pub(super) fn parse_npn_protocols(response: &[u8]) -> Result<Vec<String>> {
 
     let sid_len =
         parse_bytes::read_u8_at(response, 43, "NPN ServerHello session ID length")? as usize;
-    let Some(ext_len_offset) = 44usize
-        .checked_add(sid_len)
-        .and_then(|offset| offset.checked_add(2 + 1))
-    else {
-        return Ok(protocols);
-    };
-    let Some(ext_start) = ext_len_offset.checked_add(2) else {
-        return Ok(protocols);
-    };
+    let ext_len_offset = 44 + sid_len + 2 + 1;
+    let ext_start = ext_len_offset + 2;
     if ext_len_offset == handshake_end {
         return Ok(protocols);
     }
@@ -101,11 +85,7 @@ pub(super) fn parse_npn_protocols(response: &[u8]) -> Result<Vec<String>> {
 
     let ext_total =
         parse_bytes::read_u16_at(response, ext_len_offset, "NPN extensions length")? as usize;
-    let ext_end = ext_start
-        .checked_add(ext_total)
-        .ok_or_else(|| crate::TlsError::ParseError {
-            message: "NPN extension block length overflow".to_string(),
-        })?;
+    let ext_end = ext_start + ext_total;
     if ext_end > handshake_end {
         return Err(crate::TlsError::ParseError {
             message: "NPN extension block extends beyond handshake length".to_string(),
@@ -118,21 +98,14 @@ pub(super) fn parse_npn_protocols(response: &[u8]) -> Result<Vec<String>> {
     }
 
     let mut pos = ext_start;
-    while let Some(ext_header_end) = pos.checked_add(4).filter(|&end| end <= ext_end) {
+    while pos + 4 <= ext_end {
+        let ext_header_end = pos + 4;
         let ext_type = parse_bytes::read_u16_at(response, pos, "NPN extension type")?;
-        let ext_len_offset = pos
-            .checked_add(2)
-            .ok_or_else(|| crate::TlsError::ParseError {
-                message: "NPN extension length offset overflow".to_string(),
-            })?;
+        let ext_len_offset = pos + 2;
         let ext_len =
             parse_bytes::read_u16_at(response, ext_len_offset, "NPN extension length")? as usize;
         pos = ext_header_end;
-        let ext_data_end = pos
-            .checked_add(ext_len)
-            .ok_or_else(|| crate::TlsError::ParseError {
-                message: "NPN extension data length overflow".to_string(),
-            })?;
+        let ext_data_end = pos + ext_len;
         if ext_data_end > ext_end {
             return Err(crate::TlsError::ParseError {
                 message: "NPN extension data extends beyond declared length".to_string(),
@@ -170,12 +143,8 @@ fn parse_protocol_list(
                 message: "NPN protocol name length cannot be zero".to_string(),
             });
         }
-        let proto_end =
-            npn_pos
-                .checked_add(proto_len)
-                .ok_or_else(|| crate::TlsError::ParseError {
-                    message: "NPN protocol name length overflow".to_string(),
-                })?;
+        // Protocol lengths are 8-bit and `npn_pos` stays within the response slice.
+        let proto_end = npn_pos + proto_len;
         if proto_end > npn_end {
             return Err(crate::TlsError::ParseError {
                 message: "NPN protocol name extends beyond extension data".to_string(),
