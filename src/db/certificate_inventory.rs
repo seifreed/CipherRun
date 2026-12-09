@@ -198,11 +198,7 @@ fn build_certificate_list_query_for_dialect(
     }
 
     if let Some(days) = query.expiring_within_days {
-        let duration = chrono::Duration::try_days(i64::from(days)).ok_or_else(|| {
-            crate::TlsError::InvalidInput {
-                message: format!("expiring_within_days value is too large: {days}"),
-            }
-        })?;
+        let duration = chrono::Duration::days(i64::from(days));
         let cutoff_date = Utc::now().checked_add_signed(duration).ok_or_else(|| {
             crate::TlsError::InvalidInput {
                 message: format!("expiring_within_days value is too large: {days}"),
