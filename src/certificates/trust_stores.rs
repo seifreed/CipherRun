@@ -427,9 +427,8 @@ impl TrustStoreValidator {
 
         // Internal links: cert[i] must be signed by cert[i + 1].
         for pair in certs.windows(2) {
-            let [cert, issuer_cert] = pair else {
-                continue;
-            };
+            let cert = &pair[0];
+            let issuer_cert = &pair[1];
             if cert.der_bytes.is_empty() || issuer_cert.der_bytes.is_empty() {
                 return Ok(false);
             }
@@ -645,6 +644,116 @@ mod tests {
                 .expect("signature verification should not error for non-CA issuer"),
             "a non-CA issuer must fail chain signature verification"
         );
+    }
+
+    #[test]
+    fn test_verify_chain_signatures_checks_real_signatures_and_anchor_identity() {
+        use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
+
+        let mut ca_params =
+            CertificateParams::new(vec!["test-root.example".to_string()]).expect("CA params");
+        ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let ca_key = KeyPair::generate().expect("CA key");
+        let ca = ca_params.self_signed(&ca_key).expect("CA certificate");
+        let ca_issuer = Issuer::from_params(&ca_params, &ca_key);
+        let leaf_key = KeyPair::generate().expect("leaf key");
+        let leaf = CertificateParams::new(vec!["leaf.example".to_string()])
+            .expect("leaf params")
+            .signed_by(&leaf_key, &ca_issuer)
+            .expect("leaf should be signed by the CA");
+        let leaf =
+            crate::certificates::parser::CertificateParser::parse_certificate(leaf.der().as_ref())
+                .expect("leaf should parse");
+        let ca_info =
+            crate::certificates::parser::CertificateParser::parse_certificate(ca.der().as_ref())
+                .expect("CA should parse");
+        let chain = CertificateChain {
+            certificates: vec![leaf.clone(), ca_info.clone()],
+            chain_length: 2,
+            chain_size_bytes: 0,
+        };
+
+        assert!(
+            TrustStoreValidator::verify_chain_signatures(&chain, Some(ca.der().as_ref()), true,)
+                .expect("valid chain should verify")
+        );
+
+        let leaf_only = CertificateChain {
+            certificates: vec![leaf.clone()],
+            chain_length: 1,
+            chain_size_bytes: 0,
+        };
+        assert!(
+            TrustStoreValidator::verify_chain_signatures(
+                &leaf_only,
+                Some(ca.der().as_ref()),
+                false,
+            )
+            .expect("valid leaf signature should verify against its issuer")
+        );
+
+        let mut malformed_leaf = leaf;
+        malformed_leaf.der_bytes = vec![0];
+        let malformed_chain = CertificateChain {
+            certificates: vec![malformed_leaf],
+            chain_length: 1,
+            chain_size_bytes: 0,
+        };
+        assert!(
+            TrustStoreValidator::verify_chain_signatures(
+                &malformed_chain,
+                Some(ca.der().as_ref()),
+                false,
+            )
+            .is_err()
+        );
+
+        let mut missing_der_leaf = ca_info.clone();
+        missing_der_leaf.der_bytes.clear();
+        let missing_der_chain = CertificateChain {
+            certificates: vec![missing_der_leaf],
+            chain_length: 1,
+            chain_size_bytes: 0,
+        };
+        assert!(
+            !TrustStoreValidator::verify_chain_signatures(
+                &missing_der_chain,
+                Some(ca.der().as_ref()),
+                true,
+            )
+            .expect("missing DER should fail closed")
+        );
+        assert!(
+            !TrustStoreValidator::verify_chain_signatures(&leaf_only, None, false,)
+                .expect("missing trust anchor should fail closed")
+        );
+    }
+
+    #[test]
+    fn test_platform_validation_accepts_an_exact_trusted_root() {
+        let validator = TrustStoreValidator::new().expect("validator should initialize");
+        let known_ca = CA_STORES
+            .as_ref()
+            .all_stores()
+            .iter()
+            .find_map(|store| store.certificates.first())
+            .expect("at least one trusted CA should be available");
+        let certificate =
+            crate::certificates::parser::CertificateParser::parse_certificate(&known_ca.der)
+                .expect("trusted CA should parse");
+        let chain = CertificateChain {
+            certificates: vec![certificate],
+            chain_length: 1,
+            chain_size_bytes: known_ca.der.len(),
+        };
+
+        let result = validator
+            .validate_chain(&chain)
+            .expect("platform validation should return results");
+
+        assert!(result.overall_trusted);
+        assert!(result.trusted_count > 0);
+        assert_eq!(result.total_platforms, TrustStore::all().len());
     }
 
     #[test]
