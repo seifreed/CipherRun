@@ -373,6 +373,72 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cipher_probe_times_out_when_peer_does_not_respond() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let addr = listener
+            .local_addr()
+            .expect("listener should have an address");
+        let peer = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept should succeed");
+            let mut client_hello = [0; 1024];
+            socket
+                .read(&mut client_hello)
+                .await
+                .expect("ClientHello should arrive");
+            std::future::pending::<()>().await;
+        });
+        let target = crate::utils::network::Target::with_ips(
+            "localhost".to_string(),
+            addr.port(),
+            vec![IpAddr::from([127, 0, 0, 1])],
+        )
+        .expect("target should build");
+
+        let error = CipherTester::new(target)
+            .with_connect_timeout(std::time::Duration::from_secs(1))
+            .with_read_timeout(std::time::Duration::from_millis(10))
+            .try_cipher_handshake(Protocol::TLS12, 0xc02f)
+            .await
+            .expect_err("a non-responsive peer should time out");
+        peer.abort();
+
+        assert!(matches!(error, crate::TlsError::Timeout { .. }));
+    }
+
+    #[tokio::test]
+    async fn cipher_probe_maps_starttls_negotiation_failure() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let addr = listener
+            .local_addr()
+            .expect("listener should have an address");
+        let peer = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.expect("accept should succeed");
+            drop(socket);
+        });
+        let target = crate::utils::network::Target::with_ips(
+            "localhost".to_string(),
+            addr.port(),
+            vec![IpAddr::from([127, 0, 0, 1])],
+        )
+        .expect("target should build");
+
+        let error = CipherTester::new(target)
+            .with_starttls(Some(crate::starttls::StarttlsProtocol::SMTP))
+            .with_connect_timeout(std::time::Duration::from_secs(1))
+            .with_read_timeout(std::time::Duration::from_secs(1))
+            .try_cipher_handshake(Protocol::TLS12, 0xc02f)
+            .await
+            .expect_err("a closed SMTP greeting should fail STARTTLS negotiation");
+        peer.await.expect("mock peer should finish");
+
+        assert!(matches!(error, crate::TlsError::StarttlsError { .. }));
+    }
+
+    #[tokio::test]
     async fn test_test_single_cipher_reports_server_hello_support() {
         let addr = spawn_probe_response(&[0x16, 0x03, 0x03, 0x00, 0x01, 0x02]).await;
         let target = crate::utils::network::Target::with_ips(
