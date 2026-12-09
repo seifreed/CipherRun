@@ -9,6 +9,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 impl CipherTester {
+    #[cfg_attr(coverage_nightly, inline(never))]
     pub async fn test_single_cipher(
         &self,
         cipher: &CipherSuite,
@@ -48,6 +49,7 @@ impl CipherTester {
         }
     }
 
+    #[cfg_attr(coverage_nightly, inline(never))]
     pub(super) async fn try_cipher_handshake(
         &self,
         protocol: Protocol,
@@ -76,6 +78,7 @@ impl CipherTester {
     /// branch, silencing transient network errors as "cipher not supported".
     /// Now, any inconclusive IP keeps the all-IP union result inconclusive unless
     /// another IP proves support.
+    #[cfg_attr(coverage_nightly, inline(never))]
     pub(super) async fn try_cipher_handshake_all_ips(
         &self,
         protocol: Protocol,
@@ -86,7 +89,6 @@ impl CipherTester {
             return Ok(false);
         }
 
-        let mut any_not_supported = false;
         let mut last_error: Option<crate::TlsError> = None;
         for addr in &addrs {
             match self
@@ -94,7 +96,7 @@ impl CipherTester {
                 .await
             {
                 Ok(true) => return Ok(true),
-                Ok(false) => any_not_supported = true,
+                Ok(false) => {}
                 Err(e) => {
                     last_error = Some(e);
                 }
@@ -104,12 +106,10 @@ impl CipherTester {
         if let Some(err) = last_error {
             return Err(err);
         }
-        if any_not_supported {
-            return Ok(false);
-        }
         Ok(false)
     }
 
+    #[cfg_attr(coverage_nightly, inline(never))]
     pub(super) async fn perform_cipher_handshake(
         &self,
         stream: &mut TcpStream,
@@ -182,6 +182,7 @@ impl CipherTester {
         }
     }
 
+    #[cfg_attr(coverage_nightly, inline(never))]
     pub(super) async fn read_cipher_probe_response(stream: &mut TcpStream) -> Result<Vec<u8>> {
         let mut response = vec![0u8; BUFFER_SIZE_MAX_WITH_OVERHEAD];
         let mut total = 0usize;
@@ -233,6 +234,7 @@ impl CipherTester {
             .await
     }
 
+    #[cfg_attr(coverage_nightly, inline(never))]
     pub(super) async fn try_cipher_handshake_on_ip(
         &self,
         protocol: Protocol,
@@ -367,9 +369,30 @@ mod tests {
                     Err(crate::TlsError::UnexpectedResponse { .. })
                 ));
             } else {
-                assert!(!result.expect("TLS alert should be a conclusive rejection"));
+                let supported = result.expect("TLS alert should be a conclusive rejection");
+                assert!(!supported, "TLS alert must not be classified as support");
             }
         }
+    }
+
+    #[tokio::test]
+    async fn all_ip_cipher_probe_succeeds_when_any_address_supports_the_cipher() {
+        let addr = spawn_probe_response(&[0x16, 0x03, 0x03, 0x00, 0x01, 0x02]).await;
+        let target = crate::utils::network::Target::with_ips(
+            "localhost".to_string(),
+            addr.port(),
+            vec![IpAddr::from([127, 0, 0, 2]), IpAddr::from([127, 0, 0, 1])],
+        )
+        .expect("target should build");
+
+        let supported = CipherTester::new(target)
+            .with_test_all_ips(true)
+            .with_connect_timeout(std::time::Duration::from_millis(200))
+            .try_cipher_handshake_all_ips(Protocol::TLS12, 0xc02f)
+            .await
+            .expect("one successful IP should establish cipher support");
+
+        assert!(supported);
     }
 
     #[tokio::test]
