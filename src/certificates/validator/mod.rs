@@ -432,6 +432,49 @@ mod tests {
         };
         assert!(result.summary().contains("1 issues"));
         assert_eq!(result.critical_issues().len(), 1);
+
+        let valid_result = ValidationResult {
+            valid: true,
+            issues: Vec::new(),
+            trust_chain_valid: true,
+            hostname_match: true,
+            not_expired: true,
+            signature_valid: true,
+            trusted_ca: Some("Test CA".to_string()),
+            platform_trust: None,
+        };
+        assert_eq!(valid_result.summary(), "Certificate is valid and trusted");
+    }
+
+    #[test]
+    fn issue_severity_displays_each_label() {
+        for (severity, label) in [
+            (IssueSeverity::Critical, "CRITICAL"),
+            (IssueSeverity::High, "HIGH"),
+            (IssueSeverity::Medium, "MEDIUM"),
+            (IssueSeverity::Low, "LOW"),
+            (IssueSeverity::Info, "INFO"),
+        ] {
+            assert!(severity.colored_display().to_string().contains(label));
+        }
+    }
+
+    #[test]
+    fn validate_chain_reports_missing_leaf_without_panicking() {
+        let chain = CertificateChain {
+            certificates: Vec::new(),
+            chain_length: 0,
+            chain_size_bytes: 0,
+        };
+        let result = CertificateValidator::new("example.com".to_string())
+            .validate_chain(&chain)
+            .expect("an empty chain should return a validation result");
+
+        assert!(!result.valid);
+        assert_eq!(result.issues.len(), 1);
+        assert_eq!(result.issues[0].issue_type, IssueType::ChainIncomplete);
+        assert_eq!(result.issues[0].severity, IssueSeverity::Critical);
+        assert_eq!(result.summary(), "Certificate validation failed (1 issues)");
     }
 
     #[test]
@@ -506,14 +549,55 @@ mod tests {
         assert_eq!(der_entries.len(), 1);
         assert_eq!(der_entries[0].der, certified.cert.der().as_ref());
 
-        let directory_entries = CertificateValidator::load_additional_ca_entries(temp_dir.path())
-            .expect("directory should load its valid CA files");
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(std::io::sink)
+            .finish();
+        let directory_entries = tracing::subscriber::with_default(subscriber, || {
+            CertificateValidator::load_additional_ca_entries(temp_dir.path())
+        })
+        .expect("directory should load its valid CA files");
         assert_eq!(directory_entries.len(), 2);
         assert!(
             directory_entries
                 .iter()
                 .all(|entry| !entry.subject.is_empty())
         );
+    }
+
+    #[test]
+    fn platform_trust_accepts_additional_ca_directory_and_validates_chain() {
+        let temp_dir = tempfile::tempdir().expect("test assertion should succeed");
+        let certified = rcgen::generate_simple_self_signed(vec!["ca.example".to_string()])
+            .expect("test CA should generate");
+        let ca_path = temp_dir.path().join("ca.pem");
+        std::fs::write(&ca_path, certified.cert.pem()).expect("CA PEM should write");
+
+        let validator = CertificateValidator::with_platform_trust_and_additional_ca(
+            "leaf.example.com".to_string(),
+            &ca_path,
+        )
+        .expect("platform trust validator should load the additional CA");
+        assert_eq!(validator.additional_ca_entries.len(), 1);
+
+        let chain = CertificateChain {
+            certificates: vec![CertificateInfo {
+                subject: "CN=leaf.example.com".to_string(),
+                issuer: "CN=ca.example".to_string(),
+                not_before: "2024-01-01 00:00:00 +0000".to_string(),
+                not_after: "2035-01-01 00:00:00 +0000".to_string(),
+                san: vec!["leaf.example.com".to_string()],
+                public_key_size: Some(2048),
+                ..Default::default()
+            }],
+            chain_length: 1,
+            chain_size_bytes: 0,
+        };
+        let result = validator
+            .validate_chain(&chain)
+            .expect("platform chain validation should return diagnostics");
+
+        assert!(result.platform_trust.is_some());
     }
 
     #[test]
@@ -527,5 +611,19 @@ mod tests {
 
         let missing_file = temp_dir.path().join("missing.pem");
         assert!(CertificateValidator::load_additional_ca_entries(&missing_file).is_err());
+    }
+
+    #[test]
+    fn test_additional_ca_directory_enforces_file_count_limit() {
+        let temp_dir = tempfile::tempdir().expect("test assertion should succeed");
+        for index in 0..=MAX_ADDITIONAL_CA_FILES {
+            std::fs::write(temp_dir.path().join(format!("{index}.pem")), b"")
+                .expect("fixture file should write");
+        }
+
+        let error = CertificateValidator::load_additional_ca_entries(temp_dir.path())
+            .expect_err("directories beyond the configured file limit should fail");
+
+        assert!(error.to_string().contains("Too many additional CA files"));
     }
 }
