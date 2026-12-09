@@ -108,9 +108,8 @@ impl CertificateValidator {
 
         // Verify intermediate chain signatures (cert[i] signed by cert[i+1])
         for pair in certs.windows(2) {
-            let [cert, issuer_cert] = pair else {
-                continue;
-            };
+            let cert = &pair[0];
+            let issuer_cert = &pair[1];
 
             // Check issuer/subject match
             if cert.issuer != issuer_cert.subject {
@@ -694,6 +693,105 @@ mod tests {
             }),
             "Expected missing-DER signature validation issue"
         );
+    }
+
+    #[test]
+    fn rejects_last_certificate_signed_by_the_wrong_trusted_ca() {
+        let validator = CertificateValidator::new("example.com".to_string());
+        let known_ca = CA_STORES
+            .as_ref()
+            .all_stores()
+            .iter()
+            .find_map(|store| store.certificates.first())
+            .expect("a trusted CA should be available");
+        let (leaf, mut chain_ca) = generated_ca_chain();
+        chain_ca.issuer = known_ca.subject.clone();
+        let chain = CertificateChain {
+            certificates: vec![leaf, chain_ca],
+            chain_length: 2,
+            chain_size_bytes: 0,
+        };
+        let mut issues = Vec::new();
+
+        let (valid, trusted_ca) = validator.validate_trust_chain(&chain, &mut issues);
+
+        assert!(!valid);
+        assert!(trusted_ca.is_none());
+        assert!(issues.iter().any(|issue| {
+            issue.severity == IssueSeverity::Critical
+                && issue
+                    .description
+                    .contains("Certificate signature verification failed")
+        }));
+    }
+
+    #[test]
+    fn reports_malformed_last_certificate_signature_der() {
+        let validator = CertificateValidator::new("example.com".to_string());
+        let known_ca = CA_STORES
+            .as_ref()
+            .all_stores()
+            .iter()
+            .find_map(|store| store.certificates.first())
+            .expect("a trusted CA should be available");
+        let mut leaf = base_cert(
+            "2024-01-01 00:00:00 +0000".to_string(),
+            "2025-01-01 00:00:00 +0000".to_string(),
+        );
+        leaf.subject = "CN=leaf.example.com".to_string();
+        leaf.issuer = known_ca.subject.clone();
+        leaf.der_bytes = vec![0x00];
+        let chain = CertificateChain {
+            certificates: vec![leaf],
+            chain_length: 1,
+            chain_size_bytes: 0,
+        };
+        let mut issues = Vec::new();
+
+        let (valid, trusted_ca) = validator.validate_trust_chain(&chain, &mut issues);
+
+        assert!(!valid);
+        assert!(trusted_ca.is_none());
+        assert!(issues.iter().any(|issue| {
+            issue.severity == IssueSeverity::Critical
+                && issue
+                    .description
+                    .contains("Certificate signature verification error")
+        }));
+    }
+
+    #[test]
+    fn rejects_last_certificate_without_der_in_strict_mode() {
+        let validator = CertificateValidator::new("example.com".to_string());
+        let known_ca = CA_STORES
+            .as_ref()
+            .all_stores()
+            .iter()
+            .find_map(|store| store.certificates.first())
+            .expect("a trusted CA should be available");
+        let mut leaf = base_cert(
+            "2024-01-01 00:00:00 +0000".to_string(),
+            "2025-01-01 00:00:00 +0000".to_string(),
+        );
+        leaf.subject = "CN=leaf.example.com".to_string();
+        leaf.issuer = known_ca.subject.clone();
+        let chain = CertificateChain {
+            certificates: vec![leaf],
+            chain_length: 1,
+            chain_size_bytes: 0,
+        };
+        let mut issues = Vec::new();
+
+        let (valid, trusted_ca) = validator.validate_trust_chain(&chain, &mut issues);
+
+        assert!(!valid);
+        assert!(trusted_ca.is_none());
+        assert!(issues.iter().any(|issue| {
+            issue.severity == IssueSeverity::Critical
+                && issue
+                    .description
+                    .contains("Cannot verify certificate signature without DER bytes")
+        }));
     }
 
     #[test]
