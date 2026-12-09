@@ -29,12 +29,7 @@ pub(super) fn has_renegotiation_info_extension(response: &[u8]) -> Result<bool> 
         });
     }
     let handshake_len = bytes::read_u24_at(response, 6, "ServerHello handshake length")?;
-    let handshake_end =
-        9usize
-            .checked_add(handshake_len)
-            .ok_or_else(|| crate::TlsError::ParseError {
-                message: "ServerHello handshake length overflow".to_string(),
-            })?;
+    let handshake_end = 9 + handshake_len;
     if handshake_end > record_end {
         return Err(crate::TlsError::ParseError {
             message: "ServerHello handshake length exceeds record length".to_string(),
@@ -50,23 +45,13 @@ pub(super) fn has_renegotiation_info_extension(response: &[u8]) -> Result<bool> 
     let sid_len =
         bytes::read_u8_at(response, sid_len_offset, "ServerHello session_id_len")? as usize;
 
-    let ext_len_offset = sid_len_offset
-        .checked_add(1)
-        .and_then(|offset| offset.checked_add(sid_len))
-        .and_then(|offset| offset.checked_add(2 + 1))
-        .ok_or_else(|| crate::TlsError::ParseError {
-            message: "ServerHello extensions offset overflow".to_string(),
-        })?;
+    let ext_len_offset = sid_len_offset + 4 + sid_len;
     if ext_len_offset == handshake_end {
         return Err(crate::TlsError::ParseError {
             message: "ServerHello truncated before extensions length".to_string(),
         });
     }
-    let ext_start = ext_len_offset
-        .checked_add(2)
-        .ok_or_else(|| crate::TlsError::ParseError {
-            message: "ServerHello extensions length overflow".to_string(),
-        })?;
+    let ext_start = ext_len_offset + 2;
     if ext_start > handshake_end {
         return Err(crate::TlsError::ParseError {
             message: "ServerHello truncated before extensions length".to_string(),
@@ -75,11 +60,7 @@ pub(super) fn has_renegotiation_info_extension(response: &[u8]) -> Result<bool> 
     let ext_total =
         bytes::read_u16_at(response, ext_len_offset, "ServerHello extensions length")? as usize;
 
-    let ext_end = ext_start
-        .checked_add(ext_total)
-        .ok_or_else(|| crate::TlsError::ParseError {
-            message: "ServerHello extension block length overflow".to_string(),
-        })?;
+    let ext_end = ext_start + ext_total;
     if ext_end > handshake_end {
         return Err(crate::TlsError::ParseError {
             message: "ServerHello extension block extends beyond declared length".to_string(),
@@ -95,21 +76,13 @@ pub(super) fn has_renegotiation_info_extension(response: &[u8]) -> Result<bool> 
     }
 
     let mut pos = ext_start;
-    while let Some(ext_header_end) = pos.checked_add(4).filter(|&end| end <= ext_end) {
+    while pos + 4 <= ext_end {
+        let ext_header_end = pos + 4;
         let ext_type = bytes::read_u16_at(response, pos, "ServerHello extension type")?;
-        let ext_len_offset = pos
-            .checked_add(2)
-            .ok_or_else(|| crate::TlsError::ParseError {
-                message: "ServerHello extension length offset overflow".to_string(),
-            })?;
+        let ext_len_offset = pos + 2;
         let ext_len =
             bytes::read_u16_at(response, ext_len_offset, "ServerHello extension length")? as usize;
-        let ext_data_end =
-            ext_header_end
-                .checked_add(ext_len)
-                .ok_or_else(|| crate::TlsError::ParseError {
-                    message: "ServerHello extension data length overflow".to_string(),
-                })?;
+        let ext_data_end = ext_header_end + ext_len;
         if ext_data_end > ext_end {
             return Err(crate::TlsError::ParseError {
                 message: "ServerHello truncated in renegotiation extension data".to_string(),
@@ -195,6 +168,15 @@ mod tests {
         let mut short_handshake = response.clone();
         short_handshake[6..9].copy_from_slice(&[0, 0, 38]);
         assert!(has_renegotiation_info_extension(&short_handshake).is_err());
+
+        let mut missing_session_id = response.clone();
+        missing_session_id[6..9].copy_from_slice(&[0, 0, 34]);
+        assert!(has_renegotiation_info_extension(&missing_session_id).is_err());
+
+        let mut extensions_beyond_handshake = response.clone();
+        extensions_beyond_handshake[43] = 32;
+        extensions_beyond_handshake[6..9].copy_from_slice(&[0, 0, 35]);
+        assert!(has_renegotiation_info_extension(&extensions_beyond_handshake).is_err());
 
         let mut oversized_extensions = response;
         oversized_extensions[47..49].copy_from_slice(&1u16.to_be_bytes());
