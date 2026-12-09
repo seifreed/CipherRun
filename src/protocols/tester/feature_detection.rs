@@ -275,6 +275,7 @@ impl ProtocolTester {
         Ok(Some(record))
     }
 
+    #[cfg_attr(coverage_nightly, inline(never))]
     fn server_hello_payload_len(record: &[u8]) -> Option<usize> {
         if record.first() != Some(&CONTENT_TYPE_HANDSHAKE)
             || record.get(5) != Some(&HANDSHAKE_TYPE_SERVER_HELLO)
@@ -284,7 +285,9 @@ impl ProtocolTester {
         let length = record.get(6..9)?;
         let [high, mid, low] = [length[0], length[1], length[2]];
         let body_len = ((high as usize) << 16) | ((mid as usize) << 8) | low as usize;
-        4usize.checked_add(body_len)
+        // The decoded length is 24-bit, so adding the 4-byte handshake header
+        // cannot overflow `usize` on supported Rust targets.
+        Some(4 + body_len)
     }
 }
 
@@ -414,6 +417,12 @@ mod tests {
         assert_eq!(
             ProtocolTester::server_hello_payload_len(&record),
             Some(BUFFER_SIZE_MAX_TLS_RECORD)
+        );
+
+        record[6..9].copy_from_slice(&[u8::MAX; 3]);
+        assert_eq!(
+            ProtocolTester::server_hello_payload_len(&record),
+            Some(0x0100_0003)
         );
     }
 
