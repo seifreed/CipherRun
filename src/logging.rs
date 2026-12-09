@@ -661,6 +661,31 @@ mod tests {
     }
 
     #[test]
+    fn drop_monitor_panic_is_reported_without_exposing_its_payload() {
+        let output = Buffer(Arc::new(Mutex::new(Vec::new())));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(output.clone())
+            .finish();
+        let monitor = std::thread::spawn(|| {
+            std::panic::resume_unwind(Box::new("private monitor panic payload"))
+        });
+
+        let reported = tracing::subscriber::with_default(subscriber, || join_drop_monitor(monitor));
+
+        assert_eq!(reported, 0);
+        let serialized = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
+        let event: serde_json::Value = serde_json::from_str(serialized.trim()).unwrap();
+        assert_eq!(
+            event["fields"]["event_name"],
+            "logging.drop_monitor.join_failed"
+        );
+        assert_eq!(event["fields"]["error_code"], "drop_monitor_panicked");
+        assert!(!serialized.contains("private monitor panic payload"));
+    }
+
+    #[test]
     fn safe_panic_hook_redacts_payload_with_and_without_subscriber() {
         let run_child = |mode| {
             std::process::Command::new(std::env::current_exe().unwrap())
