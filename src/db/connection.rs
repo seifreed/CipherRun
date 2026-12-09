@@ -986,6 +986,70 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg(feature = "db-postgres")]
+    async fn postgres_top_domain_queries_report_invalid_domain_types() {
+        use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+        use std::str::FromStr;
+
+        let Ok(url) = std::env::var("CIPHERRUN_TEST_POSTGRES_URL") else {
+            return;
+        };
+        let admin = PgPoolOptions::new()
+            .connect(&url)
+            .await
+            .expect("test PostgreSQL should accept connections");
+        let schema = format!("cipherrun_top_domains_{}", uuid::Uuid::new_v4().simple());
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
+            .execute(&admin)
+            .await
+            .expect("isolated schema should be created");
+        let options = PgConnectOptions::from_str(&url)
+            .expect("test PostgreSQL URL should be valid")
+            .options([("search_path", schema.as_str())]);
+        let pool = PgPoolOptions::new()
+            .connect_with(options)
+            .await
+            .expect("isolated schema should accept connections");
+        sqlx::query(
+            "CREATE TABLE scans (target_hostname BYTEA, scan_timestamp TIMESTAMPTZ, principal_id TEXT, tenant_id TEXT)",
+        )
+        .execute(&pool)
+        .await
+        .expect("malformed fixture schema should be created");
+        sqlx::query("INSERT INTO scans VALUES (decode('6869', 'hex'), NOW(), 'principal', NULL)")
+            .execute(&pool)
+            .await
+            .expect("malformed fixture row should be inserted");
+        let database = DatabasePool::Postgres(pool.clone());
+
+        let global_error = database
+            .get_top_domains(10)
+            .await
+            .expect_err("binary domain names should fail text decoding");
+        assert!(
+            global_error
+                .to_string()
+                .contains("Invalid top domain field target_hostname")
+        );
+        let owner_error = database
+            .get_top_domains_for_owner(10, "principal", None)
+            .await
+            .expect_err("owner-scoped binary names should fail text decoding");
+        assert!(
+            owner_error
+                .to_string()
+                .contains("Invalid owned top domain name")
+        );
+
+        pool.close().await;
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+            .execute(&admin)
+            .await
+            .expect("isolated schema should be removed");
+        admin.close().await;
+    }
+
+    #[tokio::test]
     #[cfg(feature = "db-sqlite")]
     async fn sqlite_operations_cover_query_and_binding_paths() {
         let config = DatabaseConfig::sqlite(PathBuf::from(":memory:"));
