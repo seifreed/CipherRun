@@ -263,26 +263,20 @@ impl ServerHelloNetworkCapture {
         // Update extensions length
         let extensions_len =
             length::u16_len(client_hello.len() - extensions_start - 2, "extensions")?;
-        if let Some(len_bytes) = client_hello.get_mut(extensions_start..extensions_start + 2) {
-            len_bytes.copy_from_slice(&extensions_len.to_be_bytes());
-        }
+        client_hello[extensions_start..extensions_start + 2]
+            .copy_from_slice(&extensions_len.to_be_bytes());
 
         // Update handshake length (3 bytes, big-endian, excludes handshake header)
         let handshake_body_len = length::u24_len(
             client_hello.len() - handshake_length_pos - 3,
             "handshake body",
         )?;
-        if let Some(len_bytes) =
-            client_hello.get_mut(handshake_length_pos..handshake_length_pos + 3)
-        {
-            len_bytes.copy_from_slice(&handshake_body_len);
-        }
+        client_hello[handshake_length_pos..handshake_length_pos + 3]
+            .copy_from_slice(&handshake_body_len);
 
         // Update record length
         let record_len = length::u16_len(client_hello.len() - length_pos - 2, "TLS record")?;
-        if let Some(len_bytes) = client_hello.get_mut(length_pos..length_pos + 2) {
-            len_bytes.copy_from_slice(&record_len.to_be_bytes());
-        }
+        client_hello[length_pos..length_pos + 2].copy_from_slice(&record_len.to_be_bytes());
 
         Ok(client_hello)
     }
@@ -556,6 +550,15 @@ mod tests {
         );
     }
 
+    #[test]
+    fn capture_reports_truncated_record_header_and_payload() {
+        for response in [&[0x16, 0x03][..], &[0x16, 0x03, 0x03, 0, 2, 0xaa][..]] {
+            let (capture, server) = capture_with_local_server(response);
+            assert!(capture.capture().is_err());
+            server.join().unwrap();
+        }
+    }
+
     #[tokio::test]
     async fn capture_async_reads_and_parses_tls_alert_from_local_server() {
         let (capture, server) =
@@ -615,5 +618,25 @@ mod tests {
                 .to_string()
                 .contains("TLS record too large: 16385 bytes")
         );
+    }
+
+    #[tokio::test]
+    async fn capture_async_reports_truncated_record_header_and_payload() {
+        for response in [&[0x16, 0x03][..], &[0x16, 0x03, 0x03, 0, 2, 0xaa][..]] {
+            let (capture, server) = capture_with_local_async_server(response).await;
+            assert!(capture.capture_async().await.is_err());
+            server.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn capture_async_propagates_connection_refusal() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let capture = ServerHelloNetworkCapture::new(target_for_local_port(port))
+            .with_timeout(Duration::from_secs(1));
+
+        assert!(capture.capture_async().await.is_err());
     }
 }
