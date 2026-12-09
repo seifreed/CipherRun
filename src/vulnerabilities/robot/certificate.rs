@@ -2,24 +2,64 @@ use crate::Result;
 use crate::utils::byte_parse::read_u24_at;
 use openssl::x509::X509;
 
+#[cfg_attr(coverage_nightly, inline(never))]
+fn checked_end(start: usize, length: usize, message: &'static str) -> Result<usize> {
+    start
+        .checked_add(length)
+        .ok_or_else(|| crate::TlsError::ParseError {
+            message: message.to_string(),
+        })
+}
+
+#[cfg_attr(coverage_nightly, inline(never))]
+fn read_u24_or_error(buffer: &[u8], offset: usize, message: &'static str) -> Result<usize> {
+    read_u24_at(buffer, offset).ok_or_else(|| crate::TlsError::ParseError {
+        message: message.to_string(),
+    })
+}
+
+#[cfg_attr(coverage_nightly, inline(never))]
+fn byte_at(buffer: &[u8], offset: usize, message: &'static str) -> Result<u8> {
+    buffer
+        .get(offset)
+        .copied()
+        .ok_or_else(|| crate::TlsError::ParseError {
+            message: message.to_string(),
+        })
+}
+
+#[cfg_attr(coverage_nightly, inline(never))]
+fn slice_at<'a>(
+    buffer: &'a [u8],
+    start: usize,
+    end: usize,
+    message: &'static str,
+) -> Result<&'a [u8]> {
+    buffer
+        .get(start..end)
+        .ok_or_else(|| crate::TlsError::ParseError {
+            message: message.to_string(),
+        })
+}
+
+#[cfg_attr(coverage_nightly, inline(never))]
+fn record_header_at(buffer: &[u8], offset: usize) -> Result<&[u8; 5]> {
+    let end = checked_end(offset, 5, "ROBOT TLS record header overflow")?;
+    let header = slice_at(buffer, offset, end, "ROBOT TLS record header truncated")?;
+    <&[u8; 5]>::try_from(header).map_err(|_| crate::TlsError::ParseError {
+        message: "ROBOT TLS record header has an invalid length".to_string(),
+    })
+}
+
 /// Parse the server handshake buffer to find the Certificate message and return the RSA
 /// modulus length in bytes.
 pub(super) fn extract_rsa_key_len(buffer: &[u8]) -> Result<usize> {
     let mut offset = 0usize;
     while let Some(header_end) = offset.checked_add(5).filter(|&end| end <= buffer.len()) {
-        let Some(header) = buffer
-            .get(offset..header_end)
-            .and_then(|header| <&[u8; 5]>::try_from(header).ok())
-        else {
-            break;
-        };
+        let header = record_header_at(buffer, offset)?;
         let [record_type, _, _, len_high, len_low] = *header;
         let record_len = usize::from(u16::from_be_bytes([len_high, len_low]));
-        let Some(record_end) = header_end.checked_add(record_len) else {
-            return Err(crate::TlsError::ParseError {
-                message: "ROBOT TLS record length overflow".to_string(),
-            });
-        };
+        let record_end = checked_end(header_end, record_len, "ROBOT TLS record length overflow")?;
         if record_end > buffer.len() {
             return Err(crate::TlsError::ParseError {
                 message: "ROBOT TLS record length exceeds available data".to_string(),
@@ -28,20 +68,11 @@ pub(super) fn extract_rsa_key_len(buffer: &[u8]) -> Result<usize> {
         if record_type == 0x16 {
             let mut hoff = header_end;
             while let Some(hs_body_start) = hoff.checked_add(4).filter(|&end| end <= record_end) {
-                let Some(hs_type) = buffer.get(hoff).copied() else {
-                    break;
-                };
-                let Some(hs_len_offset) = hoff.checked_add(1) else {
-                    break;
-                };
-                let Some(hs_len) = read_u24_at(buffer, hs_len_offset) else {
-                    break;
-                };
-                let Some(hs_end) = hs_body_start.checked_add(hs_len) else {
-                    return Err(crate::TlsError::ParseError {
-                        message: "ROBOT handshake length overflow".to_string(),
-                    });
-                };
+                let hs_type = byte_at(buffer, hoff, "ROBOT handshake header truncated")?;
+                let hs_len_offset = checked_end(hoff, 1, "ROBOT handshake length offset overflow")?;
+                let hs_len =
+                    read_u24_or_error(buffer, hs_len_offset, "ROBOT handshake length truncated")?;
+                let hs_end = checked_end(hs_body_start, hs_len, "ROBOT handshake length overflow")?;
                 if hs_end > record_end {
                     return Err(crate::TlsError::ParseError {
                         message: "ROBOT handshake length exceeds record".to_string(),
@@ -76,51 +107,44 @@ fn rsa_key_len_from_certificate(
             message: "ROBOT Certificate message too short".to_string(),
         });
     }
-    let cert_list_len =
-        read_u24_at(buffer, hs_body_start).ok_or_else(|| crate::TlsError::ParseError {
-            message: "ROBOT Certificate list length truncated".to_string(),
-        })?;
-    let cert_list_start =
-        hs_body_start
-            .checked_add(3)
-            .ok_or_else(|| crate::TlsError::ParseError {
-                message: "ROBOT Certificate list offset overflow".to_string(),
-            })?;
-    let cert_list_end =
-        cert_list_start
-            .checked_add(cert_list_len)
-            .ok_or_else(|| crate::TlsError::ParseError {
-                message: "ROBOT Certificate list length overflow".to_string(),
-            })?;
+    let cert_list_len = read_u24_or_error(
+        buffer,
+        hs_body_start,
+        "ROBOT Certificate list length truncated",
+    )?;
+    let cert_list_start = checked_end(hs_body_start, 3, "ROBOT Certificate list offset overflow")?;
+    let cert_list_end = checked_end(
+        cert_list_start,
+        cert_list_len,
+        "ROBOT Certificate list length overflow",
+    )?;
     if cert_list_end != hs_end {
         return Err(crate::TlsError::ParseError {
             message: "ROBOT Certificate list length mismatch".to_string(),
         });
     }
-    let cert_len =
-        read_u24_at(buffer, cert_list_start).ok_or_else(|| crate::TlsError::ParseError {
-            message: "ROBOT Certificate entry length truncated".to_string(),
-        })?;
-    let cert_start = cert_list_start
-        .checked_add(3)
-        .ok_or_else(|| crate::TlsError::ParseError {
-            message: "ROBOT Certificate entry offset overflow".to_string(),
-        })?;
-    let cert_end = cert_start
-        .checked_add(cert_len)
-        .ok_or_else(|| crate::TlsError::ParseError {
-            message: "ROBOT Certificate length overflow".to_string(),
-        })?;
+    let cert_len = read_u24_or_error(
+        buffer,
+        cert_list_start,
+        "ROBOT Certificate entry length truncated",
+    )?;
+    let cert_start = checked_end(
+        cert_list_start,
+        3,
+        "ROBOT Certificate entry offset overflow",
+    )?;
+    let cert_end = checked_end(cert_start, cert_len, "ROBOT Certificate length overflow")?;
     if cert_end > cert_list_end {
         return Err(crate::TlsError::ParseError {
             message: "ROBOT Certificate length exceeds list".to_string(),
         });
     }
-    let cert_der = buffer
-        .get(cert_start..cert_end)
-        .ok_or_else(|| crate::TlsError::ParseError {
-            message: "ROBOT Certificate DER truncated".to_string(),
-        })?;
+    let cert_der = slice_at(
+        buffer,
+        cert_start,
+        cert_end,
+        "ROBOT Certificate DER truncated",
+    )?;
     let cert = X509::from_der(cert_der).map_err(|error| crate::TlsError::ParseError {
         message: format!("ROBOT Certificate DER parse failed: {error}"),
     })?;
@@ -217,6 +241,42 @@ mod tests {
     fn parse_error(bytes: &[u8], expected: &str) {
         let error = extract_rsa_key_len(bytes).expect_err("malformed certificate must fail");
         assert!(error.to_string().contains(expected), "{error}");
+    }
+
+    #[test]
+    fn length_helpers_reject_overflow_and_truncated_u24_values() {
+        for (start, length, message) in [
+            (usize::MAX, 1, "ROBOT TLS record length overflow"),
+            (usize::MAX, 1, "ROBOT handshake length overflow"),
+            (usize::MAX, 3, "ROBOT Certificate list offset overflow"),
+            (usize::MAX, 1, "ROBOT Certificate list length overflow"),
+            (usize::MAX, 3, "ROBOT Certificate entry offset overflow"),
+            (usize::MAX, 1, "ROBOT Certificate length overflow"),
+        ] {
+            let error = checked_end(start, length, message).expect_err("overflow must fail");
+            assert!(error.to_string().contains(message));
+        }
+
+        let error = read_u24_or_error(&[], 0, "truncated test value")
+            .expect_err("truncated uint24 must fail");
+        assert!(error.to_string().contains("truncated test value"));
+
+        let error = byte_at(&[], 0, "truncated test byte").expect_err("truncated byte must fail");
+        assert!(error.to_string().contains("truncated test byte"));
+
+        let error =
+            slice_at(&[], 0, 1, "truncated test slice").expect_err("truncated range must fail");
+        assert!(error.to_string().contains("truncated test slice"));
+
+        let error = record_header_at(&[], 0).expect_err("truncated record header must fail");
+        assert!(
+            matches!(
+                error,
+                crate::TlsError::ParseError { ref message }
+                    if message.contains("record header truncated")
+            ),
+            "{error:?}"
+        );
     }
 
     #[test]
