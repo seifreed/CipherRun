@@ -9,33 +9,22 @@ pub(super) fn is_parseable(response: &[u8]) -> bool {
         return false;
     }
 
-    let Some(record_len) = parse_bytes::read_u16_at(response, 3, "NPN ServerHello record length")
-        .ok()
-        .map(usize::from)
-    else {
-        return false;
-    };
+    // The minimum-length guard proves that these fixed offsets are present.
+    let record_len = u16::from_be_bytes([response[3], response[4]]) as usize;
     if 5 + record_len > response.len() {
         return false;
     }
 
-    let Some(handshake_len) =
-        parse_bytes::read_u24_at(response, 6, "NPN ServerHello handshake length").ok()
-    else {
-        return false;
-    };
+    let handshake_len = (usize::from(response[6]) << 16)
+        | (usize::from(response[7]) << 8)
+        | usize::from(response[8]);
     // The handshake length is 24-bit, so this sum fits `usize` on supported targets.
     let handshake_end = 9 + handshake_len;
     if handshake_end > 5 + record_len {
         return false;
     }
 
-    let Some(sid_len) = parse_bytes::read_u8_at(response, 43, "NPN ServerHello session ID length")
-        .ok()
-        .map(usize::from)
-    else {
-        return false;
-    };
+    let sid_len = usize::from(response[43]);
     let min_after_sid = 44 + sid_len + 2 + 1;
     min_after_sid <= handshake_end
 }
@@ -228,6 +217,21 @@ mod tests {
         let response = server_hello(&[]);
         assert!(is_parseable(&response));
         assert!(parse_npn_protocols(&response).unwrap().is_empty());
+    }
+
+    #[test]
+    fn rejects_serverhello_record_length_larger_than_available_data() {
+        let mut response = server_hello(&[]);
+        response[3..5].copy_from_slice(&u16::MAX.to_be_bytes());
+
+        let error = parse_npn_protocols(&response)
+            .expect_err("oversized record length should fail before parsing extensions");
+
+        assert!(
+            error
+                .to_string()
+                .contains("record length exceeds available data")
+        );
     }
 
     #[test]
