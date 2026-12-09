@@ -46,8 +46,32 @@ fn slice_at<'a>(
 fn record_header_at(buffer: &[u8], offset: usize) -> Result<&[u8; 5]> {
     let end = checked_end(offset, 5, "ROBOT TLS record header overflow")?;
     let header = slice_at(buffer, offset, end, "ROBOT TLS record header truncated")?;
+    record_header_from_bytes(header)
+}
+
+#[cfg_attr(coverage_nightly, inline(never))]
+fn record_header_from_bytes(header: &[u8]) -> Result<&[u8; 5]> {
     <&[u8; 5]>::try_from(header).map_err(|_| crate::TlsError::ParseError {
         message: "ROBOT TLS record header has an invalid length".to_string(),
+    })
+}
+
+#[cfg_attr(coverage_nightly, inline(never))]
+fn certificate_public_key(
+    result: std::result::Result<
+        openssl::pkey::PKey<openssl::pkey::Public>,
+        openssl::error::ErrorStack,
+    >,
+) -> Result<openssl::pkey::PKey<openssl::pkey::Public>> {
+    result.map_err(|error| crate::TlsError::ParseError {
+        message: format!("ROBOT Certificate public key parse failed: {error}"),
+    })
+}
+
+#[cfg_attr(coverage_nightly, inline(never))]
+fn modulus_length(byte_count: i32) -> Result<usize> {
+    usize::try_from(byte_count).map_err(|_| crate::TlsError::ParseError {
+        message: "RSA key length does not fit in usize".to_string(),
     })
 }
 
@@ -148,17 +172,11 @@ fn rsa_key_len_from_certificate(
     let cert = X509::from_der(cert_der).map_err(|error| crate::TlsError::ParseError {
         message: format!("ROBOT Certificate DER parse failed: {error}"),
     })?;
-    let pkey = cert
-        .public_key()
-        .map_err(|error| crate::TlsError::ParseError {
-            message: format!("ROBOT Certificate public key parse failed: {error}"),
-        })?;
+    let pkey = certificate_public_key(cert.public_key())?;
     let rsa = pkey.rsa().map_err(|error| crate::TlsError::ParseError {
         message: format!("ROBOT Certificate RSA key parse failed: {error}"),
     })?;
-    usize::try_from(rsa.n().num_bytes()).map_err(|_| crate::TlsError::ParseError {
-        message: "RSA key length does not fit in usize".to_string(),
-    })
+    modulus_length(rsa.n().num_bytes())
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -277,6 +295,17 @@ mod tests {
             ),
             "{error:?}"
         );
+
+        let error =
+            record_header_from_bytes(&[0; 4]).expect_err("a non-five-byte record header must fail");
+        assert!(error.to_string().contains("invalid length"));
+
+        let error = certificate_public_key(Err(openssl::error::ErrorStack::get()))
+            .expect_err("OpenSSL public-key failures must be contextualized");
+        assert!(error.to_string().contains("public key parse failed"));
+
+        let error = modulus_length(-1).expect_err("negative RSA key lengths must fail");
+        assert!(error.to_string().contains("does not fit in usize"));
     }
 
     #[test]
