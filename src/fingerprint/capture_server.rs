@@ -383,6 +383,18 @@ mod tests {
     use super::*;
     use crate::utils::test_support::example_com_target;
 
+    const VALID_SERVER_HELLO: &[u8] = &[
+        0x16, 0x03, 0x03, 0x00, 0x2c, // TLS record header
+        0x02, 0x00, 0x00, 0x28, // ServerHello handshake header
+        0x03, 0x03, // TLS 1.2
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // random (first half)
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,    // random (second half)
+        0x00, // empty session ID
+        0x00, 0x2f, // TLS_RSA_WITH_AES_128_CBC_SHA
+        0x00, // no compression
+        0x00, 0x00, // no extensions
+    ];
+
     fn target_for_local_port(port: u16) -> Target {
         Target::with_ips(
             "localhost".to_string(),
@@ -523,6 +535,15 @@ mod tests {
     }
 
     #[test]
+    fn capture_parses_server_hello_from_local_server() {
+        let (capture, server) = capture_with_local_server(VALID_SERVER_HELLO);
+        let hello = capture.capture().expect("ServerHello should parse");
+        server.join().unwrap();
+
+        assert_eq!(hello.cipher_suite, 0x002f);
+    }
+
+    #[test]
     fn capture_rejects_oversized_tls_record_before_reading_payload() {
         let (capture, server) = capture_with_local_server(&[0x16, 0x03, 0x03, 0x40, 0x01]);
         let error = capture.capture().unwrap_err();
@@ -543,6 +564,43 @@ mod tests {
         server.await.unwrap();
 
         assert!(error.to_string().contains("TLS Alert received"));
+    }
+
+    #[tokio::test]
+    async fn capture_async_parses_server_hello_from_local_server() {
+        let (capture, server) = capture_with_local_async_server(VALID_SERVER_HELLO).await;
+        let hello = capture
+            .capture_async()
+            .await
+            .expect("ServerHello should parse");
+        server.await.unwrap();
+
+        assert_eq!(hello.cipher_suite, 0x002f);
+    }
+
+    #[tokio::test]
+    async fn capture_entry_points_reject_targets_without_resolved_addresses() {
+        let capture = ServerHelloNetworkCapture::new(Target {
+            hostname: "example.com".to_string(),
+            port: 443,
+            ip_addresses: Vec::new(),
+        });
+
+        assert!(
+            capture
+                .capture()
+                .unwrap_err()
+                .to_string()
+                .contains("No IP addresses")
+        );
+        assert!(
+            capture
+                .capture_async()
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("No IP addresses")
+        );
     }
 
     #[tokio::test]
