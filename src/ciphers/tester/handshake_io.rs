@@ -325,6 +325,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn all_ip_cipher_probe_without_addresses_is_unsupported() {
+        let target = crate::utils::network::Target {
+            hostname: "example.test".to_string(),
+            port: 443,
+            ip_addresses: Vec::new(),
+        };
+        let tester = CipherTester::new(target).with_test_all_ips(true);
+
+        assert!(
+            !tester
+                .try_cipher_handshake_all_ips(Protocol::TLS12, 0xc02f)
+                .await
+                .expect("an empty address list should have no supported cipher")
+        );
+    }
+
+    #[tokio::test]
+    async fn cipher_probe_classifies_alert_and_rejects_unexpected_records() {
+        for (response, expected) in [
+            (&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28][..], false),
+            (&[0x17, 0x03, 0x03, 0x00, 0x01, 0x00][..], true),
+        ] {
+            let addr = spawn_probe_response(response).await;
+            let target = crate::utils::network::Target::with_ips(
+                "localhost".to_string(),
+                addr.port(),
+                vec![IpAddr::from([127, 0, 0, 1])],
+            )
+            .expect("target should build");
+            let result = CipherTester::new(target)
+                .with_connect_timeout(std::time::Duration::from_secs(1))
+                .with_read_timeout(std::time::Duration::from_secs(1))
+                .try_cipher_handshake(Protocol::TLS12, 0xc02f)
+                .await;
+
+            if expected {
+                assert!(matches!(
+                    result,
+                    Err(crate::TlsError::UnexpectedResponse { .. })
+                ));
+            } else {
+                assert!(!result.expect("TLS alert should be a conclusive rejection"));
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn test_test_single_cipher_reports_server_hello_support() {
         let addr = spawn_probe_response(&[0x16, 0x03, 0x03, 0x00, 0x01, 0x02]).await;
         let target = crate::utils::network::Target::with_ips(
