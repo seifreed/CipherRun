@@ -839,6 +839,24 @@ async fn test_vuln_ssl_connection_outcome_closed_port_is_inconclusive() {
     assert_eq!(outcome, None);
 }
 
+#[tokio::test]
+async fn ssl_and_cipher_probes_reject_targets_without_addresses() {
+    let target = Target {
+        hostname: "example.test".to_string(),
+        port: 443,
+        ip_addresses: Vec::new(),
+    };
+
+    assert!(matches!(
+        try_vuln_ssl_connection(&target, VulnSslConfig::with_ciphers("AES128-SHA")).await,
+        Err(TlsError::NoSocketAddresses)
+    ));
+    assert!(matches!(
+        test_cipher_support_outcome(&target, "AES128-SHA", false, 1).await,
+        Err(TlsError::NoSocketAddresses)
+    ));
+}
+
 #[test]
 fn vuln_ssl_setup_failure_is_inconclusive() {
     let error = openssl::ssl::HandshakeError::<std::net::TcpStream>::SetupFailure(
