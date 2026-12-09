@@ -172,11 +172,15 @@ enum GroupProbeOutcome {
 
 #[cfg_attr(coverage_nightly, inline(never))]
 fn group_probe_task_outcome(
-    result: std::result::Result<GroupProbeOutcome, tokio::task::JoinError>,
+    result: std::result::Result<
+        std::result::Result<GroupProbeOutcome, GroupProbeOutcome>,
+        tokio::task::JoinError,
+    >,
     group: &str,
 ) -> GroupProbeOutcome {
     match result {
-        Ok(outcome) => outcome,
+        Ok(Ok(outcome)) => outcome,
+        Ok(Err(outcome)) => outcome,
         Err(error) => {
             let error_code = if error.is_panic() {
                 "panic"
@@ -217,6 +221,16 @@ fn configure_group_builder(
         .set_cipher_list(cipher_list)
         .map_err(|_| GroupProbeOutcome::Inconclusive)?;
     Ok(())
+}
+
+fn inconclusive_on_ssl_setup_failure<T>(
+    result: std::result::Result<T, openssl::error::ErrorStack>,
+) -> std::result::Result<T, GroupProbeOutcome> {
+    result.map_err(|_| GroupProbeOutcome::Inconclusive)
+}
+
+fn group_connector_builder() -> std::result::Result<SslConnectorBuilder, GroupProbeOutcome> {
+    inconclusive_on_ssl_setup_failure(SslConnector::builder(SslMethod::tls()))
 }
 
 pub struct GroupTester {
@@ -301,6 +315,21 @@ impl GroupTester {
     /// Probe whether the server supports a single key exchange group by offering
     /// only that group (and group-using ciphers) in a handshake.
     async fn probe_group(&self, openssl_name: &str) -> GroupProbeOutcome {
+        self.probe_group_with_stream_converter(
+            openssl_name,
+            crate::utils::network::into_blocking_std_stream,
+        )
+        .await
+    }
+
+    async fn probe_group_with_stream_converter<F>(
+        &self,
+        openssl_name: &str,
+        convert_stream: F,
+    ) -> GroupProbeOutcome
+    where
+        F: Fn(tokio::net::TcpStream, Duration) -> Result<std::net::TcpStream> + Copy,
+    {
         let addrs = self.target.socket_addrs();
         if addrs.is_empty() {
             return GroupProbeOutcome::Inconclusive;
@@ -344,10 +373,7 @@ impl GroupTester {
                 }
             };
 
-            let std_stream = match crate::utils::network::into_blocking_std_stream(
-                stream,
-                PROBE_HANDSHAKE_TIMEOUT,
-            ) {
+            let std_stream = match convert_stream(stream, PROBE_HANDSHAKE_TIMEOUT) {
                 Ok(stream) => stream,
                 Err(_) => continue,
             };
@@ -358,41 +384,38 @@ impl GroupTester {
             );
             let group_name = openssl_name.clone();
             let openssl_name = group_name.clone();
-            let task_result = crate::utils::task::spawn_blocking_with_current_span(move || {
-                let mut builder = match SslConnector::builder(SslMethod::tls()) {
-                    Ok(builder) => builder,
-                    Err(_) => return GroupProbeOutcome::Inconclusive,
-                };
-                builder.set_verify(SslVerifyMode::NONE);
+            let task_result = crate::utils::task::spawn_blocking_with_current_span(
+                move || -> std::result::Result<GroupProbeOutcome, GroupProbeOutcome> {
+                    let mut builder = group_connector_builder()?;
+                    builder.set_verify(SslVerifyMode::NONE);
 
-                // If the local OpenSSL cannot offer this group (e.g. a post-quantum group
-                // on an older build), the server's support cannot be determined — report
-                // it as unprobeable rather than falsely claiming it is unsupported.
-                if let Err(outcome) =
-                    configure_group_builder(&mut builder, &openssl_name, GROUP_KX_CIPHER_LIST)
-                {
-                    return outcome;
-                }
-
-                let connector = builder.build();
-                let configured = match connector.configure() {
-                    Ok(configured) => configured,
-                    Err(_) => return GroupProbeOutcome::Inconclusive,
-                };
-                match configured
-                    .use_server_name_indication(use_sni)
-                    .connect(&hostname, std_stream)
-                {
-                    Ok(_) => GroupProbeOutcome::Supported,
-                    Err(error) => {
-                        if is_operational_tls_error(&error.to_string()) {
-                            GroupProbeOutcome::Inconclusive
-                        } else {
-                            GroupProbeOutcome::NotSupported
-                        }
+                    // If the local OpenSSL cannot offer this group (e.g. a post-quantum group
+                    // on an older build), the server's support cannot be determined — report
+                    // it as unprobeable rather than falsely claiming it is unsupported.
+                    if let Err(outcome) =
+                        configure_group_builder(&mut builder, &openssl_name, GROUP_KX_CIPHER_LIST)
+                    {
+                        return Err(outcome);
                     }
-                }
-            })
+
+                    let connector = builder.build();
+                    let configured = inconclusive_on_ssl_setup_failure(connector.configure())?;
+                    let outcome = match configured
+                        .use_server_name_indication(use_sni)
+                        .connect(&hostname, std_stream)
+                    {
+                        Ok(_) => GroupProbeOutcome::Supported,
+                        Err(error) => {
+                            if is_operational_tls_error(&error.to_string()) {
+                                GroupProbeOutcome::Inconclusive
+                            } else {
+                                GroupProbeOutcome::NotSupported
+                            }
+                        }
+                    };
+                    Ok(outcome)
+                },
+            )
             .await;
             let outcome = group_probe_task_outcome(task_result, &group_name);
 
@@ -492,26 +515,28 @@ mod tests {
             .without_time()
             .with_writer(CapturedLogs(output.clone()))
             .finish();
-        let task = tokio::spawn(async { GroupProbeOutcome::Supported });
+        let task = tokio::spawn(async { Ok::<_, GroupProbeOutcome>(GroupProbeOutcome::Supported) });
         task.abort();
         let cancelled = task.await;
         let panicked = tokio::spawn(async {
             panic!("controlled group probe task panic");
             #[allow(unreachable_code)]
-            GroupProbeOutcome::Supported
+            Ok::<_, GroupProbeOutcome>(GroupProbeOutcome::Supported)
         })
         .await;
 
-        let (successful_outcome, cancelled_outcome, panicked_outcome) =
+        let (successful_outcome, setup_error_outcome, cancelled_outcome, panicked_outcome) =
             tracing::subscriber::with_default(subscriber, || {
                 (
-                    group_probe_task_outcome(Ok(GroupProbeOutcome::Supported), "P-521"),
+                    group_probe_task_outcome(Ok(Ok(GroupProbeOutcome::Supported)), "P-521"),
+                    group_probe_task_outcome(Ok(Err(GroupProbeOutcome::Inconclusive)), "P-384"),
                     group_probe_task_outcome(cancelled, "P-256"),
                     group_probe_task_outcome(panicked, "P-384"),
                 )
             });
 
         assert_eq!(successful_outcome, GroupProbeOutcome::Supported);
+        assert_eq!(setup_error_outcome, GroupProbeOutcome::Inconclusive);
         assert_eq!(cancelled_outcome, GroupProbeOutcome::Inconclusive);
         assert_eq!(panicked_outcome, GroupProbeOutcome::Inconclusive);
         let logs = String::from_utf8(output.lock().unwrap().clone()).unwrap();
@@ -555,6 +580,39 @@ mod tests {
             GroupTester::new(target).probe_group("P-256").await,
             GroupProbeOutcome::Inconclusive
         );
+    }
+
+    #[tokio::test]
+    async fn group_probe_skips_addresses_when_blocking_stream_conversion_fails() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("loopback listener should bind");
+        let address = listener
+            .local_addr()
+            .expect("listener address should exist");
+        let server = tokio::spawn(async move {
+            listener
+                .accept()
+                .await
+                .expect("group probe should connect before conversion");
+        });
+        let target = Target::with_ips(
+            "example.com".to_string(),
+            address.port(),
+            vec![address.ip()],
+        )
+        .expect("loopback target should be valid");
+
+        let outcome = GroupTester::new(target)
+            .probe_group_with_stream_converter("P-256", |_, _| {
+                Err(crate::TlsError::Other(
+                    "test conversion failure".to_string(),
+                ))
+            })
+            .await;
+        server.await.expect("loopback server should finish");
+
+        assert_eq!(outcome, GroupProbeOutcome::Inconclusive);
     }
 
     #[tokio::test]
@@ -715,6 +773,14 @@ mod tests {
             .expect_err("an unsupported cipher list should fail configuration");
 
         assert_eq!(outcome, GroupProbeOutcome::Inconclusive);
+    }
+
+    #[test]
+    fn openssl_setup_errors_are_inconclusive() {
+        let outcome =
+            inconclusive_on_ssl_setup_failure::<()>(Err(openssl::error::ErrorStack::get()));
+
+        assert_eq!(outcome, Err(GroupProbeOutcome::Inconclusive));
     }
 
     #[tokio::test]
