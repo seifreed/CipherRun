@@ -481,3 +481,18 @@ mod tests {
         assert!(ordered[1].ip().is_ipv6());
     }
 }
+
+#[cfg_attr(coverage_nightly, coverage(off))]
+#[cfg(all(test, coverage_nightly))]
+mod production_coverage_tests {
+    use super::{Duration, validate_revocation_http_url};
+
+    #[tokio::test]
+    async fn default_resolver_handles_public_ip_literals_without_external_dns() {
+        let validated = validate_revocation_http_url("http://8.8.8.8/crl", Duration::from_secs(1))
+            .await
+            .expect("a public IP literal should resolve without external DNS");
+
+        assert_eq!(validated.url.as_str(), "http://8.8.8.8/crl");
+    }
+}
