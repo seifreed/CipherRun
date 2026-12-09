@@ -124,6 +124,44 @@ pub struct RevocationChecker {
     pub(crate) phone_out_enabled: bool,
 }
 
+#[async_trait::async_trait]
+trait RevocationMethodChecks: Sync {
+    async fn check_ocsp(
+        &self,
+        cert: &CertificateInfo,
+        issuer: Option<&CertificateInfo>,
+        url: &str,
+    ) -> Result<RevocationStatus>;
+
+    async fn check_crl(
+        &self,
+        cert: &CertificateInfo,
+        issuer: Option<&CertificateInfo>,
+        url: &str,
+    ) -> Result<RevocationStatus>;
+}
+
+#[async_trait::async_trait]
+impl RevocationMethodChecks for RevocationChecker {
+    async fn check_ocsp(
+        &self,
+        cert: &CertificateInfo,
+        issuer: Option<&CertificateInfo>,
+        url: &str,
+    ) -> Result<RevocationStatus> {
+        RevocationChecker::check_ocsp(self, cert, issuer, url).await
+    }
+
+    async fn check_crl(
+        &self,
+        cert: &CertificateInfo,
+        issuer: Option<&CertificateInfo>,
+        url: &str,
+    ) -> Result<RevocationStatus> {
+        RevocationChecker::check_crl(self, cert, issuer, url).await
+    }
+}
+
 impl RevocationChecker {
     /// Create new revocation checker
     pub fn new(phone_out_enabled: bool) -> Self {
@@ -144,6 +182,15 @@ impl RevocationChecker {
         cert: &CertificateInfo,
         issuer: Option<&CertificateInfo>,
     ) -> Result<RevocationResult> {
+        self.check_revocation_status_with(cert, issuer, self).await
+    }
+
+    async fn check_revocation_status_with(
+        &self,
+        cert: &CertificateInfo,
+        issuer: Option<&CertificateInfo>,
+        methods: &impl RevocationMethodChecks,
+    ) -> Result<RevocationResult> {
         // If phone-out is disabled, skip actual checks
         if !self.phone_out_enabled {
             return Ok(RevocationResult {
@@ -162,7 +209,7 @@ impl RevocationChecker {
 
         // Try OCSP first (faster and preferred)
         if let Some(ocsp_url) = self.extract_ocsp_url(cert)? {
-            match self.check_ocsp(cert, issuer, &ocsp_url).await {
+            match methods.check_ocsp(cert, issuer, &ocsp_url).await {
                 Ok(status) => {
                     return Ok(RevocationResult {
                         status,
@@ -184,7 +231,7 @@ impl RevocationChecker {
         // Fallback to CRL if OCSP fails
         if let Some(crl_url) = self.extract_crl_url(cert)? {
             let started = std::time::Instant::now();
-            match self.check_crl(cert, issuer, &crl_url).await {
+            match methods.check_crl(cert, issuer, &crl_url).await {
                 Ok(status) => {
                     return Ok(RevocationResult {
                         status,
@@ -435,14 +482,13 @@ mod tests {
         assert_eq!(result.method, RevocationMethod::None);
     }
 
-    #[tokio::test]
-    async fn ocsp_loopback_aia_is_rejected_and_reported_without_network_access() {
-        let uri = b"http://127.0.0.1/ocsp";
+    fn certificate_with_revocation_endpoints() -> CertificateInfo {
+        let ocsp_uri = b"http://127.0.0.1/ocsp";
         let mut access_description = vec![
             0x06, 0x08, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x30, 0x01, 0x86,
         ];
-        access_description.push(uri.len() as u8);
-        access_description.extend_from_slice(uri);
+        access_description.push(ocsp_uri.len() as u8);
+        access_description.extend_from_slice(ocsp_uri);
         let mut access_sequence = vec![0x30, access_description.len() as u8];
         access_sequence.extend_from_slice(&access_description);
         let mut aia = vec![0x30, access_sequence.len() as u8];
@@ -459,10 +505,109 @@ mod tests {
         point.extend_from_slice(&distribution_point);
         let mut crl_points = vec![0x30, point.len() as u8];
         crl_points.extend_from_slice(&point);
-        let cert = cert_with_raw_extensions_der(&[
+
+        cert_with_raw_extensions_der(&[
             ("1.3.6.1.5.5.7.1.1", aia.as_slice()),
             ("2.5.29.31", crl_points.as_slice()),
-        ]);
+        ])
+    }
+
+    struct TestRevocationMethodChecks {
+        ocsp_result: Option<RevocationStatus>,
+        crl_result: RevocationStatus,
+        ocsp_calls: std::sync::atomic::AtomicUsize,
+        crl_calls: std::sync::atomic::AtomicUsize,
+    }
+
+    impl TestRevocationMethodChecks {
+        fn new(ocsp_result: Option<RevocationStatus>, crl_result: RevocationStatus) -> Self {
+            Self {
+                ocsp_result,
+                crl_result,
+                ocsp_calls: std::sync::atomic::AtomicUsize::new(0),
+                crl_calls: std::sync::atomic::AtomicUsize::new(0),
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl RevocationMethodChecks for TestRevocationMethodChecks {
+        async fn check_ocsp(
+            &self,
+            _cert: &CertificateInfo,
+            _issuer: Option<&CertificateInfo>,
+            _url: &str,
+        ) -> Result<RevocationStatus> {
+            self.ocsp_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.ocsp_result
+                .ok_or_else(|| crate::error::TlsError::Other("fixture OCSP failure".to_string()))
+        }
+
+        async fn check_crl(
+            &self,
+            _cert: &CertificateInfo,
+            _issuer: Option<&CertificateInfo>,
+            _url: &str,
+        ) -> Result<RevocationStatus> {
+            self.crl_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(self.crl_result)
+        }
+    }
+
+    #[tokio::test]
+    async fn successful_ocsp_result_is_returned_without_crl_fallback() {
+        let checker = RevocationChecker::new(true);
+        let cert = certificate_with_revocation_endpoints();
+        let methods = TestRevocationMethodChecks::new(
+            Some(RevocationStatus::Good),
+            RevocationStatus::Revoked,
+        );
+
+        let result = checker
+            .check_revocation_status_with(&cert, None, &methods)
+            .await
+            .expect("a successful OCSP result should be returned");
+
+        assert_eq!(result.status, RevocationStatus::Good);
+        assert_eq!(result.method, RevocationMethod::OCSP);
+        assert_eq!(
+            methods.ocsp_calls.load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+        assert_eq!(
+            methods.crl_calls.load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn successful_crl_result_is_returned_after_ocsp_failure() {
+        let checker = RevocationChecker::new(true);
+        let cert = certificate_with_revocation_endpoints();
+        let methods = TestRevocationMethodChecks::new(None, RevocationStatus::Revoked);
+
+        let result = checker
+            .check_revocation_status_with(&cert, None, &methods)
+            .await
+            .expect("a successful CRL fallback should be returned");
+
+        assert_eq!(result.status, RevocationStatus::Revoked);
+        assert_eq!(result.method, RevocationMethod::CRL);
+        assert_eq!(
+            methods.ocsp_calls.load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+        assert_eq!(
+            methods.crl_calls.load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn ocsp_loopback_aia_is_rejected_and_reported_without_network_access() {
+        let cert = certificate_with_revocation_endpoints();
 
         let result = RevocationChecker::new(true)
             .check_revocation_status(&cert, None)
