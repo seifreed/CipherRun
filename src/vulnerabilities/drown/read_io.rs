@@ -16,16 +16,16 @@ pub(super) async fn read_complete_sslv2_record<R: AsyncRead + Unpin>(
 ) -> std::io::Result<usize> {
     let mut total = 0;
     while total < buffer.len() {
-        let bytes_read =
-            match timeout(Duration::from_secs(3), stream.read(&mut buffer[total..])).await {
-                Ok(Ok(0)) => break,
-                Ok(Ok(n)) => n,
-                Ok(Err(err)) if total == 0 && is_empty_read_timeout(err.kind()) => return Ok(0),
-                Ok(Err(err)) if total > 0 && is_partial_read_end(err.kind()) => break,
-                Ok(Err(err)) => return Err(err),
-                Err(_) if total > 0 => break,
-                Err(_) => return Ok(0),
-            };
+        let read_result = timeout(Duration::from_secs(3), stream.read(&mut buffer[total..])).await;
+        let bytes_read = match read_result {
+            Ok(Ok(0)) => break,
+            Ok(Ok(n)) => n,
+            Ok(Err(err)) if total == 0 && is_empty_read_timeout(err.kind()) => return Ok(0),
+            Ok(Err(err)) if total > 0 && is_partial_read_end(err.kind()) => break,
+            Ok(Err(err)) => return Err(err),
+            Err(_) if total > 0 => break,
+            Err(_) => return Ok(0),
+        };
 
         total += bytes_read;
         if total >= 2 {
