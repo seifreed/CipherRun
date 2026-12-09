@@ -113,11 +113,8 @@ impl ClientHelloCapture {
         }
 
         let record_len = Self::read_u16_at(data, 3, "TLS record length")? as usize;
-        let record_end = TLS_RECORD_HEADER_SIZE
-            .checked_add(record_len)
-            .ok_or_else(|| TlsError::ParseError {
-                message: "TLS record length overflow".to_string(),
-            })?;
+        // The record length is a 16-bit wire value, so this offset addition cannot overflow.
+        let record_end = TLS_RECORD_HEADER_SIZE + record_len;
         if record_end > data.len() {
             return Err(TlsError::ParseError {
                 message: "TLS record length exceeds available data".to_string(),
@@ -144,12 +141,8 @@ impl ClientHelloCapture {
         }
 
         let handshake_len = Self::read_u24_at(data, cursor, "Handshake length")?;
-        let handshake_end = cursor
-            .checked_add(3)
-            .and_then(|body_start| body_start.checked_add(handshake_len))
-            .ok_or_else(|| TlsError::ParseError {
-                message: "Handshake length overflow".to_string(),
-            })?;
+        // The 24-bit handshake length plus a valid slice offset fits in `usize` on 32-bit targets.
+        let handshake_end = cursor + 3 + handshake_len;
         if handshake_end > record_end {
             return Err(TlsError::ParseError {
                 message: "Handshake length exceeds record length".to_string(),
@@ -287,12 +280,7 @@ impl ClientHelloCapture {
             let extensions_len = Self::read_u16_at(data, cursor, "Extensions length")? as usize;
             cursor += 2;
 
-            let extensions_end =
-                cursor
-                    .checked_add(extensions_len)
-                    .ok_or_else(|| TlsError::ParseError {
-                        message: "Extensions length overflow".to_string(),
-                    })?;
+            let extensions_end = cursor + extensions_len;
             if data.len() < extensions_end {
                 return Err(TlsError::ParseError {
                     message: "Data too short for extensions".to_string(),
@@ -387,11 +375,7 @@ impl ClientHelloCapture {
     fn parse_supported_groups(data: &[u8]) -> Result<Vec<u16>> {
         let list_len = Self::read_u16_at(data, 0, "Supported groups length")? as usize;
 
-        let list_end = 2usize
-            .checked_add(list_len)
-            .ok_or_else(|| TlsError::ParseError {
-                message: "Supported groups length overflow".to_string(),
-            })?;
+        let list_end = 2 + list_len;
         if !list_len.is_multiple_of(2) || list_end != data.len() {
             return Err(TlsError::ParseError {
                 message: "Invalid supported groups length".to_string(),
@@ -428,11 +412,7 @@ impl ClientHelloCapture {
         }
 
         let list_len = Self::read_u8_at(data, 0, "EC point formats length")? as usize;
-        let list_end = 1usize
-            .checked_add(list_len)
-            .ok_or_else(|| TlsError::ParseError {
-                message: "EC point formats length overflow".to_string(),
-            })?;
+        let list_end = 1 + list_len;
         if list_end != data.len() {
             return Err(TlsError::ParseError {
                 message: "Invalid EC point formats length".to_string(),
