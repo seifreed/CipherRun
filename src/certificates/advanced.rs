@@ -241,9 +241,9 @@ fn parse_handshake_messages(input: &[u8]) -> Result<Vec<&[u8]>> {
     while cursor + 5 <= input.len() && input[cursor] == 22 {
         let record_length = usize::from(u16::from_be_bytes([input[cursor + 3], input[cursor + 4]]));
         let record_start = cursor + 5;
-        let record_end = record_start
-            .checked_add(record_length)
-            .ok_or_else(|| delegated_credential_parse_error("TLS record length overflows"))?;
+        // Wire lengths are at most 16 and 24 bits, so adding them to a valid slice offset cannot
+        // overflow even on 32-bit targets.
+        let record_end = record_start + record_length;
         if record_end > input.len() {
             return Err(delegated_credential_parse_error("TLS record is truncated"));
         }
@@ -265,9 +265,7 @@ fn parse_handshake_messages(input: &[u8]) -> Result<Vec<&[u8]>> {
             | (usize::from(input[cursor + 2]) << 8)
             | usize::from(input[cursor + 3]);
         let body_start = cursor + 4;
-        let body_end = body_start
-            .checked_add(body_length)
-            .ok_or_else(|| delegated_credential_parse_error("TLS handshake length overflows"))?;
+        let body_end = body_start + body_length;
         if body_end > input.len() {
             return Err(delegated_credential_parse_error(
                 "TLS handshake message is truncated",
