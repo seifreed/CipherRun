@@ -487,6 +487,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_scsv_all_ips_logs_server_that_accepts_downgrade() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let addr = listener.local_addr().expect("local addr should exist");
+        let server = tokio::spawn(async move {
+            for response in [
+                [0x16, 0x03, 0x03, 0x00, 0x01, 0x02].as_slice(),
+                [0x17, 0x03, 0x03, 0x00, 0x01, 0x00].as_slice(),
+            ] {
+                let (mut socket, _) = listener.accept().await.expect("accept should succeed");
+                FallbackScsvTester::read_tls_record(&mut socket)
+                    .await
+                    .expect("ClientHello should be readable")
+                    .expect("ClientHello should be complete");
+                socket
+                    .write_all(response)
+                    .await
+                    .expect("fixture response should be sent");
+            }
+        });
+        let target = crate::utils::network::Target::with_ips(
+            "example.com".to_string(),
+            addr.port(),
+            vec![addr.ip()],
+        )
+        .expect("test target should be valid");
+        let output = Output(Arc::new(Mutex::new(Vec::new())));
+
+        let result = FallbackScsvTester::new(&target)
+            .test_scsv_all_ips(0x0301)
+            .with_subscriber(tracing::Dispatch::new(test_subscriber(output.clone())))
+            .await
+            .expect("accepted downgrade should return a vulnerability result");
+        server.await.expect("fixture task should complete");
+
+        assert!(result.vulnerable);
+        assert!(result.accepts_downgrade);
+        assert!(!result.inconclusive);
+        assert!(recorded_events(&output).iter().any(|event| {
+            event["fields"]["event_name"] == "tls_fallback_scsv.ip.completed"
+                && event["fields"]["outcome"] == "vulnerable"
+        }));
+    }
+
+    #[tokio::test]
     async fn test_scsv_on_ip_empty_probe_response_is_inconclusive() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
