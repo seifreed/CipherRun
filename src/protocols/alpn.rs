@@ -460,6 +460,31 @@ mod tests {
         server.await.expect("HTTP fixture should stop");
     }
 
+    #[tokio::test]
+    async fn http3_probe_reports_closed_loopback_port_as_inconclusive() {
+        let socket = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("UDP socket should bind");
+        let port = socket
+            .local_addr()
+            .expect("socket should have an address")
+            .port();
+        drop(socket);
+        let target = Target::with_ips(
+            "example.test".to_string(),
+            port,
+            vec!["127.0.0.1".parse().expect("loopback IP should parse")],
+        )
+        .expect("loopback target should build");
+
+        let outcome = AlpnTester::new(target)
+            .test_http3()
+            .await
+            .expect("a refused HTTP/3 connection should be inconclusive");
+
+        assert_eq!(outcome, AlpnProbeOutcome::Inconclusive);
+    }
+
     #[test]
     fn test_alpn_tester_creation() {
         let target = Target::with_ips(
