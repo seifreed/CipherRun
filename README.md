@@ -607,6 +607,8 @@ At the current coverage worktree, the full all-workspace/all-features/all-target
 
 A follow-up full workspace run passes with 4,990 main-crate tests and 11 ignored, measuring 96.613834% line coverage (56,750/58,739; 1,989 uncovered lines). The NPN parser now reads fixed offsets only after its minimum-length guard and has a test for a declared record larger than the received bytes; `src/protocols/npn/server_hello.rs` measures 119/119 lines (100%). The report is retained locally at `/tmp/cipherrun-cov-after-npn-fixed-offsets.json`.
 
+The next all-workspace/all-features/all-targets run passes with 4,990 main-crate tests and 11 ignored, measuring 96.618826% line coverage (56,751/58,737; 1,986 uncovered lines). `ScanComparison` JSON formatting remains covered by its success-path test; its former serialization-error mapping was removed because every field uses built-in JSON-serializable values, so this serializer cannot return a data-dependent error. The report is retained locally at `/tmp/cipherrun-cov-after-json-infallible.json`.
+
 The multi-IP feature-detection test now makes one address fail and a later address return a valid TLS ServerHello, verifying that probing continues and detects secure renegotiation. The full workspace run above includes this test.
 
 Linux CI run 46870821725 measured 92.902523% workspace line coverage (119,468/128,595), providing evidence for raising the gate to 92.90%; that run itself enforced the prior 92.83% threshold. A local full-workspace run with the PostgreSQL fixture and Winshock loopback handshake test measured 92.928060% (119,525/128,621).

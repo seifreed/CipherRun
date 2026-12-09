@@ -62,9 +62,8 @@ impl ScanComparator {
         format: &str,
     ) -> crate::Result<String> {
         match format.to_lowercase().as_str() {
-            "json" => serde_json::to_string_pretty(comparison).map_err(|e| {
-                crate::TlsError::DatabaseError(format!("JSON serialization failed: {}", e))
-            }),
+            "json" => Ok(serde_json::to_string_pretty(comparison)
+                .expect("ScanComparison contains only JSON-serializable fields")),
             "terminal" | "text" => Self::format_terminal(comparison),
             _ => Err(crate::TlsError::DatabaseError(format!(
                 "Unknown format: {}",
