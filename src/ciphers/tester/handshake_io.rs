@@ -355,9 +355,10 @@ mod tests {
             )
             .expect("target should build");
             let result = CipherTester::new(target)
+                .with_test_all_ips(true)
                 .with_connect_timeout(std::time::Duration::from_secs(1))
                 .with_read_timeout(std::time::Duration::from_secs(1))
-                .try_cipher_handshake(Protocol::TLS12, 0xc02f)
+                .try_cipher_handshake_all_ips(Protocol::TLS12, 0xc02f)
                 .await;
 
             if expected {
