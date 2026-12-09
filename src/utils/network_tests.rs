@@ -1,5 +1,38 @@
 use super::*;
 
+#[tokio::test]
+async fn blocking_tls_stream_sets_socket_mode_and_timeouts() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("test listener should bind");
+    let addr = listener
+        .local_addr()
+        .expect("listener address should exist");
+    let client = TcpStream::connect(addr)
+        .await
+        .expect("test client should connect");
+    let (_server, _) = listener
+        .accept()
+        .await
+        .expect("test connection should accept");
+
+    let stream = into_blocking_std_stream(client, Duration::from_secs(2))
+        .expect("Tokio stream should become a configured blocking stream");
+
+    assert_eq!(
+        stream
+            .read_timeout()
+            .expect("read timeout should be readable"),
+        Some(Duration::from_secs(2))
+    );
+    assert_eq!(
+        stream
+            .write_timeout()
+            .expect("write timeout should be readable"),
+        Some(Duration::from_secs(2))
+    );
+}
+
 #[test]
 fn fallback_dns_resolver_builds_without_system_configuration() {
     build_fallback_resolver().expect("fallback DNS resolver should build");

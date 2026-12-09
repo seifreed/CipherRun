@@ -418,6 +418,7 @@ async fn connect_once(
 /// OpenSSL handshakes in this codebase run on blocking sockets. Without explicit
 /// read/write timeouts, some negative-handshake paths can wait indefinitely for
 /// peer data and stall tests or scans.
+#[cfg_attr(coverage_nightly, inline(never))]
 pub fn into_blocking_std_stream(
     stream: TcpStream,
     socket_timeout: Duration,
