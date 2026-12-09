@@ -1328,6 +1328,13 @@ mod tests {
     }
 
     #[test]
+    fn handshake_parser_accepts_tls_record_framing() {
+        let input = [22, 3, 3, 0, 4, 1, 0, 0, 0];
+
+        assert_eq!(parse_handshake_messages(&input).unwrap(), [&input[5..]]);
+    }
+
+    #[test]
     fn certificate_message_parser_rejects_malformed_entry_lengths() {
         let inputs = [
             (vec![12, 0, 0, 0], "expected a TLS Certificate"),
