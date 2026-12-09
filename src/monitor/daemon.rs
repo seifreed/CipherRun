@@ -1195,6 +1195,7 @@ mod tests {
                 .await
                 .expect("daemon should reach its started event");
         }
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
         daemon.stop();
         tokio::time::timeout(std::time::Duration::from_secs(1), start_task)
             .await
