@@ -639,6 +639,46 @@ mod coverage_tests {
     }
 
     #[tokio::test]
+    async fn dashboard_rating_timeseries_propagates_invalid_scores() {
+        let pool = sqlx::SqlitePool::connect("sqlite::memory:")
+            .await
+            .expect("in-memory SQLite should connect");
+        let database = Arc::new(CipherRunDatabase::from_pool(DatabasePool::Sqlite(pool)));
+        let generator = DashboardGenerator::new(database);
+        let mut scan = ScanRecord::new("example.com".to_string(), 443);
+        scan.overall_score = Some(101);
+
+        let error = generator
+            .generate_rating_timeseries(&[&scan])
+            .await
+            .expect_err("invalid historical scores should fail the rating timeseries");
+
+        assert!(error.to_string().contains("overall_score"));
+    }
+
+    #[tokio::test]
+    async fn dashboard_top_issues_propagates_vulnerability_query_failures() {
+        let pool = sqlx::SqlitePool::connect("sqlite::memory:")
+            .await
+            .expect("in-memory SQLite should connect");
+        let database = Arc::new(CipherRunDatabase::from_pool(DatabasePool::Sqlite(pool)));
+        let generator = DashboardGenerator::new(database);
+        let mut scan = ScanRecord::new("example.com".to_string(), 443);
+        scan.scan_id = Some(1);
+
+        let error = generator
+            .generate_top_issues(&[&scan])
+            .await
+            .expect_err("missing vulnerability storage should fail issue generation");
+
+        assert!(
+            error
+                .to_string()
+                .contains("Failed to fetch vulnerabilities")
+        );
+    }
+
+    #[tokio::test]
     async fn dashboard_detail_queries_preserve_sqlite_errors() {
         let directory = tempfile::tempdir().expect("temporary database directory should exist");
         let database = CipherRunDatabase::new(&crate::db::DatabaseConfig::sqlite(

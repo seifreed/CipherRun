@@ -617,6 +617,8 @@ A subsequent full run passes with 4,993 main-crate tests and 11 ignored, measuri
 
 The next all-workspace/all-features/all-targets run passes with 4,994 main-crate tests and 11 ignored, measuring 96.691696% line coverage (56,788/58,731; 1,943 uncovered lines). Certificate inventory coverage reaches 340/340 lines (100%): the PostgreSQL fixture now exercises count, listing, and detail query failures, and deterministic checks cover negative counts and out-of-range pagination conversions. The report is retained locally at `/tmp/cipherrun-cov-after-inventory-postgres-errors.json`.
 
+A subsequent full run passes with 4,996 main-crate tests and 11 ignored, measuring 96.689993% line coverage (56,787/58,731; 1,944 uncovered lines; a one-line variation from the prior run). Dashboard tests exercise invalid historical scores through rating-timeseries generation and propagate a missing-vulnerability-table error through top-issue generation. LLVM reports both new error regions as covered, while the file's line summary remains 307/312 because those regions map to source lines already executed. The report is retained locally at `/tmp/cipherrun-cov-after-dashboard-errors.json`.
+
 The multi-IP feature-detection test now makes one address fail and a later address return a valid TLS ServerHello, verifying that probing continues and detects secure renegotiation. The full workspace run above includes this test.
 
 Linux CI run 46870821725 measured 92.902523% workspace line coverage (119,468/128,595), providing evidence for raising the gate to 92.90%; that run itself enforced the prior 92.83% threshold. A local full-workspace run with the PostgreSQL fixture and Winshock loopback handshake test measured 92.928060% (119,525/128,621).
