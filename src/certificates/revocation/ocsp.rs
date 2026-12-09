@@ -35,12 +35,51 @@ fn is_http_ocsp_url(uri: &str) -> bool {
     })
 }
 
+fn map_openssl_error<T>(
+    operation: &str,
+    result: std::result::Result<T, openssl::error::ErrorStack>,
+) -> Result<T> {
+    result.map_err(|error| crate::error::TlsError::Other(format!("{operation}: {error}")))
+}
+
+fn map_openssl_parse_error<T>(
+    context: &str,
+    result: std::result::Result<T, openssl::error::ErrorStack>,
+) -> Result<T> {
+    result.map_err(|error| crate::error::TlsError::ParseError {
+        message: format!("Failed to parse {context} DER: {error}"),
+    })
+}
+
+fn classify_ocsp_cert_status(status: openssl::ocsp::OcspCertStatus) -> RevocationStatus {
+    match status {
+        openssl::ocsp::OcspCertStatus::GOOD => {
+            #[rustfmt::skip]
+            tracing::debug!(event_name = "certificate.revocation.ocsp.completed", outcome = "good", "OCSP revocation check completed");
+            RevocationStatus::Good
+        }
+        openssl::ocsp::OcspCertStatus::REVOKED => {
+            #[rustfmt::skip]
+            tracing::warn!(event_name = "certificate.revocation.ocsp.revoked", "OCSP reports certificate revoked");
+            RevocationStatus::Revoked
+        }
+        openssl::ocsp::OcspCertStatus::UNKNOWN => {
+            #[rustfmt::skip]
+            tracing::debug!(event_name = "certificate.revocation.ocsp.completed", outcome = "unknown", "OCSP revocation check completed");
+            RevocationStatus::Unknown
+        }
+        _ => {
+            #[rustfmt::skip]
+            tracing::warn!(event_name = "certificate.revocation.ocsp.unexpected_status", error_type = "unexpected_status", "OCSP responder returned an unexpected status");
+            RevocationStatus::Error
+        }
+    }
+}
+
 #[cfg_attr(coverage_nightly, inline(never))]
 fn openssl_x509_from_der_exact(der: &[u8], context: &str) -> Result<X509> {
     parse_x509_der_exact(der, context)?;
-    X509::from_der(der).map_err(|e| crate::error::TlsError::ParseError {
-        message: format!("Failed to parse {context} DER: {e}"),
-    })
+    map_openssl_parse_error(context, X509::from_der(der))
 }
 
 impl RevocationChecker {
@@ -200,24 +239,22 @@ impl RevocationChecker {
 
         // Create OCSP certificate ID
         // This combines the certificate serial number with hashes of the issuer's name and public key
-        let cert_id = OcspCertId::from_cert(MessageDigest::sha1(), &cert_x509, &issuer_x509)
-            .map_err(|e| {
-                crate::error::TlsError::Other(format!("Failed to create OCSP CertId: {}", e))
-            })?;
+        let cert_id = map_openssl_error(
+            "Failed to create OCSP CertId",
+            OcspCertId::from_cert(MessageDigest::sha1(), &cert_x509, &issuer_x509),
+        )?;
 
         // Build OCSP request
-        let mut ocsp_req = OcspRequest::new().map_err(|e| {
-            crate::error::TlsError::Other(format!("Failed to create OCSP request: {}", e))
-        })?;
+        let mut ocsp_req = map_openssl_error("Failed to create OCSP request", OcspRequest::new())?;
 
-        ocsp_req.add_id(cert_id).map_err(|e| {
-            crate::error::TlsError::Other(format!("Failed to add CertId to OCSP request: {}", e))
-        })?;
+        map_openssl_error(
+            "Failed to add CertId to OCSP request",
+            ocsp_req.add_id(cert_id),
+        )?;
 
         // Note: Nonce is not added because some OCSP responders don't support it
-        let request_der = ocsp_req.to_der().map_err(|e| {
-            crate::error::TlsError::Other(format!("Failed to serialize OCSP request to DER: {}", e))
-        })?;
+        let request_der =
+            map_openssl_error("Failed to serialize OCSP request to DER", ocsp_req.to_der())?;
 
         Ok(request_der)
     }
@@ -299,19 +336,14 @@ impl RevocationChecker {
         // issuing CA — either the issuer signs directly, or a delegated responder cert
         // embedded in the response chains to it. Unverifiable responses are reported
         // as an error (problematic) rather than trusted.
-        let mut store_builder = X509StoreBuilder::new().map_err(|e| {
-            crate::error::TlsError::Other(format!("Failed to build OCSP trust store: {}", e))
-        })?;
-        store_builder.add_cert(issuer_x509.clone()).map_err(|e| {
-            crate::error::TlsError::Other(format!(
-                "Failed to add issuer to OCSP trust store: {}",
-                e
-            ))
-        })?;
+        let mut store_builder =
+            map_openssl_error("Failed to build OCSP trust store", X509StoreBuilder::new())?;
+        map_openssl_error(
+            "Failed to add issuer to OCSP trust store",
+            store_builder.add_cert(issuer_x509.clone()),
+        )?;
         let store = store_builder.build();
-        let empty_chain = Stack::new().map_err(|e| {
-            crate::error::TlsError::Other(format!("Failed to allocate OCSP cert stack: {}", e))
-        })?;
+        let empty_chain = map_openssl_error("Failed to allocate OCSP cert stack", Stack::new())?;
         if basic_response
             .verify(&empty_chain, &store, OcspFlag::empty())
             .is_err()
@@ -321,10 +353,10 @@ impl RevocationChecker {
             return Ok(RevocationStatus::Error);
         }
 
-        let cert_id = OcspCertId::from_cert(MessageDigest::sha1(), &cert_x509, &issuer_x509)
-            .map_err(|e| {
-                crate::error::TlsError::Other(format!("Failed to create OCSP CertId: {}", e))
-            })?;
+        let cert_id = map_openssl_error(
+            "Failed to create OCSP CertId",
+            OcspCertId::from_cert(MessageDigest::sha1(), &cert_x509, &issuer_x509),
+        )?;
 
         // Find the status for our certificate
         if let Some(status) = basic_response.find_status(&cert_id) {
@@ -339,33 +371,7 @@ impl RevocationChecker {
                 return Ok(RevocationStatus::Error);
             }
 
-            // Check the certificate status
-            match status.status {
-                openssl::ocsp::OcspCertStatus::GOOD => {
-                    #[rustfmt::skip]
-                    tracing::debug!(event_name = "certificate.revocation.ocsp.completed", outcome = "good", "OCSP revocation check completed");
-                    return Ok(RevocationStatus::Good);
-                }
-                openssl::ocsp::OcspCertStatus::REVOKED => {
-                    #[rustfmt::skip]
-                    tracing::warn!(event_name = "certificate.revocation.ocsp.revoked", "OCSP reports certificate revoked");
-
-                    return Ok(RevocationStatus::Revoked);
-                }
-                openssl::ocsp::OcspCertStatus::UNKNOWN => {
-                    #[rustfmt::skip]
-                    tracing::debug!(event_name = "certificate.revocation.ocsp.completed", outcome = "unknown", "OCSP revocation check completed");
-                    return Ok(RevocationStatus::Unknown);
-                }
-                _ => {
-                    tracing::warn!(
-                        event_name = "certificate.revocation.ocsp.unexpected_status",
-                        error_type = "unexpected_status",
-                        "OCSP responder returned an unexpected status"
-                    );
-                    return Ok(RevocationStatus::Error);
-                }
-            }
+            return Ok(classify_ocsp_cert_status(status.status));
         }
 
         // No certificate status found in response for this cert_id
@@ -715,6 +721,43 @@ mod tests {
             .expect_err("a DER sequence without an X.509 certificate must fail parsing");
 
         assert!(matches!(error, crate::error::TlsError::ParseError { .. }));
+    }
+
+    #[test]
+    fn openssl_errors_retain_the_operation_and_parse_context() {
+        let operation_error = map_openssl_error(
+            "Failed to create OCSP request",
+            Err::<(), _>(openssl::error::ErrorStack::get()),
+        )
+        .expect_err("OpenSSL operation failures should become diagnostic errors");
+        assert!(
+            operation_error
+                .to_string()
+                .contains("Failed to create OCSP request")
+        );
+
+        let parse_error = map_openssl_parse_error(
+            "issuer certificate",
+            Err::<(), _>(openssl::error::ErrorStack::get()),
+        )
+        .expect_err("OpenSSL parse failures should retain the certificate context");
+        assert!(matches!(
+            parse_error,
+            crate::error::TlsError::ParseError { message }
+                if message.contains("issuer certificate DER")
+        ));
+    }
+
+    #[test]
+    fn unexpected_ocsp_certificate_status_is_an_error() {
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_max_level(tracing::Level::WARN)
+            .finish();
+        let status = tracing::subscriber::with_default(subscriber, || {
+            classify_ocsp_cert_status(openssl::ocsp::OcspCertStatus::from_raw(99))
+        });
+        assert_eq!(status, RevocationStatus::Error);
     }
 
     #[test]
