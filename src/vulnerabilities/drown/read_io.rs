@@ -279,6 +279,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn nonrecoverable_errors_after_a_partial_read_are_propagated() {
+        let mut reader = ScriptedReader(VecDeque::from([
+            Ok(vec![0x80]),
+            Err(io::Error::from(ErrorKind::InvalidData)),
+        ]));
+        let error = read_complete_sslv2_record(&mut reader, &mut [0; 8])
+            .await
+            .expect_err("non-recoverable errors after partial data should propagate");
+
+        assert_eq!(error.kind(), ErrorKind::InvalidData);
+    }
+
+    #[tokio::test]
     async fn incomplete_long_header_returns_when_buffer_fills() {
         let mut reader = ScriptedReader(VecDeque::from([Ok(vec![0x00, 0x03])]));
         let mut buffer = [0; 2];
