@@ -733,6 +733,9 @@ async fn test_beast_detects_cbc_on_a_local_tls10_server() {
         while server_accepting.load(Ordering::Relaxed) {
             match listener.accept() {
                 Ok((stream, _)) => {
+                    stream
+                        .set_nonblocking(false)
+                        .expect("accepted TLS stream should be blocking for OpenSSL");
                     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
                     let acceptor = acceptor.clone();
                     handshakes.push(std::thread::spawn(move || acceptor.accept(stream)));
