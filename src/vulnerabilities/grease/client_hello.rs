@@ -229,14 +229,8 @@ impl GreaseTester {
                     total += n;
                     if total >= TLS_RECORD_HEADER_SIZE {
                         let record_len = u16::from_be_bytes([buffer[3], buffer[4]]) as usize;
-                        let record_total = TLS_RECORD_HEADER_SIZE
-                            .checked_add(record_len)
-                            .ok_or_else(|| {
-                                Error::new(
-                                    ErrorKind::InvalidData,
-                                    "GREASE TLS record length overflow",
-                                )
-                            })?;
+                        // The wire length is 16-bit, so adding the fixed TLS header cannot overflow.
+                        let record_total = TLS_RECORD_HEADER_SIZE + record_len;
                         if record_total > buffer.len() {
                             return Err(Error::new(
                                 ErrorKind::InvalidData,
