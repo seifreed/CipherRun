@@ -106,13 +106,7 @@ async fn run_sqlite_migrations_manual(
     migration_files.sort();
 
     for migration_file in migration_files {
-        let filename = migration_file
-            .file_name()
-            .and_then(|name| name.to_str())
-            .ok_or_else(|| {
-                crate::TlsError::DatabaseError("Invalid migration filename".to_string())
-            })?
-            .to_string();
+        let filename = migration_filename(&migration_file)?.to_string();
 
         // Extract version from filename (e.g., "20250109_001_create_scans_table.sql" -> 20250109001)
         let version_str = filename
@@ -187,6 +181,12 @@ async fn run_sqlite_migrations_manual(
     }
 
     Ok(())
+}
+
+fn migration_filename(path: &Path) -> crate::Result<&str> {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| crate::TlsError::DatabaseError("Invalid migration filename".to_string()))
 }
 
 /// Revert last migration
@@ -610,6 +610,7 @@ mod tests {
         let DatabasePool::Sqlite(sqlite_pool) = &pool else {
             panic!("expected sqlite pool");
         };
+
         let missing = tempfile::tempdir().expect("temporary parent should exist");
         let missing_path = missing.path().join("missing");
         let error = run_sqlite_migrations_manual(sqlite_pool, &missing_path)
@@ -661,6 +662,19 @@ mod tests {
             .expect_err("invalid migration SQL should fail");
         assert!(error.to_string().contains("Failed to execute migration"));
         pool.close().await;
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sqlite_migration_filename_rejects_non_utf8_path() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let path = Path::new(std::ffi::OsStr::from_bytes(
+            b"migrations/20260101_bad_\xff.sql",
+        ));
+        let error = migration_filename(path).expect_err("non-UTF8 filename should be rejected");
+
+        assert!(error.to_string().contains("Invalid migration filename"));
     }
 
     #[tokio::test]
