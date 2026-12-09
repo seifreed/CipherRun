@@ -516,9 +516,9 @@ mod tests {
             let mut buf = [0u8; 4096];
             let _ = socket.read(&mut buf).await.unwrap();
             let response = [0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x46];
-            let _ = socket.write_all(&response[..2]).await;
+            let _ = socket.write_all(&response[..TLS_RECORD_HEADER_SIZE]).await;
             sleep(Duration::from_millis(50)).await;
-            let _ = socket.write_all(&response[2..]).await;
+            let _ = socket.write_all(&response[TLS_RECORD_HEADER_SIZE..]).await;
         });
 
         let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
