@@ -615,6 +615,8 @@ The next all-workspace/all-features/all-targets run passes with 4,992 main-crate
 
 A subsequent full run passes with 4,993 main-crate tests and 11 ignored, measuring 96.669561% line coverage (56,775/58,731; 1,956 uncovered lines). A logger test makes the drop-monitor thread panic without invoking the process panic hook, then verifies the safe structured `join_failed` event and confirms the panic payload is absent. The global report is retained locally at `/tmp/cipherrun-cov-after-drop-monitor-panic.json`; the line total for `src/logging.rs` was unchanged in this run.
 
+The next all-workspace/all-features/all-targets run passes with 4,994 main-crate tests and 11 ignored, measuring 96.691696% line coverage (56,788/58,731; 1,943 uncovered lines). Certificate inventory coverage reaches 340/340 lines (100%): the PostgreSQL fixture now exercises count, listing, and detail query failures, and deterministic checks cover negative counts and out-of-range pagination conversions. The report is retained locally at `/tmp/cipherrun-cov-after-inventory-postgres-errors.json`.
+
 The multi-IP feature-detection test now makes one address fail and a later address return a valid TLS ServerHello, verifying that probing continues and detects secure renegotiation. The full workspace run above includes this test.
 
 Linux CI run 46870821725 measured 92.902523% workspace line coverage (119,468/128,595), providing evidence for raising the gate to 92.90%; that run itself enforced the prior 92.83% threshold. A local full-workspace run with the PostgreSQL fixture and Winshock loopback handshake test measured 92.928060% (119,525/128,621).

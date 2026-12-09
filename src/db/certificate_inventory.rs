@@ -679,6 +679,14 @@ mod tests {
         assert!(err.to_string().contains("expiring_within_days"));
     }
 
+    #[test]
+    fn database_count_and_pagination_conversions_reject_out_of_range_values() {
+        assert!(non_negative_count(-1, "test count").is_err());
+        assert_eq!(non_negative_count(0, "test count").unwrap(), 0);
+        #[cfg(target_pointer_width = "64")]
+        assert!(usize_to_i64(usize::MAX, "test limit").is_err());
+    }
+
     #[tokio::test]
     async fn sqlite_certificate_row_errors_identify_the_invalid_field() {
         let pool = sqlx::sqlite::SqlitePoolOptions::new()
@@ -1185,6 +1193,46 @@ mod tests {
                 .await
                 .expect("missing fingerprint lookup should succeed")
                 .is_none()
+        );
+
+        sqlx::query("DROP TABLE certificates")
+            .execute(&pool)
+            .await
+            .expect("test certificates table should be dropped");
+        let query = CertificateInventoryQuery {
+            limit: 10,
+            offset: 0,
+            sort: CertificateInventorySort::ExpiryAsc,
+            hostname: None,
+            expiring_within_days: None,
+            principal_id: None,
+            tenant_id: None,
+        };
+        assert!(
+            list_certificates(&database, &query)
+                .await
+                .expect_err("missing table should fail inventory count")
+                .to_string()
+                .contains("Failed to count certificates")
+        );
+        assert!(
+            get_certificate(&database, "AA:BB")
+                .await
+                .expect_err("missing table should fail detail lookup")
+                .to_string()
+                .contains("Failed to fetch certificate")
+        );
+
+        sqlx::query("CREATE TABLE certificates (cert_id BIGINT PRIMARY KEY)")
+            .execute(&pool)
+            .await
+            .expect("minimal test certificates table should be created");
+        assert!(
+            list_certificates(&database, &query)
+                .await
+                .expect_err("missing certificate columns should fail inventory listing")
+                .to_string()
+                .contains("Failed to fetch certificates")
         );
 
         pool.close().await;
