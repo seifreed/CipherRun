@@ -173,13 +173,8 @@ impl ChangeDetector {
                 (Some(prev), Some(curr)) => Some(curr > prev),
                 _ => {
                     // Cannot reliably compare dates — skip emitting a directional change event
-                    tracing::warn!(
-                        event_name = "monitor.certificate_dates.unparseable",
-                        error_type = "certificate_date_parse",
-                        error_code = "invalid_certificate_date",
-                        outcome = "comparison_skipped",
-                        "Could not parse certificate dates for comparison"
-                    );
+                    #[rustfmt::skip]
+                    tracing::warn!(event_name = "monitor.certificate_dates.unparseable", error_type = "certificate_date_parse", error_code = "invalid_certificate_date", outcome = "comparison_skipped", "Could not parse certificate dates for comparison");
                     None
                 }
             };
@@ -396,6 +391,27 @@ mod tests {
     }
 
     #[test]
+    fn test_detect_signature_algorithm_change_for_same_certificate() {
+        let detector = ChangeDetector::new();
+        let previous = create_test_cert("123", "CN=Let's Encrypt", Some(2048), vec![]);
+        let mut current = previous.clone();
+        current.signature_algorithm = "sha384WithRSAEncryption".to_string();
+
+        let changes = detector.detect_changes(&previous, &current);
+
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].change_type, ChangeType::SignatureAlgorithmChange);
+        assert_eq!(
+            changes[0].previous_value.as_deref(),
+            Some("sha256WithRSAEncryption")
+        );
+        assert_eq!(
+            changes[0].current_value.as_deref(),
+            Some("sha384WithRSAEncryption")
+        );
+    }
+
+    #[test]
     fn test_issuer_change_suppresses_key_size_change_event() {
         // I6 regression: when the certificate is replaced (new issuer + new
         // serial), the IssuerChange event is sufficient. Emitting an extra
@@ -470,6 +486,31 @@ mod tests {
     }
 
     #[test]
+    fn test_detect_san_removal() {
+        let detector = ChangeDetector::new();
+        let previous = create_test_cert(
+            "123",
+            "CN=Let's Encrypt",
+            Some(2048),
+            vec!["example.com".to_string(), "old.example.com".to_string()],
+        );
+        let current = create_test_cert(
+            "123",
+            "CN=Let's Encrypt",
+            Some(2048),
+            vec!["example.com".to_string()],
+        );
+
+        let changes = detector.detect_changes(&previous, &current);
+
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].change_type, ChangeType::SANChange);
+        assert!(changes[0].description.contains("removed: 1"));
+        assert_eq!(changes[0].previous_value.as_deref(), Some("2 domains"));
+        assert_eq!(changes[0].current_value.as_deref(), Some("1 domains"));
+    }
+
+    #[test]
     fn test_san_case_only_changes_do_not_emit_change() {
         let detector = ChangeDetector::new();
 
@@ -512,7 +553,19 @@ mod tests {
             ChangeSeverity::High
         );
         assert_eq!(
+            detector.classify_severity(&ChangeType::SignatureAlgorithmChange),
+            ChangeSeverity::Medium
+        );
+        assert_eq!(
             detector.classify_severity(&ChangeType::SANChange),
+            ChangeSeverity::Medium
+        );
+        assert_eq!(
+            detector.classify_severity(&ChangeType::ExpiryExtended),
+            ChangeSeverity::Low
+        );
+        assert_eq!(
+            detector.classify_severity(&ChangeType::ExpiryShortened),
             ChangeSeverity::Medium
         );
     }
@@ -577,6 +630,7 @@ mod tests {
         let most_severe = detector.most_severe(&changes);
         assert!(most_severe.is_some());
         assert_eq!(most_severe.unwrap().severity, ChangeSeverity::Critical);
+        assert!(detector.most_severe(&[]).is_none());
     }
 
     #[test]
@@ -610,5 +664,32 @@ mod tests {
                 .any(|c| matches!(c.change_type, ChangeType::ExpiryExtended)),
             "{changes:?}"
         );
+    }
+
+    #[test]
+    fn test_detect_expiry_shortened() {
+        let detector = ChangeDetector::new();
+        let mut previous = create_test_cert("123", "CN=Let's Encrypt", Some(2048), vec![]);
+        let mut current = previous.clone();
+        previous.not_after = "2026-01-01 00:00:00 UTC".to_string();
+        current.not_after = "2025-01-01 00:00:00 UTC".to_string();
+
+        let changes = detector.detect_changes(&previous, &current);
+
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].change_type, ChangeType::ExpiryShortened);
+        assert_eq!(changes[0].severity, ChangeSeverity::Medium);
+    }
+
+    #[test]
+    fn default_change_detector_uses_the_standard_constructor() {
+        let previous = create_test_cert("123", "CN=CA", Some(2048), vec![]);
+        let mut current = previous.clone();
+        current.serial_number = "456".to_string();
+
+        let changes = ChangeDetector::default().detect_changes(&previous, &current);
+
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].change_type, ChangeType::Renewal);
     }
 }
