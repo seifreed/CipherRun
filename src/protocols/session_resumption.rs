@@ -165,12 +165,9 @@ impl SessionResumptionTester {
     /// ticket-based resumption (RFC 5077); a non-empty Session ID indicates
     /// session-ID cache resumption.
     pub async fn quick_probe(&self) -> (Option<bool>, Option<bool>) {
-        let session = match self.establish_session().await {
-            Ok(Some(session)) => session,
-            // Connected, but the server offered no resumable session.
-            Ok(None) => return (Some(false), Some(false)),
-            // Connection/handshake failure: inconclusive, not "unsupported".
-            Err(_) => return (None, None),
+        let session = match quick_probe_initial_session(self.establish_session().await) {
+            Ok(session) => session,
+            Err(outcome) => return outcome,
         };
 
         let session_id_empty = session.id().is_empty();
@@ -455,6 +452,18 @@ fn quick_probe_resume_outcome(
     }
 }
 
+fn quick_probe_initial_session(
+    result: Result<Option<SslSession>>,
+) -> std::result::Result<SslSession, (Option<bool>, Option<bool>)> {
+    match result {
+        Ok(Some(session)) => Ok(session),
+        // Connected, but the server offered no resumable session.
+        Ok(None) => Err((Some(false), Some(false))),
+        // Connection/handshake failure: inconclusive, not "unsupported".
+        Err(_) => Err((None, None)),
+    }
+}
+
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
@@ -519,6 +528,18 @@ mod tests {
             quick_probe_resume_outcome(false, Err(TlsError::Other("fixture".into()))),
             (None, None)
         );
+    }
+
+    #[test]
+    fn test_quick_probe_initial_session_distinguishes_no_session_from_error() {
+        assert!(matches!(
+            quick_probe_initial_session(Ok(None)),
+            Err((Some(false), Some(false)))
+        ));
+        assert!(matches!(
+            quick_probe_initial_session(Err(TlsError::Other("fixture".into()))),
+            Err((None, None))
+        ));
     }
 
     #[test]
