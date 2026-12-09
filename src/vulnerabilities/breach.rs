@@ -602,4 +602,16 @@ mod tests {
         assert!(result.sensitive_data_reflection);
         assert!(result.potential_exposure, "{}", result.details);
     }
+
+    #[tokio::test]
+    async fn test_empty_http_responses_remain_inconclusive() {
+        let port = spawn_breach_response_server(vec![b"", b"", b""]).await;
+        let result = BreachTester::new(localhost_target(port))
+            .test()
+            .await
+            .expect("empty loopback responses should produce an inconclusive result");
+
+        assert!(result.inconclusive);
+        assert!(!result.vulnerable);
+    }
 }
