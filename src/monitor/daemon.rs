@@ -63,6 +63,24 @@ impl MonitorDaemon {
         tracing::error!(event_name = "monitor.scan_cycle.failed", error_type = "TlsError", error_code = error.observability_code(), outcome = "failed", "Monitoring scan cycle failed");
     }
 
+    #[cfg_attr(coverage_nightly, inline(never))]
+    fn log_domain_scan_failed(error: &crate::TlsError) {
+        #[rustfmt::skip]
+        tracing::error!(event_name = "monitor.domain_scan.failed", error_type = "TlsError", error_code = error.observability_code(), outcome = "failed", "Domain scan failed");
+    }
+
+    #[cfg_attr(coverage_nightly, inline(never))]
+    fn log_domain_scan_task_failed(error: &tokio::task::JoinError) {
+        let error_code = if error.is_cancelled() {
+            "cancelled"
+        } else {
+            // JoinError is either cancelled or panicked.
+            "panic"
+        };
+        #[rustfmt::skip]
+        tracing::error!(event_name = "monitor.domain_scan.task_failed", error_type = "JoinError", error_code, outcome = "failed", "Domain scan task failed");
+    }
+
     /// Create new monitoring daemon
     pub async fn new(config: MonitorConfig) -> Result<Self> {
         let started = Instant::now();
@@ -307,26 +325,8 @@ impl MonitorDaemon {
         for (domain, task) in tasks {
             match task.await {
                 Ok(Ok(())) => {}
-                Ok(Err(error)) => tracing::error!(
-                    event_name = "monitor.domain_scan.failed",
-                    error_type = "TlsError",
-                    error_code = error.observability_code(),
-                    outcome = "failed",
-                    "Domain scan failed"
-                ),
-                Err(error) => tracing::error!(
-                    event_name = "monitor.domain_scan.task_failed",
-                    error_type = "JoinError",
-                    error_code = if error.is_cancelled() {
-                        "cancelled"
-                    } else if error.is_panic() {
-                        "panic"
-                    } else {
-                        "other"
-                    },
-                    outcome = "failed",
-                    "Domain scan task failed"
-                ),
+                Ok(Err(error)) => Self::log_domain_scan_failed(&error),
+                Err(error) => Self::log_domain_scan_task_failed(&error),
             }
 
             // Always clear in-progress and schedule next scan
@@ -802,6 +802,55 @@ mod tests {
         assert_eq!(event["fields"]["error_type"], "TlsError");
         assert_eq!(event["fields"]["outcome"], "failed");
         assert!(!output.contains("private diagnostic detail"));
+    }
+
+    #[tokio::test]
+    async fn domain_scan_and_task_failures_log_safe_outcomes() {
+        let cancelled = tokio::spawn(std::future::pending::<()>());
+        cancelled.abort();
+        let cancelled = cancelled
+            .await
+            .expect_err("aborted scan task should produce a join error");
+        let panicked = tokio::spawn(async { panic!("private task detail") })
+            .await
+            .expect_err("panicked scan task should produce a join error");
+
+        let output = Arc::new(StdMutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .without_time()
+            .with_max_level(tracing::Level::ERROR)
+            .with_writer(CapturedOutput(output.clone()))
+            .finish();
+
+        tracing::subscriber::with_default(subscriber, || {
+            MonitorDaemon::log_domain_scan_failed(&crate::TlsError::Other(
+                "private scan detail".to_string(),
+            ));
+            MonitorDaemon::log_domain_scan_task_failed(&cancelled);
+            MonitorDaemon::log_domain_scan_task_failed(&panicked);
+        });
+
+        let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        let events: Vec<serde_json::Value> = output
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(events.len(), 3, "{output}");
+        assert_eq!(
+            events[0]["fields"]["event_name"],
+            "monitor.domain_scan.failed"
+        );
+        assert_eq!(events[0]["fields"]["error_type"], "TlsError");
+        assert_eq!(events[0]["fields"]["outcome"], "failed");
+        assert_eq!(
+            events[1]["fields"]["event_name"],
+            "monitor.domain_scan.task_failed"
+        );
+        assert_eq!(events[1]["fields"]["error_code"], "cancelled");
+        assert_eq!(events[2]["fields"]["error_code"], "panic");
+        assert!(!output.contains("private scan detail"));
+        assert!(!output.contains("private task detail"));
     }
 
     #[tokio::test]
