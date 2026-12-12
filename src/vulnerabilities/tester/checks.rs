@@ -125,13 +125,7 @@ impl VulnerabilityScanner {
             // anomaly on a host that still accepts TCP) must not be reported as
             // a definitive "does not support SSLv3".
             inconclusive: protocol_result.inconclusive,
-            details: if protocol_result.supported {
-                "Server supports SSLv3, vulnerable to POODLE attack".to_string()
-            } else if protocol_result.inconclusive {
-                "POODLE SSL test inconclusive - could not determine SSLv3 support".to_string()
-            } else {
-                "Server does not support SSLv3".to_string()
-            },
+            details: poodle_ssl_details(protocol_result.supported, protocol_result.inconclusive),
             cve: Some("CVE-2014-3566".to_string()),
             cwe: Some("CWE-310".to_string()),
             severity: vulnerability_severity(protocol_result.supported, Severity::High),
@@ -219,24 +213,14 @@ impl VulnerabilityScanner {
             None
         };
 
-        let mut result =
+        let result =
             super::cipher_checks::evaluate_beast(tls10_summary.as_ref(), ssl3_summary.as_ref());
 
-        if !result.vulnerable {
-            let has_legacy_cipher_evidence = [tls10_summary.as_ref(), ssl3_summary.as_ref()]
-                .into_iter()
-                .flatten()
-                .any(super::cipher_checks::summary_has_cipher_evidence);
-
-            if !has_legacy_cipher_evidence {
-                result.inconclusive = true;
-                result.details =
-                    "BEAST test inconclusive - no successful TLS 1.0/SSL 3.0 cipher enumeration results"
-                        .to_string();
-            }
-        }
-
-        Ok(result)
+        Ok(apply_beast_cipher_evidence(
+            result,
+            tls10_summary.as_ref(),
+            ssl3_summary.as_ref(),
+        ))
     }
 
     pub async fn test_renegotiation(&self) -> Result<VulnerabilityResult> {
@@ -402,13 +386,7 @@ impl VulnerabilityScanner {
             details: result.details,
             cve: Some("CVE-2017-17382".to_string()),
             cwe: Some("CWE-203".to_string()),
-            severity: if result.vulnerable {
-                Severity::High
-            } else if potential_exposure {
-                Severity::Medium
-            } else {
-                Severity::Info
-            },
+            severity: robot_severity(result.vulnerable, potential_exposure),
         })
     }
 
@@ -520,13 +498,7 @@ impl VulnerabilityScanner {
             details: result.details,
             cve: Some("CVE-2013-0169".to_string()),
             cwe: Some("CWE-208".to_string()),
-            severity: if result.vulnerable {
-                Severity::Medium
-            } else if result.partially_vulnerable {
-                Severity::Low
-            } else {
-                Severity::Info
-            },
+            severity: lucky13_severity(result.vulnerable, result.partially_vulnerable),
         })
     }
 
@@ -617,13 +589,7 @@ impl VulnerabilityScanner {
             .with_test_all_ips(self.test_all_ips);
         let result = tester.test().await?;
 
-        let details = if result.details.is_empty() && result.issues.is_empty() {
-            "No GREASE issues observed".to_string()
-        } else {
-            let mut parts = result.details;
-            parts.extend(result.issues);
-            parts.join("; ")
-        };
+        let details = grease_details(result.details, result.issues);
 
         // GREASE intolerance (RFC 8701) is a protocol-ossification /
         // interoperability robustness concern — an intolerant server may break
@@ -717,6 +683,64 @@ fn vulnerability_severity(vulnerable: bool, confirmed_severity: Severity) -> Sev
         confirmed_severity
     } else {
         Severity::Info
+    }
+}
+
+fn poodle_ssl_details(supported: bool, inconclusive: bool) -> String {
+    if supported {
+        "Server supports SSLv3, vulnerable to POODLE attack".to_string()
+    } else if inconclusive {
+        "POODLE SSL test inconclusive - could not determine SSLv3 support".to_string()
+    } else {
+        "Server does not support SSLv3".to_string()
+    }
+}
+
+fn apply_beast_cipher_evidence(
+    mut result: VulnerabilityResult,
+    tls10_summary: Option<&crate::ciphers::tester::ProtocolCipherSummary>,
+    ssl3_summary: Option<&crate::ciphers::tester::ProtocolCipherSummary>,
+) -> VulnerabilityResult {
+    if !result.vulnerable {
+        let has_legacy_cipher_evidence = [tls10_summary, ssl3_summary]
+            .into_iter()
+            .flatten()
+            .any(super::cipher_checks::summary_has_cipher_evidence);
+
+        if !has_legacy_cipher_evidence {
+            result.inconclusive = true;
+            result.details =
+                "BEAST test inconclusive - no successful TLS 1.0/SSL 3.0 cipher enumeration results"
+                    .to_string();
+        }
+    }
+    result
+}
+
+fn robot_severity(vulnerable: bool, potential_exposure: bool) -> Severity {
+    if vulnerable {
+        Severity::High
+    } else {
+        vulnerability_severity(potential_exposure, Severity::Medium)
+    }
+}
+
+fn lucky13_severity(vulnerable: bool, partially_vulnerable: bool) -> Severity {
+    if vulnerable {
+        Severity::Medium
+    } else if partially_vulnerable {
+        Severity::Low
+    } else {
+        Severity::Info
+    }
+}
+
+fn grease_details(mut details: Vec<String>, issues: Vec<String>) -> String {
+    if details.is_empty() && issues.is_empty() {
+        "No GREASE issues observed".to_string()
+    } else {
+        details.extend(issues);
+        details.join("; ")
     }
 }
 

@@ -939,3 +939,75 @@ fn vulnerability_severity_uses_confirmed_level_only_for_positive_findings() {
         );
     }
 }
+
+#[test]
+fn poodle_ssl_details_cover_supported_inconclusive_and_rejected_probes() {
+    assert_eq!(
+        super::poodle_ssl_details(true, true),
+        "Server supports SSLv3, vulnerable to POODLE attack"
+    );
+    assert_eq!(
+        super::poodle_ssl_details(false, true),
+        "POODLE SSL test inconclusive - could not determine SSLv3 support"
+    );
+    assert_eq!(
+        super::poodle_ssl_details(false, false),
+        "Server does not support SSLv3"
+    );
+}
+
+#[test]
+fn beast_result_is_inconclusive_only_when_a_clean_verdict_lacks_cipher_evidence() {
+    let make_result = |vulnerable| crate::vulnerabilities::VulnerabilityResult {
+        vuln_type: VulnerabilityType::BEAST,
+        vulnerable,
+        inconclusive: false,
+        details: "initial result".to_string(),
+        cve: None,
+        cwe: None,
+        severity: Severity::Info,
+    };
+
+    let missing = super::apply_beast_cipher_evidence(make_result(false), None, None);
+    assert!(missing.inconclusive);
+    assert!(missing.details.contains("no successful"));
+
+    let gcm = summary_with_ciphers(
+        Protocol::TLS10,
+        vec![make_cipher("AES128-GCM", 128, false)],
+        CipherCounts::default(),
+    );
+    let enumerated = super::apply_beast_cipher_evidence(make_result(false), Some(&gcm), None);
+    assert!(!enumerated.inconclusive);
+    assert_eq!(enumerated.details, "initial result");
+
+    let vulnerable = super::apply_beast_cipher_evidence(make_result(true), None, None);
+    assert!(!vulnerable.inconclusive);
+    assert_eq!(vulnerable.details, "initial result");
+}
+
+#[test]
+fn robot_severity_distinguishes_confirmed_weak_oracle_and_clean_results() {
+    assert_eq!(super::robot_severity(true, true), Severity::High);
+    assert_eq!(super::robot_severity(false, true), Severity::Medium);
+    assert_eq!(super::robot_severity(false, false), Severity::Info);
+}
+
+#[test]
+fn lucky13_severity_distinguishes_confirmed_partial_and_clean_results() {
+    assert_eq!(super::lucky13_severity(true, true), Severity::Medium);
+    assert_eq!(super::lucky13_severity(false, true), Severity::Low);
+    assert_eq!(super::lucky13_severity(false, false), Severity::Info);
+}
+
+#[test]
+fn grease_details_include_observed_diagnostics_and_empty_fallback() {
+    assert_eq!(
+        super::grease_details(Vec::new(), Vec::new()),
+        "No GREASE issues observed"
+    );
+    assert_eq!(
+        super::grease_details(vec!["detail".to_string()], vec!["issue".to_string()]),
+        "detail; issue"
+    );
+}
