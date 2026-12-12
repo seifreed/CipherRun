@@ -57,6 +57,12 @@ impl MonitorDaemon {
         tracing::error!(event_name = "monitor.certificate_fetch.failed", error_type = "TlsError", error_code = error.observability_code(), duration_ms, outcome = "failed", "Failed to fetch monitored certificate");
     }
 
+    #[cfg_attr(coverage_nightly, inline(never))]
+    fn log_scan_cycle_failed(error: &crate::TlsError) {
+        #[rustfmt::skip]
+        tracing::error!(event_name = "monitor.scan_cycle.failed", error_type = "TlsError", error_code = error.observability_code(), outcome = "failed", "Monitoring scan cycle failed");
+    }
+
     /// Create new monitoring daemon
     pub async fn new(config: MonitorConfig) -> Result<Self> {
         let started = Instant::now();
@@ -214,13 +220,7 @@ impl MonitorDaemon {
             }
 
             if let Err(error) = self.run_scan_cycle().await {
-                tracing::error!(
-                    event_name = "monitor.scan_cycle.failed",
-                    error_type = "TlsError",
-                    error_code = error.observability_code(),
-                    outcome = "failed",
-                    "Monitoring scan cycle failed"
-                );
+                Self::log_scan_cycle_failed(&error);
             }
         }
 
@@ -777,6 +777,31 @@ mod tests {
         let config = MonitorConfig::default();
         let daemon = MonitorDaemon::new(config).await;
         assert!(daemon.is_ok());
+    }
+
+    #[test]
+    fn scan_cycle_failure_logs_safe_structured_diagnostic() {
+        let output = Arc::new(StdMutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .without_time()
+            .with_max_level(tracing::Level::ERROR)
+            .with_writer(CapturedOutput(output.clone()))
+            .finish();
+
+        tracing::subscriber::with_default(subscriber, || {
+            MonitorDaemon::log_scan_cycle_failed(&crate::TlsError::Other(
+                "private diagnostic detail".to_string(),
+            ));
+        });
+
+        let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        let event: serde_json::Value = serde_json::from_str(output.trim()).unwrap();
+        assert_eq!(event["level"], "ERROR");
+        assert_eq!(event["fields"]["event_name"], "monitor.scan_cycle.failed");
+        assert_eq!(event["fields"]["error_type"], "TlsError");
+        assert_eq!(event["fields"]["outcome"], "failed");
+        assert!(!output.contains("private diagnostic detail"));
     }
 
     #[tokio::test]
