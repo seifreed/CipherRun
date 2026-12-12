@@ -28,10 +28,8 @@ fn report_send_failure(result: Result<(), ()>, context: SendFailure<'_>) -> bool
     }
     match context {
         SendFailure::Global(reason) => {
-            debug!(
-                event_name = "websocket.connection.closed",
-                reason, "WebSocket client disconnected"
-            );
+            #[rustfmt::skip]
+            debug!(event_name = "websocket.connection.closed", reason, "WebSocket client disconnected");
         }
         SendFailure::Scan { scan_id, reason } => {
             debug!(event_name = "websocket.scan.connection.closed", scan_id = %scan_id, reason, "WebSocket client disconnected");
