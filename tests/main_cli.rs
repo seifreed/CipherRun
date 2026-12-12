@@ -156,6 +156,73 @@ fn starttls_only_failures_have_operation_specific_events() {
     );
 }
 
+#[test]
+fn starttls_only_success_reports_a_completed_operation() {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::TcpListener,
+        thread,
+    };
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind local SMTP port");
+    let port = listener.local_addr().expect("read SMTP port").port();
+    let server = thread::spawn(move || {
+        let (stream, _) = listener.accept().expect("accept SMTP probe");
+        let mut connection = BufReader::new(stream);
+        connection
+            .get_mut()
+            .write_all(b"220 localhost ESMTP ready\r\n")
+            .expect("send SMTP greeting");
+
+        let mut command = String::new();
+        connection.read_line(&mut command).expect("read SMTP EHLO");
+        assert!(command.starts_with("EHLO "));
+        connection
+            .get_mut()
+            .write_all(b"250-localhost\r\n250-STARTTLS\r\n250 OK\r\n")
+            .expect("advertise STARTTLS");
+
+        command.clear();
+        connection
+            .read_line(&mut command)
+            .expect("read SMTP STARTTLS");
+        assert_eq!(command, "STARTTLS\r\n");
+        connection
+            .get_mut()
+            .write_all(b"220 Ready to start TLS\r\n")
+            .expect("accept STARTTLS");
+    });
+
+    let output = Command::new(env!("CARGO_BIN_EXE_cipherrun"))
+        .args(["--starttls-only", "--starttls-smtp", "--allow-private"])
+        .arg(format!("127.0.0.1:{port}"))
+        .env("CIPHERRUN_LOG_FORMAT", "json")
+        .env("RUST_LOG", "info")
+        .output()
+        .expect("CLI should execute the successful SMTP STARTTLS probe");
+    server.join().expect("local SMTP fixture should complete");
+
+    assert!(output.status.success());
+    let result: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("STARTTLS result should be JSON");
+    assert_eq!(result["starttls_supported"], true);
+
+    let stderr = String::from_utf8(output.stderr).expect("diagnostics should be UTF-8");
+    let events: Vec<serde_json::Value> = stderr
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("stderr events should be JSON"))
+        .collect();
+    let completed = events
+        .iter()
+        .find(|event| event["fields"]["event_name"] == "cli.starttls_only.completed")
+        .expect("successful STARTTLS-only operation should be logged");
+    assert_eq!(completed["level"], "INFO");
+    assert_eq!(completed["fields"]["outcome"], "complete");
+    assert_eq!(completed["fields"]["supported"], true);
+    assert_eq!(completed["fields"]["exit_code"], 0);
+    assert!(!stderr.contains("cli.failed"));
+}
+
 #[cfg(unix)]
 #[test]
 fn local_openssl_success_has_a_cli_completion_event() {
@@ -189,6 +256,37 @@ fn local_openssl_success_has_a_cli_completion_event() {
     assert_eq!(completed["fields"]["outcome"], "success");
     assert!(completed["fields"]["duration_ms"].is_number());
     assert!(!stderr.contains(&openssl.display().to_string()));
+}
+
+#[cfg(unix)]
+#[test]
+fn local_openssl_uses_the_default_executable_from_path() {
+    use std::os::unix::fs::symlink;
+
+    let (directory, fake) = fake_openssl(0);
+    symlink(&fake, directory.path().join("openssl"))
+        .expect("default OpenSSL executable should be available on PATH");
+    let output = Command::new(env!("CARGO_BIN_EXE_cipherrun"))
+        .arg("--local")
+        .env("PATH", directory.path())
+        .env("CIPHERRUN_LOG_FORMAT", "json")
+        .env("RUST_LOG", "info")
+        .output()
+        .expect("CLI should run the default OpenSSL executable");
+
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).expect("CLI output should be UTF-8");
+    assert!(stdout.contains("OpenSSL: OpenSSL 3.4.0"));
+    assert!(stdout.contains("TLS_AES_128_GCM_SHA256"));
+    let stderr = String::from_utf8(output.stderr).expect("diagnostics should be UTF-8");
+    let events: Vec<serde_json::Value> = stderr
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("stderr events should be JSON"))
+        .collect();
+    assert!(events.iter().any(|event| {
+        event["fields"]["event_name"] == "cli.operation.completed"
+            && event["fields"]["operation"] == "list_local_openssl_ciphers"
+    }));
 }
 
 #[cfg(unix)]

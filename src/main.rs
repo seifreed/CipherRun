@@ -108,15 +108,10 @@ async fn run_cli() -> cipherrun::Result<CommandExit> {
             let result = run_starttls_only(&args).await;
             let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
             match &result {
-                Ok(exit) => info!(
-                    event_name = "cli.starttls_only.completed",
-                    operation = "starttls_only",
-                    duration_ms,
-                    exit_code = exit.code(),
-                    supported = exit.is_success(),
-                    outcome = "complete",
-                    "STARTTLS-only operation completed"
-                ),
+                Ok(exit) => {
+                    #[rustfmt::skip]
+                    info!(event_name = "cli.starttls_only.completed", operation = "starttls_only", duration_ms, exit_code = exit.code(), supported = exit.is_success(), outcome = "complete", "STARTTLS-only operation completed");
+                }
                 Err(error) => {
                     command_failure_logged = true;
                     #[rustfmt::skip]
@@ -253,13 +248,10 @@ async fn run_cli() -> cipherrun::Result<CommandExit> {
         let result = command.execute().instrument(command_span).await;
         let duration_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
         match &result {
-            Ok(exit) => info!(
-                event_name = "cli.command.finished",
-                operation,
-                duration_ms,
-                exit_code = exit.code(),
-                outcome = "complete",
-            ),
+            Ok(exit) => {
+                #[rustfmt::skip]
+                info!(event_name = "cli.command.finished", operation, duration_ms, exit_code = exit.code(), outcome = "complete");
+            }
             Err(error) => {
                 command_failure_logged = true;
                 #[rustfmt::skip]
