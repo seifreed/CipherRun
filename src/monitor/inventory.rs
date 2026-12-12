@@ -283,6 +283,14 @@ impl CertificateInventory {
         })?;
 
         let reader = BufReader::new(file);
+        self.load_from_reader(reader, default_interval_seconds)
+    }
+
+    fn load_from_reader<R: BufRead>(
+        &mut self,
+        reader: R,
+        default_interval_seconds: u64,
+    ) -> Result<()> {
         let mut domain_count = 0;
         let mut staged = CertificateInventory {
             domains: self.domains.clone(),
@@ -910,6 +918,38 @@ mod tests {
         fs::set_permissions(temp_file.path(), permissions)?;
 
         assert!(matches!(error, TlsError::FileSystemError { .. }));
+        Ok(())
+    }
+
+    #[test]
+    fn test_load_from_reader_preserves_state_after_a_read_failure() -> Result<()> {
+        struct FailingAfterLine {
+            line_emitted: bool,
+        }
+
+        impl std::io::Read for FailingAfterLine {
+            fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+                if self.line_emitted {
+                    return Err(std::io::Error::other("injected read failure"));
+                }
+
+                let line = b"new.example\n";
+                buffer[..line.len()].copy_from_slice(line);
+                self.line_emitted = true;
+                Ok(line.len())
+            }
+        }
+
+        let mut inventory = CertificateInventory::new();
+        inventory.add_domain(MonitoredDomain::new("existing.example".to_string(), 443))?;
+
+        let reader = BufReader::new(FailingAfterLine {
+            line_emitted: false,
+        });
+        assert!(inventory.load_from_reader(reader, 3600).is_err());
+        assert_eq!(inventory.len(), 1);
+        assert!(inventory.get_domain("existing.example").is_some());
+        assert!(inventory.get_domain("new.example").is_none());
         Ok(())
     }
 
