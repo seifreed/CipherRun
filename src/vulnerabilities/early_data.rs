@@ -407,34 +407,17 @@ impl<'a> EarlyDataTester<'a> {
             });
         }
 
-        let domain = match crate::utils::network::server_name_for_hostname(&self.target.hostname) {
-            Ok(domain) => domain,
-            Err(_) => {
-                return Ok(ReplayTestResult {
-                    tested: false,
-                    vulnerable: false,
-                    inconclusive: true,
-                    details: "Early Data replay test inconclusive - invalid TLS server name"
-                        .to_string(),
-                });
-            }
-        };
+        // `connect_tls13` above already validated this same immutable target
+        // hostname, so a second fallible conversion cannot produce a distinct
+        // result here.
+        let domain = crate::utils::network::server_name_for_hostname(&self.target.hostname)?;
         let mut config = crate::utils::insecure_tls::insecure_client_config();
         config.enable_early_data = true;
         let config = Arc::new(config);
 
-        let addrs = match self.probe_addrs() {
-            Ok(addrs) => addrs,
-            Err(_) => {
-                return Ok(ReplayTestResult {
-                    tested: false,
-                    vulnerable: false,
-                    inconclusive: true,
-                    details: "Early Data replay test inconclusive - no socket addresses"
-                        .to_string(),
-                });
-            }
-        };
+        // The TLS 1.3 and early-data probes above already required these same
+        // immutable target addresses to be available.
+        let addrs = self.probe_addrs()?;
 
         for addr in addrs {
             if self
@@ -680,6 +663,42 @@ mod tests {
         assert!(error.to_string().contains("Connection refused"));
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn warm_up_session_reports_a_tls_handshake_timeout() {
+        crate::utils::insecure_tls::ensure_ring_provider();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (accepted_tx, accepted_rx) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let _ = accepted_tx.send(());
+            let _stream = stream;
+            std::future::pending::<()>().await;
+        });
+        let target = Arc::new(localhost_target(addr.port()));
+        let target_for_task = Arc::clone(&target);
+        let config = Arc::new(crate::utils::insecure_tls::insecure_client_config());
+        let domain = crate::utils::network::server_name_for_hostname("localhost").unwrap();
+        let warmup = tokio::spawn(async move {
+            EarlyDataTester::new(&target_for_task)
+                .warm_up_session(addr, &config, domain)
+                .await
+        });
+
+        accepted_rx
+            .await
+            .expect("the local peer should accept the warm-up connection");
+        tokio::task::yield_now().await;
+        tokio::time::advance(TLS_HANDSHAKE_TIMEOUT + std::time::Duration::from_secs(1)).await;
+
+        let error = warmup
+            .await
+            .expect("the warm-up task should complete")
+            .expect_err("a peer that withholds TLS responses should time out");
+        assert!(error.to_string().contains("timed out"));
+        server.abort();
+    }
+
     #[tokio::test]
     async fn resumed_probe_reports_connection_refusal_as_inconclusive() {
         crate::utils::insecure_tls::ensure_ring_provider();
@@ -694,6 +713,22 @@ mod tests {
         let status = tester.probe_resumed_early_data(addr, &config, domain).await;
 
         assert_eq!(status, EarlyDataSupportStatus::Inconclusive);
+    }
+
+    #[tokio::test]
+    async fn resumed_probe_without_a_session_ticket_reports_not_supported() {
+        crate::utils::insecure_tls::ensure_ring_provider();
+        let addr = spawn_tls13_server(0).await;
+        let target = localhost_target(addr.port());
+        let tester = EarlyDataTester::new(&target);
+        let mut config = crate::utils::insecure_tls::insecure_client_config();
+        config.enable_early_data = true;
+        let config = Arc::new(config);
+        let domain = crate::utils::network::server_name_for_hostname("localhost").unwrap();
+
+        let status = tester.probe_resumed_early_data(addr, &config, domain).await;
+
+        assert_eq!(status, EarlyDataSupportStatus::NotSupported);
     }
 
     #[tokio::test]
