@@ -325,6 +325,21 @@ mod tests {
         assert!(result.details.to_ascii_lowercase().contains("inconclusive"));
     }
 
+    #[tokio::test]
+    async fn test_beast_connection_refused_is_inconclusive() {
+        let tester = BeastTester::new(localhost_target(1));
+
+        let result = tester
+            .test()
+            .await
+            .expect("connection failure should produce an inconclusive result");
+
+        assert!(!result.vulnerable);
+        assert!(result.inconclusive);
+        assert!(!result.tls10_cbc_supported);
+        assert!(!result.ssl3_cbc_supported);
+    }
+
     #[test]
     fn test_beast_result_details_contains_tls() {
         let result = BeastTestResult::from_probe_statuses(
