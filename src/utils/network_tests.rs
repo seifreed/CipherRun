@@ -590,6 +590,38 @@ async fn into_blocking_std_stream_rejects_zero_socket_timeout() {
     assert!(error.to_string().contains("read timeout"));
 }
 
+#[test]
+fn stream_setup_failures_preserve_the_operation_context() {
+    for operation in [
+        "failed to convert Tokio TCP stream to std::net::TcpStream",
+        "failed to switch TCP stream to blocking mode",
+        "failed to configure TCP read timeout",
+        "failed to configure TCP write timeout",
+    ] {
+        let error = map_stream_setup::<()>(
+            Err(std::io::Error::other("injected socket failure")),
+            operation,
+        )
+        .expect_err("socket setup failures should be mapped");
+
+        assert!(error.to_string().contains(operation));
+        assert!(error.to_string().contains("injected socket failure"));
+    }
+}
+
+#[tokio::test]
+async fn blocking_task_join_failure_keeps_its_context() {
+    let task = tokio::spawn(async {});
+    task.abort();
+    let join_error = task
+        .await
+        .expect_err("aborted blocking task fixture should return a join error");
+
+    let error = map_blocking_join_error(join_error);
+
+    assert!(error.to_string().contains("Spawn blocking failed"));
+}
+
 #[tokio::test]
 async fn connect_with_starttls_without_protocol_returns_plain_tcp_stream() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -715,6 +747,16 @@ async fn test_parse_target_with_explicit_port_override() {
         .expect("test assertion should succeed");
     assert_eq!(target.hostname, "93.184.216.34");
     assert_eq!(target.port, 8443);
+}
+
+#[tokio::test]
+async fn target_parse_with_private_resolution_accepts_an_ip_literal_offline() {
+    let target = Target::parse_with_port_override_and_private("127.0.0.1", None, true)
+        .await
+        .expect("IP literals should resolve without DNS");
+
+    assert_eq!(target.hostname, "127.0.0.1");
+    assert_eq!(target.ip_addresses, vec![IpAddr::from([127, 0, 0, 1])]);
 }
 
 #[tokio::test]
@@ -1077,7 +1119,7 @@ async fn test_vuln_ssl_connection_outcome_handshake_failure_is_inconclusive() {
 }
 
 #[tokio::test]
-async fn test_vuln_ssl_connection_outcome_tls_alert_is_inconclusive() {
+async fn test_vuln_ssl_connection_outcome_tls_alert_is_failed() {
     use tokio::io::AsyncWriteExt;
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -1089,7 +1131,7 @@ async fn test_vuln_ssl_connection_outcome_tls_alert_is_inconclusive() {
         .port();
     let accept_task = tokio::spawn(async move {
         if let Ok((mut socket, _)) = listener.accept().await {
-            let alert = [0x15, 0x03, 0x01, 0x00, 0x02, 0x02, 0x28];
+            let alert = [0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28];
             let _ = socket.write_all(&alert).await;
         }
     });
@@ -1101,13 +1143,15 @@ async fn test_vuln_ssl_connection_outcome_tls_alert_is_inconclusive() {
     )
     .expect("test assertion should succeed");
 
-    let outcome =
-        test_vuln_ssl_connection_outcome(&target, VulnSslConfig::ssl3_only().with_timeout(1))
-            .await
-            .expect("test assertion should succeed");
+    let outcome = test_vuln_ssl_connection_outcome(
+        &target,
+        VulnSslConfig::with_ciphers("AES128-SHA").with_timeout(1),
+    )
+    .await
+    .expect("TLS alert should be a conclusive handshake failure");
     accept_task.await.expect("test assertion should succeed");
 
-    assert_eq!(outcome, None);
+    assert_eq!(outcome, Some(false));
 }
 
 #[tokio::test]

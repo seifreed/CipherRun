@@ -465,21 +465,31 @@ pub fn into_blocking_std_stream(
     stream: TcpStream,
     socket_timeout: Duration,
 ) -> Result<StdTcpStream> {
-    let std_stream = stream.into_std().map_err(|e| {
-        TlsError::Other(format!(
-            "failed to convert Tokio TCP stream to std::net::TcpStream: {e}"
-        ))
-    })?;
-    std_stream.set_nonblocking(false).map_err(|e| {
-        TlsError::Other(format!("failed to switch TCP stream to blocking mode: {e}"))
-    })?;
-    std_stream
-        .set_read_timeout(Some(socket_timeout))
-        .map_err(|e| TlsError::Other(format!("failed to configure TCP read timeout: {e}")))?;
-    std_stream
-        .set_write_timeout(Some(socket_timeout))
-        .map_err(|e| TlsError::Other(format!("failed to configure TCP write timeout: {e}")))?;
+    let std_stream = map_stream_setup(
+        stream.into_std(),
+        "failed to convert Tokio TCP stream to std::net::TcpStream",
+    )?;
+    map_stream_setup(
+        std_stream.set_nonblocking(false),
+        "failed to switch TCP stream to blocking mode",
+    )?;
+    map_stream_setup(
+        std_stream.set_read_timeout(Some(socket_timeout)),
+        "failed to configure TCP read timeout",
+    )?;
+    map_stream_setup(
+        std_stream.set_write_timeout(Some(socket_timeout)),
+        "failed to configure TCP write timeout",
+    )?;
     Ok(std_stream)
+}
+
+fn map_stream_setup<T>(result: std::io::Result<T>, operation: &str) -> Result<T> {
+    result.map_err(|error| TlsError::Other(format!("{operation}: {error}")))
+}
+
+fn map_blocking_join_error(error: tokio::task::JoinError) -> TlsError {
+    TlsError::Other(format!("Spawn blocking failed: {error}"))
 }
 
 /// Whether a TLS handshake error string describes a transport-level anomaly
@@ -734,7 +744,7 @@ pub async fn try_vuln_ssl_connection(
             }
         })
         .await
-        .map_err(|e| TlsError::Other(format!("Spawn blocking failed: {e}")))??;
+        .map_err(map_blocking_join_error)??;
 
     Ok(result)
 }
@@ -773,15 +783,10 @@ pub async fn test_vuln_ssl_connection_outcome(
     target: &Target,
     config: VulnSslConfig,
 ) -> Result<Option<bool>> {
-    let result = try_vuln_ssl_connection(target, config).await?;
-    if result.is_inconclusive() {
-        Ok(None)
-    } else {
-        Ok(match result {
-            VulnSslResult::Connected(_) => Some(true),
-            VulnSslResult::Failed => Some(false),
-            VulnSslResult::Inconclusive => None,
-        })
+    match try_vuln_ssl_connection(target, config).await? {
+        VulnSslResult::Connected(_) => Ok(Some(true)),
+        VulnSslResult::Failed => Ok(Some(false)),
+        VulnSslResult::Inconclusive => Ok(None),
     }
 }
 
@@ -885,7 +890,7 @@ pub async fn test_cipher_support_outcome(
         },
     )
     .await
-    .map_err(|e| TlsError::Other(format!("Spawn blocking failed: {e}")))??;
+    .map_err(map_blocking_join_error)??;
 
     Ok(result)
 }
