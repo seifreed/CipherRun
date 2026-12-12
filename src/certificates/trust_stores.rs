@@ -412,6 +412,7 @@ impl TrustStoreValidator {
     ///
     /// Returns `false` if any required DER blob is missing, since a signature that
     /// cannot be checked must not be assumed valid.
+    #[cfg_attr(coverage_nightly, inline(never))]
     fn verify_chain_signatures(
         chain: &CertificateChain,
         anchor_ca_der: Option<&[u8]>,
@@ -661,6 +662,46 @@ mod tests {
     }
 
     #[test]
+    fn test_verify_chain_signatures_requires_der_and_certificate_sign_usage() {
+        let leaf = cert_with_subject("CN=leaf.example");
+        let mut issuer = cert_with_subject("CN=issuer.example");
+        issuer.is_ca = true;
+        let missing_der_chain = CertificateChain {
+            certificates: vec![leaf.clone(), issuer.clone()],
+            chain_length: 2,
+            chain_size_bytes: 0,
+        };
+
+        assert!(
+            !TrustStoreValidator::verify_chain_signatures(
+                &missing_der_chain,
+                Some(&[1, 2, 3]),
+                false,
+            )
+            .expect("missing DER should fail closed without an OpenSSL error")
+        );
+
+        let mut leaf_with_der = leaf;
+        leaf_with_der.der_bytes = vec![1, 2, 3];
+        issuer.der_bytes = vec![4, 5, 6];
+        issuer.key_usage = vec!["Digital Signature".to_string()];
+        let invalid_key_usage_chain = CertificateChain {
+            certificates: vec![leaf_with_der, issuer],
+            chain_length: 2,
+            chain_size_bytes: 0,
+        };
+
+        assert!(
+            !TrustStoreValidator::verify_chain_signatures(
+                &invalid_key_usage_chain,
+                Some(&[7, 8, 9]),
+                false,
+            )
+            .expect("issuer key usage should be rejected before cryptographic verification")
+        );
+    }
+
+    #[test]
     fn test_verify_chain_signatures_checks_real_signatures_and_anchor_identity() {
         use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
 
@@ -670,6 +711,13 @@ mod tests {
         let ca_key = KeyPair::generate().expect("CA key");
         let ca = ca_params.self_signed(&ca_key).expect("CA certificate");
         let ca_issuer = Issuer::from_params(&ca_params, &ca_key);
+        let mut wrong_ca_params = CertificateParams::new(vec!["wrong-root.example".to_string()])
+            .expect("second CA params");
+        wrong_ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let wrong_ca_key = KeyPair::generate().expect("second CA key");
+        let wrong_ca = wrong_ca_params
+            .self_signed(&wrong_ca_key)
+            .expect("second CA certificate");
         let leaf_key = KeyPair::generate().expect("leaf key");
         let leaf = CertificateParams::new(vec!["leaf.example".to_string()])
             .expect("leaf params")
@@ -704,6 +752,23 @@ mod tests {
                 false,
             )
             .expect("valid leaf signature should verify against its issuer")
+        );
+        let wrong_ca_info = crate::certificates::parser::CertificateParser::parse_certificate(
+            wrong_ca.der().as_ref(),
+        )
+        .expect("unrelated CA should parse");
+        let wrong_internal_link = CertificateChain {
+            certificates: vec![leaf.clone(), wrong_ca_info],
+            chain_length: 2,
+            chain_size_bytes: 0,
+        };
+        assert!(
+            !TrustStoreValidator::verify_chain_signatures(
+                &wrong_internal_link,
+                Some(wrong_ca.der().as_ref()),
+                true,
+            )
+            .expect("a valid but unrelated issuer key should fail the internal signature")
         );
 
         let mut malformed_leaf = leaf;
