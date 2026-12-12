@@ -107,11 +107,7 @@ impl CcsInjectionTester {
                 )
                 .await
                 {
-                    Ok(Ok(n)) if n > 0 => n,
-                    Ok(Ok(_)) => {
-                        // Zero bytes read - connection closed by server
-                        return Ok(TestStatus::HandshakeFailed);
-                    }
+                    Ok(Ok(n)) => n,
                     Ok(Err(e)) => {
                         #[rustfmt::skip]
                         tracing::debug!(event_name = "vulnerability.ccs.server_hello.read_failed", error_type = "TlsError", error_code = e.observability_code(), "CCS ServerHello read failed");
@@ -634,6 +630,35 @@ mod tests {
             classify_ccs_response(&[0x16, 0x03, 0x03, 0x00, 0x04, 0x0e, 0x00, 0x00, 0x00]).await;
 
         assert_eq!(status, TestStatus::NotVulnerable);
+    }
+
+    #[tokio::test]
+    async fn test_ccs_injection_classifies_post_ccs_read_timeout_as_inconclusive() {
+        let listener = TokioTcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buffer = vec![0; BUFFER_SIZE_MAX_WITH_OVERHEAD];
+            read_io::read_complete_tls_record(&mut socket, &mut buffer)
+                .await
+                .expect("ClientHello should be read");
+            socket
+                .write_all(&[0x16, 0x03, 0x03, 0x00, 0x04, 0x02, 0x00, 0x00, 0x00])
+                .await
+                .expect("ServerHello should be sent");
+            read_io::read_complete_tls_record(&mut socket, &mut buffer)
+                .await
+                .expect("premature CCS should be read");
+            std::future::pending::<()>().await;
+        });
+
+        let result = CcsInjectionTester::new(localhost_target(addr.port()))
+            .test()
+            .await
+            .expect("CCS probe should return an inconclusive result");
+        server.abort();
+
+        assert_eq!(result.status, TestStatus::Inconclusive);
     }
 
     #[tokio::test]
