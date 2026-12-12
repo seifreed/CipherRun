@@ -1129,6 +1129,10 @@ fn extract_certificate_info(cert: &X509) -> Result<CertificateInfo> {
     })
 }
 
+#[cfg(test)]
+#[path = "advanced_coverage_tests.rs"]
+mod coverage_tests;
+
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
