@@ -141,8 +141,10 @@ impl BeastTester {
             builder.set_min_proto_version(Some(SslVersion::TLS1))?;
             builder.set_max_proto_version(Some(SslVersion::TLS1))?;
 
-            // Try CBC cipher
-            builder.set_cipher_list("AES128-SHA:AES256-SHA:DES-CBC3-SHA")?;
+            // These legacy suites need OpenSSL's security level lowered for
+            // this isolated vulnerability probe; otherwise modern defaults can
+            // reject the client configuration before reaching the server.
+            builder.set_cipher_list("AES128-SHA:AES256-SHA:DES-CBC3-SHA:@SECLEVEL=0")?;
 
             let connector = builder.build();
             match connector
@@ -217,7 +219,7 @@ impl BeastTester {
                 return Ok(ssl3_setup_inconclusive());
             }
 
-            builder.set_cipher_list("AES128-SHA:AES256-SHA:DES-CBC3-SHA")?;
+            builder.set_cipher_list("AES128-SHA:AES256-SHA:DES-CBC3-SHA:@SECLEVEL=0")?;
 
             let connector = builder.build();
             match connector
@@ -256,6 +258,52 @@ impl BeastTester {
 mod tests {
     use super::*;
     use crate::vulnerabilities::test_support::{localhost_target, spawn_dummy_server};
+
+    fn tls10_cbc_acceptor() -> openssl::ssl::SslAcceptor {
+        use openssl::asn1::Asn1Time;
+        use openssl::hash::MessageDigest;
+        use openssl::pkey::PKey;
+        use openssl::rsa::Rsa;
+        use openssl::ssl::{SslAcceptor, SslMethod, SslVersion};
+        use openssl::x509::{X509Builder, X509NameBuilder};
+
+        let key = PKey::from_rsa(Rsa::generate(2048).unwrap()).unwrap();
+        let mut name = X509NameBuilder::new().unwrap();
+        name.append_entry_by_text("CN", "localhost").unwrap();
+        let name = name.build();
+        let mut certificate = X509Builder::new().unwrap();
+        certificate.set_version(2).unwrap();
+        certificate
+            .set_serial_number(
+                &openssl::bn::BigNum::from_u32(1)
+                    .unwrap()
+                    .to_asn1_integer()
+                    .unwrap(),
+            )
+            .unwrap();
+        certificate.set_subject_name(&name).unwrap();
+        certificate.set_issuer_name(&name).unwrap();
+        certificate.set_pubkey(&key).unwrap();
+        certificate
+            .set_not_before(&Asn1Time::days_from_now(0).unwrap())
+            .unwrap();
+        certificate
+            .set_not_after(&Asn1Time::days_from_now(1).unwrap())
+            .unwrap();
+        certificate.sign(&key, MessageDigest::sha256()).unwrap();
+
+        let mut acceptor = SslAcceptor::mozilla_intermediate(SslMethod::tls()).unwrap();
+        acceptor.set_private_key(&key).unwrap();
+        acceptor.set_certificate(&certificate.build()).unwrap();
+        acceptor.set_cipher_list("AES128-SHA:@SECLEVEL=0").unwrap();
+        acceptor
+            .set_min_proto_version(Some(SslVersion::TLS1))
+            .unwrap();
+        acceptor
+            .set_max_proto_version(Some(SslVersion::TLS1))
+            .unwrap();
+        acceptor.build()
+    }
 
     #[test]
     fn handshake_error_classification_covers_recoverable_network_failures() {
@@ -338,6 +386,32 @@ mod tests {
         assert!(result.inconclusive);
         assert!(!result.tls10_cbc_supported);
         assert!(!result.ssl3_cbc_supported);
+    }
+
+    #[tokio::test]
+    async fn test_beast_detects_a_local_tls10_cbc_handshake() {
+        use std::time::Duration;
+
+        let acceptor = tls10_cbc_acceptor();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (socket, _) = tokio::time::timeout(Duration::from_secs(3), listener.accept())
+                .await
+                .expect("BEAST probe should connect")
+                .expect("listener should accept the probe");
+            let stream = socket.into_std().unwrap();
+            stream.set_nonblocking(false).unwrap();
+            let _ = acceptor.accept(stream);
+        });
+
+        let result = BeastTester::new(localhost_target(addr.port()))
+            .test()
+            .await
+            .expect("TLS 1.0 CBC probing should complete");
+        server.await.unwrap();
+
+        assert!(result.tls10_cbc_supported, "{result:?}");
     }
 
     #[test]
