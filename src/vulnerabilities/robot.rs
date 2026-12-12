@@ -390,6 +390,51 @@ mod tests {
         assert!(!result.vulnerable);
     }
 
+    #[tokio::test]
+    async fn repeated_consistent_alert_samples_produce_a_classified_robot_result() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let addr = listener.local_addr().expect("local addr should exist");
+        let certificate_handshake = server_certificate_handshake();
+        let server = tokio::spawn(async move {
+            for _ in 0..10 {
+                let (mut socket, _) = listener.accept().await.expect("accept should succeed");
+                let mut buffer = [0; 4096];
+                let client_hello_bytes = socket
+                    .read(&mut buffer)
+                    .await
+                    .expect("ClientHello should be read");
+                assert!(client_hello_bytes > 0);
+                socket
+                    .write_all(&certificate_handshake)
+                    .await
+                    .expect("certificate flight should be sent");
+                let client_flight_bytes = socket
+                    .read(&mut buffer)
+                    .await
+                    .expect("invalid client flight should be read");
+                assert!(client_flight_bytes > 0);
+                socket
+                    .write_all(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x46])
+                    .await
+                    .expect("consistent alert should be sent");
+            }
+        });
+        let target = Target::with_ips("robot.test".to_string(), addr.port(), vec![addr.ip()])
+            .expect("test target should be valid");
+
+        let result = RobotTester::new(target)
+            .test()
+            .await
+            .expect("complete alert samples should produce a classification");
+
+        server
+            .await
+            .expect("mock server should complete all probe rounds");
+        assert_ne!(result.status, RobotStatus::Inconclusive);
+    }
+
     #[test]
     fn test_build_invalid_client_key_exchange_variants() {
         let [msg0, msg1, msg2] = invalid_client_key_exchange_variants(256);
