@@ -377,4 +377,39 @@ mod tests {
         let err = builder.build().unwrap_err();
         assert!(format!("{err}").contains("extension data exceeds maximum length"));
     }
+
+    #[test]
+    fn test_key_share_encoding_supports_x25519_p256_and_unknown_groups() {
+        for group in [0x001d, 0x0017, 0x1234] {
+            let mut builder = ClientHelloBuilder::new(Protocol::TLS13);
+            builder.add_cipher(0x1301);
+            builder
+                .add_key_share(group)
+                .expect("key share should be encoded");
+
+            let hello = builder.build().expect("ClientHello should build");
+            assert!(
+                hello
+                    .windows(2)
+                    .any(|bytes| bytes == EXTENSION_KEY_SHARE.to_be_bytes()),
+                "key share extension should exist for group {group:#06x}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_minimal_client_hello_can_disable_deflate_compression() {
+        let mut builder = ClientHelloBuilder::new(Protocol::TLS12);
+        builder.add_cipher(0x1301).with_compression(false);
+
+        let hello = builder
+            .build_minimal()
+            .expect("ClientHello without DEFLATE should build");
+
+        assert_eq!(hello.last(), Some(&COMPRESSION_NULL));
+        assert_eq!(
+            u16::from_be_bytes([hello[3], hello[4]]) as usize,
+            hello.len() - 5
+        );
+    }
 }
