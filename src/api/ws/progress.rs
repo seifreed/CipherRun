@@ -21,6 +21,7 @@ enum SendFailure<'a> {
     },
 }
 
+#[cfg_attr(coverage_nightly, inline(never))]
 fn report_send_failure(result: Result<(), ()>, context: SendFailure<'_>) -> bool {
     if result.is_ok() {
         return false;
@@ -411,8 +412,21 @@ mod tests {
     static TEST_LOGS: OnceLock<Arc<Mutex<Vec<u8>>>> = OnceLock::new();
     static SERVER_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-    #[test]
-    fn websocket_send_failure_is_reported_without_changing_success() {
+    #[tokio::test]
+    async fn websocket_send_failure_is_reported_without_changing_success() {
+        let (tx, _) = broadcast::channel(8);
+        let state = Arc::new(WsState {
+            progress_tx: tx,
+            ping_interval_seconds: 30,
+        });
+        let (_, shutdown) = start_test_server(state).await;
+        let log_start = TEST_LOGS
+            .get()
+            .expect("test log output should be installed")
+            .lock()
+            .expect("test log buffer should remain available")
+            .len();
+
         assert!(!report_send_failure(
             Ok(()),
             SendFailure::Global("send_failed")
@@ -428,6 +442,19 @@ mod tests {
                 reason: "send_failed",
             }
         ));
+
+        let events = events_since(log_start);
+        let global = events
+            .iter()
+            .find(|event| event["fields"]["event_name"] == "websocket.connection.closed")
+            .expect("global send failure should be logged");
+        assert_eq!(global["fields"]["reason"], "send_failed");
+        let scan = events
+            .iter()
+            .find(|event| event["fields"]["event_name"] == "websocket.scan.connection.closed")
+            .expect("scan send failure should be logged");
+        assert_eq!(scan["fields"]["scan_id"], "scan-test");
+        let _ = shutdown.send(());
     }
 
     #[derive(Clone)]
