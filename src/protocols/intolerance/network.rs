@@ -79,16 +79,9 @@ impl IntoleranceTester {
                         });
                     }
 
-                    let Some(alert_record_len) = response
-                        .get(3..5)
-                        .and_then(|bytes| <[u8; 2]>::try_from(bytes).ok())
-                        .map(u16::from_be_bytes)
-                    else {
-                        return Err(crate::TlsError::ParseError {
-                            message: "Truncated TLS alert record length".to_string(),
-                        });
-                    };
-                    let alert_record_len = alert_record_len as usize;
+                    // The seven-byte minimum above guarantees the complete TLS
+                    // record header is available before reading its length.
+                    let alert_record_len = u16::from_be_bytes([response[3], response[4]]) as usize;
                     if alert_record_len != 2 {
                         return Err(crate::TlsError::ParseError {
                             message: format!(
@@ -221,6 +214,24 @@ mod tests {
             build_dh_prime_connector_builder().expect("DH prime connector should build");
 
         assert_eq!(builder.max_proto_version(), Some(SslVersion::TLS1_2));
+    }
+
+    #[tokio::test]
+    async fn network_probes_report_missing_socket_addresses() {
+        let tester = IntoleranceTester::new(Target {
+            hostname: "example.test".to_string(),
+            port: 443,
+            ip_addresses: Vec::new(),
+        });
+
+        assert!(matches!(
+            tester.send_client_hello(&[0x01]).await,
+            Err(crate::TlsError::NoSocketAddresses)
+        ));
+        assert!(matches!(
+            tester.extract_dh_prime().await,
+            Err(crate::TlsError::NoSocketAddresses)
+        ));
     }
 
     #[tokio::test]
