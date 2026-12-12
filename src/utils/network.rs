@@ -180,14 +180,39 @@ const FALLBACK_DNS_SERVERS: [IpAddr; 2] = [
 /// carries no name servers, so every lookup fails with "no connections
 /// available".
 pub fn build_system_resolver() -> Result<TokioResolver> {
-    match TokioResolver::builder_tokio() {
-        Ok(builder) => builder.build().map_err(|e| {
-            TlsError::Other(format!(
-                "failed to build DNS resolver from system configuration: {e}"
-            ))
-        }),
-        Err(_) => build_fallback_resolver(),
+    build_resolver_from_system_configuration(
+        TokioResolver::builder_tokio(),
+        |builder| map_system_resolver_build_result(builder.build()),
+        build_fallback_resolver,
+    )
+}
+
+fn build_resolver_from_system_configuration<B, E>(
+    system_configuration: std::result::Result<B, E>,
+    build_system: impl FnOnce(B) -> Result<TokioResolver>,
+    build_fallback: impl FnOnce() -> Result<TokioResolver>,
+) -> Result<TokioResolver> {
+    match system_configuration {
+        Ok(builder) => build_system(builder),
+        Err(_) => build_fallback(),
     }
+}
+
+fn map_system_resolver_build_result<E: std::fmt::Display>(
+    result: std::result::Result<TokioResolver, E>,
+) -> Result<TokioResolver> {
+    result.map_err(|error| {
+        TlsError::Other(format!(
+            "failed to build DNS resolver from system configuration: {error}"
+        ))
+    })
+}
+
+fn map_fallback_resolver_build_result<E: std::fmt::Display>(
+    result: std::result::Result<TokioResolver, E>,
+) -> Result<TokioResolver> {
+    result
+        .map_err(|error| TlsError::Other(format!("failed to build fallback DNS resolver: {error}")))
 }
 
 fn build_fallback_resolver() -> Result<TokioResolver> {
@@ -202,9 +227,9 @@ fn build_fallback_resolver() -> Result<TokioResolver> {
         })
         .collect();
     let config = ResolverConfig::from_parts(None, Vec::new(), name_servers);
-    TokioResolver::builder_with_config(config, TokioRuntimeProvider::default())
-        .build()
-        .map_err(|e| TlsError::Other(format!("failed to build fallback DNS resolver: {e}")))
+    map_fallback_resolver_build_result(
+        TokioResolver::builder_with_config(config, TokioRuntimeProvider::default()).build(),
+    )
 }
 
 /// Internal implementation with SSRF check parameter.

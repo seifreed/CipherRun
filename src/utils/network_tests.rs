@@ -39,6 +39,39 @@ fn fallback_dns_resolver_builds_without_system_configuration() {
 }
 
 #[test]
+fn system_resolver_uses_fallback_when_system_configuration_is_missing() {
+    let mut fallback_called = false;
+    build_resolver_from_system_configuration(
+        Err::<(), _>(()),
+        |()| unreachable!("system resolver builder must not run without configuration"),
+        || {
+            fallback_called = true;
+            build_fallback_resolver()
+        },
+    )
+    .expect("missing system configuration should use the fallback resolver");
+
+    assert!(fallback_called);
+}
+
+#[test]
+fn resolver_build_errors_keep_system_or_fallback_context() {
+    let system_error = match map_system_resolver_build_result::<&str>(Err("system failure")) {
+        Ok(_) => panic!("system resolver build error should be preserved"),
+        Err(error) => error.to_string(),
+    };
+    assert!(system_error.contains("failed to build DNS resolver from system configuration"));
+    assert!(system_error.contains("system failure"));
+
+    let fallback_error = match map_fallback_resolver_build_result::<&str>(Err("fallback failure")) {
+        Ok(_) => panic!("fallback resolver build error should be preserved"),
+        Err(error) => error.to_string(),
+    };
+    assert!(fallback_error.contains("failed to build fallback DNS resolver"));
+    assert!(fallback_error.contains("fallback failure"));
+}
+
+#[test]
 fn system_dns_resolver_builds_from_available_configuration() {
     build_system_resolver().expect("system DNS resolver should build or use its fallback");
 }
