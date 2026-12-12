@@ -182,7 +182,7 @@ impl<'a> PaddingOracle2016Tester<'a> {
         }
 
         // Step 2: Perform timing analysis to detect padding oracle
-        let timing_result = self.perform_timing_analysis().await?;
+        let timing_result = self.perform_timing_analysis().await;
 
         Ok(PaddingOracle2016Result::from_timing_result(timing_result))
     }
@@ -273,8 +273,8 @@ impl<'a> PaddingOracle2016Tester<'a> {
     /// TLS record that any server rejects identically regardless of vulnerability.
     /// Manual testing with testssl.sh or a dedicated POODLE/padding oracle tool is
     /// required for a conclusive result.
-    async fn perform_timing_analysis(&self) -> Result<PaddingOracleTimingResult> {
-        Ok(PaddingOracleTimingResult {
+    async fn perform_timing_analysis(&self) -> PaddingOracleTimingResult {
+        PaddingOracleTimingResult {
             valid_avg_ms: 0.0,
             invalid_avg_ms: 0.0,
             oracle_detected: false,
@@ -284,7 +284,7 @@ impl<'a> PaddingOracle2016Tester<'a> {
                       unencrypted payloads are rejected identically by any server. \
                       Use testssl.sh or a dedicated tool for a conclusive result."
                 .to_string(),
-        })
+        }
     }
 }
 
@@ -589,8 +589,7 @@ mod tests {
         let target = two_ip_example_target(443);
         let result = PaddingOracle2016Tester::new(&target)
             .perform_timing_analysis()
-            .await
-            .expect("the timing-analysis limitation should be a valid result");
+            .await;
 
         assert!(result.inconclusive);
         assert!(!result.oracle_detected);
