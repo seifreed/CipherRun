@@ -36,7 +36,19 @@ impl ProtocolDetector {
     /// Detect protocol automatically
     pub async fn detect(host: &str, port: u16) -> Result<DetectedProtocol> {
         let port_hint = protocol_from_port(port);
-        let detected = Self::detect_by_banner(host, port).await?;
+        let detected = match Self::detect_by_banner(host, port).await {
+            Ok(detected) => detected,
+            Err(crate::TlsError::ConnectionClosed { .. }) if should_probe_http(port) => {
+                DetectedProtocol {
+                    protocol: ApplicationProtocol::Unknown,
+                    version: None,
+                    banner: None,
+                    requires_starttls: false,
+                    confidence: 0.0,
+                }
+            }
+            Err(error) => return Err(error),
+        };
 
         let protocol = if detected.protocol != ApplicationProtocol::Unknown {
             detected.protocol
@@ -353,6 +365,26 @@ mod tests {
         );
     }
 
+    #[test]
+    fn test_starttls_command_covers_remaining_protocols() {
+        assert_eq!(
+            ProtocolDetector::starttls_command(ApplicationProtocol::FtpStartTls),
+            Some("AUTH TLS\r\n")
+        );
+        assert_eq!(
+            ProtocolDetector::starttls_command(ApplicationProtocol::XmppStartTls),
+            Some("<starttls xmlns='urn:ietf:params:xml:ns:xmpp-tls'/>")
+        );
+        assert_eq!(
+            ProtocolDetector::starttls_command(ApplicationProtocol::LdapStartTls),
+            None
+        );
+        assert_eq!(
+            ProtocolDetector::starttls_command(ApplicationProtocol::Https),
+            None
+        );
+    }
+
     async fn spawn_banner_server(banner: &'static [u8]) -> u16 {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
@@ -573,6 +605,58 @@ mod tests {
             .expect_err("closed connection should fail");
 
         assert!(err.to_string().contains("Connection closed"));
+    }
+
+    #[tokio::test]
+    async fn test_detect_http_rejects_invalid_utf8_status_line() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        tokio::spawn(async move {
+            if let Ok((mut stream, _)) = listener.accept().await {
+                let mut request = [0u8; 256];
+                let _ = stream.read(&mut request).await;
+                let _ = stream.write_all(&[0xff, b'\n']).await;
+            }
+        });
+
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let error = ProtocolDetector::detect_http(&mut stream)
+            .await
+            .expect_err("invalid UTF-8 status line should fail parsing");
+
+        assert!(error.to_string().contains("not valid UTF-8"));
+    }
+
+    #[tokio::test]
+    async fn test_detect_falls_back_to_http_after_empty_banner_eof() {
+        let listener = TcpListener::bind(("127.0.0.1", 8000)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        let server = tokio::spawn(async move {
+            if let Ok((mut stream, _)) = listener.accept().await {
+                stream
+                    .shutdown()
+                    .await
+                    .expect("server should close its write half");
+                let mut request = [0u8; 256];
+                let bytes = stream
+                    .read(&mut request)
+                    .await
+                    .expect("HTTP fallback request should be read");
+                assert!(request[..bytes].starts_with(b"GET / HTTP/1.0"));
+            }
+        });
+
+        let detection = ProtocolDetector::detect("127.0.0.1", port).await;
+        server
+            .await
+            .expect("loopback fixture should receive the HTTP fallback request");
+        let detected = detection.expect("HTTP port hint should be returned after empty banner EOF");
+
+        assert_eq!(detected.protocol, ApplicationProtocol::Http);
+        assert_eq!(detected.version, None);
+        assert!(detected.banner.is_none());
     }
 
     #[tokio::test]
