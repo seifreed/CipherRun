@@ -217,6 +217,7 @@ impl<'a> ScanExporter<'a> {
     /// Each captured Hello is written to `<sanitized-target>.<which>_hello.<ext>`
     /// in the requested format. No-op when the flag is absent or no Hello was
     /// captured (e.g. fingerprinting was disabled or the handshake failed).
+    #[cfg_attr(coverage_nightly, inline(never))]
     pub(super) fn export_hellos(&self, results: &crate::scanner::ScanResults) -> Result<()> {
         let Some(format_str) = &self.args.fingerprint.export_hello else {
             return Ok(());
@@ -267,6 +268,7 @@ impl<'a> ScanExporter<'a> {
         Ok(())
     }
 
+    #[cfg_attr(coverage_nightly, inline(never))]
     fn write_artifact(&self, path: &Path, content: &[u8], kind: ExportKind) -> Result<()> {
         let started = std::time::Instant::now();
         let result: Result<()> = (|| {
@@ -905,6 +907,12 @@ mod tests {
             PathBuf::from("scan.json")
         );
         assert!(exporter.apply_outprefix(PathBuf::from("/")).is_err());
+        assert_eq!(
+            exporter
+                .apply_outprefix(PathBuf::from("report.json"))
+                .unwrap(),
+            PathBuf::from("pref-report.json")
+        );
     }
 
     #[test]
@@ -914,6 +922,18 @@ mod tests {
         without_export
             .export_hellos(&crate::scanner::ScanResults::default())
             .unwrap();
+
+        let export_without_fingerprints_args = Args {
+            fingerprint: crate::cli::FingerprintArgs {
+                export_hello: Some("hex".to_string()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let export_without_fingerprints = ScanExporter::new(&export_without_fingerprints_args);
+        export_without_fingerprints
+            .export_hellos(&crate::scanner::ScanResults::default())
+            .expect("missing fingerprint data should be a no-op");
 
         let args = Args {
             fingerprint: crate::cli::FingerprintArgs {
