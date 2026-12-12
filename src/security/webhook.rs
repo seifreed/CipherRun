@@ -313,6 +313,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_validate_webhook_url_accepts_public_dns_answers() {
+        let validated = validate_webhook_url_with_resolver(
+            "https://example.com/callback",
+            |target| async move {
+                assert_eq!(target, "example.com:443");
+                Ok(vec![
+                    "8.8.8.8:443".parse().expect("socket address should parse"),
+                ])
+            },
+        )
+        .await
+        .expect("public DNS answers should pass webhook validation");
+
+        assert_eq!(validated.host, "example.com");
+        assert_eq!(
+            validated.resolved_addrs,
+            vec!["8.8.8.8:443".parse().unwrap()]
+        );
+    }
+
+    #[tokio::test]
     async fn test_validate_webhook_url_rejects_private_dns_answers() {
         let error = validate_webhook_url_with_resolver("https://example.com/callback", |_| async {
             Ok(vec![
