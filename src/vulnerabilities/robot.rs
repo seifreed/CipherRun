@@ -86,7 +86,7 @@ impl RobotTester {
         // Test with multiple different invalid RSA paddings
         // ROBOT research shows that 3+ test vectors can reveal oracle behavior
         // but we should use timing analysis as well for robust detection
-        const TEST_VECTORS: usize = 5;
+        const TEST_VECTORS: [u8; 5] = [0, 1, 2, 3, 4];
         const MIN_SAMPLES: usize = 3;
 
         // A real Bleichenbacher oracle is deterministic: a given malformed padding
@@ -97,16 +97,15 @@ impl RobotTester {
         // determinism before reporting an oracle.
         const CONFIRMATION_ROUNDS: usize = 2;
         let mut responses: Vec<Option<Vec<u8>>> =
-            Vec::with_capacity(TEST_VECTORS * CONFIRMATION_ROUNDS);
-        let mut per_vector: Vec<Vec<Vec<u8>>> = vec![Vec::new(); TEST_VECTORS];
+            Vec::with_capacity(TEST_VECTORS.len() * CONFIRMATION_ROUNDS);
+        let mut per_vector: Vec<Vec<Vec<u8>>> = vec![Vec::new(); TEST_VECTORS.len()];
 
         for _round in 0..CONFIRMATION_ROUNDS {
-            for (i, vector_responses) in per_vector.iter_mut().enumerate() {
+            for (variant, vector_responses) in
+                TEST_VECTORS.iter().copied().zip(per_vector.iter_mut())
+            {
                 // A transient error is recorded as a missing sample rather than
                 // aborting the whole probe set (MIN_SAMPLES gates the verdict).
-                let variant = u8::try_from(i).map_err(|_| crate::TlsError::InvalidInput {
-                    message: "ROBOT test vector index exceeds u8".to_string(),
-                })?;
                 match self.send_invalid_rsa_ciphertext(variant).await {
                     Ok(Some(response)) => {
                         vector_responses.push(response.clone());
@@ -116,7 +115,7 @@ impl RobotTester {
                     Err(err) => {
                         tracing::debug!(
                             event_name = "vulnerability.robot.probe.failed",
-                            vector_index = i,
+                            vector_index = variant,
                             error_type = "TlsError",
                             error_code = err.observability_code(),
                             outcome = "missing_sample",
@@ -351,6 +350,41 @@ mod tests {
             .test()
             .await
             .expect("an empty address list should produce a result");
+
+        assert_eq!(result.status, RobotStatus::Inconclusive);
+        assert!(!result.vulnerable);
+    }
+
+    #[tokio::test]
+    async fn malformed_server_certificate_is_recorded_as_a_missing_sample() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let addr = listener.local_addr().expect("local addr should exist");
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept should succeed");
+            drop(listener);
+
+            let mut client_hello = [0; 1024];
+            socket
+                .read(&mut client_hello)
+                .await
+                .expect("ClientHello should be read");
+            socket
+                .write_all(&[0x16, 0x03, 0x03, 0x00, 0x04, 0x0e, 0x00, 0x00, 0x00])
+                .await
+                .expect("malformed Certificate flight should be sent");
+        });
+        let target = Target::with_ips("robot.test".to_string(), addr.port(), vec![addr.ip()])
+            .expect("test target should be valid");
+
+        let result = RobotTester::new(target)
+            .test()
+            .await
+            .expect("a malformed certificate should remain an inconclusive probe");
+        server.await.expect("mock server should finish");
 
         assert_eq!(result.status, RobotStatus::Inconclusive);
         assert!(!result.vulnerable);
