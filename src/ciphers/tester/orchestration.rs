@@ -789,6 +789,44 @@ mod tests {
     }
 
     #[test]
+    fn prepare_cipher_batch_disables_pool_when_target_has_no_addresses() {
+        let tester = CipherTester::new(Target {
+            hostname: "example.test".to_string(),
+            port: 443,
+            ip_addresses: Vec::new(),
+        });
+
+        let (ciphers, concurrency, pool) = tester
+            .prepare_cipher_batch(Protocol::TLS12)
+            .expect("cipher metadata should load without target addresses");
+
+        assert!(!ciphers.is_empty());
+        assert!(concurrency > 0);
+        assert!(pool.is_none());
+    }
+
+    #[tokio::test]
+    async fn test_protocol_ciphers_aggregates_refused_loopback_probes() {
+        let (target, _) = closed_target();
+        let tester = CipherTester::new(target)
+            .with_connect_timeout(std::time::Duration::from_millis(100))
+            .with_max_concurrent_tests(1)
+            .with_connection_pool_size(0);
+
+        let summary = tester
+            .test_protocol_ciphers(Protocol::TLS12)
+            .await
+            .expect("refused probes should produce an empty summary");
+
+        assert_eq!(summary.protocol, Protocol::TLS12);
+        assert!(summary.supported_ciphers.is_empty());
+        assert!(!summary.server_ordered);
+        assert!(summary.server_preference.is_empty());
+        assert!(summary.preferred_cipher.is_none());
+        assert!(summary.avg_handshake_time_ms.is_none());
+    }
+
+    #[test]
     fn process_batch_errors_separates_success_network_and_other_failures() {
         let ciphers = [
             tls12_cipher("002F", "AES128-CBC", 128),
