@@ -241,14 +241,15 @@ impl<'a> ScanExporter<'a> {
             let path = PathBuf::from(format!("{}.{}.{}", base, label, format.file_extension()));
             let content = crate::output::hello_export::render_hello(bytes, format);
             self.write_artifact(&path, &content, ExportKind::RawHello)?;
-            if !self.args.output.quiet {
-                println!(
-                    "✓ Exported {} ({} bytes) to {}",
-                    label,
-                    bytes.len(),
-                    path.display()
-                );
+            if self.args.output.quiet {
+                continue;
             }
+            println!(
+                "✓ Exported {} ({} bytes) to {}",
+                label,
+                bytes.len(),
+                path.display()
+            );
         }
 
         Ok(())
@@ -283,35 +284,18 @@ impl<'a> ScanExporter<'a> {
         })();
         let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         match &result {
-            Ok(()) => tracing::info!(
-                event_name = "scan.export.completed",
-                operation = "write_artifact",
-                artifact_kind = kind.as_str(),
-                bytes = content.len(),
-                duration_ms,
-                outcome = "success",
-                "Scan result artifact exported"
-            ),
-            Err(error) if error.observability_code() == "invalid_input" => tracing::warn!(
-                event_name = "scan.export.failed",
-                operation = "write_artifact",
-                artifact_kind = kind.as_str(),
-                duration_ms,
-                error_type = "TlsError",
-                error_code = error.observability_code(),
-                outcome = "failed",
-                "Scan result artifact export failed"
-            ),
-            Err(error) => tracing::error!(
-                event_name = "scan.export.failed",
-                operation = "write_artifact",
-                artifact_kind = kind.as_str(),
-                duration_ms,
-                error_type = "TlsError",
-                error_code = error.observability_code(),
-                outcome = "failed",
-                "Scan result artifact export failed"
-            ),
+            Ok(()) => {
+                #[rustfmt::skip]
+                tracing::info!(event_name = "scan.export.completed", operation = "write_artifact", artifact_kind = kind.as_str(), bytes = content.len(), duration_ms, outcome = "success", "Scan result artifact exported");
+            }
+            Err(error) if error.observability_code() == "invalid_input" => {
+                #[rustfmt::skip]
+                tracing::warn!(event_name = "scan.export.failed", operation = "write_artifact", artifact_kind = kind.as_str(), duration_ms, error_type = "TlsError", error_code = error.observability_code(), outcome = "failed", "Scan result artifact export failed");
+            }
+            Err(error) => {
+                #[rustfmt::skip]
+                tracing::error!(event_name = "scan.export.failed", operation = "write_artifact", artifact_kind = kind.as_str(), duration_ms, error_type = "TlsError", error_code = error.observability_code(), outcome = "failed", "Scan result artifact export failed");
+            }
         }
         result
     }
@@ -667,6 +651,14 @@ mod tests {
             exporter
                 .write_text_file(&path, "second-secret-sentinel", "JSON", ExportKind::Json)
                 .expect_err("existing artifact should be refused");
+            exporter
+                .write_text_file(
+                    &temp.path().join("missing-parent/secret-report.json"),
+                    "third-secret-sentinel",
+                    "JSON",
+                    ExportKind::Json,
+                )
+                .expect_err("filesystem errors should be reported");
         });
 
         let output = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
@@ -674,7 +666,7 @@ mod tests {
             .lines()
             .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
             .collect::<Vec<_>>();
-        assert_eq!(events.len(), 2);
+        assert_eq!(events.len(), 3);
         assert_eq!(events[0]["level"], "INFO");
         assert_eq!(events[0]["fields"]["event_name"], "scan.export.completed");
         assert_eq!(events[0]["fields"]["artifact_kind"], "json");
@@ -688,9 +680,15 @@ mod tests {
         assert_eq!(events[1]["fields"]["event_name"], "scan.export.failed");
         assert_eq!(events[1]["fields"]["error_code"], "invalid_input");
         assert_eq!(events[1]["fields"]["outcome"], "failed");
+        assert_eq!(events[2]["level"], "ERROR");
+        assert_eq!(events[2]["fields"]["event_name"], "scan.export.failed");
+        assert_eq!(events[2]["fields"]["error_code"], "io_error");
+        assert_eq!(events[2]["fields"]["outcome"], "failed");
         assert!(!output.contains("private-report-path.json"));
+        assert!(!output.contains("secret-report.json"));
         assert!(!output.contains("content-secret-sentinel"));
         assert!(!output.contains("second-secret-sentinel"));
+        assert!(!output.contains("third-secret-sentinel"));
     }
 
     #[test]
@@ -1101,5 +1099,74 @@ mod tests {
         );
         fs::remove_file(client_path).expect("client artifact should be removed");
         fs::remove_file(server_path).expect("server artifact should be removed");
+    }
+
+    #[test]
+    fn export_hellos_prints_success_when_output_is_not_quiet() {
+        let target = format!("cipherrun-export-hello-visible-{}:443", std::process::id());
+        let base = sanitize_target_filename(&target);
+        let client_path = PathBuf::from(format!("{base}.client_hello.hex"));
+        let server_path = PathBuf::from(format!("{base}.server_hello.hex"));
+        let _ = fs::remove_file(&client_path);
+        let _ = fs::remove_file(&server_path);
+
+        let args = Args {
+            fingerprint: crate::cli::FingerprintArgs {
+                export_hello: Some("hex".to_string()),
+                ..Default::default()
+            },
+            output: crate::cli::OutputArgs {
+                quiet: false,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut results = crate::scanner::ScanResults {
+            target,
+            ..Default::default()
+        };
+        results.fingerprints_mut().client_hello_raw = Some(vec![0x16, 0x03, 0x01]);
+
+        ScanExporter::new(&args)
+            .export_hellos(&results)
+            .expect("visible hello export should succeed");
+
+        assert_eq!(
+            fs::read(&client_path).expect("client hello should exist"),
+            b"160301"
+        );
+        assert!(!server_path.exists());
+        fs::remove_file(client_path).expect("client artifact should be removed");
+
+        let target = format!("cipherrun-export-hello-quiet-{}:443", std::process::id());
+        let base = sanitize_target_filename(&target);
+        let client_path = PathBuf::from(format!("{base}.client_hello.hex"));
+        let _ = fs::remove_file(&client_path);
+        let args = Args {
+            fingerprint: crate::cli::FingerprintArgs {
+                export_hello: Some("hex".to_string()),
+                ..Default::default()
+            },
+            output: crate::cli::OutputArgs {
+                quiet: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut results = crate::scanner::ScanResults {
+            target,
+            ..Default::default()
+        };
+        results.fingerprints_mut().client_hello_raw = Some(vec![0x16, 0x03, 0x01]);
+
+        ScanExporter::new(&args)
+            .export_hellos(&results)
+            .expect("quiet hello export should succeed");
+
+        assert_eq!(
+            fs::read(&client_path).expect("quiet client hello should exist"),
+            b"160301"
+        );
+        fs::remove_file(client_path).expect("quiet client artifact should be removed");
     }
 }
