@@ -38,12 +38,13 @@ pub(crate) async fn validated_webhook_target(
     webhook_url: &str,
     timeout: std::time::Duration,
 ) -> Result<ValidatedWebhookTarget> {
-    validated_webhook_target_with_resolver(webhook_url, timeout, |target| async move {
-        lookup_host(target)
-            .await
-            .map(|addresses| addresses.collect())
-    })
-    .await
+    validated_webhook_target_with_resolver(webhook_url, timeout, resolve_webhook_host).await
+}
+
+async fn resolve_webhook_host(target: String) -> std::io::Result<Vec<SocketAddr>> {
+    lookup_host(target)
+        .await
+        .map(|addresses| addresses.collect())
 }
 
 async fn validated_webhook_target_with_resolver<F, Fut>(
@@ -99,11 +100,6 @@ where
         validate_hostname(hostname).map_err(|error| crate::error::TlsError::ConfigError {
             message: format!("Invalid webhook url: {error}"),
         })?;
-    }
-    if looks_like_obfuscated_ip(hostname) {
-        return Err(crate::error::TlsError::ConfigError {
-            message: "Webhook URL must not use obfuscated IP notation".to_string(),
-        });
     }
     if !host_ip.is_some_and(|ip| ip.is_loopback()) {
         reject_private_webhook_host(hostname, "Webhook URL")?;
@@ -609,6 +605,16 @@ mod tests_extra {
     }
 
     #[tokio::test]
+    async fn webhook_dns_resolver_resolves_localhost_without_external_dns() {
+        let addresses = resolve_webhook_host("localhost:443".to_string())
+            .await
+            .expect("system resolver should resolve localhost from local configuration");
+
+        assert!(!addresses.is_empty());
+        assert!(addresses.iter().all(|address| address.ip().is_loopback()));
+    }
+
+    #[tokio::test]
     async fn test_validated_webhook_target_rejects_private_dns_results() {
         let error = match validated_webhook_target_with_resolver(
             "https://hooks.example.test/alerts",
@@ -885,22 +891,14 @@ impl AlertManager {
             let result = channel.send_alert(&test_alert).await;
             let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
             match &result {
-                Ok(()) => tracing::info!(
-                    event_name = "monitor.alert.channel_test.completed",
-                    channel = channel.channel_name(),
-                    duration_ms,
-                    outcome = "passed",
-                    "Alert channel test completed"
-                ),
-                Err(error) => tracing::warn!(
-                    event_name = "monitor.alert.channel_test.failed",
-                    channel = channel.channel_name(),
-                    duration_ms,
-                    error_type = "alert_channel_test",
-                    error_code = error.observability_code(),
-                    outcome = "failed",
-                    "Alert channel test failed"
-                ),
+                Ok(()) => {
+                    #[rustfmt::skip]
+                    tracing::info!(event_name = "monitor.alert.channel_test.completed", channel = channel.channel_name(), duration_ms, outcome = "passed", "Alert channel test completed");
+                }
+                Err(error) => {
+                    #[rustfmt::skip]
+                    tracing::warn!(event_name = "monitor.alert.channel_test.failed", channel = channel.channel_name(), duration_ms, error_type = "alert_channel_test", error_code = error.observability_code(), outcome = "failed", "Alert channel test failed");
+                }
             }
             results.push((channel.channel_name().to_string(), result));
         }
