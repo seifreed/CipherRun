@@ -66,6 +66,52 @@ fn classify_dh_handshake_error(error: &str) -> WeakDhStatus {
     }
 }
 
+fn record_export_probe_status(status: CipherProbeStatus, inconclusive: &mut bool) -> bool {
+    match status {
+        CipherProbeStatus::Supported => true,
+        CipherProbeStatus::NotSupported => false,
+        CipherProbeStatus::Inconclusive => {
+            *inconclusive = true;
+            false
+        }
+    }
+}
+
+fn record_weak_dh_probe_status(
+    status: WeakDhStatus,
+    inconclusive: &mut bool,
+) -> Option<WeakDhStatus> {
+    match status {
+        weak @ WeakDhStatus::Weak { .. } => Some(weak),
+        WeakDhStatus::Strong => None,
+        WeakDhStatus::Inconclusive => {
+            *inconclusive = true;
+            None
+        }
+    }
+}
+
+fn finish_weak_dh_probes(inconclusive: bool) -> WeakDhStatus {
+    if inconclusive {
+        WeakDhStatus::Inconclusive
+    } else {
+        WeakDhStatus::Strong
+    }
+}
+
+fn record_dhe_cipher_probe(
+    status: LogjamProbeStatus,
+    cipher: &str,
+    supported: &mut Vec<String>,
+    inconclusive: &mut bool,
+) {
+    match status {
+        LogjamProbeStatus::Supported => supported.push(cipher.to_string()),
+        LogjamProbeStatus::NotSupported => {}
+        LogjamProbeStatus::Inconclusive => *inconclusive = true,
+    }
+}
+
 impl LogjamTester {
     pub fn new(target: Target) -> Self {
         Self {
@@ -160,9 +206,10 @@ impl LogjamTester {
             )
             .await
             {
-                CipherProbeStatus::Supported => return Ok((true, false)),
-                CipherProbeStatus::NotSupported => {}
-                CipherProbeStatus::Inconclusive => inconclusive = true,
+                status if record_export_probe_status(status, &mut inconclusive) => {
+                    return Ok((true, false));
+                }
+                _ => {}
             }
         }
 
@@ -176,18 +223,15 @@ impl LogjamTester {
     async fn test_weak_dh_params(&self) -> Result<WeakDhStatus> {
         let mut inconclusive = false;
         for addr in self.probe_addrs()? {
-            match self.test_weak_dh_params_addr(addr).await? {
-                weak @ WeakDhStatus::Weak { .. } => return Ok(weak),
-                WeakDhStatus::Strong => {}
-                WeakDhStatus::Inconclusive => inconclusive = true,
+            if let Some(weak) = record_weak_dh_probe_status(
+                self.test_weak_dh_params_addr(addr).await?,
+                &mut inconclusive,
+            ) {
+                return Ok(weak);
             }
         }
 
-        Ok(if inconclusive {
-            WeakDhStatus::Inconclusive
-        } else {
-            WeakDhStatus::Strong
-        })
+        Ok(finish_weak_dh_probes(inconclusive))
     }
 
     async fn test_weak_dh_params_addr(&self, addr: std::net::SocketAddr) -> Result<WeakDhStatus> {
@@ -277,11 +321,12 @@ impl LogjamTester {
         ];
 
         for cipher in dhe_ciphers {
-            match self.test_cipher(cipher).await? {
-                LogjamProbeStatus::Supported => supported.push(cipher.to_string()),
-                LogjamProbeStatus::NotSupported => {}
-                LogjamProbeStatus::Inconclusive => inconclusive = true,
-            }
+            record_dhe_cipher_probe(
+                self.test_cipher(cipher).await?,
+                cipher,
+                &mut supported,
+                &mut inconclusive,
+            );
         }
 
         Ok((supported, inconclusive))
@@ -472,6 +517,65 @@ mod tests {
             classify_dh_handshake_error("unexpected handshake failure"),
             WeakDhStatus::Inconclusive
         );
+    }
+
+    #[test]
+    fn logjam_probe_aggregation_preserves_supported_and_inconclusive_outcomes() {
+        let mut export_inconclusive = false;
+        assert!(!record_export_probe_status(
+            CipherProbeStatus::NotSupported,
+            &mut export_inconclusive
+        ));
+        assert!(!export_inconclusive);
+        assert!(!record_export_probe_status(
+            CipherProbeStatus::Inconclusive,
+            &mut export_inconclusive
+        ));
+        assert!(export_inconclusive);
+        assert!(record_export_probe_status(
+            CipherProbeStatus::Supported,
+            &mut export_inconclusive
+        ));
+
+        let mut weak_inconclusive = false;
+        assert_eq!(
+            record_weak_dh_probe_status(WeakDhStatus::Strong, &mut weak_inconclusive),
+            None
+        );
+        assert_eq!(
+            record_weak_dh_probe_status(WeakDhStatus::Weak { bits: 1024 }, &mut weak_inconclusive),
+            Some(WeakDhStatus::Weak { bits: 1024 })
+        );
+        assert_eq!(
+            record_weak_dh_probe_status(WeakDhStatus::Inconclusive, &mut weak_inconclusive),
+            None
+        );
+        assert!(weak_inconclusive);
+        assert_eq!(finish_weak_dh_probes(false), WeakDhStatus::Strong);
+        assert_eq!(finish_weak_dh_probes(true), WeakDhStatus::Inconclusive);
+
+        let mut supported = Vec::new();
+        let mut dhe_inconclusive = false;
+        record_dhe_cipher_probe(
+            LogjamProbeStatus::Supported,
+            "DHE-RSA-AES128-SHA",
+            &mut supported,
+            &mut dhe_inconclusive,
+        );
+        record_dhe_cipher_probe(
+            LogjamProbeStatus::NotSupported,
+            "DHE-RSA-AES256-SHA",
+            &mut supported,
+            &mut dhe_inconclusive,
+        );
+        record_dhe_cipher_probe(
+            LogjamProbeStatus::Inconclusive,
+            "DHE-RSA-AES256-GCM-SHA384",
+            &mut supported,
+            &mut dhe_inconclusive,
+        );
+        assert_eq!(supported, ["DHE-RSA-AES128-SHA"]);
+        assert!(dhe_inconclusive);
     }
 
     #[test]
