@@ -118,17 +118,7 @@ impl ClientSimulator {
 
         match self.try_connect_as_client(client).await {
             Ok(handshake_info) => {
-                // Determine forward secrecy from cipher name
-                let has_fs = handshake_info
-                    .cipher
-                    .as_ref()
-                    .map(|c| {
-                        c.contains("ECDHE")
-                            || c.contains("DHE")
-                            || c.starts_with("TLS_AES")
-                            || c.starts_with("TLS_CHACHA20")
-                    })
-                    .unwrap_or(false);
+                let has_fs = Self::cipher_has_forward_secrecy(handshake_info.cipher.as_deref());
 
                 ClientSimulationResult {
                     client_name: client.name.clone(),
@@ -280,6 +270,17 @@ impl ClientSimulator {
             }
             _ => format!("{:?}", suite),
         }
+    }
+
+    fn cipher_has_forward_secrecy(cipher: Option<&str>) -> bool {
+        cipher
+            .map(|name| {
+                name.contains("ECDHE")
+                    || name.contains("DHE")
+                    || name.starts_with("TLS_AES")
+                    || name.starts_with("TLS_CHACHA20")
+            })
+            .unwrap_or(false)
     }
 
     /// Extract key exchange algorithm from cipher suite and client curves
@@ -651,6 +652,26 @@ mod tests {
             rustls::CipherSuite::TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
         );
         assert_eq!(name, "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256");
+    }
+
+    #[test]
+    fn test_cipher_forward_secrecy_classification_covers_supported_names() {
+        for cipher in [
+            "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
+            "TLS_DHE_RSA_WITH_AES_128_GCM_SHA256",
+            "TLS_AES_128_GCM_SHA256",
+            "TLS_CHACHA20_POLY1305_SHA256",
+        ] {
+            assert!(
+                ClientSimulator::cipher_has_forward_secrecy(Some(cipher)),
+                "{cipher}"
+            );
+        }
+
+        assert!(!ClientSimulator::cipher_has_forward_secrecy(Some(
+            "TLS_RSA_WITH_AES_128_GCM_SHA256"
+        )));
+        assert!(!ClientSimulator::cipher_has_forward_secrecy(None));
     }
 
     #[test]
