@@ -229,6 +229,49 @@ mod tests {
             .unwrap()
     }
 
+    fn spawn_ticketbleed_peer(
+        listener: tokio::net::TcpListener,
+        first_response: Vec<u8>,
+        resumed_response: Option<Vec<u8>>,
+    ) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("client should connect");
+            let mut hello = vec![0; 4096];
+            let read = socket
+                .read(&mut hello)
+                .await
+                .expect("ClientHello should arrive");
+            assert!(read > 0);
+            socket
+                .write_all(&first_response)
+                .await
+                .expect("initial server response should be sent");
+
+            if let Some(response) = resumed_response {
+                let read = socket
+                    .read(&mut hello)
+                    .await
+                    .expect("resumption ClientHello should arrive");
+                assert!(read > 0);
+                socket
+                    .write_all(&response)
+                    .await
+                    .expect("resumption response should be sent");
+            }
+        })
+    }
+
+    async fn run_ticketbleed_peer(
+        first_response: Vec<u8>,
+        resumed_response: Option<Vec<u8>>,
+    ) -> TicketbleedTestResult {
+        let (listener, port) = local_listener().await;
+        let server = spawn_ticketbleed_peer(listener, first_response, resumed_response);
+        let result = test_ticketbleed_port(port).await;
+        server.await.expect("server task should complete");
+        result
+    }
+
     #[test]
     fn test_ticketbleed_probe_addrs_honors_all_ips() {
         let target = two_ip_localhost_target(443);
@@ -530,6 +573,81 @@ mod tests {
             "max-size TLS record before NewSessionTicket must not truncate ticket probe; got {result:?}"
         );
         assert!(result.details.contains("follow-up ClientHello"));
+    }
+
+    #[tokio::test]
+    async fn test_ticketbleed_reports_clean_server_without_session_ticket() {
+        let result = run_ticketbleed_peer(
+            handshake_record(&[handshake_message(
+                0x02,
+                &server_hello_message_with_session_id(&[]),
+            )]),
+            None,
+        )
+        .await;
+
+        assert!(!result.vulnerable);
+        assert!(!result.inconclusive);
+        assert!(result.details.contains("did not issue a session ticket"));
+    }
+
+    #[tokio::test]
+    async fn test_ticketbleed_classifies_clean_and_leaked_resumed_session_ids() {
+        for (session_id, expected_vulnerable) in [
+            (client_hello::SESSION_ID_MARKER.to_vec(), false),
+            (
+                {
+                    let mut leaked = client_hello::SESSION_ID_MARKER.to_vec();
+                    leaked.extend_from_slice(&[0x77; 16]);
+                    leaked
+                },
+                true,
+            ),
+        ] {
+            let result = run_ticketbleed_peer(
+                handshake_record(&[new_session_ticket_message(b"ticket")]),
+                Some(server_hello_record_with_session_id(&session_id)),
+            )
+            .await;
+
+            assert_eq!(result.vulnerable, expected_vulnerable, "{result:?}");
+            assert!(!result.inconclusive, "{result:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_ticketbleed_reports_malformed_ticket_responses_as_inconclusive() {
+        let malformed_responses = [
+            handshake_record(&[handshake_message(0x04, &[0, 0, 0, 0])]),
+            vec![0x16, 0x03, 0x03, 0x00, 0x01, 0x04],
+        ];
+
+        for response in malformed_responses {
+            let result = run_ticketbleed_peer(response, None).await;
+            assert!(!result.vulnerable, "{result:?}");
+            assert!(result.inconclusive, "{result:?}");
+            assert!(result.details.contains("Malformed session ticket response"));
+        }
+    }
+
+    #[tokio::test]
+    async fn test_ticketbleed_reports_empty_initial_response_as_inconclusive() {
+        let (listener, port) = local_listener().await;
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("client should connect");
+            let mut hello = vec![0; 4096];
+            let read = socket
+                .read(&mut hello)
+                .await
+                .expect("ClientHello should arrive");
+            assert!(read > 0);
+        });
+
+        let result = test_ticketbleed_port(port).await;
+        server.await.expect("server task should complete");
+        assert!(!result.vulnerable, "{result:?}");
+        assert!(result.inconclusive, "{result:?}");
+        assert!(result.details.contains("Timeout or empty read"));
     }
 
     #[tokio::test]
