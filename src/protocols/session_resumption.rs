@@ -286,9 +286,7 @@ impl SessionResumptionTester {
             tester.establish_session_sync(std_stream)
         })
         .await
-        .map_err(|err| {
-            crate::error::TlsError::Other(format!("Session establish join error: {err}"))
-        })?
+        .map_err(|err| map_session_task_join_error("Session establish", err))?
     }
 
     async fn try_resume_with_session(&self, session: SslSession) -> Result<bool> {
@@ -298,7 +296,7 @@ impl SessionResumptionTester {
             tester.resume_with_session_sync(std_stream, &session)
         })
         .await
-        .map_err(|err| crate::error::TlsError::Other(format!("Session resume join error: {err}")))?
+        .map_err(|err| map_session_task_join_error("Session resume", err))?
     }
 
     /// Test session ID reuse
@@ -437,6 +435,10 @@ fn classify_resumption_support(
     } else {
         ResumptionSupport::None
     }
+}
+
+fn map_session_task_join_error(operation: &str, error: tokio::task::JoinError) -> TlsError {
+    TlsError::Other(format!("{operation} join error: {error}"))
 }
 
 #[cfg_attr(coverage_nightly, inline(never))]
@@ -606,6 +608,20 @@ mod tests {
         assert!(!SessionResumptionTester::session_times_valid(10, 0, 9));
         assert!(SessionResumptionTester::session_times_valid(10, 0, 10));
         assert!(SessionResumptionTester::session_times_valid(10, 0, 11));
+    }
+
+    #[tokio::test]
+    async fn test_session_task_join_error_preserves_operation_context() {
+        for operation in ["Session establish", "Session resume"] {
+            let task = tokio::spawn(async {});
+            task.abort();
+            let join_error = task.await.expect_err("aborted task should fail to join");
+
+            let error = map_session_task_join_error(operation, join_error);
+
+            assert!(error.to_string().contains(operation));
+            assert!(error.to_string().contains("join error"));
+        }
     }
 
     #[test]
