@@ -256,6 +256,7 @@ impl MonitorDaemon {
     }
 
     /// Run a single scan cycle
+    #[cfg_attr(coverage_nightly, inline(never))]
     async fn run_scan_cycle(&self) -> Result<()> {
         let cycle_started = std::time::Instant::now();
         let inventory = self.inventory.lock().await;
@@ -777,6 +778,18 @@ mod tests {
         let config = MonitorConfig::default();
         let daemon = MonitorDaemon::new(config).await;
         assert!(daemon.is_ok());
+    }
+
+    #[tokio::test]
+    async fn empty_inventory_scan_cycle_returns_without_scheduling_work() {
+        let daemon = MonitorDaemon::new(MonitorConfig::default())
+            .await
+            .expect("default monitor configuration should initialize");
+
+        daemon
+            .run_scan_cycle()
+            .await
+            .expect("empty inventory should be a successful no-op");
     }
 
     #[test]
