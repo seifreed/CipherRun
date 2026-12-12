@@ -1063,4 +1063,43 @@ mod tests {
         );
         let _ = fs::remove_file(path);
     }
+
+    #[test]
+    fn test_export_hellos_writes_both_captured_messages() {
+        let target = format!("cipherrun-export-hello-success-{}:443", std::process::id());
+        let base = sanitize_target_filename(&target);
+        let client_path = PathBuf::from(format!("{base}.client_hello.hex"));
+        let server_path = PathBuf::from(format!("{base}.server_hello.hex"));
+        let _ = fs::remove_file(&client_path);
+        let _ = fs::remove_file(&server_path);
+
+        let args = Args {
+            fingerprint: crate::cli::FingerprintArgs {
+                export_hello: Some("hex".to_string()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut results = crate::scanner::ScanResults {
+            target,
+            ..Default::default()
+        };
+        results.fingerprints_mut().client_hello_raw = Some(vec![0x16, 0x03, 0x01]);
+        results.fingerprints_mut().server_hello_raw = Some(vec![0x16, 0x03, 0x03]);
+
+        ScanExporter::new(&args)
+            .export_hellos(&results)
+            .expect("both captured hellos should export");
+
+        assert_eq!(
+            fs::read(&client_path).expect("client hello should exist"),
+            b"160301"
+        );
+        assert_eq!(
+            fs::read(&server_path).expect("server hello should exist"),
+            b"160303"
+        );
+        fs::remove_file(client_path).expect("client artifact should be removed");
+        fs::remove_file(server_path).expect("server artifact should be removed");
+    }
 }
