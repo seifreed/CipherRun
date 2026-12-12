@@ -1,7 +1,7 @@
 use crate::constants::{CONTENT_TYPE_ALERT, CONTENT_TYPE_HANDSHAKE};
 
 pub(super) fn alert_is_complete(buffer: &[u8], n: usize) -> bool {
-    if n < 7 || n > buffer.len() || buffer.first() != Some(&CONTENT_TYPE_ALERT) {
+    if n < 7 || n != buffer.len() || buffer.first() != Some(&CONTENT_TYPE_ALERT) {
         return false;
     }
     let alert_record_len = usize::from(u16::from_be_bytes([buffer[3], buffer[4]]));

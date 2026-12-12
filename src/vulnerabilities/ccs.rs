@@ -326,6 +326,16 @@ mod tests {
         (addr, server)
     }
 
+    async fn classify_ccs_response(response: &'static [u8]) -> TestStatus {
+        let (addr, server) = ccs_response_server(response).await;
+        let result = CcsInjectionTester::new(localhost_target(addr.port()))
+            .test()
+            .await
+            .expect("CCS probe should return a classified result");
+        server.await.expect("CCS response server should complete");
+        result.status
+    }
+
     async fn ccs_fragmented_alert_server() -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
         let listener = TokioTcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -594,6 +604,36 @@ mod tests {
 
         assert!(matches!(result.status, TestStatus::Vulnerable));
         assert!(result.vulnerable);
+    }
+
+    #[tokio::test]
+    async fn test_ccs_injection_marks_alert_with_trailing_bytes_inconclusive() {
+        let status = classify_ccs_response(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x46, 0x00]).await;
+
+        assert_eq!(status, TestStatus::Inconclusive);
+    }
+
+    #[tokio::test]
+    async fn test_ccs_injection_marks_unknown_handshake_message_inconclusive() {
+        let status =
+            classify_ccs_response(&[0x16, 0x03, 0x03, 0x00, 0x04, 0xff, 0x00, 0x00, 0x00]).await;
+
+        assert_eq!(status, TestStatus::Inconclusive);
+    }
+
+    #[tokio::test]
+    async fn test_ccs_injection_marks_unknown_record_type_inconclusive() {
+        let status = classify_ccs_response(&[0x17, 0x03, 0x03, 0x00, 0x01, 0x00]).await;
+
+        assert_eq!(status, TestStatus::Inconclusive);
+    }
+
+    #[tokio::test]
+    async fn test_ccs_injection_continues_after_normal_handshake_then_peer_close() {
+        let status =
+            classify_ccs_response(&[0x16, 0x03, 0x03, 0x00, 0x04, 0x0e, 0x00, 0x00, 0x00]).await;
+
+        assert_eq!(status, TestStatus::NotVulnerable);
     }
 
     #[tokio::test]
