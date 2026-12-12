@@ -312,6 +312,22 @@ mod tests {
         (address, handle)
     }
 
+    async fn spawn_closing_tcp_server(
+        max_connections: usize,
+    ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            for _ in 0..max_connections {
+                let Ok((stream, _)) = listener.accept().await else {
+                    return;
+                };
+                drop(stream);
+            }
+        });
+        (address, handle)
+    }
+
     #[test]
     fn test_opossum_tester_creation() {
         let target = Target::with_ips(
@@ -400,7 +416,7 @@ mod tests {
 
     #[tokio::test]
     async fn successful_tls_fixture_exercises_both_probe_paths() {
-        let (address, server) = spawn_self_signed_tls_server(2).await;
+        let (address, server) = spawn_self_signed_tls_server(3).await;
         let target =
             Target::with_ips("localhost".to_string(), address.port(), vec![address.ip()]).unwrap();
         let tester = OpossumTester::new(target);
@@ -413,6 +429,32 @@ mod tests {
             tester.test_certificate_parsing_addr(address).await.unwrap(),
             OpossumStatus::NotVulnerable
         );
+        assert!(tester
+            .control_handshake_completes_without_hang(address, "localhost")
+            .await
+            .unwrap());
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn peer_closing_during_tls_is_inconclusive_but_control_is_reachable() {
+        let (address, server) = spawn_closing_tcp_server(3).await;
+        let target =
+            Target::with_ips("localhost".to_string(), address.port(), vec![address.ip()]).unwrap();
+        let tester = OpossumTester::new(target);
+
+        assert_eq!(
+            tester.test_openssl_version_addr(address).await.unwrap(),
+            OpossumStatus::Inconclusive
+        );
+        assert_eq!(
+            tester.test_certificate_parsing_addr(address).await.unwrap(),
+            OpossumStatus::Inconclusive
+        );
+        assert!(tester
+            .control_handshake_completes_without_hang(address, "localhost")
+            .await
+            .unwrap());
         server.await.unwrap();
     }
 
