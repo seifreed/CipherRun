@@ -617,6 +617,47 @@ mod tests {
     }
 
     #[test]
+    fn validate_chain_reports_platform_trust_errors_as_information() {
+        let known_ca = crate::data::CA_STORES
+            .as_ref()
+            .all_stores()
+            .iter()
+            .find_map(|store| store.certificates.first())
+            .expect("a platform trust store should contain a CA");
+        let leaf = CertificateInfo {
+            subject: "CN=leaf.example.com".to_string(),
+            issuer: known_ca.subject.clone(),
+            not_before: "2024-01-01 00:00:00 +0000".to_string(),
+            not_after: "2035-01-01 00:00:00 +0000".to_string(),
+            san: vec!["leaf.example.com".to_string()],
+            public_key_size: Some(2048),
+            der_bytes: vec![0x00],
+            ..Default::default()
+        };
+        let chain = CertificateChain {
+            certificates: vec![leaf],
+            chain_length: 1,
+            chain_size_bytes: 1,
+        };
+        let mut validator = CertificateValidator::new("leaf.example.com".to_string());
+        validator.trust_validator =
+            Some(TrustStoreValidator::new().expect("platform trust validator should initialize"));
+
+        let result = validator
+            .validate_chain(&chain)
+            .expect("platform trust errors should not fail chain validation itself");
+
+        assert!(result.platform_trust.is_none());
+        assert!(result.issues.iter().any(|issue| {
+            issue.severity == IssueSeverity::Info
+                && issue.issue_type == IssueType::UntrustedCA
+                && issue
+                    .description
+                    .contains("Platform trust validation failed")
+        }));
+    }
+
+    #[test]
     fn platform_trust_accepts_additional_ca_directory_and_validates_chain() {
         let temp_dir = tempfile::tempdir().expect("test assertion should succeed");
         let certified = rcgen::generate_simple_self_signed(vec!["ca.example".to_string()])
