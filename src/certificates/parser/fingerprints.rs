@@ -2,8 +2,11 @@ use crate::Result;
 use crate::certificates::validator::parse_cert_date;
 use base64::Engine;
 use chrono::Utc;
-use openssl::hash::MessageDigest;
+use openssl::error::ErrorStack;
+use openssl::hash::{DigestBytes, MessageDigest};
 use openssl::x509::X509 as OpensslX509;
+
+type OpenSslResult<T> = std::result::Result<T, ErrorStack>;
 
 /// Calculate Pin SHA256 for HPKP (HTTP Public Key Pinning) per RFC 7469
 ///
@@ -41,19 +44,25 @@ pub(crate) fn calculate_pin_sha256(der_bytes: &[u8]) -> Result<Option<String>> {
     // This is the SPKI (SubjectPublicKeyInfo) structure, which includes:
     // - Algorithm identifier
     // - Public key bit string
-    let spki_der = public_key.public_key_to_der().map_err(|e| {
+    let pin = encode_public_key_pin(public_key.public_key_to_der())?;
+
+    Ok(Some(pin))
+}
+
+fn encode_public_key_pin(spki_der: OpenSslResult<Vec<u8>>) -> Result<String> {
+    let spki_der = spki_der.map_err(|e| {
         crate::error::TlsError::Other(format!("Failed to encode public key to DER: {}", e))
     })?;
 
-    // Calculate SHA256 hash of SPKI
-    let digest = openssl::hash::hash(MessageDigest::sha256(), &spki_der).map_err(|e| {
+    encode_pin_digest(openssl::hash::hash(MessageDigest::sha256(), &spki_der))
+}
+
+fn encode_pin_digest(digest: OpenSslResult<DigestBytes>) -> Result<String> {
+    let digest = digest.map_err(|e| {
         crate::error::TlsError::Other(format!("Failed to compute SHA256 hash: {}", e))
     })?;
 
-    // Base64 encode the hash
-    let pin = base64::engine::general_purpose::STANDARD.encode(digest);
-
-    Ok(Some(pin))
+    Ok(base64::engine::general_purpose::STANDARD.encode(digest))
 }
 
 /// Calculate certificate fingerprint SHA256
@@ -74,18 +83,23 @@ pub(crate) fn calculate_pin_sha256(der_bytes: &[u8]) -> Result<Option<String>> {
 /// * `Err` - On hash calculation errors
 pub(crate) fn calculate_fingerprint_sha256(der_bytes: &[u8]) -> Result<Option<String>> {
     // Calculate SHA256 hash of entire certificate
-    let digest = openssl::hash::hash(MessageDigest::sha256(), der_bytes).map_err(|e| {
+    let fingerprint =
+        format_fingerprint_digest(openssl::hash::hash(MessageDigest::sha256(), der_bytes))?;
+
+    Ok(Some(fingerprint))
+}
+
+fn format_fingerprint_digest(digest: OpenSslResult<DigestBytes>) -> Result<String> {
+    let digest = digest.map_err(|e| {
         crate::error::TlsError::Other(format!("Failed to compute SHA256 hash: {}", e))
     })?;
 
     // Format as colon-separated hex string (uppercase)
-    let fingerprint = digest
+    Ok(digest
         .iter()
         .map(|b| format!("{:02X}", b))
         .collect::<Vec<_>>()
-        .join(":");
-
-    Ok(Some(fingerprint))
+        .join(":"))
 }
 
 /// Calculate years, months, and remaining days from a total number of days.
@@ -274,6 +288,25 @@ mod tests {
     }
 
     #[test]
+    fn pin_encoding_preserves_public_key_and_digest_failures() {
+        let key_error = encode_public_key_pin(Err(ErrorStack::get()))
+            .expect_err("public-key encoding errors should be reported");
+        assert!(
+            key_error
+                .to_string()
+                .contains("Failed to encode public key to DER")
+        );
+
+        let digest_error = encode_pin_digest(Err(ErrorStack::get()))
+            .expect_err("digest errors should be reported");
+        assert!(
+            digest_error
+                .to_string()
+                .contains("Failed to compute SHA256 hash")
+        );
+    }
+
+    #[test]
     fn test_calculate_fingerprint_sha256_formats_uppercase_colons() {
         let fingerprint = calculate_fingerprint_sha256(b"test")
             .expect("hashing certificate bytes should succeed")
@@ -283,6 +316,14 @@ mod tests {
             fingerprint,
             "9F:86:D0:81:88:4C:7D:65:9A:2F:EA:A0:C5:5A:D0:15:A3:BF:4F:1B:2B:0B:82:2C:D1:5D:6C:15:B0:F0:0A:08"
         );
+    }
+
+    #[test]
+    fn fingerprint_formatting_preserves_digest_failures() {
+        let error = format_fingerprint_digest(Err(ErrorStack::get()))
+            .expect_err("digest errors should be reported");
+
+        assert!(error.to_string().contains("Failed to compute SHA256 hash"));
     }
 
     #[test]
