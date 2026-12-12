@@ -330,7 +330,8 @@ impl<'a> RenegotiationTester<'a> {
 mod tests {
     use super::*;
     use crate::utils::test_support::example_com_loopback_target;
-    use tokio::io::AsyncReadExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
 
     #[test]
     fn test_tls_record_total_len_rejects_oversized_record() {
@@ -490,6 +491,55 @@ mod tests {
         assert!(!result.vulnerable);
         assert!(result.inconclusive);
         assert!(result.needs_verification);
+    }
+
+    #[tokio::test]
+    async fn test_renegotiation_classifies_secure_extension_from_loopback_server() {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test assertion should succeed");
+        let addr = listener
+            .local_addr()
+            .expect("test assertion should succeed");
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut socket, _) = listener
+                    .accept()
+                    .await
+                    .expect("renegotiation probe should connect");
+                let mut header = [0; 5];
+                socket
+                    .read_exact(&mut header)
+                    .await
+                    .expect("probe should send a complete ClientHello record");
+                let body_len = usize::from(u16::from_be_bytes([header[3], header[4]]));
+                let mut body = vec![0; body_len];
+                socket
+                    .read_exact(&mut body)
+                    .await
+                    .expect("probe should send a complete ClientHello body");
+
+                let response = test_server_hello(&[0xff, 0x01, 0x00, 0x01, 0x00]);
+                socket
+                    .write_all(&response)
+                    .await
+                    .expect("server should send a valid ServerHello");
+            }
+        });
+        let target = example_com_loopback_target(addr.port());
+
+        let result = RenegotiationTester::new(&target)
+            .test()
+            .await
+            .expect("valid secure-renegotiation responses should be classified");
+        server
+            .await
+            .expect("loopback server should finish both probes");
+
+        assert_eq!(result.support, RenegotiationSupport::SecureRenegotiation);
+        assert!(result.secure_extension);
+        assert!(!result.vulnerable);
+        assert!(!result.inconclusive);
     }
 
     #[cfg_attr(windows, ignore = "transport error classification differs on Windows")]
