@@ -352,10 +352,44 @@ impl BreachTester {
 mod tests {
     use super::*;
     use crate::vulnerabilities::test_support::{localhost_target, two_ip_localhost_target};
+    use openssl::ssl::{SslAcceptor, SslConnector, SslMethod, SslStream, SslVerifyMode};
+    use std::net::TcpStream as StdTcpStream;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
     use tokio::time::{Duration, sleep};
     use tokio_rustls::TlsAcceptor;
+
+    fn openssl_pair(
+        serve: impl FnOnce(SslStream<StdTcpStream>) + Send + 'static,
+    ) -> (SslStream<StdTcpStream>, std::thread::JoinHandle<()>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+        let certificate = openssl::x509::X509::from_pem(cert.cert.pem().as_bytes()).unwrap();
+        let private_key =
+            openssl::pkey::PKey::private_key_from_pem(cert.signing_key.serialize_pem().as_bytes())
+                .unwrap();
+        let mut acceptor = SslAcceptor::mozilla_intermediate(SslMethod::tls()).unwrap();
+        acceptor.set_certificate(&certificate).unwrap();
+        acceptor.set_private_key(&private_key).unwrap();
+        acceptor.check_private_key().unwrap();
+        let acceptor = acceptor.build();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            serve(acceptor.accept(stream).unwrap());
+        });
+
+        let mut connector = SslConnector::builder(SslMethod::tls()).unwrap();
+        connector.set_verify(SslVerifyMode::NONE);
+        let stream = StdTcpStream::connect(address).unwrap();
+        let client = connector
+            .build()
+            .configure()
+            .unwrap()
+            .connect("localhost", stream)
+            .unwrap();
+        (client, server)
+    }
 
     #[test]
     fn test_breach_probe_addrs_honors_all_ips() {
@@ -639,5 +673,42 @@ mod tests {
 
         assert!(result.inconclusive);
         assert!(!result.vulnerable);
+    }
+
+    #[test]
+    fn read_http_response_returns_zero_when_first_read_times_out() {
+        let (mut client, server) = openssl_pair(|_server| {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        });
+        client
+            .get_mut()
+            .set_read_timeout(Some(std::time::Duration::from_millis(20)))
+            .unwrap();
+
+        let mut buffer = [0; 32];
+        let read = BreachTester::read_http_response(&mut client, &mut buffer).unwrap();
+
+        server.join().unwrap();
+        assert_eq!(read, 0);
+    }
+
+    #[test]
+    fn read_http_response_keeps_partial_data_when_later_read_times_out() {
+        let (mut client, server) = openssl_pair(|mut server| {
+            use std::io::Write;
+            server.write_all(b"HTTP/1.1 200 OK\r\n").unwrap();
+            server.flush().unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        });
+        client
+            .get_mut()
+            .set_read_timeout(Some(std::time::Duration::from_millis(20)))
+            .unwrap();
+
+        let mut buffer = [0; 64];
+        let read = BreachTester::read_http_response(&mut client, &mut buffer).unwrap();
+
+        server.join().unwrap();
+        assert_eq!(&buffer[..read], b"HTTP/1.1 200 OK\r\n");
     }
 }
