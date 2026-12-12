@@ -303,7 +303,7 @@ impl TrustStoreValidator {
         let last_cert = chain
             .certificates
             .last()
-            .ok_or_else(|| crate::error::TlsError::Other("Certificate chain is empty".into()))?;
+            .expect("empty chains return before examining the last certificate");
 
         // Check if the last cert is a self-signed root
         let is_self_signed_root = last_cert.subject == last_cert.issuer && last_cert.is_ca;
@@ -647,6 +647,20 @@ mod tests {
     }
 
     #[test]
+    fn test_verify_chain_signatures_rejects_an_empty_chain() {
+        let chain = CertificateChain {
+            certificates: Vec::new(),
+            chain_length: 0,
+            chain_size_bytes: 0,
+        };
+
+        assert!(
+            !TrustStoreValidator::verify_chain_signatures(&chain, None, false)
+                .expect("an empty chain cannot produce a signature-verification error")
+        );
+    }
+
+    #[test]
     fn test_verify_chain_signatures_checks_real_signatures_and_anchor_identity() {
         use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
 
@@ -754,6 +768,58 @@ mod tests {
         assert!(result.overall_trusted);
         assert!(result.trusted_count > 0);
         assert_eq!(result.total_platforms, TrustStore::all().len());
+    }
+
+    #[test]
+    fn platform_validation_reports_unknown_self_signed_roots() {
+        let validator = TrustStoreValidator::new().expect("validator should initialize");
+        let subject = "CN=untrusted-root.example";
+        let mut root = cert_with_subject(subject);
+        root.issuer = subject.to_string();
+        root.is_ca = true;
+        let chain = CertificateChain {
+            certificates: vec![root],
+            chain_length: 1,
+            chain_size_bytes: 0,
+        };
+
+        let status = validator
+            .validate_against_platform(&chain, TrustStore::Mozilla)
+            .expect("unknown roots should return an untrusted status");
+
+        assert!(!status.trusted);
+        assert!(
+            status
+                .message
+                .contains("Self-signed root CA not found in Mozilla NSS trust store")
+        );
+    }
+
+    #[test]
+    fn platform_validation_can_use_a_stored_intermediate_as_trust_anchor() {
+        let validator = TrustStoreValidator::new().expect("validator should initialize");
+        let known_ca = CA_STORES
+            .as_ref()
+            .all_stores()
+            .iter()
+            .find_map(|store| store.certificates.first())
+            .expect("at least one trusted CA should be available");
+        let mut intermediate = cert_with_subject(&known_ca.subject);
+        intermediate.issuer = "CN=unlisted-issuer.example".to_string();
+        intermediate.is_ca = true;
+        let chain = CertificateChain {
+            certificates: vec![intermediate],
+            chain_length: 1,
+            chain_size_bytes: 0,
+        };
+
+        let status = validator
+            .validate_against_platform(&chain, TrustStore::Mozilla)
+            .expect("stored intermediate should return a trust status");
+
+        assert!(status.details.root_in_store);
+        assert!(status.message.contains("Chain trusted via intermediate CA"));
+        assert!(!status.trusted, "missing DER must fail closed");
     }
 
     #[test]
