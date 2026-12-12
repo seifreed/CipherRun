@@ -200,23 +200,7 @@ impl ClientSimulator {
         let (_io, connection) = tls_stream.into_inner();
 
         // Extract protocol version
-        let protocol = match connection.protocol_version() {
-            Some(rustls::ProtocolVersion::TLSv1_3) => Protocol::TLS13,
-            Some(rustls::ProtocolVersion::TLSv1_2) => Protocol::TLS12,
-            Some(rustls::ProtocolVersion::TLSv1_1) => Protocol::TLS11,
-            Some(rustls::ProtocolVersion::TLSv1_0) => Protocol::TLS10,
-            Some(other) => {
-                return Err(crate::TlsError::InvalidHandshake {
-                    details: format!("Unsupported negotiated protocol version: {other:?}"),
-                });
-            }
-            None => {
-                return Err(crate::TlsError::InvalidHandshake {
-                    details: "TLS handshake completed without negotiated protocol version"
-                        .to_string(),
-                });
-            }
-        };
+        let protocol = Self::protocol_from_version(connection.protocol_version())?;
 
         // Extract negotiated cipher suite
         let cipher_suite = connection.negotiated_cipher_suite().map(|cs| {
@@ -235,14 +219,13 @@ impl ClientSimulator {
         // rustls cannot report it (e.g. static-RSA TLS 1.2). Using the client's
         // preferred curve misreports the handshake whenever the server picks a
         // different group (no x25519 support, HelloRetryRequest, etc.).
-        let key_exchange = connection
-            .negotiated_key_exchange_group()
-            .map(|kx| format!("ECDH {:?}", kx.name()))
-            .or_else(|| {
-                connection
-                    .negotiated_cipher_suite()
-                    .and_then(|cs| Self::extract_key_exchange(&cs, &client.curves))
-            });
+        let key_exchange = Self::resolve_key_exchange(
+            connection
+                .negotiated_key_exchange_group()
+                .map(|kx| format!("ECDH {:?}", kx.name())),
+            connection.negotiated_cipher_suite().as_ref(),
+            &client.curves,
+        );
 
         // Extract certificate information
         let certificate_type = connection
@@ -257,6 +240,35 @@ impl ClientSimulator {
             key_exchange,
             certificate_type,
         })
+    }
+
+    fn protocol_from_version(version: Option<rustls::ProtocolVersion>) -> Result<Protocol> {
+        match version {
+            Some(rustls::ProtocolVersion::TLSv1_3) => Ok(Protocol::TLS13),
+            Some(rustls::ProtocolVersion::TLSv1_2) => Ok(Protocol::TLS12),
+            Some(rustls::ProtocolVersion::TLSv1_1) => Ok(Protocol::TLS11),
+            Some(rustls::ProtocolVersion::TLSv1_0) => Ok(Protocol::TLS10),
+            Some(other) => {
+                return Err(crate::TlsError::InvalidHandshake {
+                    details: format!("Unsupported negotiated protocol version: {other:?}"),
+                });
+            }
+            None => {
+                return Err(crate::TlsError::InvalidHandshake {
+                    details: "TLS handshake completed without negotiated protocol version"
+                        .to_string(),
+                });
+            }
+        }
+    }
+
+    fn resolve_key_exchange(
+        negotiated_group: Option<String>,
+        cipher_suite: Option<&rustls::SupportedCipherSuite>,
+        curves: &[String],
+    ) -> Option<String> {
+        negotiated_group
+            .or_else(|| cipher_suite.and_then(|cs| Self::extract_key_exchange(cs, curves)))
     }
 
     /// Format cipher suite to human-readable name
@@ -302,6 +314,10 @@ impl ClientSimulator {
 
         // For TLS 1.2 and earlier, extract from cipher suite name
         let suite_name = format!("{:?}", cipher_suite.suite());
+        Self::key_exchange_from_cipher_name(&suite_name, curves)
+    }
+
+    fn key_exchange_from_cipher_name(suite_name: &str, curves: &[String]) -> Option<String> {
         if suite_name.contains("ECDHE") {
             let curve = curves.first().map(|c| c.as_str()).unwrap_or("secp256r1");
             Some(format!("ECDH {}", curve))
@@ -652,6 +668,91 @@ mod tests {
             rustls::CipherSuite::TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
         );
         assert_eq!(name, "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256");
+    }
+
+    #[test]
+    fn protocol_from_version_maps_supported_versions_and_rejects_others() {
+        for (version, protocol) in [
+            (rustls::ProtocolVersion::TLSv1_3, Protocol::TLS13),
+            (rustls::ProtocolVersion::TLSv1_2, Protocol::TLS12),
+            (rustls::ProtocolVersion::TLSv1_1, Protocol::TLS11),
+            (rustls::ProtocolVersion::TLSv1_0, Protocol::TLS10),
+        ] {
+            assert_eq!(
+                ClientSimulator::protocol_from_version(Some(version)).unwrap(),
+                protocol
+            );
+        }
+
+        let unsupported =
+            ClientSimulator::protocol_from_version(Some(rustls::ProtocolVersion::DTLSv1_2))
+                .unwrap_err();
+        assert!(
+            unsupported
+                .to_string()
+                .contains("Unsupported negotiated protocol")
+        );
+
+        let missing = ClientSimulator::protocol_from_version(None).unwrap_err();
+        assert!(
+            missing
+                .to_string()
+                .contains("without negotiated protocol version")
+        );
+    }
+
+    #[test]
+    fn key_exchange_resolution_prefers_negotiated_group_then_uses_cipher_fallback() {
+        let cipher =
+            &crate::utils::rustls_provider::cipher_suite::TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256;
+        let curves = vec!["secp384r1".to_string()];
+
+        assert_eq!(
+            ClientSimulator::resolve_key_exchange(
+                Some("ECDH x25519".to_string()),
+                Some(cipher),
+                &curves
+            )
+            .as_deref(),
+            Some("ECDH x25519")
+        );
+        assert_eq!(
+            ClientSimulator::resolve_key_exchange(None, Some(cipher), &curves).as_deref(),
+            Some("ECDH secp384r1")
+        );
+        assert_eq!(
+            ClientSimulator::resolve_key_exchange(None, None, &curves),
+            None
+        );
+    }
+
+    #[test]
+    fn key_exchange_cipher_name_fallback_covers_dhe_rsa_and_unknown() {
+        assert_eq!(
+            ClientSimulator::key_exchange_from_cipher_name(
+                "TLS_DHE_RSA_WITH_AES_128_GCM_SHA256",
+                &[]
+            )
+            .as_deref(),
+            Some("DHE")
+        );
+        assert_eq!(
+            ClientSimulator::key_exchange_from_cipher_name("TLS_RSA_WITH_AES_128_GCM_SHA256", &[])
+                .as_deref(),
+            Some("RSA")
+        );
+        assert_eq!(
+            ClientSimulator::key_exchange_from_cipher_name("TLS_PSK_WITH_AES_128_GCM_SHA256", &[]),
+            None
+        );
+        assert_eq!(
+            ClientSimulator::key_exchange_from_cipher_name(
+                "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
+                &[]
+            )
+            .as_deref(),
+            Some("ECDH secp256r1")
+        );
     }
 
     #[test]
@@ -1053,6 +1154,32 @@ mod tests {
                 .as_deref()
                 .is_some_and(|error| { error.contains("No socket addresses") })
         );
+    }
+
+    #[tokio::test]
+    async fn simulate_popular_clients_returns_results_for_available_families() {
+        let target = Target {
+            hostname: "localhost".to_string(),
+            port: 443,
+            ip_addresses: Vec::new(),
+        };
+
+        let results = ClientSimulator::new(target)
+            .simulate_popular_clients()
+            .await
+            .expect("bundled client database should load");
+
+        assert!(
+            !results.is_empty(),
+            "the bundled database should include popular families"
+        );
+        assert!(results.iter().all(|result| !result.success));
+        assert!(results.iter().all(|result| {
+            result
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("No socket addresses"))
+        }));
     }
 
     #[tokio::test]
