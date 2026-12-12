@@ -455,6 +455,50 @@ mod tests {
         );
     }
 
+    #[test]
+    fn find_alert_description_rejects_read_lengths_beyond_the_buffer() {
+        let error = find_alert_description(&[0x16, 0x03], 3)
+            .expect_err("read length beyond the response buffer should fail");
+
+        assert!(
+            error
+                .to_string()
+                .contains("POODLE response read length exceeded buffer")
+        );
+    }
+
+    #[test]
+    fn find_alert_description_ignores_truncated_non_alert_records() {
+        let response = [0x16, 0x03, 0x03, 0x00, 0x10, 0x01, 0x00];
+
+        assert_eq!(
+            find_alert_description(&response, response.len())
+                .expect("a truncated non-alert record is not an alert"),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn malformed_record_probe_reports_missing_socket_addresses() {
+        let target = Target {
+            hostname: "localhost".to_string(),
+            port: 443,
+            ip_addresses: Vec::new(),
+        };
+
+        let error = send_malformed_record(
+            &target,
+            MalformedRecordType::InvalidPaddingValidMac,
+            None,
+            None,
+            false,
+        )
+        .await
+        .expect_err("a target without socket addresses should fail");
+
+        assert!(error.to_string().contains("No socket addresses"));
+    }
+
     #[tokio::test]
     async fn test_read_response_bytes_handles_fragmented_alert_record() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -572,6 +616,46 @@ mod tests {
         assert_eq!(response.alert_type, Some(0x46));
         assert!(response.shows_differential_behavior);
         assert!(response.response_time_ms.is_finite());
+    }
+
+    #[tokio::test]
+    async fn malformed_record_probe_reports_no_alert_after_server_handshake() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut header = [0; 5];
+            socket.read_exact(&mut header).await.unwrap();
+            let client_hello_len = usize::from(u16::from_be_bytes([header[3], header[4]]));
+            let mut client_hello = vec![0; client_hello_len];
+            socket.read_exact(&mut client_hello).await.unwrap();
+
+            socket
+                .write_all(&[0x16, 0x03, 0x03, 0x00, 0x04, 0x0e, 0x00, 0x00, 0x00])
+                .await
+                .unwrap();
+            socket.read_exact(&mut header).await.unwrap();
+            let malformed_len = usize::from(u16::from_be_bytes([header[3], header[4]]));
+            let mut malformed_record = vec![0; malformed_len];
+            socket.read_exact(&mut malformed_record).await.unwrap();
+        });
+        let target =
+            Target::with_ips("localhost".to_string(), address.port(), vec![address.ip()]).unwrap();
+
+        let response = send_malformed_record(
+            &target,
+            MalformedRecordType::InvalidPaddingValidMac,
+            None,
+            None,
+            false,
+        )
+        .await
+        .expect("closed peer response should be classified");
+        server.await.unwrap();
+
+        assert!(response.connection_accepted);
+        assert_eq!(response.alert_type, None);
+        assert!(!response.shows_differential_behavior);
     }
 
     #[tokio::test]
