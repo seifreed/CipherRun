@@ -948,6 +948,76 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn alpn_starttls_connection_failure_is_inconclusive() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let address = listener.local_addr().expect("local address should exist");
+        drop(listener);
+        let target = Target::with_ips("localhost".to_string(), address.port(), vec![address.ip()])
+            .expect("loopback target should build");
+        let tester = AlpnTester::new(target)
+            .with_starttls(Some(crate::starttls::StarttlsProtocol::SMTP), None);
+
+        let outcome = tester
+            .test_protocol(vec![b"h2".to_vec()])
+            .await
+            .expect("STARTTLS connection failures should be inconclusive");
+
+        assert_eq!(outcome, AlpnProbeOutcome::Inconclusive);
+    }
+
+    #[tokio::test]
+    async fn alpn_invalid_server_name_is_inconclusive_after_tcp_connect() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let address = listener.local_addr().expect("local address should exist");
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("TCP should connect");
+            drop(stream);
+        });
+        let target = Target {
+            hostname: "invalid hostname".to_string(),
+            port: address.port(),
+            ip_addresses: vec![address.ip()],
+        };
+
+        let outcome = AlpnTester::new(target)
+            .test_protocol(vec![b"h2".to_vec()])
+            .await
+            .expect("invalid server names should produce an inconclusive probe");
+        server.await.expect("TCP fixture should finish");
+
+        assert_eq!(outcome, AlpnProbeOutcome::Inconclusive);
+    }
+
+    #[tokio::test]
+    async fn comprehensive_report_marks_spdy_failure_inconclusive() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let address = listener.local_addr().expect("local address should exist");
+        drop(listener);
+        let target = Target::with_ips("localhost".to_string(), address.port(), vec![address.ip()])
+            .expect("loopback target should build");
+
+        let report = AlpnTester::new(target)
+            .get_comprehensive_report()
+            .await
+            .expect("failed probes should be represented in a report");
+
+        assert!(report.inconclusive);
+        assert!(!report.spdy_supported);
+        assert!(
+            report
+                .recommendations
+                .iter()
+                .any(|recommendation| { recommendation.contains("SPDY support inconclusive") })
+        );
+    }
+
+    #[tokio::test]
     async fn test_spdy_closed_target_returns_inconclusive_error() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
