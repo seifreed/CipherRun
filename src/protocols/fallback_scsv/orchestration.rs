@@ -367,6 +367,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_detects_maximum_protocol_and_returns_inconclusive_for_single_protocol() {
+        const TLS10_SERVER_HELLO: &[u8] = &[
+            0x16, 0x03, 0x01, 0x00, 0x2a, 0x02, 0x00, 0x00, 0x26, 0x03, 0x01, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0xc0, 0x13, 0x00,
+        ];
+        let alert = &[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x46];
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut header = [0; 5];
+                stream.read_exact(&mut header).await.unwrap();
+                let mut client_hello = vec![0; u16::from_be_bytes([header[3], header[4]]) as usize];
+                stream.read_exact(&mut client_hello).await.unwrap();
+                let response = if client_hello.get(4..6) == Some(&[0x03, 0x01]) {
+                    TLS10_SERVER_HELLO
+                } else {
+                    alert
+                };
+                stream.write_all(response).await.unwrap();
+            }
+        });
+        let target = Target::with_ips(
+            "example.com".to_string(),
+            address.port(),
+            vec![address.ip()],
+        )
+        .unwrap();
+        let mut tester = FallbackScsvTester::new(&target);
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(std::io::sink)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        let result = tester.test().await.unwrap();
+
+        server.abort();
+        let _ = server.await;
+        assert_eq!(tester.max_supported_protocol, Some(Protocol::TLS10));
+        assert!(result.inconclusive);
+        assert!(!result.vulnerable);
+    }
+
+    #[tokio::test]
     async fn builds_protected_result_from_all_ip_probe() {
         let baseline = &[0x16, 0x03, 0x03, 0x00, 0x01, 0x02];
         let alert = &[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x56];
