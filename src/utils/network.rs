@@ -239,6 +239,15 @@ async fn resolve_hostname_with_ssrf_check(
 
     tracing::trace!(event_name = "dns_cache.miss", "DNS cache miss");
     let resolver = build_system_resolver()?;
+    resolve_hostname_with_resolver(hostname, allow_private_ips, &resolver, cache).await
+}
+
+async fn resolve_hostname_with_resolver(
+    hostname: &str,
+    allow_private_ips: bool,
+    resolver: &TokioResolver,
+    cache: &crate::utils::dns_cache::DnsCache,
+) -> Result<Vec<IpAddr>> {
     let resolved_ips = resolver
         .lookup_ip(hostname)
         .await
