@@ -75,6 +75,46 @@ fn log_shutdown_task_failure() {
     error!(event_name = "ct_log.shutdown_task.failed", error_type = "panic", error_code = "task_panicked", outcome = "failed", "CT log shutdown task failed");
 }
 
+fn record_stream_task_result(
+    source_id: &str,
+    result: std::result::Result<(), tokio::task::JoinError>,
+) {
+    if let Err(error) = result {
+        log_stream_task_failure(source_id, error);
+    }
+}
+
+fn record_stats_task_result(result: std::result::Result<(), tokio::task::JoinError>) {
+    if let Err(error) = result
+        && !error.is_cancelled()
+    {
+        log_stats_task_failure(error);
+    }
+}
+
+fn record_shutdown_task_result(result: std::result::Result<(), tokio::task::JoinError>) {
+    if let Err(error) = result
+        && !error.is_cancelled()
+    {
+        log_shutdown_task_failure();
+    }
+}
+
+fn serialize_entry<T: serde::Serialize>(
+    entry: &T,
+    source: &str,
+    index: u64,
+) -> std::result::Result<String, serde_json::Error> {
+    serde_json::to_string(entry).inspect_err(|_| {
+        #[rustfmt::skip]
+        error!(event_name = "ct_log.output.serialize_failed", source, index, error_type = "serialization", error_code = "serialization_failed", "Failed to serialize CT entry for JSON output");
+    })
+}
+
+async fn resolve_public_log_url(url: String) -> Result<bool> {
+    super::sources::ct_log_url_resolves_publicly(&url).await
+}
+
 impl Default for CtConfig {
     fn default() -> Self {
         Self {
@@ -103,12 +143,10 @@ impl CtStreamer {
     {
         match signal.await {
             Ok(signal) => info!(event_name = "ct_log.shutdown.requested", signal),
-            Err(_) => error!(
-                event_name = "ct_log.shutdown_signal.failed",
-                error_type = "signal_handler",
-                error_code = "signal_wait_failed",
-                "Failed to listen for shutdown signal"
-            ),
+            Err(_) => {
+                #[rustfmt::skip]
+                error!(event_name = "ct_log.shutdown_signal.failed", error_type = "signal_handler", error_code = "signal_wait_failed", "Failed to listen for shutdown signal");
+            }
         }
         shutdown.store(true, Ordering::Release);
     }
@@ -143,7 +181,7 @@ impl CtStreamer {
         Self::new_with_source_list_url(
             config,
             super::sources::CT_LOG_LIST_URL,
-            |url: String| async move { super::sources::ct_log_url_resolves_publicly(&url).await },
+            resolve_public_log_url,
         )
         .await
     }
@@ -200,6 +238,18 @@ impl CtStreamer {
 
     /// Start streaming CT logs and deliver each parsed entry to an optional sink.
     pub async fn start_with_sink(&mut self, sink: Option<Arc<dyn CtEntrySink>>) -> Result<()> {
+        self.start_with_sink_and_signal(sink, crate::utils::shutdown::shutdown_signal())
+            .await
+    }
+
+    async fn start_with_sink_and_signal<F>(
+        &mut self,
+        sink: Option<Arc<dyn CtEntrySink>>,
+        signal: F,
+    ) -> Result<()>
+    where
+        F: Future<Output = io::Result<&'static str>> + Send + 'static,
+    {
         let started = Instant::now();
         #[rustfmt::skip]
         info!(event_name = "ct_log.streaming.started", "Starting CT log streaming");
@@ -218,10 +268,10 @@ impl CtStreamer {
         // Setup signal handler for graceful shutdown
         let shutdown_clone = Arc::clone(&self.shutdown);
         let signal_handle = crate::utils::task::spawn_with_current_span(async move {
-            Self::handle_shutdown_signal(shutdown_clone, crate::utils::shutdown::shutdown_signal())
-                .await;
+            Self::handle_shutdown_signal(shutdown_clone, signal).await;
         });
         spawned_tasks.track(&signal_handle);
+        tokio::task::yield_now().await;
 
         // Create channel for certificate entries
         // Buffer size limited to prevent memory spike on burst of certificates
@@ -240,17 +290,8 @@ impl CtStreamer {
                 }
                 if json_output {
                     // JSON output mode - one entry per line
-                    match serde_json::to_string(&entry) {
-                        Ok(json) => println!("{}", json),
-                        Err(_) => error!(
-                            event_name = "ct_log.output.serialize_failed",
-                            source = %entry.log_source,
-                            index = entry.index,
-                            error_type = "serialization",
-                            error_code = "serialization_failed",
-                            "Failed to serialize CT entry for JSON output"
-                        ),
-                    }
+                    let _ = serialize_entry(&entry, &entry.log_source, entry.index)
+                        .map(|json| println!("{json}"));
                 } else {
                     // Human-readable output
                     Self::print_entry(&entry);
@@ -307,11 +348,11 @@ impl CtStreamer {
             None
         };
 
+        tokio::task::yield_now().await;
+
         // Wait for all streaming tasks to complete
         for (source_id, handle) in handles {
-            if let Err(error) = handle.await {
-                log_stream_task_failure(&source_id, error);
-            }
+            record_stream_task_result(&source_id, handle.await);
         }
 
         // Wait for output task to complete
@@ -325,21 +366,11 @@ impl CtStreamer {
             // Source tasks own all live statistics; once they finish, stop the
             // reporter instead of awaiting its next 30-second tick.
             handle.abort();
-            if let Err(error) = handle.await {
-                if !error.is_cancelled() {
-                    log_stats_task_failure(error);
-                }
-            }
+            record_stats_task_result(handle.await);
         }
 
-        if !signal_handle.is_finished() {
-            signal_handle.abort();
-        }
-        if let Err(error) = signal_handle.await
-            && !error.is_cancelled()
-        {
-            log_shutdown_task_failure();
-        }
+        signal_handle.abort();
+        record_shutdown_task_result(signal_handle.await);
 
         // Print final statistics
         if !self.config.silent {
@@ -677,6 +708,87 @@ mod tests {
         }
     }
 
+    struct FailingSerialization;
+
+    impl serde::Serialize for FailingSerialization {
+        fn serialize<S>(&self, _serializer: S) -> std::result::Result<S::Ok, S::Error>
+        where
+            S: serde::Serializer,
+        {
+            Err(serde::ser::Error::custom("private serialization detail"))
+        }
+    }
+
+    #[test]
+    fn serialization_failures_are_reported_without_exposing_error_details() {
+        let output = CapturedOutput(Arc::new(Mutex::new(Vec::new())));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .without_time()
+            .with_writer(output.clone())
+            .finish();
+        let result = tracing::dispatcher::with_default(&tracing::Dispatch::new(subscriber), || {
+            serialize_entry(&FailingSerialization, "fixture-source", 42)
+        });
+
+        assert!(result.is_err());
+        let logs = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
+        let event: serde_json::Value = serde_json::from_str(logs.trim()).unwrap();
+        assert_eq!(event["level"], "ERROR");
+        assert_eq!(
+            event["fields"]["event_name"],
+            "ct_log.output.serialize_failed"
+        );
+        assert_eq!(event["fields"]["source"], "fixture-source");
+        assert_eq!(event["fields"]["index"], 42);
+        assert!(!logs.contains("private serialization detail"));
+    }
+
+    #[tokio::test]
+    async fn task_join_failures_are_logged_without_panic_details() {
+        async fn panic_join_error() -> tokio::task::JoinError {
+            tokio::spawn(async { panic!("private task panic detail") })
+                .await
+                .expect_err("task should panic")
+        }
+
+        let stream_error = panic_join_error().await;
+        let stats_error = panic_join_error().await;
+        let shutdown_error = panic_join_error().await;
+        let output = CapturedOutput(Arc::new(Mutex::new(Vec::new())));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .without_time()
+            .with_writer(output.clone())
+            .finish();
+        tracing::dispatcher::with_default(&tracing::Dispatch::new(subscriber), || {
+            record_stream_task_result("fixture-source", Err(stream_error));
+            record_stats_task_result(Err(stats_error));
+            record_shutdown_task_result(Err(shutdown_error));
+        });
+
+        let logs = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
+        let events: Vec<serde_json::Value> = logs
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(events.len(), 3);
+        assert_eq!(
+            events[0]["fields"]["event_name"],
+            "ct_log.stream_task.failed"
+        );
+        assert_eq!(events[0]["fields"]["source"], "fixture-source");
+        assert_eq!(
+            events[1]["fields"]["event_name"],
+            "ct_log.stats_task.failed"
+        );
+        assert_eq!(
+            events[2]["fields"]["event_name"],
+            "ct_log.shutdown_task.failed"
+        );
+        assert!(!logs.contains("private task panic detail"));
+    }
+
     async fn test_valid_tree_size(
         State(_state): State<Arc<ValidEntryState>>,
     ) -> Json<serde_json::Value> {
@@ -927,6 +1039,14 @@ mod tests {
             assert_eq!(event["fields"]["event_name"], event_name);
             assert!(!logs.contains("private signal detail"));
         }
+    }
+
+    #[tokio::test]
+    async fn default_source_resolver_rejects_loopback_without_network_access() {
+        let error = resolve_public_log_url("https://127.0.0.1/ct".to_string())
+            .await
+            .expect_err("private literal CT log hosts must be rejected");
+        assert!(error.to_string().contains("Invalid CT log host"));
     }
 
     #[tokio::test]
@@ -1572,6 +1692,42 @@ mod tests {
             .expect("human-readable stream output should complete");
 
         assert_eq!(state.entries_requests.load(Ordering::SeqCst), 1);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn injected_shutdown_signal_stops_streamer_and_starts_stats_reporting() {
+        let state = valid_entry_state();
+        let app = valid_entry_router(state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let output = CapturedOutput(Arc::new(Mutex::new(Vec::new())));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .without_time()
+            .with_writer(output.clone())
+            .finish();
+        let mut streamer = streamer_with_test_source(
+            address,
+            &state,
+            CtConfig {
+                silent: false,
+                ..CtConfig::default()
+            },
+        );
+
+        streamer
+            .start_with_sink_and_signal(None, std::future::ready(Ok("test shutdown")))
+            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .await
+            .expect("an injected shutdown signal should stop streaming cleanly");
+
+        assert!(streamer.shutdown.load(Ordering::Acquire));
+        assert_eq!(state.entries_requests.load(Ordering::SeqCst), 0);
+        let logs = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
+        assert!(logs.contains("ct_log.shutdown.requested"));
+        assert!(logs.contains("ct_log.streaming.stopped"));
         server.abort();
     }
 
