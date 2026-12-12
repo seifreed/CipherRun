@@ -538,6 +538,8 @@ mod tests {
             .expect("OpenSSL should parse the DER fixture");
         std::fs::write(temp_dir.path().join("notes.txt"), b"not a certificate")
             .expect("invalid entry should write");
+        std::fs::create_dir(temp_dir.path().join("nested"))
+            .expect("nested directory should be created");
 
         let pem_entries = CertificateValidator::load_additional_ca_entries(&pem_path)
             .expect("PEM certificate should load");
@@ -562,6 +564,55 @@ mod tests {
             directory_entries
                 .iter()
                 .all(|entry| !entry.subject.is_empty())
+        );
+    }
+
+    #[test]
+    fn additional_ca_parser_accepts_valid_pem_before_malformed_pem_block() {
+        let temp_dir = tempfile::tempdir().expect("test assertion should succeed");
+        let certified = rcgen::generate_simple_self_signed(vec!["ca.example".to_string()])
+            .expect("test certificate should generate");
+        let path = temp_dir.path().join("ca-with-trailing-garbage.pem");
+        let mut pem = certified.cert.pem().into_bytes();
+        pem.extend_from_slice(b"-----BEGIN CERTIFICATE-----\ninvalid\n-----END CERTIFICATE-----\n");
+        std::fs::write(&path, pem).expect("PEM fixture should write");
+
+        let mut entries = Vec::new();
+        CertificateValidator::load_additional_ca_file(&path, &mut entries)
+            .expect("valid certificate should be accepted");
+
+        assert_eq!(entries.len(), 1);
+        assert!(!entries[0].subject.is_empty());
+    }
+
+    #[test]
+    fn validate_chain_reports_complete_self_signed_chain_shape() {
+        let root = CertificateInfo {
+            subject: "CN=root.example".to_string(),
+            issuer: "CN=root.example".to_string(),
+            not_before: "2024-01-01 00:00:00 +0000".to_string(),
+            not_after: "2035-01-01 00:00:00 +0000".to_string(),
+            san: vec!["root.example".to_string()],
+            public_key_size: Some(4096),
+            is_ca: true,
+            ..Default::default()
+        };
+        let chain = CertificateChain {
+            certificates: vec![root],
+            chain_length: 1,
+            chain_size_bytes: 0,
+        };
+
+        let result = CertificateValidator::new("root.example".to_string())
+            .validate_chain(&chain)
+            .expect("complete chain should produce a validation result");
+
+        assert!(chain.is_complete());
+        assert!(
+            !result
+                .issues
+                .iter()
+                .any(|issue| issue.description.contains("chain may be incomplete"))
         );
     }
 
