@@ -727,7 +727,11 @@ mod tests {
                 drop(socket);
             }
         });
-        let scanner = AnycastScanner::new("example.com".to_string(), port, Args::default());
+        let mut args = Args::default();
+        args.network.allow_private = true;
+        args.scan.all = false;
+        args.scan.protocols = true;
+        let scanner = AnycastScanner::new("example.com".to_string(), port, args);
 
         let result = scanner
             .scan_resolved_ips(
