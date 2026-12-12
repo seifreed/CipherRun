@@ -339,6 +339,23 @@ mod tests {
         assert_eq!(all.len(), 2);
     }
 
+    #[tokio::test]
+    async fn test_without_resolved_addresses_is_inconclusive() {
+        let target = Target {
+            hostname: "robot.test".to_string(),
+            port: 443,
+            ip_addresses: Vec::new(),
+        };
+
+        let result = RobotTester::new(target)
+            .test()
+            .await
+            .expect("an empty address list should produce a result");
+
+        assert_eq!(result.status, RobotStatus::Inconclusive);
+        assert!(!result.vulnerable);
+    }
+
     #[test]
     fn test_build_invalid_client_key_exchange_variants() {
         let [msg0, msg1, msg2] = invalid_client_key_exchange_variants(256);
