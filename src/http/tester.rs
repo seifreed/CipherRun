@@ -474,9 +474,67 @@ mod tests {
     }
 
     #[test]
+    fn test_critical_header_findings_saturate_the_score_at_zero() {
+        let issues = vec![
+            HeaderIssue {
+                header_name: "Content-Security-Policy".to_string(),
+                severity: crate::http::headers::IssueSeverity::Critical,
+                issue_type: IssueType::Missing,
+                description: "critical fixture".to_string(),
+                recommendation: "configure the policy".to_string(),
+                preload_status: None,
+            };
+            6
+        ];
+
+        assert_eq!(HeaderAnalyzer::calculate_score(&issues), 0);
+    }
+
+    #[test]
     fn test_security_grade_color() {
         assert_eq!(SecurityGrade::A.color(), "green");
+        assert_eq!(SecurityGrade::B.color(), "blue");
+        assert_eq!(SecurityGrade::C.color(), "yellow");
+        assert_eq!(SecurityGrade::D.color(), "orange");
         assert_eq!(SecurityGrade::F.color(), "red");
+    }
+
+    #[test]
+    fn test_result_summary_and_critical_issue_filter() {
+        let issue = |severity| HeaderIssue {
+            header_name: format!("{severity:?}"),
+            severity,
+            issue_type: IssueType::Missing,
+            description: "fixture".to_string(),
+            recommendation: "fixture".to_string(),
+            preload_status: None,
+        };
+        let result = HeaderAnalysisResult {
+            headers: HashMap::new(),
+            issues: vec![
+                issue(crate::http::headers::IssueSeverity::Critical),
+                issue(crate::http::headers::IssueSeverity::High),
+                issue(crate::http::headers::IssueSeverity::Low),
+            ],
+            score: 60,
+            grade: SecurityGrade::C,
+            hsts_analysis: None,
+            hpkp_analysis: None,
+            cookie_analysis: None,
+            datetime_check: None,
+            banner_detection: None,
+            reverse_proxy_detection: None,
+            http_status_code: None,
+            redirect_location: None,
+            redirect_chain: Vec::new(),
+            server_hostname: None,
+        };
+
+        assert_eq!(
+            result.summary(),
+            "Security Headers Grade: C (Score: 60/100, 3 issues)"
+        );
+        assert_eq!(result.critical_issues().len(), 2);
     }
 
     #[tokio::test]
@@ -509,6 +567,92 @@ mod tests {
             result.redirect_location.as_deref(),
             Some("https://example.com/")
         );
+    }
+
+    #[tokio::test]
+    async fn test_analyze_headers_preserves_cookies_and_combines_other_duplicates() {
+        let response = "HTTP/1.1 200 OK\r\nSet-Cookie: first=1; Secure\r\nSet-Cookie: second=2; HttpOnly\r\nX-Duplicate: first\r\nX-Duplicate: second\r\nContent-Length: 0\r\n\r\n".to_string();
+        let port = spawn_https_server(response).await;
+        let target = localhost_target(port);
+        let analyzer = HeaderAnalyzer::with_custom_headers(
+            target,
+            vec![("x-test-client".to_string(), "coverage".to_string())],
+        );
+
+        let result = analyzer
+            .analyze()
+            .await
+            .expect("headers should be analyzed");
+        let cookies = result.cookie_analysis.expect("cookies should be parsed");
+        assert!(!cookies.cookies.is_empty());
+        assert!(
+            result.headers["x-duplicate"].contains("first")
+                && result.headers["x-duplicate"].contains("second")
+        );
+    }
+
+    #[tokio::test]
+    async fn test_analyze_headers_redirect_without_location_has_no_redirect_target() {
+        let port =
+            spawn_https_server("HTTP/1.1 302 Found\r\nContent-Length: 0\r\n\r\n".to_string()).await;
+        let analyzer = HeaderAnalyzer::new(localhost_target(port));
+
+        let result = analyzer
+            .analyze()
+            .await
+            .expect("redirect should be analyzed");
+        assert_eq!(result.http_status_code, Some(302));
+        assert_eq!(result.redirect_location, None);
+    }
+
+    #[tokio::test]
+    async fn test_analyze_headers_reports_invalid_redirect_location_encoding() {
+        let response =
+            b"HTTP/1.1 302 Found\r\nLocation: \xff\r\nContent-Length: 0\r\n\r\n".to_vec();
+        let port = spawn_https_server_bytes(response).await;
+        let analyzer = HeaderAnalyzer::new(localhost_target(port));
+
+        let error = analyzer
+            .analyze()
+            .await
+            .expect_err("invalid redirect location should fail decoding");
+        assert!(
+            error
+                .to_string()
+                .contains("Invalid HTTP response header location")
+        );
+    }
+
+    #[tokio::test]
+    async fn test_analyze_headers_maps_connection_failures() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let target = Target::with_ips(
+            "127.0.0.1".to_string(),
+            port,
+            vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+        )
+        .unwrap();
+
+        let error = HeaderAnalyzer::new(target)
+            .analyze()
+            .await
+            .expect_err("closed local port should fail the request");
+        assert!(error.to_string().contains("Failed to fetch headers"));
+    }
+
+    #[tokio::test]
+    async fn test_analyze_headers_uses_scoped_proxy_configuration() {
+        let analyzer = HeaderAnalyzer::new(localhost_target(443));
+        let result = network_runtime::scope_proxy(
+            Some("http://127.0.0.1:1".to_string()),
+            analyzer.analyze(),
+        )
+        .await;
+
+        let error = result.expect_err("unavailable local proxy should fail the request");
+        assert!(error.to_string().contains("Failed to fetch headers"));
     }
 
     #[tokio::test]
@@ -588,8 +732,26 @@ mod tests {
     }
 
     #[test]
+    fn test_resolved_connect_addr_requires_an_address_for_hostnames() {
+        let target = Target {
+            hostname: "unresolved.invalid".to_string(),
+            port: 443,
+            ip_addresses: Vec::new(),
+        };
+
+        assert!(matches!(
+            resolved_connect_addr(&target),
+            Err(crate::TlsError::Other(message))
+                if message == "No resolved IP address available for target"
+        ));
+    }
+
+    #[test]
     fn test_security_grade_description() {
         assert!(SecurityGrade::A.description().contains("Excellent"));
+        assert!(SecurityGrade::B.description().contains("Good"));
+        assert!(SecurityGrade::C.description().contains("Fair"));
+        assert!(SecurityGrade::D.description().contains("Poor"));
         assert!(SecurityGrade::F.description().contains("Failing"));
     }
 }
