@@ -8,7 +8,7 @@ use crate::constants::{CONTENT_TYPE_ALERT, TLS_HANDSHAKE_TIMEOUT};
 use crate::utils::network::Target;
 use crate::utils::{VulnSslConfig, test_vuln_ssl_connection_outcome};
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::time::{Instant, timeout};
 
 use super::record_builder;
@@ -165,10 +165,8 @@ fn find_alert_description(response: &[u8], n: usize) -> Result<Option<u8>> {
             message: "POODLE response read length exceeded buffer".to_string(),
         })?;
     let mut i = 0usize;
-    while let Some(description_offset) = i.checked_add(6).filter(|&end| end < response.len()) {
-        let Some(header_end) = i.checked_add(5) else {
-            break;
-        };
+    while i < response.len() {
+        let header_end = i + 5;
         let Some(header) = response
             .get(i..header_end)
             .and_then(|header| <&[u8; 5]>::try_from(header).ok())
@@ -182,21 +180,15 @@ fn find_alert_description(response: &[u8], n: usize) -> Result<Option<u8>> {
                     message: "Malformed TLS alert record length".to_string(),
                 });
             }
-            let Some(record_end) = header_end.checked_add(record_len) else {
-                return Err(crate::TlsError::ParseError {
-                    message: "TLS alert record length overflow".to_string(),
-                });
-            };
+            let record_end = header_end + record_len;
             if record_end > response.len() {
                 return Err(crate::TlsError::ParseError {
                     message: "Truncated TLS alert record".to_string(),
                 });
             }
-            return Ok(response.get(description_offset).copied()); // level at i+5, description at i+6
+            return Ok(response.get(header_end + 1).copied()); // level at i+5, description at i+6
         }
-        let Some(next) = header_end.checked_add(record_len) else {
-            break;
-        };
+        let next = header_end + record_len;
         if next > response.len() {
             break;
         }
@@ -291,8 +283,12 @@ pub(super) async fn send_malformed_record(
             // Try to read the full response so a fragmented alert record does
             // not get misclassified as absent.
             let mut response = vec![0u8; 1024];
-            let bytes_read =
-                super::PoodleTester::read_response_bytes(&mut stream, &mut response).await?;
+            let bytes_read = super::PoodleTester::read_response_bytes(
+                &mut stream,
+                &mut response,
+                Duration::from_secs(2),
+            )
+            .await?;
             let alert_type = if bytes_read > 0 {
                 find_alert_description(&response, bytes_read)?
             } else {
@@ -318,14 +314,15 @@ pub(super) async fn send_malformed_record(
 impl<'a> super::PoodleTester<'a> {
     #[cfg_attr(coverage_nightly, inline(never))]
     async fn read_response_bytes(
-        stream: &mut tokio::net::TcpStream,
+        stream: &mut (impl AsyncRead + Unpin),
         buffer: &mut [u8],
+        read_timeout: Duration,
     ) -> std::io::Result<usize> {
         use std::io::ErrorKind;
 
         let mut total = 0;
         while total < buffer.len() {
-            match timeout(Duration::from_secs(2), stream.read(&mut buffer[total..])).await {
+            match timeout(read_timeout, stream.read(&mut buffer[total..])).await {
                 Ok(Ok(0)) => break,
                 Ok(Ok(n)) => total += n,
                 Ok(Err(err))
@@ -379,9 +376,64 @@ pub(super) async fn measure_response_time(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use std::collections::VecDeque;
+    use std::io;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt, ReadBuf};
     use tokio::net::TcpListener;
     use tokio::time::{Duration, sleep};
+
+    struct ScriptedReader(VecDeque<io::Result<Vec<u8>>>);
+
+    impl AsyncRead for ScriptedReader {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            _context: &mut Context<'_>,
+            buffer: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            match self.0.pop_front() {
+                Some(Ok(bytes)) => {
+                    let length = bytes.len().min(buffer.remaining());
+                    buffer.put_slice(&bytes[..length]);
+                    Poll::Ready(Ok(()))
+                }
+                Some(Err(error)) => Poll::Ready(Err(error)),
+                None => Poll::Ready(Ok(())),
+            }
+        }
+    }
+
+    struct PendingReader;
+
+    impl AsyncRead for PendingReader {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _context: &mut Context<'_>,
+            _buffer: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            Poll::Pending
+        }
+    }
+
+    struct PendingAfterDataReader {
+        sent: bool,
+    }
+
+    impl AsyncRead for PendingAfterDataReader {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            _context: &mut Context<'_>,
+            buffer: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            if self.sent {
+                return Poll::Pending;
+            }
+            self.sent = true;
+            buffer.put_slice(b"alert");
+            Poll::Ready(Ok(()))
+        }
+    }
 
     #[test]
     fn test_find_alert_description_rejects_truncated_alert() {
@@ -389,6 +441,38 @@ mod tests {
         let err = find_alert_description(&response, response.len())
             .expect_err("truncated alert should fail");
         assert!(err.to_string().contains("Truncated TLS alert record"));
+    }
+
+    #[test]
+    fn find_alert_description_rejects_alert_header_shorter_than_record_header() {
+        let response = [CONTENT_TYPE_ALERT, 0x03, 0x03];
+
+        let error = find_alert_description(&response, response.len())
+            .expect_err("an incomplete TLS alert header should fail");
+
+        assert!(error.to_string().contains("Truncated TLS alert record"));
+    }
+
+    #[test]
+    fn find_alert_description_rejects_truncated_alert_after_handshake_record() {
+        let response = [
+            0x16,
+            0x03,
+            0x03,
+            0x00,
+            0x00,
+            CONTENT_TYPE_ALERT,
+            0x03,
+            0x03,
+            0x00,
+            0x02,
+            0x02,
+        ];
+
+        let error = find_alert_description(&response, response.len())
+            .expect_err("truncated alert following another record should fail");
+
+        assert!(error.to_string().contains("Truncated TLS alert record"));
     }
 
     #[test]
@@ -478,6 +562,17 @@ mod tests {
         );
     }
 
+    #[test]
+    fn find_alert_description_ignores_incomplete_non_alert_header() {
+        let response = [0x16, 0x03, 0x03];
+
+        assert_eq!(
+            find_alert_description(&response, response.len())
+                .expect("an incomplete non-alert record should be ignored"),
+            None
+        );
+    }
+
     #[tokio::test]
     async fn malformed_record_probe_reports_missing_socket_addresses() {
         let target = Target {
@@ -496,6 +591,31 @@ mod tests {
         .await
         .expect_err("a target without socket addresses should fail");
 
+        assert!(error.to_string().contains("No socket addresses"));
+
+        let backend = NetworkProbeBackend;
+        let error = backend
+            .send_malformed_record(
+                &target,
+                MalformedRecordType::InvalidPaddingValidMac,
+                None,
+                None,
+                false,
+            )
+            .await
+            .expect_err("the backend should preserve missing-address errors");
+        assert!(error.to_string().contains("No socket addresses"));
+
+        let error = backend
+            .measure_response_time(
+                &target,
+                MalformedRecordType::InvalidPaddingValidMac,
+                None,
+                None,
+                false,
+            )
+            .await
+            .expect_err("the backend should preserve probe errors");
         assert!(error.to_string().contains("No socket addresses"));
     }
 
@@ -520,9 +640,13 @@ mod tests {
         stream.write_all(b"hello").await.unwrap();
 
         let mut response = [0u8; 32];
-        let n = super::super::PoodleTester::read_response_bytes(&mut stream, &mut response)
-            .await
-            .expect("read should succeed");
+        let n = super::super::PoodleTester::read_response_bytes(
+            &mut stream,
+            &mut response,
+            Duration::from_secs(2),
+        )
+        .await
+        .expect("read should succeed");
         assert_eq!(n, 7);
         assert_eq!(
             find_alert_description(&response, n).expect("alert should parse"),
@@ -530,6 +654,90 @@ mod tests {
         );
 
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn response_reader_returns_zero_for_timeout_or_would_block_before_data() {
+        for kind in [io::ErrorKind::TimedOut, io::ErrorKind::WouldBlock] {
+            let mut reader = ScriptedReader(VecDeque::from([Err(io::Error::from(kind))]));
+            let mut buffer = [0; 8];
+
+            let count = super::super::PoodleTester::read_response_bytes(
+                &mut reader,
+                &mut buffer,
+                Duration::from_millis(10),
+            )
+            .await
+            .expect("recoverable initial read errors should be treated as no response");
+
+            assert_eq!(count, 0, "{kind:?}");
+        }
+
+        let mut reader = PendingReader;
+        let mut buffer = [0; 8];
+        let count = super::super::PoodleTester::read_response_bytes(
+            &mut reader,
+            &mut buffer,
+            Duration::from_millis(1),
+        )
+        .await
+        .expect("an initial read timeout should be treated as no response");
+        assert_eq!(count, 0);
+    }
+
+    #[tokio::test]
+    async fn response_reader_keeps_partial_data_after_recoverable_errors() {
+        for kind in [
+            io::ErrorKind::TimedOut,
+            io::ErrorKind::WouldBlock,
+            io::ErrorKind::UnexpectedEof,
+            io::ErrorKind::ConnectionReset,
+        ] {
+            let mut reader = ScriptedReader(VecDeque::from([
+                Ok(b"alert".to_vec()),
+                Err(io::Error::from(kind)),
+            ]));
+            let mut buffer = [0; 8];
+
+            let count = super::super::PoodleTester::read_response_bytes(
+                &mut reader,
+                &mut buffer,
+                Duration::from_millis(10),
+            )
+            .await
+            .expect("recoverable errors after data should preserve the response");
+
+            assert_eq!(&buffer[..count], b"alert", "{kind:?}");
+        }
+
+        let mut reader = PendingAfterDataReader { sent: false };
+        let mut buffer = [0; 8];
+        let count = super::super::PoodleTester::read_response_bytes(
+            &mut reader,
+            &mut buffer,
+            Duration::from_millis(1),
+        )
+        .await
+        .expect("a timeout after data should preserve the partial response");
+        assert_eq!(&buffer[..count], b"alert");
+    }
+
+    #[tokio::test]
+    async fn response_reader_propagates_unexpected_io_errors() {
+        let mut reader = ScriptedReader(VecDeque::from([Err(io::Error::from(
+            io::ErrorKind::PermissionDenied,
+        ))]));
+        let mut buffer = [0; 8];
+
+        let error = super::super::PoodleTester::read_response_bytes(
+            &mut reader,
+            &mut buffer,
+            Duration::from_millis(10),
+        )
+        .await
+        .expect_err("unexpected I/O errors should remain observable");
+
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
     }
 
     #[tokio::test]
