@@ -757,6 +757,35 @@ mod tests {
     }
 
     #[test]
+    fn test_extract_certificate_info_rsa_sha1_signature() {
+        let key =
+            openssl::pkey::PKey::from_rsa(openssl::rsa::Rsa::generate(2048).unwrap()).unwrap();
+        let mut name = openssl::x509::X509NameBuilder::new().unwrap();
+        name.append_entry_by_text("CN", "sha1.example.test")
+            .unwrap();
+        let name = name.build();
+        let mut builder = openssl::x509::X509::builder().unwrap();
+        builder.set_subject_name(&name).unwrap();
+        builder.set_issuer_name(&name).unwrap();
+        builder.set_pubkey(&key).unwrap();
+        builder
+            .set_not_before(openssl::asn1::Asn1Time::days_from_now(0).unwrap().as_ref())
+            .unwrap();
+        builder
+            .set_not_after(openssl::asn1::Asn1Time::days_from_now(1).unwrap().as_ref())
+            .unwrap();
+        builder
+            .sign(&key, openssl::hash::MessageDigest::sha1())
+            .unwrap();
+        let cert_der = rustls_pki_types::CertificateDer::from(builder.build().to_der().unwrap());
+
+        assert_eq!(
+            ClientSimulator::extract_certificate_info(&cert_der).as_deref(),
+            Some("RSA 2048 (SHA1)")
+        );
+    }
+
+    #[test]
     fn test_extract_certificate_info_ecdsa_p521_sha512() {
         let group = openssl::ec::EcGroup::from_curve_name(openssl::nid::Nid::SECP521R1).unwrap();
         let key = openssl::pkey::PKey::from_ec_key(openssl::ec::EcKey::generate(&group).unwrap())
@@ -1003,6 +1032,98 @@ mod tests {
         assert!(result.forward_secrecy);
         assert!(result.handshake_time_ms.is_some());
         assert!(result.certificate_type.is_some());
+    }
+
+    #[tokio::test]
+    async fn simulate_client_reports_missing_socket_addresses() {
+        let target = Target {
+            hostname: "localhost".to_string(),
+            port: 443,
+            ip_addresses: Vec::new(),
+        };
+
+        let result = ClientSimulator::new(target)
+            .simulate_client(&sample_profile(Some("tls1_3")))
+            .await;
+
+        assert!(!result.success);
+        assert!(
+            result
+                .error
+                .as_deref()
+                .is_some_and(|error| { error.contains("No socket addresses") })
+        );
+    }
+
+    #[tokio::test]
+    async fn simulate_client_reports_invalid_server_name_after_connecting() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test listener should bind");
+        let port = listener.local_addr().expect("listener address").port();
+        let server = tokio::spawn(async move {
+            let (_stream, _) = listener
+                .accept()
+                .await
+                .expect("simulated client should connect before hostname validation");
+        });
+        let target = Target {
+            hostname: "invalid..host".to_string(),
+            port,
+            ip_addresses: vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+        };
+
+        let result = ClientSimulator::new(target)
+            .simulate_client(&sample_profile(Some("tls1_3")))
+            .await;
+
+        server.await.expect("loopback fixture should finish");
+        assert!(!result.success);
+        assert!(result.error.as_deref().is_some_and(|error| {
+            error.contains("Invalid DNS name") || error.contains("Invalid server name")
+        }));
+    }
+
+    #[tokio::test]
+    async fn simulate_client_reports_tls_handshake_timeout() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test listener should bind");
+        let port = listener.local_addr().expect("listener address").port();
+        let (accepted_tx, accepted_rx) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener
+                .accept()
+                .await
+                .expect("simulated client should connect");
+            let _ = accepted_tx.send(());
+            let _stream = stream;
+            std::future::pending::<()>().await;
+        });
+        let target = Target::with_ips(
+            "localhost".to_string(),
+            port,
+            vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+        )
+        .expect("loopback target should be valid");
+        let mut simulator = ClientSimulator::new(target);
+        simulator.read_timeout = Duration::from_millis(10);
+
+        let result = simulator
+            .simulate_client(&sample_profile(Some("tls1_3")))
+            .await;
+
+        accepted_rx
+            .await
+            .expect("the local peer should accept the handshake connection");
+        server.abort();
+        assert!(!result.success);
+        assert!(
+            result
+                .error
+                .as_deref()
+                .is_some_and(|error| { error.to_lowercase().contains("timed out") })
+        );
     }
 
     #[tokio::test]
