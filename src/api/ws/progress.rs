@@ -7,7 +7,7 @@ use axum::{
     },
     response::Response,
 };
-use futures::{SinkExt, StreamExt};
+use futures::{Sink, SinkExt, StreamExt};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::broadcast;
@@ -82,50 +82,18 @@ async fn websocket_handler(socket: WebSocket, state: Arc<WsState>) {
     #[rustfmt::skip]
     info!(event_name = "websocket.connection.established", "WebSocket connection established");
 
-    let (mut sender, mut receiver) = socket.split();
+    let (sender, mut receiver) = socket.split();
 
     // Subscribe to progress updates
-    let mut progress_rx = state.progress_tx.subscribe();
+    let progress_rx = state.progress_tx.subscribe();
     let ping_interval_seconds = state.ping_interval_seconds;
 
     // Spawn task to send progress updates
-    let mut send_task = spawn_with_current_span(async move {
-        let mut ping_interval = tokio::time::interval(Duration::from_secs(ping_interval_seconds));
-        ping_interval.tick().await;
-
-        loop {
-            tokio::select! {
-                progress = progress_rx.recv() => {
-                    match progress {
-                        Ok(progress) => {
-                            // Serialize progress message to JSON
-                            let json = serde_json::to_string(&progress)
-                                .expect("ProgressMessage fields are serializable");
-
-                            // Send as text message
-                            if report_send_failure(
-                                sender.send(Message::Text(json.into())).await.map_err(|_| ()),
-                                SendFailure::Global("send_failed"),
-                            ) { break; }
-                        }
-                        Err(broadcast::error::RecvError::Lagged(skipped)) => {
-                            // Receiver fell behind; newer messages are still available
-                            #[rustfmt::skip]
-                            warn!(event_name = "websocket.progress.lagged", skipped_messages = skipped, outcome = "continuing", "WebSocket progress receiver lagged");
-                            continue;
-                        }
-                        Err(broadcast::error::RecvError::Closed) => break,
-                    }
-                }
-                _ = ping_interval.tick() => {
-                    if report_send_failure(
-                        sender.send(Message::Ping(Vec::new().into())).await.map_err(|_| ()),
-                        SendFailure::Global("ping_send_failed"),
-                    ) { break; }
-                }
-            }
-        }
-    });
+    let mut send_task = spawn_with_current_span(send_global_progress(
+        sender,
+        progress_rx,
+        ping_interval_seconds,
+    ));
 
     // Spawn task to receive messages from client (for ping/pong)
     let mut recv_task = spawn_with_current_span(async move {
@@ -179,6 +147,136 @@ async fn websocket_handler(socket: WebSocket, state: Arc<WsState>) {
     info!(event_name = "websocket.connection.closed", "WebSocket connection closed");
 }
 
+#[cfg_attr(coverage_nightly, inline(never))]
+async fn send_global_progress<S>(
+    mut sender: S,
+    mut progress_rx: broadcast::Receiver<ProgressMessage>,
+    ping_interval_seconds: u64,
+) where
+    S: Sink<Message> + Unpin,
+{
+    let mut ping_interval = tokio::time::interval(Duration::from_secs(ping_interval_seconds));
+    ping_interval.tick().await;
+
+    loop {
+        tokio::select! {
+            progress = progress_rx.recv() => {
+                match progress {
+                    Ok(progress) => {
+                        let json = serde_json::to_string(&progress)
+                            .expect("ProgressMessage fields are serializable");
+                        if report_send_failure(
+                            sender.send(Message::Text(json.into())).await.map_err(|_| ()),
+                            SendFailure::Global("send_failed"),
+                        ) { break; }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                        #[rustfmt::skip]
+                        warn!(event_name = "websocket.progress.lagged", skipped_messages = skipped, outcome = "continuing", "WebSocket progress receiver lagged");
+                        continue;
+                    }
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+            _ = ping_interval.tick() => {
+                if report_send_failure(
+                    sender.send(Message::Ping(Vec::new().into())).await.map_err(|_| ()),
+                    SendFailure::Global("ping_send_failed"),
+                ) { break; }
+            }
+        }
+    }
+}
+
+#[cfg_attr(coverage_nightly, inline(never))]
+async fn send_scan_progress<S>(
+    mut sender: S,
+    mut progress_rx: broadcast::Receiver<ProgressMessage>,
+    scan_id: String,
+    ping_interval_seconds: u64,
+) -> bool
+where
+    S: Sink<Message> + Unpin,
+{
+    let mut wait_for_close = false;
+    let mut ping_interval = tokio::time::interval(Duration::from_secs(ping_interval_seconds));
+    ping_interval.tick().await;
+
+    loop {
+        tokio::select! {
+            progress = progress_rx.recv() => {
+                match progress {
+                    Ok(progress) => {
+                        if progress.scan_id != scan_id {
+                            continue;
+                        }
+
+                        let json = serde_json::to_string(&progress)
+                            .expect("ProgressMessage fields are serializable");
+                        if report_send_failure(
+                            sender.send(Message::Text(json.into())).await.map_err(|_| ()),
+                            SendFailure::Scan {
+                                scan_id: &scan_id,
+                                reason: "progress_send_failed",
+                            },
+                        ) { break; }
+
+                        if matches!(progress.msg_type.as_str(), "completed" | "failed" | "cancelled") {
+                            #[rustfmt::skip]
+                            debug!(event_name = "websocket.scan.stream.completed", scan_id = %scan_id, progress_type = %progress.msg_type, "Closing completed scan progress stream");
+                            wait_for_close = !report_send_failure(
+                                sender.send(Message::Close(None)).await.map_err(|_| ()),
+                                SendFailure::Scan {
+                                    scan_id: &scan_id,
+                                    reason: "close_send_failed",
+                                },
+                            );
+                            break;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                        #[rustfmt::skip]
+                        warn!(event_name = "websocket.scan.progress.lagged", scan_id = %scan_id, skipped_messages = skipped, outcome = "closed", "Progress stream lagged; closing scan stream");
+                        let notice = serde_json::json!({
+                            "type": "lagged",
+                            "scan_id": scan_id,
+                            "message": "Progress stream fell behind and was closed; \
+                                        reconnect or poll the scan status endpoint for the final result",
+                        });
+                        let json = notice.to_string();
+                        if report_send_failure(
+                            sender.send(Message::Text(json.into())).await.map_err(|_| ()),
+                            SendFailure::Scan {
+                                scan_id: &scan_id,
+                                reason: "lag_notice_send_failed",
+                            },
+                        ) { break; }
+                        wait_for_close = !report_send_failure(
+                            sender.send(Message::Close(None)).await.map_err(|_| ()),
+                            SendFailure::Scan {
+                                scan_id: &scan_id,
+                                reason: "lag_close_send_failed",
+                            },
+                        );
+                        break;
+                    }
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+            _ = ping_interval.tick() => {
+                if report_send_failure(
+                    sender.send(Message::Ping(Vec::new().into())).await.map_err(|_| ()),
+                    SendFailure::Scan {
+                        scan_id: &scan_id,
+                        reason: "ping_send_failed",
+                    },
+                ) { break; }
+            }
+        }
+    }
+    wait_for_close
+}
+
 /// Handle WebSocket for specific scan
 pub async fn handle_scan_websocket(
     ws: WebSocketUpgrade,
@@ -197,7 +295,7 @@ pub async fn scan_websocket_handler(socket: WebSocket, scan_id: String, state: A
     let (mut sender, mut receiver) = socket.split();
 
     // Subscribe to progress updates
-    let mut progress_rx = state.progress_tx.subscribe();
+    let progress_rx = state.progress_tx.subscribe();
     let ping_interval_seconds = state.ping_interval_seconds;
 
     // Send initial connection message
@@ -222,103 +320,12 @@ pub async fn scan_websocket_handler(socket: WebSocket, scan_id: String, state: A
     }
 
     // Spawn task to send progress updates for this specific scan
-    let scan_id_clone = scan_id.clone();
-    let mut send_task = spawn_with_current_span(async move {
-        let mut wait_for_close = false;
-        let mut ping_interval = tokio::time::interval(Duration::from_secs(ping_interval_seconds));
-        ping_interval.tick().await;
-
-        loop {
-            tokio::select! {
-                progress = progress_rx.recv() => {
-                    match progress {
-                        Ok(progress) => {
-                            // Filter messages for this scan only
-                            if progress.scan_id != scan_id_clone {
-                                continue;
-                            }
-
-                            // Serialize progress message to JSON
-                            let json = serde_json::to_string(&progress)
-                                .expect("ProgressMessage fields are serializable");
-
-                            // Send as text message
-                            if report_send_failure(
-                                sender.send(Message::Text(json.into())).await.map_err(|_| ()),
-                                SendFailure::Scan {
-                                    scan_id: &scan_id_clone,
-                                    reason: "progress_send_failed",
-                                },
-                            ) { break; }
-
-                            // Close connection on completion or failure
-                            if progress.msg_type == "completed"
-                                || progress.msg_type == "failed"
-                                || progress.msg_type == "cancelled"
-                            {
-                                #[rustfmt::skip]
-                                debug!(event_name = "websocket.scan.stream.completed", scan_id = %scan_id_clone, progress_type = %progress.msg_type, "Closing completed scan progress stream");
-                                wait_for_close = !report_send_failure(
-                                    sender.send(Message::Close(None)).await.map_err(|_| ()),
-                                    SendFailure::Scan {
-                                        scan_id: &scan_id_clone,
-                                        reason: "close_send_failed",
-                                    },
-                                );
-                                break;
-                            }
-                        }
-                        Err(broadcast::error::RecvError::Lagged(skipped)) => {
-                            // The progress stream is shared across every scan; under load
-                            // this per-scan receiver can fall far enough behind that the
-                            // dropped span includes this scan's terminal "completed"/
-                            // "failed" message. That message is emitted exactly once, so
-                            // continuing here would block forever waiting for a message
-                            // that will never arrive, leaking the connection. Notify the
-                            // client that the stream lagged and close it so the client can
-                            // reconnect or poll the REST scan-status endpoint for the
-                            // final result.
-                            #[rustfmt::skip]
-                            warn!(event_name = "websocket.scan.progress.lagged", scan_id = %scan_id_clone, skipped_messages = skipped, outcome = "closed", "Progress stream lagged; closing scan stream");
-                            let notice = serde_json::json!({
-                                "type": "lagged",
-                                "scan_id": scan_id_clone,
-                                "message": "Progress stream fell behind and was closed; \
-                                            reconnect or poll the scan status endpoint for the final result",
-                            });
-                            let json = notice.to_string();
-                            if report_send_failure(
-                                sender.send(Message::Text(json.into())).await.map_err(|_| ()),
-                                SendFailure::Scan {
-                                    scan_id: &scan_id_clone,
-                                    reason: "lag_notice_send_failed",
-                                },
-                            ) { break; }
-                            wait_for_close = !report_send_failure(
-                                sender.send(Message::Close(None)).await.map_err(|_| ()),
-                                SendFailure::Scan {
-                                    scan_id: &scan_id_clone,
-                                    reason: "lag_close_send_failed",
-                                },
-                            );
-                            break;
-                        }
-                        Err(broadcast::error::RecvError::Closed) => break,
-                    }
-                }
-                _ = ping_interval.tick() => {
-                    if report_send_failure(
-                        sender.send(Message::Ping(Vec::new().into())).await.map_err(|_| ()),
-                        SendFailure::Scan {
-                            scan_id: &scan_id_clone,
-                            reason: "ping_send_failed",
-                        },
-                    ) { break; }
-                }
-            }
-        }
-        wait_for_close
-    });
+    let mut send_task = spawn_with_current_span(send_scan_progress(
+        sender,
+        progress_rx,
+        scan_id.clone(),
+        ping_interval_seconds,
+    ));
 
     // Spawn task to receive messages from client
     let scan_id_recv = scan_id.clone();
@@ -409,6 +416,25 @@ mod tests {
     static TEST_SUBSCRIBER: OnceLock<()> = OnceLock::new();
     static TEST_LOGS: OnceLock<Arc<Mutex<Vec<u8>>>> = OnceLock::new();
     static SERVER_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    #[tokio::test]
+    async fn progress_senders_stop_when_the_broadcast_channel_closes() {
+        let (global_tx, global_rx) = broadcast::channel(1);
+        drop(global_tx);
+        send_global_progress(futures::sink::drain(), global_rx, 30).await;
+
+        let (scan_tx, scan_rx) = broadcast::channel(1);
+        drop(scan_tx);
+        assert!(
+            !send_scan_progress(
+                futures::sink::drain(),
+                scan_rx,
+                "scan-closed".to_string(),
+                30,
+            )
+            .await
+        );
+    }
 
     #[tokio::test]
     async fn websocket_send_failure_is_reported_without_changing_success() {
