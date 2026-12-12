@@ -126,15 +126,12 @@ impl SessionResumptionTester {
             inconclusive,
         );
 
-        let (performance_gain, performance_note) =
-            if session_id.reuse_successful || session_ticket.reuse_successful {
-                match self.measure_performance_gain().await {
-                    Ok(gain) => (Some(gain), String::new()),
-                    Err(error) => (None, format!(". Performance measurement failed: {error}")),
-                }
-            } else {
-                (None, String::new())
-            };
+        let performance_resumed = session_id.reuse_successful || session_ticket.reuse_successful;
+        let (performance_gain, performance_note) = performance_measurement_if_resumed(
+            performance_resumed,
+            self.measure_performance_gain(),
+        )
+        .await;
 
         let details = format!(
             "Session resumption: {}. Session ID reuse: {}/{}. Ticket reuse: {}{}",
@@ -249,11 +246,7 @@ impl SessionResumptionTester {
     ) -> Result<bool> {
         // Validate session hasn't expired before attempting resumption
         // This prevents false negatives from using stale sessions
-        if !Self::is_session_valid(session) {
-            return Err(TlsError::InvalidHandshake {
-                details: "Session has expired and cannot be used for resumption".to_string(),
-            });
-        }
+        ensure_session_is_valid(Self::is_session_valid(session))?;
 
         let connector = self.build_connector()?;
         let (hostname, use_sni) = crate::utils::network::openssl_hostname_and_sni(
@@ -271,58 +264,35 @@ impl SessionResumptionTester {
             ssl.set_session(session)?;
         }
         let mut ssl_stream = SslStream::new(ssl, stream)?;
-        ssl_stream
-            .connect()
-            .map_err(|err| TlsError::InvalidHandshake {
-                details: format!("TLS resume handshake failed: {err}"),
-            })?;
+        ssl_stream.connect().map_err(map_resume_handshake_error)?;
         Ok(ssl_stream.ssl().session_reused())
     }
 
     async fn establish_session(&self) -> Result<Option<SslSession>> {
         let std_stream = self.prepare_stream().await?;
         let tester = self.clone();
-        crate::utils::task::spawn_blocking_with_current_span(move || {
+        let result = crate::utils::task::spawn_blocking_with_current_span(move || {
             tester.establish_session_sync(std_stream)
         })
-        .await
-        .map_err(|err| map_session_task_join_error("Session establish", err))?
+        .await;
+        map_session_task_result(result, "Session establish")
     }
 
     async fn try_resume_with_session(&self, session: SslSession) -> Result<bool> {
         let std_stream = self.prepare_stream().await?;
         let tester = self.clone();
-        crate::utils::task::spawn_blocking_with_current_span(move || {
+        let result = crate::utils::task::spawn_blocking_with_current_span(move || {
             tester.resume_with_session_sync(std_stream, &session)
         })
-        .await
-        .map_err(|err| map_session_task_join_error("Session resume", err))?
+        .await;
+        map_session_task_result(result, "Session resume")
     }
 
     /// Test session ID reuse
     async fn test_session_id_reuse(&self) -> Result<SessionIdTest> {
-        let session = match self.establish_session().await {
-            Ok(Some(session)) => session,
-            Ok(None) => {
-                return Ok(SessionIdTest {
-                    supported: false,
-                    session_id_length: None,
-                    reuse_successful: false,
-                    connections_tested: 1,
-                    reuse_count: 0,
-                    inconclusive: false,
-                });
-            }
-            Err(_) => {
-                return Ok(SessionIdTest {
-                    supported: false,
-                    session_id_length: None,
-                    reuse_successful: false,
-                    connections_tested: 1,
-                    reuse_count: 0,
-                    inconclusive: true,
-                });
-            }
+        let session = match session_id_initial_outcome(self.establish_session().await) {
+            Ok(session) => session,
+            Err(outcome) => return Ok(outcome),
         };
 
         let session_id_length = session.id().len();
@@ -343,11 +313,11 @@ impl SessionResumptionTester {
         let connections_tested = 5;
 
         for _ in 0..connections_tested {
-            match self.try_resume_with_session(session.clone()).await {
-                Ok(true) => reuse_count += 1,
-                Ok(false) => {}
-                Err(_) => resume_errors += 1,
-            }
+            record_session_id_resume(
+                self.try_resume_with_session(session.clone()).await,
+                &mut reuse_count,
+                &mut resume_errors,
+            );
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
 
@@ -371,37 +341,15 @@ impl SessionResumptionTester {
     /// both mechanisms may be in play — we report ticket support based on
     /// whether the session object contains ticket data.
     async fn test_session_ticket(&self) -> Result<SessionTicketTest> {
-        let session = match self.establish_session().await {
-            Ok(Some(session)) => session,
-            Ok(None) => {
-                return Ok(SessionTicketTest {
-                    supported: false,
-                    ticket_lifetime: None,
-                    ticket_size: None,
-                    reuse_successful: false,
-                    new_ticket_on_resume: false,
-                    inconclusive: false,
-                });
-            }
-            Err(_) => {
-                return Ok(SessionTicketTest {
-                    supported: false,
-                    ticket_lifetime: None,
-                    ticket_size: None,
-                    reuse_successful: false,
-                    new_ticket_on_resume: false,
-                    inconclusive: true,
-                });
-            }
+        let session = match session_ticket_initial_outcome(self.establish_session().await) {
+            Ok(session) => session,
+            Err(outcome) => return Ok(outcome),
         };
 
         let session_id_empty = session.id().is_empty();
 
         let (reuse_successful, inconclusive) =
-            match self.try_resume_with_session(session.clone()).await {
-                Ok(resumed) => (resumed, false),
-                Err(_) => (false, true),
-            };
+            session_ticket_resume_outcome(self.try_resume_with_session(session.clone()).await);
 
         // If session ID was empty but resumption succeeded, tickets are in use.
         // If session ID was present and resumption succeeded, we can't distinguish
@@ -434,6 +382,111 @@ fn classify_resumption_support(
         ResumptionSupport::Unknown
     } else {
         ResumptionSupport::None
+    }
+}
+
+fn performance_measurement_result(result: Result<f64>) -> (Option<f64>, String) {
+    match result {
+        Ok(gain) => (Some(gain), String::new()),
+        Err(error) => (None, format!(". Performance measurement failed: {error}")),
+    }
+}
+
+async fn performance_measurement_if_resumed<Fut>(
+    resumed: bool,
+    measure: Fut,
+) -> (Option<f64>, String)
+where
+    Fut: std::future::Future<Output = Result<f64>>,
+{
+    if resumed {
+        performance_measurement_result(measure.await)
+    } else {
+        (None, String::new())
+    }
+}
+
+fn ensure_session_is_valid(is_valid: bool) -> Result<()> {
+    if is_valid {
+        Ok(())
+    } else {
+        Err(TlsError::InvalidHandshake {
+            details: "Session has expired and cannot be used for resumption".to_string(),
+        })
+    }
+}
+
+fn map_resume_handshake_error(error: impl std::fmt::Display) -> TlsError {
+    TlsError::InvalidHandshake {
+        details: format!("TLS resume handshake failed: {error}"),
+    }
+}
+
+fn map_session_task_result<T>(
+    result: std::result::Result<Result<T>, tokio::task::JoinError>,
+    operation: &str,
+) -> Result<T> {
+    result.map_err(|error| map_session_task_join_error(operation, error))?
+}
+
+fn session_id_initial_outcome(
+    result: Result<Option<SslSession>>,
+) -> std::result::Result<SslSession, SessionIdTest> {
+    match result {
+        Ok(Some(session)) => Ok(session),
+        Ok(None) => Err(unavailable_session_id(false)),
+        Err(_) => Err(unavailable_session_id(true)),
+    }
+}
+
+fn unavailable_session_id(inconclusive: bool) -> SessionIdTest {
+    SessionIdTest {
+        supported: false,
+        session_id_length: None,
+        reuse_successful: false,
+        connections_tested: 1,
+        reuse_count: 0,
+        inconclusive,
+    }
+}
+
+fn session_ticket_initial_outcome(
+    result: Result<Option<SslSession>>,
+) -> std::result::Result<SslSession, SessionTicketTest> {
+    match result {
+        Ok(Some(session)) => Ok(session),
+        Ok(None) => Err(unavailable_session_ticket(false)),
+        Err(_) => Err(unavailable_session_ticket(true)),
+    }
+}
+
+fn unavailable_session_ticket(inconclusive: bool) -> SessionTicketTest {
+    SessionTicketTest {
+        supported: false,
+        ticket_lifetime: None,
+        ticket_size: None,
+        reuse_successful: false,
+        new_ticket_on_resume: false,
+        inconclusive,
+    }
+}
+
+fn record_session_id_resume(
+    result: Result<bool>,
+    reuse_count: &mut usize,
+    resume_errors: &mut usize,
+) {
+    match result {
+        Ok(true) => *reuse_count += 1,
+        Ok(false) => {}
+        Err(_) => *resume_errors += 1,
+    }
+}
+
+fn session_ticket_resume_outcome(result: Result<bool>) -> (bool, bool) {
+    match result {
+        Ok(resumed) => (resumed, false),
+        Err(_) => (false, true),
     }
 }
 
@@ -510,6 +563,114 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn test_performance_measurement_result_preserves_success_and_failure_context() {
+        assert_eq!(
+            performance_measurement_result(Ok(1.5)),
+            (Some(1.5), String::new())
+        );
+
+        let (gain, note) = performance_measurement_result(Err(TlsError::Other("fixture".into())));
+        assert_eq!(gain, None);
+        assert!(note.contains("Performance measurement failed: fixture"));
+    }
+
+    #[tokio::test]
+    async fn test_performance_measurement_runs_only_after_successful_resumption() {
+        let called = std::cell::Cell::new(false);
+        let skipped = performance_measurement_if_resumed(false, async {
+            called.set(true);
+            Ok(1.0)
+        })
+        .await;
+        assert_eq!(skipped, (None, String::new()));
+        assert!(!called.get());
+
+        let measured = performance_measurement_if_resumed(true, async { Ok(1.5) }).await;
+        assert_eq!(measured, (Some(1.5), String::new()));
+
+        let failed = performance_measurement_if_resumed(true, async {
+            Err(TlsError::Other("fixture".into()))
+        })
+        .await;
+        assert_eq!(failed.0, None);
+        assert!(failed.1.contains("Performance measurement failed: fixture"));
+    }
+
+    #[test]
+    fn test_expired_session_is_rejected_before_a_resume_attempt() {
+        assert!(ensure_session_is_valid(true).is_ok());
+        assert!(matches!(
+            ensure_session_is_valid(false),
+            Err(TlsError::InvalidHandshake { details })
+                if details == "Session has expired and cannot be used for resumption"
+        ));
+    }
+
+    #[test]
+    fn test_resume_handshake_error_keeps_diagnostic_context() {
+        let error = map_resume_handshake_error("peer rejected the handshake");
+        assert!(matches!(
+            error,
+            TlsError::InvalidHandshake { details }
+                if details == "TLS resume handshake failed: peer rejected the handshake"
+        ));
+    }
+
+    #[test]
+    fn test_initial_session_outcomes_distinguish_absence_and_failure() {
+        assert!(matches!(
+            session_id_initial_outcome(Ok(None)),
+            Err(SessionIdTest {
+                inconclusive: false,
+                connections_tested: 1,
+                ..
+            })
+        ));
+        assert!(matches!(
+            session_id_initial_outcome(Err(TlsError::Other("fixture".into()))),
+            Err(SessionIdTest {
+                inconclusive: true,
+                connections_tested: 1,
+                ..
+            })
+        ));
+        assert!(matches!(
+            session_ticket_initial_outcome(Ok(None)),
+            Err(SessionTicketTest {
+                inconclusive: false,
+                ..
+            })
+        ));
+        assert!(matches!(
+            session_ticket_initial_outcome(Err(TlsError::Other("fixture".into()))),
+            Err(SessionTicketTest {
+                inconclusive: true,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn test_session_resume_outcomes_update_attempt_counters_and_ticket_status() {
+        let (mut reused, mut errors) = (0, 0);
+        record_session_id_resume(Ok(true), &mut reused, &mut errors);
+        record_session_id_resume(Ok(false), &mut reused, &mut errors);
+        record_session_id_resume(
+            Err(TlsError::Other("fixture".into())),
+            &mut reused,
+            &mut errors,
+        );
+        assert_eq!((reused, errors), (1, 1));
+
+        assert_eq!(session_ticket_resume_outcome(Ok(true)), (true, false));
+        assert_eq!(session_ticket_resume_outcome(Ok(false)), (false, false));
+        assert_eq!(
+            session_ticket_resume_outcome(Err(TlsError::Other("fixture".into()))),
+            (false, true)
+        );
     }
 
     #[test]
@@ -617,7 +778,8 @@ mod tests {
             task.abort();
             let join_error = task.await.expect_err("aborted task should fail to join");
 
-            let error = map_session_task_join_error(operation, join_error);
+            let error = map_session_task_result::<()>(Err(join_error), operation)
+                .expect_err("aborted blocking task should map to an error");
 
             assert!(error.to_string().contains(operation));
             assert!(error.to_string().contains("join error"));
