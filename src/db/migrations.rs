@@ -929,4 +929,105 @@ mod tests {
         );
         pool.close().await;
     }
+
+    #[tokio::test]
+    async fn sqlite_migration_runner_reports_tracking_table_query_failure() {
+        let pool = sqlite_pool().await;
+        let DatabasePool::Sqlite(sqlite_pool) = &pool else {
+            panic!("expected sqlite pool");
+        };
+        sqlx::query("CREATE TABLE _sqlx_migrations (invalid_column INTEGER)")
+            .execute(sqlite_pool)
+            .await
+            .expect("malformed tracking table should be created");
+        let migrations = tempfile::tempdir().expect("migration directory should be created");
+        std::fs::write(
+            migrations.path().join("20260101_create_table.sql"),
+            "CREATE TABLE migration_records (id INTEGER PRIMARY KEY);",
+        )
+        .expect("migration should be written");
+
+        let error = run_sqlite_migrations_manual(sqlite_pool, migrations.path())
+            .await
+            .expect_err("malformed migration tracking table should fail the status query");
+
+        assert!(
+            error
+                .to_string()
+                .contains("Failed to check migration status")
+        );
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn sqlite_migration_revert_reports_unreadable_down_migration() {
+        let pool = sqlite_pool().await;
+        let DatabasePool::Sqlite(sqlite_pool) = &pool else {
+            panic!("expected sqlite pool");
+        };
+        let migrations = tempfile::tempdir().expect("migration directory should be created");
+        std::fs::create_dir(migrations.path().join("20260101_create_table.down.sql"))
+            .expect("directory occupying the down migration path should be created");
+        run_sqlite_migrations_manual(sqlite_pool, migrations.path())
+            .await
+            .expect("tracking table should be initialized");
+        sqlx::query(
+            "INSERT INTO _sqlx_migrations (version, description, success, execution_time, checksum) VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind(20260101001_i64)
+        .bind("20260101_create_table.sql")
+        .bind(true)
+        .bind(0_i64)
+        .bind(vec![0_u8; 16])
+        .execute(sqlite_pool)
+        .await
+        .expect("migration record should be created");
+
+        let error = revert_sqlite_migration_manual(sqlite_pool, migrations.path())
+            .await
+            .expect_err("unreadable down migration should fail");
+
+        assert!(error.to_string().contains("Failed to read down migration"));
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn sqlite_migration_revert_reports_record_removal_failure() {
+        let pool = sqlite_pool().await;
+        let DatabasePool::Sqlite(sqlite_pool) = &pool else {
+            panic!("expected sqlite pool");
+        };
+        let migrations = tempfile::tempdir().expect("migration directory should be created");
+        run_sqlite_migrations_manual(sqlite_pool, migrations.path())
+            .await
+            .expect("tracking table should be initialized");
+        sqlx::query(
+            "INSERT INTO _sqlx_migrations (version, description, success, execution_time, checksum) VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind(20260101001_i64)
+        .bind("20260101_create_table.sql")
+        .bind(true)
+        .bind(0_i64)
+        .bind(vec![0_u8; 16])
+        .execute(sqlite_pool)
+        .await
+        .expect("migration record should be created");
+        sqlx::query(
+            "CREATE TRIGGER reject_migration_revert BEFORE DELETE ON _sqlx_migrations BEGIN SELECT RAISE(FAIL, 'fixture rejection'); END",
+        )
+        .execute(sqlite_pool)
+        .await
+        .expect("migration rejection trigger should be created");
+
+        let error = revert_sqlite_migration_manual(sqlite_pool, migrations.path())
+            .await
+            .expect_err("migration record removal failure should be returned");
+
+        assert!(
+            error
+                .to_string()
+                .contains("Failed to remove migration record")
+        );
+        pool.close().await;
+    }
 }
