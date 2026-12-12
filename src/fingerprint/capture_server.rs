@@ -8,11 +8,48 @@ use crate::error::TlsError;
 use crate::fingerprint::server_hello::ServerHelloCapture;
 use crate::utils::network::Target;
 use crate::utils::parse_length as length;
-use std::io::{Read, Write};
+use std::future::Future;
+use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::timeout;
+
+fn set_capture_socket_timeouts(
+    stream: &TcpStream,
+    read_timeout: Duration,
+    write_timeout: Duration,
+) -> Result<()> {
+    stream
+        .set_read_timeout(Some(read_timeout))
+        .map_err(|source| TlsError::IoError { source })?;
+    stream
+        .set_write_timeout(Some(write_timeout))
+        .map_err(|source| TlsError::IoError { source })?;
+    Ok(())
+}
+
+fn write_client_hello<W: Write>(writer: &mut W, client_hello: &[u8]) -> Result<()> {
+    writer
+        .write_all(client_hello)
+        .map_err(|source| TlsError::IoError { source })
+}
+
+fn map_capture_io<T>(result: io::Result<T>) -> Result<T> {
+    result.map_err(|source| TlsError::IoError { source })
+}
+
+async fn capture_with_timeout<T, F>(duration: Duration, future: F) -> Result<T>
+where
+    F: Future<Output = Result<T>>,
+{
+    match timeout(duration, future).await {
+        Ok(result) => result,
+        Err(_) => Err(TlsError::Timeout {
+            duration: Some(duration),
+        }),
+    }
+}
 
 /// Capture ServerHello from a TLS connection
 pub struct ServerHelloNetworkCapture {
@@ -75,18 +112,11 @@ impl ServerHelloNetworkCapture {
         let mut stream = TcpStream::connect_timeout(&socket_addr, self.timeout)
             .map_err(|e| TlsError::IoError { source: e })?;
 
-        stream
-            .set_read_timeout(Some(self.timeout))
-            .map_err(|e| TlsError::IoError { source: e })?;
-        stream
-            .set_write_timeout(Some(self.timeout))
-            .map_err(|e| TlsError::IoError { source: e })?;
+        set_capture_socket_timeouts(&stream, self.timeout, self.timeout)?;
 
         // Send ClientHello
         let client_hello = self.build_client_hello()?;
-        stream
-            .write_all(&client_hello)
-            .map_err(|e| TlsError::IoError { source: e })?;
+        write_client_hello(&mut stream, &client_hello)?;
 
         // Read TLS record header (5 bytes: content_type + version + length)
         let mut header = [0u8; 5];
@@ -140,35 +170,29 @@ impl ServerHelloNetworkCapture {
             )
             .await?
         } else {
-            timeout(
+            capture_with_timeout(
                 self.timeout,
                 crate::utils::network::connect_with_timeout(socket_addr, self.timeout, None),
             )
-            .await
-            .map_err(|_| TlsError::Timeout {
-                duration: Some(self.timeout),
-            })??
+            .await?
         };
 
-        stream
-            .set_nodelay(true)
-            .map_err(|e| TlsError::IoError { source: e })?;
+        map_capture_io(stream.set_nodelay(true))?;
 
         let client_hello = self.build_client_hello()?;
-        timeout(self.timeout, stream.write_all(&client_hello))
-            .await
-            .map_err(|_| TlsError::Timeout {
-                duration: Some(self.timeout),
-            })?
-            .map_err(|e| TlsError::IoError { source: e })?;
+        capture_with_timeout(self.timeout, async {
+            map_capture_io(stream.write_all(&client_hello).await)
+        })
+        .await?;
 
         let mut header = [0u8; 5];
-        timeout(self.timeout, stream.read_exact(&mut header))
-            .await
-            .map_err(|_| TlsError::Timeout {
-                duration: Some(self.timeout),
-            })?
-            .map_err(|e| TlsError::IoError { source: e })?;
+        capture_with_timeout(self.timeout, async {
+            stream
+                .read_exact(&mut header)
+                .await
+                .map_err(|source| TlsError::IoError { source })
+        })
+        .await?;
 
         let record_len = u16::from_be_bytes([header[3], header[4]]) as usize;
         if record_len > 16384 {
@@ -178,12 +202,13 @@ impl ServerHelloNetworkCapture {
         }
 
         let mut payload = vec![0u8; record_len];
-        timeout(self.timeout, stream.read_exact(&mut payload))
-            .await
-            .map_err(|_| TlsError::Timeout {
-                duration: Some(self.timeout),
-            })?
-            .map_err(|e| TlsError::IoError { source: e })?;
+        capture_with_timeout(self.timeout, async {
+            stream
+                .read_exact(&mut payload)
+                .await
+                .map_err(|source| TlsError::IoError { source })
+        })
+        .await?;
 
         let mut buffer = Vec::with_capacity(5 + record_len);
         buffer.extend_from_slice(&header);
@@ -376,6 +401,7 @@ impl ServerHelloNetworkCapture {
 mod tests {
     use super::*;
     use crate::utils::test_support::example_com_target;
+    use std::io;
 
     const VALID_SERVER_HELLO: &[u8] = &[
         0x16, 0x03, 0x03, 0x00, 0x2c, // TLS record header
@@ -559,6 +585,63 @@ mod tests {
         }
     }
 
+    struct FailingWriter;
+
+    impl Write for FailingWriter {
+        fn write(&mut self, _buffer: &[u8]) -> io::Result<usize> {
+            Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "private write detail",
+            ))
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn sync_capture_socket_configuration_reports_read_and_write_errors() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (_accepted, _) = listener.accept().unwrap();
+
+        let read_error =
+            set_capture_socket_timeouts(&stream, Duration::ZERO, Duration::from_secs(1))
+                .expect_err("zero read timeout should be rejected");
+        assert!(matches!(read_error, TlsError::IoError { .. }));
+
+        let write_error =
+            set_capture_socket_timeouts(&stream, Duration::from_secs(1), Duration::ZERO)
+                .expect_err("zero write timeout should be rejected");
+        assert!(matches!(write_error, TlsError::IoError { .. }));
+    }
+
+    #[test]
+    fn sync_capture_client_hello_write_preserves_io_errors() {
+        let error = write_client_hello(&mut FailingWriter, b"client hello")
+            .expect_err("failing writer should be returned as an I/O error");
+        assert!(matches!(error, TlsError::IoError { .. }));
+    }
+
+    #[test]
+    fn async_capture_maps_socket_errors_to_tls_io_errors() {
+        let error = map_capture_io::<()>(Err(io::Error::other("socket configuration failed")))
+            .expect_err("socket errors should become TLS I/O errors");
+        assert!(matches!(error, TlsError::IoError { .. }));
+    }
+
+    #[tokio::test]
+    async fn async_capture_timeout_helper_returns_typed_timeout() {
+        let error = capture_with_timeout(
+            Duration::from_millis(1),
+            std::future::pending::<Result<()>>(),
+        )
+        .await
+        .expect_err("pending operation should time out");
+        assert!(matches!(error, TlsError::Timeout { .. }));
+    }
+
     #[tokio::test]
     async fn capture_async_reads_and_parses_tls_alert_from_local_server() {
         let (capture, server) =
@@ -627,6 +710,56 @@ mod tests {
             assert!(capture.capture_async().await.is_err());
             server.await.unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn capture_async_times_out_waiting_for_record_header() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut header = [0u8; 5];
+            stream.read_exact(&mut header).await.unwrap();
+            let mut client_hello = vec![0u8; u16::from_be_bytes([header[3], header[4]]) as usize];
+            stream.read_exact(&mut client_hello).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        });
+        let capture = ServerHelloNetworkCapture::new(target_for_local_port(port))
+            .with_timeout(Duration::from_millis(20));
+
+        let error = capture
+            .capture_async()
+            .await
+            .expect_err("silent peer should time out while reading the record header");
+        server.await.unwrap();
+        assert!(matches!(error, TlsError::Timeout { .. }));
+    }
+
+    #[tokio::test]
+    async fn capture_async_times_out_waiting_for_record_payload() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut header = [0u8; 5];
+            stream.read_exact(&mut header).await.unwrap();
+            let mut client_hello = vec![0u8; u16::from_be_bytes([header[3], header[4]]) as usize];
+            stream.read_exact(&mut client_hello).await.unwrap();
+            stream
+                .write_all(&[0x16, 0x03, 0x03, 0x00, 0x05, 0xaa])
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        });
+        let capture = ServerHelloNetworkCapture::new(target_for_local_port(port))
+            .with_timeout(Duration::from_millis(20));
+
+        let error = capture
+            .capture_async()
+            .await
+            .expect_err("partial record payload should time out");
+        server.await.unwrap();
+        assert!(matches!(error, TlsError::Timeout { .. }));
     }
 
     #[tokio::test]
