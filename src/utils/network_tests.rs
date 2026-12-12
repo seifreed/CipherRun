@@ -1027,6 +1027,14 @@ fn vuln_ssl_setup_failure_is_inconclusive() {
     ));
 }
 
+#[test]
+fn vuln_ssl_want_write_handshake_error_is_inconclusive() {
+    assert!(matches!(
+        classify_vuln_ssl_error(openssl::ssl::ErrorCode::WANT_WRITE, "want write"),
+        VulnSslResult::Inconclusive
+    ));
+}
+
 #[tokio::test]
 async fn test_vuln_ssl_connection_outcome_handshake_failure_is_inconclusive() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")

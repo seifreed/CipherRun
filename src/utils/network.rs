@@ -754,19 +754,20 @@ fn classify_vuln_ssl_handshake_error(error: HandshakeError<StdTcpStream>) -> Vul
         HandshakeError::SetupFailure(_) | HandshakeError::WouldBlock(_) => {
             VulnSslResult::Inconclusive
         }
-        HandshakeError::Failure(stream) => match stream.error().code() {
-            ErrorCode::SYSCALL
-            | ErrorCode::ZERO_RETURN
-            | ErrorCode::WANT_READ
-            | ErrorCode::WANT_WRITE => VulnSslResult::Inconclusive,
-            _ => {
-                if is_transport_anomaly_error(&stream.error().to_string()) {
-                    VulnSslResult::Inconclusive
-                } else {
-                    VulnSslResult::Failed
-                }
-            }
-        },
+        HandshakeError::Failure(stream) => {
+            classify_vuln_ssl_error(stream.error().code(), &stream.error().to_string())
+        }
+    }
+}
+
+fn classify_vuln_ssl_error(error_code: ErrorCode, message: &str) -> VulnSslResult {
+    match error_code {
+        ErrorCode::SYSCALL
+        | ErrorCode::ZERO_RETURN
+        | ErrorCode::WANT_READ
+        | ErrorCode::WANT_WRITE => VulnSslResult::Inconclusive,
+        _ if is_transport_anomaly_error(message) => VulnSslResult::Inconclusive,
+        _ => VulnSslResult::Failed,
     }
 }
 
