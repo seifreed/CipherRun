@@ -1,5 +1,11 @@
 use super::*;
 
+#[test]
+fn inconclusive_vulnerability_probe_is_classified_separately() {
+    assert!(VulnSslResult::Inconclusive.is_inconclusive());
+    assert!(!VulnSslResult::Failed.is_inconclusive());
+}
+
 #[tokio::test]
 async fn blocking_tls_stream_sets_socket_mode_and_timeouts() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
