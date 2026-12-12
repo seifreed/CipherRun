@@ -317,6 +317,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn records_owner_metrics_when_principal_has_no_tenant() {
+        let state = Arc::new(AppState::new(ApiConfig::default()).unwrap());
+        let app = Router::new()
+            .route("/private", get(|| async { axum::http::StatusCode::OK }))
+            .layer(middleware::from_fn_with_state(state.clone(), metrics));
+        let mut request = axum::http::Request::builder()
+            .uri("/private")
+            .body(Body::empty())
+            .unwrap();
+        request.extensions_mut().insert(AuthExtension {
+            permission: Permission::ReadOnly,
+            key_id: "key-id".to_string(),
+            principal_id: "principal-without-tenant".to_string(),
+            tenant_id: None,
+        });
+
+        let response = app.oneshot(request).await.unwrap();
+
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        let stats = state.stats.read().await;
+        assert!(stats.principal_stats.iter().any(|(scope, owner)| {
+            scope.contains("principal-without-tenant")
+                && owner.total_requests == 1
+                && owner.total_responses == 1
+        }));
+    }
+
+    #[tokio::test]
     async fn counts_authentication_and_authorization_failures_without_labels() {
         let state = Arc::new(AppState::new(ApiConfig::default()).unwrap());
         let app = Router::new()
