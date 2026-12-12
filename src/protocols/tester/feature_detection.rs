@@ -179,7 +179,7 @@ impl ProtocolTester {
 
         let response = match timeout(self.read_timeout, async {
             stream.write_all(&client_hello).await?;
-            self.read_server_hello_response(&mut stream).await
+            Ok::<_, std::io::Error>(self.read_server_hello_response(&mut stream).await)
         })
         .await
         {
@@ -206,36 +206,33 @@ impl ProtocolTester {
         }
     }
 
-    async fn read_server_hello_response<S>(
-        &self,
-        stream: &mut S,
-    ) -> std::io::Result<Option<Vec<u8>>>
+    async fn read_server_hello_response<S>(&self, stream: &mut S) -> Option<Vec<u8>>
     where
         S: AsyncRead + Unpin,
     {
-        let Some(first_record) = Self::read_tls_record(stream).await? else {
-            return Ok(None);
+        let Some(first_record) = Self::read_tls_record(stream).await else {
+            return None;
         };
 
         let Some(server_hello_payload_len) = Self::server_hello_payload_len(&first_record) else {
-            return Ok(Some(first_record));
+            return Some(first_record);
         };
 
         let first_payload = &first_record[5..];
         if first_payload.len() >= server_hello_payload_len {
-            return Ok(Some(first_record));
+            return Some(first_record);
         }
         if server_hello_payload_len > BUFFER_SIZE_MAX_TLS_RECORD {
-            return Ok(None);
+            return None;
         }
 
         let mut handshake = first_payload.to_vec();
         while handshake.len() < server_hello_payload_len {
-            let Some(record) = Self::read_tls_record(stream).await? else {
-                return Ok(None);
+            let Some(record) = Self::read_tls_record(stream).await else {
+                return None;
             };
             if record.first() != Some(&CONTENT_TYPE_HANDSHAKE) {
-                return Ok(None);
+                return None;
             }
             let remaining = server_hello_payload_len - handshake.len();
             let payload = &record[5..];
@@ -247,20 +244,20 @@ impl ProtocolTester {
         response.extend_from_slice(&first_record[..3]);
         response.extend_from_slice(&record_len.to_be_bytes());
         response.extend_from_slice(&handshake);
-        Ok(Some(response))
+        Some(response)
     }
 
-    async fn read_tls_record<S>(stream: &mut S) -> std::io::Result<Option<Vec<u8>>>
+    async fn read_tls_record<S>(stream: &mut S) -> Option<Vec<u8>>
     where
         S: AsyncRead + Unpin,
     {
         let mut header = [0u8; 5];
         if stream.read_exact(&mut header).await.is_err() {
-            return Ok(None);
+            return None;
         }
 
         let Some(total_len) = crate::protocols::tls_record::total_len(&header) else {
-            return Ok(None);
+            return None;
         };
 
         let mut record = vec![0u8; total_len];
@@ -270,9 +267,9 @@ impl ProtocolTester {
             .await
             .is_err()
         {
-            return Ok(None);
+            return None;
         }
-        Ok(Some(record))
+        Some(record)
     }
 
     #[cfg_attr(coverage_nightly, inline(never))]
@@ -401,7 +398,7 @@ mod tests {
             ProtocolTester::new(crate::utils::test_support::example_com_loopback_target(443));
         let response = tester.read_server_hello_response(&mut client).await;
         writer.await.expect("test writer should finish")?;
-        response
+        Ok(response)
     }
 
     #[test]
@@ -795,6 +792,38 @@ mod tests {
             Some(true)
         );
         server.await.expect("mock server should finish");
+    }
+
+    #[tokio::test]
+    async fn all_ips_feature_detection_propagates_client_hello_build_failure() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test listener should bind");
+        let addr = listener
+            .local_addr()
+            .expect("test listener should have an address");
+        let server = tokio::spawn(async move {
+            let _ = listener
+                .accept()
+                .await
+                .expect("feature probe should connect before building its ClientHello");
+        });
+        let target = crate::utils::network::Target::with_ips(
+            "localhost".to_string(),
+            addr.port(),
+            vec![addr.ip()],
+        )
+        .expect("test target should be valid");
+        let tester = ProtocolTester::new(target)
+            .with_connect_timeout(std::time::Duration::from_secs(1))
+            .with_test_all_ips(true)
+            .with_sni(Some("x".repeat(usize::from(u16::MAX) + 1)));
+
+        assert!(
+            tester.fetch_server_hello(Protocol::TLS12).await.is_err(),
+            "an invalid ClientHello must propagate through the all-IP path"
+        );
+        server.await.expect("local server should finish");
     }
 
     #[tokio::test]
