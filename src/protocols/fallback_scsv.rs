@@ -94,12 +94,8 @@ impl<'a> FallbackScsvTester<'a> {
         match protocol_tester.get_preferred_protocol().await? {
             Some(max_protocol) => {
                 self.max_supported_protocol = Some(max_protocol);
-                tracing::debug!(
-                    event_name = "tls_fallback_scsv.protocol_detection.completed",
-                    protocol = max_protocol.name(),
-                    outcome = "supported",
-                    "Maximum supported protocol detected"
-                );
+                #[rustfmt::skip]
+                tracing::debug!(event_name = "tls_fallback_scsv.protocol_detection.completed", protocol = max_protocol.name(), outcome = "supported", "Maximum supported protocol detected");
             }
             None => {
                 #[rustfmt::skip]
@@ -118,35 +114,28 @@ impl<'a> FallbackScsvTester<'a> {
         }
 
         let supported_protocols = self.count_supported_protocols(&protocol_tester).await?;
-        tracing::debug!(
-            event_name = "tls_fallback_scsv.protocols_detected",
-            protocol_count = supported_protocols.len(),
-            "Supported TLS/SSL protocols detected"
-        );
+        #[rustfmt::skip]
+        tracing::debug!(event_name = "tls_fallback_scsv.protocols_detected", protocol_count = supported_protocols.len(), "Supported TLS/SSL protocols detected");
 
         let result = self.build_scsv_result(&supported_protocols).await?;
-        let outcome = if result.inconclusive {
-            "inconclusive"
-        } else if result.not_applicable {
-            "not_applicable"
-        } else if result.vulnerable {
-            "vulnerable"
-        } else if result.supported {
-            "protected"
-        } else {
-            "not_supported"
-        };
-        tracing::info!(
-            event_name = "tls_fallback_scsv.completed",
-            duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-            supported = result.supported,
-            vulnerable = result.vulnerable,
-            inconclusive = result.inconclusive,
-            not_applicable = result.not_applicable,
-            outcome,
-            "TLS_FALLBACK_SCSV test completed"
-        );
+        let outcome = result_outcome(&result);
+        #[rustfmt::skip]
+        tracing::info!(event_name = "tls_fallback_scsv.completed", duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX), supported = result.supported, vulnerable = result.vulnerable, inconclusive = result.inconclusive, not_applicable = result.not_applicable, outcome, "TLS_FALLBACK_SCSV test completed");
         Ok(result)
+    }
+}
+
+fn result_outcome(result: &FallbackScsvTestResult) -> &'static str {
+    if result.inconclusive {
+        "inconclusive"
+    } else if result.not_applicable {
+        "not_applicable"
+    } else if result.vulnerable {
+        "vulnerable"
+    } else if result.supported {
+        "protected"
+    } else {
+        "not_supported"
     }
 }
 
@@ -178,6 +167,32 @@ mod tests {
         };
         assert!(result.supported);
         assert!(!result.vulnerable);
+    }
+
+    #[test]
+    fn reports_stable_outcomes_for_each_scsv_result() {
+        let results = [
+            (true, false, false, false, false, "protected"),
+            (false, true, true, false, false, "vulnerable"),
+            (false, false, false, true, false, "inconclusive"),
+            (false, false, false, false, true, "not_applicable"),
+            (false, false, false, false, false, "not_supported"),
+        ];
+
+        for (supported, vulnerable, accepts_downgrade, inconclusive, not_applicable, expected) in
+            results
+        {
+            let result = FallbackScsvTestResult {
+                supported,
+                accepts_downgrade,
+                vulnerable,
+                inconclusive,
+                not_applicable,
+                details: String::new(),
+                has_tls13_or_higher: false,
+            };
+            assert_eq!(result_outcome(&result), expected);
+        }
     }
 
     #[tokio::test]
