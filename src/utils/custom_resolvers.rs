@@ -558,6 +558,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn custom_resolver_queries_report_timeout_without_dns_response() {
+        let blackhole = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("local DNS socket should bind");
+        let resolver_addr = blackhole
+            .local_addr()
+            .expect("local DNS address should exist");
+        let resolver = CustomResolver::new(vec![resolver_addr.to_string()])
+            .expect("local resolver address should parse")
+            .with_timeout(Duration::from_millis(10));
+
+        let resolve_error = resolver
+            .resolve("example.test")
+            .await
+            .expect_err("unanswered A/AAAA lookups should time out");
+        assert!(
+            resolve_error
+                .to_string()
+                .contains("Timed out resolving hostname")
+        );
+
+        let mx_error = resolver
+            .lookup_mx("example.test")
+            .await
+            .expect_err("unanswered MX lookup should time out");
+        assert!(
+            mx_error
+                .to_string()
+                .contains("Timed out resolving MX records")
+        );
+
+        drop(blackhole);
+    }
+
+    #[test]
+    fn test_bracketed_invalid_resolver_ip_is_rejected() {
+        let error = CustomResolver::new(vec!["[not-an-ip]".to_string()])
+            .err()
+            .expect("invalid bracketed resolver IP should be rejected");
+
+        assert!(error.to_string().contains("Invalid resolver address"));
+    }
+
+    #[tokio::test]
     async fn test_lookup_mx_rejects_invalid_hostname_before_lookup() {
         let resolver =
             CustomResolver::new(vec!["8.8.8.8".to_string()]).expect("resolver should parse");
