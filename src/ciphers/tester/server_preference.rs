@@ -110,9 +110,7 @@ impl CipherTester {
 
         let (third_choice, rotated) = if cipher_hexcodes.len() >= 3 {
             let mut rotated = cipher_hexcodes.to_vec();
-            if let Some(last) = rotated.pop() {
-                rotated.insert(0, last);
-            }
+            rotated.rotate_right(1);
             let choice = self.get_server_chosen_cipher(protocol, &rotated).await?;
             #[rustfmt::skip]
             tracing::debug!(event_name = "cipher.preference_probe.completed", protocol = protocol.name(), order = "rotated", offered_cipher_count = rotated.len(), server_choice = choice, outcome = if choice.is_some() { "selected" } else { "no_selection" }, "Cipher preference probe completed");
