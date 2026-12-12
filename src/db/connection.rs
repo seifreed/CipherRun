@@ -304,7 +304,7 @@ impl DatabasePool {
                 DatabaseType::Postgres => "postgres",
                 DatabaseType::Sqlite => "sqlite",
             },
-            duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            duration_ms = elapsed_millis_to_u64(started.elapsed().as_millis()),
             outcome = "connected",
             "Database pool connected"
         );
@@ -381,12 +381,7 @@ impl DatabasePool {
 
                 rows.into_iter()
                     .map(|row| {
-                        let count: i64 = row.try_get("scan_count").map_err(|e| {
-                            crate::TlsError::DatabaseError(format!(
-                                "Invalid top domain field scan_count: {}",
-                                e
-                            ))
-                        })?;
+                        let count = decode_top_domain_count(row.try_get("scan_count"), false)?;
                         Ok((
                             row.try_get::<String, _>("target_hostname").map_err(|e| {
                                 crate::TlsError::DatabaseError(format!(
@@ -427,12 +422,7 @@ impl DatabasePool {
 
                 rows.into_iter()
                     .map(|row| {
-                        let count: i64 = row.try_get("scan_count").map_err(|e| {
-                            crate::TlsError::DatabaseError(format!(
-                                "Invalid top domain field scan_count: {}",
-                                e
-                            ))
-                        })?;
+                        let count = decode_top_domain_count(row.try_get("scan_count"), false)?;
                         Ok((
                             row.try_get::<String, _>("target_hostname").map_err(|e| {
                                 crate::TlsError::DatabaseError(format!(
@@ -484,11 +474,7 @@ impl DatabasePool {
                 })?;
                 rows.into_iter()
                     .map(|row| {
-                        let count: i64 = row.try_get("scan_count").map_err(|e| {
-                            crate::TlsError::DatabaseError(format!(
-                                "Invalid owned top domain count: {e}"
-                            ))
-                        })?;
+                        let count = decode_top_domain_count(row.try_get("scan_count"), true)?;
                         let domain = row.try_get("target_hostname").map_err(|e| {
                             crate::TlsError::DatabaseError(format!(
                                 "Invalid owned top domain name: {e}"
@@ -525,11 +511,7 @@ impl DatabasePool {
                 })?;
                 rows.into_iter()
                     .map(|row| {
-                        let count: i64 = row.try_get("scan_count").map_err(|e| {
-                            crate::TlsError::DatabaseError(format!(
-                                "Invalid owned top domain count: {e}"
-                            ))
-                        })?;
+                        let count = decode_top_domain_count(row.try_get("scan_count"), true)?;
                         let domain = row.try_get("target_hostname").map_err(|e| {
                             crate::TlsError::DatabaseError(format!(
                                 "Invalid owned top domain name: {e}"
@@ -708,6 +690,25 @@ impl DatabasePool {
 }
 
 #[cfg(feature = "db-postgres")]
+fn decode_top_domain_count(
+    result: std::result::Result<i64, sqlx::Error>,
+    owner_scoped: bool,
+) -> crate::Result<i64> {
+    result.map_err(|error| {
+        let message = if owner_scoped {
+            format!("Invalid owned top domain count: {error}")
+        } else {
+            format!("Invalid top domain field scan_count: {error}")
+        };
+        crate::TlsError::DatabaseError(message)
+    })
+}
+
+fn elapsed_millis_to_u64(millis: u128) -> u64 {
+    u64::try_from(millis).unwrap_or(u64::MAX)
+}
+
+#[cfg(feature = "db-postgres")]
 fn postgres_connect_options(
     connection_string: &str,
 ) -> crate::Result<sqlx::postgres::PgConnectOptions> {
@@ -805,6 +806,36 @@ mod tests {
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
         }
+    }
+
+    #[test]
+    fn top_domain_count_decoding_preserves_scope_diagnostics() {
+        assert_eq!(decode_top_domain_count(Ok(4), false).unwrap(), 4);
+        assert_eq!(decode_top_domain_count(Ok(7), true).unwrap(), 7);
+
+        let global_error =
+            decode_top_domain_count(Err(sqlx::Error::ColumnNotFound("scan_count".into())), false)
+                .expect_err("malformed global count should fail decoding");
+        assert!(
+            global_error
+                .to_string()
+                .contains("Invalid top domain field scan_count")
+        );
+
+        let owner_error =
+            decode_top_domain_count(Err(sqlx::Error::ColumnNotFound("scan_count".into())), true)
+                .expect_err("malformed owner count should fail decoding");
+        assert!(
+            owner_error
+                .to_string()
+                .contains("Invalid owned top domain count")
+        );
+    }
+
+    #[test]
+    fn elapsed_database_duration_saturates_at_u64_max() {
+        assert_eq!(elapsed_millis_to_u64(42), 42);
+        assert_eq!(elapsed_millis_to_u64(u128::MAX), u64::MAX);
     }
 
     #[test]
