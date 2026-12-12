@@ -81,23 +81,20 @@ impl JarmDatabase {
     pub fn from_file(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
         let content = super::read_signature_database(path)?;
-
-        let signatures: Vec<JarmSignature> =
-            serde_json::from_str(&content).map_err(|e| TlsError::ParseError {
-                message: format!("Failed to parse JARM database JSON: {e}"),
-            })?;
-
-        Self::from_signatures(signatures)
+        Self::parse_json(&content, "Failed to parse JARM database JSON")
     }
 
     /// Load builtin database.
     pub fn builtin() -> Result<Self> {
         let builtin_json = include_str!("../../data/jarm_signatures.json");
-        let signatures: Vec<JarmSignature> =
-            serde_json::from_str(builtin_json).map_err(|e| TlsError::ParseError {
-                message: format!("Failed to parse embedded JARM database: {e}"),
-            })?;
+        Self::parse_json(builtin_json, "Failed to parse embedded JARM database")
+    }
 
+    fn parse_json(content: &str, error_context: &str) -> Result<Self> {
+        let signatures: Vec<JarmSignature> =
+            serde_json::from_str(content).map_err(|error| TlsError::ParseError {
+                message: format!("{error_context}: {error}"),
+            })?;
         Self::from_signatures(signatures)
     }
 
@@ -193,6 +190,7 @@ impl JarmFingerprinter {
     }
 
     /// Fingerprint a target
+    #[cfg_attr(coverage_nightly, inline(never))]
     pub async fn fingerprint(&self, addr: SocketAddr, hostname: &str) -> Result<JarmFingerprint> {
         let started = Instant::now();
         let probes = get_probes(hostname, addr.port())?;
@@ -214,15 +212,8 @@ impl JarmFingerprinter {
         } else {
             "partial"
         };
-        tracing::debug!(
-            event_name = "fingerprint.jarm.completed",
-            operation = "active_tls_fingerprint",
-            probe_count = raw_responses.len(),
-            inconclusive_probe_count,
-            duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-            outcome,
-            "JARM fingerprint probes completed"
-        );
+        #[rustfmt::skip]
+        tracing::debug!(event_name = "fingerprint.jarm.completed", operation = "active_tls_fingerprint", probe_count = raw_responses.len(), inconclusive_probe_count, duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX), outcome, "JARM fingerprint probes completed");
 
         let hash = raw_hash_to_fuzzy_hash(&raw_responses.join(","));
         let signature = self.database.lookup(&hash).cloned();
@@ -1255,5 +1246,82 @@ mod tests {
         .await
         .expect_err("non-recoverable reader errors must propagate");
         assert_eq!(error.kind(), ErrorKind::PermissionDenied);
+    }
+}
+
+#[cfg(test)]
+mod production_coverage_tests {
+    use super::{JarmDatabase, extract_extension_info, get_probes, parse_server_hello};
+    use crate::error::TlsError;
+
+    #[test]
+    fn signature_json_parse_failure_keeps_database_context() {
+        let error = JarmDatabase::parse_json("{", "Failed to parse embedded JARM database")
+            .expect_err("malformed signature data must be rejected");
+
+        assert!(matches!(error, TlsError::ParseError { .. }));
+        assert!(
+            error
+                .to_string()
+                .contains("Failed to parse embedded JARM database")
+        );
+    }
+
+    #[test]
+    fn extension_parser_handles_bounds_and_complete_lists() {
+        assert_eq!(extract_extension_info(&[], usize::MAX, 0).unwrap(), "|");
+        assert_eq!(
+            extract_extension_info(&[], usize::MAX - 47, 0).unwrap(),
+            "|"
+        );
+        assert_eq!(extract_extension_info(&[], 0, 0).unwrap(), "|");
+
+        let mut too_short_length = vec![0; 49];
+        too_short_length[48] = 3;
+        assert!(matches!(
+            extract_extension_info(&too_short_length, 0, 3),
+            Err(TlsError::ParseError { .. })
+        ));
+
+        let mut extension = vec![0; 53];
+        extension[48] = 4;
+        extension[49..53].copy_from_slice(&[0x00, 0x11, 0x00, 0x00]);
+        assert_eq!(extract_extension_info(&extension, 0, 4).unwrap(), "|0011");
+
+        extension.resize(54, 0xaa);
+        extension[48] = 5;
+        extension[52] = 1;
+        assert_eq!(extract_extension_info(&extension, 0, 5).unwrap(), "|0011");
+
+        extension.truncate(53);
+        extension[48] = 5;
+        assert!(matches!(
+            extract_extension_info(&extension, 0, 5),
+            Err(TlsError::ParseError { .. })
+        ));
+    }
+
+    #[test]
+    fn incomplete_server_hello_responses_are_inconclusive() {
+        let probe = get_probes("example.test", 443)
+            .expect("JARM probes should build")
+            .remove(0);
+        let mut short_server_hello = vec![0; 43];
+        short_server_hello[0] = 22;
+        short_server_hello[5] = 2;
+        let mut truncated_cipher = vec![0; 44];
+        truncated_cipher[0] = 22;
+        truncated_cipher[5] = 2;
+        truncated_cipher[43] = 1;
+
+        for response in [
+            Vec::new(),
+            vec![21, 3, 3, 0, 2, 2, 40],
+            vec![23, 3, 3, 0, 0, 0],
+            short_server_hello,
+            truncated_cipher,
+        ] {
+            assert_eq!(parse_server_hello(&response, &probe).unwrap(), "|||");
+        }
     }
 }
