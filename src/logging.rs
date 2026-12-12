@@ -324,12 +324,13 @@ impl Write for LogWriter {
             file_failure_reported,
         } = self;
         let file = file.as_mut().map(|file| file as &mut dyn Write);
-        write_to_destinations(buf, &mut stderr, file, || {
-            if !*file_failure_reported {
-                report_log_file_write_fallback();
-                *file_failure_reported = true;
-            }
-        })
+        write_to_destinations_with_fallback(
+            buf,
+            &mut stderr,
+            file,
+            file_failure_reported,
+            report_log_file_write_fallback,
+        )
     }
 
     #[cfg_attr(coverage_nightly, inline(never))]
@@ -342,12 +343,12 @@ impl Write for LogWriter {
         } = self;
         let stderr_result = stderr.flush();
         let file_result = file.as_mut().map(Write::flush);
-        destination_result(stderr_result, file_result, || {
-            if !*file_failure_reported {
-                report_log_file_write_fallback();
-                *file_failure_reported = true;
-            }
-        })
+        destination_result_with_fallback(
+            stderr_result,
+            file_result,
+            file_failure_reported,
+            report_log_file_write_fallback,
+        )
     }
 }
 
@@ -360,6 +361,36 @@ fn write_to_destinations(
     let stderr_result = stderr.write_all(buf);
     let file_result = file.map(|file| file.write_all(buf));
     destination_result(stderr_result, file_result, report_file_failure).map(|()| buf.len())
+}
+
+fn write_to_destinations_with_fallback(
+    buf: &[u8],
+    stderr: &mut dyn Write,
+    file: Option<&mut dyn Write>,
+    failure_reported: &mut bool,
+    report_file_failure: impl FnOnce(),
+) -> io::Result<usize> {
+    write_to_destinations(buf, stderr, file, || {
+        report_file_failure_once(failure_reported, report_file_failure);
+    })
+}
+
+fn destination_result_with_fallback(
+    stderr_result: io::Result<()>,
+    file_result: Option<io::Result<()>>,
+    failure_reported: &mut bool,
+    report_file_failure: impl FnOnce(),
+) -> io::Result<()> {
+    destination_result(stderr_result, file_result, || {
+        report_file_failure_once(failure_reported, report_file_failure);
+    })
+}
+
+fn report_file_failure_once(failure_reported: &mut bool, report_file_failure: impl FnOnce()) {
+    if !*failure_reported {
+        report_file_failure();
+        *failure_reported = true;
+    }
 }
 
 fn destination_result(
@@ -1677,5 +1708,88 @@ mod tests {
             std::fs::read(directory.path().join("cipherrun.jsonl.keep")).unwrap(),
             b"preserve\n"
         );
+    }
+}
+
+#[cfg(test)]
+mod production_coverage_tests {
+    use super::{destination_result_with_fallback, write_to_destinations_with_fallback};
+    use std::io::{self, Write};
+    use std::sync::{Arc, Mutex};
+
+    struct Sink(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Sink {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    struct FailingWriter;
+
+    impl Write for FailingWriter {
+        fn write(&mut self, _bytes: &[u8]) -> io::Result<usize> {
+            Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "simulated failure",
+            ))
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "simulated failure",
+            ))
+        }
+    }
+
+    #[test]
+    fn write_failure_falls_back_and_reports_only_once() {
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let mut stderr = Sink(output.clone());
+        let mut failure_reported = false;
+        let mut reports = 0;
+
+        for _ in 0..2 {
+            write_to_destinations_with_fallback(
+                b"event\n",
+                &mut stderr,
+                Some(&mut FailingWriter),
+                &mut failure_reported,
+                || reports += 1,
+            )
+            .expect("stderr should keep logging available when the file fails");
+        }
+
+        assert!(failure_reported);
+        assert_eq!(reports, 1);
+        assert_eq!(*output.lock().unwrap(), b"event\nevent\n");
+    }
+
+    #[test]
+    fn flush_failure_is_reported_once_and_stderr_remains_available() {
+        let mut failure_reported = false;
+        let mut reports = 0;
+
+        for _ in 0..2 {
+            destination_result_with_fallback(
+                Ok(()),
+                Some(Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "simulated flush failure",
+                ))),
+                &mut failure_reported,
+                || reports += 1,
+            )
+            .expect("successful stderr flush should preserve logging availability");
+        }
+
+        assert!(failure_reported);
+        assert_eq!(reports, 1);
     }
 }
