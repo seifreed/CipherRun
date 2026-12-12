@@ -215,6 +215,7 @@ where
     S: Subscriber + for<'a> LookupSpan<'a>,
     N: for<'a> FormatFields<'a> + 'static,
 {
+    #[cfg_attr(coverage_nightly, inline(never))]
     fn format_event(
         &self,
         context: &FmtContext<'_, S, N>,
@@ -237,6 +238,7 @@ struct SanitizingWriter<'a> {
 }
 
 impl SanitizingWriter<'_> {
+    #[cfg_attr(coverage_nightly, inline(never))]
     fn finish(&mut self) -> fmt::Result {
         if self.pending_newline {
             self.output.write_str("\n")?;
@@ -247,6 +249,7 @@ impl SanitizingWriter<'_> {
 }
 
 impl fmt::Write for SanitizingWriter<'_> {
+    #[cfg_attr(coverage_nightly, inline(never))]
     fn write_str(&mut self, value: &str) -> fmt::Result {
         if self.pending_newline && !value.is_empty() {
             self.output.write_str("\\n")?;
@@ -1711,6 +1714,7 @@ mod tests {
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod production_coverage_tests {
     use super::{destination_result_with_fallback, write_to_destinations_with_fallback};
