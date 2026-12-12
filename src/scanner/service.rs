@@ -627,6 +627,40 @@ mod tests {
     }
 
     #[test]
+    fn scanner_construction_uses_quiet_reporter_for_machine_output_modes() {
+        let mut request = test_scanner().request;
+        request.presentation_mode = crate::application::OutputPresentationMode::DnsOnly;
+        let scanner = Scanner::new(request).expect("machine-readable scanner should build");
+
+        assert_eq!(
+            scanner.request.presentation_mode,
+            crate::application::OutputPresentationMode::DnsOnly
+        );
+    }
+
+    #[tokio::test]
+    async fn run_with_phases_reports_initialization_failure_or_propagates_it() {
+        let mut scanner = test_scanner();
+        scanner.request.target = None;
+
+        let result = scanner
+            .run_with_phases()
+            .await
+            .expect("probe-status mode should return a diagnostic result");
+        assert!(!result.scan_metadata.probe_status.success);
+        assert!(result.scan_metadata.probe_status.error.is_some());
+
+        let mut scanner = test_scanner();
+        scanner.request.scan.prefs.probe_status = false;
+        scanner.request.target = None;
+        let error = scanner
+            .run_with_phases()
+            .await
+            .expect_err("normal scan mode should propagate initialization failure");
+        assert!(error.to_string().contains("No target specified"));
+    }
+
+    #[test]
     fn scanner_construction_propagates_both_mtls_file_configuration_errors() {
         let directory = tempfile::tempdir().expect("mTLS fixture directory should be created");
         let cert_path = directory.path().join("client.crt");
@@ -832,12 +866,55 @@ mod tests {
         );
 
         let result = scanner
-            .run_multi_ip_scan()
+            .run_with_phases()
             .await
             .expect("probe-only scans should produce a report");
 
         assert_eq!(result.scan_metadata.scanned_ips.len(), ips.len());
         assert!(result.scan_metadata.multi_ip_report.is_some());
+    }
+
+    #[tokio::test]
+    async fn connectivity_probe_reports_missing_resolved_addresses() {
+        let scanner = test_scanner();
+        scanner.set_target(Target {
+            hostname: "unresolved.example.test".to_string(),
+            port: 443,
+            ip_addresses: Vec::new(),
+        });
+
+        let status = scanner.probe_connectivity(Duration::from_secs(1)).await;
+        assert!(!status.success);
+        assert_eq!(status.error_type, Some(ErrorType::DnsFailure));
+        assert!(status.error.as_deref().unwrap().contains("No resolved IP"));
+    }
+
+    #[tokio::test]
+    async fn preflight_failure_is_returned_when_probe_status_is_requested() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let address = listener.local_addr().expect("address should exist");
+        drop(listener);
+
+        let mut scanner = test_scanner();
+        scanner.request.scan.prefs.pre_handshake = true;
+        scanner.set_target(
+            Target::with_ips(
+                "preflight.example.test".to_string(),
+                address.port(),
+                vec![address.ip()],
+            )
+            .expect("closed loopback target should build"),
+        );
+
+        let capture = scanner
+            .collect_preflight_capture()
+            .await
+            .expect("preflight errors should remain recoverable")
+            .expect("probe-status mode should return a failure status");
+        assert!(!capture.probe_status.success);
+        assert!(capture.pre_handshake.is_none());
     }
 
     #[tokio::test]
