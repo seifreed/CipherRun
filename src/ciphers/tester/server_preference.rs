@@ -374,6 +374,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn preference_probe_propagates_starttls_negotiation_failure() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            stream
+                .write_all(b"500 STARTTLS unavailable\r\n")
+                .await
+                .unwrap();
+        });
+        let target = crate::utils::network::Target::with_ips(
+            "example.test".to_string(),
+            addr.port(),
+            vec![addr.ip()],
+        )
+        .unwrap();
+        let tester =
+            CipherTester::new(target).with_starttls(Some(crate::starttls::StarttlsProtocol::SMTP));
+
+        let error = tester
+            .get_server_chosen_cipher(Protocol::TLS12, &[0xc02f, 0xc030])
+            .await
+            .expect_err("rejected SMTP greeting should fail preference negotiation");
+
+        assert!(matches!(error, crate::TlsError::UnexpectedResponse { .. }));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn handshake_only_rejects_invalid_cipher_hexcode_before_network_access() {
         let err = tester()
             .test_cipher_handshake_only(&cipher("xyz"), Protocol::TLS12, None)
