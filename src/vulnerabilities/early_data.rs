@@ -663,15 +663,18 @@ mod tests {
         assert!(error.to_string().contains("Connection refused"));
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn warm_up_session_reports_a_tls_handshake_timeout() {
         crate::utils::insecure_tls::ensure_ring_provider();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let (accepted_tx, accepted_rx) = tokio::sync::oneshot::channel();
+        let (hello_tx, hello_rx) = tokio::sync::oneshot::channel();
         let server = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
-            let _ = accepted_tx.send(());
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut client_hello = [0; 1];
+            let bytes = stream.read(&mut client_hello).await.unwrap();
+            assert!(bytes > 0, "client should send a TLS ClientHello");
+            let _ = hello_tx.send(());
             let _stream = stream;
             std::future::pending::<()>().await;
         });
@@ -685,11 +688,9 @@ mod tests {
                 .await
         });
 
-        accepted_rx
+        hello_rx
             .await
-            .expect("the local peer should accept the warm-up connection");
-        tokio::task::yield_now().await;
-        tokio::time::advance(TLS_HANDSHAKE_TIMEOUT + std::time::Duration::from_secs(1)).await;
+            .expect("the local peer should receive the TLS ClientHello");
 
         let error = warmup
             .await
