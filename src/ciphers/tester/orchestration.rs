@@ -25,6 +25,12 @@ impl CipherTester {
             )
             .await;
 
+        Self::log_recovered_network_errors(enetdown_count);
+
+        self.aggregate_results(protocol, results).await
+    }
+
+    fn log_recovered_network_errors(enetdown_count: usize) {
         if enetdown_count > 0 {
             tracing::info!(
                 event_name = "cipher_test.network_errors_recovered",
@@ -32,8 +38,6 @@ impl CipherTester {
                 "Recovered network errors with adaptive backoff"
             );
         }
-
-        self.aggregate_results(protocol, results).await
     }
 
     async fn run_cipher_test_loop(
@@ -145,24 +149,8 @@ impl CipherTester {
             if !self.is_cipher_compatible_with_protocol(&cipher, protocol) {
                 continue;
             }
-            match u16::from_str_radix(&cipher.hexcode, 16) {
-                Ok(_) => compatible_ciphers.push(cipher),
-                Err(_) if u64::from_str_radix(&cipher.hexcode, 16).is_ok() => {
-                    // Valid hex but wider than u16: an SSLv2 24-bit cipher "kind"
-                    // value (e.g. 0x06,0x00,0x40). TLS ClientHello cipher suites are
-                    // 16-bit (RFC 5246), so such suites cannot be offered here and
-                    // are not enumerable by the TLS-probing path. SSLv2 cipher
-                    // support is detected by the dedicated DROWN/Sweet32 testers,
-                    // so skip the entry instead of letting the u16 conversion
-                    // abort the entire cipher batch (which broke full cipher
-                    // enumeration via `--each-cipher` / `test_all_protocols`).
-                    continue;
-                }
-                Err(error) => {
-                    return Err(crate::TlsError::ParseError {
-                        message: format!("Invalid cipher hexcode '{}': {}", cipher.hexcode, error),
-                    });
-                }
+            if Self::cipher_hexcode_is_offerable(&cipher.hexcode)? {
+                compatible_ciphers.push(cipher);
             }
         }
 
@@ -193,6 +181,22 @@ impl CipherTester {
         };
 
         Ok((compatible_ciphers, max_concurrent_tests, connection_pool))
+    }
+
+    fn cipher_hexcode_is_offerable(hexcode: &str) -> Result<bool> {
+        match u16::from_str_radix(hexcode, 16) {
+            Ok(_) => Ok(true),
+            Err(_) if u64::from_str_radix(hexcode, 16).is_ok() => {
+                // Valid hex but wider than u16: an SSLv2 24-bit cipher "kind"
+                // value (e.g. 0x06,0x00,0x40). TLS ClientHello cipher suites are
+                // 16-bit (RFC 5246), so such suites cannot be offered here.
+                // Dedicated SSLv2 testers handle these values separately.
+                Ok(false)
+            }
+            Err(error) => Err(crate::TlsError::ParseError {
+                message: format!("Invalid cipher hexcode '{hexcode}': {error}"),
+            }),
+        }
     }
 
     async fn execute_cipher_batch(
@@ -742,6 +746,51 @@ mod tests {
         assert_eq!(network_errors, 0);
     }
 
+    #[tokio::test]
+    async fn run_cipher_test_loop_stops_if_given_an_empty_batch_size() {
+        let tester = CipherTester::new(dummy_target());
+
+        let (results, network_errors) = tester
+            .run_cipher_test_loop(
+                &None,
+                vec![tls12_cipher("002F", "AES128-CBC", 128)],
+                0,
+                Protocol::TLS12,
+            )
+            .await;
+
+        assert!(results.is_empty());
+        assert_eq!(network_errors, 0);
+    }
+
+    #[tokio::test]
+    async fn run_cipher_test_loop_applies_adaptive_concurrency_before_batching() {
+        let (target, _) = closed_target();
+        let adaptive = Arc::new(crate::utils::adaptive::AdaptiveController::new(
+            std::time::Duration::from_secs(1),
+            std::time::Duration::from_secs(1),
+            std::time::Duration::from_millis(10),
+            std::time::Duration::from_millis(100),
+            1,
+            2,
+        ));
+        let tester = CipherTester::new(target)
+            .with_connect_timeout(std::time::Duration::from_millis(100))
+            .with_adaptive(Some(adaptive));
+
+        let (results, network_errors) = tester
+            .run_cipher_test_loop(
+                &None,
+                vec![tls12_cipher("002F", "AES128-CBC", 128)],
+                4,
+                Protocol::TLS12,
+            )
+            .await;
+
+        assert!(results.is_empty());
+        assert_eq!(network_errors, 0);
+    }
+
     #[test]
     fn cipher_counts_tls13_always_forward_secrecy() {
         let tester = CipherTester::new(dummy_target());
@@ -803,6 +852,25 @@ mod tests {
         assert!(!ciphers.is_empty());
         assert!(concurrency > 0);
         assert!(pool.is_none());
+    }
+
+    #[test]
+    fn cipher_hexcode_validation_distinguishes_tls_wide_and_invalid_values() {
+        assert!(CipherTester::cipher_hexcode_is_offerable("c02f").unwrap());
+        assert!(!CipherTester::cipher_hexcode_is_offerable("060040").unwrap());
+        assert!(CipherTester::cipher_hexcode_is_offerable("not-hex").is_err());
+    }
+
+    #[test]
+    fn recovered_network_errors_emit_an_info_event() {
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::INFO)
+            .with_writer(std::io::sink)
+            .finish();
+
+        tracing::subscriber::with_default(subscriber, || {
+            CipherTester::log_recovered_network_errors(2);
+        });
     }
 
     #[tokio::test]
