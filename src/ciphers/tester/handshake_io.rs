@@ -344,6 +344,60 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cipher_probe_dispatches_all_ip_mode_with_no_addresses() {
+        let target = crate::utils::network::Target {
+            hostname: "example.test".to_string(),
+            port: 443,
+            ip_addresses: Vec::new(),
+        };
+        let tester = CipherTester::new(target).with_test_all_ips(true);
+
+        assert!(
+            !tester
+                .try_cipher_handshake(Protocol::TLS12, 0xc02f)
+                .await
+                .expect("empty all-IP probing should be a conclusive lack of support")
+        );
+    }
+
+    #[tokio::test]
+    async fn cipher_probe_reports_rdp_preamble_failure() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let addr = listener
+            .local_addr()
+            .expect("listener should have an address");
+        let peer = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept should succeed");
+            let mut request = [0; 19];
+            socket
+                .read_exact(&mut request)
+                .await
+                .expect("RDP negotiation request should arrive");
+            drop(socket);
+        });
+        let target = crate::utils::network::Target::with_ips(
+            "localhost".to_string(),
+            addr.port(),
+            vec![IpAddr::from([127, 0, 0, 1])],
+        )
+        .expect("target should build");
+        let tester = CipherTester::new(target).with_rdp(true);
+        let mut stream = TcpStream::connect(addr)
+            .await
+            .expect("peer should accept the local connection");
+
+        let error = tester
+            .perform_cipher_handshake(&mut stream, Protocol::TLS12, 0xc02f)
+            .await
+            .expect_err("a peer that closes before RDP negotiation must fail the probe");
+        peer.await.expect("mock peer should finish");
+        assert!(matches!(error, crate::TlsError::UnexpectedResponse { .. }));
+        assert!(error.to_string().contains("RDP preamble failed"));
+    }
+
+    #[tokio::test]
     async fn cipher_probe_classifies_alert_and_rejects_unexpected_records() {
         for (response, expected) in [
             (&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28][..], false),
