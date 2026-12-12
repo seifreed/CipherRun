@@ -1163,6 +1163,49 @@ mod tests {
     }
 
     #[test]
+    fn text_sanitizer_propagates_writer_failures() {
+        struct FailingOn(&'static str);
+
+        impl std::fmt::Write for FailingOn {
+            fn write_str(&mut self, value: &str) -> std::fmt::Result {
+                if value.contains(self.0) {
+                    Err(std::fmt::Error)
+                } else {
+                    Ok(())
+                }
+            }
+        }
+
+        let mut output = FailingOn("\\n");
+        let mut writer = SanitizingWriter {
+            output: tracing_subscriber::fmt::format::Writer::new(&mut output),
+            pending_newline: true,
+        };
+        assert!(writer.write_str("injected").is_err());
+
+        let mut output = FailingOn("prefix");
+        let mut writer = SanitizingWriter {
+            output: tracing_subscriber::fmt::format::Writer::new(&mut output),
+            pending_newline: false,
+        };
+        assert!(writer.write_str("prefix\u{001b}").is_err());
+
+        let mut output = FailingOn("\\u{1b}");
+        let mut writer = SanitizingWriter {
+            output: tracing_subscriber::fmt::format::Writer::new(&mut output),
+            pending_newline: false,
+        };
+        assert!(writer.write_str("\u{001b}").is_err());
+
+        let mut output = FailingOn("\n");
+        let mut writer = SanitizingWriter {
+            output: tracing_subscriber::fmt::format::Writer::new(&mut output),
+            pending_newline: true,
+        };
+        assert!(writer.finish().is_err());
+    }
+
+    #[test]
     fn sqlx_query_events_are_suppressed_from_structured_json() {
         let output = Buffer(Arc::new(Mutex::new(Vec::new())));
         let fmt_layer = tracing_subscriber::fmt::layer()
