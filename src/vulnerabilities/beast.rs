@@ -53,6 +53,17 @@ fn ssl3_setup_inconclusive() -> BeastProbeStatus {
     BeastProbeStatus::Inconclusive
 }
 
+fn classify_ssl3_handshake_error(error: &str) -> BeastProbeStatus {
+    let error = error.to_ascii_lowercase();
+    if error.contains("no protocols available") {
+        BeastProbeStatus::Inconclusive
+    } else if error.contains("ssl3") || error.contains("version") {
+        BeastProbeStatus::NotSupported
+    } else {
+        classify_handshake_error(&error)
+    }
+}
+
 /// BEAST vulnerability tester
 pub struct BeastTester {
     target: Target,
@@ -197,12 +208,8 @@ impl BeastTester {
                 // SSL 3.0 is not supported by this OpenSSL build
                 // This means we cannot test SSL 3.0, so the probe stays
                 // inconclusive instead of claiming the server is safe.
-                tracing::debug!(
-                    event_name = "vulnerability.beast.ssl3_probe.unsupported",
-                    outcome = "inconclusive",
-                    reason = "openssl_protocol_configuration_failed",
-                    "OpenSSL cannot configure SSL 3.0 for the BEAST probe"
-                );
+                #[rustfmt::skip]
+                tracing::debug!(event_name = "vulnerability.beast.ssl3_probe.unsupported", outcome = "inconclusive", reason = "openssl_protocol_configuration_failed", "OpenSSL cannot configure SSL 3.0 for the BEAST probe");
                 return Ok(ssl3_setup_inconclusive());
             }
 
@@ -210,12 +217,8 @@ impl BeastTester {
                 .set_max_proto_version(Some(SslVersion::SSL3))
                 .is_err()
             {
-                tracing::debug!(
-                    event_name = "vulnerability.beast.ssl3_probe.unsupported",
-                    outcome = "inconclusive",
-                    reason = "openssl_protocol_configuration_failed",
-                    "OpenSSL cannot configure SSL 3.0 for the BEAST probe"
-                );
+                #[rustfmt::skip]
+                tracing::debug!(event_name = "vulnerability.beast.ssl3_probe.unsupported", outcome = "inconclusive", reason = "openssl_protocol_configuration_failed", "OpenSSL cannot configure SSL 3.0 for the BEAST probe");
                 return Ok(ssl3_setup_inconclusive());
             }
 
@@ -229,22 +232,13 @@ impl BeastTester {
             {
                 Ok(_) => Ok(BeastProbeStatus::Supported),
                 Err(e) => {
-                    // Check if error is due to SSL 3.0 being disabled
-                    let err_str = e.to_string().to_lowercase();
-                    if err_str.contains("no protocols available") {
-                        Ok(BeastProbeStatus::Inconclusive)
-                    } else if err_str.contains("ssl3") || err_str.contains("version") {
+                    let outcome = classify_ssl3_handshake_error(&e.to_string());
+                    if outcome == BeastProbeStatus::NotSupported {
                         // SSL 3.0 not supported - treat as not vulnerable
-                        tracing::debug!(
-                            event_name = "vulnerability.beast.ssl3_probe.unsupported",
-                            outcome = "not_supported",
-                            "SSL 3.0 connection failed; protocol is likely unsupported"
-                        );
-                        Ok(BeastProbeStatus::NotSupported)
-                    } else {
-                        // Other error - server might not support SSL 3.0
-                        Ok(classify_handshake_error(&err_str))
+                        #[rustfmt::skip]
+                        tracing::debug!(event_name = "vulnerability.beast.ssl3_probe.unsupported", outcome = "not_supported", "SSL 3.0 connection failed; protocol is likely unsupported");
                     }
+                    Ok(outcome)
                 }
             }
         })
@@ -333,6 +327,25 @@ mod tests {
     }
 
     #[test]
+    fn ssl3_handshake_errors_distinguish_local_protocol_limits_from_peer_failures() {
+        for error in ["no protocols available", "unexpected EOF"] {
+            assert_eq!(
+                classify_ssl3_handshake_error(error),
+                BeastProbeStatus::Inconclusive,
+                "{error}"
+            );
+        }
+
+        for error in ["SSL3 is disabled", "unsupported protocol version"] {
+            assert_eq!(
+                classify_ssl3_handshake_error(error),
+                BeastProbeStatus::NotSupported,
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
     fn test_beast_result_creation() {
         let result = BeastTestResult::from_probe_statuses(
             BeastProbeStatus::Supported,
@@ -412,6 +425,29 @@ mod tests {
         server.await.unwrap();
 
         assert!(result.tls10_cbc_supported, "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn ssl3_probe_does_not_claim_support_when_peer_closes_before_handshake() {
+        use std::time::Duration;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = tokio::time::timeout(Duration::from_secs(3), listener.accept())
+                .await
+                .expect("SSL 3.0 probe should connect")
+                .expect("listener should accept the SSL 3.0 probe");
+            drop(stream);
+        });
+
+        let outcome = BeastTester::new(localhost_target(addr.port()))
+            .test_ssl3_cbc()
+            .await
+            .expect("a peer that closes before TLS should produce a probe outcome");
+        server.await.unwrap();
+
+        assert_ne!(outcome, BeastProbeStatus::Supported);
     }
 
     #[test]
