@@ -923,3 +923,19 @@ fn vulnerability_result_status_label_inconclusive() {
     assert_eq!(result.status_label(), "Inconclusive");
     assert_eq!(result.status_csv_value(), "inconclusive");
 }
+
+#[test]
+fn vulnerability_severity_uses_confirmed_level_only_for_positive_findings() {
+    for confirmed in [
+        Severity::Low,
+        Severity::Medium,
+        Severity::High,
+        Severity::Critical,
+    ] {
+        assert_eq!(super::vulnerability_severity(true, confirmed), confirmed);
+        assert_eq!(
+            super::vulnerability_severity(false, confirmed),
+            Severity::Info
+        );
+    }
+}

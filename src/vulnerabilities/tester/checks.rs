@@ -30,11 +30,7 @@ impl VulnerabilityScanner {
             details: result.details,
             cve: Some("CVE-2016-0800".to_string()),
             cwe: Some("CWE-327".to_string()),
-            severity: if result.vulnerable {
-                Severity::High
-            } else {
-                Severity::Info
-            },
+            severity: vulnerability_severity(result.vulnerable, Severity::High),
         })
     }
 
@@ -51,11 +47,7 @@ impl VulnerabilityScanner {
             details: result.details.join("; "),
             cve: Some("CVE-2011-0411".to_string()),
             cwe: Some("CWE-294".to_string()),
-            severity: if result.vulnerable {
-                Severity::Medium
-            } else {
-                Severity::Info
-            },
+            severity: vulnerability_severity(result.vulnerable, Severity::Medium),
         })
     }
 
@@ -142,11 +134,7 @@ impl VulnerabilityScanner {
             },
             cve: Some("CVE-2014-3566".to_string()),
             cwe: Some("CWE-310".to_string()),
-            severity: if protocol_result.supported {
-                Severity::High
-            } else {
-                Severity::Info
-            },
+            severity: vulnerability_severity(protocol_result.supported, Severity::High),
         })
     }
 
@@ -270,11 +258,7 @@ impl VulnerabilityScanner {
             details: result.details,
             cve: Some("CVE-2009-3555".to_string()),
             cwe: Some("CWE-310".to_string()),
-            severity: if result.vulnerable {
-                Severity::High
-            } else {
-                Severity::Info
-            },
+            severity: vulnerability_severity(result.vulnerable, Severity::High),
         })
     }
 
@@ -320,11 +304,7 @@ impl VulnerabilityScanner {
             details: result.details,
             cve: Some("CVE-2012-4929".to_string()),
             cwe: Some("CWE-310".to_string()),
-            severity: if result.vulnerable {
-                Severity::High
-            } else {
-                Severity::Info
-            },
+            severity: vulnerability_severity(result.vulnerable, Severity::High),
         })
     }
 
@@ -349,11 +329,7 @@ impl VulnerabilityScanner {
             details: result.details,
             cve: Some("CVE-2014-0160".to_string()),
             cwe: Some("CWE-119".to_string()),
-            severity: if result.vulnerable {
-                Severity::Critical
-            } else {
-                Severity::Info
-            },
+            severity: vulnerability_severity(result.vulnerable, Severity::Critical),
         })
     }
 
@@ -376,11 +352,7 @@ impl VulnerabilityScanner {
             details: result.details,
             cve: Some("CVE-2014-0224".to_string()),
             cwe: Some("CWE-310".to_string()),
-            severity: if result.vulnerable {
-                Severity::High
-            } else {
-                Severity::Info
-            },
+            severity: vulnerability_severity(result.vulnerable, Severity::High),
         })
     }
 
@@ -403,11 +375,7 @@ impl VulnerabilityScanner {
             details: result.details,
             cve: Some("CVE-2016-9244".to_string()),
             cwe: Some("CWE-200".to_string()),
-            severity: if result.vulnerable {
-                Severity::High
-            } else {
-                Severity::Info
-            },
+            severity: vulnerability_severity(result.vulnerable, Severity::High),
         })
     }
 
@@ -457,11 +425,7 @@ impl VulnerabilityScanner {
             details: result.details,
             cve: Some("CVE-2013-3587".to_string()),
             cwe: Some("CWE-200".to_string()),
-            severity: if result.potential_exposure {
-                Severity::Medium
-            } else {
-                Severity::Info
-            },
+            severity: vulnerability_severity(result.potential_exposure, Severity::Medium),
         })
     }
 
@@ -485,11 +449,7 @@ impl VulnerabilityScanner {
             details: result.details,
             cve: Some("CVE-2016-2183".to_string()),
             cwe: Some("CWE-327".to_string()),
-            severity: if result.vulnerable {
-                Severity::Medium
-            } else {
-                Severity::Info
-            },
+            severity: vulnerability_severity(result.vulnerable, Severity::Medium),
         })
     }
 
@@ -513,11 +473,7 @@ impl VulnerabilityScanner {
             details: result.details,
             cve: Some("CVE-2015-0204".to_string()),
             cwe: Some("CWE-327".to_string()),
-            severity: if result.vulnerable {
-                Severity::High
-            } else {
-                Severity::Info
-            },
+            severity: vulnerability_severity(result.vulnerable, Severity::High),
         })
     }
 
@@ -541,11 +497,7 @@ impl VulnerabilityScanner {
             details: result.details,
             cve: Some("CVE-2015-4000".to_string()),
             cwe: Some("CWE-326".to_string()),
-            severity: if result.vulnerable {
-                Severity::High
-            } else {
-                Severity::Info
-            },
+            severity: vulnerability_severity(result.vulnerable, Severity::High),
         })
     }
 
@@ -597,11 +549,7 @@ impl VulnerabilityScanner {
             details: result.details,
             cve: None,
             cwe: Some("CWE-294".to_string()),
-            severity: if result.vulnerable {
-                Severity::Medium
-            } else {
-                Severity::Info
-            },
+            severity: vulnerability_severity(result.vulnerable, Severity::Medium),
         })
     }
 
@@ -649,11 +597,7 @@ impl VulnerabilityScanner {
         // tester always reports `vulnerable=false` (remote detection is not
         // reliable), so the effective verdict is Info in both the inconclusive
         // and not-vulnerable cases — the `details` string conveys the uncertainty.
-        let severity = if result.vulnerable {
-            Severity::Medium
-        } else {
-            Severity::Info
-        };
+        let severity = vulnerability_severity(result.vulnerable, Severity::Medium);
         Ok(VulnerabilityResult {
             vuln_type: VulnerabilityType::Opossum,
             vulnerable: result.vulnerable,
@@ -764,11 +708,15 @@ fn padding_oracle_2016_result(
         details: result.details,
         cve: Some("CVE-2016-2107".to_string()),
         cwe: Some("CWE-203".to_string()),
-        severity: if result.vulnerable {
-            Severity::High
-        } else {
-            Severity::Info
-        },
+        severity: vulnerability_severity(result.vulnerable, Severity::High),
+    }
+}
+
+fn vulnerability_severity(vulnerable: bool, confirmed_severity: Severity) -> Severity {
+    if vulnerable {
+        confirmed_severity
+    } else {
+        Severity::Info
     }
 }
 
@@ -796,11 +744,7 @@ fn poodle_variant_result(
         PoodleVariant::OpenSsl0Length => (VulnerabilityType::OpenSsl0Length, Severity::High),
         PoodleVariant::SslV3 | PoodleVariant::Tls => return None,
     };
-    let severity = if variant_result.vulnerable {
-        vulnerable_severity
-    } else {
-        Severity::Info
-    };
+    let severity = vulnerability_severity(variant_result.vulnerable, vulnerable_severity);
 
     Some(VulnerabilityResult {
         vuln_type,
