@@ -211,10 +211,6 @@ impl CipherTester {
                     break;
                 }
             }
-
-            if total == response.len() {
-                break;
-            }
         }
 
         response.truncate(total);
@@ -395,6 +391,94 @@ mod tests {
         peer.await.expect("mock peer should finish");
         assert!(matches!(error, crate::TlsError::UnexpectedResponse { .. }));
         assert!(error.to_string().contains("RDP preamble failed"));
+    }
+
+    #[tokio::test]
+    async fn cipher_probe_pool_wrapper_dispatches_all_ip_mode() {
+        let target = crate::utils::network::Target {
+            hostname: "example.test".to_string(),
+            port: 443,
+            ip_addresses: Vec::new(),
+        };
+        let tester = CipherTester::new(target).with_test_all_ips(true);
+        let pool = Arc::new(TlsConnectionPool::new(
+            std::net::SocketAddr::from(([127, 0, 0, 1], 443)),
+            1,
+            std::time::Duration::from_secs(1),
+            None,
+        ));
+
+        assert!(
+            !tester
+                .try_cipher_handshake_with_pool(Protocol::TLS12, 0xc02f, &pool)
+                .await
+                .expect("empty all-IP probing should be a conclusive lack of support")
+        );
+    }
+
+    #[tokio::test]
+    async fn cipher_probe_completes_starttls_before_sending_client_hello() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let addr = listener
+            .local_addr()
+            .expect("listener should have an address");
+        let peer = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept should succeed");
+            socket
+                .write_all(b"220 mail.example.test ESMTP ready\r\n")
+                .await
+                .expect("SMTP greeting should be sent");
+
+            let mut command = [0; 256];
+            let size = socket.read(&mut command).await.expect("EHLO should arrive");
+            assert!(String::from_utf8_lossy(&command[..size]).starts_with("EHLO "));
+            socket
+                .write_all(b"250-mail.example.test\r\n250-STARTTLS\r\n250 OK\r\n")
+                .await
+                .expect("SMTP capabilities should be sent");
+
+            let size = socket
+                .read(&mut command)
+                .await
+                .expect("STARTTLS command should arrive");
+            assert_eq!(&command[..size], b"STARTTLS\r\n");
+            socket
+                .write_all(b"220 Ready to start TLS\r\n")
+                .await
+                .expect("SMTP STARTTLS success should be sent");
+
+            let mut client_hello = [0; 4096];
+            let size = socket
+                .read(&mut client_hello)
+                .await
+                .expect("TLS ClientHello should arrive after STARTTLS");
+            assert!(size > 0);
+            socket
+                .write_all(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28])
+                .await
+                .expect("TLS alert should be sent");
+        });
+        let target = crate::utils::network::Target::with_ips(
+            "localhost".to_string(),
+            addr.port(),
+            vec![IpAddr::from([127, 0, 0, 1])],
+        )
+        .expect("target should build");
+        let tester = CipherTester::new(target)
+            .with_starttls(Some(crate::starttls::StarttlsProtocol::SMTP))
+            .with_read_timeout(std::time::Duration::from_secs(1));
+        let mut stream = TcpStream::connect(addr)
+            .await
+            .expect("peer should accept the local connection");
+
+        let supported = tester
+            .perform_cipher_handshake(&mut stream, Protocol::TLS12, 0xc02f)
+            .await
+            .expect("successful STARTTLS negotiation should continue to the TLS probe");
+        peer.await.expect("mock SMTP peer should finish");
+        assert!(!supported, "a TLS alert is a conclusive cipher rejection");
     }
 
     #[tokio::test]
