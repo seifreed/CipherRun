@@ -41,6 +41,31 @@ const EXPORT_DH_CIPHER_SUITES: &[u16] = &[0x0014, 0x0011, 0x0063, 0x0065];
 /// Protocol versions under which export DH suites were historically offered.
 const EXPORT_DH_PROBE_PROTOCOLS: &[Protocol] = &[Protocol::TLS10, Protocol::SSLv3];
 
+fn classify_peer_dh_key(is_dh: bool, bits: u32) -> WeakDhStatus {
+    if !is_dh {
+        WeakDhStatus::Strong
+    } else if bits < MIN_SECURE_DH_BITS {
+        WeakDhStatus::Weak { bits }
+    } else {
+        WeakDhStatus::Strong
+    }
+}
+
+fn classify_peer_dh_key_result(key: Option<(bool, u32)>) -> WeakDhStatus {
+    match key {
+        Some((is_dh, bits)) => classify_peer_dh_key(is_dh, bits),
+        None => WeakDhStatus::Inconclusive,
+    }
+}
+
+fn classify_dh_handshake_error(error: &str) -> WeakDhStatus {
+    if error.contains("dh key too small") {
+        WeakDhStatus::Weak { bits: 0 }
+    } else {
+        WeakDhStatus::Inconclusive
+    }
+}
+
 impl LogjamTester {
     pub fn new(target: Target) -> Self {
         Self {
@@ -211,34 +236,15 @@ impl LogjamTester {
                     .connect(&hostname, std_stream)
                 {
                     Ok(ssl_stream) => match ssl_stream.ssl().peer_tmp_key() {
-                        Ok(tmp_key) => {
-                            if tmp_key.id() == Id::DH {
-                                let bits = tmp_key.bits();
-                                Ok(if bits < MIN_SECURE_DH_BITS {
-                                    WeakDhStatus::Weak { bits }
-                                } else {
-                                    WeakDhStatus::Strong
-                                })
-                            } else {
-                                Ok(WeakDhStatus::Strong)
-                            }
-                        }
-                        Err(_) => Ok(WeakDhStatus::Inconclusive),
+                        Ok(tmp_key) => Ok(classify_peer_dh_key_result(Some((
+                            tmp_key.id() == Id::DH,
+                            tmp_key.bits(),
+                        )))),
+                        Err(_) => Ok(classify_peer_dh_key_result(None)),
                     },
-                    Err(e) => {
-                        // OpenSSL enforces a hard minimum DH modulus (e.g. 512-bit
-                        // groups) that even security level 0 will not lower, so the
-                        // handshake fails with "dh key too small". That refusal is
-                        // itself positive evidence of a dangerously weak group —
-                        // report it as weak (exact size unknown, hence bits 0).
-                        // Any other handshake failure means the DHE measurement did
-                        // not complete; do not report it as a clean strong result.
-                        if e.to_string().contains("dh key too small") {
-                            Ok(WeakDhStatus::Weak { bits: 0 })
-                        } else {
-                            Ok(WeakDhStatus::Inconclusive)
-                        }
-                    }
+                    // OpenSSL may refuse DH moduli below its hard minimum even at
+                    // security level 0. That refusal is evidence of weak DH.
+                    Err(error) => Ok(classify_dh_handshake_error(&error.to_string())),
                 }
             },
         )
@@ -434,6 +440,38 @@ mod tests {
         );
         assert!(result.vulnerable);
         assert!(result.details.contains("Export-grade"));
+    }
+
+    #[test]
+    fn peer_dh_key_classification_distinguishes_weak_strong_and_missing_keys() {
+        assert_eq!(
+            classify_peer_dh_key_result(Some((true, 1024))),
+            WeakDhStatus::Weak { bits: 1024 }
+        );
+        assert_eq!(
+            classify_peer_dh_key_result(Some((true, MIN_SECURE_DH_BITS))),
+            WeakDhStatus::Strong
+        );
+        assert_eq!(
+            classify_peer_dh_key_result(Some((false, 0))),
+            WeakDhStatus::Strong
+        );
+        assert_eq!(
+            classify_peer_dh_key_result(None),
+            WeakDhStatus::Inconclusive
+        );
+    }
+
+    #[test]
+    fn dh_handshake_classification_only_treats_too_small_keys_as_weak() {
+        assert_eq!(
+            classify_dh_handshake_error("dh key too small"),
+            WeakDhStatus::Weak { bits: 0 }
+        );
+        assert_eq!(
+            classify_dh_handshake_error("unexpected handshake failure"),
+            WeakDhStatus::Inconclusive
+        );
     }
 
     #[test]
