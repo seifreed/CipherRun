@@ -840,6 +840,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sqlite_revocation_json_revert_reports_missing_scans_table() {
+        let pool = sqlite_pool().await;
+        let DatabasePool::Sqlite(sqlite_pool) = &pool else {
+            panic!("expected sqlite pool");
+        };
+        let directory = tempfile::tempdir().expect("migration directory should be created");
+        run_sqlite_migrations_manual(sqlite_pool, directory.path())
+            .await
+            .expect("migration tracking table should be initialized");
+        sqlx::query(
+            "INSERT INTO _sqlx_migrations (version, description, success, execution_time, checksum) VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind(20250109008_i64)
+        .bind("20250109_008_add_revocation_json.sql")
+        .bind(true)
+        .bind(0_i64)
+        .bind(vec![0_u8; 16])
+        .execute(sqlite_pool)
+        .await
+        .expect("special migration record should be created");
+
+        let error = revert_sqlite_migration_manual(sqlite_pool, directory.path())
+            .await
+            .expect_err("revert should fail when its source table is missing");
+
+        assert!(
+            error
+                .to_string()
+                .contains("Failed to revert revocation_json SQLite migration")
+        );
+        let remaining: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM _sqlx_migrations WHERE version = 20250109008")
+                .fetch_one(sqlite_pool)
+                .await
+                .expect("failed revert should preserve its migration record");
+        assert_eq!(remaining, 1);
+        pool.close().await;
+    }
+
+    #[tokio::test]
     async fn sqlite_revert_without_migration_table_reports_database_error() {
         let pool = sqlite_pool().await;
         let DatabasePool::Sqlite(sqlite_pool) = &pool else {
