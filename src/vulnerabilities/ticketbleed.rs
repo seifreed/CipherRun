@@ -119,11 +119,8 @@ impl TicketbleedTester {
                 .await;
                 match n {
                     n if n > 0 => {
-                        let server_response =
-                            buffer.get(..n).ok_or_else(|| crate::TlsError::ParseError {
-                                message: "Ticketbleed ticket response read length exceeded buffer"
-                                    .to_string(),
-                            })?;
+                        // The reader only returns the number of bytes written into `buffer`.
+                        let server_response = &buffer[..n];
                         let has_new_ticket = match session_ticket::is_present(server_response) {
                             Ok(value) => value,
                             Err(_) => {
@@ -156,13 +153,9 @@ impl TicketbleedTester {
                             .await
                             {
                                 Ok(m) if m > 0 => {
-                                    let resumed_response = response.get(..m).ok_or_else(|| {
-                                        crate::TlsError::ParseError {
-                                            message:
-                                                "Ticketbleed resumed response read length exceeded buffer"
-                                                    .to_string(),
-                                        }
-                                    })?;
+                                    // `complete_tls_record` also returns only bytes read into the
+                                    // provided response buffer.
+                                    let resumed_response = &response[..m];
                                     let leaked =
                                         server_hello::detect_memory_leak(resumed_response)?;
                                     if leaked {
@@ -613,6 +606,46 @@ mod tests {
             assert_eq!(result.vulnerable, expected_vulnerable, "{result:?}");
             assert!(!result.inconclusive, "{result:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn test_ticketbleed_merges_clean_and_unreachable_ip_results() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("loopback listener should bind");
+        let port = listener
+            .local_addr()
+            .expect("loopback address should exist")
+            .port();
+        let clean_server = spawn_ticketbleed_peer(
+            listener,
+            handshake_record(&[handshake_message(
+                0x02,
+                &server_hello_message_with_session_id(&[]),
+            )]),
+            None,
+        );
+
+        let target = Target::with_ips(
+            "localhost".to_string(),
+            port,
+            vec!["127.0.0.1".parse().unwrap(), "127.0.0.2".parse().unwrap()],
+        )
+        .expect("two-IP target should be valid");
+        let result = TicketbleedTester::new(target)
+            .with_test_all_ips(true)
+            .test()
+            .await
+            .expect("both local IPs should be probed");
+        clean_server.await.expect("clean server should complete");
+
+        assert!(!result.vulnerable, "{result:?}");
+        assert!(result.inconclusive, "{result:?}");
+        assert!(
+            result
+                .details
+                .contains("Failed to establish TCP connection")
+        );
     }
 
     #[tokio::test]
