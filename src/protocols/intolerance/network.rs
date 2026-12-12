@@ -57,8 +57,11 @@ impl IntoleranceTester {
         }
 
         if total == 0 {
-            return Err(TlsError::Timeout {
-                duration: Some(self.read_timeout),
+            return Err(TlsError::IoError {
+                source: std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "peer closed before sending a TLS response",
+                ),
             });
         }
 
@@ -276,6 +279,39 @@ mod tests {
             Err(crate::TlsError::Timeout { .. })
         ));
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn send_client_hello_reports_eof_when_peer_closes_without_response() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let addr = listener.local_addr().expect("local address should exist");
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("client should connect");
+            let mut hello = [0; 1];
+            tokio::io::AsyncReadExt::read_exact(&mut socket, &mut hello)
+                .await
+                .expect("client hello should arrive");
+            socket
+                .shutdown()
+                .await
+                .expect("server write side should close");
+        });
+
+        let target = Target::with_ips("example.test".to_string(), addr.port(), vec![addr.ip()])
+            .expect("target should build");
+        let error = IntoleranceTester::new(target)
+            .send_client_hello(&[0x01])
+            .await
+            .expect_err("empty response should be reported as premature EOF");
+        server.await.expect("server task should complete");
+
+        assert!(matches!(
+            error,
+            crate::TlsError::IoError { source }
+                if source.kind() == std::io::ErrorKind::UnexpectedEof
+        ));
     }
 
     #[tokio::test]
