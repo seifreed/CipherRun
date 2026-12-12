@@ -88,9 +88,7 @@ where
 
     let host = url
         .host_str()
-        .ok_or_else(|| crate::error::TlsError::ConfigError {
-            message: "Invalid webhook url: host required".to_string(),
-        })?;
+        .expect("HTTP and HTTPS URLs parsed by url::Url always include a host");
     let hostname = host
         .strip_prefix('[')
         .and_then(|value| value.strip_suffix(']'))
@@ -520,17 +518,28 @@ mod tests_extra {
 
     #[tokio::test]
     async fn test_validated_webhook_target_rejects_obfuscated_ip_notation() {
-        let err = match validated_webhook_target(
+        for uri in [
             "https://127.1/alerts",
-            std::time::Duration::from_secs(1),
-        )
-        .await
-        {
-            Ok(_) => panic!("obfuscated IP should fail"),
-            Err(err) => err,
-        };
+            "https://2130706433/alerts",
+            "https://0x7f000001/alerts",
+            "https://0x7f.1/alerts",
+        ] {
+            let err = match validated_webhook_target_with_resolver(
+                uri,
+                std::time::Duration::from_secs(1),
+                |_| async { panic!("obfuscated IP should fail before DNS resolution") },
+            )
+            .await
+            {
+                Ok(_) => panic!("obfuscated IP should fail: {uri}"),
+                Err(err) => err,
+            };
 
-        assert!(err.to_string().contains("obfuscated IP notation"));
+            assert!(
+                err.to_string().contains("obfuscated IP notation"),
+                "{uri} returned an unexpected error: {err}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -694,6 +703,14 @@ mod tests_extra {
         };
 
         assert!(err.to_string().contains("private/internal IP"));
+    }
+
+    #[test]
+    fn bracketed_private_ipv6_webhook_hosts_are_rejected() {
+        let error = reject_private_webhook_host("[::1]", "Webhook URL")
+            .expect_err("bracketed IPv6 loopback should be treated as private");
+
+        assert!(error.to_string().contains("private/internal IP"));
     }
 }
 
