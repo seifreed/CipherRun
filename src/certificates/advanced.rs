@@ -735,7 +735,7 @@ impl CertificateAdvancedTester {
             ),
             None => (self.target.hostname.clone(), false),
         };
-        crate::utils::task::spawn_blocking_with_current_span(
+        let result = crate::utils::task::spawn_blocking_with_current_span(
             move || -> Result<(X509, HandshakeTranscript)> {
                 let mut builder = SslConnector::builder(SslMethod::tls())?;
                 // The scanner must retrieve and inspect certificates from hosts whose
@@ -793,8 +793,8 @@ impl CertificateAdvancedTester {
                 Ok((cert, transcript))
             },
         )
-        .await
-        .map_err(|e| crate::TlsError::Other(format!("certificate task failed: {}", e)))?
+        .await;
+        map_advanced_task_result(result, "certificate")
     }
 
     /// Test certificate compression
@@ -817,7 +817,7 @@ impl CertificateAdvancedTester {
 
         let (hostname, use_sni) =
             crate::utils::network::openssl_hostname_and_sni(&self.target.hostname, None);
-        crate::utils::task::spawn_blocking_with_current_span(
+        let result = crate::utils::task::spawn_blocking_with_current_span(
             move || -> Result<CertificateCompressionAnalysis> {
                 let mut builder = SslConnector::builder(SslMethod::tls())?;
                 // Certificate compression is independent of certificate validity; the
@@ -836,20 +836,7 @@ impl CertificateAdvancedTester {
                 {
                     Ok(ssl_stream) => {
                         let cert = ssl_stream.ssl().peer_certificate();
-
-                        if let Some(cert) = cert {
-                            Ok(analyze_observed_certificate_compression(&cert)?)
-                        } else {
-                            Ok(CertificateCompressionAnalysis {
-                                compression_supported: false,
-                                compression_algorithms: Vec::new(),
-                                original_size: None,
-                                compressed_size: None,
-                                compression_ratio: None,
-                                details: "No certificate presented".to_string(),
-                                inconclusive: true,
-                            })
-                        }
+                        analyze_peer_certificate_compression(cert.as_ref())
                     }
                     Err(e) => Ok(CertificateCompressionAnalysis {
                         compression_supported: false,
@@ -863,10 +850,8 @@ impl CertificateAdvancedTester {
                 }
             },
         )
-        .await
-        .map_err(|e| {
-            crate::TlsError::Other(format!("certificate compression task failed: {}", e))
-        })?
+        .await;
+        map_advanced_task_result(result, "certificate compression")
     }
 
     /// Test cipher order enforcement (detailed)
@@ -994,43 +979,72 @@ impl CertificateAdvancedTester {
         let (hostname, use_sni) =
             crate::utils::network::openssl_hostname_and_sni(&self.target.hostname, None);
         let cipher_string = cipher_list.join(":");
-        crate::utils::task::spawn_blocking_with_current_span(move || -> Result<String> {
-            let mut builder = SslConnector::builder(SslMethod::tls())?;
-            // Cipher negotiation is independent of certificate validity; the scanner
-            // must probe it on bad-cert hosts too (trust assessed separately).
-            builder.set_verify(SslVerifyMode::NONE);
+        let result =
+            crate::utils::task::spawn_blocking_with_current_span(move || -> Result<String> {
+                let mut builder = SslConnector::builder(SslMethod::tls())?;
+                // Cipher negotiation is independent of certificate validity; the scanner
+                // must probe it on bad-cert hosts too (trust assessed separately).
+                builder.set_verify(SslVerifyMode::NONE);
 
-            // Set cipher list
-            builder.set_cipher_list(&cipher_string)?;
-            // set_cipher_list does not constrain TLS 1.3 ciphers. Keep this
-            // probe on TLS 1.2 so the configured order is the order measured.
-            builder.set_max_proto_version(Some(SslVersion::TLS1_2))?;
+                // Set cipher list
+                builder.set_cipher_list(&cipher_string)?;
+                // set_cipher_list does not constrain TLS 1.3 ciphers. Keep this
+                // probe on TLS 1.2 so the configured order is the order measured.
+                builder.set_max_proto_version(Some(SslVersion::TLS1_2))?;
 
-            let connector = builder.build();
+                let connector = builder.build();
 
-            match connector
-                .configure()?
-                .use_server_name_indication(use_sni)
-                .connect(&hostname, std_stream)
-            {
-                Ok(ssl_stream) => {
-                    let cipher = ssl_stream.ssl().current_cipher().ok_or_else(|| {
-                        crate::error::TlsError::InvalidHandshake {
-                            details: "No cipher negotiated".into(),
-                        }
-                    })?;
-
-                    Ok(cipher.name().to_string())
+                match connector
+                    .configure()?
+                    .use_server_name_indication(use_sni)
+                    .connect(&hostname, std_stream)
+                {
+                    Ok(ssl_stream) => negotiated_cipher_name(ssl_stream.ssl().current_cipher()),
+                    Err(e) => Err(crate::error::TlsError::Other(format!(
+                        "Connection failed: {}",
+                        e
+                    ))),
                 }
-                Err(e) => Err(crate::error::TlsError::Other(format!(
-                    "Connection failed: {}",
-                    e
-                ))),
-            }
-        })
-        .await
-        .map_err(|e| crate::TlsError::Other(format!("cipher selection task failed: {}", e)))?
+            })
+            .await;
+        map_advanced_task_result(result, "cipher selection")
     }
+}
+
+fn map_advanced_task_result<T>(
+    result: std::result::Result<Result<T>, tokio::task::JoinError>,
+    operation: &str,
+) -> Result<T> {
+    result.map_err(|error| crate::TlsError::Other(format!("{operation} task failed: {error}")))?
+}
+
+fn no_certificate_compression_analysis() -> CertificateCompressionAnalysis {
+    CertificateCompressionAnalysis {
+        compression_supported: false,
+        compression_algorithms: Vec::new(),
+        original_size: None,
+        compressed_size: None,
+        compression_ratio: None,
+        details: "No certificate presented".to_string(),
+        inconclusive: true,
+    }
+}
+
+fn analyze_peer_certificate_compression(
+    cert: Option<&X509>,
+) -> Result<CertificateCompressionAnalysis> {
+    match cert {
+        Some(cert) => analyze_observed_certificate_compression(cert),
+        None => Ok(no_certificate_compression_analysis()),
+    }
+}
+
+fn negotiated_cipher_name(cipher: Option<&openssl::ssl::SslCipherRef>) -> Result<String> {
+    cipher
+        .map(|cipher| cipher.name().to_string())
+        .ok_or_else(|| crate::error::TlsError::InvalidHandshake {
+            details: "No cipher negotiated".into(),
+        })
 }
 
 fn analyze_observed_certificate_compression(cert: &X509) -> Result<CertificateCompressionAnalysis> {
@@ -1090,18 +1104,7 @@ fn extract_certificate_info(cert: &X509) -> Result<CertificateInfo> {
                     // `ipaddress()` returns the raw network-order address bytes
                     // (4 for IPv4, 16 for IPv6), not text — format them as an
                     // address rather than lossy-decoding the bytes as UTF-8.
-                    name.ipaddress().map(|ip| match ip.len() {
-                        4 => <[u8; 4]>::try_from(ip)
-                            .map(std::net::Ipv4Addr::from)
-                            .map(|addr| format!("IP:{addr}"))
-                            .unwrap_or_else(|_| format!("IP:{}", hex::encode(ip))),
-                        16 => {
-                            let mut octets = [0u8; 16];
-                            octets.copy_from_slice(ip);
-                            format!("IP:{}", std::net::Ipv6Addr::from(octets))
-                        }
-                        _ => format!("IP:{}", hex::encode(ip)),
-                    })
+                    name.ipaddress().map(format_ip_address)
                 }
             })
             .collect()
@@ -1127,6 +1130,18 @@ fn extract_certificate_info(cert: &X509) -> Result<CertificateInfo> {
         valid_until,
         fingerprint,
     })
+}
+
+fn format_ip_address(ip: &[u8]) -> String {
+    match ip.len() {
+        4 => format!("IP:{}", std::net::Ipv4Addr::new(ip[0], ip[1], ip[2], ip[3])),
+        16 => {
+            let mut octets = [0u8; 16];
+            octets.copy_from_slice(ip);
+            format!("IP:{}", std::net::Ipv6Addr::from(octets))
+        }
+        _ => format!("IP:{}", hex::encode(ip)),
+    }
 }
 
 #[cfg(test)]

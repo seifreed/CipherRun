@@ -154,3 +154,37 @@ async fn advanced_certificate_probes_run_against_local_tls() {
 
     assert!(server.await.expect("test server should finish") > 0);
 }
+
+#[tokio::test]
+async fn certificate_task_outcomes_and_missing_certificate_compression_are_observable() {
+    let value = super::map_advanced_task_result(Ok(Ok(7_u8)), "fixture")
+        .expect("successful blocking task should preserve its value");
+    assert_eq!(value, 7);
+
+    let task = tokio::spawn(async {});
+    task.abort();
+    let join_error = task.await.expect_err("aborted task should fail to join");
+    let error = super::map_advanced_task_result::<()>(Err(join_error), "certificate compression")
+        .expect_err("failed blocking task should map to an application error");
+    assert!(
+        error
+            .to_string()
+            .contains("certificate compression task failed")
+    );
+
+    let analysis = super::analyze_peer_certificate_compression(None)
+        .expect("certificate-free result should be inconclusive");
+    assert!(!analysis.compression_supported);
+    assert!(analysis.inconclusive);
+    assert_eq!(analysis.details, "No certificate presented");
+
+    assert!(matches!(
+        super::negotiated_cipher_name(None),
+        Err(crate::TlsError::InvalidHandshake { details }) if details == "No cipher negotiated"
+    ));
+    assert_eq!(super::format_ip_address(&[127, 0, 0, 1]), "IP:127.0.0.1");
+    assert_eq!(
+        super::format_ip_address(&[0xAA, 0xBB, 0xCC, 0xDD, 0xEE]),
+        "IP:aabbccddee"
+    );
+}
