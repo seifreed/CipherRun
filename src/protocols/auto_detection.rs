@@ -126,11 +126,8 @@ impl ProtocolDetector {
         Ok(DetectedProtocol {
             protocol,
             version: extract_version(banner_bytes, protocol)?,
-            banner: if !banner_bytes.is_empty() {
-                Some(String::from_utf8_lossy(banner_bytes).to_string())
-            } else {
-                None
-            },
+            // Empty banners return above, so this path always has bytes.
+            banner: Some(String::from_utf8_lossy(banner_bytes).to_string()),
             requires_starttls: requires_starttls(protocol),
             confidence,
         })

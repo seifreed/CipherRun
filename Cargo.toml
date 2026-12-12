@@ -199,6 +199,7 @@ futures = "0.3"
 [dev-dependencies]
 criterion = "0.8.2"
 rcgen = "0.14"
+socket2 = "0.6.3"
 # Enable tokio's test-util (virtual time: pause/advance/start_paused) for tests only.
 tokio = { version = "1.52", features = ["test-util"] }
 tokio-tungstenite = "0.29"
