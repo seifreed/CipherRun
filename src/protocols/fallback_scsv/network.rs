@@ -98,8 +98,22 @@ impl FallbackScsvTester<'_> {
 
                 stream.write_all(&client_hello_scsv).await?;
 
-                match timeout(Duration::from_secs(3), Self::read_tls_record(&mut stream)).await {
-                    Ok(Ok(Some(response))) => {
+                let response = match timeout(
+                    Duration::from_secs(3),
+                    Self::read_tls_record(&mut stream),
+                )
+                .await
+                {
+                    Ok(response) => response?,
+                    Err(_) => {
+                        #[rustfmt::skip]
+                        tracing::debug!(event_name = "tls_fallback_scsv.timeout", protocol_version = test_version, outcome = "inconclusive", "Timed out reading SCSV response");
+                        return Ok(ScsvSupport::inconclusive());
+                    }
+                };
+
+                match response {
+                    Some(response) => {
                         #[rustfmt::skip]
                         tracing::debug!(event_name = "tls_fallback_scsv.response.received", response_bytes = response.len(), content_type = response.first().copied(), outcome = "received", "Received SCSV test response");
 
@@ -113,24 +127,9 @@ impl FallbackScsvTester<'_> {
                         }
                         Ok(support)
                     }
-                    Ok(Ok(None)) => {
+                    None => {
                         #[rustfmt::skip]
                         tracing::debug!(event_name = "tls_fallback_scsv.response.empty", protocol_version = test_version, outcome = "inconclusive", reason = "empty_or_truncated", "SCSV test response was empty or truncated");
-                        Ok(ScsvSupport::inconclusive())
-                    }
-                    Err(_) => {
-                        #[rustfmt::skip]
-                        tracing::debug!(event_name = "tls_fallback_scsv.timeout", protocol_version = test_version, outcome = "inconclusive", "Timed out reading SCSV response");
-                        Ok(ScsvSupport::inconclusive())
-                    }
-                    Ok(Err(_)) => {
-                        tracing::debug!(
-                            event_name = "tls_fallback_scsv.read_failed",
-                            error_type = "transport",
-                            protocol_version = test_version,
-                            outcome = "inconclusive",
-                            "Failed to read SCSV response"
-                        );
                         Ok(ScsvSupport::inconclusive())
                     }
                 }
