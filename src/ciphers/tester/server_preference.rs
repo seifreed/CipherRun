@@ -403,6 +403,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn preference_probe_reports_a_server_hello_read_timeout() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut client_hello = [0; 4096];
+            stream.read(&mut client_hello).await.unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        });
+        let target = crate::utils::network::Target::with_ips(
+            "example.test".to_string(),
+            addr.port(),
+            vec![addr.ip()],
+        )
+        .unwrap();
+        let tester =
+            CipherTester::new(target).with_read_timeout(std::time::Duration::from_millis(10));
+
+        let error = tester
+            .get_server_chosen_cipher(Protocol::TLS12, &[0xc02f, 0xc030])
+            .await
+            .expect_err("a peer that withholds ServerHello should time out");
+
+        assert!(matches!(error, crate::TlsError::Timeout { .. }));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn handshake_only_rejects_invalid_cipher_hexcode_before_network_access() {
         let err = tester()
             .test_cipher_handshake_only(&cipher("xyz"), Protocol::TLS12, None)
