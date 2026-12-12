@@ -12,7 +12,7 @@
 
 use crate::Result;
 use crate::error::TlsError;
-use crate::utils::byte_parse::{read_u16_at, slice_range};
+use crate::utils::byte_parse::slice_range;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -357,8 +357,8 @@ fn parse_server_hello(data: &[u8], _probe: &JarmProbe) -> Result<String> {
 
     // Session ID length
     // The session ID length is one byte, so these offsets cannot overflow usize.
-    let counter = data[43] as usize;
-    let cipher_offset = counter + 44;
+    let counter = data[43];
+    let cipher_offset = usize::from(counter) + 44;
     let cipher_end = cipher_offset + 2;
     if data.len() < cipher_end {
         return Ok("|||".to_string());
@@ -385,24 +385,20 @@ fn parse_server_hello(data: &[u8], _probe: &JarmProbe) -> Result<String> {
 ///   ext_data:   offset + 49 ..
 fn extract_extension_info(
     data: &[u8],
-    offset: usize,
+    session_id_length: u8,
     server_hello_length: usize,
 ) -> Result<String> {
     // Check if the server sent no extensions by reading the full 2-byte extension length.
     // Previously this only checked data[offset + 47] == 0x0b, which collided with valid
     // extension lengths 0x0B00-0x0BFF (2816-3071 bytes).
-    let Some(ext_len_offset) = offset.checked_add(47) else {
-        return Ok("|".to_string());
-    };
-    let Some(ext_len_end) = ext_len_offset.checked_add(2) else {
-        return Ok("|".to_string());
-    };
+    // The session ID length is one byte, so these offsets cannot overflow usize.
+    let offset = usize::from(session_id_length);
+    let ext_len_offset = offset + 47;
+    let ext_len_end = ext_len_offset + 2;
     if data.len() < ext_len_end {
         return Ok("|".to_string());
     }
-    let Some(potential_ext_len) = read_u16_at(data, ext_len_offset) else {
-        return Ok("|".to_string());
-    };
+    let potential_ext_len = u16::from_be_bytes([data[ext_len_offset], data[ext_len_offset + 1]]);
     if potential_ext_len == 0 {
         return Ok("|".to_string());
     }
@@ -445,18 +441,8 @@ fn extract_extension_info(
 
     let elen = potential_ext_len as usize;
 
-    // Check for overflow in emax calculation
-    let emax = match ecnt_start.checked_add(elen) {
-        Some(sum) => sum,
-        None => {
-            tracing::debug!(
-                event_name = "fingerprint.jarm.extension_length.invalid",
-                reason = "integer_overflow",
-                "JARM extension length could not be processed"
-            );
-            return Ok("|".to_string());
-        }
-    };
+    // Keep length arithmetic total; the final boundary check reports an unrepresentable end.
+    let emax = ecnt_start.saturating_add(elen);
 
     let mut etypes = Vec::new();
     let mut evals = Vec::new();
@@ -1077,11 +1063,7 @@ mod tests {
 
     #[test]
     fn test_extract_extension_info_handles_empty_truncated_and_malformed_lists() {
-        assert_eq!(extract_extension_info(&[], usize::MAX, 0).unwrap(), "|");
-        assert_eq!(
-            extract_extension_info(&[], usize::MAX - 47, 0).unwrap(),
-            "|"
-        );
+        assert_eq!(extract_extension_info(&[], u8::MAX, 0).unwrap(), "|");
         assert_eq!(extract_extension_info(&[], 0, 0).unwrap(), "|");
 
         let mut no_extensions = vec![0; 49];
@@ -1251,8 +1233,12 @@ mod tests {
 
 #[cfg(test)]
 mod production_coverage_tests {
-    use super::{JarmDatabase, extract_extension_info, get_probes, parse_server_hello};
+    use super::{
+        JarmDatabase, JarmFingerprinter, extract_extension_info, get_probes, parse_server_hello,
+    };
     use crate::error::TlsError;
+    use std::time::Duration;
+    use tokio::net::TcpListener;
 
     #[test]
     fn signature_json_parse_failure_keeps_database_context() {
@@ -1269,11 +1255,7 @@ mod production_coverage_tests {
 
     #[test]
     fn extension_parser_handles_bounds_and_complete_lists() {
-        assert_eq!(extract_extension_info(&[], usize::MAX, 0).unwrap(), "|");
-        assert_eq!(
-            extract_extension_info(&[], usize::MAX - 47, 0).unwrap(),
-            "|"
-        );
+        assert_eq!(extract_extension_info(&[], u8::MAX, 0).unwrap(), "|");
         assert_eq!(extract_extension_info(&[], 0, 0).unwrap(), "|");
 
         let mut too_short_length = vec![0; 49];
@@ -1323,5 +1305,33 @@ mod production_coverage_tests {
         ] {
             assert_eq!(parse_server_hello(&response, &probe).unwrap(), "|||");
         }
+    }
+
+    #[tokio::test]
+    async fn starttls_connection_failure_is_inconclusive() {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("local listener should bind");
+        let address = listener
+            .local_addr()
+            .expect("local listener should have an address");
+        drop(listener);
+
+        let probe = get_probes("example.test", address.port())
+            .expect("JARM probes should build")
+            .remove(0);
+        let fingerprinter =
+            JarmFingerprinter::with_database(Duration::from_secs(1), JarmDatabase::new())
+                .with_starttls(
+                    Some(crate::starttls::StarttlsProtocol::SMTP),
+                    Some("override.example.test".to_string()),
+                );
+
+        let response = fingerprinter
+            .send_probe(address, "example.test", &probe)
+            .await
+            .expect("failed STARTTLS should produce an inconclusive probe");
+
+        assert_eq!(response, "|||");
     }
 }
