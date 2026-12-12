@@ -71,6 +71,19 @@ fn log_scan_receive_task_failure(
     }
 }
 
+#[cfg_attr(coverage_nightly, inline(never))]
+async fn wait_for_scan_peer_close(recv_task: &mut tokio::task::JoinHandle<()>, scan_id: &str) {
+    match tokio::time::timeout(Duration::from_secs(1), &mut *recv_task).await {
+        Ok(Err(error)) => log_scan_receive_task_failure(Err(error), scan_id),
+        Err(_) => {
+            #[rustfmt::skip]
+            warn!(event_name = "websocket.scan.close.timeout", scan_id = %scan_id, timeout_ms = 1000, outcome = "closed", "Scan WebSocket peer did not complete the close handshake");
+            recv_task.abort();
+        }
+        Ok(Ok(())) => {}
+    }
+}
+
 /// Handle WebSocket upgrade
 pub async fn handle_websocket(ws: WebSocketUpgrade, State(state): State<Arc<WsState>>) -> Response {
     let span = Span::current();
@@ -375,17 +388,7 @@ pub async fn scan_websocket_handler(socket: WebSocket, scan_id: String, state: A
                 }
             };
             if wait_for_close {
-                match tokio::time::timeout(Duration::from_secs(1), &mut recv_task).await {
-                    Ok(Err(error)) => {
-                        log_scan_receive_task_failure(Err(error), &scan_id);
-                    }
-                    Err(_) => {
-                        #[rustfmt::skip]
-                        warn!(event_name = "websocket.scan.close.timeout", scan_id = %scan_id, timeout_ms = 1000, outcome = "closed", "Scan WebSocket peer did not complete the close handshake");
-                        recv_task.abort();
-                    }
-                    Ok(Ok(())) => {}
-                }
+                wait_for_scan_peer_close(&mut recv_task, &scan_id).await;
             } else {
                 recv_task.abort();
             }
@@ -823,6 +826,9 @@ mod tests {
             "scan-123",
         );
 
+        let mut close_panicked = tokio::spawn(async { panic!("test close receive task panic") });
+        wait_for_scan_peer_close(&mut close_panicked, "scan-456").await;
+
         let events = events_since(log_start);
         let global = events
             .iter()
@@ -838,6 +844,11 @@ mod tests {
         assert_eq!(scan["fields"]["scan_id"], "scan-123");
         assert_eq!(scan["fields"]["error_code"], "other");
         assert_eq!(scan["fields"]["error_type"], "join_error");
+        assert!(events.iter().any(|event| {
+            event["fields"]["event_name"] == "websocket.scan.receive_task.failed"
+                && event["fields"]["scan_id"] == "scan-456"
+                && event["fields"]["error_code"] == "panic"
+        }));
         let _ = shutdown.send(());
     }
 
