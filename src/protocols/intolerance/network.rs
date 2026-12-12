@@ -513,6 +513,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_send_and_read_alert_ignores_non_alert_and_warning_records() {
+        for response in [
+            vec![0x16, 0x03, 0x03, 0x00, 0x02, 0x02, 0x46],
+            vec![0x15, 0x03, 0x03, 0x00, 0x02, 0x01, 0x46],
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("listener should bind");
+            let addr = listener.local_addr().expect("local addr should exist");
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.expect("client should connect");
+                let mut hello = [0; 1];
+                tokio::io::AsyncReadExt::read_exact(&mut socket, &mut hello)
+                    .await
+                    .expect("client hello should arrive");
+                socket
+                    .write_all(&response)
+                    .await
+                    .expect("TLS response should be sent");
+            });
+
+            let target = Target::with_ips("example.test".to_string(), addr.port(), vec![addr.ip()])
+                .expect("target should build");
+            let tester = IntoleranceTester::new(target);
+            assert_eq!(
+                tester
+                    .send_and_read_alert(&[0x01])
+                    .await
+                    .expect("non-fatal response should be ignored"),
+                None
+            );
+            server.await.expect("server task should complete");
+        }
+    }
+
+    #[tokio::test]
     async fn test_extract_dh_prime_handshake_failure_is_error() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
