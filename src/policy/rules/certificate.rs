@@ -553,4 +553,57 @@ mod tests {
             "certificates.require_revocation_check"
         );
     }
+
+    #[test]
+    fn test_certificate_policy_accepts_values_at_or_above_thresholds() {
+        let policy = CertificatePolicy {
+            min_key_size: Some(2048),
+            max_days_until_expiry: Some(30),
+            prohibited_signature_algorithms: Some(vec!["SHA1".to_string()]),
+            require_valid_trust_chain: Some(true),
+            require_san: Some(true),
+            require_hostname_match: Some(true),
+            require_revocation_check: Some(true),
+            action: PolicyAction::Fail,
+        };
+        let mut cert_result = create_test_cert_result();
+        cert_result.chain.certificates[0].not_after = (Utc::now() + chrono::Duration::days(60))
+            .format("%Y-%m-%d %H:%M:%S %z")
+            .to_string();
+        cert_result.revocation = Some(create_revocation_result(RevocationStatus::Good));
+
+        assert!(violations(&policy, Some(&cert_result)).is_empty());
+    }
+
+    #[test]
+    fn test_certificate_policy_handles_optional_key_size_and_unavailable_revocation() {
+        let policy = CertificatePolicy {
+            min_key_size: Some(2048),
+            require_revocation_check: Some(true),
+            action: PolicyAction::Warn,
+            ..base_policy()
+        };
+        let mut cert_result = create_test_cert_result();
+        cert_result.chain.certificates[0].public_key_size = None;
+
+        let violations = violations(&policy, Some(&cert_result));
+
+        assert_eq!(violations.len(), 1);
+        assert_eq!(
+            violations[0].rule_path,
+            "certificates.require_revocation_check"
+        );
+        assert_eq!(violations[0].action, PolicyAction::Warn);
+    }
+
+    #[test]
+    fn test_prohibited_signature_algorithm_matches_combined_alias() {
+        let violations = prohibited_signature_violations("SHA256RSA", "SHA-256-RSA");
+
+        assert_eq!(violations.len(), 1);
+        assert_eq!(
+            violations[0].rule_path,
+            "certificates.prohibited_signature_algorithms"
+        );
+    }
 }
