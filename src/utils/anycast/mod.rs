@@ -132,7 +132,10 @@ impl AnycastScanner {
         })?;
 
         let resolver = Self::build_resolver()?;
+        self.resolve_all_ips_with_resolver(&resolver).await
+    }
 
+    async fn resolve_all_ips_with_resolver(&self, resolver: &TokioResolver) -> Result<Vec<IpAddr>> {
         let mut ips = Vec::new();
 
         // Query A records (IPv4)
@@ -655,6 +658,76 @@ mod tests {
             .await
             .expect_err("invalid anycast hostname should fail before lookup");
         assert!(err.to_string().contains("Invalid anycast hostname"));
+    }
+
+    #[tokio::test]
+    async fn resolver_collects_both_public_address_families() {
+        let (resolver, server) =
+            crate::utils::test_support::spawn_local_dns_resolver(Some([8, 8, 8, 8]), 0).await;
+        let scanner =
+            AnycastScanner::new("dns-fixture.example.test".to_string(), 443, Args::default());
+
+        let addresses = scanner
+            .resolve_all_ips_with_resolver(&resolver)
+            .await
+            .expect("public IPv4 and IPv6 fixture answers should resolve");
+        server.abort();
+
+        assert!(addresses.contains(&"8.8.8.8".parse().unwrap()));
+        assert!(addresses.contains(&"2001:4860:4860::8888".parse().unwrap()));
+        assert_eq!(addresses.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn resolver_respects_ipv4_only_configuration() {
+        let (resolver, server) =
+            crate::utils::test_support::spawn_local_dns_resolver(Some([8, 8, 8, 8]), 0).await;
+        let mut args = Args::default();
+        args.network.ipv4_only = true;
+        let scanner = AnycastScanner::new("dns-fixture.example.test".to_string(), 443, args);
+
+        let addresses = scanner
+            .resolve_all_ips_with_resolver(&resolver)
+            .await
+            .expect("IPv4-only fixture answers should resolve");
+        server.abort();
+
+        assert_eq!(addresses, vec!["8.8.8.8".parse::<IpAddr>().unwrap()]);
+    }
+
+    #[tokio::test]
+    async fn resolver_respects_ipv6_only_configuration() {
+        let (resolver, server) =
+            crate::utils::test_support::spawn_local_dns_resolver(Some([8, 8, 8, 8]), 0).await;
+        let mut args = Args::default();
+        args.network.ipv6_only = true;
+        let scanner = AnycastScanner::new("dns-fixture.example.test".to_string(), 443, args);
+
+        let addresses = scanner
+            .resolve_all_ips_with_resolver(&resolver)
+            .await
+            .expect("IPv6-only fixture answers should resolve");
+        server.abort();
+
+        assert_eq!(
+            addresses,
+            vec!["2001:4860:4860::8888".parse::<IpAddr>().unwrap()]
+        );
+    }
+
+    #[tokio::test]
+    async fn resolver_treats_dns_failure_as_an_empty_address_list() {
+        let (resolver, server) =
+            crate::utils::test_support::spawn_local_dns_resolver(None, 3).await;
+        let scanner = AnycastScanner::new("missing.example.test".to_string(), 443, Args::default());
+
+        let addresses = scanner
+            .resolve_all_ips_with_resolver(&resolver)
+            .await
+            .expect("individual DNS family failures should be handled independently");
+        server.abort();
+
+        assert!(addresses.is_empty());
     }
 
     #[tokio::test]

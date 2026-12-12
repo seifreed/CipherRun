@@ -1,5 +1,73 @@
 use super::network::Target;
+use hickory_resolver::TokioResolver;
+use hickory_resolver::config::{ConnectionConfig, NameServerConfig, ResolverConfig};
+use hickory_resolver::net::runtime::TokioRuntimeProvider;
 use std::net::IpAddr;
+
+pub(crate) async fn spawn_local_dns_resolver(
+    answer: Option<[u8; 4]>,
+    response_code: u8,
+) -> (TokioResolver, tokio::task::JoinHandle<()>) {
+    let socket = tokio::net::UdpSocket::bind("127.0.0.1:0")
+        .await
+        .expect("local DNS socket should bind");
+    let address = socket
+        .local_addr()
+        .expect("local DNS socket should have an address");
+    let server = tokio::spawn(async move {
+        let mut packet = vec![0; 1232];
+        while let Ok((size, peer)) = socket.recv_from(&mut packet).await {
+            if size < 17 {
+                continue;
+            }
+            let mut response = packet[..size].to_vec();
+            response[2] |= 0x80; // DNS response
+            response[3] = (response[3] & 0xf0) | 0x80 | (response_code & 0x0f); // RA and rcode
+
+            let mut question_end = 12;
+            while question_end < size && response[question_end] != 0 {
+                question_end += usize::from(response[question_end]) + 1;
+            }
+            if question_end + 4 >= size {
+                continue;
+            }
+            let qtype =
+                u16::from_be_bytes([response[question_end + 1], response[question_end + 2]]);
+            response.truncate(question_end + 5); // discard request-side EDNS records
+            response[8..12].fill(0); // no authority or additional records in this fixture
+            let include_address_answer =
+                response_code == 0 && matches!(qtype, 1 | 28) && answer.is_some();
+            response[6..8].copy_from_slice(&u16::from(include_address_answer).to_be_bytes());
+            if include_address_answer {
+                let record_type = if qtype == 1 { 1u16 } else { 28u16 };
+                let address_length = if qtype == 1 { 4u16 } else { 16u16 };
+                response.extend_from_slice(&[0xc0, 0x0c]); // compressed owner name
+                response.extend_from_slice(&record_type.to_be_bytes());
+                response.extend_from_slice(&[0x00, 0x01]); // IN
+                response.extend_from_slice(&[0x00, 0x00, 0x00, 0x1e]); // TTL 30 seconds
+                response.extend_from_slice(&address_length.to_be_bytes());
+                if qtype == 1 {
+                    response.extend_from_slice(&answer.expect("answer flag requires an address"));
+                } else {
+                    response.extend_from_slice(&[
+                        0x20, 0x01, 0x48, 0x60, 0x48, 0x60, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                        0x00, 0x00, 0x88, 0x88,
+                    ]);
+                }
+            }
+            let _ = socket.send_to(&response, peer).await;
+        }
+    });
+
+    let mut connection = ConnectionConfig::udp();
+    connection.port = address.port();
+    let name_server = NameServerConfig::new(address.ip(), true, vec![connection]);
+    let config = ResolverConfig::from_parts(None, Vec::new(), vec![name_server]);
+    let resolver = TokioResolver::builder_with_config(config, TokioRuntimeProvider::default())
+        .build()
+        .expect("local DNS resolver should build");
+    (resolver, server)
+}
 
 pub(crate) fn example_target() -> Target {
     Target::with_ips(
