@@ -124,8 +124,8 @@ impl Scanner {
 
         for (_, result) in results {
             let has_error = result.error.is_some();
+            incomplete_backend_coverage |= has_error;
             if has_error && result.scan_result.vulnerabilities.is_empty() {
-                incomplete_backend_coverage = true;
                 continue;
             }
 
@@ -150,7 +150,6 @@ impl Scanner {
                     }
                     Some(item) => {
                         if has_error {
-                            incomplete_backend_coverage = true;
                             merge_vulnerability_result_with_error(item, vuln, "partial scan");
                         } else {
                             merge_vulnerability_result(item, vuln);
@@ -248,5 +247,155 @@ impl Scanner {
 
         Scanner::select_most_common_certificate_chain(&candidate_chains)
             .or_else(|| successful_chains.first().map(|(_, chain, _)| chain.clone()))
+    }
+}
+
+#[cfg_attr(coverage_nightly, coverage(off))]
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scanner::inconsistency::SingleIpScanResult;
+    use crate::scanner::multi_ip::MultiIpScanReport;
+    use crate::scanner::probe_status::ErrorType;
+    use crate::scanner::test_support::{empty_aggregated_result, successful_ip_scan};
+    use crate::scanner::{ScanMetadata, ScanResults};
+    use crate::utils::network::Target;
+    use crate::vulnerabilities::{Severity, VulnerabilityType};
+    use std::collections::HashMap;
+
+    fn test_report(
+        per_ip_results: HashMap<std::net::IpAddr, SingleIpScanResult>,
+        successful_scans: usize,
+        failed_scans: usize,
+    ) -> MultiIpScanReport {
+        MultiIpScanReport {
+            target: Target::with_ips(
+                "example.com".to_string(),
+                443,
+                vec!["127.0.0.1".parse().unwrap()],
+            )
+            .expect("test target should be valid"),
+            total_ips: successful_scans + failed_scans,
+            per_ip_results,
+            successful_scans,
+            failed_scans,
+            total_duration_ms: 0,
+            inconsistencies: Vec::new(),
+            aggregated: empty_aggregated_result(),
+        }
+    }
+
+    fn test_vulnerability(details: &str) -> VulnerabilityResult {
+        VulnerabilityResult {
+            vuln_type: VulnerabilityType::RC4,
+            vulnerable: false,
+            inconclusive: false,
+            details: details.to_string(),
+            cve: None,
+            cwe: None,
+            severity: Severity::Info,
+        }
+    }
+
+    #[test]
+    fn empty_probe_results_keep_the_not_attempted_status() {
+        let status = Scanner::aggregate_probe_status(&test_report(HashMap::new(), 0, 0));
+
+        assert!(!status.success);
+        assert_eq!(status.attempts, 0);
+        assert_eq!(status.error_type, Some(ErrorType::NotAttempted));
+    }
+
+    #[test]
+    fn failed_preflight_with_later_evidence_keeps_observed_duration() {
+        let ip = "127.0.0.1".parse().unwrap();
+        let mut probe_status =
+            ProbeStatus::failure_string("preflight failed".to_string(), ErrorType::Timeout);
+        probe_status.connection_time_ms = Some(18);
+        let scan = ScanResults {
+            vulnerabilities: vec![test_vulnerability("completed check")],
+            scan_metadata: ScanMetadata {
+                probe_status,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let report = test_report(
+            HashMap::from([(ip, successful_ip_scan(ip, scan, 18))]),
+            1,
+            0,
+        );
+
+        let status = Scanner::aggregate_probe_status(&report);
+
+        assert!(status.success);
+        assert_eq!(status.connection_time_ms, Some(18));
+        assert_eq!(status.attempts, 1);
+        assert_eq!(status.error_type, Some(ErrorType::Warning));
+    }
+
+    #[test]
+    fn partial_scan_findings_are_retained_and_marked_inconclusive() {
+        let ip = "127.0.0.1".parse().unwrap();
+        let result = SingleIpScanResult {
+            ip,
+            scan_result: ScanResults {
+                vulnerabilities: vec![test_vulnerability("RC4 check completed")],
+                ..Default::default()
+            },
+            scan_duration_ms: 10,
+            error: Some("scan stopped after partial results".to_string()),
+        };
+
+        let aggregated = Scanner::aggregate_vulnerabilities(&HashMap::from([(ip, result)]));
+
+        assert_eq!(aggregated.len(), 1);
+        assert!(aggregated[0].inconclusive);
+        assert!(aggregated[0].details.contains("partial scan"));
+        assert!(
+            aggregated[0]
+                .details
+                .contains("incomplete backend coverage")
+        );
+    }
+
+    #[test]
+    fn failed_backend_merge_does_not_duplicate_existing_coverage_warning() {
+        let ip1 = "127.0.0.1".parse().unwrap();
+        let ip2 = "127.0.0.2".parse().unwrap();
+        let mut confirmed = test_vulnerability("confirmed on one backend");
+        confirmed
+            .details
+            .push_str("; incomplete backend coverage - prior warning");
+        let good = successful_ip_scan(
+            ip1,
+            ScanResults {
+                vulnerabilities: vec![confirmed],
+                ..Default::default()
+            },
+            10,
+        );
+        let failed = SingleIpScanResult {
+            ip: ip2,
+            scan_result: ScanResults {
+                vulnerabilities: vec![test_vulnerability("partial observation")],
+                ..Default::default()
+            },
+            scan_duration_ms: 11,
+            error: Some("backend failed".to_string()),
+        };
+
+        let aggregated =
+            Scanner::aggregate_vulnerabilities(&HashMap::from([(ip1, good), (ip2, failed)]));
+
+        assert_eq!(aggregated.len(), 1);
+        assert!(aggregated[0].inconclusive);
+        assert_eq!(
+            aggregated[0]
+                .details
+                .matches("incomplete backend coverage")
+                .count(),
+            1
+        );
     }
 }

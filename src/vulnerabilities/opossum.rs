@@ -429,10 +429,12 @@ mod tests {
             tester.test_certificate_parsing_addr(address).await.unwrap(),
             OpossumStatus::NotVulnerable
         );
-        assert!(tester
-            .control_handshake_completes_without_hang(address, "localhost")
-            .await
-            .unwrap());
+        assert!(
+            tester
+                .control_handshake_completes_without_hang(address, "localhost")
+                .await
+                .unwrap()
+        );
         server.await.unwrap();
     }
 
@@ -451,10 +453,12 @@ mod tests {
             tester.test_certificate_parsing_addr(address).await.unwrap(),
             OpossumStatus::Inconclusive
         );
-        assert!(tester
-            .control_handshake_completes_without_hang(address, "localhost")
-            .await
-            .unwrap());
+        assert!(
+            tester
+                .control_handshake_completes_without_hang(address, "localhost")
+                .await
+                .unwrap()
+        );
         server.await.unwrap();
     }
 
