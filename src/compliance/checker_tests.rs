@@ -259,6 +259,54 @@ fn test_check_forward_secrecy_uses_protocol_bucket_for_tls13_ciphers() {
 }
 
 #[test]
+fn test_check_forward_secrecy_detects_metadata_tls13_and_non_tls13_ciphers() {
+    let rule = Rule {
+        required: Some(true),
+        ..base_rule("ForwardSecrecy")
+    };
+
+    let mut tls13_metadata = tls13_cipher(
+        "0x00a8",
+        "TLS_PSK_WITH_AES_128_GCM_SHA256",
+        "TLSv1.3",
+        "aesgcm",
+        "aead",
+    );
+    tls13_metadata.iana_name = "TLS_PSK_WITH_AES_128_GCM_SHA256".to_string();
+    let results = cipher_assessment(Protocol::TLS12, tls13_metadata);
+    let violations = ComplianceChecker::check_forward_secrecy(&rule, &results)
+        .expect("test assertion should succeed");
+    assert!(violations.is_empty(), "{violations:?}");
+
+    for cipher_name in ["TLS_AES_128_GCM_SHA256", "TLS_CHACHA20_POLY1305_SHA256"] {
+        let cipher = tls13_cipher("0x1301", cipher_name, "unknown", "aead", "aead");
+        let results = cipher_assessment(Protocol::TLS12, cipher);
+        let violations = ComplianceChecker::check_forward_secrecy(&rule, &results)
+            .expect("test assertion should succeed");
+        assert!(violations.is_empty(), "{violations:?}");
+    }
+
+    let mut non_fs = tls13_cipher(
+        "0x009c",
+        "TLS_RSA_WITH_AES_128_GCM_SHA256",
+        "TLSv1.2",
+        "aesgcm",
+        "aead",
+    );
+    non_fs.iana_name = "TLS_RSA_WITH_AES_128_GCM_SHA256".to_string();
+    let results = cipher_assessment(Protocol::TLS12, non_fs);
+    let violations = ComplianceChecker::check_forward_secrecy(&rule, &results)
+        .expect("test assertion should succeed");
+    assert_eq!(violations.len(), 1);
+    assert_eq!(violations[0].violation_type, "Missing Forward Secrecy");
+    assert!(
+        violations[0]
+            .evidence
+            .contains("TLS_RSA_WITH_AES_128_GCM_SHA256")
+    );
+}
+
+#[test]
 fn test_check_ciphers_exact_lists_are_case_insensitive() {
     let results = cipher_assessment(
         Protocol::TLS13,
@@ -318,6 +366,23 @@ fn test_check_ciphers_denied_pattern_and_combined_allow_lists() {
     let violations = ComplianceChecker::check_ciphers(&accepted_by_pattern, &results)
         .expect("test assertion should succeed");
     assert!(violations.is_empty(), "{violations:?}");
+
+    let allowed_by_patterns_only = Rule {
+        allowed_patterns: vec![".*_CBC_.*".to_string()],
+        ..base_rule("CipherSuite")
+    };
+    let violations = ComplianceChecker::check_ciphers(&allowed_by_patterns_only, &results)
+        .expect("test assertion should succeed");
+    assert!(violations.is_empty(), "{violations:?}");
+
+    let rejected_by_pattern_only = Rule {
+        allowed_patterns: vec![".*GCM.*".to_string()],
+        ..base_rule("CipherSuite")
+    };
+    let violations = ComplianceChecker::check_ciphers(&rejected_by_pattern_only, &results)
+        .expect("test assertion should succeed");
+    assert_eq!(violations.len(), 1);
+    assert_eq!(violations[0].violation_type, "Non-Compliant Cipher Suite");
 }
 
 fn preferred_rule() -> Rule {
@@ -387,6 +452,14 @@ fn test_check_signature_denied_matches_hyphenated_alias() {
         violations[0].violation_type,
         "Prohibited Signature Algorithm"
     );
+}
+
+#[test]
+fn test_signature_algorithm_match_rejects_empty_configured_alias() {
+    assert!(!ComplianceChecker::signature_algorithm_matches(
+        "  -_ ",
+        "SHA256-RSA"
+    ));
 }
 
 #[test]
@@ -530,6 +603,20 @@ fn test_check_cert_expiration_warns_when_expiry_is_within_threshold() {
 }
 
 #[test]
+fn test_check_cert_expiration_ignores_unparseable_certificate_date() {
+    let rule = Rule {
+        max_days_until_expiration: Some(30),
+        ..base_rule("CertificateExpiration")
+    };
+    let results = create_certificate_assessment("not a certificate date".to_string(), true);
+
+    let violations = ComplianceChecker::check_cert_expiration(&rule, &results)
+        .expect("invalid date should be ignored safely");
+
+    assert!(violations.is_empty());
+}
+
+#[test]
 fn test_check_vulnerabilities_maps_severity_and_evidence() {
     let rule = base_rule("Vulnerability");
 
@@ -590,4 +677,41 @@ fn test_check_vulnerabilities_ignores_inconclusive_findings() {
         violations.is_empty(),
         "inconclusive findings must not create compliance violations"
     );
+}
+
+#[test]
+fn test_check_vulnerabilities_maps_each_severity_and_cve_fallback() {
+    let rule = base_rule("Vulnerability");
+    let cases = [
+        (VulnSeverity::Critical, Severity::Critical),
+        (VulnSeverity::High, Severity::High),
+        (VulnSeverity::Medium, Severity::Medium),
+        (VulnSeverity::Low, Severity::Low),
+        (VulnSeverity::Info, Severity::Info),
+    ];
+    let results = ScanAssessment {
+        vulnerabilities: cases
+            .iter()
+            .enumerate()
+            .map(|(index, (severity, _))| VulnerabilityResult {
+                vuln_type: VulnerabilityType::Heartbleed,
+                vulnerable: true,
+                inconclusive: false,
+                details: format!("confirmed {index}"),
+                cve: (index == 0).then(|| "CVE-2014-0160".to_string()),
+                cwe: None,
+                severity: *severity,
+            })
+            .collect(),
+        ..Default::default()
+    };
+
+    let violations = ComplianceChecker::check_vulnerabilities(&rule, &results)
+        .expect("test assertion should succeed");
+    assert_eq!(violations.len(), cases.len());
+    for (violation, (_, expected_severity)) in violations.iter().zip(cases) {
+        assert_eq!(violation.severity, expected_severity);
+    }
+    assert_eq!(violations[0].evidence, "CVE-2014-0160");
+    assert_eq!(violations[1].evidence, "Heartbleed");
 }
