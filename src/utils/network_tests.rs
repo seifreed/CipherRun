@@ -114,9 +114,11 @@ async fn resolver_cache_miss_uses_injected_dns_server_and_caches_public_addresse
     let cache = crate::utils::dns_cache::DnsCache::new(Duration::from_secs(60));
 
     let resolved =
-        resolve_hostname_with_resolver("local-dns.example.test", false, &resolver, &cache)
-            .await
-            .expect("mock DNS should resolve the public test address");
+        resolve_hostname_with_resolver_factory("local-dns.example.test", false, &cache, || {
+            Ok(resolver)
+        })
+        .await
+        .expect("mock DNS should resolve the public test address");
 
     assert!(resolved.contains(&IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8))));
     assert!(resolved.contains(&"2001:4860:4860::8888".parse().unwrap()));
@@ -129,10 +131,14 @@ async fn resolver_cache_miss_preserves_dns_errors_and_hostname_context() {
     let (resolver, server) = spawn_local_dns_resolver(None, 3).await;
     let cache = crate::utils::dns_cache::DnsCache::new(Duration::from_secs(60));
 
-    let error =
-        resolve_hostname_with_resolver("missing-local-dns.example.test", false, &resolver, &cache)
-            .await
-            .expect_err("NXDOMAIN should be returned as a DNS resolution failure");
+    let error = resolve_hostname_with_resolver_factory(
+        "missing-local-dns.example.test",
+        false,
+        &cache,
+        || Ok(resolver),
+    )
+    .await
+    .expect_err("NXDOMAIN should be returned as a DNS resolution failure");
 
     assert!(matches!(error, TlsError::DnsResolutionFailed { .. }));
     assert!(error.to_string().contains("missing-local-dns.example.test"));
