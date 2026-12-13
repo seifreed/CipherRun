@@ -138,13 +138,7 @@ impl Drop for ApiBackgroundTasks {
                 "signal_failed"
             };
             runtime.spawn(async move {
-                if executor.shutdown().await.is_err() {
-                    tracing::warn!(
-                        event_name = "api_server.executor_shutdown.failed",
-                        error_type = "executor",
-                        "Failed to stop API scan executor"
-                    );
-                }
+                log_executor_shutdown_result(executor.shutdown().await);
             });
             #[rustfmt::skip]
             tracing::warn!(event_name = "api_server.background_tasks.drop_cleanup", operation = "shutdown_fallback", task_count, signal_sent, executor_shutdown_scheduled = true, outcome, "API background tasks dropped before graceful shutdown completed");
@@ -152,6 +146,27 @@ impl Drop for ApiBackgroundTasks {
             #[rustfmt::skip]
             tracing::warn!(event_name = "api_server.background_tasks.drop_cleanup", operation = "shutdown_fallback", task_count, signal_sent, executor_shutdown_scheduled = false, outcome = "runtime_unavailable", "API background tasks dropped without an active runtime");
         }
+    }
+}
+
+fn log_executor_start_result(result: Result<()>) {
+    if let Err(error) = result {
+        tracing::error!(
+            event_name = "scan_executor.stopped_unexpectedly",
+            error_type = "executor",
+            error_code = error.observability_code(),
+            "Scan executor stopped unexpectedly"
+        );
+    }
+}
+
+fn log_executor_shutdown_result(result: Result<()>) {
+    if result.is_err() {
+        tracing::warn!(
+            event_name = "api_server.executor_shutdown.failed",
+            error_type = "executor",
+            "Failed to stop API scan executor"
+        );
     }
 }
 
@@ -683,14 +698,7 @@ impl AppState {
         let mut tasks = Vec::with_capacity(3);
         let executor = self.executor.clone();
         let scan_executor_task = crate::utils::task::spawn_with_current_span(async move {
-            if let Err(error) = executor.start().await {
-                tracing::error!(
-                    event_name = "scan_executor.stopped_unexpectedly",
-                    error_type = "executor",
-                    error_code = error.observability_code(),
-                    "Scan executor stopped unexpectedly"
-                );
-            }
+            log_executor_start_result(executor.start().await);
         });
         tasks.push(("scan_executor", scan_executor_task));
 
@@ -1836,6 +1844,72 @@ mod coverage_tests {
             .shutdown()
             .await
             .unwrap();
+    }
+
+    #[test]
+    fn executor_start_and_shutdown_failures_emit_safe_events() {
+        use std::io::Write;
+
+        #[derive(Clone)]
+        struct CapturedOutput(Arc<std::sync::Mutex<Vec<u8>>>);
+
+        struct CapturedOutputWriter(Arc<std::sync::Mutex<Vec<u8>>>);
+
+        impl Write for CapturedOutputWriter {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapturedOutput {
+            type Writer = CapturedOutputWriter;
+
+            fn make_writer(&'a self) -> Self::Writer {
+                CapturedOutputWriter(self.0.clone())
+            }
+        }
+
+        let output = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::INFO)
+            .with_writer(CapturedOutput(output.clone()))
+            .finish();
+
+        tracing::subscriber::with_default(subscriber, || {
+            log_executor_start_result(Err(crate::TlsError::Other(
+                "private executor start detail".into(),
+            )));
+            log_executor_shutdown_result(Err(crate::TlsError::Other(
+                "private executor shutdown detail".into(),
+            )));
+        });
+
+        let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        let events: Vec<serde_json::Value> = output
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let start = events
+            .iter()
+            .find(|event| event["fields"]["event_name"] == "scan_executor.stopped_unexpectedly")
+            .expect("executor start failure should emit an event");
+        assert_eq!(start["level"], "ERROR");
+        assert_eq!(start["fields"]["error_type"], "executor");
+        assert!(start["fields"]["error_code"].as_str().is_some());
+
+        let shutdown = events
+            .iter()
+            .find(|event| event["fields"]["event_name"] == "api_server.executor_shutdown.failed")
+            .expect("executor shutdown failure should emit an event");
+        assert_eq!(shutdown["level"], "WARN");
+        assert_eq!(shutdown["fields"]["error_type"], "executor");
+        assert!(!output.contains("private executor"));
     }
 
     #[test]
