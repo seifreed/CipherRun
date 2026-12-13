@@ -1,7 +1,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::{CertificateAdvancedTester, DelegatedCredentialRole};
+use super::{
+    CertificateAdvancedTester, DelegatedCredentialRole, complete_peer_certificate_capture,
+};
 use crate::utils::network::Target;
 use openssl::asn1::Asn1Time;
 use openssl::hash::MessageDigest;
@@ -41,6 +43,14 @@ fn delegated_credential_transcript_ignores_other_certificate_extensions() {
     .expect("a certificate with unrelated extensions should parse");
 
     assert!(analysis.is_none());
+}
+
+#[test]
+fn missing_peer_certificate_returns_a_diagnostic_error() {
+    let error = complete_peer_certificate_capture(None, Vec::new())
+        .expect_err("a successful TLS handshake without a peer certificate must fail");
+
+    assert!(error.to_string().contains("No certificate presented"));
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]

@@ -780,23 +780,13 @@ impl CertificateAdvancedTester {
                     }
                 };
 
-                let cert = match ssl_stream.ssl().peer_certificate() {
-                    Some(cert) => cert,
-                    None => {
-                        drop(ssl_stream);
-                        let _capture = unsafe { Box::from_raw(capture_ptr) };
-                        return Err(crate::error::TlsError::Other(
-                            "No certificate presented".into(),
-                        ));
-                    }
-                };
-
+                let cert = ssl_stream.ssl().peer_certificate();
                 drop(ssl_stream);
                 let transcript = unsafe { Box::from_raw(capture_ptr) }
                     .messages
                     .into_inner()
                     .unwrap_or_default();
-                Ok((cert, transcript))
+                complete_peer_certificate_capture(cert, transcript)
             },
         )
         .await;
@@ -1022,6 +1012,15 @@ fn map_advanced_task_result<T>(
     operation: &str,
 ) -> Result<T> {
     result.map_err(|error| crate::TlsError::Other(format!("{operation} task failed: {error}")))?
+}
+
+fn complete_peer_certificate_capture(
+    certificate: Option<X509>,
+    transcript: HandshakeTranscript,
+) -> Result<(X509, HandshakeTranscript)> {
+    certificate
+        .map(|certificate| (certificate, transcript))
+        .ok_or_else(|| crate::TlsError::Other("No certificate presented".into()))
 }
 
 fn no_certificate_compression_analysis() -> CertificateCompressionAnalysis {
