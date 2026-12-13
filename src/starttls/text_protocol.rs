@@ -749,4 +749,70 @@ mod tests {
             .expect_err("unterminated prefix capabilities should fail");
         assert!(until_prefix_error.to_string().contains("exceeded"));
     }
+
+    #[tokio::test]
+    async fn dot_terminated_capabilities_accept_status_and_reject_missing_terminator() {
+        let config = TextProtocolConfig {
+            protocol_name: "POP3",
+            protocol: StarttlsProtocol::POP3,
+            greeting: GreetingStyle::None,
+            capability: Some(CapabilityConfig {
+                command: CapabilityCommand::Static(b"CAPA\r\n"),
+                starttls_marker: "STLS",
+                response_style: CapabilityResponseStyle::DotTerminated {
+                    first_line_prefix: None,
+                    first_line_status: Some(200),
+                },
+            }),
+            starttls_command: b"STLS\r\n",
+            success: SuccessCheck::StatusCode(220),
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let address = listener.local_addr().expect("listener should have address");
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("client should connect");
+            let mut reader = BufReader::new(&mut stream);
+            let mut command = String::new();
+            reader
+                .read_line(&mut command)
+                .await
+                .expect("server should read the capability command");
+            assert_eq!(command, "CAPA\r\n");
+            reader
+                .get_mut()
+                .write_all(b"200 capabilities\r\nSTLS\r\n.\r\n")
+                .await
+                .expect("server should send capabilities");
+            command.clear();
+            reader
+                .read_line(&mut command)
+                .await
+                .expect("server should read STARTTLS command");
+            assert_eq!(command, "STLS\r\n");
+            reader
+                .get_mut()
+                .write_all(b"220 ready\r\n")
+                .await
+                .expect("server should send the success response");
+        });
+        let mut stream = TcpStream::connect(address)
+            .await
+            .expect("test client should connect");
+        negotiate(&config, "localhost", &mut stream)
+            .await
+            .expect("valid status-prefixed capability response should negotiate");
+        server.await.expect("test server should stop");
+
+        let mut unterminated = b"200 capabilities\r\n".to_vec();
+        for _ in 0..=MAX_CAPABILITY_LINES {
+            unterminated.extend_from_slice(b"STLS\r\n");
+        }
+        let err = negotiate_response(&config, &unterminated)
+            .await
+            .expect_err("missing dot terminator should fail");
+        assert!(err.to_string().contains("exceeded"));
+    }
 }
