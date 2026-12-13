@@ -210,3 +210,68 @@ async fn cipher_selection_reports_tls_handshake_failure() {
     server.await.expect("fixture server should finish");
     assert!(error.to_string().contains("Connection failed"));
 }
+
+#[test]
+fn delegated_credential_analyzes_certificate_entry_extension() {
+    let key = PKey::from_rsa(Rsa::generate(2048).expect("test key should generate"))
+        .expect("private key should build");
+    let mut name = X509NameBuilder::new().expect("name builder should initialize");
+    name.append_entry_by_text("CN", "delegated-credential.example.test")
+        .expect("common name should be valid");
+    let name = name.build();
+    let mut certificate = X509Builder::new().expect("certificate builder should initialize");
+    certificate
+        .set_subject_name(&name)
+        .expect("subject should be set");
+    certificate
+        .set_issuer_name(&name)
+        .expect("issuer should be set");
+    certificate
+        .set_pubkey(&key)
+        .expect("public key should be set");
+    certificate
+        .set_not_before(&Asn1Time::days_from_now(0).expect("start time should be valid"))
+        .expect("start time should be set");
+    certificate
+        .set_not_after(&Asn1Time::days_from_now(1).expect("end time should be valid"))
+        .expect("end time should be set");
+    certificate
+        .sign(&key, MessageDigest::sha256())
+        .expect("certificate should be signed");
+    let certificate_der = certificate
+        .build()
+        .to_der()
+        .expect("certificate should encode as DER");
+
+    let extension = [
+        0, 0, 0, 60, // valid_time
+        0x04, 0x03, // ecdsa_secp256r1_sha256 credential key
+        0, 0, 3, 1, 2, 3, // public key opaque vector
+        0x99, 0x99, // unsupported delegation signature scheme
+        0, 2, 4, 5, // signature opaque vector
+    ];
+    let mut entry = Vec::new();
+    entry.extend_from_slice(&(certificate_der.len() as u32).to_be_bytes()[1..]);
+    entry.extend_from_slice(&certificate_der);
+    entry.extend_from_slice(&((extension.len() + 4) as u16).to_be_bytes());
+    entry.extend_from_slice(&super::DELEGATED_CREDENTIAL_EXTENSION_TYPE.to_be_bytes());
+    entry.extend_from_slice(&(extension.len() as u16).to_be_bytes());
+    entry.extend_from_slice(&extension);
+
+    let mut body = vec![0]; // empty certificate_request_context
+    body.extend_from_slice(&(entry.len() as u32).to_be_bytes()[1..]);
+    body.extend_from_slice(&entry);
+    let mut transcript = vec![11]; // TLS HandshakeType::certificate
+    transcript.extend_from_slice(&(body.len() as u32).to_be_bytes()[1..]);
+    transcript.extend_from_slice(&body);
+
+    let analysis = super::analyze_delegated_credential_tls_transcript(
+        &transcript,
+        super::DelegatedCredentialRole::Server,
+    )
+    .expect("certificate-entry extension should be analyzed")
+    .expect("delegated-credential extension should be found");
+    assert!(analysis.credential_observed);
+    assert!(analysis.structurally_valid);
+    assert_eq!(analysis.status, "observed");
+}

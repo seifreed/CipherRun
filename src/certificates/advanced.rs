@@ -408,12 +408,12 @@ pub fn analyze_delegated_credential_tls_transcript(
         for entry in parse_tls_certificate_message(message)? {
             for (extension_type, extension_data) in entry.extensions {
                 if extension_type == DELEGATED_CREDENTIAL_EXTENSION_TYPE {
-                    return analyze_delegated_credential_entry_with_role(
+                    let analysis = analyze_delegated_credential_entry_with_role(
                         &entry.certificate_der,
                         &extension_data,
                         role,
-                    )
-                    .map(Some);
+                    )?;
+                    return Ok(Some(analysis));
                 }
             }
         }
