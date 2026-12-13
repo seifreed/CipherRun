@@ -1134,7 +1134,7 @@ mod tests {
         let tasks = state.clone().start_executor().await.unwrap();
         tokio::task::yield_now().await;
         tasks.shutdown.send_replace(false);
-        tokio::task::yield_now().await;
+        tokio::time::sleep(Duration::from_millis(10)).await;
         tasks.shutdown().await.unwrap();
     }
 
