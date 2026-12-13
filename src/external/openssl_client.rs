@@ -272,57 +272,32 @@ impl OpenSslClient {
         cmd.stderr(Stdio::piped());
 
         let process_started = Instant::now();
-        let (output, timed_out) =
-            if let Some(timeout) = options.timeout {
-                let mut child = cmd.spawn()?;
-                let stdout = child.stdout.take().ok_or_else(|| {
-                    crate::TlsError::Other("OpenSSL stdout pipe unavailable".into())
-                })?;
-                let stderr = child.stderr.take().ok_or_else(|| {
-                    crate::TlsError::Other("OpenSSL stderr pipe unavailable".into())
-                })?;
-                let stdout_reader = thread::spawn(move || read_pipe(stdout));
-                let stderr_reader = thread::spawn(move || read_pipe(stderr));
-                let deadline = Instant::now() + timeout;
-                let mut timed_out = false;
+        let (output, timed_out) = if let Some(timeout) = options.timeout {
+            let child = std::cell::RefCell::new(cmd.spawn()?);
+            let stdout = take_child_pipe(child.borrow_mut().stdout.take(), "stdout")?;
+            let stderr = take_child_pipe(child.borrow_mut().stderr.take(), "stderr")?;
+            let stdout_reader = thread::spawn(move || read_pipe(stdout));
+            let stderr_reader = thread::spawn(move || read_pipe(stderr));
+            let (status, timed_out) = wait_for_openssl_child_until_timeout(
+                timeout,
+                || child.borrow_mut().try_wait(),
+                || child.borrow_mut().kill(),
+                || child.borrow_mut().wait(),
+            )?;
 
-                let status = loop {
-                    if let Some(status) = child.try_wait()? {
-                        break status;
-                    }
-                    if Instant::now() >= deadline {
-                        timed_out = true;
-                        match child.kill() {
-                            Ok(()) => break child.wait()?,
-                            Err(_) => match child.try_wait()? {
-                                Some(status) => break status,
-                                None => {
-                                    report_openssl_kill_failure();
-                                    break child.wait()?;
-                                }
-                            },
-                        }
-                    }
-                    thread::sleep(Duration::from_millis(10));
-                };
-
-                let stdout = stdout_reader
-                    .join()
-                    .map_err(|_| crate::TlsError::Other("OpenSSL stdout reader failed".into()))??;
-                let stderr = stderr_reader
-                    .join()
-                    .map_err(|_| crate::TlsError::Other("OpenSSL stderr reader failed".into()))??;
-                (
-                    std::process::Output {
-                        status,
-                        stdout,
-                        stderr,
-                    },
-                    timed_out,
-                )
-            } else {
-                (cmd.output()?, false)
-            };
+            let stdout = join_pipe_reader(stdout_reader, "stdout")?;
+            let stderr = join_pipe_reader(stderr_reader, "stderr")?;
+            (
+                std::process::Output {
+                    status,
+                    stdout,
+                    stderr,
+                },
+                timed_out,
+            )
+        } else {
+            (cmd.output()?, false)
+        };
 
         let stdout = String::from_utf8_lossy(&output.stdout).to_string();
         let mut stderr = String::from_utf8_lossy(&output.stderr).to_string();
@@ -423,6 +398,60 @@ fn read_pipe(mut pipe: impl Read) -> std::io::Result<Vec<u8>> {
     Ok(output)
 }
 
+fn take_child_pipe<T>(pipe: Option<T>, stream: &str) -> crate::Result<T> {
+    pipe.ok_or_else(|| crate::TlsError::Other(format!("OpenSSL {stream} pipe unavailable")))
+}
+
+fn join_pipe_reader<T>(
+    reader: thread::JoinHandle<std::io::Result<T>>,
+    stream: &str,
+) -> crate::Result<T> {
+    reader
+        .join()
+        .map_err(|_| crate::TlsError::Other(format!("OpenSSL {stream} reader failed")))?
+        .map_err(Into::into)
+}
+
+fn wait_for_child_until_timeout(
+    timeout: Duration,
+    mut try_wait: impl FnMut() -> std::io::Result<Option<std::process::ExitStatus>>,
+    mut kill: impl FnMut() -> std::io::Result<()>,
+    mut wait: impl FnMut() -> std::io::Result<std::process::ExitStatus>,
+) -> std::io::Result<(std::process::ExitStatus, bool)> {
+    let deadline = Instant::now() + timeout;
+    let mut timed_out = false;
+    let status = loop {
+        if let Some(status) = try_wait()? {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            timed_out = true;
+            match kill() {
+                Ok(()) => break wait()?,
+                Err(_) => match try_wait()? {
+                    Some(status) => break status,
+                    None => {
+                        report_openssl_kill_failure();
+                        break wait()?;
+                    }
+                },
+            }
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+
+    Ok((status, timed_out))
+}
+
+fn wait_for_openssl_child_until_timeout(
+    timeout: Duration,
+    try_wait: impl FnMut() -> std::io::Result<Option<std::process::ExitStatus>>,
+    kill: impl FnMut() -> std::io::Result<()>,
+    wait: impl FnMut() -> std::io::Result<std::process::ExitStatus>,
+) -> crate::Result<(std::process::ExitStatus, bool)> {
+    Ok(wait_for_child_until_timeout(timeout, try_wait, kill, wait)?)
+}
+
 fn validate_file_path_arg(value: &std::ffi::OsStr, flag: &str) -> crate::Result<()> {
     if value.to_string_lossy().starts_with('-') {
         crate::tls_bail!(
@@ -498,7 +527,9 @@ fn parse_connection_info(stdout: &str) -> ConnectionInfo {
                 // not a real cipher, so never let it set or clobber the value.
                 if !value.is_empty() && !value.eq_ignore_ascii_case("(none)") {
                     cipher = value;
-                    cipher_from_session = in_ssl_session;
+                    if in_ssl_session {
+                        cipher_from_session = true;
+                    }
                 }
             }
         } else if line.contains("Protocol") && line.contains(":") {
@@ -670,6 +701,105 @@ SSL-Session:
     }
 
     #[test]
+    fn test_parse_connection_info_prefers_cipher_from_ssl_session() {
+        let info = parse_connection_info(
+            "Cipher outside session: fallback\nSSL-Session:\n    Cipher: negotiated\n",
+        );
+
+        assert_eq!(info.cipher, "negotiated");
+    }
+
+    #[test]
+    fn test_reject_private_ip_literal_when_ip_literals_are_allowed() {
+        let error = reject_private_or_local_host("127.0.0.1", "hostname", true)
+            .expect_err("private IP literals must be rejected");
+
+        assert!(error.to_string().contains("private/internal IP literals"));
+    }
+
+    #[test]
+    fn test_child_pipe_helpers_report_missing_pipes_and_reader_panics() {
+        assert!(
+            take_child_pipe::<()>(None, "stdout")
+                .expect_err("missing stdout must be reported")
+                .to_string()
+                .contains("stdout pipe unavailable")
+        );
+        assert!(take_child_pipe(Some(()), "stderr").is_ok());
+
+        let reader = thread::spawn(|| Ok::<_, std::io::Error>(vec![1, 2, 3]));
+        assert_eq!(join_pipe_reader(reader, "stdout").unwrap(), vec![1, 2, 3]);
+
+        let reader = thread::spawn(|| -> std::io::Result<Vec<u8>> { panic!("reader panic") });
+        assert!(
+            join_pipe_reader(reader, "stderr")
+                .expect_err("reader panic must be reported")
+                .to_string()
+                .contains("stderr reader failed")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_wait_for_child_until_timeout_covers_exit_and_kill_races() {
+        use std::os::unix::process::ExitStatusExt;
+
+        let status = std::process::ExitStatus::from_raw(0);
+        let mut pending = Some(status);
+        let (actual, timed_out) = wait_for_child_until_timeout(
+            Duration::from_secs(1),
+            || Ok(pending.take()),
+            || panic!("already-exited child must not be killed"),
+            || panic!("already-exited child must not be waited again"),
+        )
+        .expect("completed child status should be returned");
+        assert_eq!(actual, status);
+        assert!(!timed_out);
+
+        let mut attempts = 0;
+        let (actual, timed_out) = wait_for_child_until_timeout(
+            Duration::ZERO,
+            || {
+                attempts += 1;
+                Ok((attempts > 1).then_some(status))
+            },
+            || Err(std::io::Error::other("already exited")),
+            || panic!("kill race should discover the exited process"),
+        )
+        .expect("exit during kill should return process status");
+        assert_eq!(actual, status);
+        assert!(timed_out);
+
+        let (actual, timed_out) = wait_for_child_until_timeout(
+            Duration::ZERO,
+            || Ok(None),
+            || Err(std::io::Error::other("kill failed")),
+            || Ok(status),
+        )
+        .expect("failed kill should still wait for the child");
+        assert_eq!(actual, status);
+        assert!(timed_out);
+
+        let error = wait_for_child_until_timeout(
+            Duration::from_secs(1),
+            || Err(std::io::Error::other("try_wait failed")),
+            || panic!("wait error must return before kill"),
+            || panic!("wait error must return before blocking wait"),
+        )
+        .expect_err("try_wait errors must propagate");
+        assert_eq!(error.to_string(), "try_wait failed");
+
+        let error = wait_for_openssl_child_until_timeout(
+            Duration::from_secs(1),
+            || Err(std::io::Error::other("child wait failed")),
+            || panic!("wait error must return before kill"),
+            || panic!("wait error must return before blocking wait"),
+        )
+        .expect_err("OpenSSL child wait failures must convert to application errors");
+        assert!(error.to_string().contains("child wait failed"));
+    }
+
+    #[test]
     fn test_run_rejects_invalid_inputs() {
         let client = OpenSslClient::new();
 
@@ -806,9 +936,11 @@ SSL-Session:
         perms.set_mode(0o755);
         fs::set_permissions(&script, perms).expect("script should be executable");
         let verify_path = dir.path().join("trust");
+        let verify_file = dir.path().join("trust.pem");
         let cert_path = dir.path().join("client.pem");
         let key_path = dir.path().join("client.key");
         fs::create_dir(&verify_path).expect("trust directory should be created");
+        fs::write(&verify_file, "trust fixture").expect("trust file should be written");
         fs::write(&cert_path, "certificate").expect("certificate fixture should be written");
         fs::write(&key_path, "private key fixture").expect("key fixture should be written");
 
@@ -866,6 +998,15 @@ SSL-Session:
             assert!(result.stdout.contains(argument), "missing {argument}");
         }
         assert_eq!(result.connection_info.as_ref().unwrap().protocol, "TLSv1.3");
+
+        let result = client
+            .run(&OpenSslClientOptions {
+                host: "example.com".to_string(),
+                verify_locations: Some(verify_file.into_os_string()),
+                ..Default::default()
+            })
+            .expect("file verify location should be accepted");
+        assert!(result.stdout.contains("arg=-CAfile"));
     }
 
     #[cfg(unix)]
