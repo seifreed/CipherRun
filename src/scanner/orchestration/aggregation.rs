@@ -102,9 +102,9 @@ impl Scanner {
             return aggregated;
         }
 
-        let Some((_, status)) = attempted_statuses.first() else {
-            return ProbeStatus::default();
-        };
+        let (_, status) = attempted_statuses
+            .first()
+            .expect("attempted probe statuses are nonempty after the early return");
         let mut aggregated = (*status).clone();
         aggregated.attempts = total_attempts;
         aggregated
@@ -139,12 +139,7 @@ impl Scanner {
                         let mut vuln = vuln.clone();
                         if has_error {
                             vuln.inconclusive = true;
-                            if !vuln.details.contains("partial scan") {
-                                vuln.details = format!(
-                                    "{} (from partial scan - some checks may be incomplete)",
-                                    vuln.details
-                                );
-                            }
+                            vuln.details = add_partial_scan_context(&vuln.details);
                         }
                         aggregated.push(vuln);
                     }
@@ -246,7 +241,17 @@ impl Scanner {
             };
 
         Scanner::select_most_common_certificate_chain(&candidate_chains)
-            .or_else(|| successful_chains.first().map(|(_, chain, _)| chain.clone()))
+    }
+}
+
+fn add_partial_scan_context(details: &str) -> String {
+    if details.contains("partial scan") {
+        details.to_string()
+    } else {
+        format!(
+            "{} (from partial scan - some checks may be incomplete)",
+            details
+        )
     }
 }
 
@@ -254,6 +259,8 @@ impl Scanner {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::certificates::parser::{CertificateChain, CertificateInfo};
+    use crate::certificates::validator::ValidationResult;
     use crate::scanner::inconsistency::SingleIpScanResult;
     use crate::scanner::multi_ip::MultiIpScanReport;
     use crate::scanner::probe_status::ErrorType;
@@ -294,6 +301,30 @@ mod tests {
             cve: None,
             cwe: None,
             severity: Severity::Info,
+        }
+    }
+
+    fn test_certificate(fingerprint: &str) -> crate::scanner::CertificateAnalysisResult {
+        crate::scanner::CertificateAnalysisResult {
+            chain: CertificateChain {
+                certificates: vec![CertificateInfo {
+                    fingerprint_sha256: Some(fingerprint.to_string()),
+                    ..Default::default()
+                }],
+                chain_length: 1,
+                chain_size_bytes: 0,
+            },
+            validation: ValidationResult {
+                valid: true,
+                issues: Vec::new(),
+                trust_chain_valid: true,
+                hostname_match: true,
+                not_expired: true,
+                signature_valid: true,
+                trusted_ca: None,
+                platform_trust: None,
+            },
+            revocation: None,
         }
     }
 
@@ -396,6 +427,59 @@ mod tests {
                 .matches("incomplete backend coverage")
                 .count(),
             1
+        );
+    }
+
+    #[test]
+    fn partial_vulnerability_details_are_not_annotated_twice() {
+        let ip = "127.0.0.1".parse().unwrap();
+        let result = SingleIpScanResult {
+            ip,
+            scan_result: ScanResults {
+                vulnerabilities: vec![test_vulnerability("partial scan result already noted")],
+                ..Default::default()
+            },
+            scan_duration_ms: 10,
+            error: Some("scan stopped after partial results".to_string()),
+        };
+
+        let aggregated = Scanner::aggregate_vulnerabilities(&HashMap::from([(ip, result)]));
+
+        assert_eq!(aggregated.len(), 1);
+        assert_eq!(aggregated[0].details.matches("partial scan").count(), 1);
+        assert!(
+            aggregated[0]
+                .details
+                .contains("incomplete backend coverage")
+        );
+    }
+
+    #[test]
+    fn certificate_selection_falls_back_when_target_fingerprint_does_not_match() {
+        let ip = "127.0.0.1".parse().unwrap();
+        let observed = test_certificate("observed-fingerprint");
+        let result = successful_ip_scan(
+            ip,
+            ScanResults {
+                certificate_chain: Some(observed.clone()),
+                ..Default::default()
+            },
+            10,
+        );
+        let certificate_info = CertificateInfo {
+            fingerprint_sha256: Some("requested-fingerprint".to_string()),
+            ..Default::default()
+        };
+
+        let selected = Scanner::select_common_certificate_chain(
+            &HashMap::from([(ip, result)]),
+            Some(&certificate_info),
+        )
+        .expect("the observed chain should be used when no fingerprint matches");
+
+        assert_eq!(
+            selected.chain.certificates[0].fingerprint_sha256,
+            Some("observed-fingerprint".to_string())
         );
     }
 }
