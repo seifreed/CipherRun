@@ -455,6 +455,50 @@ mod tests {
         assert!(!line_starts_with_delimited_prefix("OKAY\r\n", "OK"));
     }
 
+    #[tokio::test]
+    async fn dot_terminated_capabilities_allow_omitted_initial_validation() {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let addr = listener.local_addr().expect("listener should have addr");
+
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("test client should connect");
+            stream
+                .write_all(b"STLS\r\n.\r\n")
+                .await
+                .expect("test server should write dot-terminated capabilities");
+        });
+
+        let mut stream = TcpStream::connect(addr)
+            .await
+            .expect("test client should connect");
+        let mut reader = BufReader::new(&mut stream);
+        let config = TextProtocolConfig {
+            protocol_name: "POP3",
+            protocol: StarttlsProtocol::POP3,
+            greeting: GreetingStyle::None,
+            capability: None,
+            starttls_command: b"STLS\r\n",
+            success: SuccessCheck::Prefix("+OK"),
+        };
+        let capability = CapabilityConfig {
+            command: CapabilityCommand::None,
+            starttls_marker: "STLS",
+            response_style: CapabilityResponseStyle::DotTerminated {
+                first_line_prefix: None,
+                first_line_status: None,
+            },
+        };
+
+        let supported =
+            read_dot_terminated_capabilities(&mut reader, &config, &capability, None, None)
+                .await
+                .expect("capabilities should be accepted without an initial status line");
+
+        assert!(supported);
+    }
+
     #[test]
     fn hostname_command_rejects_command_injection_whitespace() {
         let err = hostname_command("EHLO {}\r\n", "good.example\r\nSTARTTLS")
