@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::CertificateAdvancedTester;
+use super::{CertificateAdvancedTester, DelegatedCredentialRole};
 use crate::utils::network::Target;
 use openssl::asn1::Asn1Time;
 use openssl::hash::MessageDigest;
@@ -10,6 +10,38 @@ use openssl::rsa::Rsa;
 use openssl::ssl::{SslAcceptor, SslMethod, SslVersion};
 use openssl::x509::{X509Builder, X509NameBuilder, extension::SubjectAlternativeName};
 use tokio::net::TcpListener;
+
+#[test]
+fn delegated_credential_transcript_ignores_non_certificate_messages() {
+    let transcript = [2, 0, 0, 0]; // an empty ServerHello handshake message
+    let analysis = super::analyze_delegated_credential_tls_transcript(
+        &transcript,
+        DelegatedCredentialRole::Server,
+    )
+    .expect("a transcript without Certificate messages should parse");
+
+    assert!(analysis.is_none());
+}
+
+#[test]
+fn delegated_credential_transcript_ignores_other_certificate_extensions() {
+    let mut transcript = vec![11, 0, 0, 13]; // Certificate handshake message
+    transcript.extend_from_slice(&[
+        0, // empty certificate request context
+        0, 0, 9, // one CertificateEntry
+        0, 0, 0, // empty certificate bytes
+        0, 4, // one extension
+        0, 43, 0, 0, // supported_versions with empty data
+    ]);
+
+    let analysis = super::analyze_delegated_credential_tls_transcript(
+        &transcript,
+        DelegatedCredentialRole::Server,
+    )
+    .expect("a certificate with unrelated extensions should parse");
+
+    assert!(analysis.is_none());
+}
 
 #[cfg_attr(coverage_nightly, coverage(off))]
 async fn spawn_local_tls_server(
