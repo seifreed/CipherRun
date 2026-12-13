@@ -42,6 +42,24 @@ fn log_listener_accept_failure(retry_delay: Duration) {
     tracing::warn!(event_name = "api.tls_listener.accept_failed", error_type = "tls_listener", retry_delay_ms = u64::try_from(retry_delay.as_millis()).unwrap_or(u64::MAX), outcome = "retrying", "TLS listener accept failed");
 }
 
+async fn accept_tcp_with_retry<F, Fut>(mut accept: F) -> (TcpStream, std::net::SocketAddr)
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = std::io::Result<(TcpStream, std::net::SocketAddr)>>,
+{
+    let mut retry_delay = ACCEPT_RETRY_INITIAL_DELAY;
+    loop {
+        match accept().await {
+            Ok(connection) => return connection,
+            Err(_) => {
+                log_listener_accept_failure(retry_delay);
+                tokio::time::sleep(retry_delay).await;
+                retry_delay = next_accept_retry_delay(retry_delay);
+            }
+        }
+    }
+}
+
 struct TlsListener {
     listener: TcpListener,
     acceptor: TlsAcceptor,
@@ -52,20 +70,8 @@ impl axum::serve::Listener for TlsListener {
     type Addr = std::net::SocketAddr;
 
     async fn accept(&mut self) -> (Self::Io, Self::Addr) {
-        let mut retry_delay = ACCEPT_RETRY_INITIAL_DELAY;
         loop {
-            let (stream, address) = match self.listener.accept().await {
-                Ok(connection) => {
-                    retry_delay = ACCEPT_RETRY_INITIAL_DELAY;
-                    connection
-                }
-                Err(_) => {
-                    log_listener_accept_failure(retry_delay);
-                    tokio::time::sleep(retry_delay).await;
-                    retry_delay = next_accept_retry_delay(retry_delay);
-                    continue;
-                }
-            };
+            let (stream, address) = accept_tcp_with_retry(|| self.listener.accept()).await;
             match self.acceptor.accept(stream).await {
                 Ok(stream) => return (stream, address),
                 Err(_) => {
@@ -148,13 +154,7 @@ fn load_api_tls_config_with_provider(
                 message: "API TLS client CA file contains no certificates".to_string(),
             });
         }
-        builder.with_client_cert_verifier(
-            rustls::server::WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider)
-                .build()
-                .map_err(|error| crate::error::TlsError::ConfigError {
-                    message: format!("Invalid API TLS client verifier: {error}"),
-                })?,
-        )
+        builder.with_client_cert_verifier(build_api_client_cert_verifier(roots, provider)?)
     } else {
         builder.with_no_client_auth()
     };
@@ -162,6 +162,17 @@ fn load_api_tls_config_with_provider(
         .with_single_cert(material.cert_chain, material.private_key)
         .map_err(|error| crate::error::TlsError::ConfigError {
             message: format!("Invalid API TLS material: {error}"),
+        })
+}
+
+fn build_api_client_cert_verifier(
+    roots: rustls::RootCertStore,
+    provider: Arc<rustls::crypto::CryptoProvider>,
+) -> Result<Arc<dyn rustls::server::danger::ClientCertVerifier>> {
+    rustls::server::WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider)
+        .build()
+        .map_err(|error| crate::error::TlsError::ConfigError {
+            message: format!("Invalid API TLS client verifier: {error}"),
         })
 }
 
@@ -434,10 +445,22 @@ impl ApiServer {
 
     /// Run the server
     pub async fn run(self) -> Result<()> {
-        self.run_with_shutdown(async {
-            log_shutdown_signal_result(crate::utils::shutdown::shutdown_signal().await);
-        })
-        .await
+        self.run_with_shutdown_signal(crate::utils::shutdown::shutdown_signal())
+            .await
+    }
+
+    async fn run_with_shutdown_signal(
+        self,
+        signal: impl Future<Output = std::io::Result<&'static str>> + Send + 'static,
+    ) -> Result<()> {
+        use tracing::instrument::WithSubscriber;
+
+        let subscriber = tracing::dispatcher::get_default(Clone::clone);
+        let shutdown = async move {
+            log_shutdown_signal_result(signal.await);
+        }
+        .with_subscriber(subscriber);
+        self.run_with_shutdown(shutdown).await
     }
 
     #[cfg_attr(coverage_nightly, inline(never))]
@@ -641,6 +664,66 @@ mod tests {
                 .to_string()
                 .contains("Failed to configure API TLS protocol versions")
         );
+    }
+
+    #[test]
+    fn api_tls_client_verifier_rejects_empty_trust_roots() {
+        let error = build_api_client_cert_verifier(
+            rustls::RootCertStore::empty(),
+            Arc::new(rustls::crypto::ring::default_provider()),
+        )
+        .expect_err("an empty trust store cannot build a client verifier");
+
+        assert!(
+            error
+                .to_string()
+                .contains("Invalid API TLS client verifier")
+        );
+    }
+
+    #[tokio::test]
+    async fn tls_listener_retries_transient_tcp_accept_errors() {
+        use tracing::instrument::WithSubscriber;
+
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test TCP listener should bind");
+        let address = listener.local_addr().unwrap();
+        let listener_ref = &listener;
+        let fail_once = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let fail_once_for_accept = Arc::clone(&fail_once);
+        let output = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_ansi(false)
+            .with_writer(TlsListenerOutput(output.clone()))
+            .finish();
+        let accept = accept_tcp_with_retry(move || {
+            let fail_once = Arc::clone(&fail_once_for_accept);
+            async move {
+                if fail_once.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                    Err(std::io::Error::other("transient accept failure"))
+                } else {
+                    listener_ref.accept().await
+                }
+            }
+        })
+        .with_subscriber(tracing::Dispatch::new(subscriber));
+
+        let (accepted, client) = tokio::join!(accept, TcpStream::connect(address));
+        let (stream, peer) = accepted;
+        let client = client.expect("client should connect after retry");
+
+        assert_eq!(peer, client.local_addr().unwrap());
+        drop(stream);
+        let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        let event: serde_json::Value = serde_json::from_str(output.trim()).unwrap();
+        assert_eq!(
+            event["fields"]["event_name"],
+            "api.tls_listener.accept_failed"
+        );
+        assert_eq!(event["fields"]["retry_delay_ms"], 100);
+        assert_eq!(event["fields"]["outcome"], "retrying");
     }
 
     #[tokio::test]
@@ -944,6 +1027,43 @@ mod tests {
             format!("127.0.0.1:{port}")
         );
         assert_eq!(listening["fields"]["transport"], "http");
+    }
+
+    #[tokio::test]
+    async fn run_with_shutdown_signal_logs_safe_signal_failure_and_stops() {
+        use tracing::instrument::WithSubscriber;
+
+        let reservation = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test port should be reserved");
+        let port = reservation.local_addr().unwrap().port();
+        drop(reservation);
+        let server = ApiServer::new(ApiConfig {
+            host: "127.0.0.1".to_string(),
+            port,
+            ..Default::default()
+        })
+        .expect("server configuration should be valid");
+        let output = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_ansi(false)
+            .with_writer(TlsListenerOutput(output.clone()))
+            .finish();
+
+        server
+            .run_with_shutdown_signal(async { Err(std::io::Error::other("private signal detail")) })
+            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .await
+            .expect("server should shut down after the signal result is logged");
+
+        let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        assert!(
+            output.contains("api_server.shutdown_signal.failed"),
+            "{output}"
+        );
+        assert!(output.contains("api_server.stopped"), "{output}");
+        assert!(!output.contains("private signal detail"));
     }
 
     #[tokio::test]
