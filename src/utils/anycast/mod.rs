@@ -29,9 +29,7 @@ pub struct AnycastScanner {
 
 impl AnycastScanner {
     fn build_resolver() -> Result<TokioResolver> {
-        build_system_resolver().map_err(|error| TlsError::ConfigError {
-            message: format!("Failed to initialize DNS resolver: {error}"),
-        })
+        build_system_resolver().map_err(anycast_resolver_config_error)
     }
 
     /// Create new anycast scanner
@@ -154,14 +152,7 @@ impl AnycastScanner {
             let lookup_started = Instant::now();
             match resolver.ipv4_lookup(&self.hostname).await {
                 Ok(lookup) => {
-                    for ipv4 in lookup
-                        .answers()
-                        .iter()
-                        .filter_map(|record| match &record.data {
-                            RData::A(ipv4) => Some(IpAddr::V4(ipv4.0)),
-                            _ => None,
-                        })
-                    {
+                    for ipv4 in lookup.answers().iter().filter_map(ipv4_from_record) {
                         ips.push(ipv4);
                     }
                 }
@@ -178,14 +169,7 @@ impl AnycastScanner {
             let lookup_started = Instant::now();
             match resolver.ipv6_lookup(&self.hostname).await {
                 Ok(lookup) => {
-                    for ipv6 in lookup
-                        .answers()
-                        .iter()
-                        .filter_map(|record| match &record.data {
-                            RData::AAAA(ipv6) => Some(IpAddr::V6(ipv6.0)),
-                            _ => None,
-                        })
-                    {
+                    for ipv6 in lookup.answers().iter().filter_map(ipv6_from_record) {
                         ips.push(ipv6);
                     }
                 }
@@ -287,6 +271,26 @@ fn validate_anycast_resolved_ips(hostname: &str, ips: &[IpAddr]) -> Result<()> {
         .map_err(|error| TlsError::Other(format!("SSRF validation failed for {hostname}: {error}")))
 }
 
+fn anycast_resolver_config_error(error: impl std::fmt::Display) -> TlsError {
+    TlsError::ConfigError {
+        message: format!("Failed to initialize DNS resolver: {error}"),
+    }
+}
+
+fn ipv4_from_record(record: &hickory_resolver::proto::rr::Record) -> Option<IpAddr> {
+    match &record.data {
+        RData::A(ipv4) => Some(IpAddr::V4(ipv4.0)),
+        _ => None,
+    }
+}
+
+fn ipv6_from_record(record: &hickory_resolver::proto::rr::Record) -> Option<IpAddr> {
+    match &record.data {
+        RData::AAAA(ipv6) => Some(IpAddr::V6(ipv6.0)),
+        _ => None,
+    }
+}
+
 /// Result of scanning a single IP
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IpScanResult {
@@ -328,7 +332,46 @@ mod tests {
     use crate::protocols::{Protocol, ProtocolTestResult};
     use std::collections::HashMap;
     use std::io::Write;
+    use std::net::{Ipv4Addr, Ipv6Addr};
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn resolver_build_failures_keep_a_safe_configuration_error() {
+        let error = anycast_resolver_config_error("resolver initialization failed");
+
+        assert!(matches!(
+            error,
+            TlsError::ConfigError { message }
+                if message == "Failed to initialize DNS resolver: resolver initialization failed"
+        ));
+    }
+
+    #[test]
+    fn address_record_extractors_ignore_the_other_address_family() {
+        use hickory_resolver::proto::rr::{Name, Record, rdata};
+
+        let ipv4 = Record::from_rdata(
+            Name::root(),
+            1,
+            RData::A(rdata::A(Ipv4Addr::new(192, 0, 2, 1))),
+        );
+        let ipv6 = Record::from_rdata(
+            Name::root(),
+            1,
+            RData::AAAA(rdata::AAAA(Ipv6Addr::LOCALHOST)),
+        );
+
+        assert_eq!(
+            ipv4_from_record(&ipv4),
+            Some(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)))
+        );
+        assert_eq!(ipv4_from_record(&ipv6), None);
+        assert_eq!(ipv6_from_record(&ipv4), None);
+        assert_eq!(
+            ipv6_from_record(&ipv6),
+            Some(IpAddr::V6(Ipv6Addr::LOCALHOST))
+        );
+    }
 
     struct CapturedLog(Arc<Mutex<Vec<u8>>>);
 
