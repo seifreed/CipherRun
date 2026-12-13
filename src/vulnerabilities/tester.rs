@@ -284,20 +284,21 @@ impl std::fmt::Display for VulnerabilitySummary {
 
         if self.total_vulnerable > 0 {
             writeln!(f, "  By Severity:")?;
-            if self.critical > 0 {
-                writeln!(f, "    Critical: {}", self.critical)?;
-            }
-            if self.high > 0 {
-                writeln!(f, "    High:     {}", self.high)?;
-            }
-            if self.medium > 0 {
-                writeln!(f, "    Medium:   {}", self.medium)?;
-            }
-            if self.low > 0 {
-                writeln!(f, "    Low:      {}", self.low)?;
-            }
-            if self.info > 0 {
-                writeln!(f, "    Info:     {}", self.info)?;
+            for (severity, count) in [
+                ("Critical", self.critical),
+                ("High", self.high),
+                ("Medium", self.medium),
+                ("Low", self.low),
+                ("Info", self.info),
+            ] {
+                if count > 0 {
+                    writeln!(
+                        f,
+                        "    {severity}:{:width$}{count}",
+                        "",
+                        width = 9 - severity.len()
+                    )?;
+                }
             }
         }
 
@@ -869,6 +870,15 @@ mod tests {
         assert!(rendered.contains("Medium"));
         assert!(rendered.contains("Low"));
         assert!(rendered.contains("Info"));
+        assert!(rendered.contains("    Critical: 1"));
+        assert!(rendered.contains("    High:     1"));
+        assert!(rendered.contains("    Medium:   1"));
+        assert!(rendered.contains("    Low:      1"));
+        assert!(rendered.contains("    Info:     1"));
+        assert!(
+            rendered
+                .contains("Review inconclusive checks before treating the scan as a clean pass.")
+        );
         assert!(rendered.contains("Some checks were skipped"));
     }
 
