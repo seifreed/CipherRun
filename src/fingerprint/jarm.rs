@@ -18,7 +18,7 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 
@@ -256,12 +256,22 @@ impl JarmFingerprinter {
             }
         };
 
+        Self::send_probe_on_stream(stream, probe, self.timeout).await
+    }
+
+    async fn send_probe_on_stream<S>(
+        mut stream: S,
+        probe: &JarmProbe,
+        timeout_duration: Duration,
+    ) -> Result<String>
+    where
+        S: AsyncRead + AsyncWrite + Unpin,
+    {
         // Build Client Hello packet
         let client_hello = probe.build();
 
         // Send Client Hello
-        let mut stream = stream;
-        if timeout(self.timeout, stream.write_all(&client_hello))
+        if timeout(timeout_duration, stream.write_all(&client_hello))
             .await
             .is_err()
         {
@@ -273,7 +283,8 @@ impl JarmFingerprinter {
         // Read the full response so fragmented ServerHello records do not get
         // misclassified as empty or truncated.
         let mut buffer = vec![0u8; 1484];
-        let n = match Self::read_complete_response(&mut stream, &mut buffer, self.timeout).await {
+        let n = match Self::read_complete_response(&mut stream, &mut buffer, timeout_duration).await
+        {
             Ok(n) => n,
             Err(_) => {
                 let _ = stream.shutdown().await;
@@ -1238,6 +1249,7 @@ mod production_coverage_tests {
     };
     use crate::error::TlsError;
     use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
     use tokio::net::TcpListener;
 
     #[test]
@@ -1331,6 +1343,102 @@ mod production_coverage_tests {
             .send_probe(address, "example.test", &probe)
             .await
             .expect("failed STARTTLS should produce an inconclusive probe");
+
+        assert_eq!(response, "|||");
+    }
+
+    #[test]
+    fn truncated_server_hello_extension_header_is_rejected() {
+        let probe = get_probes("example.test", 443)
+            .expect("JARM probes should build")
+            .remove(0);
+        let response = vec![
+            0x16, 0x03, 0x03, 0x00, 0x3a, // TLS record
+            0x02, 0x00, 0x00, 0x36, // ServerHello handshake
+            0x03, 0x03, // version
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, // random
+            0x00, // session id length
+            0x00, 0x9c, // cipher
+            0x00, // compression
+            0x00, 0x05, // extensions length exceeds remaining bytes
+            0x00, 0x10, 0x00, // truncated extension header
+        ];
+
+        let error = parse_server_hello(&response, &probe)
+            .expect_err("incomplete extension headers should fail");
+        assert!(
+            error.to_string().contains("stopped at offset"),
+            "unexpected JARM parser error: {error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn probe_write_timeout_closes_stream_and_returns_inconclusive() {
+        let probe = get_probes("example.test", 443)
+            .expect("JARM probes should build")
+            .remove(0);
+        let (stream, _peer) = duplex(1);
+
+        let result = JarmFingerprinter::send_probe_on_stream(stream, &probe, Duration::ZERO)
+            .await
+            .expect("write timeout is an inconclusive probe result");
+
+        assert_eq!(result, "|||");
+    }
+
+    #[tokio::test]
+    async fn successful_starttls_negotiation_reaches_probe_stream() {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("local SMTP listener should bind");
+        let address = listener
+            .local_addr()
+            .expect("listener address should exist");
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("probe should connect");
+            stream
+                .write_all(b"220 ready\r\n")
+                .await
+                .expect("SMTP greeting should be written");
+            let mut command = [0; 256];
+            let _ = stream
+                .read(&mut command)
+                .await
+                .expect("EHLO should be read");
+            stream
+                .write_all(b"250-localhost\r\n250-STARTTLS\r\n250 OK\r\n")
+                .await
+                .expect("SMTP capabilities should be written");
+            let _ = stream
+                .read(&mut command)
+                .await
+                .expect("STARTTLS command should be read");
+            stream
+                .write_all(b"220 Ready to start TLS\r\n")
+                .await
+                .expect("STARTTLS success should be written");
+            let _ = stream
+                .read(&mut command)
+                .await
+                .expect("JARM ClientHello should be written");
+        });
+        let probe = get_probes("example.test", address.port())
+            .expect("JARM probes should build")
+            .remove(0);
+        let fingerprinter =
+            JarmFingerprinter::with_database(Duration::from_secs(2), JarmDatabase::new())
+                .with_starttls(
+                    Some(crate::starttls::StarttlsProtocol::SMTP),
+                    Some("example.test".to_string()),
+                );
+
+        let response = fingerprinter
+            .send_probe(address, "example.test", &probe)
+            .await
+            .expect("successful STARTTLS should continue to the probe stream");
+        server.await.expect("local SMTP server should finish");
 
         assert_eq!(response, "|||");
     }
