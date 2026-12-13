@@ -172,13 +172,8 @@ impl CcsInjectionTester {
                     let mut read_buf = vec![0u8; 1024];
                     match timeout(Duration::from_secs(2), stream.read(&mut read_buf)).await {
                         Ok(Ok(n)) if n > 0 => {
-                            let bytes =
-                                read_buf
-                                    .get(..n)
-                                    .ok_or_else(|| crate::TlsError::ParseError {
-                                        message: "CCS response read length exceeded buffer"
-                                            .to_string(),
-                                    })?;
+                            // AsyncRead guarantees that n does not exceed the provided buffer.
+                            let bytes = &read_buf[..n];
                             accumulated.extend_from_slice(bytes);
                             // A single read() may return multiple concatenated TLS records.
                             // Scan all complete records; carry forward any partial tail.
@@ -188,22 +183,14 @@ impl CcsInjectionTester {
                                 .checked_add(5)
                                 .filter(|&end| end <= accumulated.len())
                             {
-                                let Some(record_header) = accumulated
-                                    .get(offset..header_end)
-                                    .and_then(|header| <&[u8; 5]>::try_from(header).ok())
-                                else {
-                                    result = Some(TestStatus::Inconclusive);
-                                    break;
-                                };
-                                let record_type = record_header[0];
-                                let record_len =
-                                    u16::from_be_bytes([record_header[3], record_header[4]])
-                                        as usize;
-
-                                let Some(record_end) = header_end.checked_add(record_len) else {
-                                    result = Some(TestStatus::Inconclusive);
-                                    break;
-                                };
+                                // The checked range is exactly five bytes, and record_len is a
+                                // u16, so these accesses and the resulting sum cannot overflow.
+                                let record_type = accumulated[offset];
+                                let record_len = u16::from_be_bytes([
+                                    accumulated[offset + 3],
+                                    accumulated[offset + 4],
+                                ]) as usize;
+                                let record_end = header_end + record_len;
                                 if record_end > accumulated.len() {
                                     // Record not yet complete — wait for more data
                                     break;
@@ -577,6 +564,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_ccs_injection_reports_handshake_failure_when_server_hello_times_out() {
+        let listener = TokioTcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut client_hello = vec![0; BUFFER_SIZE_MAX_WITH_OVERHEAD];
+            read_io::read_complete_tls_record(&mut socket, &mut client_hello)
+                .await
+                .expect("ClientHello should be read");
+            std::future::pending::<()>().await;
+        });
+
+        let result = CcsInjectionTester::new(localhost_target(addr.port()))
+            .test()
+            .await
+            .expect("a ServerHello timeout should become a test result");
+        server.abort();
+
+        assert_eq!(result.status, TestStatus::HandshakeFailed);
+        assert!(!result.vulnerable);
+    }
+
+    #[tokio::test]
     async fn test_ccs_injection_classifies_complete_alert_as_not_vulnerable() {
         let (addr, server) = ccs_response_server(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x46]).await;
         let result = CcsInjectionTester::new(localhost_target(addr.port()))
@@ -700,5 +710,44 @@ mod tests {
         assert!(result.status.is_inconclusive(), "{result:?}");
         assert!(!result.vulnerable);
         assert!(matches!(result.status, TestStatus::Inconclusive));
+    }
+
+    #[tokio::test]
+    async fn test_ccs_injection_stops_after_total_read_iteration_limit() {
+        let listener = TokioTcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            socket.set_nodelay(true).unwrap();
+            let mut buffer = vec![0; BUFFER_SIZE_MAX_WITH_OVERHEAD];
+            read_io::read_complete_tls_record(&mut socket, &mut buffer)
+                .await
+                .expect("ClientHello should be read");
+            socket
+                .write_all(&[0x16, 0x03, 0x03, 0x00, 0x04, 0x02, 0x00, 0x00, 0x00])
+                .await
+                .expect("ServerHello should be sent");
+            read_io::read_complete_tls_record(&mut socket, &mut buffer)
+                .await
+                .expect("premature CCS should be read");
+
+            for _ in 0..101 {
+                socket
+                    .write_all(&[CONTENT_TYPE_HANDSHAKE])
+                    .await
+                    .expect("partial record byte should be sent");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        });
+
+        let result = CcsInjectionTester::new(localhost_target(addr.port()))
+            .test()
+            .await
+            .expect("iteration-limited probe should return a test result");
+        server.await.unwrap();
+
+        assert_eq!(result.status, TestStatus::Inconclusive);
+        assert!(!result.vulnerable);
     }
 }
