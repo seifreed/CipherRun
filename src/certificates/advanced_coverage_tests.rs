@@ -188,3 +188,25 @@ async fn certificate_task_outcomes_and_missing_certificate_compression_are_obser
         "IP:aabbccddee"
     );
 }
+
+#[tokio::test]
+async fn cipher_selection_reports_tls_handshake_failure() {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("listener should bind");
+    let address = listener.local_addr().expect("local address should exist");
+    let server = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.expect("client should connect");
+        drop(socket);
+    });
+
+    let target = Target::with_ips("localhost".to_string(), address.port(), vec![address.ip()])
+        .expect("loopback target should be valid");
+    let error = CertificateAdvancedTester::new(target)
+        .test_cipher_selection(&["ECDHE-RSA-AES128-GCM-SHA256"])
+        .await
+        .expect_err("a peer that closes during TLS negotiation should fail");
+
+    server.await.expect("fixture server should finish");
+    assert!(error.to_string().contains("Connection failed"));
+}
