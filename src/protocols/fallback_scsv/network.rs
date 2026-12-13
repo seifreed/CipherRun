@@ -24,25 +24,10 @@ impl FallbackScsvTester<'_> {
 
         for (idx, addr) in addrs.iter().enumerate() {
             let ip_supports = self.test_scsv_on_ip(test_version, *addr).await?;
-            let outcome = if ip_supports.inconclusive {
-                "inconclusive"
-            } else if ip_supports.vulnerable {
-                "vulnerable"
-            } else if ip_supports.supported {
-                "protected"
-            } else {
-                "not_supported"
-            };
+            let outcome = scsv_ip_outcome(ip_supports);
 
-            tracing::debug!(
-                event_name = "tls_fallback_scsv.ip.completed",
-                index = idx + 1,
-                total = addrs.len(),
-                supported = ip_supports.supported,
-                inconclusive = ip_supports.inconclusive,
-                outcome,
-                "TLS_FALLBACK_SCSV test completed for address"
-            );
+            #[rustfmt::skip]
+            tracing::debug!(event_name = "tls_fallback_scsv.ip.completed", index = idx + 1, total = addrs.len(), supported = ip_supports.supported, inconclusive = ip_supports.inconclusive, outcome, "TLS_FALLBACK_SCSV test completed for address");
 
             if ip_supports.inconclusive {
                 inconclusive = true;
@@ -81,13 +66,8 @@ impl FallbackScsvTester<'_> {
 
                 let stream = self.starttls_connect(addr, Duration::from_secs(5)).await;
                 let Ok(mut stream) = stream else {
-                    tracing::debug!(
-                        event_name = "tls_fallback_scsv.reconnect.failed",
-                        error_type = "transport",
-                        protocol_version = test_version,
-                        outcome = "inconclusive",
-                        "Failed to reconnect for SCSV probe"
-                    );
+                    #[rustfmt::skip]
+                    tracing::debug!(event_name = "tls_fallback_scsv.reconnect.failed", error_type = "transport", protocol_version = test_version, outcome = "inconclusive", "Failed to reconnect for SCSV probe");
                     return Ok(ScsvSupport::inconclusive());
                 };
 
@@ -135,13 +115,8 @@ impl FallbackScsvTester<'_> {
                 }
             }
             Err(_) => {
-                tracing::debug!(
-                    event_name = "tls_fallback_scsv.connect.failed",
-                    error_type = "transport",
-                    protocol_version = test_version,
-                    outcome = "inconclusive",
-                    "Failed to connect for SCSV probe"
-                );
+                #[rustfmt::skip]
+                tracing::debug!(event_name = "tls_fallback_scsv.connect.failed", error_type = "transport", protocol_version = test_version, outcome = "inconclusive", "Failed to connect for SCSV probe");
                 Ok(ScsvSupport::inconclusive())
             }
         }
@@ -162,6 +137,20 @@ fn aggregate_scsv_support(all_support: bool, inconclusive: bool) -> ScsvSupport 
         ScsvSupport::not_supported()
     } else {
         ScsvSupport::supported()
+    }
+}
+
+fn scsv_ip_outcome(support: ScsvSupport) -> &'static str {
+    if support.inconclusive {
+        "inconclusive"
+    } else if support.not_applicable {
+        "not_applicable"
+    } else if support.vulnerable {
+        "vulnerable"
+    } else if support.supported {
+        "protected"
+    } else {
+        "not_supported"
     }
 }
 
@@ -532,6 +521,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_scsv_all_ips_reports_not_supported_for_non_alert_response() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let addr = listener.local_addr().expect("local addr should exist");
+        let server = tokio::spawn(async move {
+            for response in [
+                [0x16, 0x03, 0x03, 0x00, 0x01, 0x02].as_slice(),
+                [0x17, 0x03, 0x03, 0x00, 0x01, 0x00].as_slice(),
+            ] {
+                let (mut socket, _) = listener.accept().await.expect("accept should succeed");
+                FallbackScsvTester::read_tls_record(&mut socket)
+                    .await
+                    .expect("ClientHello should be readable")
+                    .expect("ClientHello should be complete");
+                socket
+                    .write_all(response)
+                    .await
+                    .expect("fixture response should be sent");
+            }
+        });
+        let target = crate::utils::network::Target::with_ips(
+            "example.com".to_string(),
+            addr.port(),
+            vec![addr.ip()],
+        )
+        .expect("test target should be valid");
+        let output = Output(Arc::new(Mutex::new(Vec::new())));
+
+        let result = FallbackScsvTester::new(&target)
+            .test_scsv_all_ips(0x0301)
+            .with_subscriber(tracing::Dispatch::new(test_subscriber(output.clone())))
+            .await
+            .expect("non-alert response should return a not-supported result");
+        server.await.expect("fixture task should complete");
+
+        assert!(!result.supported);
+        assert!(result.vulnerable);
+        assert!(!result.inconclusive);
+        assert!(recorded_events(&output).iter().any(|event| {
+            event["fields"]["event_name"] == "tls_fallback_scsv.ip.completed"
+                && event["fields"]["outcome"] == "vulnerable"
+        }));
+    }
+
+    #[tokio::test]
     async fn test_scsv_on_ip_empty_probe_response_is_inconclusive() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -574,6 +609,46 @@ mod tests {
             event["fields"]["event_name"] == "tls_fallback_scsv.response.empty"
                 && event["fields"]["outcome"] == "inconclusive"
         }));
+    }
+
+    #[tokio::test]
+    async fn test_scsv_on_ip_malformed_probe_record_is_inconclusive() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let addr = listener.local_addr().expect("local addr should exist");
+        let server = tokio::spawn(async move {
+            for response in [
+                [0x16, 0x03, 0x03, 0x00, 0x01, 0x02].as_slice(),
+                [0x15, 0x03, 0x03, 0x00, 0x01, 0x02].as_slice(),
+            ] {
+                let (mut socket, _) = listener.accept().await.expect("accept should succeed");
+                FallbackScsvTester::read_tls_record(&mut socket)
+                    .await
+                    .expect("ClientHello should be readable")
+                    .expect("ClientHello should be complete");
+                socket
+                    .write_all(response)
+                    .await
+                    .expect("fixture response should be sent");
+            }
+        });
+        let target = crate::utils::network::Target::with_ips(
+            "example.com".to_string(),
+            addr.port(),
+            vec![addr.ip()],
+        )
+        .expect("test target should be valid");
+
+        let result = FallbackScsvTester::new(&target)
+            .test_scsv_on_ip(0x0301, addr)
+            .await
+            .expect("malformed SCSV response should be inconclusive");
+        server.await.expect("fixture task should complete");
+
+        assert!(result.inconclusive);
+        assert!(!result.supported);
+        assert!(!result.vulnerable);
     }
 
     #[tokio::test]
@@ -659,6 +734,27 @@ mod tests {
         assert!(!result.supported);
         assert!(result.vulnerable);
         assert!(result.accepts_downgrade);
+    }
+
+    #[test]
+    fn test_scsv_ip_outcome_reports_each_state_and_invalid_fallback() {
+        assert_eq!(scsv_ip_outcome(ScsvSupport::inconclusive()), "inconclusive");
+        assert_eq!(
+            scsv_ip_outcome(ScsvSupport::not_applicable()),
+            "not_applicable"
+        );
+        assert_eq!(scsv_ip_outcome(ScsvSupport::not_supported()), "vulnerable");
+        assert_eq!(scsv_ip_outcome(ScsvSupport::supported()), "protected");
+        assert_eq!(
+            scsv_ip_outcome(ScsvSupport {
+                supported: false,
+                vulnerable: false,
+                accepts_downgrade: false,
+                inconclusive: false,
+                not_applicable: false,
+            }),
+            "not_supported"
+        );
     }
 
     #[test]
