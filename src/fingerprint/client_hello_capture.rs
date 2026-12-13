@@ -235,10 +235,7 @@ impl ClientHelloCapture {
         for chunk in
             Self::slice_range(data, cursor, cipher_suites_len, "Cipher suites")?.chunks_exact(2)
         {
-            let bytes = <[u8; 2]>::try_from(chunk).map_err(|_| TlsError::ParseError {
-                message: "Invalid cipher suite width".to_string(),
-            })?;
-            cipher_suites.push(u16::from_be_bytes(bytes));
+            cipher_suites.push(u16::from_be_bytes([chunk[0], chunk[1]]));
         }
         cursor += cipher_suites_len;
 
@@ -475,15 +472,11 @@ impl ClientHelloCapture {
 
         // Update handshake length
         let handshake_len = length::u24_len(bytes.len() - handshake_len_pos - 3, "Handshake")?;
-        if let Some(len_bytes) = bytes.get_mut(handshake_len_pos..handshake_len_pos + 3) {
-            len_bytes.copy_from_slice(&handshake_len);
-        }
+        bytes[handshake_len_pos..handshake_len_pos + 3].copy_from_slice(&handshake_len);
 
         // Update record length
         let record_len = length::u16_len(bytes.len() - record_len_pos - 2, "TLS record")?;
-        if let Some(len_bytes) = bytes.get_mut(record_len_pos..record_len_pos + 2) {
-            len_bytes.copy_from_slice(&record_len.to_be_bytes());
-        }
+        bytes[record_len_pos..record_len_pos + 2].copy_from_slice(&record_len.to_be_bytes());
 
         Ok(bytes)
     }
@@ -839,6 +832,29 @@ mod tests {
             .get_point_formats()
             .expect("point formats should parse");
         assert_eq!(formats, vec![0]);
+    }
+
+    #[test]
+    fn client_hello_round_trips_cipher_suites_and_sni() {
+        let hostname = b"example.test";
+        let mut sni_data = vec![0, (hostname.len() + 3) as u8, 0];
+        sni_data.extend_from_slice(&(hostname.len() as u16).to_be_bytes());
+        sni_data.extend_from_slice(hostname);
+        let capture = ClientHelloCapture::synthetic(
+            0x0303,
+            vec![0x1301, 0x1302],
+            vec![(EXTENSION_SERVER_NAME, sni_data)],
+        );
+
+        let encoded = capture.to_bytes().expect("ClientHello should serialize");
+        let parsed = ClientHelloCapture::parse(&encoded).expect("ClientHello should parse");
+
+        assert_eq!(parsed.cipher_suites, vec![0x1301, 0x1302]);
+        assert_eq!(parsed.extensions.len(), 1);
+        assert_eq!(
+            parsed.get_sni().expect("SNI should parse").as_deref(),
+            Some("example.test")
+        );
     }
 
     #[test]
