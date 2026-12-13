@@ -469,10 +469,8 @@ fn join_drop_monitor(monitor: JoinHandle<usize>) -> usize {
 #[cfg_attr(coverage_nightly, inline(never))]
 fn report_telemetry_shutdown(result: std::result::Result<(), impl fmt::Debug>) {
     if result.is_err() {
-        tracing::warn!(
-            event_name = "telemetry.flush.failed",
-            "Failed to flush OpenTelemetry spans during shutdown"
-        );
+        #[rustfmt::skip]
+        tracing::warn!(event_name = "telemetry.flush.failed", "Failed to flush OpenTelemetry spans during shutdown");
     }
 }
 
@@ -1841,6 +1839,12 @@ mod production_coverage_tests {
     #[cfg(feature = "otel")]
     #[test]
     fn telemetry_shutdown_failure_is_reported_without_panicking() {
-        super::report_telemetry_shutdown(Err("simulated provider shutdown failure"));
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::WARN)
+            .with_test_writer()
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            super::report_telemetry_shutdown(Err("simulated provider shutdown failure"));
+        });
     }
 }
