@@ -273,28 +273,15 @@ impl OpenSslClient {
 
         let process_started = Instant::now();
         let (output, timed_out) = if let Some(timeout) = options.timeout {
-            let child = std::cell::RefCell::new(cmd.spawn()?);
-            let stdout = take_child_pipe(child.borrow_mut().stdout.take(), "stdout")?;
-            let stderr = take_child_pipe(child.borrow_mut().stderr.take(), "stderr")?;
-            let stdout_reader = thread::spawn(move || read_pipe(stdout));
-            let stderr_reader = thread::spawn(move || read_pipe(stderr));
-            let (status, timed_out) = wait_for_openssl_child_until_timeout(
-                timeout,
-                || child.borrow_mut().try_wait(),
-                || child.borrow_mut().kill(),
-                || child.borrow_mut().wait(),
-            )?;
-
-            let stdout = join_pipe_reader(stdout_reader, "stdout")?;
-            let stderr = join_pipe_reader(stderr_reader, "stderr")?;
-            (
-                std::process::Output {
-                    status,
-                    stdout,
-                    stderr,
-                },
-                timed_out,
-            )
+            let child = cmd.spawn()?;
+            collect_child_output_with_timeout(child, timeout, |child, timeout| {
+                wait_for_openssl_child_until_timeout(
+                    timeout,
+                    || child.borrow_mut().try_wait(),
+                    || child.borrow_mut().kill(),
+                    || child.borrow_mut().wait(),
+                )
+            })?
         } else {
             (cmd.output()?, false)
         };
@@ -410,6 +397,33 @@ fn join_pipe_reader<T>(
         .join()
         .map_err(|_| crate::TlsError::Other(format!("OpenSSL {stream} reader failed")))?
         .map_err(Into::into)
+}
+
+fn collect_child_output_with_timeout(
+    child: std::process::Child,
+    timeout: Duration,
+    wait_for_child: impl FnOnce(
+        &std::cell::RefCell<std::process::Child>,
+        Duration,
+    ) -> crate::Result<(std::process::ExitStatus, bool)>,
+) -> crate::Result<(std::process::Output, bool)> {
+    let child = std::cell::RefCell::new(child);
+    let stdout = take_child_pipe(child.borrow_mut().stdout.take(), "stdout")?;
+    let stderr = take_child_pipe(child.borrow_mut().stderr.take(), "stderr")?;
+    let stdout_reader = thread::spawn(move || read_pipe(stdout));
+    let stderr_reader = thread::spawn(move || read_pipe(stderr));
+    let (status, timed_out) = wait_for_child(&child, timeout)?;
+
+    let stdout = join_pipe_reader(stdout_reader, "stdout")?;
+    let stderr = join_pipe_reader(stderr_reader, "stderr")?;
+    Ok((
+        std::process::Output {
+            status,
+            stdout,
+            stderr,
+        },
+        timed_out,
+    ))
 }
 
 fn wait_for_child_until_timeout(
@@ -579,6 +593,10 @@ fn extract_certificates(stdout: &str) -> Vec<String> {
 fn connect_authority(host: &str, port: u16) -> String {
     canonical_target(host, port)
 }
+
+#[cfg(test)]
+#[path = "openssl_client_coverage_tests.rs"]
+mod coverage_tests;
 
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
