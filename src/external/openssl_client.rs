@@ -541,9 +541,7 @@ fn parse_connection_info(stdout: &str) -> ConnectionInfo {
                 // not a real cipher, so never let it set or clobber the value.
                 if !value.is_empty() && !value.eq_ignore_ascii_case("(none)") {
                     cipher = value;
-                    if in_ssl_session {
-                        cipher_from_session = true;
-                    }
+                    cipher_from_session |= in_ssl_session;
                 }
             }
         } else if line.contains("Protocol") && line.contains(":") {
@@ -703,6 +701,13 @@ New, (NONE), Cipher is (NONE)
 
         let info = parse_connection_info(stdout);
         assert_eq!(info.cipher, "ECDHE-RSA-AES256-GCM-SHA384");
+    }
+
+    #[test]
+    fn test_parse_connection_info_ignores_none_as_first_session_cipher() {
+        let info = parse_connection_info("SSL-Session:\n    Cipher: (NONE)\n");
+
+        assert!(info.cipher.is_empty());
     }
 
     #[test]
