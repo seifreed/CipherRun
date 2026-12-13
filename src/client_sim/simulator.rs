@@ -531,6 +531,10 @@ impl ClientSimulationResult {
     }
 }
 
+#[cfg(test)]
+#[path = "simulator_coverage_tests.rs"]
+mod coverage_tests;
+
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
@@ -1154,32 +1158,6 @@ mod tests {
                 .as_deref()
                 .is_some_and(|error| { error.contains("No socket addresses") })
         );
-    }
-
-    #[tokio::test]
-    async fn simulate_popular_clients_returns_results_for_available_families() {
-        let target = Target {
-            hostname: "localhost".to_string(),
-            port: 443,
-            ip_addresses: Vec::new(),
-        };
-
-        let results = ClientSimulator::new(target)
-            .simulate_popular_clients()
-            .await
-            .expect("bundled client database should load");
-
-        assert!(
-            !results.is_empty(),
-            "the bundled database should include popular families"
-        );
-        assert!(results.iter().all(|result| !result.success));
-        assert!(results.iter().all(|result| {
-            result
-                .error
-                .as_deref()
-                .is_some_and(|error| error.contains("No socket addresses"))
-        }));
     }
 
     #[tokio::test]
