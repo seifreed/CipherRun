@@ -280,8 +280,34 @@ mod tests {
     use crate::constants::BUFFER_SIZE_DEFAULT;
     use crate::constants::{CONTENT_TYPE_HANDSHAKE, HANDSHAKE_TYPE_CLIENT_HELLO};
     use crate::vulnerabilities::test_support::{localhost_target, two_ip_localhost_target};
+    use std::io::Write;
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
     use tokio::net::TcpListener as TokioTcpListener;
+
+    #[derive(Clone)]
+    struct CapturedOutput(Arc<Mutex<Vec<u8>>>);
+
+    struct CapturedWriter(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for CapturedWriter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapturedOutput {
+        type Writer = CapturedWriter;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            CapturedWriter(self.0.clone())
+        }
+    }
 
     async fn ccs_response_server(
         response: &'static [u8],
@@ -565,6 +591,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_ccs_injection_reports_handshake_failure_when_server_hello_times_out() {
+        use tracing::instrument::WithSubscriber;
+
         let listener = TokioTcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
@@ -575,15 +603,25 @@ mod tests {
                 .expect("ClientHello should be read");
             std::future::pending::<()>().await;
         });
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(CapturedOutput(output.clone()))
+            .finish();
 
         let result = CcsInjectionTester::new(localhost_target(addr.port()))
             .test()
+            .with_subscriber(tracing::Dispatch::new(subscriber))
             .await
             .expect("a ServerHello timeout should become a test result");
         server.abort();
 
         assert_eq!(result.status, TestStatus::HandshakeFailed);
         assert!(!result.vulnerable);
+        let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        assert!(output.contains("vulnerability.ccs.server_hello.read_failed"));
+        assert!(output.contains("\"error_code\":\"timeout\""));
     }
 
     #[tokio::test]
@@ -714,6 +752,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_ccs_injection_stops_after_total_read_iteration_limit() {
+        use tracing::instrument::WithSubscriber;
+
         let listener = TokioTcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
 
@@ -740,14 +780,24 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         });
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(CapturedOutput(output.clone()))
+            .finish();
 
         let result = CcsInjectionTester::new(localhost_target(addr.port()))
             .test()
+            .with_subscriber(tracing::Dispatch::new(subscriber))
             .await
             .expect("iteration-limited probe should return a test result");
         server.await.unwrap();
 
         assert_eq!(result.status, TestStatus::Inconclusive);
         assert!(!result.vulnerable);
+        let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        assert!(output.contains("vulnerability.ccs.response.inconclusive"));
+        assert!(output.contains("read_iteration_limit"));
     }
 }
