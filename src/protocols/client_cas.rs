@@ -14,6 +14,18 @@ use tokio::time::timeout;
 
 const MAX_CLIENT_CA_HANDSHAKE_BYTES: usize = 32 * 1024;
 
+fn append_unique_client_cas(
+    cas: &mut Vec<ClientCA>,
+    seen_dns: &mut HashSet<String>,
+    request_cas: Vec<ClientCA>,
+) {
+    for ca in request_cas {
+        if seen_dns.insert(ca.distinguished_name.clone()) {
+            cas.push(ca);
+        }
+    }
+}
+
 pub struct ClientCAsTester {
     target: Target,
     sni_hostname: Option<String>,
@@ -166,11 +178,7 @@ impl ClientCAsTester {
 
             if let Some(request_cas) = cert_request {
                 requires_client_auth = true;
-                for ca in request_cas {
-                    if seen_dns.insert(ca.distinguished_name.clone()) {
-                        cas.push(ca);
-                    }
-                }
+                append_unique_client_cas(&mut cas, &mut seen_dns, request_cas);
             }
         }
 
@@ -196,11 +204,9 @@ impl ClientCAsTester {
             match timeout(read_timeout, stream.read(&mut chunk)).await {
                 Ok(Ok(0)) => break,
                 Ok(Ok(n)) => {
-                    let Some(read_bytes) = chunk.get(..n) else {
-                        return Err(crate::TlsError::ParseError {
-                            message: "TLS handshake read length exceeded buffer".to_string(),
-                        });
-                    };
+                    // `AsyncRead::read` guarantees that `n` does not exceed the
+                    // supplied buffer length.
+                    let read_bytes = &chunk[..n];
                     if response
                         .len()
                         .checked_add(read_bytes.len())
@@ -224,6 +230,36 @@ impl ClientCAsTester {
         }
 
         Ok(response)
+    }
+}
+
+#[cfg_attr(coverage_nightly, coverage(off))]
+#[cfg(test)]
+mod coverage_tests {
+    use super::*;
+
+    #[test]
+    fn client_ca_aggregation_keeps_unique_names_and_discards_duplicates() {
+        let ca = |distinguished_name: &str| ClientCA {
+            distinguished_name: distinguished_name.to_string(),
+            organization: None,
+            common_name: None,
+        };
+        let mut cas = Vec::new();
+        let mut seen_dns = HashSet::new();
+
+        append_unique_client_cas(
+            &mut cas,
+            &mut seen_dns,
+            vec![ca("first"), ca("first"), ca("second")],
+        );
+
+        assert_eq!(
+            cas.iter()
+                .map(|ca| ca.distinguished_name.as_str())
+                .collect::<Vec<_>>(),
+            ["first", "second"]
+        );
     }
 }
 
