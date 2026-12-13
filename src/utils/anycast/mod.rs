@@ -167,16 +167,8 @@ impl AnycastScanner {
                 }
                 Err(_) => {
                     // A records not found, continue
-                    debug!(
-                        event_name = "anycast.dns_lookup.failed",
-                        operation = "ipv4_lookup",
-                        duration_ms =
-                            u64::try_from(lookup_started.elapsed().as_millis()).unwrap_or(u64::MAX),
-                        error_type = "dns",
-                        error_code = "lookup_failed",
-                        outcome = "continue_with_other_family",
-                        "Anycast IPv4 lookup failed"
-                    );
+                    #[rustfmt::skip]
+                    debug!(event_name = "anycast.dns_lookup.failed", operation = "ipv4_lookup", duration_ms = u64::try_from(lookup_started.elapsed().as_millis()).unwrap_or(u64::MAX), error_type = "dns", error_code = "lookup_failed", outcome = "continue_with_other_family", "Anycast IPv4 lookup failed");
                 }
             }
         }
@@ -199,16 +191,8 @@ impl AnycastScanner {
                 }
                 Err(_) => {
                     // AAAA records not found, continue
-                    debug!(
-                        event_name = "anycast.dns_lookup.failed",
-                        operation = "ipv6_lookup",
-                        duration_ms =
-                            u64::try_from(lookup_started.elapsed().as_millis()).unwrap_or(u64::MAX),
-                        error_type = "dns",
-                        error_code = "lookup_failed",
-                        outcome = "continue_with_other_family",
-                        "Anycast IPv6 lookup failed"
-                    );
+                    #[rustfmt::skip]
+                    debug!(event_name = "anycast.dns_lookup.failed", operation = "ipv6_lookup", duration_ms = u64::try_from(lookup_started.elapsed().as_millis()).unwrap_or(u64::MAX), error_type = "dns", error_code = "lookup_failed", outcome = "continue_with_other_family", "Anycast IPv6 lookup failed");
                 }
             }
         }
@@ -739,6 +723,85 @@ mod tests {
         server.abort();
 
         assert!(addresses.is_empty());
+    }
+
+    #[tokio::test]
+    async fn resolver_logs_each_family_failure_and_continues() {
+        use hickory_resolver::config::{
+            ConnectionConfig, NameServerConfig, ResolverConfig, ResolverOpts,
+        };
+        use hickory_resolver::net::runtime::TokioRuntimeProvider;
+        use std::net::{IpAddr, Ipv4Addr};
+        use std::time::Duration;
+
+        let socket = tokio::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .expect("test DNS socket should bind");
+        let address = socket
+            .local_addr()
+            .expect("test DNS socket should have an address");
+        drop(socket);
+
+        let mut udp = ConnectionConfig::udp();
+        udp.port = address.port();
+        let config = ResolverConfig::from_parts(
+            None,
+            Vec::new(),
+            vec![NameServerConfig::new(
+                IpAddr::V4(Ipv4Addr::LOCALHOST),
+                false,
+                vec![udp],
+            )],
+        );
+        let mut options = ResolverOpts::default();
+        options.timeout = Duration::from_millis(10);
+        options.attempts = 1;
+        let resolver = TokioResolver::builder_with_config(config, TokioRuntimeProvider::default())
+            .with_options(options)
+            .build()
+            .expect("resolver with closed local nameserver should build");
+
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(CapturedLog(output.clone()))
+            .finish();
+        let scanner =
+            AnycastScanner::new("dns-failure.example.test".to_string(), 443, Args::default());
+
+        use tracing::instrument::WithSubscriber;
+        let addresses = async { scanner.resolve_all_ips_with_resolver(&resolver).await }
+            .with_subscriber(subscriber)
+            .await
+            .expect("family lookup failures should remain recoverable");
+
+        assert!(addresses.is_empty());
+        let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        let events = output
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .filter(|event| event["target"] == "cipherrun::utils::anycast")
+            .collect::<Vec<_>>();
+        assert_eq!(events.len(), 2, "{output}");
+        assert_eq!(
+            events[0]["fields"]["event_name"],
+            "anycast.dns_lookup.failed"
+        );
+        assert_eq!(events[0]["fields"]["operation"], "ipv4_lookup");
+        assert_eq!(events[0]["fields"]["outcome"], "continue_with_other_family");
+        assert_eq!(
+            events[1]["fields"]["event_name"],
+            "anycast.dns_lookup.failed"
+        );
+        assert_eq!(events[1]["fields"]["operation"], "ipv6_lookup");
+        assert_eq!(events[1]["fields"]["outcome"], "continue_with_other_family");
+        assert!(events.iter().all(|event| event["level"] == "DEBUG"));
+        assert!(
+            events
+                .iter()
+                .all(|event| { !event.to_string().contains("dns-failure.example.test") })
+        );
     }
 
     #[tokio::test]
