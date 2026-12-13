@@ -305,6 +305,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn incomplete_three_byte_header_returns_available_prefix_after_eof() {
+        let mut reader = ScriptedReader(VecDeque::from([Ok(vec![0x00, 0x04])]));
+        let mut buffer = [0; 8];
+
+        assert_eq!(
+            read_complete_sslv2_record(&mut reader, &mut buffer)
+                .await
+                .expect("an incomplete short header should return the available prefix"),
+            2
+        );
+        assert_eq!(&buffer[..2], &[0x00, 0x04]);
+    }
+
+    #[tokio::test]
     async fn oversized_record_is_rejected_before_buffer_overrun() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
