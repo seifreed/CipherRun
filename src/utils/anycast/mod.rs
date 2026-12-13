@@ -48,7 +48,18 @@ impl AnycastScanner {
         let scan_started = Instant::now();
         // 1. Resolve hostname to all IPs (A + AAAA records)
         let resolution_started = Instant::now();
-        let ip_addresses = match self.resolve_all_ips().await {
+        let resolution = self.resolve_all_ips().await;
+        self.scan_all_ips_from_resolution(resolution, scan_started, resolution_started)
+            .await
+    }
+
+    async fn scan_all_ips_from_resolution(
+        &self,
+        resolution: Result<Vec<IpAddr>>,
+        scan_started: Instant,
+        resolution_started: Instant,
+    ) -> Result<AnycastScanResults> {
+        let ip_addresses = match resolution {
             Ok(ip_addresses) => ip_addresses,
             Err(error) => {
                 log_anycast_dns_resolution_failed(
@@ -740,6 +751,18 @@ mod tests {
             .expect_err("invalid anycast hostname should fail before scanning");
 
         assert!(error.to_string().contains("Invalid anycast hostname"));
+    }
+
+    #[tokio::test]
+    async fn scan_all_ips_continues_after_a_successful_empty_resolution() {
+        let scanner = AnycastScanner::new("example.com".to_string(), 443, Args::default());
+
+        let error = scanner
+            .scan_all_ips_from_resolution(Ok(Vec::new()), Instant::now(), Instant::now())
+            .await
+            .expect_err("an empty successful DNS result must be rejected before scanning");
+
+        assert!(matches!(error, TlsError::DnsResolutionFailed { .. }));
     }
 
     #[tokio::test]
