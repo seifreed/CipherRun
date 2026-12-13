@@ -151,22 +151,15 @@ impl Drop for ApiBackgroundTasks {
 
 fn log_executor_start_result(result: Result<()>) {
     if let Err(error) = result {
-        tracing::error!(
-            event_name = "scan_executor.stopped_unexpectedly",
-            error_type = "executor",
-            error_code = error.observability_code(),
-            "Scan executor stopped unexpectedly"
-        );
+        #[rustfmt::skip]
+        tracing::error!(event_name = "scan_executor.stopped_unexpectedly", error_type = "executor", error_code = error.observability_code(), "Scan executor stopped unexpectedly");
     }
 }
 
 fn log_executor_shutdown_result(result: Result<()>) {
     if result.is_err() {
-        tracing::warn!(
-            event_name = "api_server.executor_shutdown.failed",
-            error_type = "executor",
-            "Failed to stop API scan executor"
-        );
+        #[rustfmt::skip]
+        tracing::warn!(event_name = "api_server.executor_shutdown.failed", error_type = "executor", "Failed to stop API scan executor");
     }
 }
 
@@ -1029,6 +1022,7 @@ mod tests {
                     tasks: Vec::new(),
                     stopped: false,
                 });
+                tokio::task::yield_now().await;
             });
             drop(ApiBackgroundTasks {
                 shutdown: watch::channel(false).0,
@@ -1138,6 +1132,9 @@ mod tests {
     async fn local_background_tasks_stop_and_join() {
         let state = Arc::new(AppState::new(ApiConfig::default()).unwrap());
         let tasks = state.clone().start_executor().await.unwrap();
+        tokio::task::yield_now().await;
+        tasks.shutdown.send_replace(false);
+        tokio::task::yield_now().await;
         tasks.shutdown().await.unwrap();
     }
 
