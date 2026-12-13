@@ -55,11 +55,7 @@ async fn main() -> ExitCode {
 
 async fn run_cli() -> cipherrun::Result<CommandExit> {
     // Install rustls crypto provider (required for rustls 0.23+)
-    cipherrun::utils::rustls_provider::install_default().map_err(|_| {
-        cipherrun::TlsError::Other(
-            "Failed to install rustls crypto provider (already installed?)".to_string(),
-        )
-    })?;
+    install_rustls_provider(cipherrun::utils::rustls_provider::install_default)?;
 
     let raw_arg_count = std::env::args_os().count();
 
@@ -361,10 +357,20 @@ fn apply_output_preferences(args: &Args) {
     control::set_override(color_output_enabled(args.output.color));
 }
 
+fn install_rustls_provider<E>(
+    install: impl FnOnce() -> std::result::Result<(), E>,
+) -> cipherrun::Result<()> {
+    install().map_err(|_| {
+        cipherrun::TlsError::Other(
+            "Failed to install rustls crypto provider (already installed?)".to_string(),
+        )
+    })
+}
+
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
-    use super::{color_output_enabled, run_starttls_only};
+    use super::{color_output_enabled, install_rustls_provider, run_starttls_only};
     use cipherrun::Args;
     use std::net::TcpListener;
 
@@ -374,6 +380,19 @@ mod tests {
         assert!(color_output_enabled(1));
         assert!(color_output_enabled(2));
         assert!(color_output_enabled(3));
+    }
+
+    #[test]
+    fn rustls_provider_installation_preserves_success_and_reports_failure() {
+        assert!(install_rustls_provider(|| Ok::<_, ()>(())).is_ok());
+
+        let error = install_rustls_provider(|| Err("provider already installed"))
+            .expect_err("provider installation failure should be mapped");
+        assert!(
+            error
+                .to_string()
+                .contains("Failed to install rustls crypto provider")
+        );
     }
 
     #[tokio::test]
