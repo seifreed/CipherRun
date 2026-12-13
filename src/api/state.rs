@@ -277,9 +277,9 @@ impl ApiStats {
         self.request_timestamps.push_back(now);
 
         // Clean up old entries (older than 1 hour). Guard against underflow on some platforms.
-        if let Some(one_hour_ago) = now.checked_sub(crate::constants::STATS_HOURLY_WINDOW) {
-            self.requests_last_hour.retain(|(t, _)| *t > one_hour_ago);
-        }
+        let one_hour_ago = now.checked_sub(crate::constants::STATS_HOURLY_WINDOW);
+        self.requests_last_hour
+            .retain(|(timestamp, _)| one_hour_ago.is_none_or(|cutoff| *timestamp > cutoff));
         self.prune_request_timestamps(now);
 
         // Enforce memory bounds
@@ -384,11 +384,10 @@ impl ApiStats {
         let now = Instant::now();
         stats.requests_last_hour.push_back((now, 1));
         stats.request_timestamps.push_back(now);
-        if let Some(cutoff) = now.checked_sub(crate::constants::STATS_HOURLY_WINDOW) {
-            stats
-                .requests_last_hour
-                .retain(|(timestamp, _)| *timestamp > cutoff);
-        }
+        let cutoff = now.checked_sub(crate::constants::STATS_HOURLY_WINDOW);
+        stats
+            .requests_last_hour
+            .retain(|(timestamp, _)| cutoff.is_none_or(|cutoff| *timestamp > cutoff));
         stats
             .request_timestamps
             .retain(|timestamp| now.duration_since(*timestamp).as_secs() <= 24 * 60 * 60);
@@ -1837,6 +1836,28 @@ mod coverage_tests {
             .shutdown()
             .await
             .unwrap();
+    }
+
+    #[test]
+    fn request_tracking_prunes_expired_global_and_scoped_timestamps() {
+        let expired = Instant::now() - Duration::from_secs(8 * 24 * 60 * 60);
+        let mut stats = ApiStats::default();
+        stats.requests_last_hour.push_back((expired, 1));
+        stats.request_timestamps.push_back(expired);
+
+        stats.increment_requests();
+        assert_eq!(stats.requests_last_hour.len(), 1);
+        assert_eq!(stats.request_timestamps.len(), 1);
+
+        let scoped = stats.principal_mut_for("coverage-user", None).unwrap();
+        scoped.requests_last_hour.push_back((expired, 1));
+        scoped.request_timestamps.push_back(expired);
+
+        stats.increment_requests_for_owner("coverage-user", None);
+
+        let scoped = stats.principal_mut_for("coverage-user", None).unwrap();
+        assert_eq!(scoped.requests_last_hour.len(), 1);
+        assert_eq!(scoped.request_timestamps.len(), 1);
     }
 
     #[tokio::test]
