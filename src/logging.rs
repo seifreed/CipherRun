@@ -9,7 +9,7 @@ use std::time::Duration;
 use tracing::{Event, Metadata, Subscriber};
 use tracing_appender::rolling::{RollingFileAppender, Rotation};
 use tracing_subscriber::fmt::{
-    FmtContext,
+    FmtContext, MakeWriter,
     format::{FormatEvent, FormatFields, Writer},
 };
 use tracing_subscriber::registry::LookupSpan;
@@ -30,6 +30,31 @@ fn report_subscriber_reused(requested_file_destination: bool) {
 fn report_subscriber_initialized(json: bool, file_destination_enabled: bool, drop_monitor: bool) {
     #[rustfmt::skip]
     tracing::info!(event_name = "logging.subscriber.initialized", operation = "initialize", outcome = "started", format = if json { "json" } else { "text" }, file_destination_enabled, drop_monitor_enabled = drop_monitor, "Tracing subscriber initialized");
+}
+
+type FormatLayer = Box<dyn Layer<tracing_subscriber::Registry> + Send + Sync>;
+
+fn format_layer<W>(writer: W, filter: EnvFilter, json: bool) -> FormatLayer
+where
+    W: for<'writer> MakeWriter<'writer> + Send + Sync + 'static,
+{
+    if json {
+        tracing_subscriber::fmt::layer()
+            .json()
+            .with_writer(writer)
+            .with_filter(filter.and(filter_fn(|metadata| !is_sqlx_query(metadata))))
+            .boxed()
+    } else {
+        tracing_subscriber::fmt::layer()
+            .event_format(SafeTextFormat::default())
+            .with_writer(writer)
+            .with_filter(filter.and(filter_fn(|metadata| !is_sqlx_query(metadata))))
+            .boxed()
+    }
+}
+
+fn subscriber_initialization_result<T, E>(result: std::result::Result<T, E>) -> Result<T> {
+    result.map_err(|_| TlsError::Other("Failed to set tracing subscriber".to_string()))
 }
 
 /// Replace Rust's default panic hook, which prints the caller-controlled payload.
@@ -98,61 +123,21 @@ pub fn initialize(args: &Args) -> Result<LoggingGuard> {
 
         match crate::telemetry::layer() {
             Ok((otel_layer, provider)) => {
-                let fmt_layer = if json {
-                    tracing_subscriber::fmt::layer()
-                        .json()
-                        .with_writer(writer)
-                        .with_filter(
-                            filter
-                                .clone()
-                                .and(filter_fn(|metadata| !is_sqlx_query(metadata))),
-                        )
-                        .boxed()
-                } else {
-                    tracing_subscriber::fmt::layer()
-                        .event_format(SafeTextFormat::default())
-                        .with_writer(writer)
-                        .with_filter(
-                            filter
-                                .clone()
-                                .and(filter_fn(|metadata| !is_sqlx_query(metadata))),
-                        )
-                        .boxed()
-                };
-                tracing_subscriber::registry()
-                    .with(fmt_layer)
-                    .with(otel_layer.with_filter(filter.clone()))
-                    .try_init()
-                    .map_err(|_| TlsError::Other("Failed to set tracing subscriber".to_string()))?;
+                let fmt_layer = format_layer(writer, filter.clone(), json);
+                subscriber_initialization_result(
+                    tracing_subscriber::registry()
+                        .with(fmt_layer)
+                        .with(otel_layer.with_filter(filter.clone()))
+                        .try_init(),
+                )?;
                 opentelemetry::global::set_tracer_provider(provider.clone());
                 Some(provider)
             }
             Err(error) => {
-                let fmt_layer = if json {
-                    tracing_subscriber::fmt::layer()
-                        .json()
-                        .with_writer(writer)
-                        .with_filter(
-                            filter
-                                .clone()
-                                .and(filter_fn(|metadata| !is_sqlx_query(metadata))),
-                        )
-                        .boxed()
-                } else {
-                    tracing_subscriber::fmt::layer()
-                        .event_format(SafeTextFormat::default())
-                        .with_writer(writer)
-                        .with_filter(
-                            filter
-                                .clone()
-                                .and(filter_fn(|metadata| !is_sqlx_query(metadata))),
-                        )
-                        .boxed()
-                };
-                tracing_subscriber::registry()
-                    .with(fmt_layer)
-                    .try_init()
-                    .map_err(|_| TlsError::Other("Failed to set tracing subscriber".to_string()))?;
+                let fmt_layer = format_layer(writer, filter.clone(), json);
+                subscriber_initialization_result(
+                    tracing_subscriber::registry().with(fmt_layer).try_init(),
+                )?;
                 #[rustfmt::skip]
                 tracing::warn!(event_name = "telemetry.exporter.initialization_failed", error_type = "otlp_exporter", error_code = error.observability_code(), outcome = "local_logging_only", "OpenTelemetry setup failed; continuing with local logging");
                 None
@@ -164,31 +149,10 @@ pub fn initialize(args: &Args) -> Result<LoggingGuard> {
     {
         use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
-        let fmt_layer = if json {
-            tracing_subscriber::fmt::layer()
-                .json()
-                .with_writer(writer)
-                .with_filter(
-                    filter
-                        .clone()
-                        .and(filter_fn(|metadata| !is_sqlx_query(metadata))),
-                )
-                .boxed()
-        } else {
-            tracing_subscriber::fmt::layer()
-                .event_format(SafeTextFormat::default())
-                .with_writer(writer)
-                .with_filter(
-                    filter
-                        .clone()
-                        .and(filter_fn(|metadata| !is_sqlx_query(metadata))),
-                )
-                .boxed()
-        };
-        tracing_subscriber::registry()
-            .with(fmt_layer)
-            .try_init()
-            .map_err(|_| TlsError::Other("Failed to set tracing subscriber".to_string()))?;
+        let fmt_layer = format_layer(writer, filter.clone(), json);
+        subscriber_initialization_result(
+            tracing_subscriber::registry().with(fmt_layer).try_init(),
+        )?;
     }
 
     let drop_monitor = start_drop_monitor(dropped_log_lines.clone(), json);
@@ -289,13 +253,8 @@ impl Drop for LoggingGuard {
         }
 
         #[cfg(feature = "otel")]
-        if let Some(provider) = &self.tracer_provider
-            && provider.shutdown().is_err()
-        {
-            tracing::warn!(
-                event_name = "telemetry.flush.failed",
-                "Failed to flush OpenTelemetry spans during shutdown"
-            );
+        if let Some(provider) = &self.tracer_provider {
+            report_telemetry_shutdown(provider.shutdown());
         }
 
         let already_reported = if let Some((stop, monitor)) = self.drop_monitor.take() {
@@ -420,7 +379,7 @@ fn rolling_log_file(path: &Path) -> io::Result<RollingFileAppender> {
     let name = name.to_string_lossy().into_owned();
     let directory = path
         .parent()
-        .unwrap_or_else(|| Path::new("."))
+        .unwrap_or(Path::new("."))
         .join(format!(".{name}.d"));
 
     RollingFileAppender::builder()
@@ -477,14 +436,17 @@ fn start_drop_monitor(
                 |delta| report_dropped_log_lines(delta, json),
             )
         });
-    let monitor = match monitor {
-        Ok(monitor) => monitor,
+    drop_monitor_spawn_result(monitor).map(|monitor| (stop, monitor))
+}
+
+fn drop_monitor_spawn_result<T>(result: io::Result<T>) -> Option<T> {
+    match result {
+        Ok(monitor) => Some(monitor),
         Err(_) => {
             report_drop_monitor_start_failure();
-            return None;
+            None
         }
-    };
-    Some((stop, monitor))
+    }
 }
 
 fn report_drop_monitor_start_failure() {
@@ -500,6 +462,17 @@ fn join_drop_monitor(monitor: JoinHandle<usize>) -> usize {
             tracing::warn!(event_name = "logging.drop_monitor.join_failed", operation = "shutdown", error_type = "panic", error_code = "drop_monitor_panicked", outcome = "final_count_may_repeat", "Log drop monitor failed before shutdown");
             0
         }
+    }
+}
+
+#[cfg(feature = "otel")]
+#[cfg_attr(coverage_nightly, inline(never))]
+fn report_telemetry_shutdown(result: std::result::Result<(), impl fmt::Debug>) {
+    if result.is_err() {
+        tracing::warn!(
+            event_name = "telemetry.flush.failed",
+            "Failed to flush OpenTelemetry spans during shutdown"
+        );
     }
 }
 
@@ -808,7 +781,8 @@ mod tests {
     #[test]
     fn logger_initializes_in_isolated_process_and_falls_back_on_invalid_file_path() {
         let run_child = |mode, format| {
-            std::process::Command::new(std::env::current_exe().unwrap())
+            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            command
                 .args([
                     "--exact",
                     "logging::tests::logging_initialize_child",
@@ -816,9 +790,8 @@ mod tests {
                 ])
                 .env("CIPHERRUN_INITIALIZE_CHILD", mode)
                 .env("CIPHERRUN_LOG_FORMAT", format)
-                .env("RUST_LOG", "info")
-                .output()
-                .unwrap()
+                .env("RUST_LOG", "info");
+            command.output().unwrap()
         };
 
         let initialized = run_child("json", "json");
@@ -1760,7 +1733,10 @@ mod tests {
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod production_coverage_tests {
-    use super::{destination_result_with_fallback, write_to_destinations_with_fallback};
+    use super::{
+        destination_result_with_fallback, drop_monitor_spawn_result, format_layer,
+        subscriber_initialization_result, write_to_destinations_with_fallback,
+    };
     use std::io::{self, Write};
     use std::sync::{Arc, Mutex};
 
@@ -1838,5 +1814,33 @@ mod production_coverage_tests {
 
         assert!(failure_reported);
         assert_eq!(reports, 1);
+    }
+
+    #[test]
+    fn subscriber_initialization_failure_is_mapped_to_a_stable_error() {
+        let failed: std::result::Result<(), io::Error> = Err(io::Error::other("occupied"));
+        let error = subscriber_initialization_result(failed)
+            .expect_err("failed subscriber initialization must be returned");
+        assert!(
+            matches!(error, crate::TlsError::Other(message) if message == "Failed to set tracing subscriber")
+        );
+    }
+
+    #[test]
+    fn formatter_builds_json_and_sanitized_text_layers() {
+        let filter = tracing_subscriber::EnvFilter::new("trace");
+        drop(format_layer(std::io::stderr, filter.clone(), true));
+        drop(format_layer(std::io::stderr, filter, false));
+    }
+
+    #[test]
+    fn drop_monitor_spawn_failure_degrades_to_shutdown_counter() {
+        assert!(drop_monitor_spawn_result::<()>(Err(io::Error::other("thread limit"))).is_none());
+    }
+
+    #[cfg(feature = "otel")]
+    #[test]
+    fn telemetry_shutdown_failure_is_reported_without_panicking() {
+        super::report_telemetry_shutdown(Err("simulated provider shutdown failure"));
     }
 }
