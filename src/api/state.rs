@@ -163,13 +163,14 @@ async fn run_job_retention_cleanup(
     let mut ticker = tokio::time::interval(interval);
     ticker.tick().await;
     loop {
-        tokio::select! {
+        let should_stop = tokio::select! {
             changed = shutdown.changed() => {
-                if changed.is_err() || *shutdown.borrow() {
-                    break;
-                }
+                changed.is_err() || *shutdown.borrow()
             }
-            _ = ticker.tick() => {}
+            _ = ticker.tick() => false,
+        };
+        if should_stop {
+            break;
         }
         match job_queue.prune_expired().await {
             Ok(removed) if removed > 0 => {
@@ -1905,5 +1906,21 @@ mod coverage_tests {
         assert_eq!(events[1]["fields"]["event_name"], "scan_jobs.prune_failed");
         assert_eq!(events[1]["fields"]["error_code"], "other");
         assert!(!output.contains("private queue detail"));
+    }
+
+    #[tokio::test]
+    async fn job_retention_cleanup_exits_when_shutdown_sender_is_dropped() {
+        let queue = Arc::new(RetentionQueue(std::sync::atomic::AtomicUsize::new(0)));
+        let queue_trait: Arc<dyn JobQueue> = queue.clone();
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        drop(shutdown_tx);
+
+        run_job_retention_cleanup(queue_trait, shutdown_rx, Duration::from_secs(60)).await;
+
+        assert_eq!(
+            queue.0.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "closed shutdown channels should stop cleanup before pruning"
+        );
     }
 }
