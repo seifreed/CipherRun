@@ -518,6 +518,11 @@ mod tests {
     }
 
     #[test]
+    fn signature_algorithm_matching_rejects_empty_policy_value() {
+        assert!(!signature_algorithm_matches("SHA256-RSA", ""));
+    }
+
+    #[test]
     fn test_require_valid_trust_chain_violation() {
         let policy = CertificatePolicy {
             require_valid_trust_chain: Some(true),
@@ -532,6 +537,31 @@ mod tests {
         assert_eq!(
             violations[0].rule_path,
             "certificates.require_valid_trust_chain"
+        );
+    }
+
+    #[test]
+    fn test_require_hostname_match_violation() {
+        let policy = CertificatePolicy {
+            require_hostname_match: Some(true),
+            ..base_policy()
+        };
+
+        let mut cert_result = create_test_cert_result();
+        cert_result.validation.hostname_match = false;
+
+        let violations = violations(&policy, Some(&cert_result));
+
+        assert_eq!(violations.len(), 1);
+        assert_eq!(
+            violations[0].rule_path,
+            "certificates.require_hostname_match"
+        );
+        assert!(
+            violations[0]
+                .evidence
+                .as_deref()
+                .is_some_and(|evidence| evidence.contains("example.com:443"))
         );
     }
 
