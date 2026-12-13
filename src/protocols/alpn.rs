@@ -206,17 +206,7 @@ impl AlpnTester {
         let mut connect_failures = 0;
         let mut request_failures = 0;
         for addr in addrs {
-            let client = reqwest::Client::builder()
-                .http3_prior_knowledge()
-                .danger_accept_invalid_certs(true)
-                .no_proxy()
-                .connect_timeout(Duration::from_secs(5))
-                .timeout(Duration::from_secs(10))
-                .resolve(&host, addr)
-                .build()
-                .map_err(|error| {
-                    crate::TlsError::Other(format!("HTTP/3 client setup failed: {error}"))
-                })?;
+            let client = build_http3_client(&host, addr)?;
 
             attempts += 1;
             match client.get(&url).send().await {
@@ -411,6 +401,18 @@ impl AlpnTester {
     }
 }
 
+fn build_http3_client(host: &str, address: std::net::SocketAddr) -> Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .http3_prior_knowledge()
+        .danger_accept_invalid_certs(true)
+        .no_proxy()
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(10))
+        .resolve(host, address)
+        .build()
+        .map_err(|error| crate::TlsError::Other(format!("HTTP/3 client setup failed: {error}")))
+}
+
 /// Comprehensive ALPN report
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AlpnReport {
@@ -427,6 +429,19 @@ pub struct AlpnReport {
 mod tests {
     use super::*;
     use std::net::IpAddr;
+
+    #[test]
+    fn http3_client_setup_error_is_mapped_to_a_diagnostic() {
+        let error = build_http3_client(
+            "invalid host name",
+            "127.0.0.1:443"
+                .parse()
+                .expect("socket address should parse"),
+        )
+        .expect_err("invalid DNS hostnames should fail while building the client");
+
+        assert!(error.to_string().contains("HTTP/3 client setup failed"));
+    }
 
     #[tokio::test]
     async fn http3_error_category_distinguishes_timeout_and_request_failures() {
