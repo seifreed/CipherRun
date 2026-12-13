@@ -87,11 +87,7 @@ async fn run_sqlite_migrations_manual(
     for entry in fs::read_dir(migrations_path).map_err(|e| {
         crate::TlsError::DatabaseError(format!("Failed to read migrations directory: {}", e))
     })? {
-        let path = entry
-            .map_err(|e| {
-                crate::TlsError::DatabaseError(format!("Failed to read migration entry: {}", e))
-            })?
-            .path();
+        let path = migration_entry_path(entry)?;
         if path.extension().is_some_and(|ext| ext == "sql")
             && !path
                 .file_name()
@@ -189,10 +185,18 @@ fn migration_filename(path: &Path) -> crate::Result<&str> {
         .ok_or_else(|| crate::TlsError::DatabaseError("Invalid migration filename".to_string()))
 }
 
+fn migration_entry_path(entry: std::io::Result<fs::DirEntry>) -> crate::Result<std::path::PathBuf> {
+    entry.map(|entry| entry.path()).map_err(|e| {
+        crate::TlsError::DatabaseError(format!("Failed to read migration entry: {}", e))
+    })
+}
+
 /// Revert last migration
 pub async fn revert_migration(pool: &DatabasePool) -> crate::Result<()> {
-    let migrations_path = migrations_path(pool);
+    revert_migration_from(pool, migrations_path(pool)).await
+}
 
+async fn revert_migration_from(pool: &DatabasePool, migrations_path: &Path) -> crate::Result<()> {
     match pool {
         DatabasePool::Postgres(pg_pool) => {
             let migrator = Migrator::new(migrations_path).await.map_err(|e| {
@@ -318,6 +322,10 @@ async fn revert_scan_revocation_json_sqlite(pool: &sqlx::SqlitePool) -> crate::R
 
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "migrations_coverage_tests.rs"]
+mod coverage_tests;
 
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
