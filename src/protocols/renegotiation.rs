@@ -542,6 +542,58 @@ mod tests {
         assert!(!result.inconclusive);
     }
 
+    #[tokio::test]
+    async fn test_missing_secure_extension_uses_fallback_renegotiation_probe() {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test listener should bind");
+        let addr = listener
+            .local_addr()
+            .expect("test listener should have an address");
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut socket, _) = listener
+                    .accept()
+                    .await
+                    .expect("raw renegotiation probe should connect");
+                record::read_tls_record(&mut socket)
+                    .await
+                    .expect("client hello record should be readable")
+                    .expect("client hello record should be complete");
+                socket
+                    .write_all(&test_server_hello(&[]))
+                    .await
+                    .expect("server hello without RFC 5746 extension should be sent");
+            }
+
+            let (mut socket, _) = listener
+                .accept()
+                .await
+                .expect("OpenSSL fallback probe should connect");
+            let _ = record::read_tls_record(&mut socket)
+                .await
+                .expect("fallback ClientHello record should be readable");
+            socket
+                .write_all(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28])
+                .await
+                .expect("fallback probe should receive a fatal TLS alert");
+        });
+        let target = example_com_loopback_target(addr.port());
+
+        let result = RenegotiationTester::new(&target)
+            .test()
+            .await
+            .expect("missing RFC 5746 extension should produce a classified result");
+        server
+            .await
+            .expect("loopback peer should finish all three probes");
+
+        assert!(!result.secure_extension);
+        assert!(!result.vulnerable);
+        assert!(result.inconclusive);
+        assert!(result.needs_verification);
+    }
+
     #[cfg_attr(windows, ignore = "transport error classification differs on Windows")]
     #[tokio::test]
     async fn test_renegotiation_support_transport_anomaly_is_inconclusive() {
