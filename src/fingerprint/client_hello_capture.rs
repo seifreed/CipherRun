@@ -153,11 +153,9 @@ impl ClientHelloCapture {
                 message: "ClientHello record contains trailing bytes after handshake".to_string(),
             });
         }
-        let data = data
-            .get(..handshake_end)
-            .ok_or_else(|| TlsError::ParseError {
-                message: "Handshake length exceeds available data".to_string(),
-            })?;
+        // `handshake_end` has already been checked against `record_end`, and
+        // `record_end` against `data.len()` above.
+        let data = &data[..handshake_end];
 
         // Skip handshake length (3 bytes)
         cursor += 3;
@@ -383,13 +381,8 @@ impl ClientHelloCapture {
         }
         let groups = Self::slice_range(data, 2, list_len, "Supported groups")?
             .chunks_exact(2)
-            .map(|chunk| {
-                let bytes = <[u8; 2]>::try_from(chunk).map_err(|_| TlsError::ParseError {
-                    message: "Invalid supported group width".to_string(),
-                })?;
-                Ok(u16::from_be_bytes(bytes))
-            })
-            .collect::<Result<Vec<_>>>()?;
+            .map(|chunk| u16::from_be_bytes([chunk[0], chunk[1]]))
+            .collect();
         Ok(groups)
     }
 
@@ -514,11 +507,8 @@ impl ClientHelloCapture {
         }
 
         let list_len = Self::read_u16_at(data, 0, "SNI server name list length")? as usize;
-        let list_end = 2usize
-            .checked_add(list_len)
-            .ok_or_else(|| TlsError::ParseError {
-                message: "SNI server name list length overflow".to_string(),
-            })?;
+        // The list length is a 16-bit wire value, so this cannot overflow `usize`.
+        let list_end = 2 + list_len;
         if list_end != data.len() {
             return Err(TlsError::ParseError {
                 message: "Invalid SNI server name list length".to_string(),
@@ -540,11 +530,9 @@ impl ClientHelloCapture {
         let name_len = Self::read_u16_at(data, cursor, "SNI name length")? as usize;
         cursor += 2;
 
-        let name_end = cursor
-            .checked_add(name_len)
-            .ok_or_else(|| TlsError::ParseError {
-                message: "SNI name length overflow".to_string(),
-            })?;
+        // The name length is a 16-bit wire value and `cursor` is bounded by the
+        // extension length, so this cannot overflow `usize`.
+        let name_end = cursor + name_len;
         if name_end > list_end {
             return Err(TlsError::ParseError {
                 message: "SNI name length exceeds extension data".to_string(),
