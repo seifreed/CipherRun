@@ -320,6 +320,29 @@ mod tests {
         assert!(result.cas.is_empty());
     }
 
+    #[tokio::test]
+    async fn test_starttls_connection_failure_is_inconclusive() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test listener should bind");
+        let addr = listener
+            .local_addr()
+            .expect("test listener address should exist");
+        drop(listener);
+
+        let target = Target::with_ips("example.test".to_string(), addr.port(), vec![addr.ip()])
+            .expect("test target should be valid");
+        let result = ClientCAsTester::new(target)
+            .with_starttls(Some(crate::starttls::StarttlsProtocol::SMTP), None)
+            .enumerate_client_cas()
+            .await
+            .expect("a STARTTLS connection failure should be inconclusive");
+
+        assert!(result.inconclusive);
+        assert!(!result.requires_client_auth);
+        assert!(result.cas.is_empty());
+    }
+
     fn build_certificate_request(dn: &[u8]) -> Vec<u8> {
         let mut body = Vec::new();
         body.push(0);
