@@ -11,7 +11,7 @@ use crate::security::input_validation::{looks_like_obfuscated_ip, validate_resol
 use hickory_resolver::TokioResolver;
 use hickory_resolver::config::{ConnectionConfig, NameServerConfig, ResolverConfig};
 use hickory_resolver::net::runtime::TokioRuntimeProvider;
-use hickory_resolver::proto::rr::RData;
+use hickory_resolver::proto::rr::{RData, Record};
 use std::net::{IpAddr, SocketAddr};
 use std::str::FromStr;
 use std::time::Duration;
@@ -126,9 +126,7 @@ impl CustomResolver {
 
         TokioResolver::builder_with_config(config, TokioRuntimeProvider::default())
             .build()
-            .map_err(|error| crate::TlsError::ConfigError {
-                message: format!("Failed to initialize custom DNS resolver: {error}"),
-            })
+            .map_err(map_resolver_initialization_error)
     }
 
     /// Resolve a hostname to IP addresses using custom resolvers
@@ -171,22 +169,7 @@ impl CustomResolver {
                 ),
             })?;
 
-        let mut all_ips: Vec<IpAddr> = response.iter().collect();
-        all_ips.sort();
-        all_ips.dedup();
-
-        if all_ips.is_empty() {
-            return Err(crate::TlsError::InvalidHandshake {
-                details: format!(
-                    "Failed to resolve hostname '{}' with custom resolvers",
-                    hostname
-                ),
-            });
-        }
-
-        validate_custom_resolved_ips(hostname, &all_ips)?;
-
-        Ok(all_ips)
+        normalize_custom_resolved_ips(hostname, response.iter().collect())
     }
 
     /// Resolve MX records for a domain using the configured resolvers.
@@ -209,27 +192,7 @@ impl CustomResolver {
                 ),
             })?;
 
-        let mut records = Vec::new();
-        for record in response.answers() {
-            if let RData::MX(mx) = &record.data
-                && let Some(hostname) = normalize_mx_hostname(&mx.exchange.to_utf8())?
-            {
-                records.push((mx.preference, hostname));
-            }
-        }
-        records.sort_by_key(|(priority, hostname)| (*priority, hostname.clone()));
-        records.dedup();
-
-        if records.is_empty() {
-            return Err(crate::TlsError::InvalidHandshake {
-                details: format!(
-                    "No MX records found for '{}' with custom resolvers",
-                    hostname
-                ),
-            });
-        }
-
-        Ok(records)
+        collect_mx_records(response.answers(), hostname)
     }
 
     /// Get the list of configured resolvers
@@ -245,19 +208,7 @@ impl CustomResolver {
         let mut results = Vec::new();
 
         for resolver in &self.resolvers {
-            // Try to connect to the resolver via TCP with a short timeout
-            let validation_timeout = Duration::from_secs(2);
-            let is_responsive = match tokio::time::timeout(
-                validation_timeout,
-                TcpStream::connect(resolver),
-            )
-            .await
-            {
-                Ok(Ok(_)) => true,   // Connection successful
-                Ok(Err(_)) => false, // Connection failed
-                Err(_) => false,     // Timeout
-            };
-
+            let is_responsive = resolver_is_responsive(*resolver, Duration::from_secs(2)).await;
             results.push((*resolver, is_responsive));
         }
 
@@ -278,6 +229,60 @@ impl CustomResolver {
     pub fn delay(&self) -> Duration {
         self.query_timeout
     }
+}
+
+fn map_resolver_initialization_error(error: impl std::fmt::Display) -> crate::TlsError {
+    crate::TlsError::ConfigError {
+        message: format!("Failed to initialize custom DNS resolver: {error}"),
+    }
+}
+
+fn normalize_custom_resolved_ips(hostname: &str, mut all_ips: Vec<IpAddr>) -> Result<Vec<IpAddr>> {
+    all_ips.sort();
+    all_ips.dedup();
+
+    if all_ips.is_empty() {
+        return Err(crate::TlsError::InvalidHandshake {
+            details: format!(
+                "Failed to resolve hostname '{}' with custom resolvers",
+                hostname
+            ),
+        });
+    }
+
+    validate_custom_resolved_ips(hostname, &all_ips)?;
+    Ok(all_ips)
+}
+
+fn collect_mx_records(answers: &[Record], hostname: &str) -> Result<Vec<(u16, String)>> {
+    let mut records = Vec::new();
+    for record in answers {
+        if let RData::MX(mx) = &record.data
+            && let Some(hostname) = normalize_mx_hostname(&mx.exchange.to_utf8())?
+        {
+            records.push((mx.preference, hostname));
+        }
+    }
+    records.sort_by_key(|(priority, hostname)| (*priority, hostname.clone()));
+    records.dedup();
+
+    if records.is_empty() {
+        return Err(crate::TlsError::InvalidHandshake {
+            details: format!(
+                "No MX records found for '{}' with custom resolvers",
+                hostname
+            ),
+        });
+    }
+
+    Ok(records)
+}
+
+async fn resolver_is_responsive(resolver: SocketAddr, timeout: Duration) -> bool {
+    matches!(
+        tokio::time::timeout(timeout, TcpStream::connect(resolver)).await,
+        Ok(Ok(_))
+    )
 }
 
 fn normalize_mx_hostname(hostname: &str) -> Result<Option<String>> {
@@ -324,6 +329,80 @@ fn validate_custom_resolved_ips(hostname: &str, ips: &[IpAddr]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hickory_resolver::proto::rr::{Name, rdata::MX};
+
+    fn mx_record(preference: u16, exchange: &str) -> Record {
+        Record::from_rdata(
+            Name::from_ascii("example.test").expect("owner name should be valid"),
+            60,
+            RData::MX(MX::new(
+                preference,
+                Name::from_ascii(exchange).expect("MX exchange should be valid"),
+            )),
+        )
+    }
+
+    #[test]
+    fn resolver_initialization_errors_keep_actionable_context() {
+        let error = map_resolver_initialization_error("resolver build failed");
+
+        assert!(matches!(
+            error,
+            crate::TlsError::ConfigError { message }
+                if message == "Failed to initialize custom DNS resolver: resolver build failed"
+        ));
+    }
+
+    #[test]
+    fn mx_answers_are_normalized_sorted_deduplicated_and_null_mx_is_ignored() {
+        let answers = [
+            Record::from_rdata(
+                Name::from_ascii("example.test").expect("owner name should be valid"),
+                60,
+                RData::A("192.0.2.1".parse().expect("IPv4 address should be valid")),
+            ),
+            mx_record(20, "mx-b.example.test."),
+            mx_record(10, "MX-A.EXAMPLE.TEST."),
+            mx_record(10, "MX-A.EXAMPLE.TEST."),
+            mx_record(0, "."),
+        ];
+
+        let records =
+            collect_mx_records(&answers, "example.test").expect("valid MX records should parse");
+
+        assert_eq!(
+            records,
+            vec![
+                (10, "MX-A.EXAMPLE.TEST".to_string()),
+                (20, "mx-b.example.test".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn mx_answers_without_usable_mx_records_return_a_diagnostic_error() {
+        let answers = [mx_record(0, ".")];
+
+        let error = collect_mx_records(&answers, "example.test")
+            .expect_err("null MX means that no mail exchanger is published");
+
+        assert!(error.to_string().contains("No MX records found"));
+    }
+
+    #[test]
+    fn empty_custom_resolution_returns_a_diagnostic_error() {
+        let error = normalize_custom_resolved_ips("example.test", Vec::new())
+            .expect_err("empty resolver answers should fail");
+
+        assert!(error.to_string().contains("Failed to resolve hostname"));
+    }
+
+    #[tokio::test]
+    async fn resolver_validation_marks_an_expired_timeout_as_unresponsive() {
+        let address = SocketAddr::from(([127, 0, 0, 1], 9));
+
+        assert!(!resolver_is_responsive(address, Duration::ZERO).await);
+    }
 
     #[tokio::test]
     async fn resolver_validation_reports_reachable_and_refused_addresses() {
