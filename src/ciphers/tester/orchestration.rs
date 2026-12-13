@@ -32,11 +32,8 @@ impl CipherTester {
 
     fn log_recovered_network_errors(enetdown_count: usize) {
         if enetdown_count > 0 {
-            tracing::info!(
-                event_name = "cipher_test.network_errors_recovered",
-                recovered_errors = enetdown_count,
-                "Recovered network errors with adaptive backoff"
-            );
+            #[rustfmt::skip]
+            tracing::info!(event_name = "cipher_test.network_errors_recovered", recovered_errors = enetdown_count, "Recovered network errors with adaptive backoff");
         }
     }
 
@@ -171,11 +168,8 @@ impl CipherTester {
             ))),
             Some(_) => None, // connection_pool_size is 0
             None => {
-                tracing::warn!(
-                    event_name = "cipher_test.connection_pool.disabled",
-                    reason = "no_socket_addresses",
-                    "Connection pool disabled"
-                );
+                #[rustfmt::skip]
+                tracing::warn!(event_name = "cipher_test.connection_pool.disabled", reason = "no_socket_addresses", "Connection pool disabled");
                 None
             }
         };
@@ -264,11 +258,8 @@ impl CipherTester {
                         retry_queue.push(cipher);
                     } else {
                         batch_other_errors += 1;
-                        tracing::debug!(
-                            event_name = "cipher_test.failed",
-                            error_type = "handshake",
-                            "Cipher test failed"
-                        );
+                        #[rustfmt::skip]
+                        tracing::debug!(event_name = "cipher_test.failed", error_type = "handshake", "Cipher test failed");
                     }
                 }
             }
@@ -412,6 +403,10 @@ fn average_handshake_time(handshake_times: &[u64]) -> Option<u64> {
             / count,
     )
 }
+
+#[cfg(test)]
+#[path = "orchestration_coverage_tests.rs"]
+mod coverage_tests;
 
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
@@ -838,39 +833,10 @@ mod tests {
     }
 
     #[test]
-    fn prepare_cipher_batch_disables_pool_when_target_has_no_addresses() {
-        let tester = CipherTester::new(Target {
-            hostname: "example.test".to_string(),
-            port: 443,
-            ip_addresses: Vec::new(),
-        });
-
-        let (ciphers, concurrency, pool) = tester
-            .prepare_cipher_batch(Protocol::TLS12)
-            .expect("cipher metadata should load without target addresses");
-
-        assert!(!ciphers.is_empty());
-        assert!(concurrency > 0);
-        assert!(pool.is_none());
-    }
-
-    #[test]
     fn cipher_hexcode_validation_distinguishes_tls_wide_and_invalid_values() {
         assert!(CipherTester::cipher_hexcode_is_offerable("c02f").unwrap());
         assert!(!CipherTester::cipher_hexcode_is_offerable("060040").unwrap());
         assert!(CipherTester::cipher_hexcode_is_offerable("not-hex").is_err());
-    }
-
-    #[test]
-    fn recovered_network_errors_emit_an_info_event() {
-        let subscriber = tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::INFO)
-            .with_writer(std::io::sink)
-            .finish();
-
-        tracing::subscriber::with_default(subscriber, || {
-            CipherTester::log_recovered_network_errors(2);
-        });
     }
 
     #[tokio::test]
@@ -892,42 +858,6 @@ mod tests {
         assert!(summary.server_preference.is_empty());
         assert!(summary.preferred_cipher.is_none());
         assert!(summary.avg_handshake_time_ms.is_none());
-    }
-
-    #[test]
-    fn process_batch_errors_separates_success_network_and_other_failures() {
-        let ciphers = [
-            tls12_cipher("002F", "AES128-CBC", 128),
-            tls12_cipher("0035", "AES256-CBC", 256),
-            tls12_cipher("009C", "AES128-GCM", 128),
-        ];
-        let batch = vec![
-            (ciphers[0].clone(), Ok((true, Some(12)))),
-            (
-                ciphers[1].clone(),
-                Err(crate::TlsError::Other("network is down".to_string())),
-            ),
-            (
-                ciphers[2].clone(),
-                Err(crate::TlsError::Other("handshake rejected".to_string())),
-            ),
-        ];
-        let mut results = Vec::new();
-        let mut retry_queue = Vec::new();
-
-        let (network_errors, other_errors) = CipherTester::process_batch_errors(
-            batch,
-            Protocol::TLS12,
-            &mut results,
-            &mut retry_queue,
-        );
-
-        assert_eq!((network_errors, other_errors), (1, 1));
-        assert_eq!(results.len(), 1);
-        assert!(results[0].supported);
-        assert_eq!(results[0].handshake_time_ms, Some(12));
-        assert_eq!(retry_queue.len(), 1);
-        assert_eq!(retry_queue[0].hexcode, ciphers[1].hexcode);
     }
 
     #[tokio::test]
