@@ -642,4 +642,111 @@ mod tests {
             }
         }
     }
+
+    #[tokio::test]
+    async fn status_code_greeting_rejects_codes_outside_the_allowed_set() {
+        let config = TextProtocolConfig {
+            protocol_name: "NNTP",
+            protocol: StarttlsProtocol::NNTP,
+            greeting: GreetingStyle::StatusCodes(&[200, 201]),
+            capability: None,
+            starttls_command: b"STARTTLS\r\n",
+            success: SuccessCheck::StatusCode(382),
+        };
+
+        let err = negotiate_response(&config, b"502 unavailable\r\n")
+            .await
+            .expect_err("unlisted greeting status should fail");
+
+        assert!(err.to_string().contains("expected one of"));
+    }
+
+    #[tokio::test]
+    async fn capability_modes_reject_errors_and_unterminated_responses() {
+        let tagged_config = TextProtocolConfig {
+            protocol_name: "IMAP",
+            protocol: StarttlsProtocol::IMAP,
+            greeting: GreetingStyle::Prefix("* OK"),
+            capability: Some(CapabilityConfig {
+                command: CapabilityCommand::Static(b"a001 CAPABILITY\r\n"),
+                starttls_marker: "STARTTLS",
+                response_style: CapabilityResponseStyle::UntilTagged {
+                    ok_prefix: "a001 OK",
+                    error_prefixes: &["a001 BAD", "a001 NO"],
+                },
+            }),
+            starttls_command: b"a002 STARTTLS\r\n",
+            success: SuccessCheck::Prefix("a002 OK"),
+        };
+        let tagged_error = negotiate_response(&tagged_config, b"* OK ready\r\na001 NO denied\r\n")
+            .await
+            .expect_err("tagged server rejection should fail");
+        assert!(
+            tagged_error
+                .to_string()
+                .contains("Capability command failed")
+        );
+
+        let dot_config = TextProtocolConfig {
+            protocol_name: "POP3",
+            protocol: StarttlsProtocol::POP3,
+            greeting: GreetingStyle::Prefix("+OK"),
+            capability: Some(CapabilityConfig {
+                command: CapabilityCommand::Static(b"CAPA\r\n"),
+                starttls_marker: "STLS",
+                response_style: CapabilityResponseStyle::DotTerminated {
+                    first_line_prefix: None,
+                    first_line_status: Some(200),
+                },
+            }),
+            starttls_command: b"STLS\r\n",
+            success: SuccessCheck::Prefix("+OK"),
+        };
+        let dot_error = negotiate_response(&dot_config, b"+OK ready\r\n550 rejected\r\n")
+            .await
+            .expect_err("unexpected capability status should fail");
+        assert!(dot_error.to_string().contains("Capability response failed"));
+
+        let multiline_config = TextProtocolConfig {
+            protocol_name: "SMTP",
+            protocol: StarttlsProtocol::SMTP,
+            greeting: GreetingStyle::None,
+            capability: Some(CapabilityConfig {
+                command: CapabilityCommand::None,
+                starttls_marker: "STARTTLS",
+                response_style: CapabilityResponseStyle::MultiLineStatus { code: 250 },
+            }),
+            starttls_command: b"STARTTLS\r\n",
+            success: SuccessCheck::StatusCode(220),
+        };
+        let mut multiline = Vec::new();
+        for _ in 0..=MAX_CAPABILITY_LINES {
+            multiline.extend_from_slice(b"250-OTHER\r\n");
+        }
+        let multiline_error = negotiate_response(&multiline_config, &multiline)
+            .await
+            .expect_err("unterminated multiline capabilities should fail");
+        assert!(multiline_error.to_string().contains("exceeded"));
+
+        let until_prefix_config = TextProtocolConfig {
+            protocol_name: "SIEVE",
+            protocol: StarttlsProtocol::SIEVE,
+            greeting: GreetingStyle::None,
+            capability: Some(CapabilityConfig {
+                command: CapabilityCommand::None,
+                starttls_marker: "STARTTLS",
+                response_style: CapabilityResponseStyle::UntilPrefix("READY"),
+            }),
+            starttls_command: b"STARTTLS\r\n",
+            success: SuccessCheck::StatusCode(220),
+        };
+        let mut until_prefix = Vec::new();
+        for _ in 0..=MAX_CAPABILITY_LINES {
+            until_prefix.extend_from_slice(b"CAPABILITY IMAP4rev1\r\n");
+        }
+        let until_prefix_error = negotiate_response(&until_prefix_config, &until_prefix)
+            .await
+            .expect_err("unterminated prefix capabilities should fail");
+        assert!(until_prefix_error.to_string().contains("exceeded"));
+    }
 }
