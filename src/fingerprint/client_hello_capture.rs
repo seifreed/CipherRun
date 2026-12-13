@@ -261,61 +261,7 @@ impl ClientHelloCapture {
                 .to_vec();
         cursor += compression_methods_len;
 
-        // Extensions
-        let mut extensions = Vec::new();
-
-        if cursor < data.len() {
-            // Extensions length
-            if data.len() < cursor + 2 {
-                return Err(TlsError::ParseError {
-                    message: "Data too short for extensions length".to_string(),
-                });
-            }
-
-            let extensions_len = Self::read_u16_at(data, cursor, "Extensions length")? as usize;
-            cursor += 2;
-
-            let extensions_end = cursor + extensions_len;
-            if data.len() < extensions_end {
-                return Err(TlsError::ParseError {
-                    message: "Data too short for extensions".to_string(),
-                });
-            }
-            if extensions_end != data.len() {
-                return Err(TlsError::ParseError {
-                    message: "ClientHello extension block contains trailing bytes".to_string(),
-                });
-            }
-
-            while cursor < extensions_end {
-                if cursor + 4 > extensions_end {
-                    return Err(TlsError::ParseError {
-                        message: "Data too short for extension header".to_string(),
-                    });
-                }
-
-                let extension_type = Self::read_u16_at(data, cursor, "Extension type")?;
-                cursor += 2;
-
-                let extension_len = Self::read_u16_at(data, cursor, "Extension length")? as usize;
-                cursor += 2;
-
-                if cursor + extension_len > extensions_end {
-                    return Err(TlsError::ParseError {
-                        message: "Data too short for extension data".to_string(),
-                    });
-                }
-
-                let extension_data =
-                    Self::slice_range(data, cursor, extension_len, "Extension data")?.to_vec();
-                cursor += extension_len;
-
-                extensions.push(Extension {
-                    extension_type,
-                    data: extension_data,
-                });
-            }
-        }
+        let extensions = Self::parse_extensions(data, cursor)?;
 
         Ok(Self {
             version,
@@ -325,6 +271,65 @@ impl ClientHelloCapture {
             compression_methods,
             extensions,
         })
+    }
+
+    fn parse_extensions(data: &[u8], mut cursor: usize) -> Result<Vec<Extension>> {
+        let mut extensions = Vec::new();
+        if cursor == data.len() {
+            return Ok(extensions);
+        }
+
+        if data.len() < cursor + 2 {
+            return Err(TlsError::ParseError {
+                message: "Data too short for extensions length".to_string(),
+            });
+        }
+
+        let extensions_len = Self::read_u16_at(data, cursor, "Extensions length")? as usize;
+        cursor += 2;
+
+        let extensions_end = cursor + extensions_len;
+        if data.len() < extensions_end {
+            return Err(TlsError::ParseError {
+                message: "Data too short for extensions".to_string(),
+            });
+        }
+        if extensions_end != data.len() {
+            return Err(TlsError::ParseError {
+                message: "ClientHello extension block contains trailing bytes".to_string(),
+            });
+        }
+
+        while cursor < extensions_end {
+            if cursor + 4 > extensions_end {
+                return Err(TlsError::ParseError {
+                    message: "Data too short for extension header".to_string(),
+                });
+            }
+
+            let extension_type = Self::read_u16_at(data, cursor, "Extension type")?;
+            cursor += 2;
+
+            let extension_len = Self::read_u16_at(data, cursor, "Extension length")? as usize;
+            cursor += 2;
+
+            if cursor + extension_len > extensions_end {
+                return Err(TlsError::ParseError {
+                    message: "Data too short for extension data".to_string(),
+                });
+            }
+
+            let extension_data =
+                Self::slice_range(data, cursor, extension_len, "Extension data")?.to_vec();
+            cursor += extension_len;
+
+            extensions.push(Extension {
+                extension_type,
+                data: extension_data,
+            });
+        }
+
+        Ok(extensions)
     }
 
     /// Create a synthetic ClientHello for testing
