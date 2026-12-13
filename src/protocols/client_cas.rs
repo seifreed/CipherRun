@@ -443,7 +443,9 @@ mod tests {
                 .expect("TLS ClientHello should be received");
             assert!(read > 0, "client should send a TLS ClientHello");
 
-            let request = build_certificate_request(&build_dn("Example CA", "Example Org"));
+            let mut distinguished_names = build_dn("Example CA", "Example Org");
+            distinguished_names.extend_from_slice(&build_dn("Example CA", "Example Org"));
+            let request = build_certificate_request(&distinguished_names);
             let mut record = vec![0x16, 0x03, 0x03];
             record.extend_from_slice(&(request.len() as u16).to_be_bytes());
             record.extend_from_slice(&request);
@@ -467,6 +469,52 @@ mod tests {
         assert_eq!(result.cas.len(), 1);
         assert_eq!(result.cas[0].common_name.as_deref(), Some("Example CA"));
         assert_eq!(result.cas[0].organization.as_deref(), Some("Example Org"));
+    }
+
+    #[tokio::test]
+    async fn test_oversized_sni_makes_client_ca_probe_inconclusive() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test listener should bind");
+        let addr = listener
+            .local_addr()
+            .expect("test listener address should exist");
+        let server = tokio::spawn(async move {
+            let _ = listener.accept().await;
+        });
+        let target = Target::with_ips("example.test".to_string(), addr.port(), vec![addr.ip()])
+            .expect("test target should be valid");
+
+        let result = ClientCAsTester::new(target)
+            .with_sni(Some("x".repeat(usize::from(u16::MAX) + 1)))
+            .enumerate_client_cas()
+            .await
+            .expect("an unencodable SNI hostname should not fail enumeration");
+        server.await.expect("mock listener task should finish");
+
+        assert!(result.inconclusive);
+        assert!(!result.requires_client_auth);
+        assert!(result.cas.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_client_ca_handshake_reader_stops_on_timeout() {
+        let tester = ClientCAsTester::new(
+            Target::with_ips(
+                "example.test".to_string(),
+                443,
+                vec!["127.0.0.1".parse().expect("valid IP")],
+            )
+            .expect("test target should be valid"),
+        );
+        let (_writer, mut reader) = tokio::io::duplex(1);
+
+        let response = tester
+            .read_tls_handshake_bytes(&mut reader, Duration::from_millis(10))
+            .await
+            .expect("a read timeout should end the response collection cleanly");
+
+        assert!(response.is_empty());
     }
 
     fn build_certificate_request(dn: &[u8]) -> Vec<u8> {
