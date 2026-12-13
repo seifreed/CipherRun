@@ -352,26 +352,23 @@ impl ClientSimulator {
                 };
                 format!("RSA {}", key_size)
             } else if key_algo == &x509_parser::oid_registry::OID_KEY_TYPE_EC_PUBLIC_KEY {
-                // ECDSA key — determine curve from parsed key
-                let curve_name = match cert.public_key().parsed() {
-                    // x509-parser's key_size() returns 8 * bytes-per-coordinate,
-                    // rounding odd-bit curves up to a byte boundary: P-521 has
-                    // 66-byte coordinates and so reports 528, not 521. Match the
-                    // byte-rounded values (P-256/P-384 happen to be exact).
-                    Ok(x509_parser::public_key::PublicKey::EC(ec)) => match ec.key_size() {
-                        256 => "P-256",
-                        384 => "P-384",
-                        528 => "P-521",
-                        other => {
-                            tracing::debug!(
-                                event_name = "certificate.public_key.ec_size.unknown",
-                                key_size_bits = other,
-                                "Unrecognized EC public key size"
-                            );
-                            "unknown curve"
-                        }
-                    },
-                    _ => "unknown curve",
+                // EC public-key parsing is infallible for this algorithm OID:
+                // x509-parser wraps the bit-string bytes as an ECPoint directly.
+                // Use that same point parser to classify supported coordinate sizes.
+                let key_size = x509_parser::public_key::ECPoint::from(
+                    cert.public_key().subject_public_key.data.as_ref(),
+                )
+                .key_size();
+                let curve_name = match key_size {
+                    // The parser reports byte-rounded sizes, so P-521 is 528 bits.
+                    256 => "P-256",
+                    384 => "P-384",
+                    528 => "P-521",
+                    other => {
+                        #[rustfmt::skip]
+                        tracing::debug!(event_name = "certificate.public_key.ec_size.unknown", key_size_bits = other, "Unrecognized EC public key size");
+                        "unknown curve"
+                    }
                 };
                 format!("ECDSA {}", curve_name)
             } else {
@@ -492,12 +489,23 @@ impl ClientSimulator {
         let db = client_db()?;
         let mut results = Vec::new();
         for family in POPULAR_CLIENT_FAMILIES {
-            if let Some(client) = db.latest_by_family(family) {
-                results.push(self.simulate_client(client).await);
-            }
+            results.extend(
+                self.simulate_optional_client(db.latest_by_family(family))
+                    .await,
+            );
         }
 
         Ok(results)
+    }
+
+    async fn simulate_optional_client(
+        &self,
+        client: Option<&ClientProfile>,
+    ) -> Option<ClientSimulationResult> {
+        match client {
+            Some(client) => Some(self.simulate_client(client).await),
+            None => None,
+        }
     }
 }
 
