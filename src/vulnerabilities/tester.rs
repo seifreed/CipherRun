@@ -829,6 +829,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_requested_dispatches_broad_full_and_fast_scans() {
+        let full_scanner = VulnerabilityScanner::new(inactive_target());
+        let full_results = full_scanner
+            .test_requested()
+            .await
+            .expect("broad full dispatch should return all planned outcomes");
+        assert_eq!(full_results.len(), FULL_SCAN_TEST_COUNT);
+
+        let mut fast_scanner = VulnerabilityScanner::new(inactive_target());
+        fast_scanner.fast_mode = true;
+        let fast_results = fast_scanner
+            .test_requested()
+            .await
+            .expect("broad fast dispatch should return all planned outcomes");
+        assert_eq!(fast_results.len(), FAST_SCAN_TEST_COUNT);
+    }
+
+    #[tokio::test]
     async fn test_cache_ciphers_skips_quic_only() {
         let scanner = VulnerabilityScanner::new(example_target());
         let cache = scanner
