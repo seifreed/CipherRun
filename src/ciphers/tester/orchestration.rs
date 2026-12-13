@@ -51,20 +51,15 @@ impl CipherTester {
         let max_enetdown_retries = 3;
         let mut retry_round = 0;
 
-        while !cipher_queue.is_empty() || !retry_queue.is_empty() {
-            if cipher_queue.is_empty()
-                && !retry_queue.is_empty()
-                && !Self::prepare_retry_round(
-                    &mut cipher_queue,
-                    &mut retry_queue,
-                    &mut retry_round,
-                    max_enetdown_retries,
-                )
-                .await
-            {
-                break;
-            }
-
+        while (!cipher_queue.is_empty() || !retry_queue.is_empty())
+            && Self::continue_retry_loop_if_needed(
+                &mut cipher_queue,
+                &mut retry_queue,
+                &mut retry_round,
+                max_enetdown_retries,
+            )
+            .await
+        {
             if let Some(adaptive) = &self.adaptive {
                 let adaptive_max = adaptive.max_concurrency().max(1);
                 if adaptive_max != max_concurrent_tests {
@@ -129,6 +124,19 @@ impl CipherTester {
         tracing::info!(event_name = "cipher_test.retry_started", cipher_count = count, retry_round = *retry_round, max_retries, "Retrying ciphers after network errors");
         tokio::time::sleep(std::time::Duration::from_secs(RETRY_BACKOFF_SECS)).await;
         true
+    }
+
+    async fn continue_retry_loop_if_needed(
+        cipher_queue: &mut Vec<CipherSuite>,
+        retry_queue: &mut Vec<CipherSuite>,
+        retry_round: &mut usize,
+        max_retries: usize,
+    ) -> bool {
+        if cipher_queue.is_empty() && !retry_queue.is_empty() {
+            Self::prepare_retry_round(cipher_queue, retry_queue, retry_round, max_retries).await
+        } else {
+            true
+        }
     }
 
     fn prepare_cipher_batch(

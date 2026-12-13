@@ -62,3 +62,24 @@ fn process_batch_errors_separates_success_network_and_other_failures() {
     assert_eq!(retry_queue.len(), 1);
     assert_eq!(retry_queue[0].hexcode, ciphers[1].hexcode);
 }
+
+#[tokio::test]
+async fn retry_loop_stops_after_the_configured_round_limit() {
+    let cipher = make_cipher("002F", "TLSv1.2", "AES128-CBC", 128, false, "RSA");
+    let mut cipher_queue = Vec::new();
+    let mut retry_queue = vec![cipher];
+    let mut retry_round = 3;
+
+    let should_continue = CipherTester::continue_retry_loop_if_needed(
+        &mut cipher_queue,
+        &mut retry_queue,
+        &mut retry_round,
+        3,
+    )
+    .await;
+
+    assert!(!should_continue);
+    assert!(cipher_queue.is_empty());
+    assert_eq!(retry_queue.len(), 1);
+    assert_eq!(retry_round, 3);
+}
