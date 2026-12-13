@@ -305,12 +305,28 @@ pub async fn scan_websocket_handler(socket: WebSocket, scan_id: String, state: A
     #[rustfmt::skip]
     info!(event_name = "websocket.scan.connection.established", scan_id = %scan_id, "WebSocket connection established for scan");
 
-    let (mut sender, mut receiver) = socket.split();
+    let (sender, receiver) = socket.split();
+    scan_websocket_connection(
+        sender,
+        receiver,
+        scan_id,
+        state.progress_tx.subscribe(),
+        state.ping_interval_seconds,
+    )
+    .await;
+}
 
-    // Subscribe to progress updates
-    let progress_rx = state.progress_tx.subscribe();
-    let ping_interval_seconds = state.ping_interval_seconds;
-
+async fn scan_websocket_connection<S, R, E>(
+    mut sender: S,
+    mut receiver: R,
+    scan_id: String,
+    progress_rx: broadcast::Receiver<ProgressMessage>,
+    ping_interval_seconds: u64,
+) where
+    S: Sink<Message> + Unpin + Send + 'static,
+    R: futures::Stream<Item = Result<Message, E>> + Unpin + Send + 'static,
+    E: Send + 'static,
+{
     // Send initial connection message
     let init_msg = serde_json::json!({
         "type": "connected",
@@ -416,6 +432,40 @@ mod tests {
     use tokio::sync::oneshot;
     use tokio_tungstenite::tungstenite::Message as ClientMessage;
 
+    struct FailingSink;
+
+    impl Sink<Message> for FailingSink {
+        type Error = io::Error;
+
+        fn poll_ready(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::result::Result<(), Self::Error>> {
+            std::task::Poll::Ready(Err(io::Error::other("test send failure")))
+        }
+
+        fn start_send(
+            self: std::pin::Pin<&mut Self>,
+            _item: Message,
+        ) -> std::result::Result<(), Self::Error> {
+            unreachable!("poll_ready rejects the initial frame")
+        }
+
+        fn poll_flush(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::result::Result<(), Self::Error>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+
+        fn poll_close(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::result::Result<(), Self::Error>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
     static TEST_SUBSCRIBER: OnceLock<()> = OnceLock::new();
     static TEST_LOGS: OnceLock<Arc<Mutex<Vec<u8>>>> = OnceLock::new();
     static SERVER_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -437,6 +487,38 @@ mod tests {
             )
             .await
         );
+    }
+
+    #[tokio::test]
+    async fn initial_scan_message_send_failure_stops_the_connection_handler() {
+        let (tx, _) = broadcast::channel(8);
+        let state = Arc::new(WsState {
+            progress_tx: tx,
+            ping_interval_seconds: 30,
+        });
+        let (_, shutdown) = start_test_server(state.clone()).await;
+        let log_start = TEST_LOGS
+            .get()
+            .expect("test log output should be installed")
+            .lock()
+            .expect("test log buffer should remain available")
+            .len();
+
+        scan_websocket_connection(
+            FailingSink,
+            futures::stream::empty::<std::result::Result<Message, io::Error>>(),
+            "scan-initial-send-failure".to_string(),
+            state.progress_tx.subscribe(),
+            30,
+        )
+        .await;
+
+        let event = events_since(log_start)
+            .into_iter()
+            .find(|event| event["fields"]["event_name"] == "websocket.scan.connection.closed")
+            .expect("failed initial scan message should be logged as a closed connection");
+        assert_eq!(event["fields"]["reason"], "initial_message_send_failed");
+        let _ = shutdown.send(());
     }
 
     #[tokio::test]
