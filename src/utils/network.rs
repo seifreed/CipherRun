@@ -856,36 +856,38 @@ pub async fn test_cipher_support_outcome(
             // hosts by failing the handshake at cert validation.
             builder.set_verify(SslVerifyMode::NONE);
 
-            if let Err(outcome) = configure_ssl3_minimum(allow_ssl3, || {
-                builder.set_min_proto_version(Some(SslVersion::SSL3))
-            }) {
-                return Ok(outcome);
-            }
-
-            // A `set_cipher_list` failure means the local OpenSSL build cannot offer
-            // this cipher (e.g. RC4/3DES/export are compiled out of the vendored
-            // build), so the server's support is undeterminable — not "unsupported".
-            // Reporting NotSupported here would be a false negative.
-            if builder.set_cipher_list(&cipher).is_err() {
-                return Ok(CipherSupportOutcome::Inconclusive);
-            }
-
-            let connector = builder.build();
-
-            match connector
-                .configure()?
-                .use_server_name_indication(use_sni)
-                .connect(&hostname, std_stream)
-            {
-                Ok(_) => Ok(CipherSupportOutcome::Supported),
-                Err(error) => {
-                    if is_transport_anomaly_error(&error.to_string()) {
-                        Ok(CipherSupportOutcome::Inconclusive)
-                    } else {
-                        Ok(CipherSupportOutcome::NotSupported)
+            run_after_ssl3_configuration(
+                configure_ssl3_minimum(allow_ssl3, || {
+                    builder.set_min_proto_version(Some(SslVersion::SSL3))
+                }),
+                Ok(CipherSupportOutcome::Inconclusive),
+                || {
+                    // A `set_cipher_list` failure means the local OpenSSL build cannot offer
+                    // this cipher (e.g. RC4/3DES/export are compiled out of the vendored
+                    // build), so the server's support is undeterminable — not "unsupported".
+                    // Reporting NotSupported here would be a false negative.
+                    if builder.set_cipher_list(&cipher).is_err() {
+                        return Ok(CipherSupportOutcome::Inconclusive);
                     }
-                }
-            }
+
+                    let connector = builder.build();
+
+                    match connector
+                        .configure()?
+                        .use_server_name_indication(use_sni)
+                        .connect(&hostname, std_stream)
+                    {
+                        Ok(_) => Ok(CipherSupportOutcome::Supported),
+                        Err(error) => {
+                            if is_transport_anomaly_error(&error.to_string()) {
+                                Ok(CipherSupportOutcome::Inconclusive)
+                            } else {
+                                Ok(CipherSupportOutcome::NotSupported)
+                            }
+                        }
+                    }
+                },
+            )
         },
     )
     .await
@@ -902,6 +904,17 @@ fn configure_ssl3_minimum<E>(
         set_minimum().map_err(|_| CipherSupportOutcome::Inconclusive)?;
     }
     Ok(())
+}
+
+fn run_after_ssl3_configuration<T>(
+    configuration: std::result::Result<(), CipherSupportOutcome>,
+    configuration_failure: T,
+    continue_probe: impl FnOnce() -> T,
+) -> T {
+    match configuration {
+        Ok(()) => continue_probe(),
+        Err(_) => configuration_failure,
+    }
 }
 
 pub(crate) fn openssl_hostname_and_sni(

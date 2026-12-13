@@ -993,6 +993,17 @@ fn ssl3_minimum_configuration_is_skipped_or_classified_as_inconclusive() {
     assert_eq!(configure_ssl3_minimum(true, || Ok::<_, ()>(())), Ok(()));
 }
 
+#[test]
+fn ssl3_configuration_failure_skips_the_network_probe() {
+    let result = run_after_ssl3_configuration(
+        Err(CipherSupportOutcome::Inconclusive),
+        Ok::<_, crate::TlsError>(CipherSupportOutcome::Inconclusive),
+        || panic!("a failed SSL3 setup must skip the network probe"),
+    );
+
+    assert!(matches!(result, Ok(CipherSupportOutcome::Inconclusive)));
+}
+
 #[tokio::test]
 async fn test_vuln_ssl_connection_outcome_closed_port_is_inconclusive() {
     let target = Target::with_ips(
