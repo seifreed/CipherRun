@@ -61,6 +61,20 @@ impl ClientCAsTester {
     }
 
     pub async fn enumerate_client_cas(&self) -> Result<ClientCAsResult> {
+        self.enumerate_client_cas_with_timeouts(
+            Duration::from_secs(10),
+            Duration::from_secs(10),
+            Duration::from_secs(2),
+        )
+        .await
+    }
+
+    async fn enumerate_client_cas_with_timeouts(
+        &self,
+        connect_timeout: Duration,
+        overall_read_timeout: Duration,
+        read_timeout: Duration,
+    ) -> Result<ClientCAsResult> {
         let addrs = self.target.socket_addrs();
         if addrs.is_empty() {
             return Ok(ClientCAsResult {
@@ -74,9 +88,6 @@ impl ClientCAsTester {
         } else {
             addrs.first().copied().into_iter().collect()
         };
-        let connect_timeout = Duration::from_secs(10);
-        let overall_read_timeout = Duration::from_secs(10);
-        let read_timeout = Duration::from_secs(2);
         let sni_hostname = crate::utils::network::sni_hostname_for_target(
             &self.target.hostname,
             self.sni_hostname.as_deref(),
@@ -515,6 +526,43 @@ mod tests {
             .expect("a read timeout should end the response collection cleanly");
 
         assert!(response.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_client_ca_overall_read_timeout_is_inconclusive() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test listener should bind");
+        let addr = listener
+            .local_addr()
+            .expect("test listener address should exist");
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("client should connect");
+            let mut client_hello = [0; 512];
+            let read = socket
+                .read(&mut client_hello)
+                .await
+                .expect("ClientHello should arrive");
+            assert!(read > 0, "client should send a ClientHello before reading");
+            std::future::pending::<()>().await;
+        });
+        let target = Target::with_ips("example.test".to_string(), addr.port(), vec![addr.ip()])
+            .expect("test target should be valid");
+        let tester = ClientCAsTester::new(target);
+
+        let result = tester
+            .enumerate_client_cas_with_timeouts(
+                Duration::from_secs(1),
+                Duration::from_millis(10),
+                Duration::from_secs(1),
+            )
+            .await
+            .expect("an overall response timeout should be an inconclusive result");
+        server.abort();
+
+        assert!(result.inconclusive);
+        assert!(!result.requires_client_auth);
+        assert!(result.cas.is_empty());
     }
 
     fn build_certificate_request(dn: &[u8]) -> Vec<u8> {
