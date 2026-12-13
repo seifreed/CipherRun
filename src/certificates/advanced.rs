@@ -421,6 +421,24 @@ pub fn analyze_delegated_credential_tls_transcript(
     Ok(None)
 }
 
+fn analyze_delegated_credentials_from_transcript(
+    certificate: &X509,
+    transcript: &[(c_int, Vec<u8>)],
+) -> Result<DelegatedCredentialAnalysis> {
+    for (version, message) in transcript {
+        if *version != TLS_1_3_VERSION {
+            continue;
+        }
+        if let Some(analysis) =
+            analyze_delegated_credential_tls_transcript(message, DelegatedCredentialRole::Server)?
+        {
+            return Ok(analysis);
+        }
+    }
+    let der = certificate.to_der()?;
+    analyze_delegated_credential_certificate(&der)
+}
+
 fn digest_for_signature_scheme(scheme: u16) -> Option<MessageDigest> {
     match scheme {
         0x0401 | 0x0403 | 0x0804 | 0x0809 => Some(MessageDigest::sha256()),
@@ -685,19 +703,7 @@ impl CertificateAdvancedTester {
         let (certificate, transcript) = self
             .get_peer_certificate_with_transcript(Some(&self.target.hostname))
             .await?;
-        for (version, message) in transcript {
-            if version != TLS_1_3_VERSION {
-                continue;
-            }
-            if let Some(analysis) = analyze_delegated_credential_tls_transcript(
-                &message,
-                DelegatedCredentialRole::Server,
-            )? {
-                return Ok(analysis);
-            }
-        }
-        let der = certificate.to_der()?;
-        analyze_delegated_credential_certificate(&der)
+        analyze_delegated_credentials_from_transcript(&certificate, &transcript)
     }
 
     async fn get_certificate(&self, sni_hostname: Option<&str>) -> Result<CertificateInfo> {

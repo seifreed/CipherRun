@@ -238,8 +238,8 @@ fn delegated_credential_analyzes_certificate_entry_extension() {
     certificate
         .sign(&key, MessageDigest::sha256())
         .expect("certificate should be signed");
+    let certificate = certificate.build();
     let certificate_der = certificate
-        .build()
         .to_der()
         .expect("certificate should encode as DER");
 
@@ -265,12 +265,11 @@ fn delegated_credential_analyzes_certificate_entry_extension() {
     transcript.extend_from_slice(&(body.len() as u32).to_be_bytes()[1..]);
     transcript.extend_from_slice(&body);
 
-    let analysis = super::analyze_delegated_credential_tls_transcript(
-        &transcript,
-        super::DelegatedCredentialRole::Server,
+    let analysis = super::analyze_delegated_credentials_from_transcript(
+        &certificate,
+        &[(super::TLS_1_3_VERSION, transcript)],
     )
-    .expect("certificate-entry extension should be analyzed")
-    .expect("delegated-credential extension should be found");
+    .expect("delegated-credential extension should be found and analyzed");
     assert!(analysis.credential_observed);
     assert!(analysis.structurally_valid);
     assert_eq!(analysis.status, "observed");
