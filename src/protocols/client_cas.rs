@@ -343,6 +343,66 @@ mod tests {
         assert!(result.cas.is_empty());
     }
 
+    #[tokio::test]
+    async fn test_starttls_sends_client_hello_and_rejects_malformed_tls_response() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test listener should bind");
+        let addr = listener
+            .local_addr()
+            .expect("test listener address should exist");
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("SMTP client should connect");
+            socket
+                .write_all(b"220 mail.example.test ESMTP ready\r\n")
+                .await
+                .expect("SMTP greeting should be sent");
+
+            let mut command = [0; 256];
+            let _ = socket
+                .read(&mut command)
+                .await
+                .expect("SMTP EHLO should be received");
+            socket
+                .write_all(b"250-mail.example.test\r\n250 STARTTLS\r\n")
+                .await
+                .expect("SMTP capabilities should be sent");
+
+            let _ = socket
+                .read(&mut command)
+                .await
+                .expect("SMTP STARTTLS command should be received");
+            socket
+                .write_all(b"220 Ready to start TLS\r\n")
+                .await
+                .expect("SMTP STARTTLS response should be sent");
+
+            let mut client_hello = [0; 512];
+            let read = socket
+                .read(&mut client_hello)
+                .await
+                .expect("TLS ClientHello should be received");
+            assert!(read > 0, "client should send a TLS ClientHello");
+            socket
+                .write_all(&[0x16, 0x03, 0x03, 0x00, 0x01, 0x00])
+                .await
+                .expect("malformed TLS response should be sent");
+        });
+
+        let target = Target::with_ips("example.test".to_string(), addr.port(), vec![addr.ip()])
+            .expect("test target should be valid");
+        let result = ClientCAsTester::new(target)
+            .with_starttls(Some(crate::starttls::StarttlsProtocol::SMTP), None)
+            .enumerate_client_cas()
+            .await
+            .expect("a malformed TLS response should yield an inconclusive result");
+        server.await.expect("mock SMTP server should finish");
+
+        assert!(result.inconclusive);
+        assert!(!result.requires_client_auth);
+        assert!(result.cas.is_empty());
+    }
+
     fn build_certificate_request(dn: &[u8]) -> Vec<u8> {
         let mut body = Vec::new();
         body.push(0);
