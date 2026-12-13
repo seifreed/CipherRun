@@ -856,12 +856,10 @@ pub async fn test_cipher_support_outcome(
             // hosts by failing the handshake at cert validation.
             builder.set_verify(SslVerifyMode::NONE);
 
-            if allow_ssl3
-                && builder
-                    .set_min_proto_version(Some(SslVersion::SSL3))
-                    .is_err()
-            {
-                return Ok(CipherSupportOutcome::Inconclusive);
+            if let Err(outcome) = configure_ssl3_minimum(allow_ssl3, || {
+                builder.set_min_proto_version(Some(SslVersion::SSL3))
+            }) {
+                return Ok(outcome);
             }
 
             // A `set_cipher_list` failure means the local OpenSSL build cannot offer
@@ -894,6 +892,16 @@ pub async fn test_cipher_support_outcome(
     .map_err(map_blocking_join_error)??;
 
     Ok(result)
+}
+
+fn configure_ssl3_minimum<E>(
+    allow_ssl3: bool,
+    set_minimum: impl FnOnce() -> std::result::Result<(), E>,
+) -> std::result::Result<(), CipherSupportOutcome> {
+    if allow_ssl3 {
+        set_minimum().map_err(|_| CipherSupportOutcome::Inconclusive)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn openssl_hostname_and_sni(

@@ -978,6 +978,21 @@ async fn test_cipher_support_outcome_ssl3_setup_failure_is_inconclusive() {
     assert_eq!(outcome, CipherSupportOutcome::Inconclusive);
 }
 
+#[test]
+fn ssl3_minimum_configuration_is_skipped_or_classified_as_inconclusive() {
+    assert_eq!(
+        configure_ssl3_minimum(false, || -> std::io::Result<()> {
+            panic!("SSL3 must not be configured when it is disabled")
+        }),
+        Ok(())
+    );
+    assert_eq!(
+        configure_ssl3_minimum(true, || Err("unsupported SSL3")),
+        Err(CipherSupportOutcome::Inconclusive)
+    );
+    assert_eq!(configure_ssl3_minimum(true, || Ok::<_, ()>(())), Ok(()));
+}
+
 #[tokio::test]
 async fn test_vuln_ssl_connection_outcome_closed_port_is_inconclusive() {
     let target = Target::with_ips(
