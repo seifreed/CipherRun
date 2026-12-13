@@ -114,12 +114,8 @@ impl CcsInjectionTester {
                         return Ok(TestStatus::HandshakeFailed);
                     }
                     Err(_) => {
-                        tracing::debug!(
-                            event_name = "vulnerability.ccs.server_hello.read_failed",
-                            error_type = "Timeout",
-                            error_code = "timeout",
-                            "CCS ServerHello read timed out"
-                        );
+                        #[rustfmt::skip]
+                        tracing::debug!(event_name = "vulnerability.ccs.server_hello.read_failed", error_type = "Timeout", error_code = "timeout", "CCS ServerHello read timed out");
                         return Ok(TestStatus::HandshakeFailed);
                     }
                 };
@@ -161,12 +157,8 @@ impl CcsInjectionTester {
                 loop {
                     total_iterations += 1;
                     if total_iterations > MAX_TOTAL_ITERATIONS {
-                        tracing::warn!(
-                            event_name = "vulnerability.ccs.response.inconclusive",
-                            reason = "read_iteration_limit",
-                            iteration_limit = MAX_TOTAL_ITERATIONS,
-                            "CCS probe reached read iteration limit"
-                        );
+                        #[rustfmt::skip]
+                        tracing::warn!(event_name = "vulnerability.ccs.response.inconclusive", reason = "read_iteration_limit", iteration_limit = MAX_TOTAL_ITERATIONS, "CCS probe reached read iteration limit");
                         break Ok(TestStatus::Inconclusive);
                     }
                     let mut read_buf = vec![0u8; 1024];
