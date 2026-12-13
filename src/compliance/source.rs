@@ -66,10 +66,19 @@ impl BuiltinFrameworkSource {
     pub fn metadata(framework_id: &str) -> crate::Result<RulePackMetadata> {
         let filename = Self::builtin_filename(framework_id)?;
         let data_path = format!("data/compliance/{filename}");
-        let disk_content = Path::new(&data_path)
-            .exists()
-            .then(|| Self::read_framework_file(Path::new(&data_path)))
-            .transpose()?;
+        Self::metadata_at_path(framework_id, filename, Path::new(&data_path))
+    }
+
+    fn metadata_at_path(
+        framework_id: &str,
+        filename: &str,
+        path: &Path,
+    ) -> crate::Result<RulePackMetadata> {
+        let disk_content = if path.exists() {
+            Some(Self::read_framework_file(path)?)
+        } else {
+            None
+        };
         let content = Self::metadata_content(framework_id, filename, disk_content)?;
         Self::metadata_from_content(&content)
     }
@@ -205,12 +214,31 @@ impl BuiltinFrameworkSource {
                 message: format!("No embedded framework available for: {framework_id}"),
             }
         })?;
+        Self::load_embedded_content(filename, embedded)
+    }
+
+    fn load_embedded_content(filename: &str, embedded: &str) -> crate::Result<ComplianceFramework> {
         Self::metadata_from_content(embedded)?;
         FrameworkLoader::load_from_string(embedded).map_err(|error| {
             crate::error::TlsError::Other(format!(
                 "Failed to parse embedded framework '{filename}': {error}"
             ))
         })
+    }
+
+    fn load_framework_from_path(
+        &self,
+        framework_id: &str,
+        filename: &str,
+        path: &Path,
+    ) -> crate::Result<ComplianceFramework> {
+        if path.exists() {
+            let content = Self::read_framework_file(path)?;
+            Self::metadata_from_content(&content)?;
+            return Self::load_from_file(path);
+        }
+
+        Self::load_embedded_framework(framework_id, filename)
     }
 }
 
@@ -221,13 +249,7 @@ impl ComplianceFrameworkSource for BuiltinFrameworkSource {
         // framework, but fall back to the embedded copy so the binary works when
         // run outside the source tree.
         let data_path = format!("data/compliance/{}", filename);
-        if Path::new(&data_path).exists() {
-            let content = Self::read_framework_file(Path::new(&data_path))?;
-            Self::metadata_from_content(&content)?;
-            return Self::load_from_file(&data_path);
-        }
-
-        Self::load_embedded_framework(framework_id, filename)
+        self.load_framework_from_path(framework_id, filename, Path::new(&data_path))
     }
 }
 
@@ -282,6 +304,49 @@ mod tests {
                 .to_string()
                 .contains("No embedded framework available")
         );
+    }
+
+    #[test]
+    fn metadata_uses_embedded_copy_when_source_tree_file_is_missing() {
+        let temp_dir = tempfile::tempdir().expect("test assertion should succeed");
+        let missing_path = temp_dir.path().join("missing-framework.yaml");
+
+        let metadata =
+            BuiltinFrameworkSource::metadata_at_path("hipaa", "hipaa.yaml", &missing_path)
+                .expect("metadata should fall back to the bundled file");
+
+        assert_eq!(metadata.version, "2026.08.1");
+    }
+
+    #[test]
+    fn framework_loader_uses_embedded_copy_when_source_tree_file_is_missing() {
+        let temp_dir = tempfile::tempdir().expect("test assertion should succeed");
+        let missing_path = temp_dir.path().join("missing-framework.yaml");
+
+        let framework = BuiltinFrameworkSource
+            .load_framework_from_path("hipaa", "hipaa.yaml", &missing_path)
+            .expect("framework should fall back to the bundled file");
+
+        assert_eq!(framework.id, "hipaa");
+    }
+
+    #[test]
+    fn embedded_parse_failure_keeps_framework_context() {
+        let embedded = BuiltinFrameworkSource::builtin_embedded("hipaa.yaml")
+            .expect("HIPAA framework should be embedded")
+            .replace(
+                "      - type: ProtocolVersion",
+                "      - type: CipherSuite\n        denied_patterns: ['[']\n      - type: ProtocolVersion",
+            );
+        let error = BuiltinFrameworkSource::load_embedded_content("broken.yaml", &embedded)
+            .expect_err("invalid embedded rule pattern should fail");
+
+        assert!(
+            error
+                .to_string()
+                .contains("Failed to parse embedded framework")
+        );
+        assert!(error.to_string().contains("broken.yaml"));
     }
 
     #[test]
