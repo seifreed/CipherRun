@@ -66,16 +66,27 @@ impl BuiltinFrameworkSource {
     pub fn metadata(framework_id: &str) -> crate::Result<RulePackMetadata> {
         let filename = Self::builtin_filename(framework_id)?;
         let data_path = format!("data/compliance/{filename}");
-        let content = if Path::new(&data_path).exists() {
-            Self::read_framework_file(Path::new(&data_path))?
-        } else {
-            Self::builtin_embedded(filename)
+        let disk_content = Path::new(&data_path)
+            .exists()
+            .then(|| Self::read_framework_file(Path::new(&data_path)))
+            .transpose()?;
+        let content = Self::metadata_content(framework_id, filename, disk_content)?;
+        Self::metadata_from_content(&content)
+    }
+
+    fn metadata_content(
+        framework_id: &str,
+        filename: &str,
+        disk_content: Option<String>,
+    ) -> crate::Result<String> {
+        match disk_content {
+            Some(content) => Ok(content),
+            None => Self::builtin_embedded(filename)
+                .map(str::to_string)
                 .ok_or_else(|| crate::error::TlsError::ConfigError {
                     message: format!("No embedded framework available for: {framework_id}"),
-                })?
-                .to_string()
-        };
-        Self::metadata_from_content(&content)
+                }),
+        }
     }
 
     fn metadata_from_content(content: &str) -> crate::Result<RulePackMetadata> {
@@ -184,6 +195,23 @@ impl BuiltinFrameworkSource {
         };
         Some(content)
     }
+
+    fn load_embedded_framework(
+        framework_id: &str,
+        filename: &str,
+    ) -> crate::Result<ComplianceFramework> {
+        let embedded = Self::builtin_embedded(filename).ok_or_else(|| {
+            crate::error::TlsError::ConfigError {
+                message: format!("No embedded framework available for: {framework_id}"),
+            }
+        })?;
+        Self::metadata_from_content(embedded)?;
+        FrameworkLoader::load_from_string(embedded).map_err(|error| {
+            crate::error::TlsError::Other(format!(
+                "Failed to parse embedded framework '{filename}': {error}"
+            ))
+        })
+    }
 }
 
 impl ComplianceFrameworkSource for BuiltinFrameworkSource {
@@ -199,18 +227,7 @@ impl ComplianceFrameworkSource for BuiltinFrameworkSource {
             return Self::load_from_file(&data_path);
         }
 
-        let embedded = Self::builtin_embedded(filename).ok_or_else(|| {
-            crate::error::TlsError::ConfigError {
-                message: format!("No embedded framework available for: {}", framework_id),
-            }
-        })?;
-        Self::metadata_from_content(embedded)?;
-        FrameworkLoader::load_from_string(embedded).map_err(|e| {
-            crate::error::TlsError::Other(format!(
-                "Failed to parse embedded framework '{}': {}",
-                filename, e
-            ))
-        })
+        Self::load_embedded_framework(framework_id, filename)
     }
 }
 
@@ -236,6 +253,35 @@ mod tests {
                 .unwrap_or_else(|e| panic!("embedded framework '{framework_id}' metadata: {e}"));
             assert_eq!(metadata.content_sha256.len(), 64);
         }
+    }
+
+    #[test]
+    fn embedded_content_and_loader_cover_bundled_fallbacks() {
+        let content = BuiltinFrameworkSource::metadata_content("hipaa", "hipaa.yaml", None)
+            .expect("bundled metadata should be available without a source tree");
+        let metadata = BuiltinFrameworkSource::metadata_from_content(&content)
+            .expect("bundled metadata should parse");
+        assert_eq!(metadata.version, "2026.08.1");
+
+        let framework = BuiltinFrameworkSource::load_embedded_framework("hipaa", "hipaa.yaml")
+            .expect("bundled framework should load without a source tree");
+        assert_eq!(framework.id, "hipaa");
+    }
+
+    #[test]
+    fn embedded_fallback_reports_unknown_bundle_names() {
+        assert!(
+            BuiltinFrameworkSource::metadata_content("missing", "missing.yaml", None)
+                .expect_err("unknown embedded framework should fail")
+                .to_string()
+                .contains("No embedded framework available")
+        );
+        assert!(
+            BuiltinFrameworkSource::load_embedded_framework("missing", "missing.yaml")
+                .expect_err("unknown embedded framework should fail")
+                .to_string()
+                .contains("No embedded framework available")
+        );
     }
 
     #[test]
