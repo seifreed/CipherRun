@@ -297,17 +297,8 @@ impl DatabasePool {
             }
         };
 
-        tracing::info!(
-            event_name = "database.pool.connected",
-            operation = "connect",
-            database_backend = match pool.db_type() {
-                DatabaseType::Postgres => "postgres",
-                DatabaseType::Sqlite => "sqlite",
-            },
-            duration_ms = elapsed_millis_to_u64(started.elapsed().as_millis()),
-            outcome = "connected",
-            "Database pool connected"
-        );
+        #[rustfmt::skip]
+        tracing::info!(event_name = "database.pool.connected", operation = "connect", database_backend = match pool.db_type() { DatabaseType::Postgres => "postgres", DatabaseType::Sqlite => "sqlite" }, duration_ms = elapsed_millis_to_u64(started.elapsed().as_millis()), outcome = "connected", "Database pool connected");
 
         Ok(pool)
     }
