@@ -338,6 +338,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_signature_enumeration_rejects_invalid_sni_as_inconclusive() {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test listener should bind");
+        let addr = listener
+            .local_addr()
+            .expect("test listener address should exist");
+
+        // A 16-bit TLS vector cannot encode a hostname this large. The first
+        // probe reaches ClientHello building and is rejected before any bytes
+        // are sent; later probes fail to connect and remain inconclusive too.
+        tokio::spawn(async move {
+            let _ = listener.accept().await;
+        });
+
+        let target = Target::with_ips("localhost".to_string(), addr.port(), vec![addr.ip()])
+            .expect("test target should be valid");
+        let result = SignatureTester::new(target)
+            .with_sni(Some("x".repeat(usize::from(u16::MAX) + 1)))
+            .enumerate_signatures()
+            .await
+            .expect("an invalid SNI probe is reported as inconclusive");
+
+        assert!(
+            result
+                .algorithms
+                .iter()
+                .all(|algorithm| !algorithm.supported)
+        );
+        assert!(result.inconclusive);
+    }
+
+    #[tokio::test]
     async fn test_signature_enumeration_fragmented_server_hello_is_supported() {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
