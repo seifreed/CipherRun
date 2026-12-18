@@ -2802,3 +2802,5 @@ Swagger route construction now also has a feature-enabled test; the focused `--a
 The latest serialized, locked workspace/all-features/all-targets LLVM run passes with PostgreSQL configured: 5,326 main-crate unit tests passed, 11 were ignored, and all workspace targets completed. It measures 59,157/59,550 lines (99.34%; 393 uncovered). The run log and workspace missing-line report are local at `/tmp/cipherrun-cov-84707bd-full.log` and `/tmp/cipherrun-cov-84707bd-workspace-missing.txt`; 100% remains open.
 
 `VulnerabilitySummary` now has a focused formatter test with all severity buckets populated and both inconclusive and not-executed checks. The stable Rust test and focused LLVM test pass. The remaining reported lines in this formatter are closing-brace source mappings; they are still counted in the project-wide target until a complete rerun confirms otherwise.
+
+The OpenSSL certificate-fetch JoinError mapping is now a named production boundary and has a focused test that simulates a blocking-task panic. The stable Rust and LLVM tests pass; the full-workspace coverage total has not yet been rerun after this change.

@@ -28,6 +28,14 @@ use crate::external::openssl_client::{OpenSslClient, OpenSslClientOptions};
 use async_trait::async_trait;
 use std::time::Duration;
 
+async fn await_openssl_certificate_fetch<T: Send + 'static>(
+    task: tokio::task::JoinHandle<Result<T>>,
+) -> Result<T> {
+    task.await.map_err(|error| {
+        crate::TlsError::Other(format!("openssl certificate fetch task failed: {error}"))
+    })?
+}
+
 /// Certificate analysis phase
 ///
 /// Analyzes the server's certificate chain including:
@@ -132,12 +140,10 @@ impl CertificatePhase {
         // block a tokio worker (and `s_client` has no effective TCP handshake
         // timeout, so a slow/black-holed host can stall it for minutes). Offload
         // to a blocking thread, matching the logjam weak-DH probe.
-        let result =
-            crate::utils::task::spawn_blocking_with_current_span(move || openssl.run(&options))
-                .await
-                .map_err(|e| {
-                    crate::TlsError::Other(format!("openssl certificate fetch task failed: {e}"))
-                })??;
+        let result = await_openssl_certificate_fetch(
+            crate::utils::task::spawn_blocking_with_current_span(move || openssl.run(&options)),
+        )
+        .await?;
         if !result.success && !has_pem_certificates(&result.stdout) {
             let error_output = if result.stderr.trim().is_empty() {
                 result.stdout.trim()
@@ -516,6 +522,23 @@ mod tests {
             .expect_err("unavailable local TLS endpoint should fail without external access");
 
         assert!(!error.to_string().is_empty());
+    }
+
+    #[tokio::test]
+    async fn openssl_certificate_fetch_reports_blocking_task_panics() {
+        let task = tokio::task::spawn_blocking(|| -> Result<()> {
+            panic!("simulated blocking task panic");
+        });
+
+        let error = await_openssl_certificate_fetch(task)
+            .await
+            .expect_err("a panicked blocking task should become a diagnostic error");
+
+        assert!(
+            error
+                .to_string()
+                .contains("openssl certificate fetch task failed")
+        );
     }
 
     #[cfg(unix)]
