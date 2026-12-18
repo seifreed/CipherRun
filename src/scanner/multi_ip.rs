@@ -45,6 +45,28 @@ pub struct MultiIpScanner {
 /// Note: This is re-exported from scanner::inconsistency for public API compatibility
 pub type SingleIpScanResult = crate::scanner::inconsistency::SingleIpScanResult;
 
+#[cfg_attr(coverage_nightly, inline(never))]
+fn single_ip_scan_result(
+    ip: IpAddr,
+    started: Instant,
+    result: Result<ScanResults>,
+) -> SingleIpScanResult {
+    match result {
+        Ok(scan_result) => SingleIpScanResult {
+            ip,
+            scan_result,
+            scan_duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            error: None,
+        },
+        Err(error) => SingleIpScanResult {
+            ip,
+            scan_result: ScanResults::default(),
+            scan_duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            error: Some(error.to_string()),
+        },
+    }
+}
+
 /// Report containing results from all IP addresses with inconsistency detection
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MultiIpScanReport {
@@ -245,20 +267,7 @@ impl MultiIpScanner {
         scanner.set_target(ip_target);
 
         // Run the scan
-        match scanner.run().await {
-            Ok(scan_result) => SingleIpScanResult {
-                ip,
-                scan_result,
-                scan_duration_ms: u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
-                error: None,
-            },
-            Err(e) => SingleIpScanResult {
-                ip,
-                scan_result: ScanResults::default(),
-                scan_duration_ms: u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
-                error: Some(e.to_string()),
-            },
-        }
+        single_ip_scan_result(ip, start, scanner.run().await)
     }
 }
 
@@ -544,6 +553,20 @@ mod tests {
 
         assert_eq!(result.ip, ip);
         assert!(result.error.is_none(), "unexpected scan error: {result:?}");
+    }
+
+    #[test]
+    fn single_ip_scan_result_preserves_runtime_error_and_empty_results() {
+        let ip: IpAddr = "127.0.0.1".parse().unwrap();
+        let result = single_ip_scan_result(
+            ip,
+            Instant::now(),
+            Err(crate::TlsError::Other("scan failed".to_string())),
+        );
+
+        assert_eq!(result.ip, ip);
+        assert!(result.scan_result.vulnerabilities.is_empty());
+        assert_eq!(result.error.as_deref(), Some("scan failed"));
     }
 
     #[tokio::test]
