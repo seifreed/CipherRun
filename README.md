@@ -2780,3 +2780,5 @@ Session-resumption feature detection now returns its optional results directly b
 Mass-scanner progress styles now assert their constant templates parse, and multi-IP scans acquire permits directly because their locally owned semaphore cannot be closed. The focused `scanner::` test suite passes (297 tests); formatting passes. Full-workspace coverage is pending for this change, and the 100% target remains open.
 
 Signature enumeration now propagates fixed ClientHello construction errors instead of converting impossible fixed-vector length failures into inconclusive probe results. The focused signature tests pass (67 tests), and formatting passes. Full-workspace coverage is pending; the 100% target remains open.
+
+OpenSSL STARTTLS selection no longer repeats a Telnet enum fallback that cannot occur when the explicit protocol field is absent. The focused certificate-phase tests pass (25 tests), and formatting passes. Full-workspace coverage is pending; the 100% target remains open.

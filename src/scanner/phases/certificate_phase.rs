@@ -214,7 +214,6 @@ impl CertificatePhase {
                 Some(crate::starttls::StarttlsProtocol::NNTP) => Some("nntp".to_string()),
                 Some(crate::starttls::StarttlsProtocol::SIEVE) => Some("sieve".to_string()),
                 Some(crate::starttls::StarttlsProtocol::LMTP) => Some("lmtp".to_string()),
-                Some(crate::starttls::StarttlsProtocol::Telnet) => Some("telnet".to_string()),
                 _ => None,
             },
         }
