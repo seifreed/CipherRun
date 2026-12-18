@@ -924,6 +924,40 @@ mod tests {
         assert!(analysis.revocation.is_none());
     }
 
+    #[tokio::test]
+    async fn certificate_parser_uses_the_mtls_configuration_when_present() {
+        let generated = rcgen::generate_simple_self_signed(vec!["client.example".to_string()])
+            .expect("mTLS client certificate should generate");
+        let mtls = crate::utils::mtls::MtlsConfig {
+            cert_chain: vec![generated.cert.der().clone()],
+            private_key: rustls::pki_types::PrivateKeyDer::Pkcs8(
+                rustls::pki_types::PrivatePkcs8KeyDer::from(generated.signing_key.serialize_der()),
+            ),
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("loopback listener should bind");
+        let address = listener
+            .local_addr()
+            .expect("listener address should be available");
+        drop(listener);
+        let target = crate::utils::network::Target::with_ips(
+            "example.com".to_string(),
+            address.port(),
+            vec![address.ip()],
+        )
+        .expect("loopback target should be valid");
+        let context = ScanContext::new(target, Arc::new(ScanRequest::default()), Some(mtls), None);
+
+        assert!(
+            CertificatePhase::new()
+                .parse_certificate_chain(&context)
+                .await
+                .is_err(),
+            "the closed local port should fail after selecting the mTLS parser"
+        );
+    }
+
     #[test]
     fn test_certificate_phase_should_run_for_explicit_certificate_analysis() {
         let phase = CertificatePhase::new();
