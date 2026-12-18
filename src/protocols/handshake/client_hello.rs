@@ -13,6 +13,13 @@ use crate::protocols::{Extension, Protocol, tls_vector};
 use crate::{Result, TlsError};
 use bytes::{BufMut, BytesMut};
 
+fn checked_alpn_total_len(total: usize, protocol_len: usize) -> Result<usize> {
+    total
+        .checked_add(1)
+        .and_then(|total| total.checked_add(protocol_len))
+        .ok_or_else(|| TlsError::Other("ALPN protocols exceed maximum length".to_string()))
+}
+
 /// ClientHello message builder
 pub struct ClientHelloBuilder {
     pub(super) protocol: Protocol,
@@ -103,9 +110,7 @@ impl ClientHelloBuilder {
         let mut data = BytesMut::new();
         let total_len = protocols.iter().try_fold(0usize, |total, protocol| {
             tls_vector::u8_len(protocol.len(), "ALPN protocol")?;
-            total
-                .checked_add(1 + protocol.len())
-                .ok_or_else(|| TlsError::Other("ALPN protocols exceed maximum length".to_string()))
+            checked_alpn_total_len(total, protocol.len())
         })?;
         data.put_u16(tls_vector::u16_len(total_len, "ALPN protocols")?);
         for protocol in protocols {
@@ -375,6 +380,16 @@ mod tests {
             .expect("test assertion should succeed");
         let hello = builder.build().expect("test assertion should succeed");
         assert!(hello.windows(2).any(|w| w == EXTENSION_ALPN.to_be_bytes()));
+    }
+
+    #[test]
+    fn alpn_total_length_rejects_integer_overflow() {
+        assert!(
+            checked_alpn_total_len(usize::MAX, 1)
+                .expect_err("ALPN total length overflow should fail")
+                .to_string()
+                .contains("ALPN protocols exceed maximum length")
+        );
     }
 
     #[test]
