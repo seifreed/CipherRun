@@ -1,20 +1,11 @@
 use super::IntoleranceTester;
 use crate::Result;
-use crate::TlsError;
 use crate::constants::{
     CONTENT_TYPE_HANDSHAKE, EXTENSION_EC_POINT_FORMATS, EXTENSION_SERVER_NAME,
     EXTENSION_SIGNATURE_ALGORITHMS, EXTENSION_SUPPORTED_GROUPS, HANDSHAKE_TYPE_CLIENT_HELLO,
     VERSION_TLS_1_0, VERSION_TLS_1_2,
 };
 use bytes::{BufMut, BytesMut};
-
-pub(super) fn timestamp_from_system_time(now: std::time::SystemTime) -> u32 {
-    let timestamp = now
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_else(|_| std::time::Duration::from_secs(0))
-        .as_secs();
-    u32::try_from(timestamp).unwrap_or(u32::MAX)
-}
 
 impl IntoleranceTester {
     pub(super) fn build_minimal_client_hello(&self) -> Result<Vec<u8>> {
@@ -114,7 +105,9 @@ impl IntoleranceTester {
     }
 
     fn write_randomized_hello_prefix(&self, buf: &mut BytesMut, ciphers: Vec<u16>) -> Result<()> {
-        buf.put_u32(timestamp_from_system_time(std::time::SystemTime::now()));
+        buf.put_u32(crate::protocols::timestamp_from_system_time(
+            std::time::SystemTime::now(),
+        ));
         buf.put_slice(&[0u8; 28]);
         buf.put_u8(0);
 
@@ -153,12 +146,12 @@ impl IntoleranceTester {
         buf.put_u16(EXTENSION_SERVER_NAME);
 
         let hostname_len = crate::protocols::tls_vector::u16_len(hostname.len(), "SNI hostname")?;
-        let list_len = hostname_len
-            .checked_add(3)
-            .ok_or_else(|| TlsError::Other("SNI hostname exceeds maximum length".to_string()))?;
-        let ext_data_len = list_len
-            .checked_add(2)
-            .ok_or_else(|| TlsError::Other("SNI extension exceeds maximum length".to_string()))?;
+        let list_len = hostname_len.checked_add(3).ok_or_else(|| {
+            crate::TlsError::Other("SNI hostname exceeds maximum length".to_string())
+        })?;
+        let ext_data_len = list_len.checked_add(2).ok_or_else(|| {
+            crate::TlsError::Other("SNI extension exceeds maximum length".to_string())
+        })?;
         buf.put_u16(ext_data_len);
 
         buf.put_u16(list_len);

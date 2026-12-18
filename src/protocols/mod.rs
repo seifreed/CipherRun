@@ -2,6 +2,14 @@
 
 use serde::{Deserialize, Serialize};
 
+pub(crate) fn timestamp_from_system_time(now: std::time::SystemTime) -> u32 {
+    let seconds = match now.duration_since(std::time::UNIX_EPOCH) {
+        Ok(duration) => duration.as_secs(),
+        Err(_) => 0,
+    };
+    u32::try_from(seconds).unwrap_or(u32::MAX)
+}
+
 mod model;
 pub(crate) mod tls_record;
 pub(crate) mod tls_vector;

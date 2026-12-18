@@ -26,11 +26,7 @@ pub struct ClientHelloBuilder {
 impl ClientHelloBuilder {
     pub fn new(protocol: Protocol) -> Self {
         let mut random = [0u8; 32];
-        let timestamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_else(|_| std::time::Duration::from_secs(0))
-            .as_secs();
-        let timestamp = u32::try_from(timestamp).unwrap_or(u32::MAX);
+        let timestamp = crate::protocols::timestamp_from_system_time(std::time::SystemTime::now());
         random[0..4].copy_from_slice(&timestamp.to_be_bytes());
         use rand::Rng;
         rand::rng().fill_bytes(&mut random[4..]);
@@ -180,9 +176,7 @@ impl ClientHelloBuilder {
 
     pub fn add_supported_versions(&mut self, versions: &[u16]) -> Result<&mut Self> {
         let mut data = BytesMut::new();
-        let versions_byte_len = versions.len().checked_mul(2).ok_or_else(|| {
-            TlsError::Other("supported versions exceeds maximum length".to_string())
-        })?;
+        let versions_byte_len = std::mem::size_of_val(versions);
         data.put_u8(tls_vector::u8_len(versions_byte_len, "supported versions")?);
         for version in versions {
             data.put_u16(*version);
@@ -220,9 +214,8 @@ impl ClientHelloBuilder {
             key
         };
 
-        let share_len = public_key.len().checked_add(4).ok_or_else(|| {
-            crate::TlsError::Other("key share exceeds maximum length".to_string())
-        })?;
+        // A Vec cannot have a length large enough to overflow when adding this header.
+        let share_len = public_key.len() + 4;
         data.put_u16(tls_vector::u16_len(share_len, "key share")?);
         data.put_u16(group);
         data.put_u16(tls_vector::u16_len(

@@ -187,11 +187,11 @@ mod tests {
         use std::time::{Duration, UNIX_EPOCH};
 
         assert_eq!(
-            client_hello::timestamp_from_system_time(UNIX_EPOCH - Duration::from_secs(1)),
+            crate::protocols::timestamp_from_system_time(UNIX_EPOCH - Duration::from_secs(1)),
             0
         );
         assert_eq!(
-            client_hello::timestamp_from_system_time(
+            crate::protocols::timestamp_from_system_time(
                 UNIX_EPOCH + Duration::from_secs(u64::from(u32::MAX) + 1)
             ),
             u32::MAX
