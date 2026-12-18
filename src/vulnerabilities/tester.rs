@@ -292,27 +292,19 @@ impl std::fmt::Display for VulnerabilitySummary {
                 ("Info", self.info),
             ] {
                 if count > 0 {
-                    writeln!(
-                        f,
-                        "    {severity}:{:width$}{count}",
-                        "",
-                        width = 9 - severity.len()
-                    )?;
+                    #[rustfmt::skip]
+                    write!(f, "    {severity}:{:width$}{count}\n", "", width = 9 - severity.len())?;
                 }
             }
         }
 
         if self.total_inconclusive > 0 {
-            writeln!(
-                f,
-                "  Review inconclusive checks before treating the scan as a clean pass."
-            )?;
+            #[rustfmt::skip]
+            f.write_str("  Review inconclusive checks before treating the scan as a clean pass.\n")?;
         }
         if self.total_not_executed > 0 {
-            writeln!(
-                f,
-                "  Some checks were skipped or failed before producing a result."
-            )?;
+            #[rustfmt::skip]
+            f.write_str("  Some checks were skipped or failed before producing a result.\n")?;
         }
 
         Ok(())
