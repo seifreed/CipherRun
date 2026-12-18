@@ -23,16 +23,8 @@ fn log_vulnerability_tests_completed(results: &[VulnerabilityResult], duration_m
     } else {
         "partial"
     };
-    tracing::info!(
-        event_name = "vulnerability.tests.completed",
-        operation = "test_requested",
-        test_count = results.len(),
-        vulnerable_count,
-        inconclusive_count,
-        duration_ms,
-        outcome,
-        "Requested vulnerability tests completed"
-    );
+    #[rustfmt::skip]
+    tracing::info!(event_name = "vulnerability.tests.completed", operation = "test_requested", test_count = results.len(), vulnerable_count, inconclusive_count, duration_ms, outcome, "Requested vulnerability tests completed");
 }
 
 fn inconclusive_test_error(
