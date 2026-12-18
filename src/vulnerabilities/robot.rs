@@ -435,6 +435,65 @@ mod tests {
         assert_ne!(result.status, RobotStatus::Inconclusive);
     }
 
+    #[tokio::test]
+    async fn test_reports_confirmed_and_weak_robot_oracles() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let addr = listener.local_addr().expect("local addr should exist");
+        let certificate_handshake = server_certificate_handshake();
+        let server = tokio::spawn(async move {
+            for probe_index in 0..20 {
+                let (mut socket, _) = listener.accept().await.expect("accept should succeed");
+                let mut buffer = [0; 4096];
+                let client_hello_bytes = socket
+                    .read(&mut buffer)
+                    .await
+                    .expect("ClientHello should be read");
+                assert!(client_hello_bytes > 0);
+                socket
+                    .write_all(&certificate_handshake)
+                    .await
+                    .expect("certificate flight should be sent");
+                let client_flight_bytes = socket
+                    .read(&mut buffer)
+                    .await
+                    .expect("invalid client flight should be read");
+                assert!(client_flight_bytes > 0);
+
+                let vector = (probe_index % 5) as u8;
+                let response = if probe_index < 10 {
+                    let alert = if vector < 3 { 0x46 } else { 0x47 };
+                    vec![0x15, 0x03, 0x03, 0x00, 0x02, 0x02, alert]
+                } else {
+                    vec![0x16, 0x03, 0x03, 0x00, 0x02, 0x01, vector]
+                };
+                socket
+                    .write_all(&response)
+                    .await
+                    .expect("test response should be sent");
+            }
+        });
+        let target = Target::with_ips("robot.test".to_string(), addr.port(), vec![addr.ip()])
+            .expect("test target should be valid");
+        let tester = RobotTester::new(target);
+
+        let confirmed = tester
+            .test()
+            .await
+            .expect("confirmed oracle probe should finish");
+        let weak = tester
+            .test()
+            .await
+            .expect("weak oracle probe should finish");
+        server.await.expect("mock server should finish all probes");
+
+        assert_eq!(confirmed.status, RobotStatus::Vulnerable);
+        assert_eq!(weak.status, RobotStatus::WeakOracle);
+    }
+
     #[test]
     fn test_build_invalid_client_key_exchange_variants() {
         let [msg0, msg1, msg2] = invalid_client_key_exchange_variants(256);
