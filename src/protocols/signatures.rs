@@ -143,21 +143,12 @@ impl SignatureTester {
                     saw_inconclusive_probe = true;
                     continue;
                 }
-                if builder
-                    .add_supported_groups(&[0x001d, 0x0017, 0x0018, 0x0019])
-                    .and_then(|builder| builder.add_signature_algorithms(&[(hash_byte, sig_byte)]))
-                    .is_err()
-                {
-                    saw_inconclusive_probe = true;
-                    continue;
-                }
+                builder.add_supported_groups(&[0x001d, 0x0017, 0x0018, 0x0019])?;
+                builder.add_signature_algorithms(&[(hash_byte, sig_byte)])?;
                 builder.add_session_ticket();
                 builder.add_renegotiation_info();
 
-                let Ok(client_hello) = builder.build() else {
-                    saw_inconclusive_probe = true;
-                    continue;
-                };
+                let client_hello = builder.build()?;
 
                 let probe = timeout(read_timeout, async {
                     stream.write_all(&client_hello).await?;
