@@ -190,6 +190,7 @@ impl AlpnTester {
 
     /// Probe HTTP/3 with a real QUIC request. Unlike a TCP ALPN probe, this
     /// validates the UDP transport and HTTP/3 application handshake.
+    #[cfg_attr(coverage_nightly, inline(never))]
     async fn test_http3(&self) -> Result<AlpnProbeOutcome> {
         if self.starttls.is_some() {
             return Ok(AlpnProbeOutcome::NotNegotiated);
@@ -216,14 +217,8 @@ impl AlpnTester {
                 .await
             {
                 Ok(_) => {
-                    tracing::debug!(
-                        event_name = "http3.request.completed",
-                        outcome = "negotiated",
-                        protocol = "h3",
-                        address_count,
-                        duration_ms = started.elapsed().as_millis() as u64,
-                        "HTTP/3 request completed"
-                    );
+                    #[rustfmt::skip]
+                    tracing::debug!(event_name = "http3.request.completed", outcome = "negotiated", protocol = "h3", address_count, duration_ms = started.elapsed().as_millis() as u64, "HTTP/3 request completed");
                     return Ok(AlpnProbeOutcome::Negotiated("h3".to_string()));
                 }
                 Err(error) => match http3_error_category(&error) {
@@ -240,6 +235,7 @@ impl AlpnTester {
     }
 
     /// Test a specific ALPN protocol
+    #[cfg_attr(coverage_nightly, inline(never))]
     async fn test_protocol(&self, protocols: Vec<Vec<u8>>) -> Result<AlpnProbeOutcome> {
         let started = std::time::Instant::now();
         let addrs = self.probe_addrs()?;
@@ -460,6 +456,20 @@ mod tests {
             .await
             .expect_err("invalid URL should fail before connecting");
         assert_eq!(http3_error_category(&request_error), "request");
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("TCP fixture should bind");
+        let address = listener
+            .local_addr()
+            .expect("TCP fixture should have an address");
+        drop(listener);
+        let connect_error = client
+            .get(format!("http://{address}"))
+            .send()
+            .await
+            .expect_err("closed local port should fail to connect");
+        assert_eq!(http3_error_category(&connect_error), "connect");
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
