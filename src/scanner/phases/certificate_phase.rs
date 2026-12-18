@@ -812,6 +812,35 @@ mod tests {
         assert!(result.ocsp_stapling_details.is_some());
     }
 
+    #[tokio::test]
+    async fn phone_out_revocation_without_endpoints_stays_local_and_returns_unknown() {
+        let generated = rcgen::generate_simple_self_signed(vec!["example.com".to_string()])
+            .expect("test certificate should generate");
+        let certificate = CertificateParser::parse_certificate(generated.cert.der().as_ref())
+            .expect("test certificate should parse");
+        let mut args = ScanRequest::default();
+        args.tls.phone_out = true;
+        let context =
+            ScanContext::new(example_com_loopback_target(443), Arc::new(args), None, None);
+        let chain = CertificateChain {
+            certificates: vec![certificate],
+            chain_length: 1,
+            chain_size_bytes: 0,
+        };
+
+        let result = CertificatePhase::new()
+            .check_revocation_status(&context, &chain)
+            .await
+            .expect("a certificate with no revocation URLs should not make a network request")
+            .expect("phone-out revocation checking was requested");
+
+        assert_eq!(
+            result.status,
+            crate::certificates::revocation::RevocationStatus::Unknown
+        );
+        assert_eq!(result.details, "No revocation checking method available");
+    }
+
     #[test]
     fn certificate_validation_reports_an_invalid_additional_ca_path() {
         let mut args = ScanRequest::default();
@@ -831,6 +860,35 @@ mod tests {
             .expect_err("a missing additional CA file should be rejected");
 
         assert!(error.to_string().contains("Invalid additional CA path"));
+    }
+
+    #[test]
+    fn certificate_validation_uses_platform_trust_without_additional_ca() {
+        let generated = rcgen::generate_simple_self_signed(vec!["example.com".to_string()])
+            .expect("test certificate should generate");
+        let certificate = CertificateParser::parse_certificate(generated.cert.der().as_ref())
+            .expect("test certificate should parse");
+        let context = ScanContext::new(
+            example_com_loopback_target(443),
+            Arc::new(ScanRequest::default()),
+            None,
+            None,
+        );
+        let chain = CertificateChain {
+            certificates: vec![certificate],
+            chain_length: 1,
+            chain_size_bytes: 0,
+        };
+
+        let validation = CertificatePhase::new()
+            .validate_certificate_chain(&context, &chain)
+            .expect("platform trust validation should produce a result");
+
+        assert!(
+            !validation.valid,
+            "a self-signed certificate is not trusted"
+        );
+        assert!(validation.platform_trust.is_some());
     }
 
     #[tokio::test]
