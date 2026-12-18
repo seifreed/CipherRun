@@ -433,11 +433,8 @@ impl ApiServer {
         #[cfg(not(feature = "swagger"))]
         {
             if self.config.enable_swagger {
-                tracing::warn!(
-                    event_name = "api.swagger.unavailable",
-                    reason = "feature_disabled",
-                    "Swagger UI is configured but unavailable in this build"
-                );
+                #[rustfmt::skip]
+                tracing::warn!(event_name = "api.swagger.unavailable", reason = "feature_disabled", "Swagger UI is configured but unavailable in this build");
             }
         }
         Router::new()
@@ -895,6 +892,34 @@ mod tests {
         let config = ApiConfig::default();
         let server = ApiServer::new(config);
         assert!(server.is_ok());
+    }
+
+    #[cfg(not(feature = "swagger"))]
+    #[test]
+    fn configured_swagger_without_feature_logs_unavailable_event() {
+        let config = ApiConfig {
+            enable_swagger: true,
+            ..ApiConfig::default()
+        };
+        let server = ApiServer::new(config).expect("API server should initialize");
+        let output = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_ansi(false)
+            .with_writer(TlsListenerOutput(output.clone()))
+            .finish();
+
+        tracing::subscriber::with_default(subscriber, || {
+            let _routes = server.swagger_routes();
+        });
+
+        let output = String::from_utf8(output.lock().unwrap().clone())
+            .expect("captured event should be UTF-8");
+        let event: serde_json::Value = serde_json::from_str(output.trim())
+            .expect("unavailable Swagger event should be valid JSON");
+        assert_eq!(event["level"], "WARN");
+        assert_eq!(event["fields"]["event_name"], "api.swagger.unavailable");
+        assert_eq!(event["fields"]["reason"], "feature_disabled");
     }
 
     #[test]
