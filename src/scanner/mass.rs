@@ -742,6 +742,18 @@ mod tests {
         assert_eq!(scanner.targets.len(), 2);
     }
 
+    #[test]
+    fn terminal_progress_installs_a_callback() {
+        let scanner = MassScanner::new(
+            ScanRequest::default(),
+            MassScanConfig::default(),
+            Vec::new(),
+        )
+        .with_terminal_progress();
+
+        assert!(scanner.callback.is_some());
+    }
+
     fn invalid_target_scanner(targets: Vec<String>) -> MassScanner {
         let mut request = ScanRequest::default();
         request.scan.scope.all = true;
@@ -777,6 +789,58 @@ mod tests {
         assert!(results.iter().all(|(_, result)| result.is_err()));
         assert_eq!(results[0].0, "");
         assert_eq!(results[1].0, "not a target");
+    }
+
+    #[tokio::test]
+    async fn serial_and_parallel_scans_run_valid_probe_status_targets() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("loopback listener should bind");
+        let port = listener
+            .local_addr()
+            .expect("listener address should exist")
+            .port();
+        drop(listener);
+
+        let mut request = ScanRequest::default();
+        request.scan.scope.all = true;
+        request.scan.prefs.probe_status = true;
+        request.network.allow_private = true;
+        let scanner = MassScanner::new(
+            request,
+            MassScanConfig::default(),
+            vec![format!("127.0.0.1:{port}")],
+        );
+
+        let serial = scanner
+            .scan_serial()
+            .await
+            .expect("serial probe status should return a result");
+        let parallel = scanner
+            .scan_parallel()
+            .await
+            .expect("parallel probe status should return a result");
+
+        assert!(serial[0].1.is_ok());
+        assert!(parallel[0].1.is_ok());
+        assert!(
+            !serial[0]
+                .1
+                .as_ref()
+                .unwrap()
+                .scan_metadata
+                .probe_status
+                .success
+        );
+        assert!(
+            !parallel[0]
+                .1
+                .as_ref()
+                .unwrap()
+                .scan_metadata
+                .probe_status
+                .success
+        );
     }
 
     #[test]
@@ -860,6 +924,10 @@ mod tests {
     #[test]
     fn test_filter_results_no_filters_returns_all() {
         let filters = CertificateFilters::default();
+        assert!(MassScanner::should_include_result(
+            &filters,
+            &ScanResults::default()
+        ));
         let results = vec![
             ("one".to_string(), Ok(ScanResults::default())),
             (
@@ -906,6 +974,16 @@ mod tests {
         let results = vec![("no-cert".to_string(), Ok(ScanResults::default()))];
         let filtered = MassScanner::filter_results(&filters, results);
         assert!(filtered.is_empty());
+
+        let mut no_leaf = build_scan_with_expired_cert(false);
+        no_leaf
+            .certificate_chain
+            .as_mut()
+            .expect("certificate analysis should exist")
+            .chain
+            .certificates
+            .clear();
+        assert!(!MassScanner::should_include_result(&filters, &no_leaf));
     }
 
     #[test]
