@@ -699,9 +699,14 @@ mod tests {
                 .expect("ClientHello should be read");
             assert!(client_hello_bytes > 0, "ClientHello should not be empty");
             socket
-                .write_all(&certificate_handshake)
+                .write_all(&certificate_handshake[..certificate_handshake.len() - 4])
                 .await
                 .expect("certificate handshake should be sent");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            socket
+                .write_all(&certificate_handshake[certificate_handshake.len() - 4..])
+                .await
+                .expect("ServerHelloDone should be sent separately");
             let client_flight_bytes = socket
                 .read(&mut buffer)
                 .await
@@ -742,5 +747,54 @@ mod tests {
             .expect("connection failure should remain an absent sample");
 
         assert!(response.is_none());
+    }
+
+    #[tokio::test]
+    async fn test_read_first_response_record_rejects_timeout_oversize_and_truncation() {
+        use tokio::io::AsyncWriteExt;
+
+        async fn read_fixture(
+            bytes: &'static [u8],
+            timeout_ms: u64,
+            hold_open_ms: u64,
+        ) -> Option<Vec<u8>> {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("listener should bind");
+            let address = listener.local_addr().expect("local address should exist");
+            let server = tokio::spawn(async move {
+                let (mut peer, _) = listener.accept().await.expect("accept should succeed");
+                if !bytes.is_empty() {
+                    peer.write_all(bytes)
+                        .await
+                        .expect("fixture bytes should write");
+                }
+                tokio::time::sleep(Duration::from_millis(hold_open_ms)).await;
+            });
+            let mut client = tokio::net::TcpStream::connect(address)
+                .await
+                .expect("client should connect");
+            let target =
+                Target::with_ips("robot.test".to_string(), address.port(), vec![address.ip()])
+                    .expect("target should be valid");
+            let result = RobotTester::new(target)
+                .read_first_response_record(&mut client, Duration::from_millis(timeout_ms))
+                .await
+                .expect("record reads should report incomplete records as absent");
+            server.await.expect("fixture server should finish");
+            result
+        }
+
+        assert!(read_fixture(&[], 5, 20).await.is_none());
+        assert!(
+            read_fixture(&[0x15, 0x03, 0x03, 0x04, 0x00], 50, 0)
+                .await
+                .is_none()
+        );
+        assert!(
+            read_fixture(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02], 50, 0)
+                .await
+                .is_none()
+        );
     }
 }
