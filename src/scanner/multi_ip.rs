@@ -45,15 +45,6 @@ pub struct MultiIpScanner {
 /// Note: This is re-exported from scanner::inconsistency for public API compatibility
 pub type SingleIpScanResult = crate::scanner::inconsistency::SingleIpScanResult;
 
-fn closed_semaphore_result(ip: IpAddr) -> SingleIpScanResult {
-    SingleIpScanResult {
-        ip,
-        scan_result: ScanResults::default(),
-        scan_duration_ms: 0,
-        error: Some("Scanner semaphore closed - scan aborted".to_string()),
-    }
-}
-
 /// Report containing results from all IP addresses with inconsistency detection
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MultiIpScanReport {
@@ -124,14 +115,11 @@ impl MultiIpScanner {
 
             // Create an async block future (no tokio::spawn)
             let future = async move {
-                // Acquire semaphore permit - use proper error handling instead of expect()
-                let _permit = match sem.acquire().await {
-                    Ok(permit) => permit,
-                    Err(_) => {
-                        // Semaphore was closed - return error result
-                        return closed_semaphore_result(ip);
-                    }
-                };
+                // This semaphore is local to scan_all_ips and is never closed.
+                let _permit = sem
+                    .acquire()
+                    .await
+                    .expect("local scan semaphore remains open");
 
                 // Notify callback of IP scan start
                 if let Some(ref cb) = callback {
@@ -351,20 +339,6 @@ mod tests {
         assert_eq!(report.successful_results().len(), 1);
         assert_eq!(report.failed_results().len(), 0);
         assert_eq!(report.avg_scan_duration_ms(), Some(1000));
-    }
-
-    #[test]
-    fn closed_semaphore_result_is_a_failed_zero_duration_scan() {
-        let ip: IpAddr = "192.0.2.1".parse().expect("test IP should parse");
-        let result = closed_semaphore_result(ip);
-
-        assert_eq!(result.ip, ip);
-        assert!(result.scan_result.vulnerabilities.is_empty());
-        assert_eq!(result.scan_duration_ms, 0);
-        assert_eq!(
-            result.error.as_deref(),
-            Some("Scanner semaphore closed - scan aborted")
-        );
     }
 
     #[test]

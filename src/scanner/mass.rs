@@ -183,7 +183,7 @@ impl MassScanner {
         main_pb.set_style(
             ProgressStyle::default_bar()
                 .template("[{elapsed_precise}] {bar:40.cyan/blue} {pos}/{len} {msg}")
-                .unwrap_or_else(|_| ProgressStyle::default_bar())
+                .expect("static progress-bar template is valid")
                 .progress_chars("=>-"),
         );
         (multi_progress, main_pb)
@@ -220,7 +220,7 @@ impl MassScanner {
                 pb.set_style(
                     ProgressStyle::default_spinner()
                         .template("{spinner:.green} {msg}")
-                        .unwrap_or_else(|_| ProgressStyle::default_spinner()),
+                        .expect("static progress-spinner template is valid"),
                 );
                 pb.set_message(format!("Scanning {}", target_for_task));
 
