@@ -455,15 +455,8 @@ impl Scanner {
         } else {
             "unreachable"
         };
-        tracing::info!(
-            event_name = "scan.connectivity_probe.completed",
-            operation = "probe_connectivity",
-            duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-            outcome,
-            error_type = ?status.error_type,
-            attempts = status.attempts,
-            "Connectivity probe completed"
-        );
+        #[rustfmt::skip]
+        tracing::info!(event_name = "scan.connectivity_probe.completed", operation = "probe_connectivity", duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX), outcome, error_type = ?status.error_type, attempts = status.attempts, "Connectivity probe completed");
         status
     }
 
