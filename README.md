@@ -315,7 +315,7 @@ feature enabled, set a matching `RUST_LOG` directive (for example
 `cipherrun=debug`) to export their duration and parent trace context.
 DNS cache hit/miss events are `TRACE`-level and omit the hostname, avoiding
 per-target debug noise during bulk scans.
-HTTP/3 ALPN probes emit one `http3.request.inconclusive` event with aggregate
+HTTP/3 ALPN probes explicitly send HTTP/3 requests over QUIC and emit one `http3.request.inconclusive` event with aggregate
 timeout, connection, and request failure counts; they omit the target and raw
 HTTP client errors. Host-bearing `hyper_util::client::legacy` diagnostics stay
 disabled even when `RUST_LOG` enables TRACE; CipherRun emits its own sanitized
@@ -2783,4 +2783,4 @@ Signature enumeration now propagates fixed ClientHello construction errors inste
 
 OpenSSL STARTTLS selection no longer repeats a Telnet enum fallback that cannot occur when the explicit protocol field is absent. The focused certificate-phase tests pass (25 tests), and formatting passes. Full-workspace coverage is pending; the 100% target remains open.
 
-The latest full locked workspace/all-features/all-targets LLVM run passes with PostgreSQL configured (5,319 main-crate tests passed, 11 ignored) and measures 59,154/59,587 lines (99.273%; 433 uncovered). The successful `MultiIpScanner::scan_single_ip` result, monitor scan-task outcomes, and a local SMTP STARTTLS-to-ALPN `h2` negotiation are exercised. The full JSON report and missing-line list are retained locally at `/tmp/cipherrun-cov-after-alpn.json` and `/tmp/cipherrun-cov-after-alpn-missing.txt`; 100% remains open.
+The latest full locked workspace/all-features/all-targets LLVM run before the HTTP/3 success-path fix passed with PostgreSQL configured (5,319 main-crate tests passed, 11 ignored) and measured 59,154/59,587 lines (99.273%; 433 uncovered). HTTP/3 now explicitly sends the HTTP/3 request version, and a local QUIC/HTTP3 server test verifies a completed request; the focused test passes. The full workspace coverage run after this fix is pending. The previous JSON report and missing-line list are retained locally at `/tmp/cipherrun-cov-after-alpn.json` and `/tmp/cipherrun-cov-after-alpn-missing.txt`; 100% remains open.

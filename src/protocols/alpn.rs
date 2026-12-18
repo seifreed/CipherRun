@@ -209,7 +209,12 @@ impl AlpnTester {
             let client = build_http3_client(&host, addr)?;
 
             attempts += 1;
-            match client.get(&url).send().await {
+            match client
+                .get(&url)
+                .version(reqwest::Version::HTTP_3)
+                .send()
+                .await
+            {
                 Ok(_) => {
                     tracing::debug!(
                         event_name = "http3.request.completed",
@@ -498,6 +503,91 @@ mod tests {
             .expect("a refused HTTP/3 connection should be inconclusive");
 
         assert_eq!(outcome, AlpnProbeOutcome::Inconclusive);
+    }
+
+    #[tokio::test]
+    async fn http3_probe_completes_request_against_local_quic_server() {
+        crate::utils::insecure_tls::ensure_ring_provider();
+        let certificate = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
+            .expect("test certificate should be generated");
+        let key = rustls_pki_types::PrivateKeyDer::Pkcs8(
+            rustls_pki_types::PrivatePkcs8KeyDer::from(certificate.signing_key.serialize_der()),
+        );
+        let mut tls_config = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .expect("TLS 1.3 should be available")
+        .with_no_client_auth()
+        .with_single_cert(vec![certificate.cert.der().clone()], key)
+        .expect("test QUIC certificate should be valid");
+        tls_config.max_early_data_size = u32::MAX;
+        tls_config.alpn_protocols = vec![b"h3".to_vec()];
+        let quic_config = h3_quinn::quinn::ServerConfig::with_crypto(Arc::new(
+            h3_quinn::quinn::crypto::rustls::QuicServerConfig::try_from(tls_config)
+                .expect("TLS configuration should be valid for QUIC"),
+        ));
+        let endpoint = h3_quinn::quinn::Endpoint::server(
+            quic_config,
+            "127.0.0.1:0"
+                .parse()
+                .expect("loopback address should parse"),
+        )
+        .expect("QUIC endpoint should bind");
+        let address = endpoint
+            .local_addr()
+            .expect("QUIC endpoint should expose its address");
+        let server = tokio::spawn(async move {
+            let connection = endpoint
+                .accept()
+                .await
+                .expect("HTTP/3 client should connect")
+                .await
+                .expect("QUIC handshake should complete");
+            let mut connection = h3::server::Connection::<_, bytes::Bytes>::new(
+                h3_quinn::Connection::new(connection),
+            )
+            .await
+            .expect("HTTP/3 connection should initialize");
+            let request = connection
+                .accept()
+                .await
+                .expect("HTTP/3 request should arrive")
+                .expect("client should send a request");
+            let (_, mut stream) = request
+                .resolve_request()
+                .await
+                .expect("HTTP/3 request should be valid");
+            stream
+                .send_response(
+                    http::Response::builder()
+                        .status(http::StatusCode::OK)
+                        .body(())
+                        .expect("HTTP/3 response should be valid"),
+                )
+                .await
+                .expect("HTTP/3 response should be sent");
+            stream
+                .send_data(bytes::Bytes::from_static(b"ok"))
+                .await
+                .expect("HTTP/3 response body should be sent");
+            stream
+                .finish()
+                .await
+                .expect("HTTP/3 response stream should finish");
+            let _ = tokio::time::timeout(Duration::from_secs(2), connection.accept()).await;
+        });
+        let target = Target::with_ips("localhost".to_string(), address.port(), vec![address.ip()])
+            .expect("loopback target should be valid");
+
+        assert_eq!(
+            AlpnTester::new(target)
+                .test_http3()
+                .await
+                .expect("HTTP/3 request should complete"),
+            AlpnProbeOutcome::Negotiated("h3".to_string())
+        );
+        server.await.expect("HTTP/3 server should finish");
     }
 
     #[tokio::test]
