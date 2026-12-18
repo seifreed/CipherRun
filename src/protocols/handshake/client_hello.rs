@@ -317,6 +317,19 @@ mod tests {
     }
 
     #[test]
+    fn test_client_hello_rejects_sni_name_that_exceeds_extension_limit() {
+        let mut builder = ClientHelloBuilder::new(Protocol::TLS12);
+        let hostname = "a".repeat(usize::from(u16::MAX) - 2);
+
+        let err = match builder.add_sni(&hostname) {
+            Ok(_) => panic!("SNI list length must fit in the TLS vector"),
+            Err(error) => error,
+        };
+
+        assert!(err.to_string().contains("SNI hostname exceeds maximum length"));
+    }
+
+    #[test]
     fn test_client_hello_defaults() {
         let mut builder = ClientHelloBuilder::new(Protocol::TLS12);
         builder.add_ciphers(&[0xc030, 0xc02f]);
