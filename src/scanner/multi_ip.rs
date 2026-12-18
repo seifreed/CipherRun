@@ -165,10 +165,8 @@ impl MultiIpScanner {
         let mut per_ip_results = HashMap::new();
         while let Some(result) = futures.next().await {
             if per_ip_results.contains_key(&result.ip) {
-                tracing::warn!(
-                    event_name = "scan.multi_ip.duplicate_result",
-                    "Duplicate IP result received; overwriting previous result"
-                );
+                #[rustfmt::skip]
+                tracing::warn!(event_name = "scan.multi_ip.duplicate_result", "Duplicate IP result received; overwriting previous result");
             }
             per_ip_results.insert(result.ip, result);
         }
@@ -313,6 +311,7 @@ impl MultiIpScanReport {
 mod tests {
     use super::*;
     use crate::scanner::test_support::empty_aggregated_result;
+    use tracing::instrument::WithSubscriber;
 
     fn target_with_ips(ips: &[&str]) -> Target {
         Target::with_ips(
@@ -562,8 +561,13 @@ mod tests {
     #[tokio::test]
     async fn test_scan_all_ips_overwrites_duplicate_address_results() {
         let target = target_with_ips(&["127.0.0.1", "127.0.0.1"]);
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::WARN)
+            .with_test_writer()
+            .finish();
         let report = MultiIpScanner::new(target, ScanRequest::default())
             .scan_all_ips()
+            .with_subscriber(tracing::Dispatch::new(subscriber))
             .await
             .expect("scanner creation failures should be returned as per-IP results");
 
