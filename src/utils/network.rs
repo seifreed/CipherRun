@@ -446,13 +446,15 @@ async fn connect_once(
             duration: effective_timeout,
             addr,
         })?
-        .map_err(|source| {
-            if source.kind() == std::io::ErrorKind::ConnectionRefused {
-                TlsError::ConnectionRefused { addr }
-            } else {
-                source.into()
-            }
-        })
+        .map_err(|source| map_tcp_connect_error(addr, source))
+}
+
+fn map_tcp_connect_error(addr: SocketAddr, source: std::io::Error) -> TlsError {
+    if source.kind() == std::io::ErrorKind::ConnectionRefused {
+        TlsError::ConnectionRefused { addr }
+    } else {
+        source.into()
+    }
 }
 
 /// Convert a Tokio TCP stream into a blocking std stream with socket timeouts.

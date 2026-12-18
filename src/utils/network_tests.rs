@@ -418,6 +418,19 @@ async fn test_connect_with_timeout_maps_connection_refused() {
     }
 }
 
+#[test]
+fn tcp_connect_error_preserves_non_refusal_io_context() {
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], 443));
+
+    match map_tcp_connect_error(addr, std::io::Error::other("synthetic network failure")) {
+        crate::TlsError::IoError { source } => {
+            assert_eq!(source.kind(), std::io::ErrorKind::Other);
+            assert_eq!(source.to_string(), "synthetic network failure");
+        }
+        error => panic!("unexpected TCP connect error mapping: {error:?}"),
+    }
+}
+
 #[tokio::test]
 async fn test_connection_succeeds_against_loopback_listener() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
