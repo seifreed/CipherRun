@@ -721,6 +721,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_detect_http_returns_unknown_for_non_http_status_line() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            stream.write_all(b"BAD response\r\n").await.unwrap();
+        });
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+
+        let detected = ProtocolDetector::detect_http(&mut stream)
+            .await
+            .expect("an invalid HTTP status line should be classified as unknown");
+
+        server.await.unwrap();
+        assert_eq!(detected.protocol, ApplicationProtocol::Unknown);
+        assert_eq!(detected.version, None);
+        assert_eq!(detected.banner, None);
+        assert_eq!(detected.confidence, 0.0);
+    }
+
+    #[tokio::test]
     async fn test_detect_by_banner_read_timeout_is_error() {
         let port = spawn_stalling_server(false).await;
 
