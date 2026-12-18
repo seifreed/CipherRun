@@ -319,6 +319,34 @@ mod tests {
     use std::collections::HashMap;
     use std::net::TcpListener;
 
+    #[test]
+    fn vulnerability_summary_formats_severity_and_incomplete_check_counts() {
+        let summary = VulnerabilitySummary {
+            total_expected: 7,
+            total_tested: 5,
+            total_not_executed: 2,
+            total_vulnerable: 5,
+            total_inconclusive: 1,
+            critical: 1,
+            high: 1,
+            medium: 1,
+            low: 1,
+            info: 1,
+        };
+
+        let formatted = summary.to_string();
+
+        assert!(formatted.contains("Planned Checks: 7"));
+        assert!(formatted.contains("Executed Checks: 5"));
+        assert!(formatted.contains("Critical: 1"));
+        assert!(formatted.contains("High:     1"));
+        assert!(formatted.contains("Medium:   1"));
+        assert!(formatted.contains("Low:      1"));
+        assert!(formatted.contains("Info:     1"));
+        assert!(formatted.contains("Review inconclusive checks"));
+        assert!(formatted.contains("Some checks were skipped"));
+    }
+
     fn inactive_target() -> Target {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
