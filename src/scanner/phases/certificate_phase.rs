@@ -494,10 +494,13 @@ mod tests {
     async fn openssl_certificate_phase_parses_certificate_even_when_exit_is_nonzero() {
         let generated = rcgen::generate_simple_self_signed(vec!["example.com".to_string()])
             .expect("test certificate should be generated");
-        let (_dir, openssl) = openssl_stub(&generated.cert.pem(), 7);
+        let (dir, openssl) = openssl_stub(&generated.cert.pem(), 7);
 
         let mut args = ScanRequest::default();
         args.tls.openssl_path = Some(openssl);
+        args.tls.add_ca = Some(dir.path().join("ca.pem"));
+        args.tls.mtls_cert = Some(dir.path().join("client.pem"));
+        args.tls.client_key = Some(dir.path().join("client.key"));
         let context = ScanContext::new(example_com_target(), Arc::new(args), None, None);
 
         let chain = CertificatePhase::new()
