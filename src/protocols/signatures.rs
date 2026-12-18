@@ -276,7 +276,7 @@ impl SignatureTester {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
     #[tokio::test]
@@ -334,6 +334,105 @@ mod tests {
             .expect("test assertion should succeed");
 
         assert!(result.algorithms.iter().all(|a| !a.supported));
+        assert!(result.inconclusive);
+    }
+
+    #[tokio::test]
+    async fn test_signature_enumeration_uses_smtp_starttls_and_marks_invalid_records_inconclusive()
+    {
+        use tokio::io::BufReader;
+
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test listener should bind");
+        let addr = listener
+            .local_addr()
+            .expect("test listener address should exist");
+
+        let server = tokio::spawn(async move {
+            for probe_index in 0..11 {
+                let (mut socket, _) = listener
+                    .accept()
+                    .await
+                    .expect("signature probe should connect");
+                socket
+                    .write_all(b"220 mail server ready\r\n")
+                    .await
+                    .expect("server should send SMTP greeting");
+
+                let mut reader = BufReader::new(&mut socket);
+                let mut ehlo = String::new();
+                reader
+                    .read_line(&mut ehlo)
+                    .await
+                    .expect("server should receive EHLO");
+                assert!(ehlo.starts_with("EHLO "));
+                reader
+                    .get_mut()
+                    .write_all(b"250-mail server\r\n250-STARTTLS\r\n250 ready\r\n")
+                    .await
+                    .expect("server should advertise STARTTLS");
+
+                let mut starttls = String::new();
+                reader
+                    .read_line(&mut starttls)
+                    .await
+                    .expect("server should receive STARTTLS");
+                assert_eq!(starttls, "STARTTLS\r\n");
+                reader
+                    .get_mut()
+                    .write_all(b"220 begin TLS\r\n")
+                    .await
+                    .expect("server should begin TLS negotiation");
+
+                let mut client_hello = [0; 512];
+                let bytes_read = reader
+                    .read(&mut client_hello)
+                    .await
+                    .expect("server should receive a TLS ClientHello");
+                assert!(bytes_read > 0);
+                match probe_index {
+                    0 => reader
+                        .get_mut()
+                        .write_all(&[0x16, 0x03])
+                        .await
+                        .expect("server should send a truncated TLS record header"),
+                    1 => reader
+                        .get_mut()
+                        .write_all(&[0x16, 0x03, 0x03, 0xff, 0xff])
+                        .await
+                        .expect("server should send an oversized TLS record header"),
+                    _ => reader
+                        .get_mut()
+                        .write_all(&[0, 0, 0, 0, 0])
+                        .await
+                        .expect("server should send an invalid TLS record header"),
+                }
+            }
+        });
+
+        let target = Target::with_ips(
+            "mail.example.test".to_string(),
+            addr.port(),
+            vec![addr.ip()],
+        )
+        .expect("test target should be valid");
+        let result = SignatureTester::new(target)
+            .with_starttls(
+                Some(crate::starttls::StarttlsProtocol::SMTP),
+                Some("mail.example.test".to_string()),
+            )
+            .enumerate_signatures()
+            .await
+            .expect("invalid TLS records should produce an inconclusive result");
+
+        server.await.expect("SMTP fixture should finish all probes");
+        assert!(
+            result
+                .algorithms
+                .iter()
+                .all(|algorithm| !algorithm.supported)
+        );
         assert!(result.inconclusive);
     }
 

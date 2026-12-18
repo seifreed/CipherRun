@@ -35,7 +35,14 @@ fn should_probe_http(port: u16) -> bool {
 impl ProtocolDetector {
     /// Detect protocol automatically
     pub async fn detect(host: &str, port: u16) -> Result<DetectedProtocol> {
-        let port_hint = protocol_from_port(port);
+        Self::detect_with_port_hint(host, port, protocol_from_port(port)).await
+    }
+
+    async fn detect_with_port_hint(
+        host: &str,
+        port: u16,
+        port_hint: ApplicationProtocol,
+    ) -> Result<DetectedProtocol> {
         let detected = match Self::detect_by_banner(host, port).await {
             Ok(detected) => detected,
             Err(crate::TlsError::ConnectionClosed { .. }) if should_probe_http(port) => {
@@ -692,24 +699,23 @@ mod tests {
 
     #[tokio::test]
     async fn test_detect_uses_http_port_hint_when_probe_response_is_unknown() {
-        let listener = TcpListener::bind(("127.0.0.1", 8080)).await.unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
 
         tokio::spawn(async move {
             if let Ok((mut stream, _)) = listener.accept().await {
-                let mut buf = [0u8; 256];
-                let _ = stream.read(&mut buf).await;
                 stream.write_all(b"not an HTTP response\r\n").await.unwrap();
             }
         });
 
-        let detected = ProtocolDetector::detect("127.0.0.1", port)
-            .await
-            .expect("test assertion should succeed");
+        let detected =
+            ProtocolDetector::detect_with_port_hint("127.0.0.1", port, ApplicationProtocol::Http)
+                .await
+                .expect("test assertion should succeed");
 
         assert_eq!(detected.protocol, ApplicationProtocol::Http);
         assert_eq!(detected.version, None);
-        assert_eq!(detected.banner, None);
+        assert_eq!(detected.banner.as_deref(), Some("not an HTTP response\r\n"));
         assert!(!detected.requires_starttls);
         assert_eq!(detected.confidence, 0.0);
     }
