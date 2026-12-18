@@ -501,6 +501,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn tcp_alpn_probe_reports_completed_handshake_without_negotiation() {
+        let _ = crate::utils::rustls_provider::install_default();
+        let certificate = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
+            .expect("test certificate should be generated");
+        let key = rustls_pki_types::PrivateKeyDer::Pkcs8(
+            rustls_pki_types::PrivatePkcs8KeyDer::from(certificate.signing_key.serialize_der()),
+        );
+        let server_config = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(vec![certificate.cert.der().clone()], key)
+            .expect("test TLS server configuration should be valid");
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server_config));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("TLS listener should bind");
+        let address = listener
+            .local_addr()
+            .expect("TLS listener should expose its address");
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener
+                .accept()
+                .await
+                .expect("TLS connection should be accepted");
+            acceptor
+                .accept(stream)
+                .await
+                .expect("TLS handshake should complete without ALPN");
+        });
+        let target = Target::with_ips("localhost".to_string(), address.port(), vec![address.ip()])
+            .expect("loopback target should be valid");
+
+        let outcome = AlpnTester::new(target)
+            .test_protocol(vec![b"h2".to_vec()])
+            .await
+            .expect("completed TLS handshake should be conclusive");
+
+        server.await.expect("TLS server should finish");
+        assert_eq!(outcome, AlpnProbeOutcome::NotNegotiated);
+    }
+
+    #[tokio::test]
     async fn comprehensive_report_preserves_inconclusive_spdy_probe() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
