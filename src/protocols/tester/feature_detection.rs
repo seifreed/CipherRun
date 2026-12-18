@@ -25,7 +25,7 @@ impl ProtocolTester {
     pub(super) async fn detect_session_resumption(
         &self,
         protocol: Protocol,
-    ) -> Result<(Option<bool>, Option<bool>)> {
+    ) -> (Option<bool>, Option<bool>) {
         // Session resumption is a server-level property negotiated by OpenSSL at
         // its highest supported protocol, so the probed `protocol` is
         // informational only. Delegate to the resumption tester's single-shot
@@ -33,11 +33,11 @@ impl ProtocolTester {
         // honest `None`s on connection failure instead of a false negative.
         let _ = protocol;
         if self.test_all_ips {
-            return Ok(self.detect_session_resumption_all_ips().await);
+            return self.detect_session_resumption_all_ips().await;
         }
 
         let tester = self.session_resumption_tester(self.target.clone());
-        Ok(tester.quick_probe().await)
+        tester.quick_probe().await
     }
 
     fn session_resumption_tester(
@@ -716,10 +716,7 @@ mod tests {
             ProtocolTester::new(target).with_connect_timeout(std::time::Duration::from_millis(100));
 
         assert_eq!(
-            tester
-                .detect_session_resumption(Protocol::TLS12)
-                .await
-                .expect("connection failure should not abort feature detection"),
+            tester.detect_session_resumption(Protocol::TLS12).await,
             (None, None)
         );
     }
@@ -744,10 +741,7 @@ mod tests {
             .with_test_all_ips(true);
 
         assert_eq!(
-            tester
-                .detect_session_resumption(Protocol::TLS12)
-                .await
-                .expect("failed addresses should leave the aggregate unknown"),
+            tester.detect_session_resumption(Protocol::TLS12).await,
             (None, None)
         );
     }
@@ -762,10 +756,7 @@ mod tests {
         let tester = ProtocolTester::new(target).with_test_all_ips(true);
 
         assert_eq!(
-            tester
-                .detect_session_resumption(Protocol::TLS12)
-                .await
-                .expect("an invalid hostname should skip that address without failing"),
+            tester.detect_session_resumption(Protocol::TLS12).await,
             (None, None)
         );
     }

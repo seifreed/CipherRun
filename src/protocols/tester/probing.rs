@@ -101,10 +101,7 @@ impl ProtocolTester {
 
         let (session_resumption_caching, session_resumption_tickets) =
             if supported && !matches!(protocol, Protocol::SSLv2 | Protocol::QUIC) {
-                match self.detect_session_resumption(protocol).await {
-                    Ok((caching, tickets)) => (caching, tickets),
-                    Err(_) => (None, None),
-                }
+                self.detect_session_resumption(protocol).await
             } else {
                 (None, None)
             };

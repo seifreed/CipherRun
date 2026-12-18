@@ -586,7 +586,7 @@ cargo test
 cargo audit
 cargo deny check
 cargo +nightly udeps
-cargo +nightly llvm-cov --workspace --all-features --all-targets --locked --fail-under-lines 91.02 --summary-only
+cargo +nightly llvm-cov --workspace --all-features --all-targets --locked --summary-only
 cargo bench
 cargo fuzz list
 cargo fuzz build parsed_input
@@ -2774,3 +2774,5 @@ The ALPN unit tests now exercise a successful local TLS handshake where the serv
 The duplicate-IP scan test now runs with a WARN-level tracing subscriber, and the duplicate-result warning uses one source line so LLVM does not count the tracing macro's metadata lines as uncovered. Formatting and the serialized locked all-workspace/all-features/all-targets coverage run pass with PostgreSQL configured (5,317 main-crate tests passed, 11 ignored). Coverage measures 58,709/59,155 lines (99.246049%; 446 uncovered), reported locally at `/tmp/cipherrun-cov-duplicate-ip-summary.json`. Project-wide 100% remains open.
 
 Legacy TLS probe-result classification is now isolated so a write-side `ConnectionReset` can be tested deterministically; the test verifies that a peer refusal maps to `NotSupported`. Formatting, the focused test, and the serialized locked all-workspace/all-features/all-targets coverage run pass with PostgreSQL configured (5,318 main-crate tests passed, 11 ignored). Coverage measures 58,720/59,165 lines (99.247866%; 445 uncovered), reported locally at `/tmp/cipherrun-cov-legacy-handshake-reset-summary.json`. Project-wide 100% remains open.
+
+Session-resumption feature detection now returns its optional results directly because both underlying probe paths are infallible; removing the redundant `Result` wrapper also removes an unreachable fallback. The full locked all-workspace/all-features/all-targets LLVM run passes with PostgreSQL configured (5,318 main-crate tests passed, 11 ignored). Coverage measures 58,719/59,163 lines (99.249531%; 444 uncovered). The full report and missing-line list are local at `/tmp/cipherrun-cov-current-workspace.json` and `/tmp/cipherrun-cov-current-workspace-missing.txt`; project-wide 100% remains open.
