@@ -20,6 +20,13 @@ fn checked_alpn_total_len(total: usize, protocol_len: usize) -> Result<usize> {
         .ok_or_else(|| TlsError::Other("ALPN protocols exceed maximum length".to_string()))
 }
 
+fn map_x25519_failure<T>(
+    result: std::result::Result<T, ring::error::Unspecified>,
+    message: &'static str,
+) -> Result<T> {
+    result.map_err(|_| TlsError::Other(message.to_string()))
+}
+
 /// ClientHello message builder
 pub struct ClientHelloBuilder {
     pub(super) protocol: Protocol,
@@ -198,15 +205,16 @@ impl ClientHelloBuilder {
             use ring::agreement;
             use ring::rand::SystemRandom;
             let rng = SystemRandom::new();
-            let private_key = agreement::EphemeralPrivateKey::generate(&agreement::X25519, &rng)
-                .map_err(|_| crate::TlsError::Other("X25519 key generation failed".to_string()))?;
-            private_key
-                .compute_public_key()
-                .map_err(|_| {
-                    crate::TlsError::Other("X25519 public key derivation failed".to_string())
-                })?
-                .as_ref()
-                .to_vec()
+            let private_key = map_x25519_failure(
+                agreement::EphemeralPrivateKey::generate(&agreement::X25519, &rng),
+                "X25519 key generation failed",
+            )?;
+            map_x25519_failure(
+                private_key.compute_public_key(),
+                "X25519 public key derivation failed",
+            )?
+            .as_ref()
+            .to_vec()
         } else if group == 0x0017 {
             use rand::Rng;
             let mut key = vec![0u8; 65];
@@ -390,6 +398,18 @@ mod tests {
                 .to_string()
                 .contains("ALPN protocols exceed maximum length")
         );
+    }
+
+    #[test]
+    fn x25519_crypto_failures_keep_actionable_error_context() {
+        for message in [
+            "X25519 key generation failed",
+            "X25519 public key derivation failed",
+        ] {
+            let error = map_x25519_failure::<()>(Err(ring::error::Unspecified), message)
+                .expect_err("ring failures should map to the operation-specific error");
+            assert_eq!(error.to_string(), message);
+        }
     }
 
     #[test]
