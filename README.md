@@ -2804,3 +2804,5 @@ The latest serialized, locked workspace/all-features/all-targets LLVM run passes
 `VulnerabilitySummary` now has a focused formatter test with all severity buckets populated and both inconclusive and not-executed checks. The stable Rust test and focused LLVM test pass. The remaining reported lines in this formatter are closing-brace source mappings; they are still counted in the project-wide target until a complete rerun confirms otherwise.
 
 The OpenSSL certificate-fetch JoinError mapping is now a named production boundary and has a focused test that simulates a blocking-task panic. The stable Rust and LLVM tests pass; the full-workspace coverage total has not yet been rerun after this change.
+
+Monitor startup now accepts an internal signal-registration operation so its failure path can be tested without manipulating process-wide OS signal handlers. The test verifies that startup returns the original diagnostic, clears the running flag, and emits the structured `monitor.start.failed` event. Stable and focused LLVM tests pass; the full coverage matrix is pending for this change.

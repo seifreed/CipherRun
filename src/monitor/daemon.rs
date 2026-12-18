@@ -207,6 +207,14 @@ impl MonitorDaemon {
 
     /// Start the monitoring daemon
     pub async fn start(&self) -> Result<()> {
+        self.start_with_signal_setup(|| self.setup_signal_handlers())
+            .await
+    }
+
+    async fn start_with_signal_setup(
+        &self,
+        setup_signal_handlers: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
         #[rustfmt::skip]
         tracing::info!(event_name = "monitor.starting", "Certificate monitoring daemon starting");
 
@@ -214,7 +222,7 @@ impl MonitorDaemon {
 
         // Setup signal handlers
         let started = Instant::now();
-        if let Err(error) = self.setup_signal_handlers() {
+        if let Err(error) = setup_signal_handlers() {
             self.running.store(false, Ordering::SeqCst);
             #[rustfmt::skip]
             tracing::error!(event_name = "monitor.start.failed", operation = "register_signal_handlers", duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX), error_type = "TlsError", error_code = error.observability_code(), outcome = "failed", "Certificate monitoring daemon failed to start");
@@ -795,6 +803,40 @@ mod tests {
             .run_scan_cycle()
             .await
             .expect("empty inventory should be a successful no-op");
+    }
+
+    #[tokio::test]
+    async fn signal_setup_failure_resets_running_and_logs_diagnostic() {
+        let daemon = MonitorDaemon::new(MonitorConfig::default())
+            .await
+            .expect("default monitor configuration should initialize");
+        let output = Arc::new(StdMutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .without_time()
+            .with_writer(CapturedOutput(output.clone()))
+            .finish();
+
+        let error = daemon
+            .start_with_signal_setup(|| {
+                Err(crate::TlsError::Other(
+                    "simulated signal setup error".into(),
+                ))
+            })
+            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .await
+            .expect_err("signal registration failure should abort startup");
+
+        assert!(error.to_string().contains("simulated signal setup error"));
+        assert!(!daemon.running.load(Ordering::SeqCst));
+        let output = String::from_utf8(output.lock().unwrap().clone())
+            .expect("captured event should be UTF-8");
+        let event: serde_json::Value = serde_json::from_str(output.lines().last().unwrap())
+            .expect("startup failure event should be valid JSON");
+        assert_eq!(event["level"], "ERROR");
+        assert_eq!(event["fields"]["event_name"], "monitor.start.failed");
+        assert_eq!(event["fields"]["outcome"], "failed");
+        assert!(event["fields"]["error_code"].is_string());
     }
 
     #[test]
