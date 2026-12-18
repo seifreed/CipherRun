@@ -911,6 +911,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn preflight_capture_returns_a_successful_handshake_from_loopback() {
+        crate::utils::insecure_tls::ensure_ring_provider();
+        let generated = rcgen::generate_simple_self_signed(vec!["example.com".to_string()])
+            .expect("test certificate should generate");
+        let cert = generated.cert.der().clone();
+        let key = rustls::pki_types::PrivateKeyDer::Pkcs8(
+            rustls::pki_types::PrivatePkcs8KeyDer::from(generated.signing_key.serialize_der()),
+        );
+        let server_config = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert], key)
+            .expect("test certificate should configure");
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server_config));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("TLS listener should bind");
+        let address = listener
+            .local_addr()
+            .expect("TLS listener address should exist");
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("client should connect");
+            let _ = tokio::time::timeout(Duration::from_secs(2), acceptor.accept(stream)).await;
+        });
+
+        let mut scanner = test_scanner();
+        scanner.request.scan.prefs.pre_handshake = true;
+        scanner.set_target(
+            Target::with_ips(
+                "example.com".to_string(),
+                address.port(),
+                vec![address.ip()],
+            )
+            .expect("loopback target should build"),
+        );
+
+        let capture = scanner
+            .collect_preflight_capture()
+            .await
+            .expect("successful preflight should be returned")
+            .expect("pre-handshake request should collect a capture");
+        assert!(capture.probe_status.success);
+        assert!(capture.pre_handshake.is_some());
+        server.await.expect("TLS server task should finish");
+    }
+
+    #[tokio::test]
     async fn connectivity_probe_logs_safe_terminal_event() {
         use tracing::instrument::WithSubscriber;
 
