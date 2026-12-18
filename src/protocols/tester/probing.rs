@@ -359,7 +359,7 @@ impl ProtocolTester {
             Err(_) => return Ok(ProtocolProbeOutcome::Inconclusive),
         };
 
-        match timeout(self.read_timeout, async {
+        let probe = timeout(self.read_timeout, async {
             stream.write_all(&client_hello).await?;
             let mut header = [0u8; 5];
             if stream.read_exact(&mut header).await.is_err() {
@@ -382,22 +382,8 @@ impl ProtocolTester {
 
             Ok::<Option<Vec<u8>>, std::io::Error>(Some(resp))
         })
-        .await
-        {
-            // Server answered: classify the ServerHello/alert by wire bytes.
-            Ok(Ok(Some(resp))) => Ok(legacy_tls::classify_response(&resp, protocol)),
-            // TCP connected and the ClientHello was sent, but the server closed
-            // (clean EOF) or reset the connection without any TLS response.
-            // Accepting the connection and then refusing the handshake for a
-            // specific version is how many stacks reject an unsupported version,
-            // so this is NotSupported — and a server that *did* support the
-            // version would answer with a ServerHello, so a close/reset can
-            // never mask real support.
-            Ok(Ok(_)) => Ok(ProtocolProbeOutcome::NotSupported),
-            Ok(Err(ref e)) if is_handshake_refusal(e) => Ok(ProtocolProbeOutcome::NotSupported),
-            // Write failure or read timeout: genuinely ambiguous transport state.
-            _ => Ok(ProtocolProbeOutcome::Inconclusive),
-        }
+        .await;
+        Ok(classify_legacy_tls_probe_result(probe, protocol))
     }
 
     pub(super) async fn test_tls12_with_openssl_on_ip(
@@ -613,6 +599,30 @@ fn is_handshake_refusal(error: &std::io::Error) -> bool {
         error.kind(),
         ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted | ErrorKind::BrokenPipe
     )
+}
+
+fn classify_legacy_tls_probe_result(
+    probe: std::result::Result<
+        std::result::Result<Option<Vec<u8>>, std::io::Error>,
+        tokio::time::error::Elapsed,
+    >,
+    protocol: Protocol,
+) -> ProtocolProbeOutcome {
+    match probe {
+        // Server answered: classify the ServerHello/alert by wire bytes.
+        Ok(Ok(Some(response))) => legacy_tls::classify_response(&response, protocol),
+        // TCP connected and the ClientHello was sent, but the server closed
+        // (clean EOF) or reset the connection without any TLS response.
+        // Accepting the connection and then refusing the handshake for a
+        // specific version is how many stacks reject an unsupported version,
+        // so this is NotSupported — and a server that *did* support the
+        // version would answer with a ServerHello, so a close/reset can
+        // never mask real support.
+        Ok(Ok(None)) => ProtocolProbeOutcome::NotSupported,
+        Ok(Err(error)) if is_handshake_refusal(&error) => ProtocolProbeOutcome::NotSupported,
+        // Write failure or read timeout: genuinely ambiguous transport state.
+        _ => ProtocolProbeOutcome::Inconclusive,
+    }
 }
 
 fn aggregate_protocol_probe_results(
@@ -1325,6 +1335,19 @@ mod legacy_probe_tests {
         // A read timeout / would-block is ambiguous, not a definitive refusal.
         assert!(!is_handshake_refusal(&Error::from(ErrorKind::TimedOut)));
         assert!(!is_handshake_refusal(&Error::from(ErrorKind::WouldBlock)));
+    }
+
+    #[test]
+    fn legacy_tls_probe_maps_write_reset_to_not_supported() {
+        use std::io::{Error, ErrorKind};
+
+        assert_eq!(
+            classify_legacy_tls_probe_result(
+                Ok(Err(Error::from(ErrorKind::ConnectionReset))),
+                Protocol::TLS10,
+            ),
+            ProtocolProbeOutcome::NotSupported
+        );
     }
 
     #[test]
