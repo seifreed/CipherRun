@@ -958,6 +958,28 @@ mod tests {
     }
 
     #[test]
+    fn summary_without_ratings_omits_grade_distribution_and_shows_missing_details() {
+        let results = vec![
+            (
+                "unrated.example:443".to_string(),
+                Ok(ScanResults::default()),
+            ),
+            (
+                "failed.example:443".to_string(),
+                Err(crate::error::TlsError::Other("scan failed".to_string())),
+            ),
+        ];
+
+        let summary = MassScanner::generate_summary(&results);
+
+        assert!(!summary.contains("SSL Labs Grade Distribution"));
+        assert!(summary.contains("unrated.example:443"));
+        assert!(summary.contains("Grade: N/A"));
+        assert!(summary.contains("Cert: ?"));
+        assert!(summary.contains("failed.example:443"));
+    }
+
+    #[test]
     fn test_export_all_json_writes_file() {
         let dir = tempdir().expect("test assertion should succeed");
         let path = dir.path().join("mass_scan.json");
@@ -973,6 +995,15 @@ mod tests {
         let contents = std::fs::read_to_string(&path).expect("test assertion should succeed");
         assert!(contents.contains("\"scan_type\""));
         assert!(contents.contains("\"mass_scan\""));
+
+        MassScanner::export_all_json(
+            &results,
+            path.to_str().expect("test path should be valid UTF-8"),
+            false,
+        )
+        .expect("compact JSON export should succeed");
+        let compact = std::fs::read_to_string(&path).expect("compact JSON should be readable");
+        assert!(!compact.contains('\n'));
     }
 
     #[test]
