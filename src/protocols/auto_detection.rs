@@ -74,6 +74,14 @@ impl ProtocolDetector {
 
     /// Detect protocol by connecting and reading banner
     async fn detect_by_banner(host: &str, port: u16) -> Result<DetectedProtocol> {
+        Self::detect_by_banner_with_http_hint(host, port, should_probe_http(port)).await
+    }
+
+    async fn detect_by_banner_with_http_hint(
+        host: &str,
+        port: u16,
+        http_port_hint: bool,
+    ) -> Result<DetectedProtocol> {
         let connect_timeout = Duration::from_secs(5);
         let read_timeout = protocol_read_timeout();
 
@@ -112,7 +120,7 @@ impl ProtocolDetector {
                 }
                 Ok(Err(error)) => return Err(error.into()),
                 Err(_) if !banner.is_empty() => break,
-                Err(_) if should_probe_http(port) => {
+                Err(_) if http_port_hint => {
                     return Self::detect_http(&mut stream).await;
                 }
                 Err(_) => {
@@ -126,7 +134,7 @@ impl ProtocolDetector {
         let banner_bytes = banner.as_slice();
         let (protocol, confidence) = analyze_banner(banner_bytes);
 
-        if protocol == ApplicationProtocol::Unknown && should_probe_http(port) {
+        if protocol == ApplicationProtocol::Unknown && http_port_hint {
             return Self::detect_http(&mut stream).await;
         }
 
@@ -503,6 +511,30 @@ mod tests {
                 .unwrap_or("")
                 .starts_with("HTTP/")
         );
+    }
+
+    #[tokio::test]
+    async fn test_detect_by_banner_probes_http_after_empty_timeout_with_port_hint() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0; 128];
+            let read = stream.read(&mut request).await.unwrap();
+            assert!(request[..read].starts_with(b"GET / HTTP/1.0"));
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                .await
+                .unwrap();
+        });
+
+        let detected = ProtocolDetector::detect_by_banner_with_http_hint("127.0.0.1", port, true)
+            .await
+            .expect("an HTTP hint should trigger a request after banner timeout");
+        server.await.unwrap();
+
+        assert_eq!(detected.protocol, ApplicationProtocol::Http);
+        assert_eq!(detected.version.as_deref(), Some("HTTP/1.1"));
     }
 
     #[tokio::test]
