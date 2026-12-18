@@ -1336,6 +1336,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn initialize_keeps_ip_literals_when_custom_resolvers_are_configured() {
+        let scanner = Scanner::with_reporter(
+            ScanRequest {
+                target: Some("8.8.8.8:8443".to_string()),
+                network: crate::application::scan_request::ScanRequestNetwork {
+                    resolvers: vec!["127.0.0.1".to_string()],
+                    ..Default::default()
+                },
+                scan: ScanRequestScan {
+                    prefs: crate::application::scan_request::ScanRequestPrefs {
+                        probe_status: true,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            Arc::new(SilentProgressReporter::new()),
+        )
+        .expect("scanner should build");
+
+        scanner
+            .initialize()
+            .await
+            .expect("an IP literal should bypass custom DNS resolution");
+
+        let target = scanner.get_target_owned();
+        assert_eq!(target.hostname, "8.8.8.8");
+        assert_eq!(target.port, 8443);
+        assert_eq!(
+            target.ip_addresses,
+            vec!["8.8.8.8".parse::<IpAddr>().unwrap()]
+        );
+    }
+
+    #[tokio::test]
     async fn initialize_uses_ip_override_without_re_resolving_hostname() {
         let scanner = Scanner::with_reporter(
             ScanRequest {
