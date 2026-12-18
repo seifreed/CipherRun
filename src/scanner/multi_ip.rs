@@ -533,6 +533,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_scan_single_ip_returns_successful_scan_result() {
+        let ip: IpAddr = "127.0.0.1".parse().unwrap();
+        let mut request = ScanRequest::default();
+        request.target = Some("example.com".to_string());
+        request.scan.prefs.probe_status = true;
+
+        let result =
+            MultiIpScanner::scan_single_ip(ip, target_with_ips(&["127.0.0.1"]), request).await;
+
+        assert_eq!(result.ip, ip);
+        assert!(result.error.is_none(), "unexpected scan error: {result:?}");
+    }
+
+    #[tokio::test]
     async fn test_scan_all_ips_overwrites_duplicate_address_results() {
         let target = target_with_ips(&["127.0.0.1", "127.0.0.1"]);
         let subscriber = tracing_subscriber::fmt()
