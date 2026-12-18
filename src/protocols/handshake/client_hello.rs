@@ -326,7 +326,10 @@ mod tests {
             Err(error) => error,
         };
 
-        assert!(err.to_string().contains("SNI hostname exceeds maximum length"));
+        assert!(
+            err.to_string()
+                .contains("SNI hostname exceeds maximum length")
+        );
     }
 
     #[test]

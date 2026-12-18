@@ -500,6 +500,38 @@ mod tests {
         assert_eq!(outcome, AlpnProbeOutcome::Inconclusive);
     }
 
+    #[tokio::test]
+    async fn comprehensive_report_preserves_inconclusive_spdy_probe() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("TCP listener should bind");
+        let port = listener
+            .local_addr()
+            .expect("listener address should exist")
+            .port();
+        drop(listener);
+        let target = Target::with_ips(
+            "example.test".to_string(),
+            port,
+            vec!["127.0.0.1".parse().expect("loopback IP should parse")],
+        )
+        .expect("loopback target should build");
+
+        let report = AlpnTester::new(target)
+            .get_comprehensive_report()
+            .await
+            .expect("closed ports should produce an inconclusive report");
+
+        assert!(!report.spdy_supported);
+        assert!(report.inconclusive);
+        assert!(
+            report
+                .recommendations
+                .iter()
+                .any(|recommendation| { recommendation.contains("SPDY support inconclusive") })
+        );
+    }
+
     #[test]
     fn test_alpn_tester_creation() {
         let target = Target::with_ips(
