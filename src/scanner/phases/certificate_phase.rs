@@ -488,6 +488,36 @@ mod tests {
         assert!(!output.contains("93.184.216.34"));
     }
 
+    #[tokio::test]
+    async fn openssl_certificate_phase_uses_default_client_for_local_failure() {
+        let listener =
+            std::net::TcpListener::bind("127.0.0.1:0").expect("loopback listener should bind");
+        let port = listener
+            .local_addr()
+            .expect("loopback listener should expose its address")
+            .port();
+        drop(listener);
+
+        let context = ScanContext::new(
+            crate::utils::network::Target::with_ips(
+                "example.com".to_string(),
+                port,
+                vec![std::net::Ipv4Addr::LOCALHOST.into()],
+            )
+            .expect("loopback target should be valid"),
+            Arc::new(ScanRequest::default()),
+            None,
+            None,
+        );
+
+        let error = CertificatePhase::new()
+            .parse_certificate_chain_with_openssl(&context)
+            .await
+            .expect_err("unavailable local TLS endpoint should fail without external access");
+
+        assert!(!error.to_string().is_empty());
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn openssl_certificate_phase_parses_certificate_even_when_exit_is_nonzero() {
