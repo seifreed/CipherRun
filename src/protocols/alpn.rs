@@ -858,6 +858,12 @@ mod tests {
             config,
             no_alpn_config.clone(),
             no_alpn_config.clone(),
+            no_alpn_config.clone(),
+            no_alpn_config.clone(),
+            no_alpn_config.clone(),
+            no_alpn_config.clone(),
+            no_alpn_config.clone(),
+            no_alpn_config.clone(),
             no_alpn_config,
         ]
         .map(|config| tokio_rustls::TlsAcceptor::from(Arc::new(config)));
@@ -906,9 +912,33 @@ mod tests {
                 .await
                 .expect("completed probes without SPDY should be conclusive")
         );
+        let report = tester
+            .get_comprehensive_report()
+            .await
+            .expect("completed ALPN and SPDY probes should produce a report");
+        assert!(!report.spdy_supported);
+        assert!(report.inconclusive); // HTTP/3 is unavailable on the TCP-only fixture.
+        assert!(
+            report
+                .recommendations
+                .iter()
+                .all(|recommendation| { !recommendation.contains("SPDY support inconclusive") })
+        );
         assert_eq!(
             server.await.expect("TLS server should finish"),
-            [None, Some(b"h2".to_vec()), None, None, None]
+            [
+                None,
+                Some(b"h2".to_vec()),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            ]
         );
     }
 
