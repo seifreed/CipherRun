@@ -644,6 +644,34 @@ mod tests {
         assert_eq!(50usize.clamp(1, MAX_MASS_PARALLEL), MAX_MASS_PARALLEL);
     }
 
+    #[tokio::test]
+    async fn closed_semaphore_returns_a_scan_error_without_starting_the_task() {
+        let scanner = MassScanner::new(
+            ScanRequest::default(),
+            MassScanConfig::default(),
+            vec!["unused-target.example".to_string()],
+        );
+        let semaphore = Arc::new(Semaphore::new(1));
+        semaphore.close();
+        let progress = Arc::new(MultiProgress::new());
+
+        let mut tasks = scanner.spawn_scan_tasks(&semaphore, &progress);
+        let (target, result) = tasks
+            .pop()
+            .expect("one target should produce one task")
+            .1
+            .await
+            .expect("closed semaphore should be returned as a scan result");
+
+        assert_eq!(target, "unused-target.example");
+        assert_eq!(
+            result
+                .expect_err("closed semaphore should fail the scan")
+                .to_string(),
+            "Parse error: Scanner shutdown - semaphore closed"
+        );
+    }
+
     fn build_scan_with_expired_cert(expired: bool) -> ScanResults {
         use crate::certificates::parser::{CertificateChain, CertificateInfo};
         use crate::certificates::validator::ValidationResult;
