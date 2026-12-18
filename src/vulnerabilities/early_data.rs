@@ -532,6 +532,30 @@ mod tests {
         spawn_tls_server(server_config).await
     }
 
+    async fn spawn_tls13_handshake_only_server(connection_count: usize) -> SocketAddr {
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+        let cert_der = cert.cert.der().clone();
+        let key_der = rustls::pki_types::PrivateKeyDer::Pkcs8(
+            rustls::pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()),
+        );
+        let server_config = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert_der], key_der)
+            .unwrap();
+        let acceptor = TlsAcceptor::from(Arc::new(server_config));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        tokio::spawn(async move {
+            for _ in 0..connection_count {
+                let (stream, _) = listener.accept().await.unwrap();
+                let _ = acceptor.accept(stream).await;
+            }
+        });
+
+        addr
+    }
+
     async fn spawn_tls_server(server_config: rustls::ServerConfig) -> SocketAddr {
         let acceptor = TlsAcceptor::from(Arc::new(server_config));
 
@@ -645,6 +669,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn replay_test_reports_inconclusive_when_early_data_probe_fails() {
+        crate::utils::insecure_tls::ensure_ring_provider();
+        let addr = spawn_tls13_handshake_only_server(2).await;
+        let target = localhost_target(addr.port());
+
+        let result = EarlyDataTester::new(&target)
+            .test_replay_attack()
+            .await
+            .expect("a failed 0-RTT probe after TLS 1.3 should be inconclusive");
+
+        assert!(!result.tested);
+        assert!(!result.vulnerable);
+        assert!(result.inconclusive);
+        assert!(result.details.contains("Early Data support inconclusive"));
+    }
+
+    #[tokio::test]
     async fn test_warm_up_session_reports_connection_refusal() {
         crate::utils::insecure_tls::ensure_ring_provider();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -712,6 +753,30 @@ mod tests {
         let domain = crate::utils::network::server_name_for_hostname("localhost").unwrap();
 
         let status = tester.probe_resumed_early_data(addr, &config, domain).await;
+
+        assert_eq!(status, EarlyDataSupportStatus::Inconclusive);
+    }
+
+    #[tokio::test]
+    async fn resumed_probe_reports_malformed_tls_handshake_as_inconclusive() {
+        crate::utils::insecure_tls::ensure_ring_provider();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut hello = [0; 1024];
+            assert!(stream.read(&mut hello).await.unwrap() > 0);
+            stream.write_all(b"invalid TLS response").await.unwrap();
+        });
+        let target = localhost_target(addr.port());
+        let tester = EarlyDataTester::new(&target);
+        let mut config = crate::utils::insecure_tls::insecure_client_config();
+        config.enable_early_data = true;
+        let config = Arc::new(config);
+        let domain = crate::utils::network::server_name_for_hostname("localhost").unwrap();
+
+        let status = tester.probe_resumed_early_data(addr, &config, domain).await;
+        server.await.unwrap();
 
         assert_eq!(status, EarlyDataSupportStatus::Inconclusive);
     }
