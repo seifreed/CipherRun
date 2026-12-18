@@ -2,11 +2,10 @@
 
 use std::process::Stdio;
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::Command;
 
-#[tokio::test]
-async fn monitor_command_logs_start_and_shuts_down_cleanly_on_sigterm() {
+async fn assert_monitor_shuts_down_after_signal(signal_name: &str) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_cipherrun"))
         .arg("--monitor")
         .stdout(Stdio::null())
@@ -36,7 +35,7 @@ async fn monitor_command_logs_start_and_shuts_down_cleanly_on_sigterm() {
 
     let signal = Command::new("/bin/kill")
         .args([
-            "-TERM",
+            &format!("-{signal_name}"),
             &child
                 .id()
                 .expect("monitor should have a process id")
@@ -44,15 +43,37 @@ async fn monitor_command_logs_start_and_shuts_down_cleanly_on_sigterm() {
         ])
         .status()
         .await
-        .expect("SIGTERM should be sent to the monitor process");
-    assert!(signal.success(), "kill should deliver SIGTERM");
+        .unwrap_or_else(|error| panic!("SIG{signal_name} should be sent: {error}"));
+    assert!(signal.success(), "kill should deliver SIG{signal_name}");
 
     let status = tokio::time::timeout(Duration::from_secs(5), child.wait())
         .await
-        .expect("monitor should shut down after SIGTERM")
+        .unwrap_or_else(|_| panic!("monitor should shut down after SIG{signal_name}"))
         .expect("monitor process should exit");
     assert!(
         status.success(),
         "monitor should report successful shutdown"
     );
+    let mut stderr = String::new();
+    child
+        .stderr
+        .take()
+        .expect("monitor stderr should remain captured")
+        .read_to_string(&mut stderr)
+        .await
+        .expect("monitor logs should be readable");
+    assert!(
+        stderr.contains(&format!("signal=\"SIG{signal_name}\"")),
+        "monitor should log the received signal, got: {stderr}"
+    );
+}
+
+#[tokio::test]
+async fn monitor_command_logs_start_and_shuts_down_cleanly_on_sigterm() {
+    assert_monitor_shuts_down_after_signal("TERM").await;
+}
+
+#[tokio::test]
+async fn monitor_command_shuts_down_cleanly_on_sigint() {
+    assert_monitor_shuts_down_after_signal("INT").await;
 }
