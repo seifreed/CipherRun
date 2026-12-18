@@ -1086,6 +1086,84 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn alpn_probe_negotiates_protocol_after_local_smtp_starttls() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        crate::utils::insecure_tls::ensure_ring_provider();
+        let certificate = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
+            .expect("test certificate should be generated");
+        let key = rustls_pki_types::PrivateKeyDer::Pkcs8(
+            rustls_pki_types::PrivatePkcs8KeyDer::from(certificate.signing_key.serialize_der()),
+        );
+        let mut server_config = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(vec![certificate.cert.der().clone()], key)
+            .expect("test TLS server configuration should be valid");
+        server_config.alpn_protocols = vec![b"h2".to_vec()];
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server_config));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("SMTP listener should bind");
+        let address = listener
+            .local_addr()
+            .expect("SMTP listener should expose its address");
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener
+                .accept()
+                .await
+                .expect("SMTP connection should be accepted");
+            let mut reader = BufReader::new(stream);
+            reader
+                .get_mut()
+                .write_all(b"220 localhost ready\r\n")
+                .await
+                .expect("SMTP greeting should be written");
+
+            let mut command = String::new();
+            reader
+                .read_line(&mut command)
+                .await
+                .expect("EHLO command should be read");
+            assert!(command.starts_with("EHLO "));
+            reader
+                .get_mut()
+                .write_all(b"250-localhost\r\n250-STARTTLS\r\n250 OK\r\n")
+                .await
+                .expect("SMTP capabilities should be written");
+
+            command.clear();
+            reader
+                .read_line(&mut command)
+                .await
+                .expect("STARTTLS command should be read");
+            assert_eq!(command, "STARTTLS\r\n");
+            reader
+                .get_mut()
+                .write_all(b"220 ready to start TLS\r\n")
+                .await
+                .expect("SMTP STARTTLS response should be written");
+
+            acceptor
+                .accept(reader.into_inner())
+                .await
+                .expect("TLS handshake should complete");
+        });
+        let target = Target::with_ips("localhost".to_string(), address.port(), vec![address.ip()])
+            .expect("loopback target should be valid");
+        let tester = AlpnTester::new(target)
+            .with_starttls(Some(crate::starttls::StarttlsProtocol::SMTP), None);
+
+        assert_eq!(
+            tester
+                .test_protocol(vec![b"h2".to_vec()])
+                .await
+                .expect("ALPN should be tested after SMTP STARTTLS"),
+            AlpnProbeOutcome::Negotiated("h2".to_string())
+        );
+        server.await.expect("SMTP and TLS fixture should finish");
+    }
+
+    #[tokio::test]
     async fn alpn_invalid_server_name_is_inconclusive_after_tcp_connect() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
