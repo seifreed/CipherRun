@@ -81,6 +81,15 @@ impl MonitorDaemon {
         tracing::error!(event_name = "monitor.domain_scan.task_failed", error_type = "JoinError", error_code, outcome = "failed", "Domain scan task failed");
     }
 
+    #[cfg_attr(coverage_nightly, inline(never))]
+    fn log_scan_task_result(result: std::result::Result<Result<()>, tokio::task::JoinError>) {
+        match result {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => Self::log_domain_scan_failed(&error),
+            Err(error) => Self::log_domain_scan_task_failed(&error),
+        }
+    }
+
     /// Create new monitoring daemon
     pub async fn new(config: MonitorConfig) -> Result<Self> {
         let started = Instant::now();
@@ -324,11 +333,7 @@ impl MonitorDaemon {
 
         // Wait for all scans to complete
         for (domain, task) in tasks {
-            match task.await {
-                Ok(Ok(())) => {}
-                Ok(Err(error)) => Self::log_domain_scan_failed(&error),
-                Err(error) => Self::log_domain_scan_task_failed(&error),
-            }
+            Self::log_scan_task_result(task.await);
 
             // Always clear in-progress and schedule next scan
             // (on failure, this allows the domain to be retried next cycle)
@@ -837,11 +842,12 @@ mod tests {
             .finish();
 
         tracing::subscriber::with_default(subscriber, || {
-            MonitorDaemon::log_domain_scan_failed(&crate::TlsError::Other(
+            MonitorDaemon::log_scan_task_result(Ok(Ok(())));
+            MonitorDaemon::log_scan_task_result(Ok(Err(crate::TlsError::Other(
                 "private scan detail".to_string(),
-            ));
-            MonitorDaemon::log_domain_scan_task_failed(&cancelled);
-            MonitorDaemon::log_domain_scan_task_failed(&panicked);
+            ))));
+            MonitorDaemon::log_scan_task_result(Err(cancelled));
+            MonitorDaemon::log_scan_task_result(Err(panicked));
         });
 
         let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
