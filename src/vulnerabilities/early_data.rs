@@ -556,6 +556,41 @@ mod tests {
         addr
     }
 
+    async fn spawn_tls13_server_for_replay_fallback() -> SocketAddr {
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+        let cert_der = cert.cert.der().clone();
+        let key_der = rustls::pki_types::PrivateKeyDer::Pkcs8(
+            rustls::pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()),
+        );
+        let mut server_config = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert_der], key_der)
+            .unwrap();
+        server_config.max_early_data_size = 16_384;
+        let acceptor = TlsAcceptor::from(Arc::new(server_config));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        tokio::spawn(async move {
+            for connection_index in 0..5 {
+                let (stream, _) = listener.accept().await.unwrap();
+                let Ok(mut tls) = acceptor.accept(stream).await else {
+                    continue;
+                };
+                if connection_index >= 2 {
+                    let mut request = [0; 1024];
+                    let _ = tls.read(&mut request).await;
+                    let _ = tls
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                        .await;
+                    let _ = tls.flush().await;
+                }
+            }
+        });
+
+        addr
+    }
+
     async fn spawn_tls_server(server_config: rustls::ServerConfig) -> SocketAddr {
         let acceptor = TlsAcceptor::from(Arc::new(server_config));
 
@@ -683,6 +718,33 @@ mod tests {
         assert!(!result.vulnerable);
         assert!(result.inconclusive);
         assert!(result.details.contains("Early Data support inconclusive"));
+    }
+
+    #[tokio::test]
+    async fn replay_test_retries_after_unreachable_ip_then_reports_inconclusive_pair() {
+        crate::utils::insecure_tls::ensure_ring_provider();
+        let addr = spawn_tls13_server_for_replay_fallback().await;
+        let target = Target::with_ips(
+            "localhost".to_string(),
+            addr.port(),
+            vec![IpAddr::from([127, 0, 0, 2]), addr.ip()],
+        )
+        .unwrap();
+
+        let result = EarlyDataTester::new(&target)
+            .with_test_all_ips(true)
+            .test_replay_attack()
+            .await
+            .expect("a replay probe should remain inconclusive if later attempts fail");
+
+        assert!(!result.tested);
+        assert!(!result.vulnerable);
+        assert!(result.inconclusive);
+        assert!(
+            result.details.contains("max: 16384"),
+            "unexpected replay outcome: {}",
+            result.details
+        );
     }
 
     #[tokio::test]
