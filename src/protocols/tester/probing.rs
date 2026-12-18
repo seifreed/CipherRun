@@ -755,6 +755,61 @@ mod legacy_probe_tests {
         addr
     }
 
+    async fn spawn_closed_starttls_server(connections: usize) -> SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("STARTTLS fixture should bind");
+        let addr = listener
+            .local_addr()
+            .expect("STARTTLS fixture should have an address");
+
+        tokio::spawn(async move {
+            for _ in 0..connections {
+                if let Ok((stream, _)) = listener.accept().await {
+                    drop(stream);
+                }
+            }
+        });
+
+        addr
+    }
+
+    #[tokio::test]
+    async fn protocol_probes_report_starttls_negotiation_failures_as_inconclusive() {
+        let addr = spawn_closed_starttls_server(4).await;
+        let tester =
+            short_timeout_tester(addr).with_starttls(Some(crate::starttls::StarttlsProtocol::SMTP));
+
+        assert_eq!(
+            tester
+                .test_sslv2_on_ip(addr)
+                .await
+                .expect("SSLv2 probe should classify failed STARTTLS negotiation"),
+            ProtocolProbeOutcome::Inconclusive
+        );
+        assert_eq!(
+            tester
+                .test_tls_legacy_raw_on_ip(Protocol::TLS10, addr)
+                .await
+                .expect("legacy TLS probe should classify failed STARTTLS negotiation"),
+            ProtocolProbeOutcome::Inconclusive
+        );
+        assert_eq!(
+            tester
+                .test_tls12_with_openssl_on_ip(addr)
+                .await
+                .expect("TLS 1.2 probe should classify failed STARTTLS negotiation"),
+            ProtocolProbeOutcome::Inconclusive
+        );
+        assert_eq!(
+            tester
+                .test_tls13_on_ip(addr)
+                .await
+                .expect("TLS 1.3 probe should classify failed STARTTLS negotiation"),
+            ProtocolProbeOutcome::Inconclusive
+        );
+    }
+
     #[tokio::test]
     async fn test_protocol_rejects_targets_without_socket_addresses() {
         let tester = ProtocolTester::new(Target {
