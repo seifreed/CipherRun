@@ -4,6 +4,13 @@ use crate::constants::{ALERT_LEVEL_FATAL, BUFFER_SIZE_MAX_TLS_RECORD, CONTENT_TY
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::timeout;
 
+fn map_dh_extraction_result<T>(
+    result: std::result::Result<T, openssl::error::ErrorStack>,
+    operation: &str,
+) -> Result<T> {
+    result.map_err(|error| crate::TlsError::Other(format!("failed to {operation}: {error}")))
+}
+
 impl IntoleranceTester {
     pub(super) async fn send_client_hello(&self, client_hello: &[u8]) -> Result<Vec<u8>> {
         use crate::TlsError;
@@ -145,19 +152,16 @@ impl IntoleranceTester {
                         && c.name().contains("DHE")
                     {
                         // Extract the DH prime from the negotiated connection
-                        let tmp_key = ssl_stream.ssl().peer_tmp_key().map_err(|error| {
-                            crate::TlsError::Other(format!(
-                                "failed to extract temporary key: {error}"
-                            ))
-                        })?;
-                        let dh = tmp_key.dh().map_err(|error| {
-                            crate::TlsError::Other(format!(
-                                "failed to interpret temporary key as DH: {error}"
-                            ))
-                        })?;
-                        let hex_str = dh.prime_p().to_hex_str().map_err(|error| {
-                            crate::TlsError::Other(format!("failed to encode DH prime: {error}"))
-                        })?;
+                        let tmp_key = map_dh_extraction_result(
+                            ssl_stream.ssl().peer_tmp_key(),
+                            "extract temporary key",
+                        )?;
+                        let dh = map_dh_extraction_result(
+                            tmp_key.dh(),
+                            "interpret temporary key as DH",
+                        )?;
+                        let hex_str =
+                            map_dh_extraction_result(dh.prime_p().to_hex_str(), "encode DH prime")?;
                         return Ok(Some(hex_str.to_string().to_uppercase()));
                     }
                     Ok(None)
@@ -215,6 +219,26 @@ mod tests {
             build_dh_prime_connector_builder().expect("DH prime connector should build");
 
         assert_eq!(builder.max_proto_version(), Some(SslVersion::TLS1_2));
+    }
+
+    #[test]
+    fn dh_prime_extraction_errors_keep_the_failing_operation() {
+        for operation in [
+            "extract temporary key",
+            "interpret temporary key as DH",
+            "encode DH prime",
+        ] {
+            let source = openssl::bn::BigNum::from_hex_str("invalid")
+                .expect_err("invalid hexadecimal input should produce an OpenSSL error");
+            let error = map_dh_extraction_result::<()>(Err(source), operation)
+                .expect_err("OpenSSL errors should remain observable")
+                .to_string();
+
+            assert!(
+                error.starts_with(&format!("failed to {operation}:")),
+                "unexpected error context: {error}"
+            );
+        }
     }
 
     #[tokio::test]
