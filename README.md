@@ -2798,3 +2798,5 @@ The DHE async coverage attribution and error mapper are now verified in a full s
 With Swagger disabled at compile time, a configured Swagger UI now has a focused test that verifies the emitted structured WARN event and its stable reason. The focused LLVM test passes. This branch is included in the outstanding coverage work; it does not change the last complete workspace result (99.33%, 394 uncovered), and project-wide 100% remains open.
 
 Swagger route construction now also has a feature-enabled test; the focused `--all-features` LLVM test passes alongside the feature-disabled structured-warning test. These are configuration-specific checks, not a replacement for the complete workspace coverage run; the 100% target remains open.
+
+The latest serialized, locked workspace/all-features/all-targets LLVM run passes with PostgreSQL configured: 5,326 main-crate unit tests passed, 11 were ignored, and all workspace targets completed. It measures 59,157/59,550 lines (99.34%; 393 uncovered). The run log and workspace missing-line report are local at `/tmp/cipherrun-cov-84707bd-full.log` and `/tmp/cipherrun-cov-84707bd-workspace-missing.txt`; 100% remains open.
