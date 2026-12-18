@@ -922,6 +922,18 @@ mod tests {
         assert_eq!(event["fields"]["reason"], "feature_disabled");
     }
 
+    #[cfg(feature = "swagger")]
+    #[test]
+    fn configured_swagger_with_feature_builds_routes() {
+        let config = ApiConfig {
+            enable_swagger: true,
+            ..ApiConfig::default()
+        };
+        let server = ApiServer::new(config).expect("API server should initialize");
+
+        let _routes = server.swagger_routes();
+    }
+
     #[test]
     fn shutdown_signal_results_emit_safe_structured_events() {
         let output = Arc::new(std::sync::Mutex::new(Vec::new()));
