@@ -111,6 +111,7 @@ impl IntoleranceTester {
         }
     }
 
+    #[cfg_attr(coverage_nightly, inline(never))]
     pub(super) async fn extract_dh_prime(&self) -> Result<Option<String>> {
         let addr = self
             .target
