@@ -185,4 +185,21 @@ mod tests {
             assert!(error.to_string().contains("TLS probe failed"));
         });
     }
+
+    #[test]
+    fn blocking_task_result_is_returned() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let task = spawn_blocking_with_current_span(|| Ok::<_, crate::TlsError>(42));
+            assert_eq!(
+                await_blocking_task(task, "TLS probe")
+                    .await
+                    .expect("successful task result should be preserved"),
+                42
+            );
+        });
+    }
 }
