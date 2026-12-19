@@ -158,3 +158,48 @@ async fn alert_without_channels_is_reported_without_exposing_alert_content() {
     assert_eq!(event["fields"]["alert_type"], "scan_failure");
     assert!(!logs.contains("sensitive failure detail"));
 }
+
+#[tokio::test]
+async fn channel_tests_report_success_and_failure_outcomes() {
+    use tracing::instrument::WithSubscriber;
+
+    let output = CapturedOutput(Arc::new(Mutex::new(Vec::new())));
+    let subscriber = tracing_subscriber::fmt()
+        .json()
+        .without_time()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .with_writer(output.clone())
+        .finish();
+    let mut manager = AlertManager::new(24).expect("valid dedup window");
+    manager.add_channel(Box::new(CountingChannel {
+        sends: Arc::new(AtomicUsize::new(0)),
+        fail: false,
+    }));
+    manager.add_channel(Box::new(CountingChannel {
+        sends: Arc::new(AtomicUsize::new(0)),
+        fail: true,
+    }));
+
+    let results = manager
+        .test_channels()
+        .with_subscriber(tracing::Dispatch::new(subscriber))
+        .await;
+
+    assert_eq!(results.len(), 2);
+    assert!(results[0].1.is_ok());
+    assert!(results[1].1.is_err());
+    let logs = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
+    let events = logs
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    assert!(events.iter().any(|event| {
+        event["fields"]["event_name"] == "monitor.alert.channel_test.completed"
+            && event["fields"]["outcome"] == "passed"
+    }));
+    assert!(events.iter().any(|event| {
+        event["fields"]["event_name"] == "monitor.alert.channel_test.failed"
+            && event["fields"]["outcome"] == "failed"
+    }));
+}
