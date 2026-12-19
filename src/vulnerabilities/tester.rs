@@ -913,6 +913,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn padding_oracle_2016_closed_target_is_inconclusive() {
+        let scanner = VulnerabilityScanner::new(inactive_target());
+
+        let result = scanner
+            .test_padding_oracle_2016()
+            .await
+            .expect("closed target should produce an inconclusive finding");
+        assert!(result.inconclusive);
+        assert!(!result.vulnerable);
+        assert!(result.details.contains("did not accept TCP"));
+    }
+
+    #[tokio::test]
     async fn test_drown_detection() {
         let scanner = VulnerabilityScanner::new(example_target());
         let result = scanner

@@ -381,6 +381,8 @@ Cipher enumeration excludes QUIC and retains an empty summary for a TLS protocol
 when its loopback endpoint refuses the connection.
 Early Data fixtures also exercise TLS 1.2-only servers, empty probe-address lists,
 and connection-refusal outcomes without external network access.
+Padding Oracle 2016 checks report an inconclusive finding when the closed target
+cannot accept TCP connections.
 The TLS 1.2 protocol probe is also exercised against a local server with
 OpenSSL bug-compatible options enabled.
 The TLS 1.3 protocol probe is exercised against a local TLS server, reports a
