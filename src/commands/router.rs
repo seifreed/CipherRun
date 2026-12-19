@@ -374,7 +374,7 @@ mod tests {
     }
 
     fn assert_routing_rejected(args: Args) {
-        assert!(CommandRouter::validate_routing(&args).is_err());
+        assert!(CommandRouter::route(args).is_err());
     }
 
     #[test]
