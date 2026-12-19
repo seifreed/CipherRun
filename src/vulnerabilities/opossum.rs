@@ -177,6 +177,16 @@ impl OpossumTester {
         &self,
         addr: std::net::SocketAddr,
     ) -> Result<OpossumStatus> {
+        self.test_certificate_parsing_addr_with_timeout(addr, Duration::from_secs(15))
+            .await
+    }
+
+    #[cfg_attr(coverage_nightly, inline(never))]
+    async fn test_certificate_parsing_addr_with_timeout(
+        &self,
+        addr: std::net::SocketAddr,
+        timeout_duration: Duration,
+    ) -> Result<OpossumStatus> {
         let hostname = self.target.hostname.clone();
         // Upgrade via STARTTLS first, mirroring the control handshake below. A raw
         // connect against a plaintext-first service would send the ClientHello in
@@ -203,12 +213,7 @@ impl OpossumTester {
         let server_name = crate::utils::network::server_name_for_hostname(&self.target.hostname)?;
 
         // Attempt connection with shorter timeout for parsing issues
-        match timeout(
-            Duration::from_secs(15),
-            connector.connect(server_name, stream),
-        )
-        .await
-        {
+        match timeout(timeout_duration, connector.connect(server_name, stream)).await {
             Ok(Ok(_)) => Ok(OpossumStatus::NotVulnerable),
             Ok(Err(_)) => Ok(OpossumStatus::Inconclusive),
             Err(_) => {
@@ -458,6 +463,23 @@ mod tests {
                 .control_handshake_completes_without_hang(address, "localhost")
                 .await
                 .unwrap()
+        );
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn parser_timeout_with_successful_control_handshake_is_vulnerable() {
+        let (address, server) = spawn_self_signed_tls_server(2).await;
+        let target =
+            Target::with_ips("localhost".to_string(), address.port(), vec![address.ip()]).unwrap();
+        let tester = OpossumTester::new(target);
+
+        assert_eq!(
+            tester
+                .test_certificate_parsing_addr_with_timeout(address, Duration::ZERO)
+                .await
+                .unwrap(),
+            OpossumStatus::Vulnerable
         );
         server.await.unwrap();
     }
