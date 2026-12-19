@@ -375,6 +375,8 @@ Scheduler tests also cover the `Default` constructor and windows whose duration 
 representable but whose resulting UTC timestamp overflows the calendar range.
 Scan comparison lookup tests cover SQLite query failures and exercise PostgreSQL
 lookups plus missing-table error mapping in the CI PostgreSQL service.
+Vulnerability summaries omit severity, inconclusive-review, and skipped-check
+sections when those categories are empty.
 Early Data fixtures also exercise TLS 1.2-only servers, empty probe-address lists,
 and connection-refusal outcomes without external network access.
 The TLS 1.2 protocol probe is also exercised against a local server with

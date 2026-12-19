@@ -347,6 +347,20 @@ mod tests {
         assert!(formatted.contains("Some checks were skipped"));
     }
 
+    #[test]
+    fn vulnerability_summary_omits_empty_severity_and_review_sections() {
+        let summary = VulnerabilitySummary {
+            total_vulnerable: 1,
+            ..VulnerabilitySummary::default()
+        };
+
+        let formatted = summary.to_string();
+        assert!(formatted.contains("By Severity:"));
+        assert!(!formatted.contains("Critical:"));
+        assert!(!formatted.contains("Review inconclusive checks"));
+        assert!(!formatted.contains("Some checks were skipped"));
+    }
+
     fn inactive_target() -> Target {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
