@@ -473,3 +473,20 @@ mod tests {
         assert_eq!(ssl3_setup_inconclusive(), BeastProbeStatus::Inconclusive);
     }
 }
+
+#[cfg(test)]
+mod production_coverage_tests {
+    use super::*;
+    use crate::vulnerabilities::test_support::{localhost_target, spawn_dummy_server};
+
+    #[tokio::test]
+    async fn ssl3_probe_reports_an_outcome_when_local_peer_closes() {
+        let addr = spawn_dummy_server(1).await;
+        let outcome = BeastTester::new(localhost_target(addr.port()))
+            .test_ssl3_cbc()
+            .await
+            .expect("SSL 3.0 probe should classify a local peer close");
+
+        assert_ne!(outcome, BeastProbeStatus::Supported);
+    }
+}
