@@ -24,14 +24,11 @@ fn record_probe_result(result: Result<Option<Vec<u8>>>, variant: u8) -> Option<V
     match result {
         Ok(response) => response,
         Err(err) => {
-            tracing::debug!(
-                event_name = "vulnerability.robot.probe.failed",
-                vector_index = variant,
-                error_type = "TlsError",
-                error_code = err.observability_code(),
-                outcome = "missing_sample",
-                "ROBOT probe failed transiently; recording a missing sample"
-            );
+            let event_name = "vulnerability.robot.probe.failed";
+            let error_type = "TlsError";
+            let error_code = err.observability_code();
+            let outcome = "missing_sample";
+            #[rustfmt::skip] tracing::debug!(event_name, vector_index = variant, error_type, error_code, outcome, "ROBOT probe failed transiently; recording a missing sample");
             None
         }
     }
@@ -893,7 +890,6 @@ mod tests {
 }
 
 #[cfg(test)]
-#[cfg_attr(coverage_nightly, coverage(off))]
 mod production_coverage_tests {
     use super::*;
     use std::io::Write;
@@ -939,6 +935,7 @@ mod production_coverage_tests {
         });
         assert_eq!(result, None);
 
+        let captured_output = output.0.clone();
         let output = output.0.lock().unwrap();
         let event: serde_json::Value =
             serde_json::from_slice(&output).expect("probe failure should emit structured JSON");
@@ -950,5 +947,8 @@ mod production_coverage_tests {
         assert_eq!(event["fields"]["vector_index"], 2);
         assert_eq!(event["fields"]["error_code"], "timeout");
         assert_eq!(event["fields"]["outcome"], "missing_sample");
+        Writer(captured_output)
+            .flush()
+            .expect("captured event writer should flush");
     }
 }

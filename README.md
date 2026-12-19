@@ -2861,3 +2861,5 @@ ROBOT probe-result handling now centralizes transient error logging and missing-
 The ROBOT error-path test now captures JSON logs and asserts the stable event name, probe vector, safe error code, and missing-sample outcome. The focused LLVM-instrumented test passes. The most recent complete workspace matrix (before this assertion-only refinement) passed at 99.49% line coverage with 300 lines pending; a full remeasurement remains necessary.
 
 Focused production-path coverage tests now exercise the cached BEAST no-evidence verdict and the ROBOT transient-error event through dedicated test modules. The `production_coverage_tests` filter passes 17 tests; its aggregate is intentionally not used as a project-wide score. A clean full-workspace matrix is still required.
+
+ROBOT now emits its transient-failure event from one structured macro invocation, and cached BEAST diagnostics use a named no-evidence message constant. The 18-test `production_coverage_tests` LLVM-filtered run passes after these refinements. The most recent complete workspace matrix remains 99.49% (300 uncovered); remeasurement of these changes is pending.

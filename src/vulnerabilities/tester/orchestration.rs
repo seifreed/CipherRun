@@ -720,6 +720,9 @@ impl VulnerabilityScanner {
         &self,
         cipher_cache: &HashMap<Protocol, crate::ciphers::tester::ProtocolCipherSummary>,
     ) -> Result<VulnerabilityResult> {
+        const NO_CIPHER_EVIDENCE: &str =
+            "BEAST test inconclusive - no successful TLS 1.0/SSL 3.0 cipher enumeration results";
+
         let mut result = super::cipher_checks::evaluate_beast(
             cipher_cache.get(&Protocol::TLS10),
             cipher_cache.get(&Protocol::SSLv3),
@@ -739,9 +742,7 @@ impl VulnerabilityScanner {
             if !has_any_cipher_evidence || (legacy_protocol_present && !has_legacy_cipher_evidence)
             {
                 result.inconclusive = true;
-                result.details =
-                    "BEAST test inconclusive - no successful TLS 1.0/SSL 3.0 cipher enumeration results"
-                        .to_string();
+                result.details = NO_CIPHER_EVIDENCE.to_owned();
             }
         }
 
