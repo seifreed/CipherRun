@@ -14,7 +14,7 @@
 //! All tests use real Args structures and actual command implementations.
 
 use cipherrun::Args;
-use cipherrun::cli::{DatabaseArgs, NetworkArgs, OutputArgs, StarttlsArgs};
+use cipherrun::cli::{CipherRunSubcommand, DatabaseArgs, NetworkArgs, OutputArgs, StarttlsArgs};
 use cipherrun::commands::{
     AnalyticsCommand, ApiServerCommand, Command, CommandRouter, CtLogsCommand, DatabaseCommand,
     MassScanCommand, MonitorCommand, MxTestCommand, ScanCommand,
@@ -128,6 +128,87 @@ fn test_router_priority_1_api_server() {
     assert_route_name(
         build_args(|args| args.api_server.enable = true),
         "ApiServerCommand",
+    );
+}
+
+#[test]
+fn test_router_routes_every_subcommand() {
+    for (subcommand, expected) in [
+        (
+            CipherRunSubcommand::Pqc {
+                ssh: None,
+                vpn: None,
+                code: None,
+            },
+            "PqcScanCommand",
+        ),
+        (
+            CipherRunSubcommand::Diff {
+                previous: "previous.json".into(),
+                current: "current.json".into(),
+                json: true,
+            },
+            "ScanDiffCommand",
+        ),
+        (
+            CipherRunSubcommand::Schema { output: None },
+            "SchemaCommand",
+        ),
+        (
+            CipherRunSubcommand::Remediate {
+                input: "scan.json".into(),
+                format: "nginx".to_string(),
+                output: Some("nginx.conf".into()),
+                overwrite: true,
+            },
+            "RemediationCommand",
+        ),
+    ] {
+        assert_route_name(
+            build_args(|args| args.subcommand = Some(subcommand)),
+            expected,
+        );
+    }
+}
+
+#[test]
+fn test_router_rejects_invalid_worker_configuration() {
+    for (args, expected) in [
+        (
+            build_args(|args| {
+                args.api_server.enable = true;
+                args.api_server.worker = true;
+            }),
+            "Cannot combine --serve and --worker",
+        ),
+        (
+            build_args(|args| args.api_server.worker = true),
+            "--worker requires --api-config",
+        ),
+        (
+            build_args(|args| {
+                args.api_server.worker = true;
+                args.api_server.config = Some(PathBuf::from("api.toml"));
+            }),
+            "--worker requires --db-config",
+        ),
+    ] {
+        let error = CommandRouter::route(args)
+            .err()
+            .expect("invalid worker config");
+        assert!(error.to_string().contains(expected));
+    }
+}
+
+#[test]
+fn test_router_routes_valid_worker_configuration() {
+    assert_route_name(
+        build_args(|args| {
+            args.api_server.worker = true;
+            args.api_server.config = Some(PathBuf::from("api.toml"));
+            args.database.config = Some(PathBuf::from("database.toml"));
+        }),
+        "WorkerCommand",
     );
 }
 
@@ -302,6 +383,17 @@ fn test_router_rejects_mass_scan_and_target() {
     assert!(err.is_err());
 }
 
+#[test]
+fn test_router_uses_anycast_for_all_ip_scan() {
+    assert_route_name(
+        build_args(|args| {
+            args.target = Some("example.com:443".to_string());
+            args.network.scan_all_ips = true;
+        }),
+        "AnycastScanCommand",
+    );
+}
+
 // ============================================================================
 // CommandRouter: Validation Tests - Conflicting Modes
 // ============================================================================
@@ -402,6 +494,15 @@ fn test_validate_target_and_file_conflict() {
         args.input_file = Some(PathBuf::from("targets.txt"));
     }));
     assert!(error.contains("Cannot specify both target and --file"));
+}
+
+#[test]
+fn test_validate_rejects_multiple_mass_scan_sources() {
+    let error = validate_err(build_args(|args| {
+        args.input_file = Some(PathBuf::from("targets.txt"));
+        args.cidr = Some("192.0.2.0/24".to_string());
+    }));
+    assert!(error.contains("Cannot combine --file, --asn, and --cidr"));
 }
 
 // ============================================================================
@@ -748,6 +849,23 @@ fn test_router_analytics_multiple_operations() {
         args.trends = Some("example.com:443:30".to_string());
     }));
     assert!(err.contains("Cannot combine multiple analytics operations"));
+}
+
+#[test]
+fn test_router_analytics_rejects_each_unsupported_export_format() {
+    for configure in [
+        |args: &mut Args| args.output.csv = Some(PathBuf::from("report.csv")),
+        |args: &mut Args| args.output.html = Some(PathBuf::from("report.html")),
+        |args: &mut Args| args.output.xml = Some(PathBuf::from("report.xml")),
+        |args: &mut Args| args.output.sarif = Some(PathBuf::from("report.sarif")),
+        |args: &mut Args| args.output.junit = Some(PathBuf::from("report.junit.xml")),
+    ] {
+        let error = validate_err(build_args(|args| {
+            args.compare = Some("1:2".to_string());
+            configure(args);
+        }));
+        assert!(error.contains("CSV/HTML/XML/SARIF/JUnit exports are not available"));
+    }
 }
 
 // ============================================================================
