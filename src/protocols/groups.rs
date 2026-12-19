@@ -392,11 +392,7 @@ impl GroupTester {
                     // If the local OpenSSL cannot offer this group (e.g. a post-quantum group
                     // on an older build), the server's support cannot be determined — report
                     // it as unprobeable rather than falsely claiming it is unsupported.
-                    if let Err(outcome) =
-                        configure_group_builder(&mut builder, &openssl_name, GROUP_KX_CIPHER_LIST)
-                    {
-                        return Err(outcome);
-                    }
+                    configure_group_builder(&mut builder, &openssl_name, GROUP_KX_CIPHER_LIST)?;
 
                     let connector = builder.build();
                     let configured = inconclusive_on_ssl_setup_failure(connector.configure())?;

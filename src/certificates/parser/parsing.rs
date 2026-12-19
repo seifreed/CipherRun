@@ -325,7 +325,8 @@ impl CertificateParser {
                             (ku.key_cert_sign(), "Certificate Sign"),
                         ]
                         .into_iter()
-                        .filter_map(|(enabled, usage)| enabled.then(|| usage.to_string())),
+                        .filter(|(enabled, _)| *enabled)
+                        .map(|(_, usage)| usage.to_string()),
                     );
                 }
                 other => {
@@ -362,7 +363,8 @@ impl CertificateParser {
                             (eku.ocsp_signing, "OCSP Signing"),
                         ]
                         .into_iter()
-                        .filter_map(|(enabled, usage)| enabled.then(|| usage.to_string())),
+                        .filter(|(enabled, _)| *enabled)
+                        .map(|(_, usage)| usage.to_string()),
                     );
                     for oid in eku.other.iter() {
                         extended_key_usage.push(format!("Unknown ({})", oid));

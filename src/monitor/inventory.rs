@@ -900,7 +900,7 @@ mod tests {
 
         let temp_file = NamedTempFile::new()?;
         let mut permissions = fs::metadata(temp_file.path())?.permissions();
-        permissions.set_mode(0);
+        permissions.set_mode(0o0);
         fs::set_permissions(temp_file.path(), permissions)?;
 
         if fs::File::open(temp_file.path()).is_ok() {

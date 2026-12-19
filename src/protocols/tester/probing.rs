@@ -1603,10 +1603,13 @@ mod legacy_probe_tests {
         let server = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.expect("test server should accept");
             let mut client_hello = [0; 512];
-            socket
-                .read(&mut client_hello)
-                .await
-                .expect("test server should read ClientHello");
+            assert!(
+                socket
+                    .read(&mut client_hello)
+                    .await
+                    .expect("test server should read ClientHello")
+                    > 0
+            );
             tokio::time::sleep(Duration::from_millis(50)).await;
         });
         let tester = ProtocolTester::new(example_target_for_addr(addr))

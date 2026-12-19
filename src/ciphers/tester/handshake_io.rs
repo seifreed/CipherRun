@@ -544,10 +544,11 @@ mod tests {
         let peer = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.expect("accept should succeed");
             let mut client_hello = [0; 1024];
-            socket
+            let bytes_read = socket
                 .read(&mut client_hello)
                 .await
                 .expect("ClientHello should arrive");
+            assert!(bytes_read > 0);
             std::future::pending::<()>().await;
         });
         let target = crate::utils::network::Target::with_ips(

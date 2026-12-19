@@ -248,17 +248,12 @@ impl ClientSimulator {
             Some(rustls::ProtocolVersion::TLSv1_2) => Ok(Protocol::TLS12),
             Some(rustls::ProtocolVersion::TLSv1_1) => Ok(Protocol::TLS11),
             Some(rustls::ProtocolVersion::TLSv1_0) => Ok(Protocol::TLS10),
-            Some(other) => {
-                return Err(crate::TlsError::InvalidHandshake {
-                    details: format!("Unsupported negotiated protocol version: {other:?}"),
-                });
-            }
-            None => {
-                return Err(crate::TlsError::InvalidHandshake {
-                    details: "TLS handshake completed without negotiated protocol version"
-                        .to_string(),
-                });
-            }
+            Some(other) => Err(crate::TlsError::InvalidHandshake {
+                details: format!("Unsupported negotiated protocol version: {other:?}"),
+            }),
+            None => Err(crate::TlsError::InvalidHandshake {
+                details: "TLS handshake completed without negotiated protocol version".to_string(),
+            }),
         }
     }
 
@@ -931,19 +926,17 @@ mod tests {
 
     #[test]
     fn test_extract_certificate_info_ecdsa_curves_and_unknown_key() {
-        for (algorithm, curve, hash) in [(&rcgen::PKCS_ECDSA_P384_SHA384, "P-384", "SHA384")] {
-            let key = rcgen::KeyPair::generate_for(algorithm).unwrap();
-            let cert = rcgen::CertificateParams::new(vec!["localhost".to_string()])
-                .unwrap()
-                .self_signed(&key)
-                .unwrap();
-            let cert_der = rustls_pki_types::CertificateDer::from(cert.der().as_ref().to_vec());
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).unwrap();
+        let cert = rcgen::CertificateParams::new(vec!["localhost".to_string()])
+            .unwrap()
+            .self_signed(&key)
+            .unwrap();
+        let cert_der = rustls_pki_types::CertificateDer::from(cert.der().as_ref().to_vec());
 
-            assert_eq!(
-                ClientSimulator::extract_certificate_info(&cert_der).as_deref(),
-                Some(format!("ECDSA {curve} ({hash})").as_str())
-            );
-        }
+        assert_eq!(
+            ClientSimulator::extract_certificate_info(&cert_der).as_deref(),
+            Some("ECDSA P-384 (SHA384)")
+        );
 
         let group = openssl::ec::EcGroup::from_curve_name(openssl::nid::Nid::SECP224R1).unwrap();
         let key = openssl::pkey::PKey::from_ec_key(openssl::ec::EcKey::generate(&group).unwrap())

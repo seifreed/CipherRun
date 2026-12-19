@@ -1130,11 +1130,12 @@ mod tests {
         .expect("queue should recover persisted jobs");
 
         assert_eq!(*storage.deleted.lock().unwrap(), vec![expired_id.clone()]);
-        let saved = storage.saved.lock().unwrap();
-        assert_eq!(saved.len(), 1);
-        assert_eq!(saved[0].id, running_id);
-        assert_eq!(saved[0].status, ScanStatus::Queued);
-        drop(saved);
+        {
+            let saved = storage.saved.lock().unwrap();
+            assert_eq!(saved.len(), 1);
+            assert_eq!(saved[0].id, running_id);
+            assert_eq!(saved[0].status, ScanStatus::Queued);
+        }
 
         assert!(queue.get_job(&expired_id).await.unwrap().is_none());
         assert_eq!(

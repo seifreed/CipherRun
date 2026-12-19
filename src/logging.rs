@@ -947,7 +947,7 @@ mod tests {
             file_failure_reported: false,
         };
 
-        writer.write(b"writer event\n").unwrap();
+        writer.write_all(b"writer event\n").unwrap();
         writer.flush().unwrap();
         drop(writer);
 

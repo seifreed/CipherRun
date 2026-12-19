@@ -510,8 +510,7 @@ mod tests {
         let error = HstsPreloadChecker::build_http_client(
             reqwest::Client::builder().use_preconfigured_tls(()),
         )
-        .err()
-        .expect("invalid TLS configuration should fail client construction");
+        .expect_err("invalid TLS configuration should fail client construction");
 
         assert!(error.contains("Failed to create HTTP client"));
     }

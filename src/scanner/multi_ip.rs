@@ -544,8 +544,10 @@ mod tests {
     #[tokio::test]
     async fn test_scan_single_ip_returns_successful_scan_result() {
         let ip: IpAddr = "127.0.0.1".parse().unwrap();
-        let mut request = ScanRequest::default();
-        request.target = Some("example.com".to_string());
+        let mut request = ScanRequest {
+            target: Some("example.com".to_string()),
+            ..ScanRequest::default()
+        };
         request.scan.prefs.probe_status = true;
 
         let result =

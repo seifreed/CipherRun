@@ -422,21 +422,19 @@ mod tests {
 
     #[test]
     fn server_hello_extension_parser_distinguishes_status_request_and_other_extensions() {
-        assert_eq!(
+        assert!(
             RevocationChecker::parse_server_hello_extensions(
                 &server_hello_body(&[0x00, 0x05, 0x00, 0x00]),
                 0x0005,
             )
-            .unwrap(),
-            true
+            .unwrap()
         );
-        assert_eq!(
-            RevocationChecker::parse_server_hello_extensions(
+        assert!(
+            !RevocationChecker::parse_server_hello_extensions(
                 &server_hello_body(&[0x00, 0x0a, 0x00, 0x00]),
                 0x0005,
             )
-            .unwrap(),
-            false
+            .unwrap()
         );
 
         let error = RevocationChecker::parse_server_hello_extensions(

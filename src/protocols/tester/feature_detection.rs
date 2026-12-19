@@ -210,9 +210,7 @@ impl ProtocolTester {
     where
         S: AsyncRead + Unpin,
     {
-        let Some(first_record) = Self::read_tls_record(stream).await else {
-            return None;
-        };
+        let first_record = Self::read_tls_record(stream).await?;
 
         let Some(server_hello_payload_len) = Self::server_hello_payload_len(&first_record) else {
             return Some(first_record);
@@ -228,9 +226,7 @@ impl ProtocolTester {
 
         let mut handshake = first_payload.to_vec();
         while handshake.len() < server_hello_payload_len {
-            let Some(record) = Self::read_tls_record(stream).await else {
-                return None;
-            };
+            let record = Self::read_tls_record(stream).await?;
             if record.first() != Some(&CONTENT_TYPE_HANDSHAKE) {
                 return None;
             }
@@ -256,9 +252,7 @@ impl ProtocolTester {
             return None;
         }
 
-        let Some(total_len) = crate::protocols::tls_record::total_len(&header) else {
-            return None;
-        };
+        let total_len = crate::protocols::tls_record::total_len(&header)?;
 
         let mut record = vec![0u8; total_len];
         record[..TLS_RECORD_HEADER_SIZE].copy_from_slice(&header);
@@ -670,10 +664,13 @@ mod tests {
         let server = tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await.expect("accept should succeed");
             let mut client_hello = [0; 4096];
-            stream
-                .read(&mut client_hello)
-                .await
-                .expect("ClientHello should be read");
+            assert!(
+                stream
+                    .read(&mut client_hello)
+                    .await
+                    .expect("ClientHello should be read")
+                    > 0
+            );
             std::future::pending::<()>().await;
         });
         let target = crate::utils::network::Target::with_ips(

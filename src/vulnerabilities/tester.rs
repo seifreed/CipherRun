@@ -293,7 +293,7 @@ impl std::fmt::Display for VulnerabilitySummary {
             ] {
                 if count > 0 {
                     #[rustfmt::skip]
-                    write!(f, "    {severity}:{:width$}{count}\n", "", width = 9 - severity.len())?;
+                    writeln!(f, "    {severity}:{:width$}{count}", "", width = 9 - severity.len())?;
                 }
             }
         }

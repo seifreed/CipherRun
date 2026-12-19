@@ -517,7 +517,7 @@ mod tests {
     #[test]
     fn test_terminal_reporter_creation() {
         let reporter = TerminalProgressReporter::new();
-        let _default_reporter = TerminalProgressReporter::default();
+        let _default_reporter = TerminalProgressReporter;
         // Just verify it can be created without panicking
         reporter.on_phase_start("Test Phase");
         reporter.on_phase_complete("Test Phase");
@@ -526,7 +526,7 @@ mod tests {
     #[test]
     fn test_silent_reporter_creation() {
         let reporter = SilentProgressReporter::new();
-        let _default_reporter = SilentProgressReporter::default();
+        let _default_reporter = SilentProgressReporter;
         // Just verify it can be created without panicking
         reporter.on_phase_start("Test Phase");
         reporter.on_phase_complete("Test Phase");

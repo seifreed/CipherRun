@@ -407,7 +407,7 @@ mod tests {
         let server = tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await.unwrap();
             let mut client_hello = [0; 4096];
-            stream.read(&mut client_hello).await.unwrap();
+            assert!(stream.read(&mut client_hello).await.unwrap() > 0);
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         });
         let target = crate::utils::network::Target::with_ips(
@@ -444,7 +444,7 @@ mod tests {
         let server = tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await.unwrap();
             let mut client_hello = [0; 4096];
-            stream.read(&mut client_hello).await.unwrap();
+            assert!(stream.read(&mut client_hello).await.unwrap() > 0);
             stream
                 .write_all(&[0x16, 0x03, 0x03, 0, 1, 0])
                 .await
@@ -483,7 +483,7 @@ mod tests {
                 .unwrap();
 
             let mut client_hello = [0; 4096];
-            stream.read(&mut client_hello).await.unwrap();
+            assert!(stream.read(&mut client_hello).await.unwrap() > 0);
             assert_eq!(client_hello[0], CONTENT_TYPE_HANDSHAKE);
             stream
                 .write_all(&[0x16, 0x03, 0x03, 0, 1, 0])

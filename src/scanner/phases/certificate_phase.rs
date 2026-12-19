@@ -648,7 +648,7 @@ mod tests {
 
     #[test]
     fn certificate_phase_default_uses_the_standard_constructor() {
-        assert_eq!(CertificatePhase::default().name(), "Analyzing Certificate");
+        assert_eq!(CertificatePhase.name(), "Analyzing Certificate");
     }
 
     #[test]

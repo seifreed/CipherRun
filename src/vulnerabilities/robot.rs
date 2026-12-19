@@ -370,10 +370,13 @@ mod tests {
             drop(listener);
 
             let mut client_hello = [0; 1024];
-            socket
-                .read(&mut client_hello)
-                .await
-                .expect("ClientHello should be read");
+            assert!(
+                socket
+                    .read(&mut client_hello)
+                    .await
+                    .expect("ClientHello should be read")
+                    > 0
+            );
             socket
                 .write_all(&[0x16, 0x03, 0x03, 0x00, 0x04, 0x0e, 0x00, 0x00, 0x00])
                 .await
@@ -403,10 +406,13 @@ mod tests {
         let server = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.expect("accept should succeed");
             let mut client_hello = [0; 4096];
-            socket
-                .read(&mut client_hello)
-                .await
-                .expect("ClientHello should be read");
+            assert!(
+                socket
+                    .read(&mut client_hello)
+                    .await
+                    .expect("ClientHello should be read")
+                    > 0
+            );
             std::future::pending::<()>().await;
         });
         let target = Target::with_ips("robot.test".to_string(), addr.port(), vec![addr.ip()])
@@ -433,10 +439,13 @@ mod tests {
             for _ in 0..10 {
                 let (mut socket, _) = listener.accept().await.expect("accept should succeed");
                 let mut client_hello = [0; 4096];
-                socket
-                    .read(&mut client_hello)
-                    .await
-                    .expect("ClientHello should be read");
+                assert!(
+                    socket
+                        .read(&mut client_hello)
+                        .await
+                        .expect("ClientHello should be read")
+                        > 0
+                );
                 #[allow(deprecated)]
                 socket
                     .set_linger(Some(std::time::Duration::ZERO))
@@ -823,7 +832,7 @@ mod tests {
         let server = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut client_hello = [0; 1024];
-            socket.read(&mut client_hello).await.unwrap();
+            assert!(socket.read(&mut client_hello).await.unwrap() > 0);
             drop(socket);
         });
         let target = Target::with_ips("robot.test".to_string(), address.port(), vec![address.ip()])

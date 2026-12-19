@@ -193,9 +193,11 @@ impl StatsTracker {
             && let Some(start_time) = stats.start_time
         {
             let elapsed_secs = start_time.elapsed().as_secs_f64();
-            return (elapsed_secs > 0.0)
-                .then(|| stats.total_processed as f64 / elapsed_secs)
-                .unwrap_or(0.0);
+            return if elapsed_secs > 0.0 {
+                stats.total_processed as f64 / elapsed_secs
+            } else {
+                0.0
+            };
         }
         0.0
     }
