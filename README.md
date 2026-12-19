@@ -2863,3 +2863,5 @@ The ROBOT error-path test now captures JSON logs and asserts the stable event na
 Focused production-path coverage tests now exercise the cached BEAST no-evidence verdict and the ROBOT transient-error event through dedicated test modules. The `production_coverage_tests` filter passes 17 tests; its aggregate is intentionally not used as a project-wide score. A clean full-workspace matrix is still required.
 
 ROBOT now emits its transient-failure event from one structured macro invocation, and cached BEAST diagnostics use a named no-evidence message constant. The 18-test `production_coverage_tests` LLVM-filtered run passes after these refinements. The most recent complete workspace matrix remains 99.49% (300 uncovered); remeasurement of these changes is pending.
+
+An LLVM-instrumented production-path test now exercises BEAST classification when both legacy protocol probes are rejected while TCP remains reachable. The focused test passes; the latest complete workspace report is 99.50% (294 uncovered lines), measured before this test was added, so its project-wide impact is pending.

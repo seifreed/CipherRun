@@ -786,3 +786,46 @@ fn poodle_variant_result(
 #[cfg(test)]
 #[path = "checks_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod production_coverage_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn beast_with_open_target_and_rejected_legacy_probes_skips_cipher_enumeration() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("fixture listener should bind");
+        let addr = listener.local_addr().expect("fixture address should exist");
+        let server = tokio::spawn(async move {
+            for _ in 0..3 {
+                let (socket, _) =
+                    tokio::time::timeout(std::time::Duration::from_secs(3), listener.accept())
+                        .await
+                        .expect("scanner should probe both protocols and check TCP")
+                        .expect("fixture should accept scanner connection");
+                drop(socket);
+            }
+        });
+        let target = crate::utils::network::Target::with_ips(
+            "localhost".to_string(),
+            addr.port(),
+            vec![addr.ip()],
+        )
+        .expect("fixture target should be valid");
+
+        let result = VulnerabilityScanner::new(target)
+            .test_beast()
+            .await
+            .expect("BEAST check should classify rejected probes");
+
+        server.await.expect("fixture should finish");
+        assert!(!result.vulnerable);
+        assert!(!result.inconclusive);
+        assert!(
+            result
+                .details
+                .contains("does not support TLS 1.0 or SSL 3.0")
+        );
+    }
+}
