@@ -715,6 +715,17 @@ async fn target_parse_with_private_resolution_accepts_an_ip_literal_offline() {
 }
 
 #[tokio::test]
+async fn target_parse_with_private_resolution_resolves_local_hostnames() {
+    let target = Target::parse_with_port_override_and_private("localhost", None, true)
+        .await
+        .expect("private-resolution mode should resolve localhost");
+
+    assert_eq!(target.hostname, "localhost");
+    assert!(target.ip_addresses.iter().all(|ip| ip.is_loopback()));
+    assert!(!target.ip_addresses.is_empty());
+}
+
+#[tokio::test]
 async fn test_parse_target_rejects_zero_port_override() {
     let err = Target::parse_with_port_override("93.184.216.34:443", Some(0))
         .await
