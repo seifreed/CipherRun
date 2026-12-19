@@ -26,10 +26,20 @@ where
     })
 }
 
+pub(crate) async fn await_blocking_task<T: Send + 'static>(
+    task: JoinHandle<crate::Result<T>>,
+    operation: &str,
+) -> crate::Result<T> {
+    match task.await {
+        Ok(result) => result,
+        Err(error) => Err(crate::TlsError::Other(format!("{operation}: {error}"))),
+    }
+}
+
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
-    use super::{spawn_blocking_with_current_span, spawn_with_current_span};
+    use super::{await_blocking_task, spawn_blocking_with_current_span, spawn_with_current_span};
     use std::io::Write;
     use std::sync::{Arc, Mutex};
     use tracing_subscriber::fmt::MakeWriter;
@@ -158,5 +168,21 @@ mod tests {
         BufferWriter(output.clone())
             .flush()
             .expect("test writer should flush successfully");
+    }
+
+    #[test]
+    fn blocking_task_join_failure_keeps_operation_context() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let task = tokio::spawn(async { Ok::<(), crate::TlsError>(()) });
+            task.abort();
+            let error = await_blocking_task(task, "TLS probe failed")
+                .await
+                .expect_err("aborted blocking task should be reported");
+            assert!(error.to_string().contains("TLS probe failed"));
+        });
     }
 }

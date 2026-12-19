@@ -426,7 +426,7 @@ impl ProtocolTester {
             &self.target.hostname,
             self.sni_hostname.as_deref(),
         );
-        crate::utils::task::spawn_blocking_with_current_span(
+        let task = crate::utils::task::spawn_blocking_with_current_span(
             move || -> Result<ProtocolProbeOutcome> {
                 let mut builder = SslConnector::builder(SslMethod::tls())?;
                 builder.set_verify(SslVerifyMode::NONE);
@@ -449,9 +449,8 @@ impl ProtocolTester {
                     Err(error) => Ok(openssl_tls12::classify_handshake_error(&error)),
                 }
             },
-        )
-        .await
-        .map_err(|e| crate::TlsError::Other(format!("TLS 1.2 probe task failed: {}", e)))?
+        );
+        crate::utils::task::await_blocking_task(task, "TLS 1.2 probe task failed").await
     }
 
     pub(super) async fn test_tls13_on_ip(

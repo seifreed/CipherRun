@@ -143,7 +143,7 @@ impl BeastTester {
 
         let (hostname, use_sni) =
             crate::utils::network::openssl_hostname_and_sni(&self.target.hostname, None);
-        crate::utils::task::spawn_blocking_with_current_span(move || -> Result<BeastProbeStatus> {
+        let task = crate::utils::task::spawn_blocking_with_current_span(move || {
             let mut builder = SslConnector::builder(SslMethod::tls())?;
             // Certificate validity is irrelevant to whether the server accepts a
             // TLS 1.0 CBC cipher; a verifying connector would false-negative on
@@ -166,9 +166,8 @@ impl BeastTester {
                 Ok(_) => Ok(BeastProbeStatus::Supported),
                 Err(e) => Ok(classify_handshake_error(&e.to_string())),
             }
-        })
-        .await
-        .map_err(|e| crate::TlsError::Other(format!("Spawn blocking failed: {e}")))?
+        });
+        crate::utils::task::await_blocking_task(task, "Spawn blocking failed").await
     }
 
     /// Test for SSL 3.0 with CBC ciphers
@@ -193,7 +192,7 @@ impl BeastTester {
 
         let (hostname, use_sni) =
             crate::utils::network::openssl_hostname_and_sni(&self.target.hostname, None);
-        crate::utils::task::spawn_blocking_with_current_span(move || -> Result<BeastProbeStatus> {
+        let task = crate::utils::task::spawn_blocking_with_current_span(move || {
             let mut builder = SslConnector::builder(SslMethod::tls())?;
             // Certificate validity is irrelevant to CBC cipher support over SSL 3.0;
             // without this a bad-cert host would false-negative.
@@ -241,9 +240,8 @@ impl BeastTester {
                     Ok(outcome)
                 }
             }
-        })
-        .await
-        .map_err(|e| crate::TlsError::Other(format!("Spawn blocking failed: {e}")))?
+        });
+        crate::utils::task::await_blocking_task(task, "Spawn blocking failed").await
     }
 }
 

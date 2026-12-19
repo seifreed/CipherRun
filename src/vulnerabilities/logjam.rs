@@ -251,7 +251,7 @@ impl LogjamTester {
         );
 
         // Wrap blocking SSL operations in spawn_blocking
-        let result = crate::utils::task::spawn_blocking_with_current_span(
+        let task = crate::utils::task::spawn_blocking_with_current_span(
             move || -> crate::Result<WeakDhStatus> {
                 let mut builder = SslConnector::builder(SslMethod::tls())?;
                 // Certificate validity is irrelevant to the negotiated DH parameter
@@ -291,9 +291,8 @@ impl LogjamTester {
                     Err(error) => Ok(classify_dh_handshake_error(&error.to_string())),
                 }
             },
-        )
-        .await
-        .map_err(|e| crate::error::TlsError::Other(format!("Spawn blocking failed: {}", e)))??;
+        );
+        let result = crate::utils::task::await_blocking_task(task, "Spawn blocking failed").await?;
 
         Ok(result)
     }
@@ -375,7 +374,7 @@ impl LogjamTester {
         );
 
         // Wrap blocking SSL operations in spawn_blocking
-        let result = crate::utils::task::spawn_blocking_with_current_span(
+        let task = crate::utils::task::spawn_blocking_with_current_span(
             move || -> Result<LogjamProbeStatus> {
                 let mut builder = SslConnector::builder(SslMethod::tls())?;
                 // Certificate validity is irrelevant to export-DHE cipher support;
@@ -421,9 +420,8 @@ impl LogjamTester {
                     Err(_) => Ok(LogjamProbeStatus::Inconclusive),
                 }
             },
-        )
-        .await
-        .map_err(|e| crate::error::TlsError::Other(format!("Spawn blocking failed: {}", e)))??;
+        );
+        let result = crate::utils::task::await_blocking_task(task, "Spawn blocking failed").await?;
 
         Ok(result)
     }
