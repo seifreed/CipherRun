@@ -534,4 +534,18 @@ mod tests {
                 .contains("worker shutdown failed")
         );
     }
+
+    #[cfg(feature = "api")]
+    #[tokio::test]
+    async fn worker_reports_shutdown_signal_failure() {
+        let error = wait_for_worker(
+            tokio::spawn(std::future::pending()),
+            std::future::ready(Err(std::io::Error::other("signal unavailable"))),
+            |_, _| async { panic!("shutdown handler must not run after signal failure") },
+        )
+        .await
+        .expect_err("failed shutdown signal must be returned to the caller");
+
+        assert!(error.to_string().contains("Worker signal handler failed"));
+    }
 }
