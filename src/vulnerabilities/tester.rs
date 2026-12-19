@@ -1027,6 +1027,39 @@ mod tests {
 #[cfg(test)]
 mod production_coverage_tests {
     use super::*;
+    use crate::ciphers::CipherSuite;
+    use crate::ciphers::tester::{CipherCounts, ProtocolCipherSummary};
+
+    fn legacy_cipher_cache(
+        openssl_name: &str,
+        iana_name: &str,
+        encryption: &str,
+    ) -> std::collections::HashMap<Protocol, ProtocolCipherSummary> {
+        let summary = ProtocolCipherSummary {
+            protocol: Protocol::TLS10,
+            supported_ciphers: vec![CipherSuite {
+                hexcode: "002F".to_string(),
+                openssl_name: openssl_name.to_string(),
+                iana_name: iana_name.to_string(),
+                protocol: "TLSv1.0".to_string(),
+                key_exchange: "RSA".to_string(),
+                authentication: "RSA".to_string(),
+                encryption: encryption.to_string(),
+                mac: "SHA256".to_string(),
+                bits: 128,
+                export: false,
+            }],
+            server_ordered: false,
+            server_preference: Vec::new(),
+            preferred_cipher: None,
+            counts: CipherCounts {
+                total: 1,
+                ..CipherCounts::default()
+            },
+            avg_handshake_time_ms: None,
+        };
+        std::collections::HashMap::from([(Protocol::TLS10, summary)])
+    }
 
     #[tokio::test]
     async fn cached_beast_result_is_inconclusive_without_cipher_evidence() {
@@ -1043,5 +1076,48 @@ mod production_coverage_tests {
 
         assert!(result.inconclusive);
         assert!(result.details.contains("no successful TLS 1.0/SSL 3.0"));
+    }
+
+    #[tokio::test]
+    async fn cached_beast_result_is_conclusive_with_legacy_cipher_evidence() {
+        let target = Target::with_ips(
+            "localhost".to_string(),
+            443,
+            vec![std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)],
+        )
+        .expect("test target should be valid");
+        let cache = legacy_cipher_cache(
+            "AES128-GCM-SHA256",
+            "TLS_RSA_WITH_AES_128_GCM_SHA256",
+            "AES-GCM",
+        );
+
+        let result = VulnerabilityScanner::new(target)
+            .test_beast_cached(&cache)
+            .await
+            .expect("legacy cipher evidence should produce a classification");
+
+        assert!(!result.vulnerable);
+        assert!(!result.inconclusive);
+    }
+
+    #[tokio::test]
+    async fn cached_beast_result_is_vulnerable_with_legacy_cbc_evidence() {
+        let target = Target::with_ips(
+            "localhost".to_string(),
+            443,
+            vec![std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)],
+        )
+        .expect("test target should be valid");
+        let cache =
+            legacy_cipher_cache("AES128-SHA", "TLS_RSA_WITH_AES_128_CBC_SHA", "AES-128-CBC");
+
+        let result = VulnerabilityScanner::new(target)
+            .test_beast_cached(&cache)
+            .await
+            .expect("CBC evidence should produce a classification");
+
+        assert!(result.vulnerable);
+        assert!(!result.inconclusive);
     }
 }
