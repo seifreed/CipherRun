@@ -437,7 +437,31 @@ impl ApiConfig {
         Self::create_example_with_config(path, Self::default())
     }
 
-    fn create_example_with_config(path: impl AsRef<Path>, mut config: Self) -> Result<PathBuf> {
+    fn create_example_with_config(path: impl AsRef<Path>, config: Self) -> Result<PathBuf> {
+        Self::create_example_with_config_and_writer(
+            path,
+            config,
+            |config_file, token_file, config_path, token_path, contents, token| {
+                write_example_files(
+                    config_file,
+                    token_file,
+                    config_path,
+                    token_path,
+                    contents,
+                    token,
+                )
+            },
+        )
+    }
+
+    fn create_example_with_config_and_writer<F>(
+        path: impl AsRef<Path>,
+        mut config: Self,
+        write_files: F,
+    ) -> Result<PathBuf>
+    where
+        F: FnOnce(std::fs::File, std::fs::File, &Path, &Path, &str, &str) -> Result<()>,
+    {
         let path = path.as_ref();
         let token_path = path.with_extension("token");
         let secret = generate_secure_api_key();
@@ -461,7 +485,7 @@ impl ApiConfig {
             }
         };
 
-        write_example_files(config_file, token_file, path, &token_path, &toml, &secret)?;
+        write_files(config_file, token_file, path, &token_path, &toml, &secret)?;
 
         Ok(token_path)
     }
@@ -1238,6 +1262,47 @@ mod tests {
             assert!(!config_path.exists(), "partial config must be removed");
             assert!(!token_path.exists(), "partial token must be removed");
         }
+    }
+
+    #[test]
+    fn create_example_propagates_write_failures_and_removes_partial_files() {
+        use std::io::{self, Write};
+
+        struct FailingWriter(std::fs::File);
+
+        impl Write for FailingWriter {
+            fn write(&mut self, _buffer: &[u8]) -> io::Result<usize> {
+                Err(io::Error::other("injected write failure"))
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                self.0.flush()
+            }
+        }
+
+        let directory = tempfile::tempdir().expect("tempdir should be created");
+        let config_path = directory.path().join("api.toml");
+        let token_path = config_path.with_extension("token");
+
+        let error = ApiConfig::create_example_with_config_and_writer(
+            &config_path,
+            ApiConfig::default(),
+            |config_file, token_file, config_path, token_path, contents, token| {
+                write_example_files(
+                    FailingWriter(config_file),
+                    token_file,
+                    config_path,
+                    token_path,
+                    contents,
+                    token,
+                )
+            },
+        )
+        .expect_err("failed example write should be returned to the caller");
+
+        assert!(matches!(error, TlsError::FileSystemError { .. }));
+        assert!(!config_path.exists(), "partial config must be removed");
+        assert!(!token_path.exists(), "partial token must be removed");
     }
 
     #[test]
