@@ -437,6 +437,19 @@ mod tests {
         port
     }
 
+    async fn spawn_tls_rejecting_server(connections: usize) -> std::net::SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            for _ in 0..connections {
+                if let Ok((stream, _)) = listener.accept().await {
+                    drop(stream);
+                }
+            }
+        });
+        address
+    }
+
     async fn spawn_breach_response_server(responses: Vec<&'static [u8]>) -> u16 {
         let _ = crate::utils::rustls_provider::install_default();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -648,6 +661,28 @@ mod tests {
             .expect("compression probe should not error");
 
         assert_eq!(compression, Some(true));
+    }
+
+    #[tokio::test]
+    async fn test_breach_axes_return_inconclusive_on_tls_handshake_failure() {
+        let address = spawn_tls_rejecting_server(3).await;
+        let tester = BreachTester::new(localhost_target(address.port()));
+
+        assert_eq!(
+            tester.test_http_compression_addr(address).await.unwrap(),
+            None
+        );
+        assert_eq!(
+            tester.test_dynamic_content_addr(address).await.unwrap(),
+            None
+        );
+        assert_eq!(
+            tester
+                .test_sensitive_data_reflection_addr(address)
+                .await
+                .unwrap(),
+            None
+        );
     }
 
     #[tokio::test]
