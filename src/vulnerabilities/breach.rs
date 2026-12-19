@@ -137,7 +137,7 @@ impl BreachTester {
             }
         })
         .await
-        .map_err(|e| crate::TlsError::Other(format!("BREACH test blocking task failed: {}", e)))?
+        .map_err(blocking_task_error)?
     }
 
     /// Test if server reflects user input (dynamic content)
@@ -214,7 +214,7 @@ impl BreachTester {
             }
         })
         .await
-        .map_err(|e| crate::TlsError::Other(format!("BREACH test blocking task failed: {}", e)))?
+        .map_err(blocking_task_error)?
     }
 
     /// Test if sensitive data might be reflected in responses
@@ -298,7 +298,7 @@ impl BreachTester {
             }
         })
         .await
-        .map_err(|e| crate::TlsError::Other(format!("BREACH test blocking task failed: {}", e)))?
+        .map_err(blocking_task_error)?
     }
 
     fn read_http_response(
@@ -336,6 +336,10 @@ impl BreachTester {
 
         Ok(total)
     }
+}
+
+fn blocking_task_error(error: tokio::task::JoinError) -> crate::TlsError {
+    crate::TlsError::Other(format!("BREACH test blocking task failed: {error}"))
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -603,6 +607,20 @@ mod tests {
                 .unwrap_err()
                 .kind(),
             ErrorKind::PermissionDenied
+        );
+    }
+
+    #[tokio::test]
+    async fn test_blocking_task_error_preserves_join_failure_context() {
+        let task = tokio::spawn(std::future::pending::<()>());
+        task.abort();
+        let join_error = task.await.expect_err("aborted task should fail to join");
+
+        let error = blocking_task_error(join_error);
+        assert!(
+            error
+                .to_string()
+                .contains("BREACH test blocking task failed")
         );
     }
 

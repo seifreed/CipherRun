@@ -382,7 +382,8 @@ OpenSSL bug-compatible options enabled.
 BREACH response reads preserve partial data on recoverable EOF/timeouts and
 distinguish fatal read errors; deterministic unit tests cover each outcome.
 Loopback handshake rejection also verifies that all three BREACH axes return an
-inconclusive result when TLS cannot be established.
+inconclusive result when TLS cannot be established. Blocking-task join failures
+retain the BREACH diagnostic context in the returned error.
 GREASE merge tests cover rejection precedence and preservation of the first
 inconclusive outcome; the baseline probe reports only success or an actionable error.
 Anycast diagnosis records DNS resolution timing/failure and per-address scan
