@@ -781,6 +781,48 @@ mod legacy_probe_tests {
         addr
     }
 
+    async fn spawn_ready_starttls_server(
+        connections: usize,
+    ) -> (SocketAddr, tokio::task::JoinHandle<usize>) {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("STARTTLS fixture should bind");
+        let addr = listener
+            .local_addr()
+            .expect("STARTTLS fixture should have an address");
+
+        let server = tokio::spawn(async move {
+            let mut client_hellos = 0;
+            for _ in 0..connections {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    continue;
+                };
+                stream.write_all(b"220 localhost ESMTP\r\n").await.unwrap();
+                let mut command = [0; 19];
+                stream.read_exact(&mut command).await.unwrap();
+                assert_eq!(&command, b"EHLO example.test\r\n");
+                stream
+                    .write_all(b"250-localhost\r\n250-STARTTLS\r\n250 OK\r\n")
+                    .await
+                    .unwrap();
+                let mut command = [0; 10];
+                stream.read_exact(&mut command).await.unwrap();
+                assert_eq!(&command, b"STARTTLS\r\n");
+                stream
+                    .write_all(b"220 Ready to start TLS\r\n")
+                    .await
+                    .unwrap();
+                let mut command = [0; 64];
+                if stream.read(&mut command).await.unwrap_or_default() > 0 {
+                    client_hellos += 1;
+                }
+            }
+            client_hellos
+        });
+
+        (addr, server)
+    }
+
     #[tokio::test]
     async fn protocol_probes_report_starttls_negotiation_failures_as_inconclusive() {
         let addr = spawn_closed_starttls_server(4).await;
@@ -815,6 +857,22 @@ mod legacy_probe_tests {
                 .expect("TLS 1.3 probe should classify failed STARTTLS negotiation"),
             ProtocolProbeOutcome::Inconclusive
         );
+    }
+
+    #[tokio::test]
+    async fn protocol_probes_send_client_hellos_after_starttls_succeeds() {
+        let (addr, server) = spawn_ready_starttls_server(4).await;
+        let tester =
+            short_timeout_tester(addr).with_starttls(Some(crate::starttls::StarttlsProtocol::SMTP));
+
+        let _ = tester.test_sslv2_on_ip(addr).await;
+        let _ = tester
+            .test_tls_legacy_raw_on_ip(Protocol::TLS10, addr)
+            .await;
+        let _ = tester.test_tls12_with_openssl_on_ip(addr).await;
+        let _ = tester.test_tls13_on_ip(addr).await;
+
+        assert_eq!(server.await.expect("fixture task should finish"), 4);
     }
 
     #[tokio::test]
