@@ -2857,3 +2857,5 @@ Opossum handshake result classification now has direct tests for success, TLS fa
 ROBOT now has a loopback test that keeps the peer silent after ClientHello and verifies a read timeout is recorded as a missing sample. The focused test passes normally and under LLVM instrumentation; the accumulated missing-line report no longer lists the timeout branch. This is incremental coverage evidence, not a new full-workspace measurement; the last complete matrix remains 99.49% with project-wide 100% open.
 
 ROBOT probe-result handling now centralizes transient error logging and missing-sample conversion, with a test for the structured error path. Local TCP fixtures cover peer reset and timeout outcomes; all 24 focused ROBOT tests pass. Formatting passes; a fresh complete coverage matrix is still pending.
+
+The ROBOT error-path test now captures JSON logs and asserts the stable event name, probe vector, safe error code, and missing-sample outcome. The focused LLVM-instrumented test passes. The most recent complete workspace matrix (before this assertion-only refinement) passed at 99.49% line coverage with 300 lines pending; a full remeasurement remains necessary.
