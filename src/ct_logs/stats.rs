@@ -193,11 +193,7 @@ impl StatsTracker {
             && let Some(start_time) = stats.start_time
         {
             let elapsed_secs = start_time.elapsed().as_secs_f64();
-            return if elapsed_secs > 0.0 {
-                stats.total_processed as f64 / elapsed_secs
-            } else {
-                0.0
-            };
+            return processing_rate(stats.total_processed, elapsed_secs);
         }
         0.0
     }
@@ -241,6 +237,14 @@ impl StatsTracker {
         }
 
         println!("\n=====================================\n");
+    }
+}
+
+fn processing_rate(total_processed: u64, elapsed_secs: f64) -> f64 {
+    if elapsed_secs > 0.0 {
+        total_processed as f64 / elapsed_secs
+    } else {
+        0.0
     }
 }
 
@@ -295,6 +299,11 @@ mod tests {
 
         let rate = tracker.get_processing_rate();
         assert!(rate >= 0.0);
+    }
+
+    #[test]
+    fn processing_rate_is_zero_when_no_time_has_elapsed() {
+        assert_eq!(processing_rate(10, 0.0), 0.0);
     }
 
     #[test]

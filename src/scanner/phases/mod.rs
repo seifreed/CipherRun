@@ -432,6 +432,12 @@ mod tests {
     use tracing::instrument::WithSubscriber;
     use tracing_subscriber::fmt::MakeWriter;
 
+    #[test]
+    fn default_progress_reporters_are_constructible() {
+        let _: TerminalProgressReporter = Default::default();
+        let _: SilentProgressReporter = Default::default();
+    }
+
     #[derive(Clone)]
     struct CapturedOutput(Arc<Mutex<Vec<u8>>>);
 

@@ -393,6 +393,12 @@ mod tests {
 
     type StarttlsFlag = fn(&mut ScanRequest);
 
+    #[allow(clippy::default_constructed_unit_structs)]
+    #[test]
+    fn default_certificate_phase_uses_the_standard_phase_name() {
+        assert_eq!(CertificatePhase::default().name(), "Analyzing Certificate");
+    }
+
     #[cfg(unix)]
     fn openssl_stub(output: &str, exit_code: i32) -> (tempfile::TempDir, std::path::PathBuf) {
         use std::{fs, os::unix::fs::PermissionsExt};
