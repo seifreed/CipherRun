@@ -20,6 +20,10 @@ use std::time::Instant;
 use tokio::sync::{Mutex, Notify, Semaphore};
 use tokio::time::interval;
 
+fn map_signal_setup<T>(result: std::io::Result<T>, signal: &str) -> Result<T> {
+    result.map_err(|_| crate::TlsError::Other(format!("Failed to set up {signal} handler")))
+}
+
 /// Main monitoring daemon
 pub struct MonitorDaemon {
     config: MonitorConfig,
@@ -61,6 +65,12 @@ impl MonitorDaemon {
     fn log_scan_cycle_failed(error: &crate::TlsError) {
         #[rustfmt::skip]
         tracing::error!(event_name = "monitor.scan_cycle.failed", error_type = "TlsError", error_code = error.observability_code(), outcome = "failed", "Monitoring scan cycle failed");
+    }
+
+    fn log_scan_cycle_result(result: Result<()>) {
+        if let Err(error) = result {
+            Self::log_scan_cycle_failed(&error);
+        }
     }
 
     #[cfg_attr(coverage_nightly, inline(never))]
@@ -254,9 +264,7 @@ impl MonitorDaemon {
                 break;
             }
 
-            if let Err(error) = self.run_scan_cycle().await {
-                Self::log_scan_cycle_failed(&error);
-            }
+            Self::log_scan_cycle_result(self.run_scan_cycle().await);
         }
 
         #[rustfmt::skip]
@@ -585,10 +593,8 @@ impl MonitorDaemon {
         {
             use tokio::signal::unix::{SignalKind, signal};
 
-            let mut sigterm = signal(SignalKind::terminate())
-                .map_err(|_| crate::TlsError::Other("Failed to set up SIGTERM handler".into()))?;
-            let mut sigint = signal(SignalKind::interrupt())
-                .map_err(|_| crate::TlsError::Other("Failed to set up SIGINT handler".into()))?;
+            let mut sigterm = map_signal_setup(signal(SignalKind::terminate()), "SIGTERM")?;
+            let mut sigint = map_signal_setup(signal(SignalKind::interrupt()), "SIGINT")?;
 
             crate::utils::task::spawn_with_current_span(async move {
                 tokio::select! {
@@ -840,6 +846,22 @@ mod tests {
     }
 
     #[test]
+    fn signal_registration_errors_keep_the_signal_name_in_diagnostics() {
+        for signal in ["SIGTERM", "SIGINT"] {
+            let error = map_signal_setup::<()>(
+                Err(std::io::Error::other("simulated registration failure")),
+                signal,
+            )
+            .expect_err("failed signal registration should be reported");
+
+            assert_eq!(
+                error.to_string(),
+                format!("Failed to set up {signal} handler")
+            );
+        }
+    }
+
+    #[test]
     fn scan_cycle_failure_logs_safe_structured_diagnostic() {
         let output = Arc::new(StdMutex::new(Vec::new()));
         let subscriber = tracing_subscriber::fmt()
@@ -850,9 +872,9 @@ mod tests {
             .finish();
 
         tracing::subscriber::with_default(subscriber, || {
-            MonitorDaemon::log_scan_cycle_failed(&crate::TlsError::Other(
+            MonitorDaemon::log_scan_cycle_result(Err(crate::TlsError::Other(
                 "private diagnostic detail".to_string(),
-            ));
+            )));
         });
 
         let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();

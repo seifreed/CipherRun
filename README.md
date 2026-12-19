@@ -2812,3 +2812,5 @@ After adding the monitor signal-registration failure test, both clean-profile wo
 HTTP/3 failure accounting now has a focused test that feeds timeout, connection, and request errors through the same counter update used by production. This verifies each category without depending on which transport error a host happens to return for a closed UDP port. The stable and focused LLVM tests pass; the full matrix is pending after this change.
 
 The clean-profile workspace matrices were rerun after isolating HTTP/3 failure counting: `--all-features --all-targets` passed 5,330 tests (11 ignored), and default features `--all-targets` passed 5,312 tests (11 ignored). Their combined LLVM report is 59,186/59,574 lines (99.34%; 388 uncovered); the detailed local list is `/tmp/cipherrun-cov-a818e51-clean-merged-missing.txt`. Project-wide 100% remains open.
+
+Monitor failure logging now routes scan-cycle results through one tested boundary, and SIGTERM/SIGINT registration errors use a shared tested mapper. The 33 daemon unit tests pass under stable Rust and the focused LLVM run; full-workspace coverage is pending after this change.
