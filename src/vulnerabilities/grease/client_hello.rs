@@ -6,7 +6,7 @@ use crate::Result;
 use crate::constants::{BUFFER_SIZE_MAX_WITH_OVERHEAD, TLS_RECORD_HEADER_SIZE};
 use crate::protocols::Protocol;
 use crate::protocols::handshake::ClientHelloBuilder;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::time::{Duration, timeout};
 
 impl GreaseTester {
@@ -76,15 +76,12 @@ impl GreaseTester {
             crate::utils::network::connect_with_timeout(addr, Duration::from_secs(10), None)
                 .await?;
 
-        // Send ClientHello
-        if let Err(e) = timeout(
+        Self::write_client_hello(
+            &mut stream,
+            client_hello,
             crate::constants::TLS_HANDSHAKE_TIMEOUT,
-            stream.write_all(client_hello),
         )
-        .await
-        {
-            return Err(TlsError::IoError { source: e.into() });
-        }
+        .await?;
 
         // Read the full response so fragmented ServerHello/alert records do
         // not get misclassified as inconclusive.
@@ -108,6 +105,18 @@ impl GreaseTester {
         Ok(classify_grease_response(response))
     }
 
+    async fn write_client_hello(
+        stream: &mut (impl AsyncWrite + Unpin),
+        client_hello: &[u8],
+        write_timeout: Duration,
+    ) -> Result<()> {
+        let result = match timeout(write_timeout, stream.write_all(client_hello)).await {
+            Ok(result) => result,
+            Err(error) => Err(error.into()),
+        };
+        result.map_err(Into::into)
+    }
+
     /// Build ClientHello with GREASE cipher suites interleaved with valid ciphers
     pub(super) fn build_client_hello_with_grease_ciphers(&self) -> crate::Result<Vec<u8>> {
         let mut builder = ClientHelloBuilder::new(Protocol::TLS12);
@@ -117,12 +126,9 @@ impl GreaseTester {
             0xc02f, 0xc030, 0xc02b, 0xc02c, 0x009e, 0x009f, 0xcca8, 0xcca9,
         ];
 
-        for (i, cipher) in valid_ciphers.iter().enumerate() {
+        for (cipher, grease_cipher) in valid_ciphers.iter().zip(GREASE_CIPHER_SUITES) {
             builder.add_cipher(*cipher);
-            // Interleave GREASE cipher suites
-            if let Some(grease_cipher) = GREASE_CIPHER_SUITES.get(i).copied() {
-                builder.add_cipher(grease_cipher);
-            }
+            builder.add_cipher(*grease_cipher);
         }
 
         self.add_sni(&mut builder)?;
@@ -185,11 +191,9 @@ impl GreaseTester {
 
         // Add ciphers with GREASE interleaved
         let valid_ciphers = [0xc02f, 0xc030, 0x009e];
-        for (i, cipher) in valid_ciphers.iter().enumerate() {
+        for (cipher, grease_cipher) in valid_ciphers.iter().zip(GREASE_CIPHER_SUITES) {
             builder.add_cipher(*cipher);
-            if let Some(grease_cipher) = GREASE_CIPHER_SUITES.get(i).copied() {
-                builder.add_cipher(grease_cipher);
-            }
+            builder.add_cipher(*grease_cipher);
         }
 
         self.add_sni(&mut builder)?;
@@ -369,6 +373,41 @@ mod tests {
         }
     }
 
+    struct ScriptedWriter {
+        pending: bool,
+    }
+
+    impl AsyncWrite for ScriptedWriter {
+        fn poll_write(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            _buffer: &[u8],
+        ) -> std::task::Poll<std::io::Result<usize>> {
+            if self.pending {
+                std::task::Poll::Pending
+            } else {
+                std::task::Poll::Ready(Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "scripted write failure",
+                )))
+            }
+        }
+
+        fn poll_flush(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
     #[test]
     fn test_grease_client_hello_builders_with_and_without_sni() {
         let target = crate::utils::network::Target::with_ips(
@@ -407,6 +446,35 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[tokio::test]
+    async fn test_write_client_hello_returns_write_errors_and_timeouts() {
+        use std::io::ErrorKind;
+
+        let error = GreaseTester::write_client_hello(
+            &mut ScriptedWriter { pending: false },
+            b"client hello",
+            Duration::from_secs(1),
+        )
+        .await
+        .expect_err("write errors must be returned to the probe caller");
+        assert!(matches!(
+            error,
+            crate::TlsError::IoError { source } if source.kind() == ErrorKind::BrokenPipe
+        ));
+
+        let error = GreaseTester::write_client_hello(
+            &mut ScriptedWriter { pending: true },
+            b"client hello",
+            Duration::from_millis(1),
+        )
+        .await
+        .expect_err("a stalled write should respect the configured timeout");
+        assert!(matches!(
+            error,
+            crate::TlsError::IoError { source } if source.kind() == ErrorKind::TimedOut
+        ));
     }
 
     #[test]

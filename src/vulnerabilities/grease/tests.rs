@@ -45,7 +45,7 @@ fn assert_tls_client_hello(hello: &[u8]) {
 
 #[test]
 fn test_grease_values_defined() {
-    assert!(!GREASE_CIPHER_SUITES.is_empty());
+    assert!(GREASE_CIPHER_SUITES.len() >= 8);
     assert!(!GREASE_EXTENSIONS.is_empty());
     assert!(!GREASE_SUPPORTED_GROUPS.is_empty());
 
