@@ -371,6 +371,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+    use tracing::instrument::WithSubscriber;
 
     #[derive(Clone)]
     struct CapturedLogs(Arc<Mutex<Vec<u8>>>);
@@ -397,6 +398,25 @@ mod tests {
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
         }
+    }
+
+    fn captured_dispatch(output: Arc<Mutex<Vec<u8>>>) -> tracing::Dispatch {
+        tracing::Dispatch::new(
+            tracing_subscriber::fmt()
+                .json()
+                .without_time()
+                .with_max_level(tracing::Level::TRACE)
+                .with_writer(CapturedLogs(output))
+                .finish(),
+        )
+    }
+
+    fn captured_events(output: &Arc<Mutex<Vec<u8>>>) -> Vec<serde_json::Value> {
+        String::from_utf8(output.lock().unwrap().clone())
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
     }
 
     #[test]
@@ -590,6 +610,7 @@ mod tests {
         }"#;
         let url = serve_ct_log_response(200, body).await;
         let mut manager = SourceManager::new();
+        let output = Arc::new(Mutex::new(Vec::new()));
 
         manager
             .fetch_sources_from(&url, |log_url| {
@@ -602,6 +623,7 @@ mod tests {
                     _ => panic!("unexpected log URL passed to resolver: {log_url}"),
                 })
             })
+            .with_subscriber(captured_dispatch(output.clone()))
             .await
             .expect("a valid CT log list should be processed");
 
@@ -617,14 +639,28 @@ mod tests {
         assert!(manager.get_source("dns-error").is_none());
         assert!(manager.get_source("invalid-url").is_none());
         assert!(manager.get_source("unusable").is_none());
+        let events = captured_events(&output);
+        for reason in ["invalid_url", "private_resolution", "dns_resolution"] {
+            assert!(events.iter().any(|event| {
+                event["fields"]["event_name"] == "ct_log.skipped"
+                    && event["fields"]["reason"] == reason
+            }));
+        }
+        assert!(events.iter().any(|event| {
+            event["fields"]["event_name"] == "ct_log.sources.fetch.completed"
+                && event["fields"]["source_count"] == 1
+        }));
     }
 
     #[tokio::test]
     async fn fetch_sources_maps_http_status_and_invalid_json_errors() {
         let error_url = serve_ct_log_response(503, "temporarily unavailable").await;
         let mut manager = SourceManager::new();
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let dispatch = captured_dispatch(output.clone());
         let status_error = manager
             .fetch_sources_from(&error_url, |_| std::future::ready(Ok(true)))
+            .with_subscriber(dispatch.clone())
             .await
             .expect_err("non-success HTTP status should fail source loading");
         assert!(status_error.to_string().contains("503"));
@@ -632,6 +668,7 @@ mod tests {
         let invalid_json_url = serve_ct_log_response(200, "not-json").await;
         let json_error = manager
             .fetch_sources_from(&invalid_json_url, |_| std::future::ready(Ok(true)))
+            .with_subscriber(dispatch)
             .await
             .expect_err("malformed JSON should fail source loading");
         assert!(
@@ -639,14 +676,26 @@ mod tests {
                 .to_string()
                 .contains("Failed to parse CT log list")
         );
+        let events = captured_events(&output);
+        assert!(events.iter().any(|event| {
+            event["fields"]["error_type"] == "http_status" && event["fields"]["http_status"] == 503
+        }));
+        assert!(
+            events
+                .iter()
+                .any(|event| event["fields"]["error_type"] == "invalid_json")
+        );
     }
 
     #[tokio::test]
     async fn fetch_sources_rejects_oversized_bodies_and_transport_failures() {
         let oversized_url = serve_oversized_ct_log_response().await;
         let mut manager = SourceManager::new();
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let dispatch = captured_dispatch(output.clone());
         let body_error = manager
             .fetch_sources_from(&oversized_url, |_| std::future::ready(Ok(true)))
+            .with_subscriber(dispatch.clone())
             .await
             .expect_err("an oversized CT log-list body should be rejected");
         assert!(body_error.to_string().contains("response too large"));
@@ -660,12 +709,24 @@ mod tests {
             .fetch_sources_from(&format!("http://{address}/log-list.json"), |_| {
                 std::future::ready(Ok(true))
             })
+            .with_subscriber(dispatch)
             .await
             .expect_err("a refused CT log-list request should be an error");
         assert!(
             transport_error
                 .to_string()
                 .contains("Failed to fetch CT log list")
+        );
+        let events = captured_events(&output);
+        assert!(
+            events
+                .iter()
+                .any(|event| event["fields"]["error_type"] == "response_body")
+        );
+        assert!(
+            events
+                .iter()
+                .any(|event| event["fields"]["error_type"] == "transport")
         );
     }
 
@@ -816,10 +877,18 @@ mod tests {
         manager.update_tree_size("missing", 99);
         assert_eq!(manager.get_source("log1").unwrap().tree_size, 42);
 
-        manager.mark_source_failed("log1", "oops".to_string());
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let dispatch = captured_dispatch(output.clone());
+        tracing::dispatcher::with_default(&dispatch, || {
+            manager.mark_source_failed("log1", "oops".to_string());
+        });
         let source = manager.get_source("log1").unwrap();
         assert_eq!(source.failure_count, 1);
         assert!(source.last_error.as_deref().unwrap_or("").contains("oops"));
+        assert!(captured_events(&output).iter().any(|event| {
+            event["fields"]["event_name"] == "ct_log.source.marked_failed"
+                && event["fields"]["failure_count"] == 1
+        }));
 
         manager.mark_source_success("log1");
         manager.mark_source_failed("missing", "ignored".to_string());
