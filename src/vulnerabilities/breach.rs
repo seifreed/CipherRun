@@ -122,10 +122,7 @@ impl BreachTester {
                     let n = Self::read_http_response(&mut ssl_stream, &mut buffer)?;
 
                     if n > 0 {
-                        let bytes = buffer.get(..n).ok_or_else(|| crate::TlsError::ParseError {
-                            message: "BREACH compression response read length exceeded buffer"
-                                .to_string(),
-                        })?;
+                        let bytes = &buffer[..n];
                         let response = String::from_utf8_lossy(bytes);
                         // Check for Content-Encoding header
                         let compressed = response
@@ -204,10 +201,7 @@ impl BreachTester {
                     let n = Self::read_http_response(&mut ssl_stream, &mut buffer)?;
 
                     if n > 0 {
-                        let bytes = buffer.get(..n).ok_or_else(|| crate::TlsError::ParseError {
-                            message: "BREACH dynamic response read length exceeded buffer"
-                                .to_string(),
-                        })?;
+                        let bytes = &buffer[..n];
                         let response = String::from_utf8_lossy(bytes);
                         Ok(http_analysis::classify_dynamic_content_response(
                             &response, marker,
@@ -291,10 +285,7 @@ impl BreachTester {
                     let n = Self::read_http_response(&mut ssl_stream, &mut buffer)?;
 
                     if n > 0 {
-                        let bytes = buffer.get(..n).ok_or_else(|| crate::TlsError::ParseError {
-                            message: "BREACH sensitive response read length exceeded buffer"
-                                .to_string(),
-                        })?;
+                        let bytes = &buffer[..n];
                         let response = String::from_utf8_lossy(bytes);
                         // Check for sensitive data with more precise matching
                         let has_sensitive = http_analysis::detect_sensitive_patterns(&response);
@@ -311,14 +302,14 @@ impl BreachTester {
     }
 
     fn read_http_response(
-        ssl_stream: &mut openssl::ssl::SslStream<std::net::TcpStream>,
+        reader: &mut impl std::io::Read,
         buffer: &mut [u8],
     ) -> std::io::Result<usize> {
-        use std::io::{ErrorKind, Read};
+        use std::io::ErrorKind;
 
         let mut total = 0;
         while total < buffer.len() {
-            match ssl_stream.read(&mut buffer[total..]) {
+            match reader.read(&mut buffer[total..]) {
                 Ok(0) => break,
                 Ok(n) => total += n,
                 Err(err)
@@ -552,6 +543,53 @@ mod tests {
             result.inconclusive,
             "unreachable target must yield inconclusive BREACH verdict; got details={}",
             result.details
+        );
+    }
+
+    struct ScriptedReader(std::collections::VecDeque<std::io::Result<Vec<u8>>>);
+
+    impl std::io::Read for ScriptedReader {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            let Some(result) = self.0.pop_front() else {
+                return Ok(0);
+            };
+            let bytes = result?;
+            buffer[..bytes.len()].copy_from_slice(&bytes);
+            Ok(bytes.len())
+        }
+    }
+
+    #[test]
+    fn test_read_http_response_handles_timeout_partial_eof_and_fatal_error() {
+        use std::io::{Error, ErrorKind};
+
+        let mut buffer = [0; 8];
+        let mut initial_timeout = ScriptedReader([Err(Error::from(ErrorKind::TimedOut))].into());
+        assert_eq!(
+            BreachTester::read_http_response(&mut initial_timeout, &mut buffer).unwrap(),
+            0
+        );
+
+        let mut partial_then_eof = ScriptedReader(
+            [
+                Ok(b"data".to_vec()),
+                Err(Error::from(ErrorKind::UnexpectedEof)),
+            ]
+            .into(),
+        );
+        assert_eq!(
+            BreachTester::read_http_response(&mut partial_then_eof, &mut buffer).unwrap(),
+            4
+        );
+        assert_eq!(&buffer[..4], b"data");
+
+        let mut fatal_error =
+            ScriptedReader([Err(Error::from(ErrorKind::PermissionDenied))].into());
+        assert_eq!(
+            BreachTester::read_http_response(&mut fatal_error, &mut buffer)
+                .unwrap_err()
+                .kind(),
+            ErrorKind::PermissionDenied
         );
     }
 

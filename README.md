@@ -377,6 +377,8 @@ Scan comparison lookup tests cover SQLite query failures and exercise PostgreSQL
 lookups plus missing-table error mapping in the CI PostgreSQL service.
 Early Data fixtures also exercise TLS 1.2-only servers, empty probe-address lists,
 and connection-refusal outcomes without external network access.
+BREACH response reads preserve partial data on recoverable EOF/timeouts and
+distinguish fatal read errors; deterministic unit tests cover each outcome.
 GREASE merge tests cover rejection precedence and preservation of the first
 inconclusive outcome; the baseline probe reports only success or an actionable error.
 Anycast diagnosis records DNS resolution timing/failure and per-address scan
