@@ -671,6 +671,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn tcp_alpn_probe_reports_inconclusive_when_peer_closes_during_handshake() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("TCP listener should bind");
+        let address = listener
+            .local_addr()
+            .expect("listener address should exist");
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("TLS client should connect");
+            drop(stream);
+        });
+        let target = Target::with_ips("localhost".to_string(), address.port(), vec![address.ip()])
+            .expect("loopback target should be valid");
+
+        let outcome = AlpnTester::new(target)
+            .test_protocol(vec![b"h2".to_vec()])
+            .await
+            .expect("a failed TLS handshake should be inconclusive");
+
+        server.await.expect("TCP fixture should finish");
+        assert_eq!(outcome, AlpnProbeOutcome::Inconclusive);
+    }
+
+    #[tokio::test]
     async fn comprehensive_report_preserves_inconclusive_spdy_probe() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
