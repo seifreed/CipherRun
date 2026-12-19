@@ -20,6 +20,7 @@ use std::time::Instant;
 use tokio::sync::{Mutex, Notify, Semaphore};
 use tokio::time::interval;
 
+#[cfg(unix)]
 fn map_signal_setup<T>(result: std::io::Result<T>, signal: &str) -> Result<T> {
     result.map_err(|_| crate::TlsError::Other(format!("Failed to set up {signal} handler")))
 }
@@ -846,6 +847,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn signal_registration_errors_keep_the_signal_name_in_diagnostics() {
         for signal in ["SIGTERM", "SIGINT"] {
             let error = map_signal_setup::<()>(

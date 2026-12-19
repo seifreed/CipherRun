@@ -378,6 +378,20 @@ mod tests {
     }
 
     #[test]
+    fn route_returns_validation_error_for_missing_action() {
+        let error = match CommandRouter::route(Args::default()) {
+            Err(error) => error,
+            Ok(command) => panic!("unexpected command {}", command.name()),
+        };
+
+        assert!(
+            error
+                .to_string()
+                .contains("No target or operational mode specified")
+        );
+    }
+
+    #[test]
     fn test_route_pqc_subcommand() {
         let args = Args {
             subcommand: Some(crate::cli::CipherRunSubcommand::Pqc {

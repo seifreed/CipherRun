@@ -397,6 +397,41 @@ mod tests_extra {
     use super::*;
     use crate::monitor::detector::{ChangeEvent, ChangeSeverity, ChangeType};
 
+    #[tokio::test]
+    async fn alert_error_body_reads_http_error_content() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0; 1024];
+            let _ = stream.read(&mut request).await.unwrap();
+            stream
+                .write_all(
+                    b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 5\r\nConnection: close\r\n\r\nerror",
+                )
+                .await
+                .unwrap();
+        });
+
+        let response = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .get(format!("http://{address}/"))
+            .send()
+            .await
+            .unwrap();
+
+        assert_eq!(
+            alert_error_body(response, "test alert error")
+                .await
+                .unwrap(),
+            "error"
+        );
+    }
+
     #[test]
     fn test_certificate_change_alert_severity_and_message() {
         let changes = vec![

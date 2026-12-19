@@ -1,6 +1,7 @@
-use super::{
-    OpenSslClient, OpenSslClientOptions, collect_child_output_with_timeout, parse_connection_info,
-};
+use super::parse_connection_info;
+#[cfg(unix)]
+use super::{OpenSslClient, OpenSslClientOptions, collect_child_output_with_timeout};
+#[cfg(unix)]
 use std::time::Duration;
 
 #[test]
