@@ -146,11 +146,7 @@ impl VulnerabilityScanner {
 
     pub(super) async fn detect_protocols(&self) -> Result<Vec<Protocol>> {
         let protocol_results = self.protocol_tester.test_all_protocols().await?;
-        Ok(protocol_results
-            .iter()
-            .filter(|r| r.supported)
-            .map(|r| r.protocol)
-            .collect())
+        Ok(supported_protocols(&protocol_results))
     }
 
     pub(super) async fn cache_ciphers(
@@ -747,6 +743,29 @@ impl VulnerabilityScanner {
         }
 
         Ok(result)
+    }
+}
+
+fn supported_protocols(results: &[crate::protocols::ProtocolTestResult]) -> Vec<Protocol> {
+    results
+        .iter()
+        .filter(|result| result.supported)
+        .map(|result| result.protocol)
+        .collect()
+}
+
+#[cfg(test)]
+mod production_coverage_tests {
+    use super::*;
+
+    #[test]
+    fn protocol_detection_keeps_only_supported_results() {
+        let results = [
+            crate::protocols::test_support::protocol_result(Protocol::TLS12, true),
+            crate::protocols::test_support::protocol_result(Protocol::TLS13, false),
+        ];
+
+        assert_eq!(supported_protocols(&results), [Protocol::TLS12]);
     }
 }
 

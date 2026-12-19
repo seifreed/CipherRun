@@ -155,9 +155,20 @@ impl VulnerabilityScanner {
         let tls10_result = self.protocol_tester.test_protocol(Protocol::TLS10).await?;
         let ssl3_result = self.protocol_tester.test_protocol(Protocol::SSLv3).await?;
 
-        let tls10_supported = tls10_result.supported;
-        let ssl3_supported = ssl3_result.supported;
+        self.test_beast_for_protocol_support(
+            tls10_result.supported,
+            ssl3_result.supported,
+            tls10_result.inconclusive || ssl3_result.inconclusive,
+        )
+        .await
+    }
 
+    async fn test_beast_for_protocol_support(
+        &self,
+        tls10_supported: bool,
+        ssl3_supported: bool,
+        probes_inconclusive: bool,
+    ) -> Result<VulnerabilityResult> {
         if !tls10_supported && !ssl3_supported {
             if !self.target_accepts_tcp().await? {
                 return Ok(VulnerabilityResult {
@@ -175,7 +186,6 @@ impl VulnerabilityScanner {
             // Neither protocol probe reported support; distinguish a definitive
             // "not supported" from an undetermined probe (transport anomaly on a
             // host that still accepts TCP) so the latter is not a clean pass.
-            let probes_inconclusive = tls10_result.inconclusive || ssl3_result.inconclusive;
             return Ok(VulnerabilityResult {
                 vuln_type: VulnerabilityType::BEAST,
                 vulnerable: false,
@@ -654,11 +664,15 @@ impl VulnerabilityScanner {
             }
         }
 
-        if let Some(error) = last_error {
-            Err(error)
-        } else {
-            Ok(false)
-        }
+        target_acceptance_after_connect_failures(last_error)
+    }
+}
+
+fn target_acceptance_after_connect_failures(last_error: Option<crate::TlsError>) -> Result<bool> {
+    if let Some(error) = last_error {
+        Err(error)
+    } else {
+        Ok(false)
     }
 }
 
@@ -790,6 +804,8 @@ mod tests;
 #[cfg(test)]
 mod production_coverage_tests {
     use super::*;
+    use crate::utils::test_support::localhost_target;
+    use crate::vulnerabilities::test_support::spawn_dummy_server;
 
     #[tokio::test]
     async fn beast_with_open_target_and_rejected_legacy_probes_skips_cipher_enumeration() {
@@ -826,6 +842,42 @@ mod production_coverage_tests {
             result
                 .details
                 .contains("does not support TLS 1.0 or SSL 3.0")
+        );
+    }
+
+    #[tokio::test]
+    async fn beast_collects_ssl3_ciphers_when_only_ssl3_is_supported() {
+        let addr = spawn_dummy_server(256).await;
+        let result = VulnerabilityScanner::new(localhost_target(addr.port()))
+            .test_beast_for_protocol_support(false, true, true)
+            .await
+            .expect("SSL 3.0 cipher enumeration should be classified");
+
+        assert!(!result.vulnerable);
+    }
+
+    #[tokio::test]
+    async fn padding_oracle_returns_its_probe_result_when_tcp_is_open() {
+        let addr = spawn_dummy_server(256).await;
+        let result = VulnerabilityScanner::new(localhost_target(addr.port()))
+            .test_padding_oracle_2016()
+            .await
+            .expect("open target should return the padding-oracle probe result");
+
+        assert!(!result.vulnerable);
+    }
+
+    #[test]
+    fn target_acceptance_preserves_non_refusal_errors() {
+        let result = target_acceptance_after_connect_failures(Some(crate::TlsError::Other(
+            "synthetic network error".to_string(),
+        )));
+
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("synthetic network error")
         );
     }
 }
