@@ -264,6 +264,18 @@ mod tests {
         }
     }
 
+    struct FailingReader;
+
+    impl AsyncRead for FailingReader {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            _buf: &mut ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Err(std::io::Error::other("fixture read failure")))
+        }
+    }
+
     async fn spawn_xmpp_starttls_server(
         starttls_response: &'static [u8],
     ) -> (std::net::SocketAddr, JoinHandle<()>) {
@@ -414,6 +426,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_read_errors_propagate_from_both_response_readers() {
+        let mut tag_reader = FailingReader;
+        let tag_error = XmppNegotiator::read_until_tag(&mut tag_reader, "</features>")
+            .await
+            .expect_err("read errors should propagate while looking for an XML tag");
+        assert!(tag_error.to_string().contains("fixture read failure"));
+
+        let mut starttls_reader = FailingReader;
+        let starttls_error = XmppNegotiator::read_until_starttls_response(&mut starttls_reader)
+            .await
+            .expect_err("read errors should propagate while waiting for STARTTLS");
+        assert!(starttls_error.to_string().contains("fixture read failure"));
+    }
+
+    #[tokio::test]
     async fn test_read_until_tag_accepts_split_utf8_character() {
         let mut client = OneByteReader::new(b"<stream:features>\xc3\xa9</stream:features>");
 
@@ -486,6 +513,17 @@ mod tests {
             .await
             .unwrap_err();
         assert!(format!("{err}").contains("Connection closed"));
+    }
+
+    #[tokio::test]
+    async fn test_read_until_starttls_response_rejects_invalid_utf8() {
+        let mut client = OneByteReader::new(b"\xff");
+
+        let err = XmppNegotiator::read_until_starttls_response(&mut client)
+            .await
+            .expect_err("invalid UTF-8 should fail before accepting a STARTTLS response");
+
+        assert!(format!("{err}").contains("not valid UTF-8"));
     }
 
     #[tokio::test]
