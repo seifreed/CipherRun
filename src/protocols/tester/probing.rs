@@ -1461,6 +1461,46 @@ mod legacy_probe_tests {
     }
 
     #[tokio::test]
+    async fn tls13_protocol_probe_classifies_a_successful_loopback_handshake() {
+        crate::utils::insecure_tls::ensure_ring_provider();
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
+            .expect("test certificate should be generated");
+        let key = rustls_pki_types::PrivateKeyDer::Pkcs8(
+            rustls_pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()),
+        );
+        let config = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert.cert.der().clone()], key)
+            .expect("test TLS server configuration should be valid");
+        let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(config));
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .expect("test TLS listener should bind");
+        let addr = listener
+            .local_addr()
+            .expect("test TLS listener should have an address");
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("test server should accept");
+            acceptor
+                .accept(stream)
+                .await
+                .expect("TLS 1.3 probe should complete a local handshake");
+        });
+        let tester = ProtocolTester::new(example_target_for_addr(addr))
+            .with_connect_timeout(Duration::from_secs(1))
+            .with_read_timeout(Duration::from_secs(1));
+
+        assert_eq!(
+            tester
+                .test_tls13_on_ip(addr)
+                .await
+                .expect("TLS 1.3 probe should classify a successful handshake"),
+            ProtocolProbeOutcome::Supported
+        );
+        server.await.expect("test TLS server task should finish");
+    }
+
+    #[tokio::test]
     async fn test_tls13_transport_anomaly_is_inconclusive() {
         let _ = crate::utils::rustls_provider::install_default();
         let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
