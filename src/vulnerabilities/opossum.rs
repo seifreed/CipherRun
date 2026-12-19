@@ -141,19 +141,13 @@ impl OpossumTester {
         let server_name = crate::utils::network::server_name_for_hostname(&self.target.hostname)?;
 
         // Connect with timeout to detect hanging
-        match timeout(
-            Duration::from_secs(10),
-            connector.connect(server_name, stream),
-        )
-        .await
-        {
-            Ok(Ok(_)) => {
-                // Connection succeeded, not vulnerable to hanging
-                Ok(OpossumStatus::NotVulnerable)
-            }
-            Ok(Err(_)) => Ok(OpossumStatus::Inconclusive),
-            Err(_) => Ok(OpossumStatus::Inconclusive),
-        }
+        Ok(classify_openssl_version_handshake(
+            timeout(
+                Duration::from_secs(10),
+                connector.connect(server_name, stream),
+            )
+            .await,
+        ))
     }
 
     /// Test certificate parsing for malformed EC parameters
@@ -216,16 +210,10 @@ impl OpossumTester {
         match timeout(timeout_duration, connector.connect(server_name, stream)).await {
             Ok(Ok(_)) => Ok(OpossumStatus::NotVulnerable),
             Ok(Err(_)) => Ok(OpossumStatus::Inconclusive),
-            Err(_) => {
-                if self
-                    .control_handshake_completes_without_hang(addr, &hostname)
-                    .await?
-                {
-                    Ok(OpossumStatus::Vulnerable)
-                } else {
-                    Ok(OpossumStatus::Inconclusive)
-                }
-            }
+            Err(_) => Ok(classify_parser_timeout(
+                self.control_handshake_completes_without_hang(addr, &hostname)
+                    .await?,
+            )),
         }
     }
 
@@ -266,16 +254,36 @@ impl OpossumTester {
         // - If the server responds at all (even with TLS error), it's reachable
         // - A TLS error means the handshake started but failed, NOT hung in parsing
         // - Only a TIMEOUT in the control test indicates network issues
-        match timeout(
-            TLS_HANDSHAKE_TIMEOUT,
-            connector.connect(server_name, stream),
-        )
-        .await
-        {
-            Ok(Ok(_)) => Ok(true),  // Handshake succeeded - server reachable
-            Ok(Err(_)) => Ok(true), // TLS error - server reachable, just TLS issue
-            Err(_) => Ok(false),    // Timeout - network unreachable
-        }
+        Ok(control_handshake_is_reachable(
+            timeout(
+                TLS_HANDSHAKE_TIMEOUT,
+                connector.connect(server_name, stream),
+            )
+            .await,
+        ))
+    }
+}
+
+fn classify_openssl_version_handshake<T, E>(
+    result: std::result::Result<std::result::Result<T, E>, tokio::time::error::Elapsed>,
+) -> OpossumStatus {
+    match result {
+        Ok(Ok(_)) => OpossumStatus::NotVulnerable,
+        Ok(Err(_)) | Err(_) => OpossumStatus::Inconclusive,
+    }
+}
+
+fn control_handshake_is_reachable<T, E>(
+    result: std::result::Result<std::result::Result<T, E>, tokio::time::error::Elapsed>,
+) -> bool {
+    result.is_ok()
+}
+
+fn classify_parser_timeout(control_reachable: bool) -> OpossumStatus {
+    if control_reachable {
+        OpossumStatus::Vulnerable
+    } else {
+        OpossumStatus::Inconclusive
     }
 }
 
@@ -304,12 +312,15 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let handle = tokio::spawn(async move {
-            for _ in 0..max_connections {
+            for connection_index in 0..max_connections {
                 let Ok((stream, _)) = listener.accept().await else {
                     return;
                 };
                 let acceptor = acceptor.clone();
                 tokio::spawn(async move {
+                    if connection_index == 0 {
+                        tokio::time::sleep(Duration::from_millis(25)).await;
+                    }
                     let _ = acceptor.accept(stream).await;
                 });
             }
@@ -523,6 +534,44 @@ mod tests {
             OpossumStatus::Inconclusive.merge(OpossumStatus::Vulnerable),
             OpossumStatus::Vulnerable
         );
+    }
+
+    #[tokio::test]
+    async fn handshake_outcomes_cover_success_failure_and_timeout_classification() {
+        assert_eq!(
+            classify_openssl_version_handshake(Ok::<_, tokio::time::error::Elapsed>(Ok::<(), ()>(
+                ()
+            ))),
+            OpossumStatus::NotVulnerable
+        );
+        assert_eq!(
+            classify_openssl_version_handshake(Ok::<_, tokio::time::error::Elapsed>(Err::<(), _>(
+                ()
+            )),),
+            OpossumStatus::Inconclusive
+        );
+        let timeout = tokio::time::timeout(Duration::ZERO, std::future::pending::<()>())
+            .await
+            .expect_err("zero timeout should produce an elapsed outcome");
+        assert_eq!(
+            classify_openssl_version_handshake::<(), ()>(Err(timeout)),
+            OpossumStatus::Inconclusive
+        );
+        assert!(control_handshake_is_reachable(Ok::<
+            _,
+            tokio::time::error::Elapsed,
+        >(Ok::<(), ()>(()))));
+        assert!(control_handshake_is_reachable(Ok::<
+            _,
+            tokio::time::error::Elapsed,
+        >(Err::<(), _>(())),));
+        assert!(!control_handshake_is_reachable::<(), ()>(Err(
+            tokio::time::timeout(Duration::ZERO, std::future::pending::<()>())
+                .await
+                .expect_err("zero timeout should produce an elapsed outcome")
+        )));
+        assert_eq!(classify_parser_timeout(true), OpossumStatus::Vulnerable);
+        assert_eq!(classify_parser_timeout(false), OpossumStatus::Inconclusive);
     }
 
     #[test]
