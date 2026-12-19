@@ -37,6 +37,19 @@ fn http3_error_category(error: &reqwest::Error) -> &'static str {
     }
 }
 
+fn record_http3_failure(
+    error: &reqwest::Error,
+    timeout_failures: &mut usize,
+    connect_failures: &mut usize,
+    request_failures: &mut usize,
+) {
+    match http3_error_category(error) {
+        "timeout" => *timeout_failures += 1,
+        "connect" => *connect_failures += 1,
+        _ => *request_failures += 1,
+    }
+}
+
 /// ALPN protocol tester
 pub struct AlpnTester {
     target: Target,
@@ -221,11 +234,12 @@ impl AlpnTester {
                     tracing::debug!(event_name = "http3.request.completed", outcome = "negotiated", protocol = "h3", address_count, duration_ms = started.elapsed().as_millis() as u64, "HTTP/3 request completed");
                     return Ok(AlpnProbeOutcome::Negotiated("h3".to_string()));
                 }
-                Err(error) => match http3_error_category(&error) {
-                    "timeout" => timeout_failures += 1,
-                    "connect" => connect_failures += 1,
-                    _ => request_failures += 1,
-                },
+                Err(error) => record_http3_failure(
+                    &error,
+                    &mut timeout_failures,
+                    &mut connect_failures,
+                    &mut request_failures,
+                ),
             }
         }
 
@@ -487,6 +501,21 @@ mod tests {
             .await
             .expect_err("the fixture should time out before sending a response");
         assert_eq!(http3_error_category(&timeout_error), "timeout");
+
+        let mut timeout_failures = 0;
+        let mut connect_failures = 0;
+        let mut request_failures = 0;
+        for error in [&request_error, &connect_error, &timeout_error] {
+            record_http3_failure(
+                error,
+                &mut timeout_failures,
+                &mut connect_failures,
+                &mut request_failures,
+            );
+        }
+        assert_eq!(timeout_failures, 1);
+        assert_eq!(connect_failures, 1);
+        assert_eq!(request_failures, 1);
         server.await.expect("HTTP fixture should stop");
     }
 
