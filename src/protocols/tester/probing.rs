@@ -1447,7 +1447,8 @@ mod legacy_probe_tests {
         });
         let tester = ProtocolTester::new(example_target_for_addr(addr))
             .with_connect_timeout(Duration::from_secs(1))
-            .with_read_timeout(Duration::from_secs(1));
+            .with_read_timeout(Duration::from_secs(1))
+            .with_bugs_mode(true);
 
         assert!(
             tester
