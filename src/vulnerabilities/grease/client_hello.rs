@@ -780,37 +780,41 @@ mod tests {
     async fn test_read_complete_response_classifies_reader_errors() {
         use std::io::{Error, ErrorKind};
 
-        let mut no_data = ScriptedReader(std::collections::VecDeque::from([Err(Error::new(
-            ErrorKind::TimedOut,
-            "read timed out",
-        ))]));
-        assert_eq!(
-            GreaseTester::read_complete_response(
-                &mut no_data,
-                &mut [0u8; 32],
-                Duration::from_secs(1),
-            )
-            .await
-            .unwrap(),
-            0
-        );
+        for kind in [ErrorKind::TimedOut, ErrorKind::WouldBlock] {
+            let mut no_data = ScriptedReader(std::collections::VecDeque::from([Err(Error::new(
+                kind,
+                "read unavailable",
+            ))]));
+            assert_eq!(
+                GreaseTester::read_complete_response(
+                    &mut no_data,
+                    &mut [0u8; 32],
+                    Duration::from_secs(1),
+                )
+                .await
+                .unwrap(),
+                0
+            );
+        }
 
-        let mut partial_reset = ScriptedReader(std::collections::VecDeque::from([
-            Ok(vec![0x16, 0x03]),
-            Err(Error::new(ErrorKind::ConnectionReset, "peer reset")),
-        ]));
-        let mut partial = [0u8; 32];
-        assert_eq!(
-            GreaseTester::read_complete_response(
-                &mut partial_reset,
-                &mut partial,
-                Duration::from_secs(1),
-            )
-            .await
-            .unwrap(),
-            2
-        );
-        assert_eq!(&partial[..2], &[0x16, 0x03]);
+        for kind in [ErrorKind::ConnectionReset, ErrorKind::UnexpectedEof] {
+            let mut partial_error = ScriptedReader(std::collections::VecDeque::from([
+                Ok(vec![0x16, 0x03]),
+                Err(Error::new(kind, "partial read interrupted")),
+            ]));
+            let mut partial = [0u8; 32];
+            assert_eq!(
+                GreaseTester::read_complete_response(
+                    &mut partial_error,
+                    &mut partial,
+                    Duration::from_secs(1),
+                )
+                .await
+                .unwrap(),
+                2
+            );
+            assert_eq!(&partial[..2], &[0x16, 0x03]);
+        }
 
         let mut fatal = ScriptedReader(std::collections::VecDeque::from([
             Ok(vec![0x16]),
