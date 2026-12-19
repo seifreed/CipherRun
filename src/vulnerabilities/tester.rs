@@ -891,6 +891,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_cache_ciphers_keeps_failed_tls_protocol_summary() {
+        let scanner = VulnerabilityScanner::new(inactive_target());
+        let cache = scanner
+            .cache_ciphers(&[Protocol::TLS12])
+            .await
+            .expect("connection refusal should produce an empty cipher summary");
+
+        let summary = cache.get(&Protocol::TLS12).expect("protocol is cached");
+        assert_eq!(summary.protocol, Protocol::TLS12);
+        assert!(summary.supported_ciphers.is_empty());
+    }
+
+    #[tokio::test]
     async fn test_drown_detection() {
         let scanner = VulnerabilityScanner::new(example_target());
         let result = scanner
