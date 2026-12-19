@@ -89,10 +89,13 @@ impl GreaseTester {
         // Read the full response so fragmented ServerHello/alert records do
         // not get misclassified as inconclusive.
         let mut buffer = vec![0u8; BUFFER_SIZE_MAX_WITH_OVERHEAD];
-        let n = match Self::read_complete_response(&mut stream, &mut buffer).await {
-            Ok(n) => n,
-            Err(e) => return Err(TlsError::IoError { source: e }),
-        };
+        let n =
+            match Self::read_complete_response(&mut stream, &mut buffer, Duration::from_secs(10))
+                .await
+            {
+                Ok(n) => n,
+                Err(e) => return Err(TlsError::IoError { source: e }),
+            };
 
         if n == 0 {
             // Connection closed - could be rejection or timeout
@@ -218,12 +221,13 @@ impl GreaseTester {
     async fn read_complete_response(
         stream: &mut tokio::net::TcpStream,
         buffer: &mut [u8],
+        read_timeout: Duration,
     ) -> std::io::Result<usize> {
         use std::io::{Error, ErrorKind};
 
         let mut total = 0;
         while total < buffer.len() {
-            match timeout(Duration::from_secs(10), stream.read(&mut buffer[total..])).await {
+            match timeout(read_timeout, stream.read(&mut buffer[total..])).await {
                 Ok(Ok(0)) => break,
                 Ok(Ok(n)) => {
                     total += n;
@@ -527,9 +531,10 @@ mod tests {
         stream.write_all(b"hello").await.unwrap();
 
         let mut buffer = [0u8; 32];
-        let n = GreaseTester::read_complete_response(&mut stream, &mut buffer)
-            .await
-            .expect("read should succeed");
+        let n =
+            GreaseTester::read_complete_response(&mut stream, &mut buffer, Duration::from_secs(10))
+                .await
+                .expect("read should succeed");
         assert_eq!(n, 7);
         match classify_grease_response(&buffer[..n]) {
             GreaseTestOutcome::Rejected => {}
@@ -570,9 +575,10 @@ mod tests {
         stream.write_all(b"hello").await.unwrap();
 
         let mut buffer = vec![0u8; BUFFER_SIZE_MAX_WITH_OVERHEAD];
-        let n = GreaseTester::read_complete_response(&mut stream, &mut buffer)
-            .await
-            .expect("read should succeed");
+        let n =
+            GreaseTester::read_complete_response(&mut stream, &mut buffer, Duration::from_secs(10))
+                .await
+                .expect("read should succeed");
 
         assert_eq!(n, TLS_RECORD_HEADER_SIZE + BUFFER_SIZE_DEFAULT);
         server.await.unwrap();
@@ -597,9 +603,13 @@ mod tests {
             .await
             .unwrap();
         stream.write_all(b"hello").await.unwrap();
-        let error = GreaseTester::read_complete_response(&mut stream, &mut [0u8; 8])
-            .await
-            .expect_err("oversized TLS record should be rejected");
+        let error = GreaseTester::read_complete_response(
+            &mut stream,
+            &mut [0u8; 8],
+            Duration::from_secs(10),
+        )
+        .await
+        .expect_err("oversized TLS record should be rejected");
 
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
         assert!(error.to_string().contains("exceeds buffer"));
@@ -624,11 +634,72 @@ mod tests {
         stream.write_all(b"hello").await.unwrap();
         let mut response = [0u8; 32];
 
-        let bytes_read = GreaseTester::read_complete_response(&mut stream, &mut response)
-            .await
-            .expect("peer EOF after partial response should be recoverable");
+        let bytes_read = GreaseTester::read_complete_response(
+            &mut stream,
+            &mut response,
+            Duration::from_secs(10),
+        )
+        .await
+        .expect("peer EOF after partial response should be recoverable");
 
         assert_eq!(bytes_read, 2);
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_read_complete_response_returns_zero_when_peer_stays_silent() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0u8; 32];
+            let _ = socket.read(&mut request).await.unwrap();
+            sleep(Duration::from_millis(50)).await;
+        });
+
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        stream.write_all(b"hello").await.unwrap();
+        let bytes_read = GreaseTester::read_complete_response(
+            &mut stream,
+            &mut [0u8; 32],
+            Duration::from_millis(5),
+        )
+        .await
+        .expect("a response timeout before any bytes should be inconclusive");
+
+        assert_eq!(bytes_read, 0);
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_read_complete_response_keeps_partial_data_on_timeout() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0u8; 32];
+            let _ = socket.read(&mut request).await.unwrap();
+            socket.write_all(&[0x16, 0x03]).await.unwrap();
+            sleep(Duration::from_millis(50)).await;
+        });
+
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        stream.write_all(b"hello").await.unwrap();
+        let mut response = [0u8; 32];
+        let bytes_read = GreaseTester::read_complete_response(
+            &mut stream,
+            &mut response,
+            Duration::from_millis(5),
+        )
+        .await
+        .expect("partial response should survive a later read timeout");
+
+        assert_eq!(bytes_read, 2);
+        assert_eq!(&response[..bytes_read], &[0x16, 0x03]);
         server.await.unwrap();
     }
 
