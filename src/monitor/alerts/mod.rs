@@ -612,7 +612,10 @@ mod tests_extra {
             std::time::Duration::from_secs(1),
             |lookup_target| async move {
                 assert_eq!(lookup_target, "hooks.example.test:443");
-                Ok(vec![SocketAddr::from(([8, 8, 8, 8], 443))])
+                Ok(vec![
+                    SocketAddr::from(("2001:4860:4860::8888".parse::<IpAddr>().unwrap(), 443)),
+                    SocketAddr::from(([8, 8, 8, 8], 443)),
+                ])
             },
         )
         .await
@@ -1229,6 +1232,54 @@ mod tests {
             manager.channel_count(),
             4 + usize::from(cfg!(feature = "email"))
         );
+    }
+
+    #[tokio::test]
+    async fn alert_manager_from_config_propagates_channel_configuration_errors() {
+        let mut config = MonitorConfig::default();
+        config.monitor.alerts.slack = Some(crate::monitor::config::SlackConfig {
+            enabled: true,
+            webhook_url: "not a URL".to_string(),
+        });
+        assert!(AlertManager::from_config(&config).await.is_err());
+
+        config.monitor.alerts.slack = None;
+        config.monitor.alerts.teams = Some(crate::monitor::config::TeamsConfig {
+            enabled: true,
+            webhook_url: "not a URL".to_string(),
+        });
+        assert!(AlertManager::from_config(&config).await.is_err());
+
+        config.monitor.alerts.teams = None;
+        config.monitor.alerts.pagerduty = Some(crate::monitor::config::PagerDutyConfig {
+            enabled: true,
+            integration_key: String::new(),
+        });
+        assert!(AlertManager::from_config(&config).await.is_err());
+
+        config.monitor.alerts.pagerduty = None;
+        config.monitor.alerts.webhook = Some(crate::monitor::config::WebhookConfig {
+            enabled: true,
+            url: "not a URL".to_string(),
+            headers: HashMap::new(),
+        });
+        assert!(AlertManager::from_config(&config).await.is_err());
+
+        #[cfg(feature = "email")]
+        {
+            config.monitor.alerts.webhook = None;
+            config.monitor.alerts.email = Some(crate::monitor::config::EmailConfig {
+                enabled: true,
+                smtp_server: String::new(),
+                smtp_port: 587,
+                from_address: "alerts@example.com".to_string(),
+                to_addresses: vec!["ops@example.com".to_string()],
+                username: "test-user".to_string(),
+                password: "test-password".to_string(),
+                use_tls: true,
+            });
+            assert!(AlertManager::from_config(&config).await.is_err());
+        }
     }
 
     #[test]
