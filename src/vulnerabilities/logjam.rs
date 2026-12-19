@@ -643,4 +643,28 @@ mod tests {
 
         assert_eq!(result, LogjamProbeStatus::Inconclusive);
     }
+
+    #[tokio::test]
+    async fn test_logjam_tls_rejection_is_not_supported() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut client_hello = [0u8; 4096];
+            assert!(socket.read(&mut client_hello).await.unwrap() > 0);
+            socket
+                .write_all(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28])
+                .await
+                .unwrap();
+        });
+        let tester = LogjamTester::new(localhost_target(addr.port()));
+
+        assert_eq!(
+            tester.test_cipher("DHE-RSA-AES128-SHA").await.unwrap(),
+            LogjamProbeStatus::NotSupported
+        );
+        server.await.unwrap();
+    }
 }
