@@ -2,6 +2,7 @@ use super::{Protocol, ProtocolTestResult, ProtocolTester};
 use crate::Result;
 use crate::constants::TLS_RECORD_HEADER_SIZE;
 use crate::protocols::handshake::ClientHelloBuilder;
+use std::{future::Future, pin::Pin};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UdpSocket;
 use tokio::time::timeout;
@@ -13,6 +14,31 @@ pub(super) mod sslv2;
 mod tls13;
 
 pub(super) use outcome::ProtocolProbeOutcome;
+
+type EchConnectorFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<Option<tokio_rustls::TlsConnector>>> + Send + 'a>>;
+
+#[async_trait::async_trait]
+trait QuicProbeSocket: Send {
+    async fn connect(&self, addr: std::net::SocketAddr) -> std::io::Result<()>;
+    async fn send(&self, packet: &[u8]) -> std::io::Result<usize>;
+    async fn recv(&self, buffer: &mut [u8]) -> std::io::Result<usize>;
+}
+
+#[async_trait::async_trait]
+impl QuicProbeSocket for UdpSocket {
+    async fn connect(&self, addr: std::net::SocketAddr) -> std::io::Result<()> {
+        UdpSocket::connect(self, addr).await
+    }
+
+    async fn send(&self, packet: &[u8]) -> std::io::Result<usize> {
+        UdpSocket::send(self, packet).await
+    }
+
+    async fn recv(&self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        UdpSocket::recv(self, buffer).await
+    }
+}
 
 /// Legacy-protocol cipher suites offered when probing SSLv3/TLS1.0/TLS1.1 by a
 /// raw ClientHello. The vendored OpenSSL build cannot negotiate these protocol
@@ -457,6 +483,20 @@ impl ProtocolTester {
         &self,
         addr: std::net::SocketAddr,
     ) -> Result<ProtocolProbeOutcome> {
+        self.test_tls13_on_ip_with_ech_connector(addr, |hostname| {
+            Box::pin(crate::protocols::ech::connector(hostname))
+        })
+        .await
+    }
+
+    async fn test_tls13_on_ip_with_ech_connector<F>(
+        &self,
+        addr: std::net::SocketAddr,
+        ech_connector: F,
+    ) -> Result<ProtocolProbeOutcome>
+    where
+        F: for<'a> FnOnce(&'a str) -> EchConnectorFuture<'a> + Send,
+    {
         let mut stream = match crate::utils::network::connect_with_timeout(
             addr,
             self.connect_timeout,
@@ -487,7 +527,7 @@ impl ProtocolTester {
         }
 
         let connector = if self.use_ech {
-            match crate::protocols::ech::connector(&self.target.hostname).await? {
+            match ech_connector(&self.target.hostname).await? {
                 Some(connector) => connector,
                 None => return Ok(ProtocolProbeOutcome::Inconclusive),
             }
@@ -512,12 +552,26 @@ impl ProtocolTester {
         &self,
         addr: std::net::SocketAddr,
     ) -> Result<ProtocolProbeOutcome> {
+        self.test_quic_on_ip_with_socket(addr, UdpSocket::bind)
+            .await
+    }
+
+    async fn test_quic_on_ip_with_socket<S, F, Fut>(
+        &self,
+        addr: std::net::SocketAddr,
+        bind: F,
+    ) -> Result<ProtocolProbeOutcome>
+    where
+        S: QuicProbeSocket,
+        F: FnOnce(std::net::SocketAddr) -> Fut + Send,
+        Fut: Future<Output = std::io::Result<S>> + Send,
+    {
         let bind_addr = if addr.is_ipv6() {
             std::net::SocketAddr::from(([0u16; 8], 0))
         } else {
             std::net::SocketAddr::from(([0, 0, 0, 0], 0))
         };
-        let socket = match UdpSocket::bind(bind_addr).await {
+        let socket = match bind(bind_addr).await {
             Ok(socket) => socket,
             Err(_) => return Ok(ProtocolProbeOutcome::Inconclusive),
         };
@@ -1073,6 +1127,65 @@ mod legacy_probe_tests {
         );
     }
 
+    #[derive(Clone, Copy)]
+    enum QuicSocketFailure {
+        Connect,
+        Send,
+    }
+
+    struct FailingQuicSocket(QuicSocketFailure);
+
+    #[async_trait::async_trait]
+    impl QuicProbeSocket for FailingQuicSocket {
+        async fn connect(&self, _addr: SocketAddr) -> std::io::Result<()> {
+            if matches!(self.0, QuicSocketFailure::Connect) {
+                Err(std::io::Error::other("fixture connect failure"))
+            } else {
+                Ok(())
+            }
+        }
+
+        async fn send(&self, packet: &[u8]) -> std::io::Result<usize> {
+            if matches!(self.0, QuicSocketFailure::Send) {
+                Err(std::io::Error::other("fixture send failure"))
+            } else {
+                Ok(packet.len())
+            }
+        }
+
+        async fn recv(&self, _buffer: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("unexpected receive"))
+        }
+    }
+
+    #[tokio::test]
+    async fn quic_bind_connect_and_send_failures_are_inconclusive() {
+        let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, 443));
+        let tester = ProtocolTester::new(example_target_for_addr(addr));
+        let bind_failure = tester
+            .test_quic_on_ip_with_socket::<FailingQuicSocket, _, _>(addr, |_| async {
+                Err(std::io::Error::other("fixture bind failure"))
+            })
+            .await
+            .expect("bind failure should be classified");
+        let connect_failure = tester
+            .test_quic_on_ip_with_socket(addr, |_| async {
+                Ok(FailingQuicSocket(QuicSocketFailure::Connect))
+            })
+            .await
+            .expect("connect failure should be classified");
+        let send_failure = tester
+            .test_quic_on_ip_with_socket(addr, |_| async {
+                Ok(FailingQuicSocket(QuicSocketFailure::Send))
+            })
+            .await
+            .expect("send failure should be classified");
+
+        assert_eq!(bind_failure, ProtocolProbeOutcome::Inconclusive);
+        assert_eq!(connect_failure, ProtocolProbeOutcome::Inconclusive);
+        assert_eq!(send_failure, ProtocolProbeOutcome::Inconclusive);
+    }
+
     #[tokio::test]
     async fn quic_probe_detects_loopback_version_negotiation() {
         let socket = tokio::net::UdpSocket::bind("127.0.0.1:0")
@@ -1472,6 +1585,56 @@ mod legacy_probe_tests {
         accept_task.abort();
 
         assert!(matches!(err, crate::error::TlsError::MtlsError { .. }));
+    }
+
+    #[tokio::test]
+    async fn tls13_ech_without_a_published_configuration_is_inconclusive() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .expect("test listener should bind");
+        let addr = listener
+            .local_addr()
+            .expect("test listener should have an address");
+        let accept_task = tokio::spawn(async move {
+            let _ = listener.accept().await.expect("test server should accept");
+        });
+        let tester = ProtocolTester::new(example_target_for_addr(addr)).with_ech(true);
+
+        assert_eq!(
+            tester
+                .test_tls13_on_ip_with_ech_connector(addr, |_| Box::pin(async { Ok(None) }))
+                .await
+                .expect("missing ECH configuration should be inconclusive"),
+            ProtocolProbeOutcome::Inconclusive
+        );
+        accept_task.await.expect("test server should finish");
+    }
+
+    #[tokio::test]
+    async fn tls13_ech_connector_is_used_when_one_is_supplied() {
+        let _ = crate::utils::rustls_provider::install_default();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .expect("test listener should bind");
+        let addr = listener
+            .local_addr()
+            .expect("test listener should have an address");
+        let accept_task = tokio::spawn(async move {
+            let _ = listener.accept().await.expect("test server should accept");
+        });
+        let connector = tls13::connector(None).expect("test TLS connector should build");
+        let tester = ProtocolTester::new(example_target_for_addr(addr)).with_ech(true);
+
+        assert_eq!(
+            tester
+                .test_tls13_on_ip_with_ech_connector(addr, move |_| Box::pin(async move {
+                    Ok(Some(connector))
+                }))
+                .await
+                .expect("failed handshake should remain inconclusive"),
+            ProtocolProbeOutcome::Inconclusive
+        );
+        accept_task.await.expect("test server should finish");
     }
 
     #[tokio::test]

@@ -279,13 +279,14 @@ impl LogjamTester {
                     .use_server_name_indication(use_sni)
                     .connect(&hostname, std_stream)
                 {
-                    Ok(ssl_stream) => match ssl_stream.ssl().peer_tmp_key() {
-                        Ok(tmp_key) => Ok(classify_peer_dh_key_result(Some((
-                            tmp_key.id() == Id::DH,
-                            tmp_key.bits(),
-                        )))),
-                        Err(_) => Ok(classify_peer_dh_key_result(None)),
-                    },
+                    Ok(ssl_stream) => {
+                        let peer_key = ssl_stream
+                            .ssl()
+                            .peer_tmp_key()
+                            .ok()
+                            .map(|tmp_key| (tmp_key.id() == Id::DH, tmp_key.bits()));
+                        Ok(classify_peer_dh_key_result(peer_key))
+                    }
                     // OpenSSL may refuse DH moduli below its hard minimum even at
                     // security level 0. That refusal is evidence of weak DH.
                     Err(error) => Ok(classify_dh_handshake_error(&error.to_string())),
