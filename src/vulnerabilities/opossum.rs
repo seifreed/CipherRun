@@ -116,9 +116,6 @@ impl OpossumTester {
         let mut best = OpossumStatus::NotVulnerable;
         for addr in self.probe_addrs()? {
             best = best.merge(self.test_openssl_version_addr(addr).await?);
-            if best == OpossumStatus::Vulnerable {
-                break;
-            }
         }
         Ok(best)
     }
@@ -162,9 +159,21 @@ impl OpossumTester {
     /// Test certificate parsing for malformed EC parameters
     #[cfg_attr(coverage_nightly, inline(never))]
     async fn test_certificate_parsing(&self) -> Result<OpossumStatus> {
+        self.test_certificate_parsing_with_timeout(Duration::from_secs(15))
+            .await
+    }
+
+    #[cfg_attr(coverage_nightly, inline(never))]
+    async fn test_certificate_parsing_with_timeout(
+        &self,
+        timeout_duration: Duration,
+    ) -> Result<OpossumStatus> {
         let mut best = OpossumStatus::NotVulnerable;
         for addr in self.probe_addrs()? {
-            best = best.merge(self.test_certificate_parsing_addr(addr).await?);
+            best = best.merge(
+                self.test_certificate_parsing_addr_with_timeout(addr, timeout_duration)
+                    .await?,
+            );
             if best == OpossumStatus::Vulnerable {
                 break;
             }
@@ -476,7 +485,7 @@ mod tests {
 
         assert_eq!(
             tester
-                .test_certificate_parsing_addr_with_timeout(address, Duration::ZERO)
+                .test_certificate_parsing_with_timeout(Duration::ZERO)
                 .await
                 .unwrap(),
             OpossumStatus::Vulnerable
