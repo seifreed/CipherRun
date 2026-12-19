@@ -609,16 +609,27 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn failed_ocsp_and_crl_return_error_after_both_attempts() {
+    #[test]
+    fn failed_ocsp_and_crl_return_error_after_both_attempts() {
         let checker = RevocationChecker::new(true);
         let cert = certificate_with_revocation_endpoints();
         let methods = TestRevocationMethodChecks::new(None, None);
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .without_time()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(LogBuffer(Arc::clone(&output)))
+            .finish();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime should initialize");
 
-        let result = checker
-            .check_revocation_status_with(&cert, None, &methods)
-            .await
-            .expect("method failures should produce a diagnostic result");
+        let result = tracing::subscriber::with_default(subscriber, || {
+            runtime.block_on(checker.check_revocation_status_with(&cert, None, &methods))
+        })
+        .expect("method failures should produce a diagnostic result");
 
         assert_eq!(result.status, RevocationStatus::Error);
         assert_eq!(result.method, RevocationMethod::None);
@@ -632,6 +643,25 @@ mod tests {
             methods.crl_calls.load(std::sync::atomic::Ordering::SeqCst),
             1
         );
+
+        let logs = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        let events: Vec<serde_json::Value> = logs
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("logging output should be JSON"))
+            .collect();
+        assert_eq!(events.len(), 2);
+        assert_eq!(
+            events[0]["fields"]["event_name"],
+            "certificate.revocation.ocsp.failed"
+        );
+        assert_eq!(events[0]["fields"]["outcome"], "fallback_to_crl");
+        assert_eq!(
+            events[1]["fields"]["event_name"],
+            "certificate.revocation.crl.failed"
+        );
+        assert_eq!(events[1]["fields"]["error_type"], "revocation_check");
+        assert!(!logs.contains("fixture OCSP failure"));
+        assert!(!logs.contains("fixture CRL failure"));
     }
 
     #[tokio::test]
