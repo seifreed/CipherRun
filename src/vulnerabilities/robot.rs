@@ -389,6 +389,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn silent_peer_timeout_is_recorded_as_a_missing_sample() {
+        use tokio::io::AsyncReadExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let addr = listener.local_addr().expect("local addr should exist");
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept should succeed");
+            let mut client_hello = [0; 4096];
+            socket
+                .read(&mut client_hello)
+                .await
+                .expect("ClientHello should be read");
+            std::future::pending::<()>().await;
+        });
+        let target = Target::with_ips("robot.test".to_string(), addr.port(), vec![addr.ip()])
+            .expect("test target should be valid");
+
+        let result = RobotTester::new(target)
+            .send_invalid_rsa_ciphertext_addr(addr, 0)
+            .await
+            .expect("a read timeout should be treated as a missing sample");
+        server.abort();
+
+        assert!(result.is_none());
+    }
+
+    #[tokio::test]
     async fn repeated_consistent_alert_samples_produce_a_classified_robot_result() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
