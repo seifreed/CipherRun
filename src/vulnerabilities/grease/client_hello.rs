@@ -104,9 +104,7 @@ impl GreaseTester {
             ));
         }
 
-        let response = buffer.get(..n).ok_or_else(|| crate::TlsError::ParseError {
-            message: "GREASE response read length exceeded buffer".to_string(),
-        })?;
+        let response = &buffer[..n];
         Ok(classify_grease_response(response))
     }
 
@@ -304,14 +302,7 @@ fn classify_grease_response(response: &[u8]) -> GreaseTestOutcome {
             return GreaseTestOutcome::Inconclusive("Truncated TLS alert record".to_string());
         }
 
-        let Some(alert_record_len) = response
-            .get(3..5)
-            .and_then(|bytes| bytes.try_into().ok())
-            .map(u16::from_be_bytes)
-            .map(usize::from)
-        else {
-            return GreaseTestOutcome::Inconclusive("Truncated TLS alert record".to_string());
-        };
+        let alert_record_len = usize::from(u16::from_be_bytes([response[3], response[4]]));
         if alert_record_len != 2 {
             return GreaseTestOutcome::Inconclusive(
                 "Malformed TLS alert record length".to_string(),
@@ -323,13 +314,8 @@ fn classify_grease_response(response: &[u8]) -> GreaseTestOutcome {
             );
         }
 
-        let Some((&alert_level, rest)) = response.get(5..).and_then(|tail| tail.split_first())
-        else {
-            return GreaseTestOutcome::Inconclusive("Truncated TLS alert record".to_string());
-        };
-        let Some(&alert_description) = rest.first() else {
-            return GreaseTestOutcome::Inconclusive("Truncated TLS alert record".to_string());
-        };
+        let alert_level = response[5];
+        let alert_description = response[6];
         return match alert_description {
             0x46 | 0x28 | 0x2F => GreaseTestOutcome::Rejected,
             0x32 => GreaseTestOutcome::Inconclusive("Server returned internal error".to_string()),
