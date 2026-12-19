@@ -6,7 +6,7 @@ use crate::Result;
 use crate::constants::{BUFFER_SIZE_MAX_WITH_OVERHEAD, TLS_RECORD_HEADER_SIZE};
 use crate::protocols::Protocol;
 use crate::protocols::handshake::ClientHelloBuilder;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::time::{Duration, timeout};
 
 impl GreaseTester {
@@ -217,7 +217,7 @@ impl GreaseTester {
     }
 
     async fn read_complete_response(
-        stream: &mut tokio::net::TcpStream,
+        stream: &mut (impl AsyncRead + Unpin),
         buffer: &mut [u8],
         read_timeout: Duration,
     ) -> std::io::Result<usize> {
@@ -349,6 +349,25 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
     use tokio::time::{Duration, sleep};
+
+    struct ScriptedReader(std::collections::VecDeque<std::io::Result<Vec<u8>>>);
+
+    impl AsyncRead for ScriptedReader {
+        fn poll_read(
+            mut self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            buffer: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            match self.0.pop_front() {
+                Some(Ok(bytes)) => {
+                    buffer.put_slice(&bytes);
+                    std::task::Poll::Ready(Ok(()))
+                }
+                Some(Err(error)) => std::task::Poll::Ready(Err(error)),
+                None => std::task::Poll::Ready(Ok(())),
+            }
+        }
+    }
 
     #[test]
     fn test_grease_client_hello_builders_with_and_without_sni() {
@@ -687,6 +706,59 @@ mod tests {
         assert_eq!(bytes_read, 2);
         assert_eq!(&response[..bytes_read], &[0x16, 0x03]);
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_read_complete_response_classifies_reader_errors() {
+        use std::io::{Error, ErrorKind};
+
+        let mut no_data = ScriptedReader(std::collections::VecDeque::from([Err(Error::new(
+            ErrorKind::TimedOut,
+            "read timed out",
+        ))]));
+        assert_eq!(
+            GreaseTester::read_complete_response(
+                &mut no_data,
+                &mut [0u8; 32],
+                Duration::from_secs(1),
+            )
+            .await
+            .unwrap(),
+            0
+        );
+
+        let mut partial_reset = ScriptedReader(std::collections::VecDeque::from([
+            Ok(vec![0x16, 0x03]),
+            Err(Error::new(ErrorKind::ConnectionReset, "peer reset")),
+        ]));
+        let mut partial = [0u8; 32];
+        assert_eq!(
+            GreaseTester::read_complete_response(
+                &mut partial_reset,
+                &mut partial,
+                Duration::from_secs(1),
+            )
+            .await
+            .unwrap(),
+            2
+        );
+        assert_eq!(&partial[..2], &[0x16, 0x03]);
+
+        let mut fatal = ScriptedReader(std::collections::VecDeque::from([
+            Ok(vec![0x16]),
+            Err(Error::new(ErrorKind::PermissionDenied, "read failed")),
+        ]));
+        assert_eq!(
+            GreaseTester::read_complete_response(
+                &mut fatal,
+                &mut [0u8; 32],
+                Duration::from_secs(1),
+            )
+            .await
+            .expect_err("non-recoverable reader errors must be returned")
+            .kind(),
+            ErrorKind::PermissionDenied
+        );
     }
 
     #[tokio::test]
