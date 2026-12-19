@@ -484,6 +484,29 @@ mod tests {
         server.await.unwrap();
     }
 
+    #[tokio::test]
+    async fn parser_timeout_with_unreachable_control_is_inconclusive() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            drop(listener);
+            drop(stream);
+        });
+        let target =
+            Target::with_ips("localhost".to_string(), address.port(), vec![address.ip()]).unwrap();
+        let tester = OpossumTester::new(target);
+
+        assert_eq!(
+            tester
+                .test_certificate_parsing_addr_with_timeout(address, Duration::ZERO)
+                .await
+                .unwrap(),
+            OpossumStatus::Inconclusive
+        );
+        server.await.unwrap();
+    }
+
     #[test]
     fn test_opossum_merge_status_preserves_uncertainty() {
         assert_eq!(
