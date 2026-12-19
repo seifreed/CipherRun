@@ -1535,6 +1535,38 @@ mod legacy_probe_tests {
     }
 
     #[tokio::test]
+    async fn tls13_protocol_probe_timeout_is_inconclusive() {
+        crate::utils::insecure_tls::ensure_ring_provider();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .expect("test listener should bind");
+        let addr = listener
+            .local_addr()
+            .expect("test listener should have an address");
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("test server should accept");
+            let mut client_hello = [0; 512];
+            socket
+                .read(&mut client_hello)
+                .await
+                .expect("test server should read ClientHello");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        });
+        let tester = ProtocolTester::new(example_target_for_addr(addr))
+            .with_connect_timeout(Duration::from_secs(1))
+            .with_read_timeout(Duration::from_millis(5));
+
+        assert_eq!(
+            tester
+                .test_tls13_on_ip(addr)
+                .await
+                .expect("probe timeout should be an inconclusive outcome"),
+            ProtocolProbeOutcome::Inconclusive
+        );
+        server.await.expect("test server task should finish");
+    }
+
+    #[tokio::test]
     async fn sslv2_probe_is_inconclusive_when_starttls_negotiation_fails() {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await

@@ -383,8 +383,9 @@ Early Data fixtures also exercise TLS 1.2-only servers, empty probe-address list
 and connection-refusal outcomes without external network access.
 The TLS 1.2 protocol probe is also exercised against a local server with
 OpenSSL bug-compatible options enabled.
-The TLS 1.3 protocol probe is exercised against a local TLS server and reports
-the negotiated protocol as supported.
+The TLS 1.3 protocol probe is exercised against a local TLS server, reports a
+successful negotiation as supported, and keeps a silent post-ClientHello peer
+inconclusive when its read deadline expires.
 BREACH response reads preserve partial data on recoverable EOF/timeouts and
 distinguish fatal read errors; deterministic unit tests cover each outcome.
 Loopback handshake rejection also verifies that all three BREACH axes return an
