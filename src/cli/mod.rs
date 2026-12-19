@@ -697,6 +697,107 @@ mod coverage_tests {
     use super::*;
 
     #[test]
+    fn cli_parse_helpers_and_scan_query_accessors_are_exercised() {
+        let parsed = Args::parse_with_sources_from(["cipherrun", "--port", "443"])
+            .expect("valid CLI arguments should parse");
+        assert_eq!(parsed.port, Some(443));
+
+        let mut args = Args::default();
+        args.http.ids_friendly = true;
+        assert!(args.effective_throttle_ms().unwrap().unwrap() > 0);
+        assert_eq!(args.starttls_protocol().unwrap(), None);
+        assert!(!args.run_default_suite().unwrap());
+        assert!(!args.test_vulnerabilities().unwrap());
+        assert_eq!(args.protocols_to_test().unwrap(), None);
+        assert!(args.retry_config().unwrap().is_some());
+
+        let mut invalid_scan = Args::default();
+        invalid_scan
+            .network
+            .allow_cidrs
+            .push("not-a-cidr".to_string());
+        invalid_scan.compliance.format = "terminal".to_string();
+        invalid_scan.compliance.policy_format = "terminal".to_string();
+        assert!(invalid_scan.starttls_protocol().is_err());
+        assert!(invalid_scan.run_default_suite().is_err());
+        assert!(invalid_scan.test_vulnerabilities().is_err());
+        assert!(invalid_scan.protocols_to_test().is_err());
+        assert!(invalid_scan.retry_config().is_err());
+        assert!(
+            invalid_scan
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .contains("Invalid --allow-cidr")
+        );
+
+        let mut invalid_delay = Args::default();
+        invalid_delay.connection.delay = Some("not-a-duration".to_string());
+        assert!(invalid_delay.effective_throttle_ms().is_err());
+        assert!(invalid_delay.to_scan_request().is_err());
+    }
+
+    #[test]
+    fn validate_rejects_api_scan_options_xmpp_host_and_invalid_ip_family() {
+        let mut api = Args::default();
+        api.api_server.enable = true;
+        api.network.allow_private = true;
+        api.compliance.format = "terminal".to_string();
+        api.compliance.policy_format = "terminal".to_string();
+        assert!(
+            api.validate()
+                .unwrap_err()
+                .to_string()
+                .contains("local CLI scan options")
+        );
+
+        let mut api_cidrs = Args::default();
+        api_cidrs.api_server.enable = true;
+        api_cidrs
+            .network
+            .allow_cidrs
+            .push("192.0.2.0/24".to_string());
+        api_cidrs.compliance.format = "terminal".to_string();
+        api_cidrs.compliance.policy_format = "terminal".to_string();
+        assert!(
+            api_cidrs
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .contains("local CLI scan options")
+        );
+
+        let mut xmpp = Args::default();
+        xmpp.starttls.xmpphost = Some("chat.example.com".to_string());
+        xmpp.compliance.format = "terminal".to_string();
+        xmpp.compliance.policy_format = "terminal".to_string();
+        assert!(xmpp.validate().is_err());
+
+        let mut invalid_xmpp = Args::default();
+        invalid_xmpp.starttls.xmpphost = Some("chat.example.com".to_string());
+        invalid_xmpp
+            .network
+            .allow_cidrs
+            .push("not-a-cidr".to_string());
+        invalid_xmpp.compliance.format = "terminal".to_string();
+        invalid_xmpp.compliance.policy_format = "terminal".to_string();
+        assert!(invalid_xmpp.validate().is_err());
+
+        let mut ip_family = Args::default();
+        ip_family.network.ipv4_only = true;
+        ip_family.network.ipv6_only = true;
+        ip_family.compliance.format = "terminal".to_string();
+        ip_family.compliance.policy_format = "terminal".to_string();
+        assert!(
+            ip_family
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .contains("Cannot enable both IPv4-only and IPv6-only scanning")
+        );
+    }
+
+    #[test]
     fn validate_accepts_supported_scan_all_ips_and_xmpphost_combinations() {
         let mut scan_all_ips = Args {
             target: Some("example.com".to_string()),
