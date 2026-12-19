@@ -697,6 +697,7 @@ mod tests {
         assert!(!is_valid_ct_log_url("https://2130706433"));
         assert!(!is_valid_ct_log_url("https://127.1"));
         assert!(!is_valid_ct_log_url("https://0x7f000001"));
+        assert!(!is_valid_ct_log_url("https://%31%32%37.0.0.1/log"));
     }
 
     #[test]
