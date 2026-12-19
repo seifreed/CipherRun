@@ -20,6 +20,23 @@ mod result;
 
 pub use result::{RobotStatus, RobotTestResult};
 
+fn record_probe_result(result: Result<Option<Vec<u8>>>, variant: u8) -> Option<Vec<u8>> {
+    match result {
+        Ok(response) => response,
+        Err(err) => {
+            tracing::debug!(
+                event_name = "vulnerability.robot.probe.failed",
+                vector_index = variant,
+                error_type = "TlsError",
+                error_code = err.observability_code(),
+                outcome = "missing_sample",
+                "ROBOT probe failed transiently; recording a missing sample"
+            );
+            None
+        }
+    }
+}
+
 /// ROBOT vulnerability tester
 pub struct RobotTester {
     target: Target,
@@ -106,23 +123,13 @@ impl RobotTester {
             {
                 // A transient error is recorded as a missing sample rather than
                 // aborting the whole probe set (MIN_SAMPLES gates the verdict).
-                match self.send_invalid_rsa_ciphertext(variant).await {
-                    Ok(Some(response)) => {
+                match record_probe_result(self.send_invalid_rsa_ciphertext(variant).await, variant)
+                {
+                    Some(response) => {
                         vector_responses.push(response.clone());
                         responses.push(Some(response));
                     }
-                    Ok(None) => responses.push(None),
-                    Err(err) => {
-                        tracing::debug!(
-                            event_name = "vulnerability.robot.probe.failed",
-                            vector_index = variant,
-                            error_type = "TlsError",
-                            error_code = err.observability_code(),
-                            outcome = "missing_sample",
-                            "ROBOT probe failed transiently; recording a missing sample"
-                        );
-                        responses.push(None);
-                    }
+                    None => responses.push(None),
                 }
 
                 // Small delay to avoid rate limiting
@@ -323,6 +330,14 @@ mod tests {
     }
 
     #[test]
+    fn transient_probe_errors_are_logged_and_become_missing_samples() {
+        assert_eq!(
+            record_probe_result(Err(crate::TlsError::Timeout { duration: None }), 2),
+            None
+        );
+    }
+
+    #[test]
     fn test_robot_probe_addrs_honors_all_ips() {
         let target = two_ip_localhost_target(443);
 
@@ -415,6 +430,40 @@ mod tests {
         server.abort();
 
         assert!(result.is_none());
+    }
+
+    #[tokio::test]
+    async fn reset_peer_errors_are_recorded_as_missing_samples() {
+        use tokio::io::AsyncReadExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let addr = listener.local_addr().expect("local addr should exist");
+        let server = tokio::spawn(async move {
+            for _ in 0..10 {
+                let (mut socket, _) = listener.accept().await.expect("accept should succeed");
+                let mut client_hello = [0; 4096];
+                socket
+                    .read(&mut client_hello)
+                    .await
+                    .expect("ClientHello should be read");
+                #[allow(deprecated)]
+                socket
+                    .set_linger(Some(std::time::Duration::ZERO))
+                    .expect("abortive close should be configured");
+            }
+        });
+        let target = Target::with_ips("robot.test".to_string(), addr.port(), vec![addr.ip()])
+            .expect("test target should be valid");
+
+        let status = RobotTester::new(target)
+            .test_robot_oracle()
+            .await
+            .expect("transient probe errors should remain inconclusive");
+        server.await.expect("reset fixture should finish");
+
+        assert_eq!(status, RobotStatus::Inconclusive);
     }
 
     #[tokio::test]
