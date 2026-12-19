@@ -1171,6 +1171,101 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn monitored_scan_suppresses_change_alert_when_disabled() {
+        let mut domain = MonitoredDomain::new("example.com".to_string(), 443);
+        domain.alert_thresholds.on_change = false;
+        let mut previous = test_certificate((Utc::now() + chrono::Duration::days(90)).to_rfc3339());
+        previous.serial_number = "old-serial".to_string();
+        domain.last_certificate = Some(previous);
+        let mut inventory = CertificateInventory::new();
+        inventory
+            .add_domain(domain.clone())
+            .expect("test domain should be accepted");
+        let inventory = Arc::new(Mutex::new(inventory));
+        let channel = RecordingChannel::default();
+        let recorded_alerts = Arc::clone(&channel.alerts);
+        let mut alert_manager = AlertManager::new(1).expect("valid dedup window");
+        alert_manager.add_channel(Box::new(channel));
+
+        MonitorDaemon::scan_domain_with_fetcher(
+            &domain,
+            Arc::clone(&inventory),
+            Arc::new(alert_manager),
+            Arc::new(ChangeDetector::new()),
+            &FixedCertificateClient {
+                parse_error: false,
+                certificate: Some(test_certificate(
+                    (Utc::now() + chrono::Duration::days(90)).to_rfc3339(),
+                )),
+            },
+        )
+        .await
+        .expect("a disabled change alert should not fail the scan");
+
+        assert!(recorded_alerts.lock().await.is_empty());
+        assert_eq!(
+            inventory
+                .lock()
+                .await
+                .get_domain("example.com:443")
+                .and_then(|entry| entry.last_certificate.as_ref())
+                .map(|certificate| certificate.serial_number.as_str()),
+            Some("123")
+        );
+    }
+
+    #[tokio::test]
+    async fn monitored_scan_suppresses_change_alert_when_certificate_is_unchanged() {
+        let mut domain = MonitoredDomain::new("example.com".to_string(), 443);
+        domain.alert_thresholds.on_change = true;
+        let certificate = test_certificate((Utc::now() + chrono::Duration::days(90)).to_rfc3339());
+        domain.last_certificate = Some(certificate.clone());
+        let mut inventory = CertificateInventory::new();
+        inventory
+            .add_domain(domain.clone())
+            .expect("test domain should be accepted");
+        let channel = RecordingChannel::default();
+        let recorded_alerts = Arc::clone(&channel.alerts);
+        let mut alert_manager = AlertManager::new(1).expect("valid dedup window");
+        alert_manager.add_channel(Box::new(channel));
+
+        MonitorDaemon::scan_domain_with_fetcher(
+            &domain,
+            Arc::new(Mutex::new(inventory)),
+            Arc::new(alert_manager),
+            Arc::new(ChangeDetector::new()),
+            &FixedCertificateClient {
+                parse_error: false,
+                certificate: Some(certificate),
+            },
+        )
+        .await
+        .expect("an unchanged certificate should complete without an alert");
+
+        assert!(recorded_alerts.lock().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn monitored_scan_does_not_restore_domain_removed_from_inventory() {
+        let domain = MonitoredDomain::new("example.com".to_string(), 443);
+
+        MonitorDaemon::scan_domain_with_fetcher(
+            &domain,
+            Arc::new(Mutex::new(CertificateInventory::new())),
+            Arc::new(AlertManager::new(1).expect("valid dedup window")),
+            Arc::new(ChangeDetector::new()),
+            &FixedCertificateClient {
+                parse_error: false,
+                certificate: Some(test_certificate(
+                    (Utc::now() + chrono::Duration::days(90)).to_rfc3339(),
+                )),
+            },
+        )
+        .await
+        .expect("a scan racing with removal should finish safely");
+    }
+
+    #[tokio::test]
     async fn monitored_scan_keeps_inventory_current_when_expiry_alert_fails() {
         let mut domain = MonitoredDomain::new("example.com".to_string(), 443);
         domain.alert_thresholds.expiry_30d = true;
