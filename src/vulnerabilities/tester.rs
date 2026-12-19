@@ -1023,3 +1023,26 @@ mod tests {
         assert_eq!(scanner.planned_test_count(), 25);
     }
 }
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod production_coverage_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cached_beast_result_is_inconclusive_without_cipher_evidence() {
+        let target = Target::with_ips(
+            "localhost".to_string(),
+            443,
+            vec![std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)],
+        )
+        .expect("test target should be valid");
+        let result = VulnerabilityScanner::new(target)
+            .test_beast_cached(&std::collections::HashMap::new())
+            .await
+            .expect("an empty cache should produce a classification");
+
+        assert!(result.inconclusive);
+        assert!(result.details.contains("no successful TLS 1.0/SSL 3.0"));
+    }
+}

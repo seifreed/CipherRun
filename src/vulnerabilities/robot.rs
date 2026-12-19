@@ -20,7 +20,6 @@ mod result;
 
 pub use result::{RobotStatus, RobotTestResult};
 
-#[inline(never)]
 fn record_probe_result(result: Result<Option<Vec<u8>>>, variant: u8) -> Option<Vec<u8>> {
     match result {
         Ok(response) => response,
@@ -328,62 +327,6 @@ mod tests {
     fn test_robot_status() {
         assert_eq!(RobotStatus::Vulnerable, RobotStatus::Vulnerable);
         assert_ne!(RobotStatus::Vulnerable, RobotStatus::NotVulnerable);
-    }
-
-    #[test]
-    fn transient_probe_errors_are_logged_and_become_missing_samples() {
-        use std::io::Write;
-        use std::sync::{Arc, Mutex};
-        use tracing_subscriber::fmt::MakeWriter;
-
-        #[derive(Clone)]
-        struct Output(Arc<Mutex<Vec<u8>>>);
-
-        struct Writer(Arc<Mutex<Vec<u8>>>);
-
-        impl Write for Writer {
-            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                self.0.lock().unwrap().extend_from_slice(bytes);
-                Ok(bytes.len())
-            }
-
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-
-        impl<'a> MakeWriter<'a> for Output {
-            type Writer = Writer;
-
-            fn make_writer(&'a self) -> Self::Writer {
-                Writer(self.0.clone())
-            }
-        }
-
-        let output = Output(Arc::new(Mutex::new(Vec::new())));
-        let subscriber = tracing_subscriber::fmt()
-            .json()
-            .without_time()
-            .with_max_level(tracing::Level::DEBUG)
-            .with_writer(output.clone())
-            .finish();
-
-        let result = tracing::subscriber::with_default(subscriber, || {
-            record_probe_result(Err(crate::TlsError::Timeout { duration: None }), 2)
-        });
-        assert_eq!(result, None);
-
-        let output = output.0.lock().unwrap();
-        let event: serde_json::Value =
-            serde_json::from_slice(&output).expect("probe failure should emit structured JSON");
-        assert_eq!(event["level"], "DEBUG");
-        assert_eq!(
-            event["fields"]["event_name"],
-            "vulnerability.robot.probe.failed"
-        );
-        assert_eq!(event["fields"]["vector_index"], 2);
-        assert_eq!(event["fields"]["error_code"], "timeout");
-        assert_eq!(event["fields"]["outcome"], "missing_sample");
     }
 
     #[test]
@@ -946,5 +889,66 @@ mod tests {
                 .await
                 .is_none()
         );
+    }
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod production_coverage_tests {
+    use super::*;
+    use std::io::Write;
+    use std::sync::{Arc, Mutex};
+    use tracing_subscriber::fmt::MakeWriter;
+
+    #[derive(Clone)]
+    struct Output(Arc<Mutex<Vec<u8>>>);
+
+    struct Writer(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Writer {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> MakeWriter<'a> for Output {
+        type Writer = Writer;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            Writer(self.0.clone())
+        }
+    }
+
+    #[test]
+    fn transient_probe_errors_emit_a_safe_structured_event() {
+        let output = Output(Arc::new(Mutex::new(Vec::new())));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .without_time()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(output.clone())
+            .finish();
+
+        let result = tracing::subscriber::with_default(subscriber, || {
+            record_probe_result(Err(crate::TlsError::Timeout { duration: None }), 2)
+        });
+        assert_eq!(result, None);
+
+        let output = output.0.lock().unwrap();
+        let event: serde_json::Value =
+            serde_json::from_slice(&output).expect("probe failure should emit structured JSON");
+        assert_eq!(event["level"], "DEBUG");
+        assert_eq!(
+            event["fields"]["event_name"],
+            "vulnerability.robot.probe.failed"
+        );
+        assert_eq!(event["fields"]["vector_index"], 2);
+        assert_eq!(event["fields"]["error_code"], "timeout");
+        assert_eq!(event["fields"]["outcome"], "missing_sample");
     }
 }
