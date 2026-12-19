@@ -182,15 +182,6 @@ impl OpossumTester {
     }
 
     #[cfg_attr(coverage_nightly, inline(never))]
-    async fn test_certificate_parsing_addr(
-        &self,
-        addr: std::net::SocketAddr,
-    ) -> Result<OpossumStatus> {
-        self.test_certificate_parsing_addr_with_timeout(addr, Duration::from_secs(15))
-            .await
-    }
-
-    #[cfg_attr(coverage_nightly, inline(never))]
     async fn test_certificate_parsing_addr_with_timeout(
         &self,
         addr: std::net::SocketAddr,
@@ -440,7 +431,10 @@ mod tests {
             OpossumStatus::Inconclusive
         );
         assert_eq!(
-            tester.test_certificate_parsing_addr(address).await.unwrap(),
+            tester
+                .test_certificate_parsing_addr_with_timeout(address, Duration::from_secs(15))
+                .await
+                .unwrap(),
             OpossumStatus::NotVulnerable
         );
         assert!(
@@ -464,7 +458,10 @@ mod tests {
             OpossumStatus::Inconclusive
         );
         assert_eq!(
-            tester.test_certificate_parsing_addr(address).await.unwrap(),
+            tester
+                .test_certificate_parsing_addr_with_timeout(address, Duration::from_secs(15))
+                .await
+                .unwrap(),
             OpossumStatus::Inconclusive
         );
         assert!(
