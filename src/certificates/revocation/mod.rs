@@ -665,6 +665,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn missing_revocation_endpoints_returns_unknown_without_probes() {
+        let checker = RevocationChecker::new(true);
+        let cert = CertificateInfo::default();
+        let methods = TestRevocationMethodChecks::new(
+            Some(RevocationStatus::Good),
+            Some(RevocationStatus::Good),
+        );
+
+        let result = checker
+            .check_revocation_status_with(&cert, None, &methods)
+            .await
+            .expect("missing endpoints should return an unknown result");
+
+        assert_eq!(result.status, RevocationStatus::Unknown);
+        assert_eq!(result.method, RevocationMethod::None);
+        assert_eq!(
+            methods.ocsp_calls.load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
+        assert_eq!(
+            methods.crl_calls.load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
+    }
+
+    #[tokio::test]
     async fn ocsp_loopback_aia_is_rejected_and_reported_without_network_access() {
         let cert = certificate_with_revocation_endpoints();
 
