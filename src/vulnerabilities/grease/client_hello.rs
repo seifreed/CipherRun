@@ -745,6 +745,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_send_client_hello_reports_oversized_server_record() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut client_hello = [0u8; 4096];
+            let bytes_read = socket.read(&mut client_hello).await.unwrap();
+            assert!(bytes_read > 0);
+            socket
+                .write_all(&[CONTENT_TYPE_HANDSHAKE, 0x03, 0x03, 0xff, 0xff])
+                .await
+                .unwrap();
+        });
+        let target = crate::utils::network::Target::with_ips(
+            "localhost".to_string(),
+            port,
+            vec![std::net::Ipv4Addr::LOCALHOST.into()],
+        )
+        .unwrap();
+
+        let error = GreaseTester::new(target)
+            .send_client_hello(b"client hello")
+            .await
+            .expect_err("oversized server records should be reported as probe errors");
+
+        assert!(error.to_string().contains("exceeds buffer"));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn test_grease_probe_methods_send_each_client_hello_variant() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
