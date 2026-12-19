@@ -149,7 +149,7 @@ impl IntoleranceTester {
                 Ok(ssl_stream) => {
                     let cipher = ssl_stream.ssl().current_cipher();
                     if let Some(c) = cipher
-                        && c.name().contains("DHE")
+                        && c.name().starts_with("DHE-")
                     {
                         // Extract the DH prime from the negotiated connection
                         let tmp_key = map_dh_extraction_result(
@@ -172,7 +172,7 @@ impl IntoleranceTester {
             }
         })
         .await
-        .map_err(|e| crate::TlsError::Other(format!("DH prime extraction task failed: {}", e)))?
+        .map_err(map_dh_prime_task_error)?
     }
 
     pub(super) fn load_common_primes() -> Result<Vec<String>> {
@@ -191,6 +191,10 @@ impl IntoleranceTester {
     }
 }
 
+fn map_dh_prime_task_error(error: tokio::task::JoinError) -> crate::TlsError {
+    crate::TlsError::Other(format!("DH prime extraction task failed: {error}"))
+}
+
 fn build_dh_prime_connector_builder() -> Result<openssl::ssl::SslConnectorBuilder> {
     use openssl::ssl::{SslConnector, SslMethod, SslVerifyMode, SslVersion};
 
@@ -199,7 +203,7 @@ fn build_dh_prime_connector_builder() -> Result<openssl::ssl::SslConnectorBuilde
     // verifying connector would fail the handshake at cert validation on
     // bad-cert hosts and leave a weak/known DH prime undetected.
     builder.set_verify(SslVerifyMode::NONE);
-    builder.set_cipher_list("DHE:EDH:!aNULL:!eNULL")?;
+    builder.set_cipher_list("DHE:EDH:ECDHE:EECDH:!aNULL:!eNULL")?;
     builder.set_max_proto_version(Some(SslVersion::TLS1_2))?;
     Ok(builder)
 }
@@ -212,6 +216,103 @@ mod tests {
     use openssl::ssl::SslVersion;
     use std::time::Duration;
     use tokio::io::AsyncWriteExt;
+
+    fn local_tls_acceptor(cipher_list: &str, use_dh_parameters: bool) -> openssl::ssl::SslAcceptor {
+        use openssl::asn1::Asn1Time;
+        use openssl::bn::BigNum;
+        use openssl::hash::MessageDigest;
+        use openssl::pkey::PKey;
+        use openssl::rsa::Rsa;
+        use openssl::ssl::{SslAcceptor, SslMethod};
+        use openssl::x509::{X509, X509NameBuilder};
+
+        let key = PKey::from_rsa(Rsa::generate(2048).expect("RSA key should generate"))
+            .expect("private key should build");
+        let mut name = X509NameBuilder::new().expect("certificate name should build");
+        name.append_entry_by_text("CN", "example.test")
+            .expect("certificate common name should be set");
+        let name = name.build();
+        let mut certificate = X509::builder().expect("certificate builder should build");
+        certificate
+            .set_version(2)
+            .expect("certificate version should be set");
+        let serial = BigNum::from_u32(1)
+            .expect("serial should build")
+            .to_asn1_integer()
+            .expect("serial should convert");
+        certificate
+            .set_serial_number(&serial)
+            .expect("serial should be set");
+        certificate
+            .set_subject_name(&name)
+            .expect("subject should be set");
+        certificate
+            .set_issuer_name(&name)
+            .expect("issuer should be set");
+        certificate
+            .set_pubkey(&key)
+            .expect("public key should be set");
+        certificate
+            .set_not_before(&Asn1Time::days_from_now(0).expect("start time should build"))
+            .expect("start time should be set");
+        certificate
+            .set_not_after(&Asn1Time::days_from_now(1).expect("end time should build"))
+            .expect("end time should be set");
+        certificate
+            .sign(&key, MessageDigest::sha256())
+            .expect("certificate should be signed");
+
+        let mut acceptor =
+            SslAcceptor::mozilla_intermediate(SslMethod::tls()).expect("TLS acceptor should build");
+        acceptor
+            .set_private_key(&key)
+            .expect("server private key should be set");
+        acceptor
+            .set_certificate(&certificate.build())
+            .expect("server certificate should be set");
+        if use_dh_parameters {
+            acceptor
+                .set_tmp_dh(&openssl::dh::Dh::get_2048_256().expect("DH parameters should load"))
+                .expect("server DH parameters should be set");
+        }
+        acceptor
+            .set_cipher_list(cipher_list)
+            .expect("TLS cipher should be enabled");
+        acceptor
+            .set_min_proto_version(Some(SslVersion::TLS1_2))
+            .expect("minimum TLS version should be set");
+        acceptor
+            .set_max_proto_version(Some(SslVersion::TLS1_2))
+            .expect("maximum TLS version should be set");
+        acceptor.build()
+    }
+
+    async fn start_local_tls_server(
+        acceptor: openssl::ssl::SslAcceptor,
+    ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("loopback listener should bind");
+        let addr = listener.local_addr().expect("bound address should exist");
+        let server = tokio::spawn(async move {
+            let (socket, _) = tokio::time::timeout(Duration::from_secs(3), listener.accept())
+                .await
+                .expect("TLS client should connect")
+                .expect("connection should be accepted");
+            let stream = socket.into_std().expect("socket should convert");
+            stream
+                .set_nonblocking(false)
+                .expect("OpenSSL stream should be blocking");
+            tokio::task::spawn_blocking(move || {
+                acceptor
+                    .accept(stream)
+                    .expect("TLS handshake should succeed")
+            })
+            .await
+            .expect("server handshake task should complete");
+        });
+        (addr, server)
+    }
 
     #[test]
     fn test_dh_prime_connector_is_limited_to_tls12() {
@@ -612,94 +713,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn dh_prime_task_panics_are_reported_with_operation_context() {
+        let join_error = tokio::spawn(async { panic!("synthetic task panic") })
+            .await
+            .expect_err("synthetic task should panic");
+
+        assert!(
+            map_dh_prime_task_error(join_error)
+                .to_string()
+                .contains("DH prime extraction task failed")
+        );
+    }
+
+    #[tokio::test]
+    async fn test_extract_dh_prime_skips_ecdhe_cipher() {
+        let acceptor = local_tls_acceptor("ECDHE-RSA-AES128-GCM-SHA256:@SECLEVEL=0", false);
+        let (addr, server) = start_local_tls_server(acceptor).await;
+        let target = Target::with_ips("example.test".to_string(), addr.port(), vec![addr.ip()])
+            .expect("loopback TLS target should be valid");
+
+        let prime = IntoleranceTester::new(target)
+            .with_sni(Some("example.test".to_string()))
+            .extract_dh_prime()
+            .await
+            .expect("ECDHE handshake should not fail DH extraction");
+        server.await.expect("server task should complete");
+
+        assert_eq!(prime, None);
+    }
+
+    #[tokio::test]
     async fn test_extract_dh_prime_from_local_dhe_handshake() {
-        use openssl::asn1::Asn1Time;
-        use openssl::bn::BigNum;
-        use openssl::hash::MessageDigest;
-        use openssl::pkey::PKey;
-        use openssl::rsa::Rsa;
-        use openssl::ssl::{SslAcceptor, SslMethod, SslVersion};
-        use openssl::x509::{X509, X509NameBuilder};
-
-        let key = PKey::from_rsa(Rsa::generate(2048).expect("RSA key should generate"))
-            .expect("private key should build");
-        let mut name = X509NameBuilder::new().expect("certificate name should build");
-        name.append_entry_by_text("CN", "example.test")
-            .expect("certificate common name should be set");
-        let name = name.build();
-        let mut certificate = X509::builder().expect("certificate builder should build");
-        certificate
-            .set_version(2)
-            .expect("certificate version should be set");
-        let serial = BigNum::from_u32(1)
-            .expect("serial should build")
-            .to_asn1_integer()
-            .expect("serial should convert");
-        certificate
-            .set_serial_number(&serial)
-            .expect("serial should be set");
-        certificate
-            .set_subject_name(&name)
-            .expect("subject should be set");
-        certificate
-            .set_issuer_name(&name)
-            .expect("issuer should be set");
-        certificate
-            .set_pubkey(&key)
-            .expect("public key should be set");
-        certificate
-            .set_not_before(&Asn1Time::days_from_now(0).expect("start time should build"))
-            .expect("start time should be set");
-        certificate
-            .set_not_after(&Asn1Time::days_from_now(1).expect("end time should build"))
-            .expect("end time should be set");
-        certificate
-            .sign(&key, MessageDigest::sha256())
-            .expect("certificate should be signed");
-
-        let mut acceptor =
-            SslAcceptor::mozilla_intermediate(SslMethod::tls()).expect("TLS acceptor should build");
-        acceptor
-            .set_private_key(&key)
-            .expect("server private key should be set");
-        acceptor
-            .set_certificate(&certificate.build())
-            .expect("server certificate should be set");
-        acceptor
-            .set_tmp_dh(&openssl::dh::Dh::get_2048_256().expect("DH parameters should load"))
-            .expect("server DH parameters should be set");
-        acceptor
-            .set_cipher_list("DHE-RSA-AES128-SHA:@SECLEVEL=0")
-            .expect("DHE cipher should be enabled");
-        acceptor
-            .set_min_proto_version(Some(SslVersion::TLS1_2))
-            .expect("minimum TLS version should be set");
-        acceptor
-            .set_max_proto_version(Some(SslVersion::TLS1_2))
-            .expect("maximum TLS version should be set");
-        let acceptor = std::sync::Arc::new(acceptor.build());
-
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("loopback listener should bind");
-        let addr = listener.local_addr().expect("bound address should exist");
-        let server = tokio::spawn(async move {
-            let (socket, _) = tokio::time::timeout(Duration::from_secs(3), listener.accept())
-                .await
-                .expect("TLS client should connect")
-                .expect("connection should be accepted");
-            let stream = socket.into_std().expect("socket should convert");
-            stream
-                .set_nonblocking(false)
-                .expect("OpenSSL stream should be blocking");
-            tokio::task::spawn_blocking(move || {
-                acceptor
-                    .accept(stream)
-                    .expect("DHE handshake should succeed")
-            })
-            .await
-            .expect("server handshake task should complete");
-        });
+        let acceptor = local_tls_acceptor("DHE-RSA-AES128-SHA:@SECLEVEL=0", true);
+        let (addr, server) = start_local_tls_server(acceptor).await;
 
         let target = Target::with_ips("example.test".to_string(), addr.port(), vec![addr.ip()])
             .expect("loopback TLS target should be valid");
