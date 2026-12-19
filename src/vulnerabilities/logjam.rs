@@ -436,6 +436,49 @@ mod tests {
     };
     use std::net::TcpListener as StdTcpListener;
 
+    fn local_dhe_acceptor() -> openssl::ssl::SslAcceptor {
+        use openssl::asn1::Asn1Time;
+        use openssl::hash::MessageDigest;
+        use openssl::pkey::PKey;
+        use openssl::rsa::Rsa;
+        use openssl::ssl::{SslAcceptor, SslMethod, SslVersion};
+        use openssl::x509::{X509Builder, X509NameBuilder};
+
+        let key = PKey::from_rsa(Rsa::generate(2048).unwrap()).unwrap();
+        let mut name = X509NameBuilder::new().unwrap();
+        name.append_entry_by_text("CN", "localhost").unwrap();
+        let name = name.build();
+        let mut certificate = X509Builder::new().unwrap();
+        certificate.set_subject_name(&name).unwrap();
+        certificate.set_issuer_name(&name).unwrap();
+        certificate.set_pubkey(&key).unwrap();
+        certificate
+            .set_not_before(&Asn1Time::days_from_now(0).unwrap())
+            .unwrap();
+        certificate
+            .set_not_after(&Asn1Time::days_from_now(1).unwrap())
+            .unwrap();
+        certificate.sign(&key, MessageDigest::sha256()).unwrap();
+
+        let mut acceptor = SslAcceptor::mozilla_intermediate(SslMethod::tls()).unwrap();
+        acceptor.set_private_key(&key).unwrap();
+        acceptor.set_certificate(&certificate.build()).unwrap();
+        acceptor.set_security_level(0);
+        acceptor
+            .set_tmp_dh(&openssl::dh::Dh::get_2048_256().unwrap())
+            .unwrap();
+        acceptor
+            .set_cipher_list("DHE-RSA-AES128-SHA:@SECLEVEL=0")
+            .unwrap();
+        acceptor
+            .set_min_proto_version(Some(SslVersion::TLS1_2))
+            .unwrap();
+        acceptor
+            .set_max_proto_version(Some(SslVersion::TLS1_2))
+            .unwrap();
+        acceptor.build()
+    }
+
     fn logjam_result(
         vulnerable: bool,
         export_dh_supported: bool,
@@ -628,6 +671,54 @@ mod tests {
         let result = tester.test_cipher("not-a-real-cipher").await.unwrap();
 
         assert_eq!(result, LogjamProbeStatus::Inconclusive);
+    }
+
+    #[tokio::test]
+    async fn test_logjam_export_cipher_without_ssl3_is_inconclusive() {
+        let addr = spawn_dummy_server(1).await;
+        let tester = LogjamTester::new(localhost_target(addr.port()));
+
+        assert_eq!(
+            tester.test_cipher("EXP-RC4-MD5").await.unwrap(),
+            LogjamProbeStatus::Inconclusive
+        );
+    }
+
+    #[tokio::test]
+    async fn test_logjam_measures_peer_dh_and_supported_dhe_cipher() {
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        let acceptor = Arc::new(local_dhe_acceptor());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (socket, _) = tokio::time::timeout(Duration::from_secs(3), listener.accept())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let acceptor = Arc::clone(&acceptor);
+                tokio::task::spawn_blocking(move || {
+                    let stream = socket.into_std().unwrap();
+                    stream.set_nonblocking(false).unwrap();
+                    acceptor.accept(stream).unwrap();
+                })
+                .await
+                .unwrap();
+            }
+        });
+        let tester = LogjamTester::new(localhost_target(addr.port()));
+
+        assert_eq!(
+            tester.test_weak_dh_params_addr(addr).await.unwrap(),
+            WeakDhStatus::Strong
+        );
+        assert_eq!(
+            tester.test_cipher("DHE-RSA-AES128-SHA").await.unwrap(),
+            LogjamProbeStatus::Supported
+        );
+        server.await.unwrap();
     }
 
     #[cfg_attr(windows, ignore = "transport error classification differs on Windows")]
