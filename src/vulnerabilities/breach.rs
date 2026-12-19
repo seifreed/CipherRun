@@ -86,58 +86,59 @@ impl BreachTester {
 
         let (hostname, use_sni) =
             crate::utils::network::openssl_hostname_and_sni(&self.target.hostname, None);
-        crate::utils::task::spawn_blocking_with_current_span(move || -> Result<Option<bool>> {
-            use openssl::ssl::{SslConnector, SslMethod, SslVerifyMode};
-            use std::io::Write;
+        await_blocking_task(crate::utils::task::spawn_blocking_with_current_span(
+            move || -> Result<Option<bool>> {
+                use openssl::ssl::{SslConnector, SslMethod, SslVerifyMode};
+                use std::io::Write;
 
-            // Certificate validity is irrelevant to whether the server enables HTTP
-            // response compression; a verifying connector would fail the handshake
-            // on bad-cert hosts and leave BREACH undetectable.
-            let mut builder = SslConnector::builder(SslMethod::tls())?;
-            builder.set_verify(SslVerifyMode::NONE);
-            let connector = builder.build();
+                // Certificate validity is irrelevant to whether the server enables HTTP
+                // response compression; a verifying connector would fail the handshake
+                // on bad-cert hosts and leave BREACH undetectable.
+                let mut builder = SslConnector::builder(SslMethod::tls())?;
+                builder.set_verify(SslVerifyMode::NONE);
+                let connector = builder.build();
 
-            match connector
-                .configure()?
-                .use_server_name_indication(use_sni)
-                .connect(&hostname, std_stream)
-            {
-                Ok(mut ssl_stream) => {
-                    // Send HTTP request with Accept-Encoding header
-                    let request = format!(
-                        "GET / HTTP/1.1\r\n\
+                match connector
+                    .configure()?
+                    .use_server_name_indication(use_sni)
+                    .connect(&hostname, std_stream)
+                {
+                    Ok(mut ssl_stream) => {
+                        // Send HTTP request with Accept-Encoding header
+                        let request = format!(
+                            "GET / HTTP/1.1\r\n\
                          Host: {}\r\n\
                          Accept-Encoding: gzip, deflate\r\n\
                          User-Agent: Mozilla/5.0\r\n\
                          Connection: close\r\n\
                          \r\n",
-                        hostname
-                    );
+                            hostname
+                        );
 
-                    ssl_stream.write_all(request.as_bytes())?;
+                        ssl_stream.write_all(request.as_bytes())?;
 
-                    // Read as much of the HTTP response as is available so a
-                    // fragmented header block does not get misclassified.
-                    let mut buffer = vec![0u8; 8192];
-                    let n = Self::read_http_response(&mut ssl_stream, &mut buffer)?;
+                        // Read as much of the HTTP response as is available so a
+                        // fragmented header block does not get misclassified.
+                        let mut buffer = vec![0u8; 8192];
+                        let n = Self::read_http_response(&mut ssl_stream, &mut buffer)?;
 
-                    if n > 0 {
-                        let bytes = &buffer[..n];
-                        let response = String::from_utf8_lossy(bytes);
-                        // Check for Content-Encoding header
-                        let compressed = response
-                            .lines()
-                            .any(http_analysis::is_compressed_encoding_header);
-                        Ok(Some(compressed))
-                    } else {
-                        Ok(None)
+                        if n > 0 {
+                            let bytes = &buffer[..n];
+                            let response = String::from_utf8_lossy(bytes);
+                            // Check for Content-Encoding header
+                            let compressed = response
+                                .lines()
+                                .any(http_analysis::is_compressed_encoding_header);
+                            Ok(Some(compressed))
+                        } else {
+                            Ok(None)
+                        }
                     }
+                    Err(_) => Ok(None),
                 }
-                Err(_) => Ok(None),
-            }
-        })
+            },
+        ))
         .await
-        .map_err(blocking_task_error)?
     }
 
     /// Test if server reflects user input (dynamic content)
@@ -166,55 +167,56 @@ impl BreachTester {
 
         let (hostname, use_sni) =
             crate::utils::network::openssl_hostname_and_sni(&self.target.hostname, None);
-        crate::utils::task::spawn_blocking_with_current_span(move || {
-            use openssl::ssl::{SslConnector, SslMethod, SslVerifyMode};
-            // Certificate validity is irrelevant to HTTP response compression; a
-            // verifying connector would leave BREACH undetectable on bad-cert hosts.
-            let mut builder = SslConnector::builder(SslMethod::tls())?;
-            builder.set_verify(SslVerifyMode::NONE);
-            let connector = builder.build();
+        await_blocking_task(crate::utils::task::spawn_blocking_with_current_span(
+            move || {
+                use openssl::ssl::{SslConnector, SslMethod, SslVerifyMode};
+                // Certificate validity is irrelevant to HTTP response compression; a
+                // verifying connector would leave BREACH undetectable on bad-cert hosts.
+                let mut builder = SslConnector::builder(SslMethod::tls())?;
+                builder.set_verify(SslVerifyMode::NONE);
+                let connector = builder.build();
 
-            match connector
-                .configure()?
-                .use_server_name_indication(use_sni)
-                .connect(&hostname, std_stream)
-            {
-                Ok(mut ssl_stream) => {
-                    use std::io::Write;
+                match connector
+                    .configure()?
+                    .use_server_name_indication(use_sni)
+                    .connect(&hostname, std_stream)
+                {
+                    Ok(mut ssl_stream) => {
+                        use std::io::Write;
 
-                    // Send request with unique marker in query string
-                    let marker = "BREACH_TEST_MARKER_12345";
-                    let request = format!(
-                        "GET /?test={} HTTP/1.1\r\n\
+                        // Send request with unique marker in query string
+                        let marker = "BREACH_TEST_MARKER_12345";
+                        let request = format!(
+                            "GET /?test={} HTTP/1.1\r\n\
                          Host: {}\r\n\
                          Accept-Encoding: gzip, deflate\r\n\
                          Connection: close\r\n\
                          \r\n",
-                        marker, hostname
-                    );
+                            marker, hostname
+                        );
 
-                    ssl_stream.write_all(request.as_bytes())?;
+                        ssl_stream.write_all(request.as_bytes())?;
 
-                    // Read as much of the HTTP response as is available so a
-                    // fragmented body does not get misclassified.
-                    let mut buffer = vec![0u8; BREACH_HTTP_RESPONSE_LIMIT];
-                    let n = Self::read_http_response(&mut ssl_stream, &mut buffer)?;
+                        // Read as much of the HTTP response as is available so a
+                        // fragmented body does not get misclassified.
+                        let mut buffer = vec![0u8; BREACH_HTTP_RESPONSE_LIMIT];
+                        let n = Self::read_http_response(&mut ssl_stream, &mut buffer)?;
 
-                    if n > 0 {
-                        let bytes = &buffer[..n];
-                        let response = String::from_utf8_lossy(bytes);
-                        Ok(http_analysis::classify_dynamic_content_response(
-                            &response, marker,
-                        ))
-                    } else {
-                        Ok(None)
+                        if n > 0 {
+                            let bytes = &buffer[..n];
+                            let response = String::from_utf8_lossy(bytes);
+                            Ok(http_analysis::classify_dynamic_content_response(
+                                &response, marker,
+                            ))
+                        } else {
+                            Ok(None)
+                        }
                     }
+                    Err(_) => Ok(None),
                 }
-                Err(_) => Ok(None),
-            }
-        })
+            },
+        ))
         .await
-        .map_err(blocking_task_error)?
     }
 
     /// Test if sensitive data might be reflected in responses
@@ -249,56 +251,57 @@ impl BreachTester {
 
         let (hostname, use_sni) =
             crate::utils::network::openssl_hostname_and_sni(&self.target.hostname, None);
-        crate::utils::task::spawn_blocking_with_current_span(move || -> Result<Option<bool>> {
-            use openssl::ssl::{SslConnector, SslMethod, SslVerifyMode};
-            use std::io::Write;
+        await_blocking_task(crate::utils::task::spawn_blocking_with_current_span(
+            move || -> Result<Option<bool>> {
+                use openssl::ssl::{SslConnector, SslMethod, SslVerifyMode};
+                use std::io::Write;
 
-            // Certificate validity is irrelevant to whether the server enables HTTP
-            // response compression; a verifying connector would fail the handshake
-            // on bad-cert hosts and leave BREACH undetectable.
-            let mut builder = SslConnector::builder(SslMethod::tls())?;
-            builder.set_verify(SslVerifyMode::NONE);
-            let connector = builder.build();
+                // Certificate validity is irrelevant to whether the server enables HTTP
+                // response compression; a verifying connector would fail the handshake
+                // on bad-cert hosts and leave BREACH undetectable.
+                let mut builder = SslConnector::builder(SslMethod::tls())?;
+                builder.set_verify(SslVerifyMode::NONE);
+                let connector = builder.build();
 
-            match connector
-                .configure()?
-                .use_server_name_indication(use_sni)
-                .connect(&hostname, std_stream)
-            {
-                Ok(mut ssl_stream) => {
-                    // Send request with Cookie header
-                    let request = format!(
-                        "GET / HTTP/1.1\r\n\
+                match connector
+                    .configure()?
+                    .use_server_name_indication(use_sni)
+                    .connect(&hostname, std_stream)
+                {
+                    Ok(mut ssl_stream) => {
+                        // Send request with Cookie header
+                        let request = format!(
+                            "GET / HTTP/1.1\r\n\
                          Host: {}\r\n\
                          Cookie: sessionid=test123; csrftoken=abc456\r\n\
                          Accept-Encoding: gzip, deflate\r\n\
                          Connection: close\r\n\
                          \r\n",
-                        hostname
-                    );
+                            hostname
+                        );
 
-                    ssl_stream.write_all(request.as_bytes())?;
+                        ssl_stream.write_all(request.as_bytes())?;
 
-                    // Read as much of the HTTP response as is available so a
-                    // fragmented body does not get misclassified.
-                    let mut buffer = vec![0u8; BREACH_HTTP_RESPONSE_LIMIT];
-                    let n = Self::read_http_response(&mut ssl_stream, &mut buffer)?;
+                        // Read as much of the HTTP response as is available so a
+                        // fragmented body does not get misclassified.
+                        let mut buffer = vec![0u8; BREACH_HTTP_RESPONSE_LIMIT];
+                        let n = Self::read_http_response(&mut ssl_stream, &mut buffer)?;
 
-                    if n > 0 {
-                        let bytes = &buffer[..n];
-                        let response = String::from_utf8_lossy(bytes);
-                        // Check for sensitive data with more precise matching
-                        let has_sensitive = http_analysis::detect_sensitive_patterns(&response);
-                        Ok(Some(has_sensitive))
-                    } else {
-                        Ok(None)
+                        if n > 0 {
+                            let bytes = &buffer[..n];
+                            let response = String::from_utf8_lossy(bytes);
+                            // Check for sensitive data with more precise matching
+                            let has_sensitive = http_analysis::detect_sensitive_patterns(&response);
+                            Ok(Some(has_sensitive))
+                        } else {
+                            Ok(None)
+                        }
                     }
+                    Err(_) => Ok(None),
                 }
-                Err(_) => Ok(None),
-            }
-        })
+            },
+        ))
         .await
-        .map_err(blocking_task_error)?
     }
 
     fn read_http_response(
@@ -340,6 +343,16 @@ impl BreachTester {
 
 fn blocking_task_error(error: tokio::task::JoinError) -> crate::TlsError {
     crate::TlsError::Other(format!("BREACH test blocking task failed: {error}"))
+}
+
+#[cfg_attr(coverage_nightly, inline(never))]
+async fn await_blocking_task<T: Send + 'static>(
+    task: tokio::task::JoinHandle<Result<T>>,
+) -> Result<T> {
+    match task.await {
+        Ok(result) => result,
+        Err(error) => Err(blocking_task_error(error)),
+    }
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -612,11 +625,11 @@ mod tests {
 
     #[tokio::test]
     async fn test_blocking_task_error_preserves_join_failure_context() {
-        let task = tokio::spawn(std::future::pending::<()>());
+        let task = tokio::spawn(std::future::pending::<Result<()>>());
         task.abort();
-        let join_error = task.await.expect_err("aborted task should fail to join");
-
-        let error = blocking_task_error(join_error);
+        let error = await_blocking_task(task)
+            .await
+            .expect_err("aborted task should fail to join");
         assert!(
             error
                 .to_string()
