@@ -12,7 +12,7 @@ use std::net::IpAddr;
 
 #[cfg(test)]
 tokio::task_local! {
-    static TEST_RESOLVER: std::result::Result<TokioResolver, ()>;
+    pub(crate) static TEST_RESOLVER: std::result::Result<TokioResolver, ()>;
 }
 
 fn system_resolver() -> Result<TokioResolver> {
@@ -241,7 +241,7 @@ impl ReversePtrLookup {
 
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use hickory_resolver::config::{
         ConnectionConfig, NameServerConfig, ResolverConfig, ResolverOpts,
@@ -251,7 +251,7 @@ mod tests {
     use hickory_resolver::proto::rr::{Name, Record, RecordType, rdata};
     use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 
-    pub(super) async fn local_resolver_for(
+    pub(crate) async fn local_resolver_for(
         ptr_name: Option<&str>,
         ipv4: Ipv4Addr,
         ipv6: Ipv6Addr,

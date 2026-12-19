@@ -619,6 +619,40 @@ mod tests {
         .expect("scanner should build")
     }
 
+    #[tokio::test]
+    async fn reverse_ptr_sni_requires_forward_match_before_random_fallback() {
+        use crate::utils::reverse_ptr::{TEST_RESOLVER, tests::local_resolver_for};
+        use std::net::{Ipv4Addr, Ipv6Addr};
+
+        let ip = Ipv4Addr::new(192, 0, 2, 1);
+        let ipv6: Ipv6Addr = "2001:db8::1".parse().expect("valid IPv6 fixture address");
+        let target = crate::utils::network::Target::with_ips(ip.to_string(), 443, vec![ip.into()])
+            .expect("IP target should build");
+        let mut scanner = test_scanner();
+        scanner.request.tls.reverse_ptr_sni = true;
+        scanner.request.tls.random_sni = true;
+
+        let resolver = local_resolver_for(Some("ptr.example.com."), ip, ipv6, true).await;
+        let resolved = TEST_RESOLVER
+            .scope(Ok(resolver), async {
+                scanner.resolve_effective_sni(&target).await
+            })
+            .await
+            .expect("forward-matched PTR hostname should be accepted");
+        assert_eq!(resolved.0.as_deref(), Some("ptr.example.com"));
+        assert!(matches!(resolved.1, Some(SniMethod::ReversePTR)));
+
+        let resolver = local_resolver_for(Some("ptr.example.com."), ip, ipv6, false).await;
+        let fallback = TEST_RESOLVER
+            .scope(Ok(resolver), async {
+                scanner.resolve_effective_sni(&target).await
+            })
+            .await
+            .expect("failed forward validation should fall back safely");
+        assert!(fallback.0.is_some());
+        assert!(matches!(fallback.1, Some(SniMethod::Random)));
+    }
+
     #[test]
     fn scanner_construction_uses_quiet_reporter_for_machine_output_modes() {
         let mut request = test_scanner().request;
