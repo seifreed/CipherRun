@@ -903,6 +903,12 @@ mod tests {
 
         let cancelled = tokio::spawn(async { std::future::pending::<()>().await });
         cancelled.abort();
+        log_receive_task_failure(Err(cancelled
+            .await
+            .expect_err("test task should be cancelled")));
+
+        let cancelled = tokio::spawn(async { std::future::pending::<()>().await });
+        cancelled.abort();
         log_scan_receive_task_failure(
             Err(cancelled.await.expect_err("test task should be cancelled")),
             "scan-123",
@@ -918,6 +924,10 @@ mod tests {
             .expect("global receive task failure should be logged");
         assert_eq!(global["fields"]["error_code"], "panic");
         assert_eq!(global["fields"]["error_type"], "join_error");
+        assert!(events.iter().any(|event| {
+            event["fields"]["event_name"] == "websocket.receive_task.failed"
+                && event["fields"]["error_code"] == "other"
+        }));
 
         let scan = events
             .iter()
