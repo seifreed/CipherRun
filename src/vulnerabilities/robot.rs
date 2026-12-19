@@ -194,9 +194,7 @@ impl RobotTester {
                 break;
             }
             total += n;
-            let Some(accumulated) = buffer.get(..total) else {
-                break;
-            };
+            let accumulated = &buffer[..total];
             if super::handshake_read::has_server_hello_done(accumulated) || total >= buffer.len() {
                 break;
             }
@@ -747,6 +745,31 @@ mod tests {
             .expect("connection failure should remain an absent sample");
 
         assert!(response.is_none());
+    }
+
+    #[tokio::test]
+    async fn test_invalid_rsa_probe_returns_none_when_peer_closes_before_certificate() {
+        use tokio::io::AsyncReadExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut client_hello = [0; 1024];
+            socket.read(&mut client_hello).await.unwrap();
+            drop(socket);
+        });
+        let target = Target::with_ips("robot.test".to_string(), address.port(), vec![address.ip()])
+            .expect("test target should be valid");
+
+        assert_eq!(
+            RobotTester::new(target)
+                .send_invalid_rsa_ciphertext_addr(address, 1)
+                .await
+                .expect("peer close should remain an empty sample"),
+            None
+        );
+        server.await.unwrap();
     }
 
     #[tokio::test]

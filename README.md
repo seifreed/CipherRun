@@ -393,6 +393,8 @@ retain the BREACH diagnostic context in the returned error.
 GREASE merge tests cover rejection precedence and preservation of the first
 inconclusive outcome; response parsing validates alert lengths before reading
 fields, and the baseline probe reports only success or an actionable error.
+ROBOT probe tests also verify that a peer closing before its certificate is
+recorded as a missing sample rather than a failed scan.
 Anycast diagnosis records DNS resolution timing/failure and per-address scan
 outcomes by index, without logging hostnames or IP addresses.
 JARM emits one `DEBUG` completion summary with probe count, inconclusive count,
