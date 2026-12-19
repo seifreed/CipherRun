@@ -10,12 +10,15 @@ use crate::Result;
 use crate::constants::TLS_HANDSHAKE_TIMEOUT;
 use crate::protocols::Protocol;
 use crate::utils::network::Target;
-use std::time::Duration;
+use std::{future::Future, pin::Pin, time::Duration};
 
 mod result;
 
 pub use result::LogjamTestResult;
 use result::{LogjamProbeStatus, WeakDhStatus};
+
+type CipherProbeFuture<'a> = Pin<Box<dyn Future<Output = CipherProbeStatus> + Send + 'a>>;
+type WeakDhProbeFuture<'a> = Pin<Box<dyn Future<Output = Result<WeakDhStatus>> + Send + 'a>>;
 
 /// LOGJAM vulnerability tester
 pub struct LogjamTester {
@@ -190,22 +193,30 @@ impl LogjamTester {
     /// wire cipher-suite ID over a raw ClientHello rather than via OpenSSL,
     /// because the vendored OpenSSL build cannot offer export ciphers.
     async fn test_export_dh(&self) -> Result<(bool, bool)> {
-        let mut inconclusive = false;
-        for &hexcode in EXPORT_DH_CIPHER_SUITES {
-            match probe_cipher_suite(
-                &self.target,
+        self.test_export_dh_with(|tester, hexcode| {
+            Box::pin(probe_cipher_suite(
+                &tester.target,
                 hexcode,
                 EXPORT_DH_PROBE_PROTOCOLS,
                 CipherProbeOptions {
-                    starttls: self.starttls,
-                    sni_override: self.sni_hostname.as_deref(),
-                    starttls_hostname: self.starttls_hostname.as_deref(),
-                    starttls_server_mode: self.starttls_server_mode,
-                    test_all_ips: self.test_all_ips,
+                    starttls: tester.starttls,
+                    sni_override: tester.sni_hostname.as_deref(),
+                    starttls_hostname: tester.starttls_hostname.as_deref(),
+                    starttls_server_mode: tester.starttls_server_mode,
+                    test_all_ips: tester.test_all_ips,
                 },
-            )
-            .await
-            {
+            ))
+        })
+        .await
+    }
+
+    async fn test_export_dh_with<F>(&self, mut probe: F) -> Result<(bool, bool)>
+    where
+        F: for<'a> FnMut(&'a LogjamTester, u16) -> CipherProbeFuture<'a> + Send,
+    {
+        let mut inconclusive = false;
+        for &hexcode in EXPORT_DH_CIPHER_SUITES {
+            match probe(self, hexcode).await {
                 status if record_export_probe_status(status, &mut inconclusive) => {
                     return Ok((true, false));
                 }
@@ -221,12 +232,21 @@ impl LogjamTester {
     /// Performance optimization: Wraps blocking OpenSSL operations in spawn_blocking
     /// to prevent blocking the async runtime.
     async fn test_weak_dh_params(&self) -> Result<WeakDhStatus> {
+        self.test_weak_dh_params_with(|tester, addr| {
+            Box::pin(tester.test_weak_dh_params_addr(addr))
+        })
+        .await
+    }
+
+    async fn test_weak_dh_params_with<F>(&self, mut probe: F) -> Result<WeakDhStatus>
+    where
+        F: for<'a> FnMut(&'a LogjamTester, std::net::SocketAddr) -> WeakDhProbeFuture<'a> + Send,
+    {
         let mut inconclusive = false;
         for addr in self.probe_addrs()? {
-            if let Some(weak) = record_weak_dh_probe_status(
-                self.test_weak_dh_params_addr(addr).await?,
-                &mut inconclusive,
-            ) {
+            if let Some(weak) =
+                record_weak_dh_probe_status(probe(self, addr).await?, &mut inconclusive)
+            {
                 return Ok(weak);
             }
         }
@@ -357,6 +377,25 @@ impl LogjamTester {
         addr: std::net::SocketAddr,
         cipher: &str,
     ) -> Result<LogjamProbeStatus> {
+        use openssl::ssl::SslVersion;
+
+        self.test_cipher_addr_with_ssl3_setter(addr, cipher, |builder| {
+            builder
+                .set_min_proto_version(Some(SslVersion::SSL3))
+                .is_err()
+        })
+        .await
+    }
+
+    async fn test_cipher_addr_with_ssl3_setter<F>(
+        &self,
+        addr: std::net::SocketAddr,
+        cipher: &str,
+        set_ssl3_minimum: F,
+    ) -> Result<LogjamProbeStatus>
+    where
+        F: FnOnce(&mut openssl::ssl::SslConnectorBuilder) -> bool + Send + 'static,
+    {
         use openssl::ssl::{SslConnector, SslMethod, SslVerifyMode, SslVersion};
 
         let cipher = cipher.to_string();
@@ -387,11 +426,7 @@ impl LogjamTester {
                 builder.set_security_level(0);
 
                 // Allow SSL 3.0 for export ciphers
-                if cipher.starts_with("EXP")
-                    && builder
-                        .set_min_proto_version(Some(SslVersion::SSL3))
-                        .is_err()
-                {
+                if cipher.starts_with("EXP") && set_ssl3_minimum(&mut builder) {
                     return Ok(LogjamProbeStatus::Inconclusive);
                 }
 
@@ -620,6 +655,39 @@ mod tests {
         assert!(dhe_inconclusive);
     }
 
+    #[tokio::test]
+    async fn supported_export_probe_stops_after_the_first_cipher_suite() {
+        let tester = LogjamTester::new(localhost_target(443));
+        let mut calls = 0;
+
+        assert_eq!(
+            tester
+                .test_export_dh_with(|_, _| {
+                    calls += 1;
+                    Box::pin(async { CipherProbeStatus::Supported })
+                })
+                .await
+                .unwrap(),
+            (true, false)
+        );
+        assert_eq!(calls, 1);
+    }
+
+    #[tokio::test]
+    async fn weak_dh_probe_stops_after_the_first_weak_group() {
+        let tester = LogjamTester::new(localhost_target(443));
+
+        assert_eq!(
+            tester
+                .test_weak_dh_params_with(|_, _| {
+                    Box::pin(async { Ok(WeakDhStatus::Weak { bits: 1024 }) })
+                })
+                .await
+                .unwrap(),
+            WeakDhStatus::Weak { bits: 1024 }
+        );
+    }
+
     #[test]
     fn test_logjam_probe_addrs_honors_all_ips() {
         let target = two_ip_localhost_target(443);
@@ -681,6 +749,20 @@ mod tests {
 
         assert_eq!(
             tester.test_cipher("EXP-RC4-MD5").await.unwrap(),
+            LogjamProbeStatus::Inconclusive
+        );
+    }
+
+    #[tokio::test]
+    async fn export_cipher_is_inconclusive_when_ssl3_minimum_cannot_be_set() {
+        let addr = spawn_dummy_server(1).await;
+        let tester = LogjamTester::new(localhost_target(addr.port()));
+
+        assert_eq!(
+            tester
+                .test_cipher_addr_with_ssl3_setter(addr, "EXP-RC4-MD5", |_| true)
+                .await
+                .unwrap(),
             LogjamProbeStatus::Inconclusive
         );
     }

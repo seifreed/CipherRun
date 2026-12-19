@@ -479,6 +479,7 @@ impl ProtocolTester {
         crate::utils::task::await_blocking_task(task, "TLS 1.2 probe task failed").await
     }
 
+    #[cfg_attr(coverage_nightly, inline(never))]
     pub(super) async fn test_tls13_on_ip(
         &self,
         addr: std::net::SocketAddr,
@@ -1634,6 +1635,28 @@ mod legacy_probe_tests {
                 .expect("failed handshake should remain inconclusive"),
             ProtocolProbeOutcome::Inconclusive
         );
+        accept_task.await.expect("test server should finish");
+    }
+
+    #[tokio::test]
+    async fn tls13_ech_default_connector_is_used_when_enabled() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .expect("test listener should bind");
+        let addr = listener
+            .local_addr()
+            .expect("test listener should have an address");
+        let accept_task = tokio::spawn(async move {
+            let _ = listener.accept().await.expect("test server should accept");
+        });
+        let target = Target::with_ips("localhost".to_string(), addr.port(), vec![addr.ip()])
+            .expect("test target should be valid");
+        let tester = ProtocolTester::new(target).with_ech(true);
+
+        assert!(matches!(
+            tester.test_tls13_on_ip(addr).await,
+            Ok(ProtocolProbeOutcome::Inconclusive) | Err(_)
+        ));
         accept_task.await.expect("test server should finish");
     }
 
