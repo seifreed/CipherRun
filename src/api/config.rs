@@ -273,8 +273,7 @@ fn persist_runtime_config(config: &ApiConfig, path: Option<&Path>) -> Result<()>
             path: path.display().to_string(),
             source,
         })?;
-    write_runtime_config(&mut file, serialized.as_bytes(), path)?;
-    sync_runtime_config(path, file.sync_all())
+    write_and_sync_runtime_config(&mut file, serialized.as_bytes(), path)
 }
 
 fn write_runtime_config(writer: &mut impl Write, contents: &[u8], path: &Path) -> Result<()> {
@@ -285,6 +284,25 @@ fn write_runtime_config(writer: &mut impl Write, contents: &[u8], path: &Path) -
             source,
         })?;
     Ok(())
+}
+
+trait RuntimeConfigFile: Write {
+    fn sync_all(&self) -> std::io::Result<()>;
+}
+
+impl RuntimeConfigFile for std::fs::File {
+    fn sync_all(&self) -> std::io::Result<()> {
+        std::fs::File::sync_all(self)
+    }
+}
+
+fn write_and_sync_runtime_config(
+    writer: &mut impl RuntimeConfigFile,
+    contents: &[u8],
+    path: &Path,
+) -> Result<()> {
+    write_runtime_config(writer, contents, path)?;
+    sync_runtime_config(path, writer.sync_all())
 }
 
 fn sync_runtime_config(path: &Path, result: std::io::Result<()>) -> Result<()> {
@@ -1701,8 +1719,15 @@ enable_swagger = true
             }
         }
 
-        let error = write_runtime_config(&mut FailedWriter, b"config", Path::new("runtime.toml"))
-            .expect_err("failed writes should be reported");
+        impl RuntimeConfigFile for FailedWriter {
+            fn sync_all(&self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let error =
+            write_and_sync_runtime_config(&mut FailedWriter, b"config", Path::new("runtime.toml"))
+                .expect_err("failed writes should be reported");
 
         assert!(matches!(error, TlsError::FileSystemError { .. }));
         assert!(error.to_string().contains("runtime.toml"));
