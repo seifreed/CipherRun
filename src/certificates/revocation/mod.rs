@@ -514,13 +514,16 @@ mod tests {
 
     struct TestRevocationMethodChecks {
         ocsp_result: Option<RevocationStatus>,
-        crl_result: RevocationStatus,
+        crl_result: Option<RevocationStatus>,
         ocsp_calls: std::sync::atomic::AtomicUsize,
         crl_calls: std::sync::atomic::AtomicUsize,
     }
 
     impl TestRevocationMethodChecks {
-        fn new(ocsp_result: Option<RevocationStatus>, crl_result: RevocationStatus) -> Self {
+        fn new(
+            ocsp_result: Option<RevocationStatus>,
+            crl_result: Option<RevocationStatus>,
+        ) -> Self {
             Self {
                 ocsp_result,
                 crl_result,
@@ -552,7 +555,8 @@ mod tests {
         ) -> Result<RevocationStatus> {
             self.crl_calls
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Ok(self.crl_result)
+            self.crl_result
+                .ok_or_else(|| crate::error::TlsError::Other("fixture CRL failure".to_string()))
         }
     }
 
@@ -562,7 +566,7 @@ mod tests {
         let cert = certificate_with_revocation_endpoints();
         let methods = TestRevocationMethodChecks::new(
             Some(RevocationStatus::Good),
-            RevocationStatus::Revoked,
+            Some(RevocationStatus::Revoked),
         );
 
         let result = checker
@@ -586,7 +590,7 @@ mod tests {
     async fn successful_crl_result_is_returned_after_ocsp_failure() {
         let checker = RevocationChecker::new(true);
         let cert = certificate_with_revocation_endpoints();
-        let methods = TestRevocationMethodChecks::new(None, RevocationStatus::Revoked);
+        let methods = TestRevocationMethodChecks::new(None, Some(RevocationStatus::Revoked));
 
         let result = checker
             .check_revocation_status_with(&cert, None, &methods)
@@ -595,6 +599,31 @@ mod tests {
 
         assert_eq!(result.status, RevocationStatus::Revoked);
         assert_eq!(result.method, RevocationMethod::CRL);
+        assert_eq!(
+            methods.ocsp_calls.load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+        assert_eq!(
+            methods.crl_calls.load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_ocsp_and_crl_return_error_after_both_attempts() {
+        let checker = RevocationChecker::new(true);
+        let cert = certificate_with_revocation_endpoints();
+        let methods = TestRevocationMethodChecks::new(None, None);
+
+        let result = checker
+            .check_revocation_status_with(&cert, None, &methods)
+            .await
+            .expect("method failures should produce a diagnostic result");
+
+        assert_eq!(result.status, RevocationStatus::Error);
+        assert_eq!(result.method, RevocationMethod::None);
+        assert!(result.details.contains("OCSP"));
+        assert!(result.details.contains("CRL"));
         assert_eq!(
             methods.ocsp_calls.load(std::sync::atomic::Ordering::SeqCst),
             1
