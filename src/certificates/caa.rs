@@ -321,11 +321,12 @@ mod tests {
                 Err(TlsError::IoError { .. })
             ));
         } else {
-            let records = checker
-                .query_caa_records()
+            let result = checker
+                .check()
                 .expect("temporary dig command should return a valid CAA record");
-            assert_eq!(records.len(), 1);
-            assert_eq!(records[0].value, "letsencrypt.org");
+            assert!(result.compliant);
+            assert_eq!(result.records.len(), 1);
+            assert_eq!(result.records[0].value, "letsencrypt.org");
         }
     }
 

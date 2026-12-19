@@ -798,12 +798,17 @@ mod tests {
 
     #[test]
     fn read_http_response_keeps_partial_data_when_later_read_times_out() {
-        let (mut client, server) = openssl_pair(|mut server| {
+        let (response_sent, response_ready) = std::sync::mpsc::channel();
+        let (mut client, server) = openssl_pair(move |mut server| {
             use std::io::Write;
             server.write_all(b"HTTP/1.1 200 OK\r\n").unwrap();
             server.flush().unwrap();
+            response_sent.send(()).unwrap();
             std::thread::sleep(std::time::Duration::from_millis(100));
         });
+        response_ready
+            .recv()
+            .expect("server should send response bytes before client timeout starts");
         client
             .get_mut()
             .set_read_timeout(Some(std::time::Duration::from_millis(20)))
