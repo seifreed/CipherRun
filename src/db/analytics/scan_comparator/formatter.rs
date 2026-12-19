@@ -645,5 +645,52 @@ mod tests {
         assert!(!output.contains("Preferred:"));
         assert!(!output.contains("Old Certificate:"));
         assert!(!output.contains("New Certificate:"));
+
+        comparison.rating_diff.overall_changed = false;
+        assert!(
+            ScanComparator::format_terminal(&comparison)
+                .expect("component rating changes should format")
+                .contains("RATING CHANGES")
+        );
+
+        comparison.protocol_diff.added.clear();
+        assert!(
+            ScanComparator::format_terminal(&comparison)
+                .expect("removed protocol changes should format")
+                .contains("PROTOCOL CHANGES")
+        );
+        comparison.protocol_diff.removed.clear();
+        comparison.protocol_diff.preferred_change = Some((None, Some("TLS 1.3".to_string())));
+        assert!(
+            ScanComparator::format_terminal(&comparison)
+                .expect("preferred protocol changes should format")
+                .contains("Preferred:")
+        );
+
+        comparison.cipher_diff.added.clear();
+        assert!(
+            ScanComparator::format_terminal(&comparison)
+                .expect("removed cipher changes should format")
+                .contains("CIPHER SUITE CHANGES")
+        );
+        comparison.cipher_diff.removed.clear();
+        assert!(
+            ScanComparator::format_terminal(&comparison)
+                .expect("changed cipher details should format")
+                .contains("Changed (")
+        );
+
+        comparison.vulnerability_diff.new.clear();
+        assert!(
+            ScanComparator::format_terminal(&comparison)
+                .expect("resolved vulnerabilities should format")
+                .contains("VULNERABILITY CHANGES")
+        );
+        comparison.vulnerability_diff.resolved.clear();
+        assert!(
+            ScanComparator::format_terminal(&comparison)
+                .expect("changed vulnerabilities should format")
+                .contains("VULNERABILITY CHANGES")
+        );
     }
 }
