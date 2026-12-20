@@ -48,7 +48,11 @@ impl ScanRequest {
     }
 
     pub fn should_run_http_headers_phase(&self) -> bool {
-        self.scan.prefs.headers || self.http.assume_http || self.baseline_scan_requested()
+        // STARTTLS services (SMTP, IMAP, XMPP, ...) do not speak HTTP, so the
+        // baseline must not send them an HTTPS request that can only fail.
+        self.scan.prefs.headers
+            || self.http.assume_http
+            || (self.baseline_scan_requested() && !self.has_starttls_negotiation_request())
     }
 
     pub fn should_run_client_simulation_phase(&self) -> bool {
@@ -154,6 +158,21 @@ impl ScanRequest {
 #[cfg(test)]
 mod tests {
     use super::ScanRequest;
+
+    #[test]
+    fn baseline_skips_http_headers_for_starttls_services() {
+        let mut args = ScanRequest::default();
+        args.scan.scope.all = true;
+        assert!(args.should_run_http_headers_phase());
+
+        args.starttls.smtp = true;
+        assert!(args.baseline_scan_requested());
+        assert!(!args.should_run_http_headers_phase());
+
+        // An explicit request still runs it.
+        args.scan.prefs.headers = true;
+        assert!(args.should_run_http_headers_phase());
+    }
 
     #[test]
     fn test_pqc_readiness_pulls_in_required_phases() {
