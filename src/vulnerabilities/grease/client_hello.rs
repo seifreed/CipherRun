@@ -189,8 +189,9 @@ impl GreaseTester {
     pub(super) fn build_client_hello_combined_grease(&self) -> crate::Result<Vec<u8>> {
         let mut builder = ClientHelloBuilder::new(Protocol::TLS12);
 
-        // Add ciphers with GREASE interleaved
-        let valid_ciphers = [0xc02f, 0xc030, 0x009e];
+        // Add ciphers with GREASE interleaved. ECDSA and RSA suites are both
+        // offered, matching the single-category GREASE probes.
+        let valid_ciphers = [0xc02b, 0xc02f, 0xc02c, 0xc030, 0x009e];
         for (cipher, grease_cipher) in valid_ciphers.iter().zip(GREASE_CIPHER_SUITES) {
             builder.add_cipher(*cipher);
             builder.add_cipher(*grease_cipher);
@@ -203,11 +204,9 @@ impl GreaseTester {
         groups.extend(GREASE_SUPPORTED_GROUPS.iter().take(2).copied());
         builder.add_supported_groups(&groups)?;
 
-        builder.add_signature_algorithms(&[(0x04, 0x03), (0x05, 0x03), (0x06, 0x03)])?;
-        builder.add_ec_point_formats();
-        builder.add_renegotiation_info();
-        builder.add_extended_master_secret();
-        builder.add_session_ticket();
+        // ECDSA-only signature algorithms made RSA-certificate servers answer
+        // handshake_failure, which was misreported as GREASE intolerance.
+        Self::add_common_tls12_extensions(&mut builder)?;
 
         // Add GREASE extensions
         for grease_ext in GREASE_EXTENSIONS.iter().take(3) {

@@ -389,6 +389,10 @@ replay: each resumed probe uses a distinct single-use ticket, so servers with
 RFC 8446 anti-replay (for example OpenSSL's default) accept both probes yet reject
 a reused ticket. The reported `max_early_data_size` is read from the server's
 session ticket instead of a fixed 16384-byte estimate.
+Heartbleed, CRIME, renegotiation, TLS_FALLBACK_SCSV and combined-GREASE probes
+offer AEAD and ECDSA suites plus supported_groups/signature_algorithms, so
+ECDSA-only or GCM-only TLS 1.2 servers (for example github.com and
+microsoft.com) receive a conclusive verdict instead of an inconclusive one.
 Padding Oracle 2016 checks report an inconclusive finding when the closed target
 cannot accept TCP connections.
 The TLS 1.2 protocol probe is also exercised against a local server with

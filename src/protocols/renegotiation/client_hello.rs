@@ -4,6 +4,7 @@ use crate::constants::{
     CONTENT_TYPE_HANDSHAKE, EXTENSION_RENEGOTIATION_INFO, HANDSHAKE_TYPE_CLIENT_HELLO,
     VERSION_TLS_1_2,
 };
+use crate::protocols::handshake::{BROAD_PROBE_CIPHERS, RAW_PROBE_COMPATIBILITY_EXTENSIONS};
 
 pub(super) fn with_renegotiation_info() -> Vec<u8> {
     build(true)
@@ -36,19 +37,27 @@ fn build(include_renegotiation_info: bool) -> Vec<u8> {
     }
 
     hello.push(0x00); // empty session ID
-    hello.extend_from_slice(&[0x00, 0x04, 0xc0, 0x2f, 0x00, 0x9c]);
+    // RFC 5746 signalling does not depend on the negotiated suite. Offering
+    // only ECDHE-RSA/RSA AES128-GCM without supported_groups or
+    // signature_algorithms made ECDSA-only and ECDHE-only servers answer with
+    // an alert, so the probe never saw a ServerHello. Offer AEAD and CBC suites
+    // with both authentication types plus the extensions those servers need.
+    hello.extend_from_slice(&(BROAD_PROBE_CIPHERS.len() as u16 * 2).to_be_bytes());
+    for suite in BROAD_PROBE_CIPHERS {
+        hello.extend_from_slice(&suite.to_be_bytes());
+    }
     hello.extend_from_slice(&[0x01, 0x00]); // null compression
 
+    let ext_pos = hello.len();
+    hello.extend_from_slice(&[0x00, 0x00]);
+    hello.extend_from_slice(RAW_PROBE_COMPATIBILITY_EXTENSIONS);
     if include_renegotiation_info {
-        let ext_pos = hello.len();
-        hello.extend_from_slice(&[0x00, 0x00]);
         hello.extend_from_slice(&EXTENSION_RENEGOTIATION_INFO.to_be_bytes());
         hello.extend_from_slice(&[0x00, 0x01, 0x00]);
-
-        let ext_len = hello.len() - ext_pos - 2;
-        // This fixed extension is five bytes, so its u16 length cannot overflow.
-        hello[ext_pos..ext_pos + 2].copy_from_slice(&(ext_len as u16).to_be_bytes());
     }
+    let ext_len = hello.len() - ext_pos - 2;
+    // The extension block is a fixed template well below the u16 limit.
+    hello[ext_pos..ext_pos + 2].copy_from_slice(&(ext_len as u16).to_be_bytes());
 
     let hs_len = hello.len() - hs_len_pos - 3;
     // The template is fixed-size and well below TLS's 24-bit handshake limit.
@@ -77,10 +86,30 @@ mod tests {
 
         assert_eq!(rec_len, hello.len() - 5);
         assert_eq!(hs_len, hello.len() - 9);
+        let extensions_offset = 44 + 2 + BROAD_PROBE_CIPHERS.len() * 2 + 2;
         assert_eq!(
-            bytes::read_u16_at(&hello, 52, "ClientHello extensions length").unwrap(),
-            5
+            usize::from(
+                bytes::read_u16_at(&hello, extensions_offset, "ClientHello extensions length")
+                    .unwrap()
+            ),
+            RAW_PROBE_COMPATIBILITY_EXTENSIONS.len() + 5
         );
+        assert_eq!(
+            hello.len(),
+            extensions_offset + 2 + RAW_PROBE_COMPATIBILITY_EXTENSIONS.len() + 5
+        );
+    }
+
+    #[test]
+    fn probes_reach_ecdsa_and_ecdhe_only_servers() {
+        for hello in [with_renegotiation_info(), without_renegotiation_info()] {
+            let ciphers = crate::vulnerabilities::test_support::offered_cipher_suites(&hello);
+            assert!(ciphers.contains(&0xc02b), "ECDHE-ECDSA suite missing");
+            let extensions = crate::vulnerabilities::test_support::offered_extension_types(&hello);
+            for extension in [0x000a, 0x000b, 0x000d] {
+                assert!(extensions.contains(&extension), "missing {extension:#06x}");
+            }
+        }
     }
 
     #[test]

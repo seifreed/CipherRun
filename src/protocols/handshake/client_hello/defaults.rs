@@ -32,7 +32,34 @@ const LEGACY_SIGNATURE_ALGORITHMS: &[(u8, u8)] = &[
     (0x06, 0x01),
 ];
 
+/// Suites for probes whose verdict does not depend on the negotiated suite.
+/// AEAD suites (ECDSA and RSA authentication) come first so TLS 1.2 servers
+/// that disable CBC or static RSA still return a ServerHello; CBC and static
+/// RSA suites cover TLS 1.0/1.1 and legacy servers.
+pub(crate) const BROAD_PROBE_CIPHERS: &[u16] = &[
+    0xc02b, 0xc02f, 0xc02c, 0xc030, 0xcca9, 0xcca8, 0x009e, 0x009f, 0x009c, 0x009d, 0xc009, 0xc013,
+    0xc00a, 0xc014, 0x0033, 0x0039, 0x002f, 0x0035, 0x000a,
+];
+
+/// Extensions that ECDHE-only and ECDSA-only TLS 1.2 servers need before they
+/// answer a hand-assembled ClientHello with a ServerHello: supported_groups
+/// (x25519, secp256r1, secp384r1), ec_point_formats (uncompressed) and
+/// signature_algorithms (ECDSA, RSA-PSS and RSA PKCS#1 with SHA-2).
+pub(crate) const RAW_PROBE_COMPATIBILITY_EXTENSIONS: &[u8] = &[
+    0x00, 0x0a, 0x00, 0x08, 0x00, 0x06, 0x00, 0x1d, 0x00, 0x17, 0x00, 0x18, //
+    0x00, 0x0b, 0x00, 0x02, 0x01, 0x00, //
+    0x00, 0x0d, 0x00, 0x0e, 0x00, 0x0c, 0x04, 0x03, 0x05, 0x03, 0x08, 0x04, 0x08, 0x05, 0x04, 0x01,
+    0x05, 0x01,
+];
+
 impl ClientHelloBuilder {
+    /// Offer a broad suite list so the probe reaches ServerHello on modern
+    /// (AEAD-only, ECDSA-only) and legacy (CBC, static RSA) servers alike.
+    pub fn for_broad_compatibility(&mut self) -> &mut Self {
+        self.add_ciphers(BROAD_PROBE_CIPHERS);
+        self
+    }
+
     pub fn for_vulnerability_testing(&mut self) -> &mut Self {
         self.add_ciphers(&[0xc02f, 0xc030, 0x009e, 0x009c, 0x002f, 0x0035]);
         self

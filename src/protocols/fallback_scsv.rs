@@ -237,6 +237,24 @@ mod tests {
     }
 
     #[test]
+    fn test_client_hello_reaches_ecdsa_and_ecdhe_only_servers() {
+        for include_scsv in [true, false] {
+            let hello = example_client_hello(include_scsv);
+            let ciphers = crate::vulnerabilities::test_support::offered_cipher_suites(&hello);
+            assert!(ciphers.contains(&0xc02b), "ECDHE-ECDSA suite missing");
+            assert!(
+                ciphers.contains(&0xc013),
+                "CBC suite for TLS 1.0/1.1 missing"
+            );
+            assert_eq!(ciphers.contains(&0x5600), include_scsv);
+            let extensions = crate::vulnerabilities::test_support::offered_extension_types(&hello);
+            for extension in [0x0000, 0x000a, 0x000b, 0x000d] {
+                assert!(extensions.contains(&extension), "missing {extension:#06x}");
+            }
+        }
+    }
+
+    #[test]
     fn test_client_hello_encodes_explicit_sni() {
         let target = example_com_target();
         let hostname = "scan.example.test";
@@ -470,7 +488,7 @@ mod tests {
             .build_client_hello_with_scsv(VERSION_TLS_1_2, true)
             .expect("ClientHello should build");
 
-        let cipher_count = 3usize;
+        let cipher_count = crate::protocols::handshake::BROAD_PROBE_CIPHERS.len() + 1;
         let ext_len_pos = 5 + 1 + 3 + 2 + 32 + 1 + 2 + cipher_count * 2 + 1 + 1;
 
         // Bounds check before accessing hello array

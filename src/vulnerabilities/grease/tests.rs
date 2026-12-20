@@ -231,6 +231,25 @@ fn test_build_client_hello_combined_grease() {
     assert_tls_client_hello(&hello);
 }
 
+#[test]
+fn combined_grease_offers_rsa_signatures_and_ecdsa_suites() {
+    let hello = loopback_tester()
+        .build_client_hello_combined_grease()
+        .expect("combined GREASE ClientHello should build");
+
+    // RSA-certificate servers need an RSA signature scheme; with ECDSA-only
+    // schemes they answer handshake_failure, misread as GREASE intolerance.
+    let (_, sigalgs) = crate::vulnerabilities::test_support::offered_extensions(&hello)
+        .into_iter()
+        .find(|(extension_type, _)| *extension_type == 0x000d)
+        .expect("signature_algorithms extension should be present");
+    let schemes = &sigalgs[2..];
+    assert!(schemes.chunks(2).any(|scheme| scheme == [0x08, 0x04]));
+
+    let ciphers = crate::vulnerabilities::test_support::offered_cipher_suites(&hello);
+    assert!(ciphers.contains(&0xc02b));
+}
+
 async fn spawn_self_signed_tls_server(max_accepts: usize) -> std::net::SocketAddr {
     let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
     let cert_der = cert.cert.der().clone();

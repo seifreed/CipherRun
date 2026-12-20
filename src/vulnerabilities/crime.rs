@@ -61,6 +61,10 @@ impl<'a> CrimeTester<'a> {
         crate::utils::target_addrs::socket_addrs_for_probe(self.target, self.test_all_ips)
     }
 
+    fn sni(&self) -> Option<String> {
+        crate::utils::network::sni_hostname_for_target(&self.target.hostname, None)
+    }
+
     /// Connect, upgrading via STARTTLS first for plaintext-first services.
     async fn starttls_connect(
         &self,
@@ -122,7 +126,7 @@ impl<'a> CrimeTester<'a> {
         };
 
         // Send ClientHello with compression method DEFLATE (0x01)
-        let client_hello = client_hello::with_compression()?;
+        let client_hello = client_hello::with_compression(self.sni().as_deref())?;
         stream.write_all(&client_hello).await?;
 
         // Read the full ServerHello record so a fragmented response is not
@@ -168,7 +172,7 @@ impl<'a> CrimeTester<'a> {
         };
 
         // Send ClientHello with NPN extension advertising SPDY support
-        let client_hello = client_hello::with_npn()?;
+        let client_hello = client_hello::with_npn(self.sni().as_deref())?;
         stream.write_all(&client_hello).await?;
 
         // Read the full ServerHello record so a fragmented response is not
@@ -348,7 +352,7 @@ mod tests {
 
     #[test]
     fn test_client_hello_with_npn() {
-        let hello = client_hello::with_npn().expect("ClientHello should build");
+        let hello = client_hello::with_npn(None).expect("ClientHello should build");
 
         assert!(hello.len() > 50);
         assert_eq!(hello.first(), Some(&0x16)); // Handshake
@@ -502,7 +506,7 @@ mod tests {
 
     #[test]
     fn test_client_hello_with_compression() {
-        let hello = client_hello::with_compression().expect("ClientHello should build");
+        let hello = client_hello::with_compression(None).expect("ClientHello should build");
 
         assert!(hello.len() > 50);
         assert_eq!(hello.first(), Some(&0x16)); // Handshake

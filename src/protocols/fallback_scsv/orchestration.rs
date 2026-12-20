@@ -244,7 +244,10 @@ mod tests {
             .build_client_hello_with_scsv(Protocol::TLS12.as_hex(), true)
             .unwrap();
 
-        assert!(hello.ends_with(&[0, 0]));
+        assert!(
+            !crate::vulnerabilities::test_support::offered_extension_types(&hello)
+                .contains(&0x0000)
+        );
     }
 
     #[tokio::test]

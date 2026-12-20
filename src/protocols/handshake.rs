@@ -6,4 +6,5 @@ mod client_hello;
 mod server_hello;
 
 pub use client_hello::ClientHelloBuilder;
+pub(crate) use client_hello::{BROAD_PROBE_CIPHERS, RAW_PROBE_COMPATIBILITY_EXTENSIONS};
 pub use server_hello::{ServerHello, ServerHelloParser};

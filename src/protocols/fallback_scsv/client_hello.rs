@@ -1,6 +1,7 @@
 use super::FallbackScsvTester;
 use crate::Result;
 use crate::constants::{COMPRESSION_NULL, CONTENT_TYPE_HANDSHAKE, HANDSHAKE_TYPE_CLIENT_HELLO};
+use crate::protocols::handshake::{BROAD_PROBE_CIPHERS, RAW_PROBE_COMPATIBILITY_EXTENSIONS};
 use crate::utils::parse_length;
 
 impl FallbackScsvTester<'_> {
@@ -30,9 +31,16 @@ impl FallbackScsvTester<'_> {
 
         hello.push(0x00);
 
-        let cipher_count: u16 = if include_scsv { 3 } else { 2 };
-        hello.extend_from_slice(&(cipher_count * 2).to_be_bytes());
-        hello.extend_from_slice(&[0xc0, 0x2f, 0x00, 0x9c]);
+        // The SCSV verdict does not depend on the negotiated suite. Offering
+        // only ECDHE-RSA/RSA AES128-GCM without supported_groups or
+        // signature_algorithms made ECDSA-only and ECDHE-only servers reject
+        // the baseline hello, leaving the check inconclusive; offer AEAD and
+        // CBC suites with both authentication types plus those extensions.
+        let cipher_count = BROAD_PROBE_CIPHERS.len() + usize::from(include_scsv);
+        hello.extend_from_slice(&((cipher_count * 2) as u16).to_be_bytes());
+        for suite in BROAD_PROBE_CIPHERS {
+            hello.extend_from_slice(&suite.to_be_bytes());
+        }
 
         if include_scsv {
             hello.extend_from_slice(&[0x56, 0x00]);
@@ -60,6 +68,8 @@ impl FallbackScsvTester<'_> {
             hello.extend_from_slice(&hostname_len.to_be_bytes());
             hello.extend_from_slice(hostname.as_bytes());
         }
+
+        hello.extend_from_slice(RAW_PROBE_COMPATIBILITY_EXTENSIONS);
 
         let ext_len = hello.len() - ext_start_pos - 2;
         hello[ext_start_pos..ext_start_pos + 2]

@@ -53,3 +53,49 @@ pub(crate) fn write_u24_at(data: &mut [u8], offset: usize, value: usize) {
             (value & 0xff) as u8,
         ]);
 }
+
+/// Cipher suites offered by a serialized single-record ClientHello.
+pub(crate) fn offered_cipher_suites(hello: &[u8]) -> Vec<u16> {
+    // record header (5) + handshake header (4) + version (2) + random (32)
+    let session_id_len = usize::from(hello[43]);
+    let start = 44 + session_id_len;
+    let len = usize::from(u16::from_be_bytes([hello[start], hello[start + 1]]));
+    (start + 2..start + 2 + len)
+        .step_by(2)
+        .map(|offset| u16::from_be_bytes([hello[offset], hello[offset + 1]]))
+        .collect()
+}
+
+/// Extension types carried by a serialized single-record ClientHello.
+pub(crate) fn offered_extension_types(hello: &[u8]) -> Vec<u16> {
+    offered_extensions(hello)
+        .into_iter()
+        .map(|(extension_type, _)| extension_type)
+        .collect()
+}
+
+/// Extensions (type and body) carried by a serialized single-record ClientHello.
+pub(crate) fn offered_extensions(hello: &[u8]) -> Vec<(u16, Vec<u8>)> {
+    let session_id_len = usize::from(hello[43]);
+    let cipher_start = 44 + session_id_len;
+    let cipher_len = usize::from(u16::from_be_bytes([
+        hello[cipher_start],
+        hello[cipher_start + 1],
+    ]));
+    let compression_start = cipher_start + 2 + cipher_len;
+    let mut offset = compression_start + 1 + usize::from(hello[compression_start]);
+    if offset + 2 > hello.len() {
+        return Vec::new();
+    }
+    let extensions_end =
+        offset + 2 + usize::from(u16::from_be_bytes([hello[offset], hello[offset + 1]]));
+    offset += 2;
+    let mut extensions = Vec::new();
+    while offset + 4 <= extensions_end {
+        let extension_type = u16::from_be_bytes([hello[offset], hello[offset + 1]]);
+        let len = usize::from(u16::from_be_bytes([hello[offset + 2], hello[offset + 3]]));
+        extensions.push((extension_type, hello[offset + 4..offset + 4 + len].to_vec()));
+        offset += 4 + len;
+    }
+    extensions
+}
