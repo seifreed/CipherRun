@@ -20,11 +20,15 @@ pub(super) async fn read_complete_sslv2_record<R: AsyncRead + Unpin>(
         let bytes_read = match read_result {
             Ok(Ok(0)) => break,
             Ok(Ok(n)) => n,
-            Ok(Err(err)) if total == 0 && is_empty_read_timeout(err.kind()) => return Ok(0),
+            // An idle peer is reported as TimedOut so callers can tell it
+            // apart from a clean close (Ok(0)), which is an SSLv2 refusal.
+            Ok(Err(err)) if total == 0 && is_empty_read_timeout(err.kind()) => {
+                return Err(ErrorKind::TimedOut.into());
+            }
             Ok(Err(err)) if total > 0 && is_partial_read_end(err.kind()) => break,
             Ok(Err(err)) => return Err(err),
             Err(_) if total > 0 => break,
-            Err(_) => return Ok(0),
+            Err(_) => return Err(ErrorKind::TimedOut.into()),
         };
 
         total += bytes_read;
@@ -257,8 +261,9 @@ mod tests {
             assert_eq!(
                 read_complete_sslv2_record(&mut reader, &mut buffer)
                     .await
-                    .unwrap(),
-                0
+                    .unwrap_err()
+                    .kind(),
+                ErrorKind::TimedOut
             );
         }
 
@@ -346,7 +351,7 @@ mod tests {
 
     #[tokio::test]
     async fn empty_and_partial_reads_stop_after_the_read_timeout() {
-        for (response, expected) in [(&[][..], 0), (&[0x80][..], 1)] {
+        for (response, expected) in [(&[][..], None), (&[0x80][..], Some(1))] {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
             let (accepted_tx, accepted_rx) = tokio::sync::oneshot::channel();
@@ -367,10 +372,11 @@ mod tests {
             accepted_rx
                 .await
                 .expect("test server should accept the probe connection");
-            let read = read_complete_sslv2_record(&mut stream, &mut [0; 8])
-                .await
-                .unwrap();
-            assert_eq!(read, expected);
+            let read = read_complete_sslv2_record(&mut stream, &mut [0; 8]).await;
+            match expected {
+                Some(expected) => assert_eq!(read.unwrap(), expected),
+                None => assert_eq!(read.unwrap_err().kind(), ErrorKind::TimedOut),
+            }
             close_tx
                 .send(())
                 .expect("test server should still be waiting for the close signal");
@@ -379,14 +385,14 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn idle_read_timeout_returns_zero_without_waiting_for_real_time() {
+    async fn idle_read_timeout_is_reported_without_waiting_for_real_time() {
         let read = tokio::spawn(async {
             read_complete_sslv2_record(&mut PendingReader, &mut [0; 8]).await
         });
 
         tokio::time::advance(Duration::from_secs(3)).await;
 
-        assert_eq!(read.await.unwrap().unwrap(), 0);
+        assert_eq!(read.await.unwrap().unwrap_err().kind(), ErrorKind::TimedOut);
     }
 
     #[tokio::test(start_paused = true)]
@@ -415,8 +421,9 @@ mod tests {
             assert_eq!(
                 read_complete_sslv2_record(&mut empty_timeout, &mut [0; 8])
                     .await
-                    .unwrap(),
-                0,
+                    .unwrap_err()
+                    .kind(),
+                ErrorKind::TimedOut,
                 "an empty {kind:?} read should be treated as a timeout"
             );
         }

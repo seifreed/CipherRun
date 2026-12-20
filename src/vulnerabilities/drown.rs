@@ -199,12 +199,23 @@ impl DrownTester {
                 let response = &buffer[..n];
                 sslv2::analyze_response(response)
             }
-            Ok(Ok(_)) => {
-                // Zero bytes - connection closed
-                Ok(Sslv2Status::Inconclusive)
+            // A clean close or a reset right after the SSLv2 CLIENT-HELLO is a
+            // refusal: an SSLv2 server would answer with SERVER-HELLO. This
+            // matches the protocol phase's SSLv2 probe, which reports the same
+            // outcome as "not supported" (badssl.com and nginx reset).
+            Ok(Ok(_)) => Ok(Sslv2Status::NotSupported),
+            Ok(Err(error))
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::ConnectionReset
+                        | std::io::ErrorKind::ConnectionAborted
+                        | std::io::ErrorKind::BrokenPipe
+                ) =>
+            {
+                Ok(Sslv2Status::NotSupported)
             }
             Ok(Err(_)) | Err(_) => {
-                // Read error or timeout
+                // Other read errors or timeout
                 Ok(Sslv2Status::Inconclusive)
             }
         }
@@ -417,19 +428,41 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_sslv2_short_responses_are_inconclusive() {
-        for (case, response) in [("one byte", Some(vec![0x80])), ("zero byte", None)] {
-            let (port, server) = match response {
-                Some(response) => spawn_sslv2_response_server(response).await,
-                None => {
-                    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
-                    let port = listener.local_addr().expect("local addr").port();
-                    let server = tokio::spawn(async move {
-                        let (_socket, _) = listener.accept().await.expect("accept");
-                    });
-                    (port, server)
+    async fn test_sslv2_closed_or_reset_connection_is_not_supported() {
+        for reset in [false, true] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+            let port = listener.local_addr().expect("local addr").port();
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.expect("accept");
+                let mut buf = [0u8; 128];
+                let _ = socket.read(&mut buf).await.expect("read client hello");
+                if reset {
+                    // SO_LINGER 0 turns the close into a TCP RST.
+                    socket2::SockRef::from(&socket)
+                        .set_linger(Some(Duration::ZERO))
+                        .expect("linger");
                 }
-            };
+            });
+
+            let result = DrownTester::new(localhost_target(port))
+                .test()
+                .await
+                .unwrap();
+            server.await.expect("server task");
+
+            assert!(!result.vulnerable, "reset={reset}: {result:?}");
+            assert_eq!(
+                result.sslv2_status,
+                Some(Sslv2Status::NotSupported),
+                "reset={reset}: {result:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_sslv2_short_responses_are_inconclusive() {
+        for (case, response) in [("one byte", Some(vec![0x80]))] {
+            let (port, server) = spawn_sslv2_response_server(response.expect("response")).await;
 
             let result = DrownTester::new(localhost_target(port))
                 .test()
