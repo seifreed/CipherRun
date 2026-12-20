@@ -79,7 +79,22 @@ impl CipherRunSchema {
                             "properties": {
                                 "supported_ciphers": {
                                     "type": "array",
-                                    "items": { "type": "string" }
+                                    "items": {
+                                        "type": "object",
+                                        "required": ["hexcode", "openssl_name", "iana_name", "bits"],
+                                        "properties": {
+                                            "hexcode": { "type": "string" },
+                                            "openssl_name": { "type": "string" },
+                                            "iana_name": { "type": "string" },
+                                            "protocol": { "type": "string" },
+                                            "key_exchange": { "type": "string" },
+                                            "authentication": { "type": "string" },
+                                            "encryption": { "type": "string" },
+                                            "mac": { "type": "string" },
+                                            "bits": { "type": "integer", "minimum": 0 },
+                                            "export": { "type": "boolean" }
+                                        }
+                                    }
                                 },
                                 "counts": {
                                     "type": "object",
@@ -611,6 +626,41 @@ mod tests {
             .expect("rating grade enum should be present");
         assert!(grade_values.iter().any(|v| v == "Unverified"));
         assert!(!grade_values.iter().any(|v| v == "B+"));
+    }
+
+    #[test]
+    fn test_supported_cipher_schema_matches_serialized_cipher_suites() {
+        let schema = CipherRunSchema::get_schema();
+        let items = schema
+            .pointer(
+                "/properties/ciphers/patternProperties/^.*$/properties/supported_ciphers/items",
+            )
+            .expect("supported cipher item schema should be present");
+        let cipher = serde_json::to_value(crate::ciphers::CipherSuite {
+            hexcode: "c02f".to_string(),
+            openssl_name: "ECDHE-RSA-AES128-GCM-SHA256".to_string(),
+            iana_name: "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256".to_string(),
+            protocol: "TLSv1.2".to_string(),
+            key_exchange: "ECDH".to_string(),
+            authentication: "RSA".to_string(),
+            encryption: "AESGCM(128)".to_string(),
+            mac: "AEAD".to_string(),
+            bits: 128,
+            export: false,
+        })
+        .unwrap();
+
+        assert_eq!(items["type"], "object");
+        let properties = items["properties"].as_object().unwrap();
+        for (field, value) in cipher.as_object().unwrap() {
+            let expected = match value {
+                Value::String(_) => "string",
+                Value::Bool(_) => "boolean",
+                Value::Number(_) => "integer",
+                other => panic!("unexpected cipher field type: {other:?}"),
+            };
+            assert_eq!(properties[field]["type"], expected, "{field}");
+        }
     }
 
     #[test]

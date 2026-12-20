@@ -20,6 +20,10 @@ The current JSON output contract is schema `1.1`:
 ### 1.1
 
 - Added stable `finding_id` values.
+- Corrected `ciphers.*.supported_ciphers` items to the cipher-suite objects
+  CipherRun has always emitted (`hexcode`, `openssl_name`, `iana_name`,
+  `bits`, ...); the schema previously declared them as strings, so real scan
+  output with any cipher failed validation.
 - Added explicit status, detection method, and confidence enums.
 - Added structured evidence, limitations, references, remediation, and probe safety metadata.
 

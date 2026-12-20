@@ -421,7 +421,46 @@
             },
             "supported_ciphers": {
               "items": {
-                "type": "string"
+                "properties": {
+                  "authentication": {
+                    "type": "string"
+                  },
+                  "bits": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "encryption": {
+                    "type": "string"
+                  },
+                  "export": {
+                    "type": "boolean"
+                  },
+                  "hexcode": {
+                    "type": "string"
+                  },
+                  "iana_name": {
+                    "type": "string"
+                  },
+                  "key_exchange": {
+                    "type": "string"
+                  },
+                  "mac": {
+                    "type": "string"
+                  },
+                  "openssl_name": {
+                    "type": "string"
+                  },
+                  "protocol": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "hexcode",
+                  "openssl_name",
+                  "iana_name",
+                  "bits"
+                ],
+                "type": "object"
               },
               "type": "array"
             }
