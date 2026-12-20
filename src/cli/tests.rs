@@ -35,7 +35,7 @@ fn test_policy_forces_full_scan_and_vulnerability_phase() {
 
 #[test]
 fn test_starttls_protocol_enables_protocol_phase() {
-    let args = Args {
+    let mut args = Args {
         target: Some("mail.example.com".to_string()),
         starttls: crate::cli::StarttlsArgs {
             protocol: Some("smtp".to_string()),
@@ -43,14 +43,27 @@ fn test_starttls_protocol_enables_protocol_phase() {
         },
         ..Default::default()
     };
+    args.scan.all = true;
 
     let request = args.to_scan_request().expect("scan request should build");
 
-    assert!(request.scan.proto.enabled);
+    assert!(request.should_run_protocol_phase());
+    // STARTTLS selects the transport; it is not a protocol-only focus, so the
+    // default baseline (ciphers, certificate, rating, ...) must still run.
+    assert!(request.baseline_scan_requested());
+    assert!(request.should_run_cipher_phase());
+    assert!(request.should_run_certificate_phase());
     assert_eq!(
         request.starttls_protocol(),
         Some(crate::starttls::StarttlsProtocol::SMTP)
     );
+    assert!(request.validate_for_scan().is_ok());
+
+    // With the baseline disabled, STARTTLS alone still yields a protocol scan.
+    args.scan.all = false;
+    let request = args.to_scan_request().expect("scan request should build");
+    assert!(!request.baseline_scan_requested());
+    assert!(request.should_run_protocol_phase());
     assert!(request.validate_for_scan().is_ok());
 }
 

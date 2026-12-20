@@ -465,11 +465,7 @@ impl Args {
                         || self.compliance.policy.is_some(),
                 },
                 proto: crate::application::scan_request::ScanRequestProto {
-                    enabled: self.scan.protocols
-                        || self.scan.quic
-                        || self.scan.ech
-                        || safe_profile
-                        || self.starttls.starttls_protocol().is_some(),
+                    enabled: self.scan.protocols || self.scan.quic || self.scan.ech || safe_profile,
                     ssl2: self.scan.ssl2,
                     ssl3: self.scan.ssl3,
                     tls10: self.scan.tls10,
