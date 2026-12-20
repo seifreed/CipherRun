@@ -35,10 +35,13 @@ const LEGACY_SIGNATURE_ALGORITHMS: &[(u8, u8)] = &[
 /// Suites for probes whose verdict does not depend on the negotiated suite.
 /// AEAD suites (ECDSA and RSA authentication) come first so TLS 1.2 servers
 /// that disable CBC or static RSA still return a ServerHello; CBC and static
-/// RSA suites cover TLS 1.0/1.1 and legacy servers.
+/// RSA suites cover TLS 1.0/1.1 and legacy servers. 3DES, RC4 and NULL suites
+/// come last so RC4-, 3DES- or NULL-only servers (rc4-md5/null.badssl.com)
+/// still answer, e.g. the fallback-SCSV baseline handshake.
 pub(crate) const BROAD_PROBE_CIPHERS: &[u16] = &[
     0xc02b, 0xc02f, 0xc02c, 0xc030, 0xcca9, 0xcca8, 0x009e, 0x009f, 0x009c, 0x009d, 0xc009, 0xc013,
-    0xc00a, 0xc014, 0x0033, 0x0039, 0x002f, 0x0035, 0x000a,
+    0xc00a, 0xc014, 0x0033, 0x0039, 0x002f, 0x0035, 0xc012, 0x0016, 0x000a, 0xc011, 0x0005, 0x0004,
+    0xc010, 0x0002, 0x0001,
 ];
 
 /// Extensions that ECDHE-only and ECDSA-only TLS 1.2 servers need before they
@@ -120,6 +123,15 @@ impl ClientHelloBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn broad_probe_ciphers_reach_rc4_3des_and_null_only_servers() {
+        for suite in [
+            0x000a, 0x0016, 0xc012, 0x0004, 0x0005, 0xc011, 0x0001, 0x0002, 0xc010,
+        ] {
+            assert!(BROAD_PROBE_CIPHERS.contains(&suite), "missing {suite:#06x}");
+        }
+    }
 
     #[test]
     fn tls13_defaults_omit_sni_without_hostname() {
