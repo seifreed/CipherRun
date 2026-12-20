@@ -172,7 +172,12 @@ impl Parser {
                 ),
             });
         }
-        if cert_end != leaf_bytes.len() {
+        // RFC 6962 TimestampedEntry ends with `CtExtensions extensions`
+        // (opaque <0..2^16-1>): a 2-byte length followed by that many bytes,
+        // present on every real log entry (usually empty: 0x0000).
+        let extensions_len =
+            usize::from(read_u16_at(&leaf_bytes, cert_end, "CT extensions length")?);
+        if cert_end + 2 + extensions_len != leaf_bytes.len() {
             return Err(TlsError::ParseError {
                 message: "CT leaf contains trailing bytes after certificate".to_string(),
             });
@@ -352,6 +357,7 @@ mod tests {
 
         append_u24_len(&mut leaf, cert_der.len());
         leaf.extend_from_slice(cert_der);
+        leaf.extend_from_slice(&0u16.to_be_bytes()); // empty CtExtensions
 
         base64::engine::general_purpose::STANDARD.encode(leaf)
     }
@@ -479,6 +485,7 @@ mod tests {
 
         append_u24_len(&mut leaf, tbs_der.len());
         leaf.extend_from_slice(tbs_der);
+        leaf.extend_from_slice(&0u16.to_be_bytes()); // empty CtExtensions
 
         base64::engine::general_purpose::STANDARD.encode(leaf)
     }
@@ -624,10 +631,62 @@ mod tests {
         leaf.extend_from_slice(&0u16.to_be_bytes());
         leaf.extend_from_slice(&[0x00, 0x00, 0x01]); // length 1
         leaf.push(0x30); // declared certificate byte
-        leaf.push(0xff); // trailing byte outside declared certificate
+        leaf.extend_from_slice(&0u16.to_be_bytes()); // empty CtExtensions
+        leaf.push(0xff); // trailing byte outside the declared extensions
         let entry = entry(base64::engine::general_purpose::STANDARD.encode(leaf));
 
         assert_parse_entry_error(&entry, "trailing bytes");
+    }
+
+    #[test]
+    fn test_parse_entry_requires_ct_extensions_field() {
+        let mut leaf = vec![0u8, 0u8];
+        leaf.extend_from_slice(&0u64.to_be_bytes());
+        leaf.extend_from_slice(&0u16.to_be_bytes());
+        leaf.extend_from_slice(&[0x00, 0x00, 0x01]); // length 1
+        leaf.push(0x30); // declared certificate byte, no CtExtensions length
+        let entry = entry(base64::engine::general_purpose::STANDARD.encode(leaf));
+
+        assert_parse_entry_error(&entry, "CT extensions length");
+    }
+
+    #[test]
+    fn test_parse_entry_accepts_x509_leaf_with_ct_extensions() {
+        let rsa = Rsa::generate(2048).unwrap();
+        let pkey = PKey::from_rsa(rsa).unwrap();
+        let mut name = X509NameBuilder::new().unwrap();
+        name.append_entry_by_text("CN", "extensions.example.com")
+            .unwrap();
+        let name = name.build();
+        let mut builder = X509Builder::new().unwrap();
+        builder.set_subject_name(&name).unwrap();
+        builder.set_issuer_name(&name).unwrap();
+        builder.set_pubkey(&pkey).unwrap();
+        builder
+            .set_not_before(&Asn1Time::days_from_now(0).unwrap())
+            .unwrap();
+        builder
+            .set_not_after(&Asn1Time::days_from_now(30).unwrap())
+            .unwrap();
+        builder.sign(&pkey, MessageDigest::sha256()).unwrap();
+        let cert_der = builder.build().to_der().unwrap();
+
+        let mut leaf = vec![0u8, 0u8];
+        leaf.extend_from_slice(&0u64.to_be_bytes());
+        leaf.extend_from_slice(&0u16.to_be_bytes());
+        append_u24_len(&mut leaf, cert_der.len());
+        leaf.extend_from_slice(&cert_der);
+        leaf.extend_from_slice(&3u16.to_be_bytes()); // non-empty CtExtensions
+        leaf.extend_from_slice(&[0xaa, 0xbb, 0xcc]);
+        let entry = entry(base64::engine::general_purpose::STANDARD.encode(leaf));
+
+        let parsed = Parser::new("test-log".to_string())
+            .parse_entry(&entry, 1)
+            .expect("leaf with CT extensions should parse");
+        assert_eq!(
+            parsed.certificate.subject_cn.as_deref(),
+            Some("extensions.example.com")
+        );
     }
 
     #[test]

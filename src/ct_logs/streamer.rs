@@ -1644,6 +1644,7 @@ mod tests {
         leaf.push(((der.len() >> 8) & 0xff) as u8);
         leaf.push((der.len() & 0xff) as u8);
         leaf.extend_from_slice(&der);
+        leaf.extend_from_slice(&0_u16.to_be_bytes()); // empty CtExtensions
 
         Arc::new(ValidEntryState {
             shutdown: Arc::new(AtomicBool::new(false)),
