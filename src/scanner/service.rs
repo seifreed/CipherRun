@@ -176,6 +176,15 @@ impl Scanner {
         }
     }
 
+    /// Resolve the request target exactly as a scan would (`--ip`,
+    /// `--resolvers`, `-4`/`-6`, SSRF policy, unreachable address family
+    /// skipped) and return it.
+    pub async fn resolve_target(&self) -> Result<Target> {
+        self.initialize().await?;
+        self.drop_unreachable_address_family().await;
+        Ok(self.get_target_owned())
+    }
+
     /// Get an owned copy of the target
     pub(super) fn get_target_owned(&self) -> Target {
         self.target.read().clone()

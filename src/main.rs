@@ -288,8 +288,8 @@ fn log_cli_operation<T>(
 }
 
 async fn run_starttls_only(args: &Args) -> cipherrun::Result<CommandExit> {
+    use cipherrun::scanner::{Scanner, SilentProgressReporter};
     use cipherrun::starttls::StarttlsTester;
-    use cipherrun::utils::network::{Target, split_target_host_port};
 
     let request = args.to_scan_request()?;
     let protocol =
@@ -298,41 +298,38 @@ async fn run_starttls_only(args: &Args) -> cipherrun::Result<CommandExit> {
             .ok_or_else(|| cipherrun::TlsError::InvalidInput {
                 message: "--starttls-only requires a STARTTLS protocol".to_string(),
             })?;
-    let target_input =
-        request
-            .target
-            .as_deref()
-            .ok_or_else(|| cipherrun::TlsError::InvalidInput {
-                message: "--starttls-only requires a target".to_string(),
-            })?;
-    let (hostname, embedded_port) = split_target_host_port(target_input)?;
-    let port = request
-        .port
-        .or(embedded_port)
-        .or_else(|| request.starttls_port());
-    let target = if let Some(ip_override) = request.ip.as_deref() {
-        let ip = ip_override
-            .parse()
-            .map_err(|_| cipherrun::TlsError::InvalidInput {
-                message: format!("Invalid IP override: {ip_override}"),
-            })?;
-        Target::with_ips(hostname, port.unwrap_or(protocol.default_port()), vec![ip])?
-    } else {
-        Target::parse_with_port_override_and_private(
-            target_input,
-            port,
-            request.network.permits_private_resolution(),
-        )
-        .await?
-    };
+    if request.target.is_none() {
+        return Err(cipherrun::TlsError::InvalidInput {
+            message: "--starttls-only requires a target".to_string(),
+        });
+    }
+    // Resolve through the scanner so `--ip`, `--resolvers`, `-4`/`-6` and the
+    // SSRF policy apply exactly as they do for a full scan.
+    let target = Scanner::with_reporter(
+        request.clone(),
+        std::sync::Arc::new(SilentProgressReporter::new()),
+    )?
+    .resolve_target()
+    .await?;
     request
         .network
         .validate_resolved_ips(&target.ip_addresses)?;
 
-    let result = StarttlsTester::new(target)
+    let mut tester = StarttlsTester::new(target)
         .with_server_mode(request.starttls_server_mode())
-        .test_protocol(protocol)
-        .await;
+        .with_negotiation_hostname(request.starttls.xmpphost.clone());
+    if let Some(seconds) = request
+        .connection
+        .connect_timeout
+        .or(request.connection.socket_timeout)
+    {
+        tester = tester.with_connect_timeout(std::time::Duration::from_secs(seconds));
+    }
+    let result =
+        cipherrun::utils::network_runtime::scope_proxy(request.network.proxy.clone(), async {
+            Ok(tester.test_protocol(protocol).await)
+        })
+        .await?;
     let encoded = if args.output.json_pretty {
         serde_json::to_string_pretty(&result)?
     } else {
@@ -461,6 +458,7 @@ mod tests {
         args.starttls.smtp = true;
         args.target = Some(format!("127.0.0.1:{port}"));
         args.network.allow_private = true;
+        args.connection.connect_timeout = Some(1);
         args.output.json_pretty = true;
         args.output.json = Some(output_path.clone());
 
@@ -474,6 +472,21 @@ mod tests {
         let result: serde_json::Value =
             serde_json::from_str(&output).expect("pretty STARTTLS result is valid JSON");
         assert_eq!(result["starttls_supported"], false);
+    }
+
+    #[tokio::test]
+    async fn starttls_only_honours_ip_family_filter() {
+        let mut args = Args::default();
+        args.starttls.smtp = true;
+        args.target = Some("127.0.0.1:25".to_string());
+        args.network.allow_private = true;
+        args.network.ipv6_only = true;
+
+        let error = run_starttls_only(&args)
+            .await
+            .expect_err("-6 must drop the IPv4-only target instead of connecting to it");
+
+        assert!(error.to_string().contains("No IPv6 addresses"));
     }
 
     #[test]

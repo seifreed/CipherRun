@@ -11,6 +11,7 @@ pub struct StarttlsTester {
     target: Target,
     connect_timeout: Duration,
     server_mode: bool,
+    negotiation_hostname: Option<String>,
 }
 
 impl StarttlsTester {
@@ -20,7 +21,21 @@ impl StarttlsTester {
             target,
             connect_timeout: Duration::from_secs(10),
             server_mode: false,
+            negotiation_hostname: None,
         }
+    }
+
+    /// Override the connect/negotiation timeout (`--connect-timeout`).
+    pub fn with_connect_timeout(mut self, connect_timeout: Duration) -> Self {
+        self.connect_timeout = connect_timeout;
+        self
+    }
+
+    /// Override the name announced during negotiation (e.g. `--xmpphost` for
+    /// the XMPP `to` attribute) instead of the target hostname.
+    pub fn with_negotiation_hostname(mut self, hostname: Option<String>) -> Self {
+        self.negotiation_hostname = hostname;
+        self
     }
 
     pub fn with_server_mode(mut self, server_mode: bool) -> Self {
@@ -47,7 +62,9 @@ impl StarttlsTester {
         // PostgreSQL, MySQL, NNTP, Sieve, LMTP, Telnet) is exercised.
         let negotiator: Arc<dyn StarttlsNegotiator> = Arc::from(get_negotiator(
             protocol,
-            self.target.hostname.clone(),
+            self.negotiation_hostname
+                .clone()
+                .unwrap_or_else(|| self.target.hostname.clone()),
             self.server_mode,
         ));
 
@@ -199,6 +216,7 @@ mod tests {
             target,
             connect_timeout: Duration::from_millis(50),
             server_mode: false,
+            negotiation_hostname: None,
         };
         let result = tester.test_protocol(StarttlsProtocol::LDAP).await;
         assert!(!result.starttls_supported);
@@ -213,6 +231,7 @@ mod tests {
             target,
             connect_timeout: Duration::from_millis(50),
             server_mode: false,
+            negotiation_hostname: None,
         };
         let result = tester.test_protocol(StarttlsProtocol::IRC).await;
         assert!(!result.starttls_supported);
@@ -226,6 +245,7 @@ mod tests {
             target,
             connect_timeout: Duration::from_millis(50),
             server_mode: false,
+            negotiation_hostname: None,
         };
 
         let result = tester.test_protocol(StarttlsProtocol::SMTP).await;
@@ -250,6 +270,7 @@ mod tests {
             target,
             connect_timeout: Duration::from_millis(50),
             server_mode: false,
+            negotiation_hostname: None,
         };
 
         let result = tester.test_protocol(StarttlsProtocol::IMAP).await;
@@ -304,6 +325,44 @@ mod tests {
         assert!(result.starttls_supported);
         assert!(result.error.is_none());
         assert_eq!(result.protocol, StarttlsProtocol::SMTP);
+    }
+
+    #[tokio::test]
+    async fn test_protocol_announces_negotiation_hostname_override() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut socket = BufReader::new(socket);
+            socket.get_mut().write_all(b"220 ready\r\n").await.unwrap();
+            let mut ehlo = String::new();
+            socket.read_line(&mut ehlo).await.unwrap();
+            socket
+                .get_mut()
+                .write_all(b"250-localhost\r\n250-STARTTLS\r\n250 OK\r\n")
+                .await
+                .unwrap();
+            let mut starttls = String::new();
+            socket.read_line(&mut starttls).await.unwrap();
+            socket
+                .get_mut()
+                .write_all(b"220 begin TLS\r\n")
+                .await
+                .unwrap();
+            ehlo
+        });
+        let tester = StarttlsTester::new(loopback_target("example.com", port))
+            .with_connect_timeout(Duration::from_secs(5))
+            .with_negotiation_hostname(Some("mail.example.net".to_string()));
+
+        let result = tester.test_protocol(StarttlsProtocol::SMTP).await;
+        let ehlo = server.await.unwrap();
+
+        assert!(result.starttls_supported);
+        assert_eq!(tester.connect_timeout, Duration::from_secs(5));
+        assert_eq!(ehlo.trim_end(), "EHLO mail.example.net");
     }
 
     #[test]
