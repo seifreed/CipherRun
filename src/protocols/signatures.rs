@@ -21,13 +21,29 @@ pub struct SignatureEnumerationResult {
     pub inconclusive: bool,
 }
 
-/// Forward-secret suites offered by signature probes: only (EC)DHE key
-/// exchanges carry a signed ServerKeyExchange. Both ECDSA and RSA
-/// authentication are offered so the probe works for either certificate type.
-const SIGNATURE_PROBE_CIPHERS: &[u16] = &[
-    0xc02c, 0xc030, 0xc02b, 0xc02f, 0xcca9, 0xcca8, 0xc024, 0xc028, 0xc023, 0xc027, 0xc00a, 0xc014,
-    0xc009, 0xc013, 0x009f, 0x009e, 0x006b, 0x0067, 0x0039, 0x0033,
+/// Forward-secret RSA-authenticated suites offered when probing RSA schemes
+/// (PKCS#1 and PSS). Only (EC)DHE key exchanges carry a signed
+/// ServerKeyExchange.
+const RSA_SIGNATURE_PROBE_CIPHERS: &[u16] = &[
+    0xc030, 0xc02f, 0xcca8, 0xc028, 0xc027, 0xc014, 0xc013, 0x009f, 0x009e, 0x006b, 0x0067, 0x0039,
+    0x0033,
 ];
+
+/// ECDHE-ECDSA suites offered when probing ECDSA and EdDSA schemes.
+const ECDSA_SIGNATURE_PROBE_CIPHERS: &[u16] =
+    &[0xc02c, 0xc02b, 0xcca9, 0xc024, 0xc023, 0xc00a, 0xc009];
+
+/// Suites matching the certificate type a scheme needs. Offering both
+/// authentication types at once lets dual-certificate servers (google.com)
+/// pick the ECDSA certificate from the cipher list and then refuse an
+/// RSA-only signature_algorithms extension with handshake_failure.
+fn signature_probe_ciphers(scheme: u16) -> &'static [u16] {
+    match scheme {
+        // ecdsa_* (0x??03), ed25519 (0x0807), ed448 (0x0808)
+        s if s & 0xff == 0x03 || s == 0x0807 || s == 0x0808 => ECDSA_SIGNATURE_PROBE_CIPHERS,
+        _ => RSA_SIGNATURE_PROBE_CIPHERS,
+    }
+}
 
 pub struct SignatureTester {
     target: Target,
@@ -149,7 +165,7 @@ impl SignatureTester {
                 // Build ClientHello with only this one signature algorithm so the server
                 // must use a certificate signed with a compatible algorithm or reject.
                 let mut builder = ClientHelloBuilder::new(Protocol::TLS12);
-                builder.add_ciphers(SIGNATURE_PROBE_CIPHERS);
+                builder.add_ciphers(signature_probe_ciphers(iana_value));
                 if let Some(sni) = sni_hostname.as_deref()
                     && builder.add_sni(sni).is_err()
                 {
@@ -501,12 +517,24 @@ mod tests {
     }
 
     #[test]
-    fn test_signature_probe_offers_ecdsa_and_rsa_forward_secret_suites() {
-        // ECDSA-certificate servers (ecc256/ecc384.badssl.com) must be able to
-        // answer the probe.
-        for suite in [0xc02b, 0xc009, 0xc02f, 0x009e] {
-            assert!(SIGNATURE_PROBE_CIPHERS.contains(&suite));
+    fn test_signature_probes_offer_suites_matching_the_certificate_type() {
+        // ECDSA-certificate servers (ecc256/ecc384.badssl.com) need ECDSA
+        // suites; dual-certificate servers (google.com) refuse RSA schemes
+        // when ECDSA suites are also offered.
+        for scheme in [0x0403, 0x0503, 0x0603, 0x0807, 0x0808] {
+            assert_eq!(
+                signature_probe_ciphers(scheme),
+                ECDSA_SIGNATURE_PROBE_CIPHERS
+            );
         }
+        for scheme in [0x0401, 0x0501, 0x0601, 0x0804, 0x0805, 0x0806] {
+            assert_eq!(signature_probe_ciphers(scheme), RSA_SIGNATURE_PROBE_CIPHERS);
+        }
+        assert!(
+            RSA_SIGNATURE_PROBE_CIPHERS
+                .iter()
+                .all(|suite| !ECDSA_SIGNATURE_PROBE_CIPHERS.contains(suite))
+        );
     }
 
     #[test]
