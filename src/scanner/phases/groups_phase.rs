@@ -69,6 +69,7 @@ impl ScanPhase for GroupsPhase {
     async fn execute(&self, context: &mut ScanContext) -> Result<()> {
         // Create group tester with target
         let tester = GroupTester::new(context.target())
+            .with_sni(context.args.tls.sni_name.clone())
             .with_starttls(
                 context.args.starttls_protocol(),
                 context.args.starttls.xmpphost.clone(),

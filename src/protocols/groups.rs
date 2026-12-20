@@ -235,6 +235,7 @@ fn group_connector_builder() -> std::result::Result<SslConnectorBuilder, GroupPr
 
 pub struct GroupTester {
     target: Target,
+    sni_hostname: Option<String>,
     starttls: Option<crate::starttls::StarttlsProtocol>,
     starttls_hostname: Option<String>,
     starttls_server_mode: bool,
@@ -245,6 +246,7 @@ impl GroupTester {
     pub fn new(target: Target) -> Self {
         Self {
             target,
+            sni_hostname: None,
             starttls: None,
             starttls_hostname: None,
             starttls_server_mode: false,
@@ -264,6 +266,12 @@ impl GroupTester {
 
     pub fn with_starttls_server_mode(mut self, server_mode: bool) -> Self {
         self.starttls_server_mode = server_mode;
+        self
+    }
+
+    /// SNI override (`--sni-name`) sent in every group probe.
+    pub fn with_sni(mut self, sni: Option<String>) -> Self {
+        self.sni_hostname = sni;
         self
     }
 
@@ -379,7 +387,7 @@ impl GroupTester {
 
             let (hostname, use_sni) = crate::utils::network::openssl_hostname_and_sni(
                 &self.target.hostname,
-                self.starttls_hostname.as_deref(),
+                self.sni_hostname.as_deref(),
             );
             let group_name = openssl_name.clone();
             let openssl_name = group_name.clone();
@@ -728,6 +736,51 @@ mod tests {
         server.await.expect("loopback test server should finish");
 
         assert_eq!(outcome, GroupProbeOutcome::NotSupported);
+    }
+
+    #[tokio::test]
+    async fn group_probe_sends_the_sni_override_not_the_xmpp_hostname() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("loopback listener should bind");
+        let port = listener
+            .local_addr()
+            .expect("listener address should exist")
+            .port();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("probe should connect");
+            let mut client_hello = vec![0u8; 4096];
+            let read = stream
+                .read(&mut client_hello)
+                .await
+                .expect("ClientHello should be read");
+            stream
+                .write_all(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28])
+                .await
+                .expect("server should send a TLS rejection");
+            client_hello.truncate(read);
+            client_hello
+        });
+        let target = Target::with_ips(
+            "example.com".to_string(),
+            port,
+            vec!["127.0.0.1".parse().unwrap()],
+        )
+        .expect("loopback target should be valid");
+
+        let outcome = GroupTester::new(target)
+            .with_sni(Some("vhost.example.net".to_string()))
+            .with_starttls(None, Some("xmpp.example.org".to_string()))
+            .probe_group("P-256")
+            .await;
+        let client_hello = server.await.expect("loopback test server should finish");
+
+        assert_eq!(outcome, GroupProbeOutcome::NotSupported);
+        let contains = |needle: &[u8]| client_hello.windows(needle.len()).any(|w| w == needle);
+        assert!(contains(b"vhost.example.net"));
+        assert!(!contains(b"xmpp.example.org"));
     }
 
     #[tokio::test]
