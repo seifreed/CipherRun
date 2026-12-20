@@ -61,7 +61,7 @@ impl RemediationCommand {
                 "{header}\ncommon_tls_context:\n  tls_params:\n    tls_minimum_protocol_version: TLSv1_2\n    cipher_suites:\n      - ECDHE-ECDSA-AES128-GCM-SHA256\n      - ECDHE-RSA-AES128-GCM-SHA256\n      - ECDHE-ECDSA-CHACHA20-POLY1305\n      - ECDHE-RSA-CHACHA20-POLY1305\n"
             ),
             "caddy" => format!(
-                "{header}\ntls {{\n    protocols tls1.2 tls1.3\n    ciphers TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256\n}}\n"
+                "{header}\ntls {{\n    protocols tls1.2 tls1.3\n    ciphers TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256 TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256 TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256\n}}\n"
             ),
             _ => {
                 return Err(crate::TlsError::InvalidInput {
@@ -135,6 +135,20 @@ mod tests {
                     || output.contains("tls1.2")
             );
             assert!(output.contains("example.com:443"));
+        }
+    }
+
+    #[test]
+    fn caddy_cipher_list_supports_ecdsa_and_rsa_certificates() {
+        let output = RemediationCommand::render(&ScanResults::default(), "caddy")
+            .expect("caddy format renders");
+        for suite in [
+            "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256",
+            "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
+            "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256",
+            "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256",
+        ] {
+            assert!(output.contains(suite), "{suite} missing from {output}");
         }
     }
 
