@@ -64,6 +64,20 @@ const TLS12_FALLBACK_PROBE_CIPHERS: &[u16] = &[
     0xc010, 0xc006, 0x003b, 0x0002, 0x0001,
 ];
 
+/// AEAD suites offered first by the raw feature-detection probe (heartbeat,
+/// secure renegotiation), followed by `TLS12_FALLBACK_PROBE_CIPHERS` so that
+/// servers accepting only legacy suites (RC4, 3DES, AES-CBC) still answer with
+/// a ServerHello instead of a `handshake_failure` alert.
+const FEATURE_PROBE_AEAD_CIPHERS: &[u16] = &[
+    0xc030, 0xc02c, 0xc02f, 0xc02b, 0x009f, 0x009e, 0x009d, 0x009c,
+];
+
+pub(super) fn feature_probe_ciphers() -> Vec<u16> {
+    let mut ciphers = FEATURE_PROBE_AEAD_CIPHERS.to_vec();
+    ciphers.extend_from_slice(TLS12_FALLBACK_PROBE_CIPHERS);
+    ciphers
+}
+
 fn raw_probe_ciphers(protocol: Protocol) -> &'static [u16] {
     match protocol {
         Protocol::TLS12 => TLS12_FALLBACK_PROBE_CIPHERS,

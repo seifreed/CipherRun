@@ -170,7 +170,7 @@ impl ProtocolTester {
         }
 
         let mut builder = ClientHelloBuilder::new(protocol);
-        builder.add_ciphers(&[0xc030, 0xc02f, 0x009e, 0x0035]);
+        builder.add_ciphers(&super::probing::feature_probe_ciphers());
         let sni_hostname = crate::utils::network::sni_hostname_for_target(
             &self.target.hostname,
             self.sni_hostname.as_deref(),
@@ -606,6 +606,62 @@ mod tests {
             .fetch_server_hello_addr(Protocol::TLS12, addr)
             .await
             .expect("local ServerHello should be processed");
+        server.await.expect("mock server should finish");
+
+        assert!(result.is_some());
+    }
+
+    /// Offered cipher suites of a single-record ClientHello with an empty
+    /// session id.
+    fn offered_ciphers(client_hello: &[u8]) -> Vec<u16> {
+        let ciphers_len = usize::from(u16::from_be_bytes([client_hello[44], client_hello[45]]));
+        client_hello[46..46 + ciphers_len]
+            .chunks(2)
+            .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn fetch_server_hello_addr_reaches_rc4_only_servers() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        // Emulates rc4.badssl.com: a ServerHello only when RC4 is offered,
+        // otherwise a handshake_failure alert.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let addr = listener.local_addr().expect("local address should exist");
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept should succeed");
+            let mut client_hello = [0; 4096];
+            let bytes_read = stream
+                .read(&mut client_hello)
+                .await
+                .expect("ClientHello should be read");
+            let response = if offered_ciphers(&client_hello[..bytes_read]).contains(&0x0005) {
+                valid_server_hello()
+            } else {
+                tls_record(21, &[2, 40])
+            };
+            stream
+                .write_all(&response)
+                .await
+                .expect("response should be sent");
+        });
+        let target = crate::utils::network::Target::with_ips(
+            "localhost".to_string(),
+            addr.port(),
+            vec![addr.ip()],
+        )
+        .expect("test target should be valid");
+        let tester = ProtocolTester::new(target)
+            .with_connect_timeout(std::time::Duration::from_secs(1))
+            .with_read_timeout(std::time::Duration::from_secs(1));
+
+        let result = tester
+            .fetch_server_hello_addr(Protocol::TLS12, addr)
+            .await
+            .expect("RC4-only ServerHello should be processed");
         server.await.expect("mock server should finish");
 
         assert!(result.is_some());
