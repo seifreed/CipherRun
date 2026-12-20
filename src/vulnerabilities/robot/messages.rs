@@ -1,11 +1,94 @@
 use crate::Result;
 use crate::constants::{
     CONTENT_TYPE_HANDSHAKE, HANDSHAKE_TYPE_CLIENT_KEY_EXCHANGE, HANDSHAKE_TYPE_FINISHED,
-    VERSION_TLS_1_0,
 };
 use crate::utils::invalid_input_length::{u16_len, u24_len};
 
-pub(super) fn invalid_client_key_exchange(variant: u8, key_len: usize) -> Result<Vec<u8>> {
+/// Length of the TLS premaster secret carried inside the PKCS#1 block.
+const PREMASTER_LEN: usize = 48;
+
+/// PKCS#1 v1.5 plaintext blocks from the ROBOT paper (Böck, Somorovsky,
+/// Young). Vector 0 is correctly formatted; the others break the padding in
+/// the ways a Bleichenbacher oracle distinguishes. Every block starts below
+/// 0x80, so it is smaller than the modulus and is a valid RSA input: sending
+/// raw byte patterns instead (for example all 0xff, which exceeds the
+/// modulus) made patched servers answer differently per pattern and produced
+/// false oracles.
+pub(super) fn robot_plaintext(variant: u8, key_len: usize) -> Result<Vec<u8>> {
+    // 2-byte header + at least 8 padding bytes + separator + premaster secret.
+    if key_len < 2 + 8 + 1 + PREMASTER_LEN {
+        return Err(crate::TlsError::InvalidInput {
+            message: "ROBOT RSA modulus too small for a PKCS#1 premaster block".to_string(),
+        });
+    }
+    let pad_len = key_len - 3 - PREMASTER_LEN;
+    // Non-zero padding and premaster bytes, so only the intended separator is 0.
+    let padding: Vec<u8> = (0..pad_len).map(|i| (i % 255) as u8 + 1).collect();
+    let mut premaster = vec![0x03, 0x03];
+    premaster.extend((0..PREMASTER_LEN - 2).map(|i| (i % 254) as u8 + 2));
+
+    let mut block = Vec::with_capacity(key_len);
+    match variant {
+        // Correct PKCS#1 framing and TLS 1.2 premaster version.
+        0 => {
+            block.extend_from_slice(&[0x00, 0x02]);
+            block.extend_from_slice(&padding);
+            block.push(0x00);
+            block.extend_from_slice(&premaster);
+        }
+        // Wrong block-type header.
+        1 => {
+            block.extend_from_slice(&[0x41, 0x17]);
+            block.extend_from_slice(&padding);
+            block.push(0x00);
+            block.extend_from_slice(&premaster);
+        }
+        // Separator at the wrong position (premaster too long).
+        2 => {
+            block.extend_from_slice(&[0x00, 0x02]);
+            block.extend_from_slice(&padding[..8]);
+            block.push(0x00);
+            block.extend_from_slice(&padding[8..]);
+            block.extend_from_slice(&premaster);
+        }
+        // No separator at all.
+        3 => {
+            block.extend_from_slice(&[0x00, 0x02]);
+            block.extend_from_slice(&padding);
+            block.push(0x11);
+            block.extend_from_slice(&premaster);
+        }
+        // Correct framing but wrong premaster version.
+        _ => {
+            block.extend_from_slice(&[0x00, 0x02]);
+            block.extend_from_slice(&padding);
+            block.push(0x00);
+            block.extend_from_slice(&[0x02, 0x02]);
+            block.extend_from_slice(&premaster[2..]);
+        }
+    }
+    Ok(block)
+}
+
+/// Encrypt a ROBOT plaintext block with the server's RSA public key.
+pub(super) fn robot_ciphertext(
+    variant: u8,
+    rsa: &openssl::rsa::RsaRef<openssl::pkey::Public>,
+) -> Result<Vec<u8>> {
+    let key_len = usize::try_from(rsa.size()).map_err(|_| crate::TlsError::InvalidInput {
+        message: "ROBOT RSA modulus length does not fit in usize".to_string(),
+    })?;
+    let block = robot_plaintext(variant, key_len)?;
+    let mut ciphertext = vec![0; key_len];
+    rsa.public_encrypt(&block, &mut ciphertext, openssl::rsa::Padding::NONE)
+        .map_err(|error| crate::TlsError::InvalidInput {
+            message: format!("ROBOT RSA encryption failed: {error}"),
+        })?;
+    Ok(ciphertext)
+}
+
+pub(super) fn client_key_exchange(ciphertext: &[u8], record_version: u16) -> Result<Vec<u8>> {
+    let key_len = ciphertext.len();
     let record_body_len = key_len
         .checked_add(6)
         .ok_or_else(|| crate::TlsError::InvalidInput {
@@ -16,48 +99,24 @@ pub(super) fn invalid_client_key_exchange(variant: u8, key_len: usize) -> Result
     let record_body_len = u16_len(record_body_len, "ROBOT ClientKeyExchange record")?;
     let handshake_body_len = u24_len(handshake_body_len, "ROBOT ClientKeyExchange handshake")?;
     let key_len = u16_len(key_len, "ROBOT RSA ciphertext")?;
-    let key_len_usize = usize::from(key_len);
 
     let mut msg = Vec::new();
     msg.push(CONTENT_TYPE_HANDSHAKE);
-    msg.extend_from_slice(&VERSION_TLS_1_0.to_be_bytes());
+    msg.extend_from_slice(&record_version.to_be_bytes());
     msg.extend_from_slice(&record_body_len.to_be_bytes());
     msg.push(HANDSHAKE_TYPE_CLIENT_KEY_EXCHANGE);
     msg.extend_from_slice(&handshake_body_len);
     msg.extend_from_slice(&key_len.to_be_bytes());
-
-    match variant {
-        0 => msg.extend(std::iter::repeat_n(0x00u8, key_len_usize)),
-        1 => msg.extend(std::iter::repeat_n(0xffu8, key_len_usize)),
-        2 => {
-            let mut byte = 0_u8;
-            for _ in 0..key_len_usize {
-                msg.push(byte);
-                byte = byte.wrapping_add(1);
-            }
-        }
-        3 => {
-            for i in 0..key_len_usize {
-                msg.push(if i % 2 == 0 { 0xAA } else { 0x55 });
-            }
-        }
-        _ => {
-            let mut byte = variant.wrapping_mul(37);
-            for _ in 0..key_len_usize {
-                msg.push(byte);
-                byte = byte.wrapping_add(179);
-            }
-        }
-    }
-
+    msg.extend_from_slice(ciphertext);
     Ok(msg)
 }
 
-pub(super) fn finished() -> Vec<u8> {
+pub(super) fn finished(record_version: u16) -> Vec<u8> {
+    let [major, minor] = record_version.to_be_bytes();
     vec![
         CONTENT_TYPE_HANDSHAKE,
-        VERSION_TLS_1_0.to_be_bytes()[0],
-        VERSION_TLS_1_0.to_be_bytes()[1],
+        major,
+        minor,
         0x00,
         0x10,
         HANDSHAKE_TYPE_FINISHED,
@@ -82,37 +141,74 @@ pub(super) fn finished() -> Vec<u8> {
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
-    use super::{finished, invalid_client_key_exchange};
+    use super::*;
+    use crate::constants::{VERSION_TLS_1_0, VERSION_TLS_1_2};
+    use openssl::rsa::{Padding, Rsa};
 
     #[test]
-    fn invalid_client_key_exchange_builds_every_payload_variant() {
-        let cases = [
-            (0, vec![0x00; 4]),
-            (1, vec![0xff; 4]),
-            (2, vec![0, 1, 2, 3]),
-            (3, vec![0xaa, 0x55, 0xaa, 0x55]),
-            (4, vec![148, 71, 250, 173]),
-        ];
-
-        for (variant, expected_payload) in cases {
-            let message = invalid_client_key_exchange(variant, expected_payload.len())
-                .expect("small RSA ciphertext should fit the wire lengths");
-            assert_eq!(&message[3..5], &[0, 10]);
-            assert_eq!(&message[6..9], &[0, 0, 6]);
-            assert_eq!(&message[9..11], &[0, 4]);
-            assert_eq!(&message[11..], expected_payload);
+    fn robot_plaintexts_follow_the_paper_vectors() {
+        let key_len = 128;
+        let blocks: Vec<Vec<u8>> = (0..5)
+            .map(|variant| robot_plaintext(variant, key_len).unwrap())
+            .collect();
+        for block in &blocks {
+            assert_eq!(block.len(), key_len);
+            // Below 0x80: always smaller than an RSA modulus of this length.
+            assert!(block[0] < 0x80);
         }
+        let separator = key_len - PREMASTER_LEN - 1;
+        assert_eq!(&blocks[0][..2], &[0x00, 0x02]);
+        assert_eq!(blocks[0][separator], 0x00);
+        assert_eq!(&blocks[0][separator + 1..separator + 3], &[0x03, 0x03]);
+        assert_eq!(&blocks[1][..2], &[0x41, 0x17]);
+        assert_eq!(blocks[2][10], 0x00);
+        assert_eq!(
+            blocks[2].iter().skip(2).filter(|byte| **byte == 0).count(),
+            1
+        );
+        assert!(blocks[3].iter().skip(2).all(|byte| *byte != 0));
+        assert_eq!(&blocks[4][separator + 1..separator + 3], &[0x02, 0x02]);
+        assert!(robot_plaintext(0, 58).is_err());
     }
 
     #[test]
-    fn invalid_client_key_exchange_rejects_overflowing_and_unrepresentable_lengths() {
-        assert!(invalid_client_key_exchange(0, usize::MAX).is_err());
-        assert!(invalid_client_key_exchange(0, 65_530).is_err());
+    fn robot_ciphertexts_decrypt_to_their_plaintext_blocks() {
+        let private = Rsa::generate(1024).unwrap();
+        let public = Rsa::from_public_components(
+            private.n().to_owned().unwrap(),
+            private.e().to_owned().unwrap(),
+        )
+        .unwrap();
+        for variant in 0..5 {
+            let ciphertext = robot_ciphertext(variant, &public).unwrap();
+            let mut plaintext = vec![0; 128];
+            let len = private
+                .private_decrypt(&ciphertext, &mut plaintext, Padding::NONE)
+                .unwrap();
+            assert_eq!(plaintext[..len], robot_plaintext(variant, 128).unwrap());
+        }
+        let tiny = Rsa::generate(512).unwrap();
+        let tiny_public =
+            Rsa::from_public_components(tiny.n().to_owned().unwrap(), tiny.e().to_owned().unwrap())
+                .unwrap();
+        assert!(robot_ciphertext(0, &tiny_public).is_ok());
+    }
+
+    #[test]
+    fn client_key_exchange_wraps_the_ciphertext() {
+        let message = client_key_exchange(&[1, 2, 3, 4], VERSION_TLS_1_2).unwrap();
+        assert_eq!(&message[1..3], &[3, 3]);
+        assert_eq!(&message[3..5], &[0, 10]);
+        assert_eq!(&message[6..9], &[0, 0, 6]);
+        assert_eq!(&message[9..11], &[0, 4]);
+        assert_eq!(&message[11..], &[1, 2, 3, 4]);
+        assert!(client_key_exchange(&vec![0; 65_530], VERSION_TLS_1_2).is_err());
     }
 
     #[test]
     fn finished_message_has_the_expected_record_and_handshake_lengths() {
-        let message = finished();
+        let message = finished(VERSION_TLS_1_0);
+        assert_eq!(&message[1..3], &[3, 1]);
         assert_eq!(&message[3..5], &[0, 16]);
         assert_eq!(&message[6..9], &[0, 0, 12]);
         assert_eq!(message.len(), 21);

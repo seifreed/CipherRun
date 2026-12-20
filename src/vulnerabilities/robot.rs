@@ -5,8 +5,11 @@
 // It affects TLS implementations that support RSA key exchange.
 
 use crate::Result;
-use crate::constants::{CONTENT_TYPE_CHANGE_CIPHER_SPEC, TLS_HANDSHAKE_TIMEOUT};
+use crate::constants::{
+    CONTENT_TYPE_ALERT, CONTENT_TYPE_CHANGE_CIPHER_SPEC, TLS_HANDSHAKE_TIMEOUT,
+};
 use crate::utils::network::Target;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::timeout;
@@ -19,6 +22,20 @@ mod oracle_analysis;
 mod result;
 
 pub use result::{RobotStatus, RobotTestResult};
+
+/// Record version for the client's second flight: the version the ServerHello
+/// selected, or the server's record version when no ServerHello is present.
+/// Implementations reject records whose version differs from the negotiated
+/// one, which would mask a padding oracle behind a uniform protocol alert.
+fn negotiated_version(server_flight: &[u8]) -> u16 {
+    let server_hello_version = (server_flight.get(5) == Some(&0x02))
+        .then(|| server_flight.get(9..11))
+        .flatten();
+    let version = server_hello_version.or_else(|| server_flight.get(1..3));
+    version.map_or(crate::constants::VERSION_TLS_1_2, |bytes| {
+        u16::from_be_bytes([bytes[0], bytes[1]])
+    })
+}
 
 fn record_probe_result(result: Result<Option<Vec<u8>>>, variant: u8) -> Option<Vec<u8>> {
     match result {
@@ -41,6 +58,9 @@ pub struct RobotTester {
     starttls_server_mode: bool,
     starttls_hostname: Option<String>,
     test_all_ips: bool,
+    /// Probes whose ClientHello the server answered with a TLS alert, i.e. it
+    /// refused every offered RSA key-exchange suite.
+    rsa_refusals: AtomicUsize,
 }
 
 impl RobotTester {
@@ -51,6 +71,7 @@ impl RobotTester {
             starttls_server_mode: false,
             starttls_hostname: None,
             test_all_ips: false,
+            rsa_refusals: AtomicUsize::new(0),
         }
     }
 
@@ -84,6 +105,7 @@ impl RobotTester {
             RobotStatus::Vulnerable => "vulnerable",
             RobotStatus::WeakOracle => "weak_oracle",
             RobotStatus::NotVulnerable => "not_vulnerable",
+            RobotStatus::RsaKeyExchangeNotSupported => "not_applicable",
             RobotStatus::Inconclusive => "inconclusive",
         };
         #[rustfmt::skip]
@@ -113,6 +135,7 @@ impl RobotTester {
         let mut responses: Vec<Option<Vec<u8>>> =
             Vec::with_capacity(TEST_VECTORS.len() * CONFIRMATION_ROUNDS);
         let mut per_vector: Vec<Vec<Vec<u8>>> = vec![Vec::new(); TEST_VECTORS.len()];
+        self.rsa_refusals.store(0, Ordering::Relaxed);
 
         for _round in 0..CONFIRMATION_ROUNDS {
             for (variant, vector_responses) in
@@ -138,7 +161,14 @@ impl RobotTester {
         let successful_responses: Vec<_> = responses.iter().filter_map(|r| r.as_ref()).collect();
 
         if successful_responses.len() < MIN_SAMPLES {
-            // Not enough successful responses - inconclusive
+            // A server that answers every RSA-only ClientHello on every address
+            // with an alert does not offer RSA key exchange, so the
+            // Bleichenbacher oracle cannot exist; anything else is inconclusive.
+            let attempts = responses.len() * self.probe_addrs().unwrap_or_default().len();
+            let refusals = self.rsa_refusals.load(Ordering::Relaxed);
+            if refusals > 0 && refusals == attempts {
+                return Ok(RobotStatus::RsaKeyExchangeNotSupported);
+            }
             return Ok(RobotStatus::Inconclusive);
         }
 
@@ -182,7 +212,8 @@ impl RobotTester {
         };
 
         // Send ClientHello
-        let client_hello = client_hello::tls10_rsa()?;
+        let sni = crate::utils::network::sni_hostname_for_target(&self.target.hostname, None);
+        let client_hello = client_hello::tls12_rsa(sni.as_deref())?;
         stream.write_all(&client_hello).await?;
 
         // Read until ServerHelloDone so the full certificate chain is in the buffer,
@@ -207,20 +238,27 @@ impl RobotTester {
             return Ok(None);
         }
         buffer.truncate(total);
+        if buffer.first() == Some(&CONTENT_TYPE_ALERT) {
+            self.rsa_refusals.fetch_add(1, Ordering::Relaxed);
+            return Ok(None);
+        }
+        let version = negotiated_version(&buffer);
 
-        // Determine the server's RSA key size from the Certificate message so we send
-        // the right payload length (128 bytes for RSA-1024, 256 for RSA-2048, etc.).
-        let rsa_key_len = certificate::extract_rsa_key_len(&buffer)?;
+        // Encrypt the ROBOT test vectors with the server's RSA public key from
+        // the Certificate message, so every ciphertext is a valid RSA input.
+        let rsa = certificate::extract_rsa_public_key(&buffer)?;
 
         // Send ClientKeyExchange with invalid padding
-        let client_key_exchange = messages::invalid_client_key_exchange(variant, rsa_key_len)?;
+        let client_key_exchange =
+            messages::client_key_exchange(&messages::robot_ciphertext(variant, &rsa)?, version)?;
         stream.write_all(&client_key_exchange).await?;
 
         // Send ChangeCipherSpec
+        let [major, minor] = version.to_be_bytes();
         let ccs = vec![
             CONTENT_TYPE_CHANGE_CIPHER_SPEC, // 0x14
-            0x03,
-            0x03, // TLS 1.2 version
+            major,
+            minor, // negotiated record version
             0x00,
             0x01, // Length: 1 byte
             0x01, // CCS message
@@ -228,7 +266,7 @@ impl RobotTester {
         stream.write_all(&ccs).await?;
 
         // Send Finished (will be invalid)
-        let finished = messages::finished();
+        let finished = messages::finished(version);
         stream.write_all(&finished).await?;
 
         self.read_first_response_record(&mut stream, Duration::from_secs(2))
@@ -272,13 +310,6 @@ mod tests {
     use openssl::pkey::PKey;
     use openssl::rsa::Rsa;
     use openssl::x509::{X509Builder, X509NameBuilder};
-
-    fn invalid_client_key_exchange_variants(payload_len: usize) -> [Vec<u8>; 3] {
-        std::array::from_fn(|variant| {
-            messages::invalid_client_key_exchange(variant as u8, payload_len)
-                .expect("ClientKeyExchange should build")
-        })
-    }
 
     fn server_certificate_handshake() -> Vec<u8> {
         let rsa = Rsa::generate(1024).expect("RSA key should generate");
@@ -569,51 +600,82 @@ mod tests {
     }
 
     #[test]
-    fn test_build_invalid_client_key_exchange_variants() {
-        let [msg0, msg1, msg2] = invalid_client_key_exchange_variants(256);
-
-        assert_eq!(msg0.len(), msg1.len());
-        assert_eq!(msg1.len(), msg2.len());
-        assert!(msg0.len() >= 256);
-        assert_ne!(msg0, msg1);
-    }
-
-    #[test]
     fn test_build_finished_structure() {
-        let msg = messages::finished();
+        let msg = messages::finished(crate::constants::VERSION_TLS_1_2);
         assert_eq!(msg.first(), Some(&CONTENT_TYPE_HANDSHAKE));
         assert_eq!(msg.get(5), Some(&HANDSHAKE_TYPE_FINISHED));
     }
 
     #[test]
+    fn negotiated_version_follows_server_hello_then_record_version() {
+        let mut server_hello = vec![0x16, 0x03, 0x03, 0x00, 0x2a, 0x02, 0x00, 0x00, 0x26];
+        server_hello.extend_from_slice(&[0x03, 0x01]);
+        assert_eq!(negotiated_version(&server_hello), 0x0301);
+        assert_eq!(negotiated_version(&server_certificate_handshake()), 0x0303);
+        assert_eq!(negotiated_version(&[]), crate::constants::VERSION_TLS_1_2);
+    }
+
+    #[test]
+    fn rsa_client_hello_offers_tls12_rsa_suites_with_sni() {
+        let hello = client_hello::tls12_rsa(Some("robot.test")).unwrap();
+
+        // TLS 1.2 maximum so TLS 1.2-only RSA servers can be probed.
+        assert_eq!(&hello[9..11], &[0x03, 0x03]);
+        let ciphers = crate::vulnerabilities::test_support::offered_cipher_suites(&hello);
+        assert!(ciphers.contains(&0x009c));
+        assert!(ciphers.iter().all(|suite| *suite < 0xc000));
+        let extensions = crate::vulnerabilities::test_support::offered_extension_types(&hello);
+        // SNI, and signature_algorithms so TLS 1.2 servers accept SHA-256 chains.
+        assert!(extensions.contains(&0x0000));
+        assert!(extensions.contains(&0x000d));
+        assert!(
+            !crate::vulnerabilities::test_support::offered_extension_types(
+                &client_hello::tls12_rsa(None).unwrap()
+            )
+            .contains(&0)
+        );
+    }
+
+    #[tokio::test]
+    async fn server_refusing_rsa_key_exchange_is_not_vulnerable() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let addr = listener.local_addr().expect("local addr should exist");
+        let server = tokio::spawn(async move {
+            for _ in 0..10 {
+                let (mut socket, _) = listener.accept().await.expect("accept should succeed");
+                let mut buffer = [0; 4096];
+                assert!(socket.read(&mut buffer).await.unwrap() > 0);
+                // handshake_failure: no shared (RSA key-exchange) cipher suite.
+                socket
+                    .write_all(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28])
+                    .await
+                    .expect("alert should be sent");
+            }
+        });
+        let target = Target::with_ips("robot.test".to_string(), addr.port(), vec![addr.ip()])
+            .expect("test target should be valid");
+
+        let result = RobotTester::new(target).test().await.unwrap();
+        server.await.expect("mock server should answer every probe");
+
+        assert_eq!(result.status, RobotStatus::RsaKeyExchangeNotSupported);
+        assert!(!result.vulnerable);
+        assert!(result.details.contains("does not accept RSA key exchange"));
+    }
+
+    #[test]
     fn test_build_client_hello_non_empty() {
-        let hello = client_hello::tls10_rsa().expect("ClientHello should build");
+        let hello = client_hello::tls12_rsa(Some("robot.test")).expect("ClientHello should build");
         assert!(!hello.is_empty());
         assert_eq!(hello.first(), Some(&CONTENT_TYPE_HANDSHAKE));
     }
 
     #[test]
-    fn test_invalid_client_key_exchange_payload_patterns() {
-        let [msg0, msg1, msg2] = invalid_client_key_exchange_variants(128);
-
-        let payload0 = msg0
-            .get(msg0.len() - 128..)
-            .expect("test message should contain payload");
-        let payload1 = msg1
-            .get(msg1.len() - 128..)
-            .expect("test message should contain payload");
-        let payload2 = msg2
-            .get(msg2.len() - 128..)
-            .expect("test message should contain payload");
-
-        assert!(payload0.iter().all(|b| *b == 0x00));
-        assert!(payload1.iter().all(|b| *b == 0xff));
-        assert_ne!(payload0, payload2);
-    }
-
-    #[test]
     fn test_extract_rsa_key_len_rejects_missing_certificate() {
-        let err = certificate::extract_rsa_key_len(&[]).expect_err("missing handshake should fail");
+        let err =
+            certificate::extract_rsa_public_key(&[]).expect_err("missing handshake should fail");
         assert!(
             err.to_string()
                 .contains("Unable to determine RSA key length")
@@ -668,7 +730,7 @@ mod tests {
         record[3] = ((record_len >> 8) & 0xff) as u8;
         record[4] = (record_len & 0xff) as u8;
 
-        let err = certificate::extract_rsa_key_len(&record)
+        let err = certificate::extract_rsa_public_key(&record)
             .expect_err("certificate bytes outside hs_len must be ignored");
         assert!(
             err.to_string()
@@ -686,7 +748,7 @@ mod tests {
         ];
 
         let err =
-            certificate::extract_rsa_key_len(&record).expect_err("mismatched list should fail");
+            certificate::extract_rsa_public_key(&record).expect_err("mismatched list should fail");
         assert!(
             err.to_string()
                 .contains("ROBOT Certificate list length mismatch")

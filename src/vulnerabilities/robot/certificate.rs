@@ -1,5 +1,7 @@
 use crate::Result;
 use crate::utils::byte_parse::read_u24_at;
+use openssl::pkey::Public;
+use openssl::rsa::Rsa;
 use openssl::x509::X509;
 
 #[cfg_attr(coverage_nightly, inline(never))]
@@ -68,16 +70,9 @@ fn certificate_public_key(
     })
 }
 
-#[cfg_attr(coverage_nightly, inline(never))]
-fn modulus_length(byte_count: i32) -> Result<usize> {
-    usize::try_from(byte_count).map_err(|_| crate::TlsError::ParseError {
-        message: "RSA key length does not fit in usize".to_string(),
-    })
-}
-
-/// Parse the server handshake buffer to find the Certificate message and return the RSA
-/// modulus length in bytes.
-pub(super) fn extract_rsa_key_len(buffer: &[u8]) -> Result<usize> {
+/// Parse the server handshake buffer to find the Certificate message and return the
+/// leaf certificate's RSA public key.
+pub(super) fn extract_rsa_public_key(buffer: &[u8]) -> Result<Rsa<Public>> {
     let mut offset = 0usize;
     while let Some(header_end) = offset.checked_add(5).filter(|&end| end <= buffer.len()) {
         let header = record_header_at(buffer, offset)?;
@@ -103,7 +98,7 @@ pub(super) fn extract_rsa_key_len(buffer: &[u8]) -> Result<usize> {
                     });
                 }
                 if hs_type == 0x0b {
-                    return rsa_key_len_from_certificate(buffer, hs_body_start, hs_end, hs_len);
+                    return rsa_key_from_certificate(buffer, hs_body_start, hs_end, hs_len);
                 }
                 hoff = hs_end;
             }
@@ -120,12 +115,12 @@ pub(super) fn extract_rsa_key_len(buffer: &[u8]) -> Result<usize> {
     })
 }
 
-fn rsa_key_len_from_certificate(
+fn rsa_key_from_certificate(
     buffer: &[u8],
     hs_body_start: usize,
     hs_end: usize,
     hs_len: usize,
-) -> Result<usize> {
+) -> Result<Rsa<Public>> {
     if hs_len < 6 {
         return Err(crate::TlsError::ParseError {
             message: "ROBOT Certificate message too short".to_string(),
@@ -173,10 +168,9 @@ fn rsa_key_len_from_certificate(
         message: format!("ROBOT Certificate DER parse failed: {error}"),
     })?;
     let pkey = certificate_public_key(cert.public_key())?;
-    let rsa = pkey.rsa().map_err(|error| crate::TlsError::ParseError {
+    pkey.rsa().map_err(|error| crate::TlsError::ParseError {
         message: format!("ROBOT Certificate RSA key parse failed: {error}"),
-    })?;
-    modulus_length(rsa.n().num_bytes())
+    })
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -257,7 +251,7 @@ mod tests {
     }
 
     fn parse_error(bytes: &[u8], expected: &str) {
-        let error = extract_rsa_key_len(bytes).expect_err("malformed certificate must fail");
+        let error = extract_rsa_public_key(bytes).expect_err("malformed certificate must fail");
         assert!(error.to_string().contains(expected), "{error}");
     }
 
@@ -303,9 +297,6 @@ mod tests {
         let error = certificate_public_key(Err(openssl::error::ErrorStack::get()))
             .expect_err("OpenSSL public-key failures must be contextualized");
         assert!(error.to_string().contains("public key parse failed"));
-
-        let error = modulus_length(-1).expect_err("negative RSA key lengths must fail");
-        assert!(error.to_string().contains("does not fit in usize"));
     }
 
     #[test]
@@ -316,7 +307,7 @@ mod tests {
         bytes.extend_from_slice(&record(
             &[handshake_message(0x02, &[]), handshake_message(0x0b, &body)].concat(),
         ));
-        assert_eq!(extract_rsa_key_len(&bytes).unwrap(), 256);
+        assert_eq!(extract_rsa_public_key(&bytes).unwrap().size(), 256);
     }
 
     #[test]

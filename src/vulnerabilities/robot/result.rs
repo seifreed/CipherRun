@@ -4,6 +4,9 @@ pub enum RobotStatus {
     Vulnerable,
     WeakOracle,
     NotVulnerable,
+    /// The server refused every RSA key-exchange suite, so no RSA decryption
+    /// oracle can be reached.
+    RsaKeyExchangeNotSupported,
     Inconclusive,
 }
 
@@ -19,6 +22,9 @@ impl RobotStatus {
             }
             Self::NotVulnerable => {
                 "Not vulnerable - No RSA padding oracle detected".to_string()
+            }
+            Self::RsaKeyExchangeNotSupported => {
+                "Not vulnerable - server does not accept RSA key exchange (TLS 1.0-1.2)".to_string()
             }
             Self::Inconclusive => {
                 "ROBOT test inconclusive - transport or handshake failures prevented a reliable oracle comparison".to_string()
