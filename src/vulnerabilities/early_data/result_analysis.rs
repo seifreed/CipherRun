@@ -39,7 +39,7 @@ pub(super) fn supported_early_data_result(
     EarlyDataTestResult {
         vulnerable: replay_result.vulnerable,
         supports_early_data: true,
-        accepts_replayed_data: replay_result.vulnerable,
+        accepts_replayed_data: replay_result.vulnerable && !replay_result.inconclusive,
         max_early_data_size: early_data_info.max_early_data_size,
         issues,
         details: details(early_data_info, replay_result),
@@ -83,6 +83,16 @@ fn details(early_data_info: &EarlyDataSizeInfo, replay_result: &ReplayTestResult
         .max_early_data_size
         .map(|size| size.to_string())
         .unwrap_or_else(|| "unknown".to_string());
+
+    if replay_result.vulnerable && replay_result.inconclusive {
+        return format!(
+            "Potential 0-RTT replay exposure - Server accepts TLS 1.3 early data on resumed \
+            sessions (max_early_data_size: {}). A byte-identical replay was not attempted, so \
+            anti-replay protection is unverified; ensure the server or application rejects \
+            replayed non-idempotent 0-RTT requests (RFC 8446 Section 8, RFC 8470).",
+            max_size
+        );
+    }
 
     if replay_result.vulnerable {
         return format!(
@@ -143,6 +153,28 @@ mod tests {
         assert!(result.vulnerable);
         assert!(result.accepts_replayed_data);
         assert!(result.details.contains("Vulnerable to 0-RTT"));
+    }
+
+    #[test]
+    fn unverified_replay_is_reported_as_potential_exposure() {
+        let replay = ReplayTestResult {
+            tested: true,
+            vulnerable: true,
+            inconclusive: true,
+            details: "accepted with distinct tickets".to_string(),
+        };
+
+        let result = supported_early_data_result(&early_data_info(), &replay);
+
+        assert!(result.vulnerable);
+        assert!(result.inconclusive);
+        assert!(!result.accepts_replayed_data);
+        assert!(
+            result
+                .details
+                .starts_with("Potential 0-RTT replay exposure")
+        );
+        assert!(!result.details.contains("accepts replayed requests"));
     }
 
     #[test]

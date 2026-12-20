@@ -20,6 +20,7 @@ use crate::constants::TLS_HANDSHAKE_TIMEOUT;
 use crate::utils::network::Target;
 use rustls::ClientConfig;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use tokio::time::timeout;
 
 mod replay;
@@ -37,6 +38,9 @@ pub struct EarlyDataTester<'a> {
     starttls_server_mode: bool,
     starttls_hostname: Option<String>,
     test_all_ips: bool,
+    /// Largest early-data allowance rustls reported for a resumed session
+    /// (taken from the server's NewSessionTicket `early_data` extension).
+    observed_max_early_data: AtomicU32,
 }
 
 impl<'a> EarlyDataTester<'a> {
@@ -47,6 +51,7 @@ impl<'a> EarlyDataTester<'a> {
             starttls_server_mode: false,
             starttls_hostname: None,
             test_all_ips: false,
+            observed_max_early_data: AtomicU32::new(0),
         }
     }
 
@@ -123,22 +128,11 @@ impl<'a> EarlyDataTester<'a> {
         self.probe_zero_rtt_early_data().await
     }
 
-    /// Get max_early_data_size from TLS 1.3 session ticket
+    /// Get max_early_data_size from the TLS 1.3 session ticket.
     ///
-    /// Note: This implementation checks if TLS 1.3 is supported and returns
-    /// a conservative estimate. The actual max_early_data_size is encoded in
-    /// the NewSessionTicket message's early_data extension (RFC 8446 Section 4.6.1).
-    ///
-    /// To get the exact value, one would need to:
-    /// 1. Complete a full TLS 1.3 handshake
-    /// 2. Receive and parse the NewSessionTicket message
-    /// 3. Extract the max_early_data extension if present
-    ///
-    /// Common values observed in practice:
-    /// - Cloudflare: 16384 bytes (16KB)
-    /// - Google: varies by service
-    /// - Apache/mod_ssl: typically 16384 bytes
-    /// - Nginx: configurable, often 16384 bytes
+    /// The value is the early-data allowance carried in the server's
+    /// NewSessionTicket `early_data` extension (RFC 8446 Section 4.6.1), as
+    /// exposed by rustls when a resumed connection offers 0-RTT data.
     async fn get_max_early_data_size(&self) -> Result<EarlyDataSizeInfo> {
         match self.connect_tls13().await? {
             Tls13SupportStatus::Supported => {}
@@ -185,14 +179,12 @@ impl<'a> EarlyDataTester<'a> {
             });
         }
 
-        // If early_data is advertised, we return the most common value
-        // This is a heuristic because parsing NewSessionTicket requires a full handshake
-        // and handling of the session resumption flow
+        let observed = self.observed_max_early_data.load(Ordering::Relaxed);
         Ok(EarlyDataSizeInfo {
             tls13_supported: true,
             early_data_supported: true,
-            max_early_data_size: Some(16384), // Most common default
-            is_estimated: true, // Mark as estimated since we didn't parse actual ticket
+            max_early_data_size: (observed > 0).then_some(observed),
+            is_estimated: false,
             inconclusive: false,
         })
     }
@@ -323,6 +315,13 @@ impl<'a> EarlyDataTester<'a> {
 
             let accepted = timeout(TLS_HANDSHAKE_TIMEOUT, async {
                 let mut tls = connector.connect(domain, stream).await?;
+                // A resumable early-data ticket exposes the server's allowance
+                // before any early data is written.
+                if let Some(early_data) = tls.get_mut().1.early_data() {
+                    let allowance = u32::try_from(early_data.bytes_left()).unwrap_or(u32::MAX);
+                    self.observed_max_early_data
+                        .fetch_max(allowance, Ordering::Relaxed);
+                }
                 // With early data enabled and a resumable ticket, this write is sent
                 // as 0-RTT data before the handshake completes.
                 tls.write_all(request.as_bytes()).await?;
@@ -349,17 +348,14 @@ impl<'a> EarlyDataTester<'a> {
         )
     }
 
-    /// Test replay attack by sending the same 0-RTT data twice
+    /// Send 0-RTT data on two consecutive resumed connections.
     ///
-    /// NOTE: Full 0-RTT replay testing requires:
-    /// 1. Establishing an initial TLS 1.3 connection
-    /// 2. Receiving a NewSessionTicket with early_data extension
-    /// 3. Reconnecting with 0-RTT data
-    /// 4. Attempting to replay the same 0-RTT data
-    ///
-    /// This implementation marks results as INCONCLUSIVE when we cannot perform
-    /// the full test, rather than returning false (not vulnerable) which would
-    /// be misleading.
+    /// rustls hands out each TLS 1.3 ticket at most once, so the two probes use
+    /// distinct tickets and distinct ClientHellos. Acceptance of both therefore
+    /// shows that 0-RTT is enabled, not that a byte-identical replay is accepted:
+    /// servers with single-use tickets or ClientHello recording (RFC 8446
+    /// Section 8) accept both probes and still reject a real replay. The result
+    /// is reported as a potential exposure rather than a confirmed replay.
     async fn test_replay_attack(&self) -> Result<ReplayTestResult> {
         // First, check if TLS 1.3 is supported
         match self.connect_tls13().await? {
@@ -965,6 +961,25 @@ mod tests {
         assert!(result.supports_early_data);
         // Internally consistent: early-data support implies a reported size.
         assert!(result.max_early_data_size.is_some());
+    }
+
+    #[tokio::test]
+    async fn early_data_acceptance_is_potential_exposure_with_ticket_size() {
+        crate::utils::insecure_tls::ensure_ring_provider();
+        // rustls tickets are single-use, so both resumed probes use distinct
+        // tickets: acceptance proves 0-RTT is enabled, not that a replay works.
+        let addr = spawn_tls13_server(12_345).await;
+        let target = localhost_target(addr.port());
+
+        let result = EarlyDataTester::new(&target).test().await.unwrap();
+
+        assert!(result.supports_early_data);
+        assert!(result.vulnerable);
+        assert!(result.inconclusive, "{}", result.details);
+        assert!(!result.accepts_replayed_data);
+        assert_eq!(result.max_early_data_size, Some(12_345));
+        assert!(result.details.contains("max_early_data_size: 12345"));
+        assert!(!result.details.contains("accepts replayed requests"));
     }
 
     #[tokio::test]

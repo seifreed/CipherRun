@@ -9,8 +9,10 @@ pub(super) fn classify_pair(
             ReplayTestResult {
                 tested: true,
                 vulnerable: true,
-                inconclusive: false,
-                details: "Server accepted the same 0-RTT request on two resumed connections"
+                inconclusive: true,
+                details: "Server accepted 0-RTT data on two resumed connections using distinct \
+                    session tickets; a byte-identical replay was not attempted, so anti-replay \
+                    protection is unverified"
                     .to_string(),
             }
         }
@@ -19,8 +21,9 @@ pub(super) fn classify_pair(
                 tested: true,
                 vulnerable: false,
                 inconclusive: false,
-                details: "Server accepted initial 0-RTT data but rejected replayed early data"
-                    .to_string(),
+                details:
+                    "Server accepted initial 0-RTT data but rejected early data on a subsequent resumption"
+                        .to_string(),
             }
         }
         (EarlyDataSupportStatus::NotSupported, _) => ReplayTestResult {
@@ -59,14 +62,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn classifies_replayed_early_data_as_vulnerable() {
+    fn classifies_repeated_early_data_acceptance_as_potential_exposure() {
         let result = classify_pair(
             EarlyDataSupportStatus::Supported,
             EarlyDataSupportStatus::Supported,
         );
         assert!(result.tested);
         assert!(result.vulnerable);
-        assert!(!result.inconclusive);
+        // Two acceptances with distinct tickets do not prove a replay.
+        assert!(result.inconclusive);
+        assert!(result.details.contains("distinct session tickets"));
     }
 
     #[test]

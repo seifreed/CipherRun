@@ -304,7 +304,7 @@ jq -e '.vulnerabilities[] | select(.finding_id == "CR-TLS-GREASE-INTOLERANCE-001
     "$results/grease-intolerant.cipherrun.json" >/dev/null
 jq -e '.vulnerabilities[] | select(.finding_id == "CR-TLS-GREASE-INTOLERANCE-001" and (.evidence.observed | contains("tolerates")))' \
     "$results/grease-tolerant.cipherrun.json" >/dev/null
-jq -e '.vulnerabilities[] | select(.finding_id == "CR-TLS-EARLY-DATA-REPLAY-001" and .status == "confirmed_vulnerable")' \
+jq -e '.vulnerabilities[] | select(.finding_id == "CR-TLS-EARLY-DATA-REPLAY-001" and .status == "potential_exposure")' \
     "$results/early-data.cipherrun.json" >/dev/null
 jq -e '.vulnerabilities[] | select(.finding_id == "CR-TLS-EARLY-DATA-REPLAY-001" and .status == "not_vulnerable")' \
     "$results/early-data-patched.cipherrun.json" >/dev/null

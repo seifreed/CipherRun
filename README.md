@@ -381,6 +381,11 @@ Cipher enumeration excludes QUIC and retains an empty summary for a TLS protocol
 when its loopback endpoint refuses the connection.
 Early Data fixtures also exercise TLS 1.2-only servers, empty probe-address lists,
 and connection-refusal outcomes without external network access.
+TLS 1.3 0-RTT acceptance is reported as a potential exposure, not a confirmed
+replay: each resumed probe uses a distinct single-use ticket, so servers with
+RFC 8446 anti-replay (for example OpenSSL's default) accept both probes yet reject
+a reused ticket. The reported `max_early_data_size` is read from the server's
+session ticket instead of a fixed 16384-byte estimate.
 Padding Oracle 2016 checks report an inconclusive finding when the closed target
 cannot accept TCP connections.
 The TLS 1.2 protocol probe is also exercised against a local server with
