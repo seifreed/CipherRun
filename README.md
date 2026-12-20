@@ -307,7 +307,10 @@ Database lifecycle events remain available: successful pool creation emits
 `database.pool.connected` with the backend, connection duration, and outcome;
 the event omits database paths and connection strings. Successful migration
 setup emits `database.migrations.completed` with backend, duration, and
-readiness outcome. Scan persistence, repository reads/writes, scan history,
+readiness outcome. SQLite and PostgreSQL migrations are compiled into the
+binary, so `--db-init`, `--store`, `--serve`, and `--worker` work from any
+working directory; a `migrations/` folder in the current directory is never
+read. Scan persistence, repository reads/writes, scan history,
 certificate inventory, analytics, and database job-queue operations create
 opt-in DEBUG spans with static operation names; they inherit request
 correlation and omit SQL, identifiers, and input records. With the `otel`

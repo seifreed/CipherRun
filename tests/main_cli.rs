@@ -646,3 +646,34 @@ fn concurrent_cli_processes_preserve_events_in_shared_rolling_log() {
         .collect::<String>();
     assert_eq!(events.matches("\"event_name\":\"cli.failed\"").count(), 8);
 }
+
+#[test]
+fn sqlite_db_init_does_not_depend_on_the_working_directory() {
+    let workdir = tempdir().expect("working directory should be created");
+    let database = workdir.path().join("cipherrun.db");
+    let config = workdir.path().join("db.toml");
+    std::fs::write(
+        &config,
+        format!(
+            "[database]\ntype = \"sqlite\"\npath = \"{}\"\n",
+            database.display()
+        ),
+    )
+    .expect("database config should be written");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_cipherrun"))
+        .current_dir(workdir.path())
+        .arg("--db-config")
+        .arg(&config)
+        .arg("--db-init")
+        .output()
+        .expect("binary should run");
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("event_name=\"database.migrations.completed\""));
+}

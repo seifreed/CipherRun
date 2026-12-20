@@ -3,22 +3,132 @@
 
 use crate::db::connection::DatabasePool;
 use sqlx::migrate::Migrator;
+use std::borrow::Cow;
+#[cfg(test)]
 use std::fs;
+#[cfg(test)]
 use std::path::Path;
 use std::time::Instant;
 
-/// Run database migrations
-pub async fn run_migrations(pool: &DatabasePool) -> crate::Result<()> {
-    run_migrations_from(pool, migrations_path(pool)).await
+/// SQLite migrations compiled into the binary, in application order.
+///
+/// Migrations are embedded rather than read from a `migrations/` directory
+/// relative to the process working directory: an installed binary has no such
+/// directory, and an unrelated project's `migrations/` folder in the working
+/// directory must never be executed against the CipherRun database.
+const SQLITE_MIGRATIONS: &[(&str, &str)] = &[
+    (
+        "20250109_001_create_scans_table.sql",
+        include_str!("../../migrations/20250109_001_create_scans_table.sql"),
+    ),
+    (
+        "20250109_002_create_protocols_table.sql",
+        include_str!("../../migrations/20250109_002_create_protocols_table.sql"),
+    ),
+    (
+        "20250109_003_create_cipher_suites_table.sql",
+        include_str!("../../migrations/20250109_003_create_cipher_suites_table.sql"),
+    ),
+    (
+        "20250109_004_create_certificates_table.sql",
+        include_str!("../../migrations/20250109_004_create_certificates_table.sql"),
+    ),
+    (
+        "20250109_005_create_scan_certificates_table.sql",
+        include_str!("../../migrations/20250109_005_create_scan_certificates_table.sql"),
+    ),
+    (
+        "20250109_006_create_vulnerabilities_table.sql",
+        include_str!("../../migrations/20250109_006_create_vulnerabilities_table.sql"),
+    ),
+    (
+        "20250109_007_create_ratings_table.sql",
+        include_str!("../../migrations/20250109_007_create_ratings_table.sql"),
+    ),
+    (
+        "20250109_008_add_revocation_json_to_scans_table.sql",
+        include_str!("../../migrations/20250109_008_add_revocation_json_to_scans_table.sql"),
+    ),
+    (
+        "20260824_001_add_scan_ownership.sql",
+        include_str!("../../migrations/20260824_001_add_scan_ownership.sql"),
+    ),
+];
+
+/// SQLite down migrations compiled into the binary, keyed by file name.
+const SQLITE_DOWN_MIGRATIONS: &[(&str, &str)] = &[
+    (
+        "20250109_008_add_revocation_json_to_scans_table.down.sql",
+        include_str!("../../migrations/20250109_008_add_revocation_json_to_scans_table.down.sql"),
+    ),
+    (
+        "20260824_001_add_scan_ownership.down.sql",
+        include_str!("../../migrations/20260824_001_add_scan_ownership.down.sql"),
+    ),
+];
+
+/// PostgreSQL migrator with the migrations embedded at build time.
+fn embedded_postgres_migrator() -> Migrator {
+    sqlx::migrate!("./migrations/postgres")
 }
 
-fn migrations_path(pool: &DatabasePool) -> &'static Path {
-    match pool {
-        DatabasePool::Postgres(_) => Path::new("migrations/postgres"),
-        DatabasePool::Sqlite(_) => Path::new("migrations"),
+/// One SQL migration script and the file name it was recorded under.
+struct SqlMigration {
+    filename: String,
+    sql: Cow<'static, str>,
+}
+
+impl SqlMigration {
+    fn embedded((filename, sql): &(&'static str, &'static str)) -> Self {
+        Self {
+            filename: (*filename).to_string(),
+            sql: Cow::Borrowed(sql),
+        }
+    }
+
+    #[cfg(test)]
+    fn read(path: &Path, description: &str) -> crate::Result<Self> {
+        let filename = migration_filename(path)?.to_string();
+        let sql = fs::read_to_string(path).map_err(|e| {
+            crate::TlsError::DatabaseError(format!("Failed to read {description} {filename}: {e}"))
+        })?;
+        Ok(Self {
+            filename,
+            sql: Cow::Owned(sql),
+        })
     }
 }
 
+fn embedded_sqlite_migrations() -> Vec<SqlMigration> {
+    SQLITE_MIGRATIONS
+        .iter()
+        .map(SqlMigration::embedded)
+        .collect()
+}
+
+fn embedded_sqlite_down_migration(filename: &str) -> crate::Result<Option<SqlMigration>> {
+    Ok(SQLITE_DOWN_MIGRATIONS
+        .iter()
+        .find(|(name, _)| *name == filename)
+        .map(SqlMigration::embedded))
+}
+
+/// Run database migrations
+pub async fn run_migrations(pool: &DatabasePool) -> crate::Result<()> {
+    let started = Instant::now();
+    match pool {
+        DatabasePool::Postgres(pg_pool) => {
+            run_postgres_migrator(pg_pool, embedded_postgres_migrator()).await?;
+        }
+        DatabasePool::Sqlite(sqlite_pool) => {
+            apply_sqlite_migrations(sqlite_pool, embedded_sqlite_migrations()).await?;
+        }
+    }
+    report_migrations_ready(pool, started);
+    Ok(())
+}
+
+#[cfg(test)]
 async fn run_migrations_from(pool: &DatabasePool, migrations_path: &Path) -> crate::Result<()> {
     let started = Instant::now();
 
@@ -30,34 +140,74 @@ async fn run_migrations_from(pool: &DatabasePool, migrations_path: &Path) -> cra
 
     match pool {
         DatabasePool::Postgres(pg_pool) => {
-            let mut migrator = Migrator::new(migrations_path).await.map_err(|e| {
+            let migrator = Migrator::new(migrations_path).await.map_err(|e| {
                 crate::TlsError::DatabaseError(format!("Failed to create migrator: {}", e))
             })?;
-
-            // Disable locking for PostgreSQL
-            migrator.set_locking(false);
-
-            migrator.run(pg_pool).await.map_err(|e| {
-                crate::TlsError::DatabaseError(format!("PostgreSQL migration failed: {}", e))
-            })?;
+            run_postgres_migrator(pg_pool, migrator).await?;
         }
         DatabasePool::Sqlite(sqlite_pool) => {
-            // For SQLite, use a manual migration approach to avoid sqlx's migration tracking issues
-            // This ensures each test gets a fresh migration state
             run_sqlite_migrations_manual(sqlite_pool, migrations_path).await?;
         }
     }
 
-    #[rustfmt::skip]
-    tracing::info!(event_name = "database.migrations.completed", operation = "run_migrations", database_backend = match pool.db_type() { crate::db::DatabaseType::Postgres => "postgres", crate::db::DatabaseType::Sqlite => "sqlite" }, duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX), outcome = "ready", "Database migrations are ready");
-
+    report_migrations_ready(pool, started);
     Ok(())
 }
 
-/// Manually run SQLite migrations by executing SQL files directly
+async fn run_postgres_migrator(
+    pg_pool: &sqlx::PgPool,
+    mut migrator: Migrator,
+) -> crate::Result<()> {
+    // Disable locking for PostgreSQL
+    migrator.set_locking(false);
+
+    migrator
+        .run(pg_pool)
+        .await
+        .map_err(|e| crate::TlsError::DatabaseError(format!("PostgreSQL migration failed: {}", e)))
+}
+
+fn report_migrations_ready(pool: &DatabasePool, started: Instant) {
+    #[rustfmt::skip]
+    tracing::info!(event_name = "database.migrations.completed", operation = "run_migrations", database_backend = match pool.db_type() { crate::db::DatabaseType::Postgres => "postgres", crate::db::DatabaseType::Sqlite => "sqlite" }, duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX), outcome = "ready", "Database migrations are ready");
+}
+
+/// Manually run SQLite migrations by executing SQL files from a directory
+#[cfg(test)]
 async fn run_sqlite_migrations_manual(
     pool: &sqlx::SqlitePool,
     migrations_path: &Path,
+) -> crate::Result<()> {
+    // Find all .sql migration files in migrations directory
+    let mut migration_files = Vec::new();
+    for entry in fs::read_dir(migrations_path).map_err(|e| {
+        crate::TlsError::DatabaseError(format!("Failed to read migrations directory: {}", e))
+    })? {
+        let path = migration_entry_path(entry)?;
+        if path.extension().is_some_and(|ext| ext == "sql")
+            && !path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.ends_with(".down.sql"))
+        {
+            migration_files.push(path);
+        }
+    }
+
+    // Sort by filename to ensure consistent migration order
+    migration_files.sort();
+
+    let migrations = migration_files
+        .iter()
+        .map(|path| SqlMigration::read(path, "migration file"))
+        .collect::<crate::Result<Vec<_>>>()?;
+    apply_sqlite_migrations(pool, migrations).await
+}
+
+/// Apply SQLite migrations in order, skipping versions already recorded.
+async fn apply_sqlite_migrations(
+    pool: &sqlx::SqlitePool,
+    migrations: Vec<SqlMigration>,
 ) -> crate::Result<()> {
     // sqlx's SqliteConnectOptions enables `PRAGMA foreign_keys` by default, so the
     // schema's `ON DELETE CASCADE` constraints are enforced on this connection —
@@ -82,27 +232,8 @@ async fn run_sqlite_migrations_manual(
         crate::TlsError::DatabaseError(format!("Failed to create migrations table: {}", e))
     })?;
 
-    // Find all .sql migration files in migrations directory
-    let mut migration_files = Vec::new();
-    for entry in fs::read_dir(migrations_path).map_err(|e| {
-        crate::TlsError::DatabaseError(format!("Failed to read migrations directory: {}", e))
-    })? {
-        let path = migration_entry_path(entry)?;
-        if path.extension().is_some_and(|ext| ext == "sql")
-            && !path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.ends_with(".down.sql"))
-        {
-            migration_files.push(path);
-        }
-    }
-
-    // Sort by filename to ensure consistent migration order
-    migration_files.sort();
-
-    for migration_file in migration_files {
-        let filename = migration_filename(&migration_file)?.to_string();
+    for migration in migrations {
+        let filename = migration.filename;
 
         // Extract version from filename (e.g., "20250109_001_create_scans_table.sql" -> 20250109001)
         let version_str = filename
@@ -143,12 +274,7 @@ async fn run_sqlite_migrations_manual(
         }
 
         // Read and execute migration SQL
-        let sql_content = fs::read_to_string(&migration_file).map_err(|e| {
-            crate::TlsError::DatabaseError(format!(
-                "Failed to read migration file {}: {}",
-                filename, e
-            ))
-        })?;
+        let sql_content = migration.sql.into_owned();
 
         // Execute the full SQL content as-is (handles semicolons in strings/comments correctly)
         sqlx::raw_sql(sqlx::AssertSqlSafe(sql_content))
@@ -179,12 +305,14 @@ async fn run_sqlite_migrations_manual(
     Ok(())
 }
 
+#[cfg(test)]
 fn migration_filename(path: &Path) -> crate::Result<&str> {
     path.file_name()
         .and_then(|name| name.to_str())
         .ok_or_else(|| crate::TlsError::DatabaseError("Invalid migration filename".to_string()))
 }
 
+#[cfg(test)]
 fn migration_entry_path(entry: std::io::Result<fs::DirEntry>) -> crate::Result<std::path::PathBuf> {
     entry.map(|entry| entry.path()).map_err(|e| {
         crate::TlsError::DatabaseError(format!("Failed to read migration entry: {}", e))
@@ -193,34 +321,60 @@ fn migration_entry_path(entry: std::io::Result<fs::DirEntry>) -> crate::Result<s
 
 /// Revert last migration
 pub async fn revert_migration(pool: &DatabasePool) -> crate::Result<()> {
-    revert_migration_from(pool, migrations_path(pool)).await
+    match pool {
+        DatabasePool::Postgres(pg_pool) => {
+            undo_postgres_migration(pg_pool, embedded_postgres_migrator()).await
+        }
+        DatabasePool::Sqlite(sqlite_pool) => {
+            revert_sqlite_migration_with(sqlite_pool, embedded_sqlite_down_migration).await
+        }
+    }
 }
 
+#[cfg(test)]
 async fn revert_migration_from(pool: &DatabasePool, migrations_path: &Path) -> crate::Result<()> {
     match pool {
         DatabasePool::Postgres(pg_pool) => {
             let migrator = Migrator::new(migrations_path).await.map_err(|e| {
                 crate::TlsError::DatabaseError(format!("Failed to create migrator: {}", e))
             })?;
-            migrator.undo(pg_pool, 1).await.map_err(|e| {
-                crate::TlsError::DatabaseError(format!("PostgreSQL migration revert failed: {}", e))
-            })?;
+            undo_postgres_migration(pg_pool, migrator).await
         }
         DatabasePool::Sqlite(sqlite_pool) => {
-            revert_sqlite_migration_manual(sqlite_pool, migrations_path).await?;
+            revert_sqlite_migration_manual(sqlite_pool, migrations_path).await
         }
     }
+}
 
-    Ok(())
+async fn undo_postgres_migration(pg_pool: &sqlx::PgPool, migrator: Migrator) -> crate::Result<()> {
+    migrator.undo(pg_pool, 1).await.map_err(|e| {
+        crate::TlsError::DatabaseError(format!("PostgreSQL migration revert failed: {}", e))
+    })
+}
+
+/// Manually revert the last SQLite migration using down scripts from a directory
+#[cfg(test)]
+async fn revert_sqlite_migration_manual(
+    pool: &sqlx::SqlitePool,
+    migrations_path: &Path,
+) -> crate::Result<()> {
+    revert_sqlite_migration_with(pool, |down_filename| {
+        let down_path = migrations_path.join(down_filename);
+        down_path
+            .exists()
+            .then(|| SqlMigration::read(&down_path, "down migration"))
+            .transpose()
+    })
+    .await
 }
 
 /// Manually revert the last SQLite migration
 ///
 /// This is needed because forward SQLite migrations use placeholder checksums,
 /// which causes sqlx's `Migrator::undo()` to fail with checksum mismatch errors.
-async fn revert_sqlite_migration_manual(
+async fn revert_sqlite_migration_with(
     pool: &sqlx::SqlitePool,
-    migrations_path: &Path,
+    find_down_migration: impl Fn(&str) -> crate::Result<Option<SqlMigration>>,
 ) -> crate::Result<()> {
     // Find the last applied migration
     let row: Option<(i64, String)> = sqlx::query_as(
@@ -244,17 +398,11 @@ async fn revert_sqlite_migration_manual(
     // Look for a .down.sql file matching the migration
     // Try deriving from the description (which stores the original filename)
     let down_filename = description.replace(".sql", ".down.sql");
-    let down_path = migrations_path.join(&down_filename);
 
     if version == 20250109008 {
         revert_scan_revocation_json_sqlite(pool).await?;
-    } else if down_path.exists() {
-        let sql_content = fs::read_to_string(&down_path).map_err(|e| {
-            crate::TlsError::DatabaseError(format!(
-                "Failed to read down migration {}: {}",
-                down_filename, e
-            ))
-        })?;
+    } else if let Some(down_migration) = find_down_migration(&down_filename)? {
+        let sql_content = down_migration.sql.into_owned();
 
         sqlx::raw_sql(sqlx::AssertSqlSafe(sql_content))
             .execute(pool)
@@ -333,6 +481,37 @@ mod tests {
     use super::*;
     use crate::db::config::DatabaseConfig;
     use sqlx::Row;
+
+    #[test]
+    fn embedded_migrations_match_the_migrations_directory() {
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut up = Vec::new();
+        let mut down = Vec::new();
+        for entry in fs::read_dir(manifest.join("migrations")).unwrap() {
+            let entry = entry.unwrap();
+            let name = entry.file_name().into_string().unwrap();
+            if name.ends_with(".down.sql") {
+                down.push((name, fs::read_to_string(entry.path()).unwrap()));
+            } else if name.ends_with(".sql") {
+                up.push((name, fs::read_to_string(entry.path()).unwrap()));
+            }
+        }
+        up.sort();
+        down.sort();
+        let owned = |list: &[(&str, &str)]| {
+            list.iter()
+                .map(|(name, sql)| (name.to_string(), sql.to_string()))
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(owned(SQLITE_MIGRATIONS), up);
+        assert_eq!(owned(SQLITE_DOWN_MIGRATIONS), down);
+        assert!(
+            embedded_postgres_migrator()
+                .iter()
+                .any(|migration| migration.version == 20250109001)
+        );
+    }
 
     async fn sqlite_pool() -> DatabasePool {
         let config = DatabaseConfig::sqlite(std::path::PathBuf::from(":memory:"));
