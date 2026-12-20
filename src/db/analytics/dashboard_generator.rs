@@ -136,11 +136,12 @@ impl DashboardGenerator {
     }
 
     fn to_json_value<T: serde::Serialize>(dashboard: &T, pretty: bool) -> crate::Result<String> {
-        Ok(if pretty {
-            serde_json::to_string_pretty(dashboard)
+        let json = if pretty {
+            serde_json::to_string_pretty(dashboard)?
         } else {
-            serde_json::to_string(dashboard)
-        }?)
+            serde_json::to_string(dashboard)?
+        };
+        Ok(json)
     }
 
     // Helper methods
@@ -751,7 +752,7 @@ mod coverage_tests {
         .await
         .expect("dashboard scan fixture should be inserted");
         sqlx::query(
-            "INSERT INTO vulnerabilities (scan_id, vulnerability_type, severity) VALUES (1, 'ROBOT', 'HIGH'), (1, 'HEARTBLEED', 'critical')",
+            "INSERT INTO vulnerabilities (scan_id, vulnerability_type, severity) VALUES (1, 'ROBOT', 'low'), (1, 'ROBOT', 'HIGH'), (1, 'HEARTBLEED', 'critical')",
         )
         .execute(pool)
         .await
@@ -777,14 +778,15 @@ mod coverage_tests {
 
         assert_eq!(dashboard.rating_timeseries.len(), 1);
         assert_eq!(dashboard.rating_timeseries[0].value, 95.0);
-        assert_eq!(dashboard.vulnerability_distribution.len(), 2);
-        assert_eq!(
-            dashboard
-                .vulnerability_distribution
-                .iter()
-                .map(|point| point.percentage)
-                .sum::<f64>(),
-            100.0
+        assert_eq!(dashboard.vulnerability_distribution.len(), 3);
+        let total_percentage = dashboard
+            .vulnerability_distribution
+            .iter()
+            .map(|point| point.percentage)
+            .sum::<f64>();
+        assert!(
+            (total_percentage - 100.0).abs() < 1e-9,
+            "{total_percentage}"
         );
         assert_eq!(dashboard.protocol_distribution.len(), 1);
         assert_eq!(dashboard.protocol_distribution[0].label, "TLS 1.3");
@@ -792,6 +794,14 @@ mod coverage_tests {
         assert_eq!(dashboard.cipher_strength[0].label, "strong");
         assert_eq!(dashboard.cipher_strength[0].percentage, 100.0);
         assert_eq!(dashboard.top_issues.len(), 2);
+        // A later, more severe finding of the same type upgrades the issue.
+        let robot = dashboard
+            .top_issues
+            .iter()
+            .find(|issue| issue.title == "ROBOT")
+            .expect("ROBOT should be a top issue");
+        assert_eq!(robot.severity, "high");
+        assert_eq!(robot.count, 2);
         assert_eq!(dashboard.summary.total_scans, 1);
         assert_eq!(dashboard.summary.critical_vulnerabilities, 1);
 

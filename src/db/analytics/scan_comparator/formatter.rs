@@ -636,6 +636,26 @@ mod tests {
             assert!(output.contains(expected), "missing {expected:?} in output");
         }
 
+        // Short lists, an unchanged component, and no changed findings take
+        // the non-truncating and skipped-section branches.
+        let mut short = comparison.clone();
+        short.rating_diff.component_diffs[1].changed = false;
+        short.cipher_diff.added.truncate(2);
+        short.cipher_diff.removed.truncate(2);
+        short.cipher_diff.changed.truncate(2);
+        short.vulnerability_diff.changed.clear();
+        let output =
+            ScanComparator::format_terminal(&short).expect("short comparison should format");
+        assert!(!output.contains("... and"));
+        assert!(!output.contains("  unknown:"));
+        assert!(!output.contains("Changed Vulnerabilities:"));
+        assert!(output.contains("New Vulnerabilities:"));
+        short.cipher_diff.changed.clear();
+        let output = ScanComparator::format_terminal(&short)
+            .expect("added and removed ciphers alone should format");
+        assert!(output.contains("CIPHER SUITE CHANGES"));
+        assert!(!output.contains("Changed ("));
+
         comparison.protocol_diff.preferred_change = None;
         comparison.certificate_diff.scan_1_cert = None;
         comparison.certificate_diff.scan_2_cert = None;

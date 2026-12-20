@@ -176,7 +176,10 @@ impl DatabaseConfig {
 
     /// Load configuration from TOML file
     pub fn from_file(path: impl AsRef<Path>) -> crate::Result<Config> {
-        let path = path.as_ref();
+        Self::read_config_file(path.as_ref())
+    }
+
+    fn read_config_file(path: &Path) -> crate::Result<Config> {
         let size = std::fs::metadata(path)
             .map_err(|e| crate::TlsError::DatabaseError(format!("Failed to read config: {}", e)))?
             .len();
@@ -201,6 +204,10 @@ impl DatabaseConfig {
 
     /// Create example configuration file
     pub fn create_example_config(path: impl AsRef<Path>) -> crate::Result<()> {
+        Self::write_example_config(path.as_ref())
+    }
+
+    fn write_example_config(path: &Path) -> crate::Result<()> {
         let example = r#"[database]
 # Database type: "postgres" or "sqlite"
 type = "postgres"
@@ -222,7 +229,7 @@ max_connections = 10
 max_age_days = 365
 "#;
 
-        std::fs::write(path.as_ref(), example).map_err(|e| {
+        std::fs::write(path, example).map_err(|e| {
             crate::TlsError::DatabaseError(format!("Failed to write config: {}", e))
         })?;
 
