@@ -1280,6 +1280,20 @@ fn validate_reports_each_rule_against_an_otherwise_valid_request() {
             }),
         ),
         (
+            "--append is only supported for CSV exports",
+            Box::new(|args| {
+                args.output.append = true;
+                args.output.json = Some("scan.json".into());
+            }),
+        ),
+        (
+            "--append is only supported for CSV exports",
+            Box::new(|args| {
+                args.output.append = true;
+                args.output.output_all = Some("scan".into());
+            }),
+        ),
+        (
             "Mass scan only supports JSON collection export",
             Box::new(|args| {
                 args.target = None;

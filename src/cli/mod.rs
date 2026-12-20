@@ -382,6 +382,20 @@ impl Args {
             crate::tls_bail!("Cannot combine --append with --overwrite");
         }
 
+        // Only CSV exports can be appended; reject other formats before the
+        // scan runs instead of failing at export time after a full scan.
+        if self.output.append
+            && (self.output.json.is_some()
+                || self.output.json_multi_ip.is_some()
+                || self.output.html.is_some()
+                || self.output.xml.is_some()
+                || self.output.sarif.is_some()
+                || self.output.junit.is_some()
+                || self.output.output_all.is_some())
+        {
+            crate::tls_bail!("--append is only supported for CSV exports");
+        }
+
         if let Some(mode) = self.output.warnings.as_deref() {
             match mode.trim().to_ascii_lowercase().as_str() {
                 "default" | "off" | "batch" => {}
