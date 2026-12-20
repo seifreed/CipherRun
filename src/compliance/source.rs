@@ -278,6 +278,28 @@ mod tests {
     }
 
     #[test]
+    fn fips_pqc_static_rsa_rule_does_not_flag_ecdhe_rsa_suites() {
+        let framework =
+            BuiltinFrameworkSource::load_embedded_framework("nist-fips-pqc", "nist_fips_pqc.yaml")
+                .expect("bundled framework should load");
+        let requirement = framework
+            .requirements
+            .iter()
+            .find(|requirement| requirement.id == "FIPS-PQC-1.1")
+            .expect("static RSA requirement should exist");
+        let rule = &requirement.rules[0];
+
+        assert!(rule.matches_denied_pattern("TLS_RSA_WITH_AES_128_GCM_SHA256"));
+        for ephemeral in [
+            "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
+            "TLS_DHE_RSA_WITH_AES_256_GCM_SHA384",
+            "ECDHE-RSA-AES128-GCM-SHA256",
+        ] {
+            assert!(!rule.matches_denied_pattern(ephemeral), "{ephemeral}");
+        }
+    }
+
+    #[test]
     fn embedded_content_and_loader_cover_bundled_fallbacks() {
         let content = BuiltinFrameworkSource::metadata_content("hipaa", "hipaa.yaml", None)
             .expect("bundled metadata should be available without a source tree");

@@ -24,7 +24,6 @@ requirements:
       - type: CipherSuite
         denied_patterns:
           - "^TLS_RSA_WITH_.*"
-          - "RSA_WITH"
 
   - id: FIPS-PQC-1.2
     name: Prohibited — Export-grade and NULL cipher suites
