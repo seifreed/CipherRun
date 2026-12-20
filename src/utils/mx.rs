@@ -292,9 +292,20 @@ impl MxTester {
             .collect())
     }
 
-    async fn scan_mx_record(base_request: &ScanRequest, record: &MxRecord) -> Result<ScanResults> {
+    /// Per-MX scan request: `<mx>:25`, negotiated with SMTP STARTTLS unless the
+    /// caller chose a STARTTLS mode. Port 25 MTAs speak plaintext SMTP first,
+    /// so a raw TLS handshake there fails every phase.
+    pub(crate) fn mx_scan_request(base_request: &ScanRequest, record: &MxRecord) -> ScanRequest {
         let mut request = base_request.clone();
         request.target = Some(format!("{}:25", record.hostname));
+        if !request.has_starttls_negotiation_request() {
+            request.starttls.smtp = true;
+        }
+        request
+    }
+
+    async fn scan_mx_record(base_request: &ScanRequest, record: &MxRecord) -> Result<ScanResults> {
+        let request = Self::mx_scan_request(base_request, record);
 
         match Scanner::new(request) {
             Ok(scanner) => scanner.run().await,

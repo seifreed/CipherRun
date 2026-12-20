@@ -1151,3 +1151,25 @@ fn aggregate_scan_results_merges_vulnerabilities_and_preserves_existing_coverage
     assert!(poodle.inconclusive);
     assert_eq!(poodle.details.matches("incomplete MX coverage").count(), 1);
 }
+
+#[test]
+fn mx_scan_request_negotiates_smtp_starttls_on_port_25() {
+    let record = mx(10, "mx.example.com");
+
+    let request = MxTester::mx_scan_request(&ScanRequest::default(), &record);
+    assert_eq!(request.target.as_deref(), Some("mx.example.com:25"));
+    assert_eq!(
+        request.starttls_protocol(),
+        Some(crate::starttls::StarttlsProtocol::SMTP)
+    );
+
+    // An explicit STARTTLS choice from the caller is preserved.
+    let mut lmtp = ScanRequest::default();
+    lmtp.starttls.lmtp = true;
+    let request = MxTester::mx_scan_request(&lmtp, &record);
+    assert!(!request.starttls.smtp);
+    assert_eq!(
+        request.starttls_protocol(),
+        Some(crate::starttls::StarttlsProtocol::LMTP)
+    );
+}

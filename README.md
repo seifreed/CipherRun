@@ -393,6 +393,11 @@ Heartbleed, CRIME, renegotiation, TLS_FALLBACK_SCSV and combined-GREASE probes
 offer AEAD and ECDSA suites plus supported_groups/signature_algorithms, so
 ECDSA-only or GCM-only TLS 1.2 servers (for example github.com and
 microsoft.com) receive a conclusive verdict instead of an inconclusive one.
+ROBOT offers TLS 1.2 with RSA key exchange (previously TLS 1.0 only), writes
+the second flight with the negotiated record version, and reports servers that
+refuse every RSA key-exchange suite as not vulnerable. LOGJAM treats a refused
+DHE offer as "no weak DH", skips DHE suites the bundled OpenSSL cannot offer,
+and recognises sub-512-bit groups ("modulus too small") as weak DH.
 Padding Oracle 2016 checks report an inconclusive finding when the closed target
 cannot accept TCP connections.
 The TLS 1.2 protocol probe is also exercised against a local server with
@@ -571,7 +576,16 @@ cipherrun -t imap mail.example.com:143
 
 # Telnet with STARTTLS
 cipherrun -t telnet legacy.example.com:23
+
+# Every MX host of a domain on port 25 (SMTP STARTTLS unless -t selects another mode)
+cipherrun --mx example.com
 ```
+
+A STARTTLS mode only selects the transport: the default baseline (ciphers,
+certificate, rating, client simulation, ...) still runs over the upgraded
+connection. `--starttls-only` resolves the target like a scan (`--ip`,
+`--resolvers`, `-4`/`-6`) and honours `--xmpphost`, `--connect-timeout` and
+`--proxy`.
 
 ### JSON Contract
 
