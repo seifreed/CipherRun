@@ -841,8 +841,9 @@ mod tests {
 
         let result = tester.test_protocol(Protocol::TLS12).await.unwrap();
 
-        assert!(!result.tested, "{result:?}");
-        assert!(result.details.contains("Timeout waiting"), "{result:?}");
+        assert!(result.tested, "{result:?}");
+        assert!(!result.vulnerable, "{result:?}");
+        assert!(result.details.contains("silently discarded"), "{result:?}");
         assert_eq!(result.bytes_sent, heartbeat_probe::BYTES_SENT);
     }
 

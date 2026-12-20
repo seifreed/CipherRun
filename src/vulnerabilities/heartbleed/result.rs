@@ -62,12 +62,21 @@ impl HeartbleedResult {
         )
     }
 
+    /// The server negotiated the heartbeat extension but did not answer the
+    /// oversized request. RFC 6520 requires such a message to be discarded
+    /// silently, which is what patched implementations do; a vulnerable one
+    /// answers immediately with leaked memory. sslscan and testssl.sh report
+    /// this outcome as not vulnerable.
     pub(super) fn heartbeat_timeout(bytes_sent: usize) -> Self {
-        Self::untested(
-            "Timeout waiting for heartbeat response - server may have closed connection",
-            0,
+        Self {
+            vulnerable: false,
+            bytes_received: 0,
             bytes_sent,
-        )
+            details: "Not vulnerable - server silently discarded the oversized heartbeat request \
+                (RFC 6520)"
+                .to_string(),
+            tested: true,
+        }
     }
 
     pub(super) fn heartbeat_connection_error(bytes_sent: usize) -> Self {
@@ -113,6 +122,16 @@ mod tests {
     }
 
     #[test]
+    fn silent_heartbeat_discard_is_a_completed_clean_test() {
+        let result = HeartbleedResult::heartbeat_timeout(7);
+
+        assert!(!result.vulnerable);
+        assert!(result.tested);
+        assert_eq!(result.bytes_sent, 7);
+        assert!(result.details.contains("silently discarded"));
+    }
+
+    #[test]
     fn failure_constructors_preserve_diagnostics_and_byte_counts() {
         let clean = HeartbleedResult::aggregate_clean(true);
         assert!(clean.tested);
@@ -145,12 +164,6 @@ mod tests {
                 "truncated handshake",
                 0,
                 0,
-            ),
-            (
-                HeartbleedResult::heartbeat_timeout(7),
-                "Timeout waiting",
-                0,
-                7,
             ),
             (
                 HeartbleedResult::heartbeat_connection_error(9),
