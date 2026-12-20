@@ -1,9 +1,11 @@
 // Signature Algorithm Enumeration
 
+mod server_flight;
+
 use crate::Result;
-use crate::constants::TLS_RECORD_HEADER_SIZE;
 use crate::utils::network::Target;
 use serde::{Deserialize, Serialize};
+use server_flight::ServerFlight;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SignatureAlgorithm {
@@ -18,6 +20,14 @@ pub struct SignatureEnumerationResult {
     #[serde(default)]
     pub inconclusive: bool,
 }
+
+/// Forward-secret suites offered by signature probes: only (EC)DHE key
+/// exchanges carry a signed ServerKeyExchange. Both ECDSA and RSA
+/// authentication are offered so the probe works for either certificate type.
+const SIGNATURE_PROBE_CIPHERS: &[u16] = &[
+    0xc02c, 0xc030, 0xc02b, 0xc02f, 0xcca9, 0xcca8, 0xc024, 0xc028, 0xc023, 0xc027, 0xc00a, 0xc014,
+    0xc009, 0xc013, 0x009f, 0x009e, 0x006b, 0x0067, 0x0039, 0x0033,
+];
 
 pub struct SignatureTester {
     target: Target,
@@ -71,9 +81,9 @@ impl SignatureTester {
 
     pub async fn enumerate_signatures(&self) -> Result<SignatureEnumerationResult> {
         use crate::protocols::Protocol;
-        use crate::protocols::handshake::{ClientHelloBuilder, ServerHelloParser};
+        use crate::protocols::handshake::ClientHelloBuilder;
         use std::time::Duration;
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::io::AsyncWriteExt;
         use tokio::time::timeout;
 
         let addrs = self.probe_addrs()?;
@@ -89,9 +99,12 @@ impl SignatureTester {
             .clone()
             .unwrap_or_else(|| self.target.hostname.clone());
 
-        // Probe each algorithm individually: send a ClientHello advertising only that
-        // one algorithm in the signature_algorithms extension. A ServerHello response
-        // (not a TLS Alert) means the server accepts that algorithm for its certificate.
+        // Probe each algorithm individually: send a TLS 1.2 ClientHello advertising
+        // only that algorithm in the signature_algorithms extension and only
+        // (EC)DHE suites, then read the ServerKeyExchange. The algorithm is
+        // supported only if the server signed its key exchange with it. A
+        // ServerHello alone proves nothing: servers that find no usable offered
+        // scheme often fall back to a default (typically rsa_pkcs1_sha1).
         // (hash_byte, sig_byte) pairs corresponding to IANA two-byte code points.
         let algo_pairs: &[(u16, u8, u8)] = &[
             (0x0401, 0x04, 0x01), // rsa_pkcs1_sha256
@@ -136,7 +149,7 @@ impl SignatureTester {
                 // Build ClientHello with only this one signature algorithm so the server
                 // must use a certificate signed with a compatible algorithm or reject.
                 let mut builder = ClientHelloBuilder::new(Protocol::TLS12);
-                builder.add_cipher(0xc030); // ECDHE-RSA-AES256-GCM-SHA384
+                builder.add_ciphers(SIGNATURE_PROBE_CIPHERS);
                 if let Some(sni) = sni_hostname.as_deref()
                     && builder.add_sni(sni).is_err()
                 {
@@ -152,38 +165,22 @@ impl SignatureTester {
 
                 let probe = timeout(read_timeout, async {
                     stream.write_all(&client_hello).await?;
-                    let mut header = [0u8; 5];
-                    if stream.read_exact(&mut header).await.is_err() {
-                        return Ok::<Option<Vec<u8>>, std::io::Error>(None);
-                    }
-
-                    let Some(total_len) = crate::protocols::tls_record::total_len(&header) else {
-                        return Ok::<Option<Vec<u8>>, std::io::Error>(None);
-                    };
-                    let mut response = vec![0u8; total_len];
-                    response[..TLS_RECORD_HEADER_SIZE].copy_from_slice(&header);
-                    if stream
-                        .read_exact(&mut response[TLS_RECORD_HEADER_SIZE..])
-                        .await
-                        .is_err()
-                    {
-                        return Ok::<Option<Vec<u8>>, std::io::Error>(None);
-                    }
-
-                    Ok::<Option<Vec<u8>>, std::io::Error>(Some(response))
+                    Ok::<ServerFlight, std::io::Error>(
+                        server_flight::read_server_flight(&mut stream).await,
+                    )
                 })
                 .await;
 
                 match probe {
-                    Ok(Ok(Some(response))) if ServerHelloParser::parse(&response).is_ok() => {
+                    Ok(Ok(ServerFlight::Signed(scheme))) if scheme == iana_value => {
                         algo_conclusive = true;
                         algo_supported = true;
                         break;
                     }
-                    Ok(Ok(Some(response))) if response.first() == Some(&0x15) => {
+                    Ok(Ok(ServerFlight::Signed(_) | ServerFlight::Alert)) => {
                         algo_conclusive = true;
                     }
-                    Ok(Ok(_)) | Ok(Err(_)) | Err(_) => {
+                    Ok(Ok(ServerFlight::Undetermined)) | Ok(Err(_)) | Err(_) => {
                         saw_inconclusive_probe = true;
                     }
                 }
@@ -461,54 +458,55 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_signature_enumeration_fragmented_server_hello_is_supported() {
+    async fn test_signature_enumeration_requires_the_offered_scheme_in_server_key_exchange() {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
-            .expect("test assertion should succeed");
+            .expect("test listener should bind");
         let addr = listener
             .local_addr()
-            .expect("test assertion should succeed");
+            .expect("test listener address should exist");
 
+        // Emulates an RSA server that answers every probe, but signs its
+        // ServerKeyExchange with rsa_pkcs1_sha256 whatever scheme was offered
+        // (the fallback behaviour that made a ServerHello-only check report
+        // ECDSA support on RSA-only servers). The flight is fragmented.
         tokio::spawn(async move {
-            if let Ok((mut socket, _)) = listener.accept().await {
-                let mut buf = vec![0u8; 512];
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut buf = vec![0u8; 1024];
                 let _ = socket.read(&mut buf).await;
-
-                let mut response = vec![
-                    0x16, 0x03, 0x03, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x03, 0x03,
-                ];
-                response.extend_from_slice(&[0u8; 32]);
-                response.push(0x00);
-                response.extend_from_slice(&[0x00, 0x9c]);
-                response.push(0x00);
-                response.extend_from_slice(&[0x00, 0x00]);
-                let hs_len = (response.len() - 9) as u32;
-                response[6] = ((hs_len >> 16) & 0xff) as u8;
-                response[7] = ((hs_len >> 8) & 0xff) as u8;
-                response[8] = (hs_len & 0xff) as u8;
-                let rec_len = (response.len() - 5) as u16;
-                response[3] = (rec_len >> 8) as u8;
-                response[4] = (rec_len & 0xff) as u8;
-
-                socket.write_all(&response[..8]).await.unwrap();
-                socket.flush().await.unwrap();
-                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-                socket.write_all(&response[8..]).await.unwrap();
-                socket.flush().await.unwrap();
+                let response = server_flight::tests::ecdhe_flight(0x0401);
+                let _ = socket.write_all(&response[..8]).await;
+                let _ = socket.flush().await;
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                let _ = socket.write_all(&response[8..]).await;
+                let _ = socket.flush().await;
             }
         });
 
         let target = Target::with_ips("localhost".to_string(), addr.port(), vec![addr.ip()])
-            .expect("test assertion should succeed");
-        let tester = SignatureTester::new(target);
-
-        let result = tester
+            .expect("test target should be valid");
+        let result = SignatureTester::new(target)
             .enumerate_signatures()
             .await
-            .expect("test assertion should succeed");
+            .expect("signature enumeration should complete");
 
-        assert!(result.algorithms.iter().any(|a| a.supported));
+        let supported: Vec<u16> = result
+            .algorithms
+            .iter()
+            .filter(|algorithm| algorithm.supported)
+            .map(|algorithm| algorithm.iana_value)
+            .collect();
+        assert_eq!(supported, vec![0x0401]);
         assert!(!result.inconclusive);
+    }
+
+    #[test]
+    fn test_signature_probe_offers_ecdsa_and_rsa_forward_secret_suites() {
+        // ECDSA-certificate servers (ecc256/ecc384.badssl.com) must be able to
+        // answer the probe.
+        for suite in [0xc02b, 0xc009, 0xc02f, 0x009e] {
+            assert!(SIGNATURE_PROBE_CIPHERS.contains(&suite));
+        }
     }
 
     #[test]
