@@ -67,8 +67,17 @@ fn classify_peer_dh_key_result(key: Option<(bool, u32)>) -> WeakDhStatus {
 }
 
 fn classify_dh_handshake_error(error: &str) -> WeakDhStatus {
-    if error.contains("dh key too small") {
+    // OpenSSL rejects small groups either at the security-level check ("dh key
+    // too small") or, below its hard 512-bit floor, while validating the
+    // server's parameters ("modulus too small", e.g. a 480-bit group).
+    if error.contains("dh key too small") || error.contains("modulus too small") {
         WeakDhStatus::Weak { bits: 0 }
+    } else if !crate::utils::network::is_transport_anomaly_error(error)
+        && error.to_ascii_lowercase().contains("alert")
+    {
+        // The server answered the DHE-only offer with a TLS alert: it refuses
+        // finite-field DHE, so no weak DH group can be negotiated.
+        WeakDhStatus::Strong
     } else {
         WeakDhStatus::Inconclusive
     }
@@ -105,6 +114,18 @@ fn finish_weak_dh_probes(inconclusive: bool) -> WeakDhStatus {
     } else {
         WeakDhStatus::Strong
     }
+}
+
+/// Whether the local OpenSSL build can offer `cipher` at all.
+fn locally_offerable(cipher: &str) -> bool {
+    let offerable = openssl::ssl::SslContext::builder(openssl::ssl::SslMethod::tls())
+        .and_then(|mut builder| builder.set_cipher_list(cipher))
+        .is_ok();
+    if !offerable {
+        #[rustfmt::skip]
+        tracing::debug!(event_name = "vulnerability.logjam.cipher_skipped", cipher, reason = "unavailable_in_local_tls_library", outcome = "skipped", "DHE suite unavailable locally; not probed");
+    }
+    offerable
 }
 
 fn record_dhe_cipher_probe(
@@ -339,7 +360,13 @@ impl LogjamTester {
             "DHE-DSS-AES128-SHA",
         ];
 
-        for cipher in dhe_ciphers {
+        // Suites the local TLS library cannot offer (e.g. Camellia in builds
+        // compiled without it) yield no evidence about the server; probing them
+        // only failed locally and turned every LOGJAM verdict inconclusive.
+        for cipher in dhe_ciphers
+            .into_iter()
+            .filter(|cipher| locally_offerable(cipher))
+        {
             record_dhe_cipher_probe(
                 self.test_cipher(cipher).await?,
                 cipher,
@@ -469,6 +496,10 @@ mod tests {
     use std::net::TcpListener as StdTcpListener;
 
     fn local_dhe_acceptor() -> openssl::ssl::SslAcceptor {
+        local_tls12_acceptor("DHE-RSA-AES128-SHA:@SECLEVEL=0")
+    }
+
+    fn local_tls12_acceptor(cipher_list: &str) -> openssl::ssl::SslAcceptor {
         use openssl::asn1::Asn1Time;
         use openssl::hash::MessageDigest;
         use openssl::pkey::PKey;
@@ -499,9 +530,7 @@ mod tests {
         acceptor
             .set_tmp_dh(&openssl::dh::Dh::get_2048_256().unwrap())
             .unwrap();
-        acceptor
-            .set_cipher_list("DHE-RSA-AES128-SHA:@SECLEVEL=0")
-            .unwrap();
+        acceptor.set_cipher_list(cipher_list).unwrap();
         acceptor
             .set_min_proto_version(Some(SslVersion::TLS1_2))
             .unwrap();
@@ -589,6 +618,32 @@ mod tests {
         assert_eq!(
             classify_dh_handshake_error("unexpected handshake failure"),
             WeakDhStatus::Inconclusive
+        );
+        assert_eq!(
+            classify_dh_handshake_error("unexpected eof while reading; ssl/tls alert"),
+            WeakDhStatus::Inconclusive
+        );
+    }
+
+    #[test]
+    fn dh_modulus_below_openssl_floor_is_weak() {
+        assert_eq!(
+            classify_dh_handshake_error(
+                "error:0280007E:Diffie-Hellman routines:DH_check_params_ex:modulus too small:crypto/dh/dh_check.c:41:, error:0A000066:SSL routines:tls_process_ske_dhe:bad dh value"
+            ),
+            WeakDhStatus::Weak { bits: 0 }
+        );
+    }
+
+    #[test]
+    fn dh_handshake_alert_means_dhe_is_refused_not_inconclusive() {
+        // A non-DHE server rejects the DHE-only offer with handshake_failure;
+        // that is a definitive "no weak DH", not an inconclusive probe.
+        assert_eq!(
+            classify_dh_handshake_error(
+                "error:0A000410:SSL routines:ssl3_read_bytes:ssl/tls alert handshake failure"
+            ),
+            WeakDhStatus::Strong
         );
     }
 
@@ -800,6 +855,64 @@ mod tests {
             LogjamProbeStatus::Supported
         );
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn weak_dh_probe_reports_ecdhe_only_server_as_strong() {
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        let acceptor = Arc::new(local_tls12_acceptor("ECDHE-RSA-AES128-GCM-SHA256"));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (socket, _) = tokio::time::timeout(Duration::from_secs(3), listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            tokio::task::spawn_blocking(move || {
+                let stream = socket.into_std().unwrap();
+                stream.set_nonblocking(false).unwrap();
+                // No shared DHE suite: the server answers with handshake_failure.
+                assert!(acceptor.accept(stream).is_err());
+            })
+            .await
+            .unwrap();
+        });
+        let tester = LogjamTester::new(localhost_target(addr.port()));
+
+        assert_eq!(
+            tester.test_weak_dh_params_addr(addr).await.unwrap(),
+            WeakDhStatus::Strong
+        );
+        server.await.unwrap();
+    }
+
+    #[test]
+    fn locally_unavailable_suites_are_not_offerable() {
+        assert!(locally_offerable("DHE-RSA-AES128-SHA"));
+        assert!(!locally_offerable("NOT-A-REAL-CIPHER"));
+    }
+
+    #[tokio::test]
+    async fn dhe_cipher_probes_are_conclusive_against_an_ecdhe_only_server() {
+        use std::sync::Arc;
+
+        let acceptor = Arc::new(local_tls12_acceptor("ECDHE-RSA-AES128-GCM-SHA256"));
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                // Each DHE-only probe is refused with handshake_failure.
+                let _ = acceptor.accept(stream);
+            }
+        });
+        let tester = LogjamTester::new(localhost_target(addr.port()));
+
+        let (supported, inconclusive) = tester.test_dhe_ciphers().await.unwrap();
+
+        assert!(supported.is_empty());
+        assert!(!inconclusive, "refused DHE suites must not be inconclusive");
     }
 
     #[cfg_attr(windows, ignore = "transport error classification differs on Windows")]
