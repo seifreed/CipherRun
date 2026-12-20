@@ -73,16 +73,62 @@ impl CipherTester {
             first_choice,
             second_choice,
             third_choice,
-            cipher_hexcodes,
+            cipher_hexcodes.clone(),
             reversed,
             rotated,
         );
 
-        if analyzer.is_server_preference() {
-            Ok(analyzer.build_preference_order(supported_ciphers))
-        } else {
-            Ok(Vec::new())
+        if !analyzer.is_server_preference() {
+            return Ok(Vec::new());
         }
+
+        match first_choice {
+            Some(first) => Ok(self
+                .eliminate_preference_order(protocol, first, &cipher_hexcodes)
+                .await),
+            None => Ok(analyzer.build_preference_order(supported_ciphers)),
+        }
+    }
+
+    /// Recover the server's full preference order by iterative elimination:
+    /// remove the server's last choice from the offered set and ask again,
+    /// as sslscan and testssl.sh do. Probing only three orderings fixes the
+    /// first position but leaves the rest in client order, which `-P` would
+    /// otherwise present as the server's ranking. If a probe fails or the
+    /// server answers with a suite that was not offered, the unresolved
+    /// suites are appended in client order.
+    async fn eliminate_preference_order(
+        &self,
+        protocol: Protocol,
+        first_choice: u16,
+        cipher_hexcodes: &[u16],
+    ) -> Vec<String> {
+        let mut order = vec![first_choice];
+        let mut remaining: Vec<u16> = cipher_hexcodes
+            .iter()
+            .copied()
+            .filter(|&cipher| cipher != first_choice)
+            .collect();
+
+        while remaining.len() > 1 {
+            match self.get_server_chosen_cipher(protocol, &remaining).await {
+                Ok(Some(choice)) if remaining.contains(&choice) => {
+                    order.push(choice);
+                    remaining.retain(|&cipher| cipher != choice);
+                }
+                outcome => {
+                    #[rustfmt::skip]
+                    tracing::debug!(event_name = "cipher.preference_order.incomplete", protocol = protocol.name(), resolved_count = order.len(), unresolved_count = remaining.len(), error_type = if outcome.is_err() { "probe_failed" } else { "unexpected_choice" }, outcome = "partial", "Server cipher preference order only partially resolved");
+                    break;
+                }
+            }
+        }
+
+        order.extend(remaining);
+        order
+            .into_iter()
+            .map(|cipher| format!("{:04x}", cipher))
+            .collect()
     }
 
     async fn run_preference_tests(

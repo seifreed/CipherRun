@@ -578,6 +578,64 @@ mod tests {
         assert_eq!(preference.len(), ciphers.len());
     }
 
+    /// Answers every connection with the first suite of `preference` that the
+    /// ClientHello offers (a server-enforced order), or a handshake_failure.
+    async fn spawn_preference_ordered_server(preference: Vec<u16>) -> SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let addr = listener.local_addr().expect("local addr should exist");
+
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut header = [0u8; 5];
+                if socket.read_exact(&mut header).await.is_err() {
+                    continue;
+                }
+                let mut body = vec![0u8; usize::from(u16::from_be_bytes([header[3], header[4]]))];
+                if socket.read_exact(&mut body).await.is_err() {
+                    continue;
+                }
+                let session_id_len = usize::from(body[38]);
+                let ciphers_at = 39 + session_id_len;
+                let ciphers_len =
+                    usize::from(u16::from_be_bytes([body[ciphers_at], body[ciphers_at + 1]]));
+                let offered: Vec<u16> = body[ciphers_at + 2..ciphers_at + 2 + ciphers_len]
+                    .chunks(2)
+                    .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+                    .collect();
+                let response = match preference.iter().find(|c| offered.contains(c)) {
+                    Some(&cipher) => build_fake_server_hello(cipher, 0),
+                    None => vec![0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28],
+                };
+                let _ = socket.write_all(&response).await;
+                let _ = socket.flush().await;
+            }
+        });
+
+        addr
+    }
+
+    #[tokio::test]
+    async fn test_determine_server_preference_recovers_full_server_order() {
+        // 3des.badssl.com prefers ECDHE-3DES, then DHE-3DES, then RSA-3DES;
+        // the scanner offers them in a different (hexcode) order.
+        let addr = spawn_preference_ordered_server(vec![0xc012, 0x0016, 0x000a]).await;
+        let tester = local_cipher_tester(localhost_target(addr.port()));
+        let ciphers = vec![
+            make_cipher("000a", "SSLv3", "3DES", 112, false, "RSA"),
+            make_cipher("0016", "SSLv3", "3DES", 112, false, "RSA"),
+            make_cipher("c012", "SSLv3", "3DES", 112, false, "RSA"),
+        ];
+
+        let preference = tester
+            .determine_server_preference(Protocol::TLS12, &ciphers)
+            .await
+            .expect("preference should be determined");
+
+        assert_eq!(preference, vec!["c012", "0016", "000a"]);
+    }
+
     #[tokio::test]
     async fn test_determine_server_preference_returns_empty_when_server_rejects_ciphers() {
         let addr = spawn_rejecting_tls_server(2).await;
