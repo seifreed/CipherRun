@@ -37,12 +37,19 @@ impl CipherSuite {
         encryption.contains("NULL") || encryption == "NONE"
     }
 
+    /// Whether this suite uses the RC4 stream cipher.
+    pub fn is_rc4(&self) -> bool {
+        self.encryption.to_ascii_uppercase().starts_with("RC4")
+    }
+
     pub fn strength(&self) -> CipherStrength {
         if self.is_null_encryption() {
             CipherStrength::NULL
         } else if self.export {
             CipherStrength::Export
-        } else if self.bits < 128 {
+        } else if self.bits < 128 || self.is_rc4() {
+            // RC4 is prohibited by RFC 7465 regardless of its 128-bit key, so
+            // it must not share the MEDIUM tier with 128-bit AES suites.
             CipherStrength::Low
         } else if self.bits < 256 {
             CipherStrength::Medium
@@ -132,6 +139,9 @@ mod tests {
         assert_eq!(cipher.strength(), CipherStrength::Low);
 
         cipher.bits = 128;
+        assert_eq!(cipher.strength(), CipherStrength::Low);
+
+        cipher.encryption = "AESGCM(128)".to_string();
         assert_eq!(cipher.strength(), CipherStrength::Medium);
 
         cipher.bits = 256;
