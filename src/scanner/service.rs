@@ -217,6 +217,41 @@ impl Scanner {
             return Err(error);
         }
 
+        let unreachable_ips = self.drop_unreachable_address_family().await;
+        let mut results = self.run_resolved_scan(start_time).await?;
+        if !unreachable_ips.is_empty() {
+            let addresses = unreachable_ips
+                .iter()
+                .map(IpAddr::to_string)
+                .collect::<Vec<_>>()
+                .join(", ");
+            results.add_human_warning(format!(
+                "Skipped addresses unreachable from this host (no working route for that address family): {addresses}"
+            ));
+        }
+        Ok(results)
+    }
+
+    /// Remove an address family this host cannot reach at all (see
+    /// [`super::address_family`]). Skipped behind a proxy, where reachability
+    /// is the proxy's concern.
+    async fn drop_unreachable_address_family(&self) -> Vec<IpAddr> {
+        if self.request.network.proxy.is_some() {
+            return Vec::new();
+        }
+        let mut target = self.get_target_owned();
+        let dropped = super::address_family::drop_unreachable_address_family(
+            &mut target,
+            self.preflight_timeout(),
+        )
+        .await;
+        if !dropped.is_empty() {
+            self.set_target(target);
+        }
+        dropped
+    }
+
+    async fn run_resolved_scan(&self, start_time: Instant) -> Result<ScanResults> {
         let should_run_multi_ip = {
             let target = self.target.read();
             target.ip_addresses.len() > 1 && !self.request.network.first_ip_only
@@ -899,6 +934,68 @@ mod tests {
 
         assert_eq!(result.scan_metadata.scanned_ips.len(), ips.len());
         assert!(result.scan_metadata.multi_ip_report.is_some());
+    }
+
+    #[tokio::test]
+    async fn unreachable_address_family_is_skipped_and_reported() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("local probe listener should bind");
+        let port = listener
+            .local_addr()
+            .expect("listener should expose its port")
+            .port();
+        let request = ScanRequest {
+            target: Some("dual-stack.example.test".to_string()),
+            connection: crate::application::scan_request::ScanRequestConnection {
+                connect_timeout: Some(1),
+                no_retry: true,
+                ..Default::default()
+            },
+            scan: ScanRequestScan {
+                prefs: crate::application::scan_request::ScanRequestPrefs {
+                    probe_status: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        // 100::1 is in the RFC 6666 discard-only prefix and never answers.
+        let dual_stack = Target::with_ips(
+            "dual-stack.example.test".to_string(),
+            port,
+            vec![
+                "100::1".parse().expect("valid IPv6"),
+                "127.0.0.1".parse().expect("valid loopback IP"),
+            ],
+        )
+        .expect("dual-stack target should build");
+
+        let scanner = Scanner::new(request.clone()).expect("scanner should build");
+        scanner.set_target(dual_stack.clone());
+        let result = scanner
+            .run_with_phases()
+            .await
+            .expect("probe-only scan should produce a report");
+
+        assert!(result.scan_metadata.multi_ip_report.is_none());
+        assert!(result.scan_metadata.probe_status.success);
+        assert!(
+            result
+                .scan_metadata
+                .human_warnings
+                .iter()
+                .any(|warning| warning.contains("100::1"))
+        );
+
+        // Behind a proxy reachability is the proxy's concern: nothing is dropped.
+        let mut proxied = request;
+        proxied.network.proxy = Some("127.0.0.1:9".to_string());
+        let scanner = Scanner::new(proxied).expect("scanner should build");
+        scanner.set_target(dual_stack);
+        assert!(scanner.drop_unreachable_address_family().await.is_empty());
+        assert_eq!(scanner.get_target_owned().ip_addresses.len(), 2);
     }
 
     #[tokio::test]
