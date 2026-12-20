@@ -143,6 +143,47 @@ const GROUP_SPECS: &[GroupSpec] = &[
         bits: 768,
         quantum_vulnerable: false,
     },
+    GroupSpec {
+        name: "SecP256r1MLKEM768",
+        openssl_name: "SecP256r1MLKEM768",
+        iana_value: 0x11EB,
+        group_type: GroupType::PostQuantum,
+        bits: 768,
+        quantum_vulnerable: false,
+    },
+    GroupSpec {
+        name: "SecP384r1MLKEM1024",
+        openssl_name: "SecP384r1MLKEM1024",
+        iana_value: 0x11ED,
+        group_type: GroupType::PostQuantum,
+        bits: 1024,
+        quantum_vulnerable: false,
+    },
+    // Pure ML-KEM groups (draft-ietf-tls-mlkem), offered e.g. by google.com.
+    GroupSpec {
+        name: "MLKEM512",
+        openssl_name: "MLKEM512",
+        iana_value: 0x0200,
+        group_type: GroupType::PostQuantum,
+        bits: 512,
+        quantum_vulnerable: false,
+    },
+    GroupSpec {
+        name: "MLKEM768",
+        openssl_name: "MLKEM768",
+        iana_value: 0x0201,
+        group_type: GroupType::PostQuantum,
+        bits: 768,
+        quantum_vulnerable: false,
+    },
+    GroupSpec {
+        name: "MLKEM1024",
+        openssl_name: "MLKEM1024",
+        iana_value: 0x0202,
+        group_type: GroupType::PostQuantum,
+        bits: 1024,
+        quantum_vulnerable: false,
+    },
 ];
 
 const PROBE_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -1001,16 +1042,28 @@ mod tests {
             .await
             .expect("test assertion should succeed");
 
-        // All classical EC/FFDHE groups are quantum-vulnerable; the two hybrid
-        // groups are quantum-safe. This classification feeds PQC readiness.
-        assert_eq!(result.groups.len(), 12);
+        // All classical EC/FFDHE groups are quantum-vulnerable; the hybrid and
+        // pure ML-KEM groups are quantum-safe. This classification feeds PQC
+        // readiness.
+        assert_eq!(result.groups.len(), 17);
         let pq_safe: Vec<_> = result
             .groups
             .iter()
             .filter(|g| !g.quantum_vulnerable)
             .map(|g| g.name.as_str())
             .collect();
-        assert_eq!(pq_safe, vec!["X25519Kyber768Draft00", "X25519MLKEM768"]);
+        assert_eq!(
+            pq_safe,
+            vec![
+                "X25519Kyber768Draft00",
+                "X25519MLKEM768",
+                "SecP256r1MLKEM768",
+                "SecP384r1MLKEM1024",
+                "MLKEM512",
+                "MLKEM768",
+                "MLKEM1024",
+            ]
+        );
         assert!(
             result
                 .groups
