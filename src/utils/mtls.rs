@@ -97,6 +97,9 @@ fn parse_keys(
             "EC PRIVATE KEY" => keys.push(PrivateKeyDer::Sec1(PrivateSec1KeyDer::from(
                 item.into_contents(),
             ))),
+            // A combined cert+key PEM (--mtls) carries the chain alongside the
+            // key; certificates are parsed separately and are not "unsupported".
+            "CERTIFICATE" => {}
             _ => {
                 #[rustfmt::skip]
                 warn!(event_name = "mtls.pem.item.unsupported", outcome = "skipped", "Skipping unsupported PEM item in mTLS config");
@@ -166,6 +169,26 @@ impl MtlsConfig {
             cert_chain: certs,
             private_key: single_private_key(keys, "PEM file")?,
         })
+    }
+
+    /// PEM bundle (certificate chain followed by the private key) for HTTP
+    /// clients that take a client identity as PEM, such as reqwest.
+    pub fn identity_pem(&self) -> Vec<u8> {
+        let key_tag = match &self.private_key {
+            PrivateKeyDer::Pkcs1(_) => "RSA PRIVATE KEY",
+            PrivateKeyDer::Sec1(_) => "EC PRIVATE KEY",
+            _ => "PRIVATE KEY",
+        };
+        let mut items: Vec<pem::Pem> = self
+            .cert_chain
+            .iter()
+            .map(|cert| pem::Pem::new("CERTIFICATE", cert.as_ref().to_vec()))
+            .collect();
+        items.push(pem::Pem::new(
+            key_tag,
+            self.private_key.secret_der().to_vec(),
+        ));
+        pem::encode_many(&items).into_bytes()
     }
 
     /// Build a TLS connector with client authentication.
@@ -290,7 +313,13 @@ KHvHJKYnrKyB
     fn unsupported_pem_items_are_skipped_while_parsing_keys() {
         let cert = rcgen::generate_simple_self_signed(vec!["example.com".to_string()])
             .expect("test certificate should generate");
-        let pem = cert.cert.pem();
+        // A certificate next to the key is expected (combined --mtls PEM) and
+        // must not warn; only genuinely unknown items do.
+        let pem = format!(
+            "{}{}",
+            cert.cert.pem(),
+            pem::encode(&pem::Pem::new("CERTIFICATE REQUEST", vec![0x30, 0x00]))
+        );
         let output = Arc::new(Mutex::new(Vec::new()));
         let subscriber = tracing_subscriber::fmt()
             .json()
@@ -313,6 +342,52 @@ KHvHJKYnrKyB
         let event: serde_json::Value = serde_json::from_str(output.trim()).unwrap();
         assert_eq!(event["fields"]["event_name"], "mtls.pem.item.unsupported");
         assert_eq!(event["fields"]["outcome"], "skipped");
+    }
+
+    #[test]
+    fn identity_pem_round_trips_chain_and_key_for_every_key_type() {
+        let cert = rcgen::generate_simple_self_signed(vec!["client.example".to_string()])
+            .expect("test certificate should generate");
+        let cert_der = CertificateDer::from(cert.cert.der().as_ref().to_vec());
+        let rsa = openssl::rsa::Rsa::generate(1024).expect("RSA key should generate");
+        let ec = openssl::ec::EcKey::generate(
+            &openssl::ec::EcGroup::from_curve_name(openssl::nid::Nid::X9_62_PRIME256V1)
+                .expect("P-256 group"),
+        )
+        .expect("EC key should generate");
+        let keys = [
+            (
+                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der())),
+                "PRIVATE KEY",
+            ),
+            (
+                PrivateKeyDer::Pkcs1(rustls_pki_types::PrivatePkcs1KeyDer::from(
+                    rsa.private_key_to_der().expect("RSA DER"),
+                )),
+                "RSA PRIVATE KEY",
+            ),
+            (
+                PrivateKeyDer::Sec1(rustls_pki_types::PrivateSec1KeyDer::from(
+                    ec.private_key_to_der().expect("EC DER"),
+                )),
+                "EC PRIVATE KEY",
+            ),
+        ];
+
+        for (private_key, tag) in keys {
+            let config = MtlsConfig {
+                cert_chain: vec![cert_der.clone()],
+                private_key,
+            };
+            let bundle = config.identity_pem();
+            let items = pem::parse_many(&bundle).expect("identity PEM parses");
+
+            assert_eq!(items.len(), 2);
+            assert_eq!(items[0].tag(), "CERTIFICATE");
+            assert_eq!(items[0].contents(), cert_der.as_ref());
+            assert_eq!(items[1].tag(), tag);
+            assert_eq!(items[1].contents(), config.private_key.secret_der());
+        }
     }
 
     #[test]

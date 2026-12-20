@@ -113,7 +113,7 @@ impl HttpHeadersPhase {
             analyzer = analyzer.with_user_agent(sneaky_config.user_agent().to_string());
         }
 
-        analyzer
+        analyzer.with_client_identity(context.mtls_config.as_ref())
     }
 }
 

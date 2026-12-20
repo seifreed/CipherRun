@@ -88,6 +88,7 @@ pub struct HeaderAnalyzer {
     timeout: Duration,
     custom_headers: Vec<(String, String)>,
     user_agent: String,
+    client_identity_pem: Option<Vec<u8>>,
 }
 
 impl HeaderAnalyzer {
@@ -98,6 +99,7 @@ impl HeaderAnalyzer {
             timeout: Duration::from_secs(10),
             custom_headers: Vec::new(),
             user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36".to_string(),
+            client_identity_pem: None,
         }
     }
 
@@ -108,7 +110,15 @@ impl HeaderAnalyzer {
             timeout: Duration::from_secs(10),
             custom_headers,
             user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36".to_string(),
+            client_identity_pem: None,
         }
+    }
+
+    /// Present the `--mtls`/`--pk`+`--certs` client certificate, so header
+    /// analysis works on servers that require client authentication.
+    pub fn with_client_identity(mut self, mtls: Option<&crate::utils::mtls::MtlsConfig>) -> Self {
+        self.client_identity_pem = mtls.map(crate::utils::mtls::MtlsConfig::identity_pem);
+        self
     }
 
     /// Set user agent
@@ -204,6 +214,10 @@ impl HeaderAnalyzer {
 
         if let Some(proxy) = network_runtime::current_proxy() {
             client_builder = client_builder.proxy(reqwest::Proxy::all(proxy.url())?);
+        }
+
+        if let Some(identity_pem) = &self.client_identity_pem {
+            client_builder = client_builder.identity(reqwest::Identity::from_pem(identity_pem)?);
         }
 
         let client = client_builder.build()?;
@@ -422,6 +436,74 @@ mod tests {
         });
 
         port
+    }
+
+    #[tokio::test]
+    async fn client_identity_is_presented_to_servers_requiring_client_auth() {
+        use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
+
+        let _ = crate::utils::rustls_provider::install_default();
+        let mut ca_params = CertificateParams::new(Vec::<String>::new()).unwrap();
+        ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let ca_key = KeyPair::generate().unwrap();
+        let ca_cert = ca_params.self_signed(&ca_key).unwrap();
+        let ca_issuer = Issuer::from_params(&ca_params, &ca_key);
+        let client_key = KeyPair::generate().unwrap();
+        let client_cert = CertificateParams::new(vec!["client.example".to_string()])
+            .unwrap()
+            .signed_by(&client_key, &ca_issuer)
+            .unwrap();
+        let server = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(ca_cert.der().clone()).unwrap();
+        let verifier = rustls::server::WebPkiClientVerifier::builder(std::sync::Arc::new(roots))
+            .build()
+            .unwrap();
+        let config = rustls::ServerConfig::builder()
+            .with_client_cert_verifier(verifier)
+            .with_single_cert(
+                vec![server.cert.der().clone()],
+                rustls_pki_types::PrivateKeyDer::Pkcs8(rustls_pki_types::PrivatePkcs8KeyDer::from(
+                    server.signing_key.serialize_der(),
+                )),
+            )
+            .unwrap();
+        let acceptor = TlsAcceptor::from(std::sync::Arc::new(config));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let acceptor = acceptor.clone();
+                tokio::spawn(async move {
+                    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                    if let Ok(mut tls) = acceptor.accept(stream).await {
+                        let mut buffer = [0u8; 4096];
+                        let _ = tls.read(&mut buffer).await;
+                        let _ = tls
+                            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                            .await;
+                        let _ = tls.shutdown().await;
+                    }
+                });
+            }
+        });
+
+        let without_identity = HeaderAnalyzer::new(localhost_target(port)).analyze().await;
+        assert!(without_identity.is_err());
+
+        let mtls = crate::utils::mtls::MtlsConfig {
+            cert_chain: vec![client_cert.der().clone()],
+            private_key: rustls_pki_types::PrivateKeyDer::Pkcs8(
+                rustls_pki_types::PrivatePkcs8KeyDer::from(client_key.serialize_der()),
+            ),
+        };
+        let with_identity = HeaderAnalyzer::new(localhost_target(port))
+            .with_client_identity(Some(&mtls))
+            .analyze()
+            .await
+            .expect("header analysis should succeed with the client certificate");
+        assert_eq!(with_identity.http_status_code, Some(200));
     }
 
     #[test]
