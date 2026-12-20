@@ -51,6 +51,26 @@ const LEGACY_PROBE_CIPHERS: &[u16] = &[
     0xc014, 0xc013, 0xc00a, 0xc009, 0x0035, 0x002f, 0xc012, 0xc008, 0x000a, 0x0005, 0x0004,
 ];
 
+/// Cipher suites offered by the raw TLS 1.2 fallback probe. The OpenSSL TLS 1.2
+/// probe only offers the vendored library's default cipher list, which omits
+/// RC4, DES/3DES, NULL, EXPORT, IDEA and SEED suites. A server that accepts
+/// TLS 1.2 with only such suites (e.g. an RC4-only or 3DES-only deployment)
+/// answers that probe with a `handshake_failure` alert, so TLS 1.2 would be
+/// reported unsupported — a false negative that also skips TLS 1.2 cipher
+/// enumeration. The raw fallback offers these suites by wire ID.
+const TLS12_FALLBACK_PROBE_CIPHERS: &[u16] = &[
+    0xc014, 0xc013, 0xc00a, 0xc009, 0x0035, 0x002f, 0xc012, 0xc008, 0x0016, 0x000a, 0xc011, 0xc007,
+    0x0005, 0x0004, 0x0015, 0x0009, 0x0007, 0x0096, 0x0014, 0x0008, 0x0006, 0x0003, 0x0062, 0x0064,
+    0xc010, 0xc006, 0x003b, 0x0002, 0x0001,
+];
+
+fn raw_probe_ciphers(protocol: Protocol) -> &'static [u16] {
+    match protocol {
+        Protocol::TLS12 => TLS12_FALLBACK_PROBE_CIPHERS,
+        _ => LEGACY_PROBE_CIPHERS,
+    }
+}
+
 impl ProtocolTester {
     pub async fn test_all_protocols(&self) -> Result<Vec<ProtocolTestResult>> {
         use futures::stream::{self, StreamExt};
@@ -220,7 +240,7 @@ impl ProtocolTester {
             Protocol::SSLv3 | Protocol::TLS10 | Protocol::TLS11 => {
                 self.test_tls_legacy_raw_on_ip(protocol, addr).await
             }
-            Protocol::TLS12 => self.test_tls12_with_openssl_on_ip(addr).await,
+            Protocol::TLS12 => self.test_tls12_on_ip(addr).await,
             Protocol::TLS13 => self.test_tls13_on_ip(addr).await,
             Protocol::QUIC => self.test_quic_on_ip(addr).await,
         }
@@ -372,7 +392,7 @@ impl ProtocolTester {
         }
 
         let mut builder = ClientHelloBuilder::new(protocol);
-        builder.add_ciphers(LEGACY_PROBE_CIPHERS);
+        builder.add_ciphers(raw_probe_ciphers(protocol));
         let sni_hostname = crate::utils::network::sni_hostname_for_target(
             &self.target.hostname,
             self.sni_hostname.as_deref(),
@@ -407,6 +427,30 @@ impl ProtocolTester {
         })
         .await;
         Ok(classify_legacy_tls_probe_result(probe, protocol))
+    }
+
+    /// Probe TLS 1.2 with OpenSSL, falling back to a raw ClientHello offering
+    /// legacy suites (see `TLS12_FALLBACK_PROBE_CIPHERS`) when OpenSSL's
+    /// cipher list is refused. Only a raw ServerHello selecting TLS 1.2 upgrades
+    /// the verdict; any other raw outcome keeps OpenSSL's `NotSupported`.
+    pub(super) async fn test_tls12_on_ip(
+        &self,
+        addr: std::net::SocketAddr,
+    ) -> Result<ProtocolProbeOutcome> {
+        let outcome = self.test_tls12_with_openssl_on_ip(addr).await?;
+        if outcome != ProtocolProbeOutcome::NotSupported {
+            return Ok(outcome);
+        }
+
+        let fallback = self
+            .test_tls_legacy_raw_on_ip(Protocol::TLS12, addr)
+            .await?;
+        if fallback == ProtocolProbeOutcome::Supported {
+            #[rustfmt::skip]
+            tracing::debug!(event_name = "protocol.probe.tls12_legacy_cipher_fallback", protocol = %Protocol::TLS12, outcome = "supported", "TLS 1.2 accepted only with suites outside the OpenSSL default list");
+            return Ok(ProtocolProbeOutcome::Supported);
+        }
+        Ok(ProtocolProbeOutcome::NotSupported)
     }
 
     pub(super) async fn test_tls12_with_openssl_on_ip(
@@ -1339,6 +1383,103 @@ mod legacy_probe_tests {
             .expect("fragmented ServerHello should be classified");
 
         assert_eq!(outcome, ProtocolProbeOutcome::Supported);
+    }
+
+    /// Answers each accepted connection, in order, with the given TLS record
+    /// after reading the full ClientHello record.
+    async fn spawn_sequenced_response_server(responses: Vec<Vec<u8>>) -> SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let addr = listener.local_addr().expect("local addr should exist");
+
+        tokio::spawn(async move {
+            for response in responses {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    return;
+                };
+                let mut header = [0u8; 5];
+                socket
+                    .read_exact(&mut header)
+                    .await
+                    .expect("fixture should read ClientHello header");
+                let mut body = vec![0u8; usize::from(u16::from_be_bytes([header[3], header[4]]))];
+                socket
+                    .read_exact(&mut body)
+                    .await
+                    .expect("fixture should read ClientHello body");
+                socket.write_all(&response).await.expect("write response");
+                socket.flush().await.expect("flush response");
+            }
+        });
+
+        addr
+    }
+
+    const HANDSHAKE_FAILURE_ALERT: [u8; 7] = [0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28];
+
+    #[tokio::test]
+    async fn tls12_probe_falls_back_to_raw_legacy_ciphers_when_openssl_is_refused() {
+        // An RC4-only TLS 1.2 server refuses OpenSSL's default cipher list but
+        // accepts the raw probe that offers RC4 by wire ID.
+        let addr = spawn_sequenced_response_server(vec![
+            HANDSHAKE_FAILURE_ALERT.to_vec(),
+            server_hello_record(0x0303),
+        ])
+        .await;
+        let tester = ProtocolTester::new(example_target_for_addr(addr))
+            .with_connect_timeout(Duration::from_secs(1))
+            .with_read_timeout(Duration::from_secs(1));
+
+        assert_eq!(
+            tester
+                .test_protocol_on_ip(Protocol::TLS12, addr)
+                .await
+                .expect("TLS 1.2 probe should classify"),
+            ProtocolProbeOutcome::Supported
+        );
+    }
+
+    #[tokio::test]
+    async fn tls12_probe_stays_not_supported_when_raw_fallback_is_refused() {
+        let addr = spawn_sequenced_response_server(vec![
+            HANDSHAKE_FAILURE_ALERT.to_vec(),
+            HANDSHAKE_FAILURE_ALERT.to_vec(),
+        ])
+        .await;
+        let tester = ProtocolTester::new(example_target_for_addr(addr))
+            .with_connect_timeout(Duration::from_secs(1))
+            .with_read_timeout(Duration::from_secs(1));
+
+        assert_eq!(
+            tester
+                .test_tls12_on_ip(addr)
+                .await
+                .expect("TLS 1.2 probe should classify"),
+            ProtocolProbeOutcome::NotSupported
+        );
+    }
+
+    #[tokio::test]
+    async fn tls12_probe_keeps_inconclusive_openssl_verdict_without_fallback() {
+        let addr = spawn_probe_response_server(Vec::new()).await;
+
+        assert_eq!(
+            short_timeout_tester(addr)
+                .test_tls12_on_ip(addr)
+                .await
+                .expect("TLS 1.2 probe should classify"),
+            ProtocolProbeOutcome::Inconclusive
+        );
+    }
+
+    #[test]
+    fn raw_probe_ciphers_offer_legacy_suites_for_tls12() {
+        let tls12 = raw_probe_ciphers(Protocol::TLS12);
+        for suite in [0x0005, 0xc011, 0x000a, 0x0001, 0x0003] {
+            assert!(tls12.contains(&suite), "missing {suite:#06x}");
+        }
+        assert_eq!(raw_probe_ciphers(Protocol::TLS10), LEGACY_PROBE_CIPHERS);
     }
 
     #[tokio::test]
