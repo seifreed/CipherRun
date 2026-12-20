@@ -25,31 +25,33 @@ use tracing::info;
 async fn main() -> ExitCode {
     cipherrun::logging::install_safe_panic_hook();
     match run_cli().await {
-        Ok(exit) => {
-            let code = exit.code();
-            let u8_code = if code < 0 {
-                1
-            } else {
-                code.clamp(0, 255) as u8
-            };
-            ExitCode::from(u8_code)
-        }
+        Ok(exit) => ExitCode::from(process_exit_code(exit)),
         Err(error) => {
-            if tracing::dispatcher::has_been_set() {
-                tracing::error!(
-                    event_name = "cli.command.failed",
-                    error_type = "TlsError",
-                    error_code = error.observability_code(),
-                    "CLI command failed"
-                );
-            } else {
-                eprintln!(
-                    "Error: CipherRun failed before logging was initialized (error_code={})",
-                    error.observability_code()
-                );
-            }
+            report_cli_failure(&error, tracing::dispatcher::has_been_set());
             ExitCode::from(1)
         }
+    }
+}
+
+/// Map a command exit contract onto a process exit status byte.
+fn process_exit_code(exit: CommandExit) -> u8 {
+    let code = exit.code();
+    if code < 0 {
+        1
+    } else {
+        code.clamp(0, 255) as u8
+    }
+}
+
+/// Report a top-level CLI failure that happened before logging was
+/// initialized. Once logging is up, `run_cli` has already emitted the
+/// structured failure event, so reporting it here again would duplicate it.
+fn report_cli_failure(error: &cipherrun::TlsError, logging_initialized: bool) {
+    if !logging_initialized {
+        eprintln!(
+            "Error: CipherRun failed before logging was initialized (error_code={})",
+            error.observability_code()
+        );
     }
 }
 
@@ -370,8 +372,12 @@ fn install_rustls_provider<E>(
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
-    use super::{color_output_enabled, install_rustls_provider, run_starttls_only};
+    use super::{
+        color_output_enabled, install_rustls_provider, process_exit_code, report_cli_failure,
+        run_starttls_only,
+    };
     use cipherrun::Args;
+    use cipherrun::commands::CommandExit;
     use std::net::TcpListener;
 
     #[test]
@@ -468,5 +474,99 @@ mod tests {
         let result: serde_json::Value =
             serde_json::from_str(&output).expect("pretty STARTTLS result is valid JSON");
         assert_eq!(result["starttls_supported"], false);
+    }
+
+    #[test]
+    fn process_exit_code_maps_negative_and_out_of_range_codes() {
+        assert_eq!(process_exit_code(CommandExit::success()), 0);
+        assert_eq!(process_exit_code(CommandExit::policy_failure()), 3);
+        assert_eq!(process_exit_code(CommandExit::failure(-7)), 1);
+        assert_eq!(process_exit_code(CommandExit::failure(4096)), 255);
+    }
+
+    #[derive(Clone)]
+    struct CapturedLog(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for CapturedLog {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .expect("log buffer lock")
+                .extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapturedLog {
+        type Writer = CapturedLog;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    #[test]
+    fn cli_failure_is_not_logged_twice_once_logging_is_initialized() {
+        let buffer = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_ansi(false)
+            .with_writer(CapturedLog(buffer.clone()))
+            .finish();
+        let error = cipherrun::TlsError::Other("secret.internal detail".to_string());
+
+        // run_cli owns the structured event; main must not repeat it.
+        tracing::subscriber::with_default(subscriber, || report_cli_failure(&error, true));
+        // Without logging the failure goes to stderr and must not panic.
+        report_cli_failure(&error, false);
+
+        assert!(buffer.lock().expect("log buffer lock").is_empty());
+    }
+
+    #[tokio::test]
+    async fn starttls_only_success_prints_compact_json_to_stdout() {
+        use std::io::{BufRead, BufReader, Write};
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind local SMTP port");
+        let port = listener.local_addr().expect("read SMTP port").port();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept SMTP probe");
+            let mut connection = BufReader::new(stream);
+            connection
+                .get_mut()
+                .write_all(b"220 localhost ESMTP ready\r\n")
+                .expect("send SMTP greeting");
+            let mut command = String::new();
+            connection.read_line(&mut command).expect("read SMTP EHLO");
+            assert!(command.starts_with("EHLO "));
+            connection
+                .get_mut()
+                .write_all(b"250-localhost\r\n250-STARTTLS\r\n250 OK\r\n")
+                .expect("advertise STARTTLS");
+            command.clear();
+            connection
+                .read_line(&mut command)
+                .expect("read SMTP STARTTLS");
+            assert_eq!(command, "STARTTLS\r\n");
+            connection
+                .get_mut()
+                .write_all(b"220 Ready to start TLS\r\n")
+                .expect("accept STARTTLS");
+        });
+
+        let mut args = Args::default();
+        args.starttls.smtp = true;
+        args.target = Some(format!("127.0.0.1:{port}"));
+        args.network.allow_private = true;
+
+        let exit = run_starttls_only(&args)
+            .await
+            .expect("successful STARTTLS negotiation completes");
+        server.join().expect("local SMTP fixture should complete");
+        assert!(exit.is_success());
     }
 }

@@ -459,6 +459,30 @@ fn routed_cli_failure_emits_only_one_command_error_event() {
 }
 
 #[test]
+fn post_logging_validation_failure_is_one_structured_redacted_event() {
+    let output = Command::new(env!("CARGO_BIN_EXE_cipherrun"))
+        .args(["--append", "--overwrite", "secret.internal:443"])
+        .env("CIPHERRUN_LOG_FORMAT", "json")
+        .env("RUST_LOG", "info")
+        .output()
+        .expect("CLI should execute");
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr).expect("diagnostics should be UTF-8");
+    let failures = stderr
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|event| event["level"] == "ERROR")
+        .collect::<Vec<_>>();
+    assert_eq!(failures.len(), 1, "{stderr}");
+    assert_eq!(failures[0]["fields"]["event_name"], "cli.failed");
+    assert_eq!(failures[0]["fields"]["error_type"], "TlsError");
+    assert!(failures[0]["fields"]["error_code"].is_string());
+    assert!(!stderr.contains("secret.internal"));
+    assert!(!stderr.contains("failed before logging was initialized"));
+}
+
+#[test]
 fn test_main_show_ciphers_output() {
     let exe = env!("CARGO_BIN_EXE_cipherrun");
     let output = Command::new(exe)
