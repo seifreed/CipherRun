@@ -380,7 +380,10 @@ impl CipherTester {
                 cipher_db()?.get_by_hexcode(preferred_hexcode)
             }
         } else {
-            supported.first().cloned()
+            // Without an established server order there is no server-preferred
+            // suite; the lowest supported hexcode is not one (it reported e.g.
+            // AES128-SHA as Cloudflare's preferred TLS 1.2 suite in JSON).
+            None
         };
 
         let counts = self.calculate_cipher_counts(&supported);
@@ -690,13 +693,7 @@ mod tests {
         assert_eq!(summary.supported_ciphers[0].hexcode, "002F");
         assert_eq!(summary.supported_ciphers[1].hexcode, "0035");
         assert!(!summary.server_ordered);
-        assert_eq!(
-            summary
-                .preferred_cipher
-                .as_ref()
-                .map(|cipher| cipher.hexcode.as_str()),
-            Some("002F")
-        );
+        assert!(summary.preferred_cipher.is_none());
         assert_eq!(summary.avg_handshake_time_ms, Some(30));
     }
 
