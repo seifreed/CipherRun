@@ -904,6 +904,35 @@ policy:
     }
 
     #[test]
+    fn production_example_required_cipher_patterns_match_gcm_suites() {
+        use std::path::PathBuf;
+
+        let policy_path =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/policies/production.yaml");
+        let source = crate::policy::source::FilesystemPolicySource;
+        let policy = PolicyLoader::from_source(".", &source)
+            .load(&policy_path)
+            .expect("production example policy should load");
+        let patterns = policy
+            .ciphers
+            .and_then(|ciphers| ciphers.required_patterns)
+            .expect("production example should declare required cipher patterns");
+
+        for pattern in patterns {
+            let re = regex::RegexBuilder::new(&pattern)
+                .case_insensitive(true)
+                .build()
+                .expect("required pattern should compile");
+            for suite in [
+                "TLS_AES_128_GCM_SHA256",
+                "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
+            ] {
+                assert!(re.is_match(suite), "{pattern} should match {suite}");
+            }
+        }
+    }
+
+    #[test]
     fn test_load_example_policy_file() {
         // Test loading an actual example policy file
         use std::path::PathBuf;

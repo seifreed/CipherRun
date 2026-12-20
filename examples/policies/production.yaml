@@ -27,7 +27,7 @@ policy:
       - ".*_EXPORT_.*"
       - ".*_anon_.*"
     required_patterns:
-      - ".*_GCM$"  # Prefer GCM ciphers
+      - ".*_GCM_.*"  # Prefer GCM ciphers (IANA names such as TLS_AES_128_GCM_SHA256)
     action: FAIL
 
   # Certificate requirements

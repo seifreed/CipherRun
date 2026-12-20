@@ -55,7 +55,7 @@ impl<'a> CertificateRule<'a> {
         // Check minimum key size
         if let Some(min_key_size) = self.policy.min_key_size
             && let Some(key_size) = leaf_cert.public_key_size
-            && key_size_below_minimum(key_size, min_key_size)
+            && key_size_below_minimum(key_size, &leaf_cert.public_key_algorithm, min_key_size)
         {
             violations.push(
                 PolicyViolation::new(
@@ -254,8 +254,36 @@ impl<'a> CertificateRule<'a> {
     }
 }
 
-fn key_size_below_minimum(key_size: usize, min_key_size: u32) -> bool {
-    usize::try_from(min_key_size).map_or(true, |min_key_size| key_size < min_key_size)
+/// `min_key_size` is expressed in RSA-equivalent bits (e.g. "2048-bit RSA or
+/// 224-bit ECC"), so elliptic-curve and EdDSA keys are compared through their
+/// NIST SP 800-57 Part 1 comparable RSA strength instead of their raw size.
+fn key_size_below_minimum(key_size: usize, algorithm: &str, min_key_size: u32) -> bool {
+    let effective_size = if is_elliptic_curve_algorithm(algorithm) {
+        ec_rsa_equivalent_bits(key_size)
+    } else {
+        key_size
+    };
+    usize::try_from(min_key_size).map_or(true, |min_key_size| effective_size < min_key_size)
+}
+
+fn is_elliptic_curve_algorithm(algorithm: &str) -> bool {
+    let algorithm = algorithm.to_ascii_lowercase();
+    algorithm.starts_with("ec")
+        || algorithm.contains("ecpublickey")
+        || algorithm.contains("ecdsa")
+        || algorithm.contains("ed25519")
+        || algorithm.contains("ed448")
+}
+
+fn ec_rsa_equivalent_bits(ec_bits: usize) -> usize {
+    match ec_bits {
+        512.. => 15360,
+        384.. => 7680,
+        256.. => 3072,
+        224.. => 2048,
+        160.. => 1024,
+        _ => 0,
+    }
 }
 
 fn signature_algorithm_aliases(value: &str) -> Vec<String> {
@@ -382,6 +410,48 @@ mod tests {
 
         assert!(!violations.is_empty());
         assert_eq!(violations[0].rule_path, "certificates.min_key_size");
+    }
+
+    #[test]
+    fn min_key_size_compares_ec_keys_by_rsa_equivalent_strength() {
+        let policy = CertificatePolicy {
+            min_key_size: Some(2048),
+            ..base_policy()
+        };
+        let mut cert_result = create_test_cert_result();
+        cert_result.chain.certificates[0].public_key_algorithm = "id-ecPublicKey".to_string();
+        cert_result.chain.certificates[0].public_key_size = Some(256);
+
+        let accepted = violations(&policy, Some(&cert_result));
+        assert!(
+            accepted
+                .iter()
+                .all(|violation| violation.rule_path != "certificates.min_key_size"),
+            "{accepted:?}"
+        );
+
+        cert_result.chain.certificates[0].public_key_size = Some(192);
+        let rejected = violations(&policy, Some(&cert_result));
+        assert!(
+            rejected
+                .iter()
+                .any(|violation| violation.rule_path == "certificates.min_key_size")
+        );
+    }
+
+    #[test]
+    fn ec_rsa_equivalent_bits_follow_nist_comparable_strengths() {
+        assert_eq!(ec_rsa_equivalent_bits(521), 15360);
+        assert_eq!(ec_rsa_equivalent_bits(384), 7680);
+        assert_eq!(ec_rsa_equivalent_bits(256), 3072);
+        assert_eq!(ec_rsa_equivalent_bits(224), 2048);
+        assert_eq!(ec_rsa_equivalent_bits(160), 1024);
+        assert_eq!(ec_rsa_equivalent_bits(128), 0);
+        assert!(is_elliptic_curve_algorithm("ED25519"));
+        assert!(is_elliptic_curve_algorithm("ecdsa-with-SHA256"));
+        assert!(!is_elliptic_curve_algorithm("rsaEncryption"));
+        assert!(key_size_below_minimum(1024, "rsaEncryption", 2048));
+        assert!(!key_size_below_minimum(384, "id-ecPublicKey", 4096));
     }
 
     #[test]
