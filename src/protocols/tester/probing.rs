@@ -40,49 +40,37 @@ impl QuicProbeSocket for UdpSocket {
     }
 }
 
-/// Legacy-protocol cipher suites offered when probing SSLv3/TLS1.0/TLS1.1 by a
-/// raw ClientHello. The vendored OpenSSL build cannot negotiate these protocol
-/// versions at all (it answers `no protocols available`), so an OpenSSL probe
-/// reports them unsupported regardless of the server — a structural false
-/// negative for the very deprecated protocols the scanner must flag. Probing by
-/// wire bytes is unaffected by local OpenSSL limitations. The set spans ECDHE
-/// and RSA CBC, 3DES, and RC4 suites so a legacy-only server still selects one.
-const LEGACY_PROBE_CIPHERS: &[u16] = &[
-    0xc014, 0xc013, 0xc00a, 0xc009, 0x0035, 0x002f, 0xc012, 0xc008, 0x000a, 0x0005, 0x0004,
-];
-
-/// Cipher suites offered by the raw TLS 1.2 fallback probe. The OpenSSL TLS 1.2
-/// probe only offers the vendored library's default cipher list, which omits
-/// RC4, DES/3DES, NULL, EXPORT, IDEA and SEED suites. A server that accepts
-/// TLS 1.2 with only such suites (e.g. an RC4-only or 3DES-only deployment)
-/// answers that probe with a `handshake_failure` alert, so TLS 1.2 would be
-/// reported unsupported — a false negative that also skips TLS 1.2 cipher
-/// enumeration. The raw fallback offers these suites by wire ID.
-const TLS12_FALLBACK_PROBE_CIPHERS: &[u16] = &[
-    0xc014, 0xc013, 0xc00a, 0xc009, 0x0035, 0x002f, 0xc012, 0xc008, 0x0016, 0x000a, 0xc011, 0xc007,
-    0x0005, 0x0004, 0x0015, 0x0009, 0x0007, 0x0096, 0x0014, 0x0008, 0x0006, 0x0003, 0x0062, 0x0064,
-    0xc010, 0xc006, 0x003b, 0x0002, 0x0001,
+/// Cipher suites offered by every raw protocol-support probe (SSLv3, TLS 1.0,
+/// TLS 1.1, and the TLS 1.2 fallback).
+///
+/// The vendored OpenSSL build cannot negotiate SSLv3/TLS 1.0/TLS 1.1 at all,
+/// and its TLS 1.2 default cipher list omits RC4, DES/3DES, NULL, EXPORT,
+/// anonymous, IDEA and SEED suites, so OpenSSL-based probes would report a
+/// protocol unsupported whenever the server only accepts such suites (e.g.
+/// rc4.badssl.com, null.badssl.com) — a false negative that also skips the
+/// protocol's cipher enumeration. Probing by wire ID is unaffected by local
+/// OpenSSL limitations. The set spans ECDHE/DHE/RSA AES and Camellia CBC,
+/// 3DES, RC4, DES, EXPORT, NULL and anonymous suites so a server accepting any
+/// of these classes still selects one.
+const RAW_PROBE_CIPHERS: &[u16] = &[
+    0xc014, 0xc013, 0xc00a, 0xc009, 0x0039, 0x0033, 0x0035, 0x002f, 0x0088, 0x0045, 0x0084, 0x0041,
+    0xc012, 0xc008, 0x0016, 0x000a, 0xc011, 0xc007, 0x0005, 0x0004, 0x0015, 0x0009, 0x0007, 0x0096,
+    0x0014, 0x0008, 0x0006, 0x0003, 0x0062, 0x0064, 0xc019, 0xc018, 0x003a, 0x0034, 0x0089, 0x0046,
+    0x001b, 0xc016, 0x0018, 0xc010, 0xc006, 0xc015, 0x003b, 0x0002, 0x0001,
 ];
 
 /// AEAD suites offered first by the raw feature-detection probe (heartbeat,
-/// secure renegotiation), followed by `TLS12_FALLBACK_PROBE_CIPHERS` so that
-/// servers accepting only legacy suites (RC4, 3DES, AES-CBC) still answer with
-/// a ServerHello instead of a `handshake_failure` alert.
+/// secure renegotiation), followed by `RAW_PROBE_CIPHERS` so that servers
+/// accepting only legacy suites (RC4, 3DES, AES-CBC, NULL) still answer with a
+/// ServerHello instead of a `handshake_failure` alert.
 const FEATURE_PROBE_AEAD_CIPHERS: &[u16] = &[
     0xc030, 0xc02c, 0xc02f, 0xc02b, 0x009f, 0x009e, 0x009d, 0x009c,
 ];
 
 pub(super) fn feature_probe_ciphers() -> Vec<u16> {
     let mut ciphers = FEATURE_PROBE_AEAD_CIPHERS.to_vec();
-    ciphers.extend_from_slice(TLS12_FALLBACK_PROBE_CIPHERS);
+    ciphers.extend_from_slice(RAW_PROBE_CIPHERS);
     ciphers
-}
-
-fn raw_probe_ciphers(protocol: Protocol) -> &'static [u16] {
-    match protocol {
-        Protocol::TLS12 => TLS12_FALLBACK_PROBE_CIPHERS,
-        _ => LEGACY_PROBE_CIPHERS,
-    }
 }
 
 impl ProtocolTester {
@@ -358,7 +346,7 @@ impl ProtocolTester {
 
     /// Probe SSLv3/TLS1.0/TLS1.1 support with a raw ClientHello.
     ///
-    /// OpenSSL cannot be used for these versions (see `LEGACY_PROBE_CIPHERS`),
+    /// OpenSSL cannot be used for these versions (see `RAW_PROBE_CIPHERS`),
     /// so the ClientHello is assembled and classified at the byte level. Support
     /// is confirmed only when the server returns a ServerHello whose negotiated
     /// version equals the probed version.
@@ -406,7 +394,7 @@ impl ProtocolTester {
         }
 
         let mut builder = ClientHelloBuilder::new(protocol);
-        builder.add_ciphers(raw_probe_ciphers(protocol));
+        builder.add_ciphers(RAW_PROBE_CIPHERS);
         let sni_hostname = crate::utils::network::sni_hostname_for_target(
             &self.target.hostname,
             self.sni_hostname.as_deref(),
@@ -444,7 +432,7 @@ impl ProtocolTester {
     }
 
     /// Probe TLS 1.2 with OpenSSL, falling back to a raw ClientHello offering
-    /// legacy suites (see `TLS12_FALLBACK_PROBE_CIPHERS`) when OpenSSL's
+    /// legacy suites (see `RAW_PROBE_CIPHERS`) when OpenSSL's
     /// cipher list is refused. Only a raw ServerHello selecting TLS 1.2 upgrades
     /// the verdict; any other raw outcome keeps OpenSSL's `NotSupported`.
     pub(super) async fn test_tls12_on_ip(
@@ -1505,13 +1493,55 @@ mod legacy_probe_tests {
         );
     }
 
+    #[tokio::test]
+    async fn legacy_raw_probe_detects_null_cipher_only_tls10_server() {
+        // Emulates null.badssl.com on TLS 1.0: a ServerHello only when the
+        // ECDHE-RSA-NULL-SHA suite is offered, a handshake_failure otherwise.
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let addr = listener.local_addr().expect("local addr should exist");
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept should succeed");
+            let mut header = [0u8; 5];
+            socket.read_exact(&mut header).await.expect("read header");
+            let mut body = vec![0u8; usize::from(u16::from_be_bytes([header[3], header[4]]))];
+            socket.read_exact(&mut body).await.expect("read body");
+            // handshake header (4) + version (2) + random (32) + empty session id (1)
+            let ciphers_len = usize::from(u16::from_be_bytes([body[39], body[40]]));
+            let offers_null = body[41..41 + ciphers_len]
+                .chunks(2)
+                .any(|pair| pair == [0xc0, 0x10]);
+            let response = if offers_null {
+                server_hello_record(0x0301)
+            } else {
+                HANDSHAKE_FAILURE_ALERT.to_vec()
+            };
+            socket.write_all(&response).await.expect("write response");
+        });
+
+        assert_eq!(
+            ProtocolTester::new(example_target_for_addr(addr))
+                .with_connect_timeout(Duration::from_secs(1))
+                .with_read_timeout(Duration::from_secs(1))
+                .test_tls_legacy_raw_on_ip(Protocol::TLS10, addr)
+                .await
+                .expect("TLS 1.0 probe should classify"),
+            ProtocolProbeOutcome::Supported
+        );
+    }
+
     #[test]
-    fn raw_probe_ciphers_offer_legacy_suites_for_tls12() {
-        let tls12 = raw_probe_ciphers(Protocol::TLS12);
-        for suite in [0x0005, 0xc011, 0x000a, 0x0001, 0x0003] {
-            assert!(tls12.contains(&suite), "missing {suite:#06x}");
+    fn raw_probe_ciphers_offer_legacy_null_and_anonymous_suites() {
+        // RC4, 3DES, NULL, EXPORT and anonymous suites must be offered so
+        // servers accepting only those classes (rc4/3des/null.badssl.com) are
+        // not reported as lacking the protocol.
+        for suite in [
+            0x0005, 0xc011, 0x000a, 0x0001, 0xc010, 0x0003, 0x0034, 0xc018,
+        ] {
+            assert!(RAW_PROBE_CIPHERS.contains(&suite), "missing {suite:#06x}");
         }
-        assert_eq!(raw_probe_ciphers(Protocol::TLS10), LEGACY_PROBE_CIPHERS);
+        assert_eq!(feature_probe_ciphers()[0], 0xc030);
     }
 
     #[tokio::test]
