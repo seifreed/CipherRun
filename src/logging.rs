@@ -45,7 +45,11 @@ where
             .with_filter(filter.and(filter_fn(|metadata| !is_sqlx_query(metadata))))
             .boxed()
     } else {
+        // SafeTextFormat escapes every control character, so ANSI styling that
+        // the default field formatter applies to span fields would be emitted
+        // as literal `\u{1b}[3m` noise; keep the text format plain.
         tracing_subscriber::fmt::layer()
+            .with_ansi(false)
             .event_format(SafeTextFormat::default())
             .with_writer(writer)
             .with_filter(filter.and(filter_fn(|metadata| !is_sqlx_query(metadata))))
@@ -1081,6 +1085,32 @@ mod tests {
         assert_eq!(serialized.lines().count(), 1);
         let event: serde_json::Value = serde_json::from_str(serialized).unwrap();
         assert_eq!(event["fields"]["input"], untrusted);
+    }
+
+    #[test]
+    fn text_format_layer_renders_span_fields_without_escaped_ansi() {
+        let output = Buffer(Arc::new(Mutex::new(Vec::new())));
+        let layer = super::format_layer(
+            output.clone(),
+            tracing_subscriber::EnvFilter::new("info"),
+            false,
+        );
+        let subscriber = tracing_subscriber::registry().with(layer);
+
+        tracing::subscriber::with_default(subscriber, || {
+            let span = tracing::info_span!("cli.command", operation = "ApiServerCommand");
+            let _entered = span.enter();
+            tracing::info!(event_name = "test.span_fields", "span event");
+        });
+
+        let bytes = output.0.lock().unwrap().clone();
+        let serialized = std::str::from_utf8(&bytes).unwrap();
+        assert!(
+            serialized.contains("cli.command{operation=\"ApiServerCommand\"}"),
+            "{serialized:?}"
+        );
+        assert!(!serialized.contains("\\u{1b}"), "{serialized:?}");
+        assert!(!serialized.contains('\u{001b}'), "{serialized:?}");
     }
 
     #[test]
