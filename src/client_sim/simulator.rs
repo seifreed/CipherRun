@@ -429,8 +429,7 @@ impl ClientSimulator {
         // separately). A verifying config would instead surface a cert error
         // for every such host, masking the negotiated handshake — matching the
         // behaviour of SSL Labs' handshake simulation.
-        let mut config =
-            crate::utils::insecure_tls::insecure_client_config_with_versions(&versions);
+        let mut config = super::profile_crypto::profile_client_config(client, &versions)?;
         config.enable_sni = client.uses_sni;
         Ok(config)
     }

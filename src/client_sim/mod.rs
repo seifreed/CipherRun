@@ -1,5 +1,6 @@
 // Client simulation module
 
+mod profile_crypto;
 pub mod simulator;
 
 #[cfg_attr(coverage_nightly, coverage(off))]

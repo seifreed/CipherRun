@@ -1,0 +1,276 @@
+// Client simulation - per-profile cipher suite and group preferences
+
+//! Build a rustls crypto provider that offers a client profile's cipher suites
+//! and key-exchange groups in that client's preference order.
+//!
+//! Servers that honour the client's preference (most TLS 1.3 deployments, and
+//! TLS 1.2 servers without server-side ordering) pick the first mutually
+//! supported suite from the ClientHello. Offering rustls' default order for
+//! every profile therefore reported e.g. TLS_AES_256_GCM_SHA384 for Chrome,
+//! which lists TLS_AES_128_GCM_SHA256 first and negotiates it in practice.
+//! Only suites/groups rustls implements can be offered; when a profile shares
+//! none for a protocol version, rustls' defaults for that version are kept.
+
+use crate::data::client_data::ClientProfile;
+use rustls::crypto::{CryptoProvider, SupportedKxGroup};
+use rustls::{CipherSuite, NamedGroup, SupportedCipherSuite};
+
+/// Profile cipher names (IANA for TLS 1.3, OpenSSL for TLS 1.2) of the suites
+/// rustls implements.
+const SUITE_NAMES: &[(CipherSuite, &str)] = &[
+    (
+        CipherSuite::TLS13_AES_128_GCM_SHA256,
+        "TLS_AES_128_GCM_SHA256",
+    ),
+    (
+        CipherSuite::TLS13_AES_256_GCM_SHA384,
+        "TLS_AES_256_GCM_SHA384",
+    ),
+    (
+        CipherSuite::TLS13_CHACHA20_POLY1305_SHA256,
+        "TLS_CHACHA20_POLY1305_SHA256",
+    ),
+    (
+        CipherSuite::TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+        "ECDHE-ECDSA-AES128-GCM-SHA256",
+    ),
+    (
+        CipherSuite::TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+        "ECDHE-ECDSA-AES256-GCM-SHA384",
+    ),
+    (
+        CipherSuite::TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+        "ECDHE-ECDSA-CHACHA20-POLY1305",
+    ),
+    (
+        CipherSuite::TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+        "ECDHE-RSA-AES128-GCM-SHA256",
+    ),
+    (
+        CipherSuite::TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+        "ECDHE-RSA-AES256-GCM-SHA384",
+    ),
+    (
+        CipherSuite::TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+        "ECDHE-RSA-CHACHA20-POLY1305",
+    ),
+];
+
+fn group_for_curve(curve: &str) -> Option<NamedGroup> {
+    match curve.to_ascii_lowercase().as_str() {
+        "x25519" => Some(NamedGroup::X25519),
+        "prime256v1" | "secp256r1" => Some(NamedGroup::secp256r1),
+        "secp384r1" => Some(NamedGroup::secp384r1),
+        "secp521r1" => Some(NamedGroup::secp521r1),
+        "x25519mlkem768" => Some(NamedGroup::X25519MLKEM768),
+        _ => None,
+    }
+}
+
+fn profile_cipher_names(profile: &ClientProfile) -> impl Iterator<Item = &str> {
+    [
+        profile.tls13_ciphers.as_deref(),
+        profile.cipher_string.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .flat_map(|list| list.split(':'))
+    .map(str::trim)
+}
+
+fn ordered_suites(
+    profile: &ClientProfile,
+    available: &[SupportedCipherSuite],
+    tls13: bool,
+) -> Vec<SupportedCipherSuite> {
+    let is_version =
+        |suite: &SupportedCipherSuite| matches!(suite, SupportedCipherSuite::Tls13(_)) == tls13;
+    let mut ordered: Vec<SupportedCipherSuite> = Vec::new();
+    for name in profile_cipher_names(profile) {
+        let Some((wanted, _)) = SUITE_NAMES.iter().find(|(_, known)| *known == name) else {
+            continue;
+        };
+        if let Some(suite) = available
+            .iter()
+            .find(|suite| suite.suite() == *wanted && is_version(suite))
+            && !ordered.iter().any(|seen| seen.suite() == suite.suite())
+        {
+            ordered.push(*suite);
+        }
+    }
+    if ordered.is_empty() {
+        ordered = available.iter().copied().filter(is_version).collect();
+    }
+    ordered
+}
+
+fn ordered_groups(
+    profile: &ClientProfile,
+    available: &[&'static dyn SupportedKxGroup],
+) -> Vec<&'static dyn SupportedKxGroup> {
+    let mut ordered: Vec<&'static dyn SupportedKxGroup> = Vec::new();
+    for group in profile
+        .curves
+        .iter()
+        .filter_map(|curve| group_for_curve(curve))
+    {
+        if let Some(kx) = available.iter().find(|kx| kx.name() == group)
+            && !ordered.iter().any(|seen| seen.name() == group)
+        {
+            ordered.push(*kx);
+        }
+    }
+    if ordered.is_empty() {
+        ordered = available.to_vec();
+    }
+    ordered
+}
+
+/// `base` restricted to and ordered by the profile's cipher and group
+/// preferences.
+pub(crate) fn provider_for_profile(
+    profile: &ClientProfile,
+    base: CryptoProvider,
+) -> CryptoProvider {
+    let mut cipher_suites = ordered_suites(profile, &base.cipher_suites, true);
+    cipher_suites.extend(ordered_suites(profile, &base.cipher_suites, false));
+    let kx_groups = ordered_groups(profile, &base.kx_groups);
+    CryptoProvider {
+        cipher_suites,
+        kx_groups,
+        ..base
+    }
+}
+
+fn config_error(short_id: &str, error: rustls::Error) -> crate::TlsError {
+    crate::TlsError::InvalidInput {
+        message: format!("Client profile '{short_id}' cannot be simulated: {error}"),
+    }
+}
+
+/// Certificate-agnostic rustls config offering `profile`'s preferences.
+pub(crate) fn profile_client_config(
+    profile: &ClientProfile,
+    versions: &[&'static rustls::SupportedProtocolVersion],
+) -> crate::Result<rustls::ClientConfig> {
+    let provider = provider_for_profile(
+        profile,
+        crate::utils::insecure_tls::default_crypto_provider(),
+    );
+    crate::utils::insecure_tls::insecure_client_config_with_provider(provider, versions)
+        .map_err(|error| config_error(&profile.short_id, error))
+}
+
+#[cfg_attr(coverage_nightly, coverage(off))]
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn profile(tls13: Option<&str>, tls12: Option<&str>, curves: &[&str]) -> ClientProfile {
+        ClientProfile {
+            name: "Test".to_string(),
+            short_id: "test".to_string(),
+            cipher_string: tls12.map(str::to_string),
+            tls13_ciphers: tls13.map(str::to_string),
+            uses_sni: true,
+            warning: None,
+            handshake_bytes: None,
+            protocol_flags: Vec::new(),
+            tls_version: None,
+            lowest_protocol: None,
+            highest_protocol: None,
+            services: Vec::new(),
+            min_dh_bits: None,
+            max_dh_bits: None,
+            min_rsa_bits: None,
+            max_rsa_bits: None,
+            min_ecdsa_bits: None,
+            curves: curves.iter().map(|c| c.to_string()).collect(),
+            requires_sha2: false,
+            current: true,
+        }
+    }
+
+    fn suites(provider: &CryptoProvider) -> Vec<CipherSuite> {
+        provider.cipher_suites.iter().map(|s| s.suite()).collect()
+    }
+
+    #[test]
+    fn chrome_like_profile_offers_its_own_order() {
+        let chrome = profile(
+            Some("TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256"),
+            Some(
+                "ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-SHA:ECDHE-ECDSA-AES128-GCM-SHA256",
+            ),
+            &["X25519", "prime256v1", "secp384r1", "sect571r1"],
+        );
+
+        let provider = provider_for_profile(
+            &chrome,
+            crate::utils::insecure_tls::default_crypto_provider(),
+        );
+
+        assert_eq!(
+            suites(&provider),
+            vec![
+                CipherSuite::TLS13_AES_128_GCM_SHA256,
+                CipherSuite::TLS13_AES_256_GCM_SHA384,
+                CipherSuite::TLS13_CHACHA20_POLY1305_SHA256,
+                CipherSuite::TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+                CipherSuite::TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+            ]
+        );
+        let groups: Vec<NamedGroup> = provider.kx_groups.iter().map(|kx| kx.name()).collect();
+        assert_eq!(
+            groups,
+            vec![
+                NamedGroup::X25519,
+                NamedGroup::secp256r1,
+                NamedGroup::secp384r1
+            ]
+        );
+    }
+
+    #[test]
+    fn config_errors_name_the_profile() {
+        let empty = CryptoProvider {
+            cipher_suites: Vec::new(),
+            ..crate::utils::insecure_tls::default_crypto_provider()
+        };
+        let error = crate::utils::insecure_tls::insecure_client_config_with_provider(
+            empty,
+            &[&rustls::version::TLS13],
+        )
+        .expect_err("a provider without suites cannot build a config");
+
+        let error = config_error("chrome_101_win10", error);
+
+        assert!(error.to_string().contains("chrome_101_win10"));
+        assert!(
+            profile_client_config(
+                &profile(None, None, &[]),
+                &[&rustls::version::TLS13, &rustls::version::TLS12]
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn profile_without_shared_suites_or_groups_keeps_rustls_defaults() {
+        let base = crate::utils::insecure_tls::default_crypto_provider();
+        let legacy = profile(None, Some("AES128-SHA:DES-CBC3-SHA"), &["sect571r1"]);
+
+        let provider = provider_for_profile(
+            &legacy,
+            crate::utils::insecure_tls::default_crypto_provider(),
+        );
+
+        assert_eq!(suites(&provider), suites(&base));
+        assert_eq!(provider.kx_groups.len(), base.kx_groups.len());
+        assert_eq!(group_for_curve("secp521r1"), Some(NamedGroup::secp521r1));
+        assert_eq!(
+            group_for_curve("X25519MLKEM768"),
+            Some(NamedGroup::X25519MLKEM768)
+        );
+    }
+}

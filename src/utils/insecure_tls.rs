@@ -53,6 +53,27 @@ pub fn insecure_client_config_with_versions(
         .with_no_client_auth()
 }
 
+/// Like [`insecure_client_config_with_versions`] but using `provider` (e.g. a
+/// provider reordered to a simulated client's cipher/group preferences).
+pub fn insecure_client_config_with_provider(
+    provider: rustls::crypto::CryptoProvider,
+    versions: &[&'static rustls::SupportedProtocolVersion],
+) -> std::result::Result<ClientConfig, rustls::Error> {
+    Ok(ClientConfig::builder_with_provider(Arc::new(provider))
+        .with_protocol_versions(versions)?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(NoCertVerifier))
+        .with_no_client_auth())
+}
+
+/// The process-default crypto provider (installing the bundled one first).
+pub(crate) fn default_crypto_provider() -> rustls::crypto::CryptoProvider {
+    ensure_ring_provider();
+    rustls::crypto::CryptoProvider::get_default()
+        .map(|provider| provider.as_ref().clone())
+        .expect("ensure_ring_provider installs a process-default crypto provider")
+}
+
 /// Like [`insecure_client_config`] but presenting a client certificate for
 /// mutual TLS.
 ///
