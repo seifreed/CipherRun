@@ -120,7 +120,7 @@ pub struct OutputArgs {
     #[arg(long = "logfile", value_name = "FILE")]
     pub logfile: Option<PathBuf>,
 
-    /// Append to output files instead of overwriting
+    /// Append to an existing CSV output file instead of overwriting (CSV exports only)
     #[arg(long = "append")]
     pub append: bool,
 
