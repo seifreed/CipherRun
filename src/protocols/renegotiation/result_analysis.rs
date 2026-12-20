@@ -44,8 +44,12 @@ pub(super) fn final_result(
     secure_extension: bool,
     insecure_result: InsecureRenegotiationResult,
 ) -> RenegotiationTestResult {
-    let needs_verification = matches!(insecure_result, InsecureRenegotiationResult::Inconclusive)
-        || matches!(support, RenegotiationSupport::Inconclusive);
+    // A missing renegotiation_info in the reply to the legacy probe is mandated
+    // by RFC 5746 Section 3.6 for every compliant server, so it only needs
+    // manual verification when the server did not signal RFC 5746 support.
+    let needs_verification = matches!(support, RenegotiationSupport::Inconclusive)
+        || (matches!(insecure_result, InsecureRenegotiationResult::Inconclusive)
+            && !matches!(support, RenegotiationSupport::SecureRenegotiation));
     let vulnerable = matches!(support, RenegotiationSupport::InsecureRenegotiation);
 
     RenegotiationTestResult {
@@ -123,6 +127,22 @@ mod tests {
         assert!(result.needs_verification);
         assert!(result.inconclusive);
         assert!(!result.vulnerable);
+    }
+
+    #[test]
+    fn rfc5746_server_is_not_inconclusive_when_legacy_probe_lacks_extension() {
+        // Compliant servers never echo renegotiation_info to a client that did
+        // not offer it, so the legacy probe's silence is not a finding.
+        let result = final_result(
+            RenegotiationSupport::SecureRenegotiation,
+            true,
+            InsecureRenegotiationResult::Inconclusive,
+        );
+
+        assert!(!result.needs_verification);
+        assert!(!result.inconclusive);
+        assert!(!result.vulnerable);
+        assert_eq!(result.details, "Secure renegotiation supported (RFC 5746)");
     }
 
     #[test]
