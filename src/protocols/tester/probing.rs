@@ -587,7 +587,7 @@ impl ProtocolTester {
                 let negotiated = tls_stream.get_ref().1.protocol_version();
                 Ok(tls13::classify_negotiated_version(negotiated))
             }
-            Ok(Err(_)) => Ok(ProtocolProbeOutcome::Inconclusive),
+            Ok(Err(error)) => Ok(tls13::classify_handshake_error(&error)),
             Err(_) => Ok(ProtocolProbeOutcome::Inconclusive),
         }
     }
@@ -1470,6 +1470,24 @@ mod legacy_probe_tests {
                 .await
                 .expect("TLS 1.2 probe should classify"),
             ProtocolProbeOutcome::Inconclusive
+        );
+    }
+
+    #[tokio::test]
+    async fn tls13_probe_maps_handshake_failure_alert_to_not_supported() {
+        // A server without TLS 1.3 (and without a rustls-compatible TLS 1.2
+        // suite) refuses the probe with a handshake_failure alert.
+        let addr = spawn_sequenced_response_server(vec![HANDSHAKE_FAILURE_ALERT.to_vec()]).await;
+        let tester = ProtocolTester::new(example_target_for_addr(addr))
+            .with_connect_timeout(Duration::from_secs(1))
+            .with_read_timeout(Duration::from_secs(1));
+
+        assert_eq!(
+            tester
+                .test_tls13_on_ip(addr)
+                .await
+                .expect("TLS 1.3 probe should classify"),
+            ProtocolProbeOutcome::NotSupported
         );
     }
 
