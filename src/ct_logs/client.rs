@@ -299,7 +299,13 @@ fn ct_log_api_url(log_url: &str, path: &str) -> Result<url::Url> {
         });
     }
 
-    base.set_path("/");
+    // RFC 6962 endpoints live under the log URL, which usually carries a
+    // path prefix (for example https://ct.cloudflare.com/logs/nimbus2027/),
+    // so keep the prefix and make it a directory before joining.
+    if !base.path().ends_with('/') {
+        let directory = format!("{}/", base.path());
+        base.set_path(&directory);
+    }
     base.set_query(None);
     base.set_fragment(None);
     base.join(path).map_err(|error| TlsError::InvalidInput {
@@ -417,14 +423,31 @@ mod tests {
     }
 
     #[test]
-    fn test_ct_log_api_url_ignores_base_path_query_and_fragment() {
+    fn test_ct_log_api_url_keeps_log_path_prefix_and_drops_query_and_fragment() {
         let url = ct_log_api_url(
             "https://ct.example.com/prefix?bad=1#frag",
             "ct/v1/get-entries",
         )
         .expect("valid CT log API URL");
 
-        assert_eq!(url.as_str(), "https://ct.example.com/ct/v1/get-entries");
+        assert_eq!(
+            url.as_str(),
+            "https://ct.example.com/prefix/ct/v1/get-entries"
+        );
+
+        let url = ct_log_api_url(
+            "https://ct.cloudflare.com/logs/nimbus2027/",
+            "ct/v1/get-sth",
+        )
+        .expect("valid CT log API URL");
+        assert_eq!(
+            url.as_str(),
+            "https://ct.cloudflare.com/logs/nimbus2027/ct/v1/get-sth"
+        );
+
+        let url = ct_log_api_url("https://ct.example.com", "ct/v1/get-sth")
+            .expect("valid CT log API URL");
+        assert_eq!(url.as_str(), "https://ct.example.com/ct/v1/get-sth");
 
         let error = ct_log_api_url("https://ct.example.com", "http://[::1")
             .expect_err("invalid API paths should be rejected");
