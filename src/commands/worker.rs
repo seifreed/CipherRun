@@ -548,4 +548,91 @@ mod tests {
 
         assert!(error.to_string().contains("Worker signal handler failed"));
     }
+
+    /// One signal type and one shutdown-handler type for every outcome, so a
+    /// single instantiation of `wait_for_worker` covers each branch.
+    #[cfg(feature = "api")]
+    async fn wait_scripted(
+        handle: tokio::task::JoinHandle<Result<()>>,
+        signal: Option<std::io::Result<&'static str>>,
+        shutdown_result: Result<()>,
+    ) -> Result<()> {
+        let signal: std::pin::Pin<
+            Box<dyn std::future::Future<Output = std::io::Result<&'static str>> + Send>,
+        > = match signal {
+            Some(result) => Box::pin(std::future::ready(result)),
+            None => Box::pin(std::future::pending()),
+        };
+        wait_for_worker(handle, signal, move |handle, _signal| async move {
+            handle.abort();
+            shutdown_result
+        })
+        .await
+    }
+
+    #[cfg(feature = "api")]
+    #[tokio::test]
+    async fn scripted_worker_wait_covers_completion_failure_and_shutdown_outcomes() {
+        let pending_worker = || tokio::spawn(std::future::pending::<Result<()>>());
+
+        wait_scripted(tokio::spawn(async { Ok(()) }), None, Ok(()))
+            .await
+            .expect("a completed worker ends the wait");
+
+        let error = wait_scripted(
+            tokio::spawn(async { Err(TlsError::Other("queue failed".to_string())) }),
+            None,
+            Ok(()),
+        )
+        .await
+        .expect_err("a worker error is returned");
+        assert!(error.to_string().contains("queue failed"));
+
+        let error = wait_scripted(
+            tokio::spawn(async { panic!("worker task panic") }),
+            None,
+            Ok(()),
+        )
+        .await
+        .expect_err("a worker join failure is returned");
+        assert!(error.to_string().contains("worker task failed"));
+
+        let error = wait_scripted(
+            pending_worker(),
+            Some(Err(std::io::Error::other("signal unavailable"))),
+            Ok(()),
+        )
+        .await
+        .expect_err("a signal failure is returned");
+        assert!(error.to_string().contains("Worker signal handler failed"));
+
+        wait_scripted(pending_worker(), Some(Ok("SIGTERM")), Ok(()))
+            .await
+            .expect("a requested shutdown completes");
+
+        let error = wait_scripted(
+            pending_worker(),
+            Some(Ok("SIGTERM")),
+            Err(TlsError::Other("drain failed".to_string())),
+        )
+        .await
+        .expect_err("a failed shutdown is returned");
+        assert!(error.to_string().contains("drain failed"));
+    }
+
+    #[cfg(feature = "api")]
+    #[tokio::test]
+    async fn worker_configuration_checks_run_with_an_injected_shutdown_signal() {
+        let error = run_worker_with_shutdown(&Args::default(), std::future::ready(Ok("test")))
+            .await
+            .expect_err("worker without an API config must be rejected");
+        assert!(error.to_string().contains("--worker requires --api-config"));
+
+        let mut args = Args::default();
+        args.api_server.config = Some("unused-api.toml".into());
+        let error = run_worker_with_shutdown(&args, std::future::ready(Ok("test")))
+            .await
+            .expect_err("worker without a database config must be rejected");
+        assert!(error.to_string().contains("--worker requires --db-config"));
+    }
 }

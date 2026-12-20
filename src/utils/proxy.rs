@@ -922,4 +922,199 @@ mod tests {
 
         assert!(matches!(err, TlsError::ConnectionClosed { .. }));
     }
+
+    /// Connected loopback pair so the header/line readers are exercised with
+    /// the production `BufReader<TcpStream>` instantiation.
+    async fn loopback_pair() -> (TcpStream, TcpStream) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("loopback listener should bind");
+        let address = listener.local_addr().expect("bound address should exist");
+        let (client, accepted) = tokio::join!(TcpStream::connect(address), listener.accept());
+        (
+            client.expect("client should connect"),
+            accepted.expect("listener should accept").0,
+        )
+    }
+
+    #[tokio::test]
+    async fn tcp_proxy_line_reader_handles_split_lines_and_every_eof_shape() {
+        // A line delivered across two TCP writes is reassembled.
+        let (client, mut server) = loopback_pair().await;
+        let mut reader = BufReader::new(client);
+        let writer = tokio::spawn(async move {
+            server.write_all(b"HTTP/1.1 ").await.expect("first chunk");
+            server.flush().await.expect("flush first chunk");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            server.write_all(b"200 OK\r\n").await.expect("second chunk");
+            server
+        });
+        let mut line = String::new();
+        let len = read_proxy_line(&mut reader, &mut line)
+            .await
+            .expect("split line should be reassembled");
+        assert_eq!((len, line.as_str()), (17, "HTTP/1.1 200 OK\r\n"));
+        drop(writer.await.expect("writer task should finish"));
+
+        // The peer closes before sending anything.
+        let error = read_proxy_line(&mut reader, &mut String::new())
+            .await
+            .expect_err("EOF before any byte fails");
+        assert!(matches!(error, TlsError::ConnectionClosed { .. }));
+
+        // The peer closes in the middle of a line.
+        let (client, mut server) = loopback_pair().await;
+        server.write_all(b"X-Partial").await.expect("partial line");
+        drop(server);
+        let error = read_proxy_line(&mut BufReader::new(client), &mut String::new())
+            .await
+            .expect_err("EOF mid-line fails");
+        assert!(error.to_string().contains("ended before newline"));
+    }
+
+    #[tokio::test]
+    async fn tcp_proxy_header_reader_covers_success_limit_eof_and_timeout() {
+        let (client, mut server) = loopback_pair().await;
+        server
+            .write_all(b"X-Proxy: test\r\n\r\n")
+            .await
+            .expect("headers should write");
+        read_proxy_response_headers(&mut BufReader::new(client), Duration::from_secs(5))
+            .await
+            .expect("terminated headers are accepted");
+
+        let (client, mut server) = loopback_pair().await;
+        server
+            .write_all(&b"X-Test: value\r\n".repeat(101))
+            .await
+            .expect("headers should write");
+        let error =
+            read_proxy_response_headers(&mut BufReader::new(client), Duration::from_secs(5))
+                .await
+                .expect_err("header count is bounded");
+        assert!(error.to_string().contains("too many response headers"));
+
+        let (client, server) = loopback_pair().await;
+        drop(server);
+        let error =
+            read_proxy_response_headers(&mut BufReader::new(client), Duration::from_secs(5))
+                .await
+                .expect_err("EOF while reading headers fails");
+        assert!(matches!(error, TlsError::ConnectionClosed { .. }));
+
+        let (client, _server) = loopback_pair().await;
+        let error =
+            read_proxy_response_headers(&mut BufReader::new(client), Duration::from_millis(20))
+                .await
+                .expect_err("silent proxy times out");
+        assert!(error.to_string().contains("Proxy header read timeout"));
+    }
+
+    #[tokio::test]
+    async fn tcp_proxy_line_reader_rejects_invalid_utf8() {
+        let (client, mut server) = loopback_pair().await;
+        server
+            .write_all(b"\xff\xfe\r\n")
+            .await
+            .expect("bytes write");
+        let error = read_proxy_line(&mut BufReader::new(client), &mut String::new())
+            .await
+            .expect_err("invalid UTF-8 fails");
+        assert!(error.to_string().contains("not valid UTF-8"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn connect_via_proxy_times_out_when_proxy_never_answers() {
+        use tokio::io::AsyncReadExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("loopback proxy should bind");
+        let address = listener.local_addr().expect("bound address should exist");
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+        let request_seen = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let server_seen = request_seen.clone();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("client should connect");
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                let mut chunk = [0_u8; 512];
+                let read = stream.read(&mut chunk).await.expect("request should read");
+                assert_ne!(read, 0, "client closed before finishing CONNECT");
+                request.extend_from_slice(&chunk[..read]);
+            }
+            server_seen.store(true, std::sync::atomic::Ordering::SeqCst);
+            let _ = release_rx.await;
+            drop(stream);
+        });
+        // Keep the paused runtime busy (so the clock cannot auto-advance and
+        // fire the connect timeout) until the CONNECT request has arrived;
+        // afterwards the only pending timer is the status-line timeout.
+        let busy_seen = request_seen.clone();
+        let busy = tokio::spawn(async move {
+            while !busy_seen.load(std::sync::atomic::Ordering::SeqCst) {
+                tokio::task::yield_now().await;
+            }
+        });
+        let proxy = ProxyConfig {
+            host: address.ip().to_string(),
+            port: address.port(),
+            username: None,
+            password: None,
+        };
+
+        let error = connect_via_proxy(&proxy, "example.com", 443, Duration::from_secs(3600))
+            .await
+            .expect_err("a silent proxy must time out");
+        assert!(
+            error.to_string().contains("Proxy response timeout"),
+            "{error}"
+        );
+        assert!(request_seen.load(std::sync::atomic::Ordering::SeqCst));
+        let _ = release_tx.send(());
+        server.await.expect("loopback proxy should finish");
+        busy.await.expect("busy task should finish");
+    }
+
+    /// One connector type for every outcome so a single instantiation of
+    /// `connect_to_any_socket_addr_with` covers each branch. Port 1 refuses,
+    /// port 2 never completes, anything else is a real loopback connect.
+    async fn connect_scripted(addrs: &[SocketAddr]) -> Result<TcpStream> {
+        connect_to_any_socket_addr_with(addrs, Duration::from_millis(50), |addr| async move {
+            match addr.port() {
+                1 => Err(std::io::Error::new(
+                    std::io::ErrorKind::ConnectionRefused,
+                    "refused",
+                )),
+                2 => std::future::pending().await,
+                _ => TcpStream::connect(addr).await,
+            }
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn scripted_connector_covers_empty_refused_timeout_and_success() {
+        let error = connect_scripted(&[]).await.expect_err("empty list fails");
+        assert!(error.to_string().contains("No IP addresses"));
+
+        let refused: SocketAddr = "127.0.0.1:1".parse().expect("address");
+        let pending: SocketAddr = "127.0.0.1:2".parse().expect("address");
+        let error = connect_scripted(&[refused])
+            .await
+            .expect_err("refused fails");
+        assert!(error.to_string().contains("Failed to connect to proxy"));
+        let error = connect_scripted(&[refused, pending])
+            .await
+            .expect_err("timeout is the last error");
+        assert!(error.to_string().contains("Proxy connection timeout"));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("loopback listener should bind");
+        let live = listener.local_addr().expect("bound address should exist");
+        connect_scripted(&[refused, pending, live])
+            .await
+            .expect("falls through to the live address");
+    }
 }

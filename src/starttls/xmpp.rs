@@ -494,6 +494,57 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_read_until_starttls_response_from_buffered_reader_outcomes() {
+        // Exercise every exit of the STARTTLS reader through one reader type.
+        let mut proceed =
+            std::io::Cursor::new(b"<proceed xmlns='urn:ietf:params:xml:ns:xmpp-tls'/>".to_vec());
+        let response = XmppNegotiator::read_until_starttls_response(&mut proceed)
+            .await
+            .expect("proceed should be returned");
+        assert!(response.starts_with("<proceed"));
+
+        let mut closed = std::io::Cursor::new(Vec::new());
+        let err = XmppNegotiator::read_until_starttls_response(&mut closed)
+            .await
+            .expect_err("EOF before a STARTTLS answer must fail");
+        assert!(matches!(
+            err,
+            crate::error::TlsError::ConnectionClosed { .. }
+        ));
+
+        // A truncated multi-byte character is buffered until more data arrives;
+        // EOF before it completes must still be reported as a closed connection.
+        let mut truncated = std::io::Cursor::new(vec![0xc3]);
+        let err = XmppNegotiator::read_until_starttls_response(&mut truncated)
+            .await
+            .expect_err("EOF inside a UTF-8 sequence must fail");
+        assert!(matches!(
+            err,
+            crate::error::TlsError::ConnectionClosed { .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn test_read_until_tag_handles_single_byte_stream_delivery() {
+        // A one-byte duplex buffer forces one read per byte, so the reader
+        // sees both an incomplete UTF-8 prefix and non-matching partial data.
+        let (mut client, mut server) = tokio::io::duplex(1);
+        let writer = tokio::spawn(async move {
+            server
+                .write_all("\u{00e9}<stream:features>".as_bytes())
+                .await
+                .expect("fixture write");
+        });
+
+        let response = XmppNegotiator::read_until_tag(&mut client, "<stream:features>")
+            .await
+            .expect("start tag should be found after byte-wise delivery");
+        assert_eq!(response, "\u{00e9}<stream:features>");
+
+        writer.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn test_read_until_starttls_response_accepts_split_utf8_before_proceed() {
         let mut client = OneByteReader::new("é<proceed/>".as_bytes());
 

@@ -61,6 +61,32 @@ fn system_resolver_uses_fallback_when_system_configuration_is_missing() {
 }
 
 #[test]
+fn production_resolver_builders_fall_back_when_system_configuration_fails() {
+    // Mirrors `build_system_resolver` with the same builder functions and a
+    // failing system-configuration result of the production type.
+    fn missing<B, E: From<&'static str>>(
+        _: &std::result::Result<B, E>,
+    ) -> std::result::Result<B, E> {
+        Err(E::from("system resolver configuration unavailable"))
+    }
+    let system = TokioResolver::builder_tokio();
+    build_resolver_from_system_configuration(
+        missing(&system),
+        build_resolver_from_system_builder,
+        build_fallback_resolver,
+    )
+    .expect("missing system configuration uses the fallback resolver");
+    if system.is_ok() {
+        build_resolver_from_system_configuration(
+            system,
+            build_resolver_from_system_builder,
+            build_fallback_resolver,
+        )
+        .expect("available system configuration builds the system resolver");
+    }
+}
+
+#[test]
 fn resolver_build_errors_keep_system_or_fallback_context() {
     let system_error = match map_system_resolver_build_result::<&str>(Err("system failure")) {
         Ok(_) => panic!("system resolver build error should be preserved"),
@@ -1022,10 +1048,17 @@ fn ssl3_configuration_failure_skips_the_network_probe() {
     let result = run_after_ssl3_configuration(
         Err(CipherSupportOutcome::Inconclusive),
         Ok::<_, crate::TlsError>(CipherSupportOutcome::Inconclusive),
-        || panic!("a failed SSL3 setup must skip the network probe"),
+        Box::new(|| panic!("a failed SSL3 setup must skip the network probe")),
     );
 
     assert!(matches!(result, Ok(CipherSupportOutcome::Inconclusive)));
+
+    let result = run_after_ssl3_configuration(
+        Ok(()),
+        Ok::<_, crate::TlsError>(CipherSupportOutcome::Inconclusive),
+        Box::new(|| Ok(CipherSupportOutcome::Supported)),
+    );
+    assert!(matches!(result, Ok(CipherSupportOutcome::Supported)));
 }
 
 #[tokio::test]

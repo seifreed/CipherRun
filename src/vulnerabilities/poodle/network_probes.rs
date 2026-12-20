@@ -384,6 +384,8 @@ mod tests {
     use tokio::net::TcpListener;
     use tokio::time::{Duration, sleep};
 
+    /// Replays scripted reads through one reader type; an empty chunk is an
+    /// orderly EOF and an exhausted script stalls forever (a silent peer).
     struct ScriptedReader(VecDeque<io::Result<Vec<u8>>>);
 
     impl AsyncRead for ScriptedReader {
@@ -399,39 +401,8 @@ mod tests {
                     Poll::Ready(Ok(()))
                 }
                 Some(Err(error)) => Poll::Ready(Err(error)),
-                None => Poll::Ready(Ok(())),
+                None => Poll::Pending,
             }
-        }
-    }
-
-    struct PendingReader;
-
-    impl AsyncRead for PendingReader {
-        fn poll_read(
-            self: Pin<&mut Self>,
-            _context: &mut Context<'_>,
-            _buffer: &mut ReadBuf<'_>,
-        ) -> Poll<io::Result<()>> {
-            Poll::Pending
-        }
-    }
-
-    struct PendingAfterDataReader {
-        sent: bool,
-    }
-
-    impl AsyncRead for PendingAfterDataReader {
-        fn poll_read(
-            mut self: Pin<&mut Self>,
-            _context: &mut Context<'_>,
-            buffer: &mut ReadBuf<'_>,
-        ) -> Poll<io::Result<()>> {
-            if self.sent {
-                return Poll::Pending;
-            }
-            self.sent = true;
-            buffer.put_slice(b"alert");
-            Poll::Ready(Ok(()))
         }
     }
 
@@ -673,7 +644,7 @@ mod tests {
             assert_eq!(count, 0, "{kind:?}");
         }
 
-        let mut reader = PendingReader;
+        let mut reader = ScriptedReader(VecDeque::new());
         let mut buffer = [0; 8];
         let count = super::super::PoodleTester::read_response_bytes(
             &mut reader,
@@ -710,7 +681,7 @@ mod tests {
             assert_eq!(&buffer[..count], b"alert", "{kind:?}");
         }
 
-        let mut reader = PendingAfterDataReader { sent: false };
+        let mut reader = ScriptedReader(VecDeque::from([Ok(b"alert".to_vec())]));
         let mut buffer = [0; 8];
         let count = super::super::PoodleTester::read_response_bytes(
             &mut reader,
@@ -719,6 +690,22 @@ mod tests {
         )
         .await
         .expect("a timeout after data should preserve the partial response");
+        assert_eq!(&buffer[..count], b"alert");
+    }
+
+    #[tokio::test]
+    async fn response_reader_stops_at_orderly_peer_close() {
+        let mut reader = ScriptedReader(VecDeque::from([Ok(b"alert".to_vec()), Ok(Vec::new())]));
+        let mut buffer = [0; 8];
+
+        let count = super::super::PoodleTester::read_response_bytes(
+            &mut reader,
+            &mut buffer,
+            Duration::from_millis(10),
+        )
+        .await
+        .expect("an orderly close after data should preserve the response");
+
         assert_eq!(&buffer[..count], b"alert");
     }
 

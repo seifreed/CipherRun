@@ -774,6 +774,141 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_detect_propagates_connection_failures() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+
+        let error = ProtocolDetector::detect("127.0.0.1", port)
+            .await
+            .expect_err("a refused connection must not be classified");
+
+        assert!(!matches!(error, crate::TlsError::ConnectionClosed { .. }));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn test_detect_by_banner_times_out_when_listener_backlog_is_full() {
+        use socket2::{Domain, Socket, Type};
+
+        // A listener that never accepts stops completing handshakes once its
+        // backlog is full, so the next connect hangs until the connect timeout.
+        let listener = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+        listener
+            .bind(&std::net::SocketAddr::from(([127, 0, 0, 1], 0)).into())
+            .unwrap();
+        listener.listen(1).unwrap();
+        let addr = listener.local_addr().unwrap().as_socket().unwrap();
+
+        let mut queued = Vec::new();
+        let backlog_full = loop {
+            match std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(200)) {
+                Ok(stream) => queued.push(stream),
+                Err(_) => break true,
+            }
+            if queued.len() >= 1024 {
+                break false;
+            }
+        };
+        assert!(backlog_full, "listener backlog should fill up");
+
+        let error =
+            ProtocolDetector::detect_by_banner_with_http_hint("127.0.0.1", addr.port(), false)
+                .await
+                .expect_err("a connect that never completes must time out");
+
+        assert!(error.to_string().contains("Connection timeout"));
+        drop(queued);
+    }
+
+    #[tokio::test]
+    async fn test_detect_by_banner_returns_unknown_when_non_http_peer_closes_silently() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            drop(stream);
+        });
+
+        let detected = ProtocolDetector::detect_by_banner_with_http_hint("127.0.0.1", port, false)
+            .await
+            .expect("an empty banner is an unknown protocol, not an error");
+        server.await.unwrap();
+
+        assert_eq!(detected.protocol, ApplicationProtocol::Unknown);
+        assert!(detected.banner.is_none());
+        assert_eq!(detected.confidence, 0.0);
+    }
+
+    #[tokio::test]
+    async fn test_detect_by_banner_analyzes_partial_banner_after_peer_close() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            stream
+                .write_all(b"220 mail.example.com ESMTP")
+                .await
+                .unwrap();
+        });
+
+        let detected = ProtocolDetector::detect_by_banner_with_http_hint("127.0.0.1", port, false)
+            .await
+            .expect("a banner cut short by peer close should still be analyzed");
+        server.await.unwrap();
+
+        assert_eq!(
+            detected.banner.as_deref(),
+            Some("220 mail.example.com ESMTP")
+        );
+    }
+
+    #[tokio::test]
+    async fn test_detect_by_banner_propagates_connection_reset() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            stream.set_zero_linger().unwrap();
+            drop(stream);
+        });
+
+        let error = ProtocolDetector::detect_by_banner_with_http_hint("127.0.0.1", port, false)
+            .await
+            .expect_err("an aborted connection must surface as an error");
+        server.await.unwrap();
+
+        assert!(!matches!(error, crate::TlsError::Timeout { .. }));
+    }
+
+    #[tokio::test]
+    async fn test_detect_by_banner_probes_http_when_banner_is_unknown_with_port_hint() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            stream
+                .write_all(b"unrecognized greeting\r\n")
+                .await
+                .unwrap();
+            let mut request = [0; 128];
+            let read = stream.read(&mut request).await.unwrap();
+            assert!(request[..read].starts_with(b"GET / HTTP/1.0"));
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                .await
+                .unwrap();
+        });
+
+        let detected = ProtocolDetector::detect_by_banner_with_http_hint("127.0.0.1", port, true)
+            .await
+            .expect("an unknown banner with an HTTP hint should trigger an HTTP probe");
+        server.await.unwrap();
+
+        assert_eq!(detected.protocol, ApplicationProtocol::Http);
+        assert_eq!(detected.version.as_deref(), Some("HTTP/1.1"));
+    }
+
+    #[tokio::test]
     async fn test_detect_by_banner_read_timeout_is_error() {
         let port = spawn_stalling_server(false).await;
 

@@ -177,7 +177,9 @@ mod tests {
             .build()
             .unwrap();
         runtime.block_on(async {
-            let task = tokio::spawn(async { Ok::<(), crate::TlsError>(()) });
+            // Same result type as `blocking_task_result_is_returned`, so one
+            // instantiation covers both the success and join-failure arms.
+            let task = tokio::spawn(async { Ok::<i32, crate::TlsError>(0) });
             task.abort();
             let error = await_blocking_task(task, "TLS probe failed")
                 .await

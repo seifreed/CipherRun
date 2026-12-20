@@ -218,13 +218,15 @@ impl MonitorDaemon {
 
     /// Start the monitoring daemon
     pub async fn start(&self) -> Result<()> {
-        self.start_with_signal_setup(|| self.setup_signal_handlers())
+        self.start_with_signal_setup(Self::setup_signal_handlers)
             .await
     }
 
+    /// Signal registration is a plain function pointer so the shipped
+    /// registration and the failure injected by tests share one code path.
     async fn start_with_signal_setup(
         &self,
-        setup_signal_handlers: impl FnOnce() -> Result<()>,
+        setup_signal_handlers: fn(&Self) -> Result<()>,
     ) -> Result<()> {
         #[rustfmt::skip]
         tracing::info!(event_name = "monitor.starting", "Certificate monitoring daemon starting");
@@ -233,7 +235,7 @@ impl MonitorDaemon {
 
         // Setup signal handlers
         let started = Instant::now();
-        if let Err(error) = setup_signal_handlers() {
+        if let Err(error) = setup_signal_handlers(self) {
             self.running.store(false, Ordering::SeqCst);
             #[rustfmt::skip]
             tracing::error!(event_name = "monitor.start.failed", operation = "register_signal_handlers", duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX), error_type = "TlsError", error_code = error.observability_code(), outcome = "failed", "Certificate monitoring daemon failed to start");
@@ -825,7 +827,7 @@ mod tests {
             .finish();
 
         let error = daemon
-            .start_with_signal_setup(|| {
+            .start_with_signal_setup(|_| {
                 Err(crate::TlsError::Other(
                     "simulated signal setup error".into(),
                 ))

@@ -579,21 +579,27 @@ mod tests {
 
     #[tokio::test]
     async fn test_performance_measurement_runs_only_after_successful_resumption() {
-        let called = std::cell::Cell::new(false);
-        let skipped = performance_measurement_if_resumed(false, async {
+        // One shared future type keeps every call on the same instantiation.
+        async fn measurement(called: &std::cell::Cell<bool>, outcome: Result<f64>) -> Result<f64> {
             called.set(true);
-            Ok(1.0)
-        })
-        .await;
+            outcome
+        }
+
+        let called = std::cell::Cell::new(false);
+        let skipped =
+            performance_measurement_if_resumed(false, measurement(&called, Ok(1.0))).await;
         assert_eq!(skipped, (None, String::new()));
         assert!(!called.get());
 
-        let measured = performance_measurement_if_resumed(true, async { Ok(1.5) }).await;
+        let measured =
+            performance_measurement_if_resumed(true, measurement(&called, Ok(1.5))).await;
         assert_eq!(measured, (Some(1.5), String::new()));
+        assert!(called.get());
 
-        let failed = performance_measurement_if_resumed(true, async {
-            Err(TlsError::Other("fixture".into()))
-        })
+        let failed = performance_measurement_if_resumed(
+            true,
+            measurement(&called, Err(TlsError::Other("fixture".into()))),
+        )
         .await;
         assert_eq!(failed.0, None);
         assert!(failed.1.contains("Performance measurement failed: fixture"));
@@ -740,35 +746,40 @@ mod tests {
 
     #[test]
     fn test_negative_session_times_are_invalid() {
-        assert!(!SessionResumptionTester::session_times_valid(-1, 60, 10));
-        assert!(!SessionResumptionTester::session_times_valid(1, -60, 10));
+        assert!(!SessionResumptionTester::session_times_valid(
+            -1_i128, 60_i128, 10
+        ));
+        assert!(!SessionResumptionTester::session_times_valid(
+            1_i128, -60_i128, 10
+        ));
     }
 
     #[test]
     fn test_session_time_conversion_failures_and_zero_timeout() {
-        struct InvalidTimestamp;
-
-        impl TryFrom<InvalidTimestamp> for i64 {
-            type Error = ();
-
-            fn try_from(_: InvalidTimestamp) -> std::result::Result<Self, Self::Error> {
-                Err(())
-            }
-        }
-
+        // i128 inputs can both fail and succeed the i64 conversion, so the
+        // checks below exercise every branch through one instantiation.
+        let too_large = i128::from(i64::MAX) + 1;
         assert!(!SessionResumptionTester::session_times_valid(
-            InvalidTimestamp,
-            60,
-            10
+            too_large, 60_i128, 10
         ));
         assert!(!SessionResumptionTester::session_times_valid(
-            1,
-            InvalidTimestamp,
-            10
+            1_i128, too_large, 10
         ));
-        assert!(!SessionResumptionTester::session_times_valid(10, 0, 9));
-        assert!(SessionResumptionTester::session_times_valid(10, 0, 10));
-        assert!(SessionResumptionTester::session_times_valid(10, 0, 11));
+        assert!(!SessionResumptionTester::session_times_valid(
+            10_i128, 0_i128, 9
+        ));
+        assert!(SessionResumptionTester::session_times_valid(
+            10_i128, 0_i128, 10
+        ));
+        assert!(SessionResumptionTester::session_times_valid(
+            10_i128, 0_i128, 11
+        ));
+        assert!(SessionResumptionTester::session_times_valid(
+            10_i128, 5_i128, 12
+        ));
+        assert!(!SessionResumptionTester::session_times_valid(
+            10_i128, 5_i128, 15
+        ));
     }
 
     #[tokio::test]
@@ -789,8 +800,8 @@ mod tests {
     #[test]
     fn test_session_expiry_boundary_is_invalid() {
         assert!(!SessionResumptionTester::session_times_valid(
-            i64::MAX,
-            i64::MAX,
+            i128::from(i64::MAX),
+            i128::from(i64::MAX),
             u64::MAX - 1
         ));
     }

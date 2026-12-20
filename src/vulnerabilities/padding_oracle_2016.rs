@@ -346,19 +346,24 @@ mod tests {
     fn test_cbc_protocol_bounds_treat_each_openssl_failure_as_inconclusive() {
         use std::cell::Cell;
 
+        // One probe closure type for both calls keeps them on one instantiation.
+        fn recording_probe(called: &Cell<bool>) -> impl FnOnce() -> Result<CbcSupportStatus> + '_ {
+            move || {
+                called.set(true);
+                Ok(CbcSupportStatus::Supported)
+            }
+        }
+
         let probe_called = Cell::new(false);
         assert_eq!(
-            probe_with_cbc_protocol_bounds(false, || {
-                probe_called.set(true);
-                Ok(CbcSupportStatus::Supported)
-            })
-            .expect("unsupported protocol bounds should be inconclusive"),
+            probe_with_cbc_protocol_bounds(false, recording_probe(&probe_called))
+                .expect("unsupported protocol bounds should be inconclusive"),
             CbcSupportStatus::Inconclusive
         );
         assert!(!probe_called.get(), "unsupported bounds must skip probing");
 
         assert_eq!(
-            probe_with_cbc_protocol_bounds(true, || Ok(CbcSupportStatus::Supported))
+            probe_with_cbc_protocol_bounds(true, recording_probe(&probe_called))
                 .expect("supported protocol bounds should run the probe"),
             CbcSupportStatus::Supported
         );

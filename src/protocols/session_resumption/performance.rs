@@ -97,24 +97,100 @@ fn performance_improvement(avg_full: f64, avg_resumed: f64) -> f64 {
 mod tests {
     use super::{measure_performance_gain_with, performance_improvement};
     use crate::{Result, TlsError};
+    use std::collections::VecDeque;
     use std::time::Duration;
 
-    async fn session_not_reused(_: ()) -> Result<bool> {
+    /// Scripted outcomes for the establish/resume callbacks. Every test drives
+    /// `measure_performance_gain_with` through this single helper so all of them
+    /// share one monomorphized instantiation of the generic measurement loop.
+    struct Script {
+        establish: Vec<Result<Option<()>>>,
+        establish_fallback: fn() -> Result<Option<()>>,
+        establish_delay: Option<Duration>,
+        resume: Vec<Result<bool>>,
+        resume_fallback: fn() -> Result<bool>,
+        resume_delay: Option<Duration>,
+    }
+
+    impl Script {
+        fn new(
+            establish_fallback: fn() -> Result<Option<()>>,
+            resume_fallback: fn() -> Result<bool>,
+        ) -> Self {
+            Self {
+                establish: Vec::new(),
+                establish_fallback,
+                establish_delay: None,
+                resume: Vec::new(),
+                resume_fallback,
+                resume_delay: None,
+            }
+        }
+    }
+
+    async fn run(script: Script) -> Result<f64> {
+        let mut establish: VecDeque<_> = script.establish.into();
+        let mut resume: VecDeque<_> = script.resume.into();
+        let establish_fallback = script.establish_fallback;
+        let resume_fallback = script.resume_fallback;
+        let establish_delay = script.establish_delay;
+        let resume_delay = script.resume_delay;
+        measure_performance_gain_with(
+            move || {
+                let outcome = establish.pop_front().unwrap_or_else(establish_fallback);
+                async move {
+                    if let Some(delay) = establish_delay {
+                        tokio::time::sleep(delay).await;
+                    }
+                    outcome
+                }
+            },
+            move |_session: ()| {
+                let outcome = resume.pop_front().unwrap_or_else(resume_fallback);
+                async move {
+                    if let Some(delay) = resume_delay {
+                        tokio::time::sleep(delay).await;
+                    }
+                    outcome
+                }
+            },
+        )
+        .await
+    }
+
+    fn offline() -> Result<Option<()>> {
+        Err(TlsError::Other("offline".to_string()))
+    }
+
+    fn session_available() -> Result<Option<()>> {
+        Ok(Some(()))
+    }
+
+    fn no_session() -> Result<Option<()>> {
+        Ok(None)
+    }
+
+    fn intermittent_failure() -> Result<Option<()>> {
+        Err(TlsError::Other("intermittent failure".to_string()))
+    }
+
+    fn session_not_reused() -> Result<bool> {
         Ok(false)
     }
 
-    async fn session_reused(_: ()) -> Result<bool> {
+    fn session_reused() -> Result<bool> {
         Ok(true)
+    }
+
+    fn resume_failed() -> Result<bool> {
+        Err(TlsError::Other("resume failed".to_string()))
     }
 
     #[tokio::test]
     async fn reports_error_when_no_full_handshake_succeeds() {
-        let error = measure_performance_gain_with(
-            || async { Err::<Option<()>, _>(TlsError::Other("offline".to_string())) },
-            session_not_reused,
-        )
-        .await
-        .unwrap_err();
+        let error = run(Script::new(offline, session_not_reused))
+            .await
+            .unwrap_err();
 
         assert!(
             error
@@ -125,42 +201,31 @@ mod tests {
 
     #[tokio::test]
     async fn reports_error_when_server_returns_no_resumable_session() {
-        let error = measure_performance_gain_with(|| async { Ok(Some(())) }, session_not_reused)
+        let error = run(Script::new(session_available, session_not_reused))
             .await
             .unwrap_err();
 
         assert!(
             error
                 .to_string()
-                .contains("no successful resumed handshakes")
+                .contains("no successful resumed handshakes; last error: session was not reused")
         );
     }
 
     #[tokio::test]
     async fn reports_error_when_resume_handshakes_fail() {
-        let error = measure_performance_gain_with(
-            || async { Ok(Some(())) },
-            |_| async { Err::<bool, _>(TlsError::Other("resume failed".to_string())) },
-        )
-        .await
-        .unwrap_err();
+        let error = run(Script::new(session_available, resume_failed))
+            .await
+            .unwrap_err();
 
         assert!(error.to_string().contains("last error: resume failed"));
     }
 
     #[tokio::test]
     async fn reports_missing_sessions_after_full_handshakes() {
-        let mut handshakes = 0;
-        let error = measure_performance_gain_with(
-            || {
-                handshakes += 1;
-                let session = (handshakes <= 5).then_some(());
-                async move { Ok(session) }
-            },
-            session_reused,
-        )
-        .await
-        .unwrap_err();
+        let mut script = Script::new(no_session, session_reused);
+        script.establish = (0..5).map(|_| session_available()).collect();
+        let error = run(script).await.unwrap_err();
 
         assert!(
             error
@@ -171,51 +236,27 @@ mod tests {
 
     #[tokio::test]
     async fn keeps_successful_measurements_when_some_session_establishments_fail() {
-        let mut attempts = 0;
-        let gain = measure_performance_gain_with(
-            || {
-                attempts += 1;
-                let result = if attempts <= 6 {
-                    Ok(Some(()))
-                } else {
-                    Err(TlsError::Other("intermittent failure".to_string()))
-                };
-                async move { result }
-            },
-            session_reused,
-        )
-        .await
-        .unwrap();
+        let mut script = Script::new(intermittent_failure, session_reused);
+        script.establish = (0..6).map(|_| session_available()).collect();
+        let gain = run(script).await.unwrap();
 
         assert!(gain >= 0.0);
     }
 
     #[tokio::test]
     async fn returns_positive_gain_for_faster_resumed_handshakes() {
-        let gain = measure_performance_gain_with(
-            || async {
-                tokio::time::sleep(Duration::from_millis(2)).await;
-                Ok(Some(()))
-            },
-            session_reused,
-        )
-        .await
-        .unwrap();
+        let mut script = Script::new(session_available, session_reused);
+        script.establish_delay = Some(Duration::from_millis(2));
+        let gain = run(script).await.unwrap();
 
         assert!(gain > 0.0);
     }
 
     #[tokio::test]
     async fn clamps_negative_gain_when_resumed_handshakes_are_slower() {
-        let gain = measure_performance_gain_with(
-            || async { Ok(Some(())) },
-            |_| async {
-                tokio::time::sleep(Duration::from_millis(2)).await;
-                Ok(true)
-            },
-        )
-        .await
-        .unwrap();
+        let mut script = Script::new(session_available, session_reused);
+        script.resume_delay = Some(Duration::from_millis(2));
+        let gain = run(script).await.unwrap();
 
         assert_eq!(gain, 0.0);
     }

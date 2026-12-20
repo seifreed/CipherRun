@@ -561,6 +561,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn disabled_phone_out_skips_injected_revocation_methods() {
+        let checker = RevocationChecker::new(false);
+        let cert = certificate_with_revocation_endpoints();
+        let methods = TestRevocationMethodChecks::new(
+            Some(RevocationStatus::Revoked),
+            Some(RevocationStatus::Revoked),
+        );
+
+        let result = checker
+            .check_revocation_status_with(&cert, None, &methods)
+            .await
+            .expect("disabled phone-out is not an error");
+
+        assert_eq!(result.status, RevocationStatus::NotChecked);
+        assert_eq!(result.method, RevocationMethod::None);
+        assert_eq!(
+            methods.ocsp_calls.load(std::sync::atomic::Ordering::SeqCst)
+                + methods.crl_calls.load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
+    }
+
+    #[tokio::test]
     async fn successful_ocsp_result_is_returned_without_crl_fallback() {
         let checker = RevocationChecker::new(true);
         let cert = certificate_with_revocation_endpoints();

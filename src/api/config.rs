@@ -1706,6 +1706,37 @@ enable_swagger = true
     }
 
     #[test]
+    fn file_backed_writers_report_failures_from_read_only_handles() {
+        // Read-only `File` handles make writes fail portably, exercising the
+        // shipped `File` instantiations rather than test-only writer types.
+        let directory = tempfile::tempdir().expect("tempdir should be created");
+        let runtime_path = directory.path().join("runtime.toml");
+        std::fs::write(&runtime_path, "").expect("runtime fixture should be written");
+        let mut read_only =
+            std::fs::File::open(&runtime_path).expect("runtime fixture should open");
+        let error = write_and_sync_runtime_config(&mut read_only, b"config", &runtime_path)
+            .expect_err("writing through a read-only handle fails");
+        assert!(matches!(error, TlsError::FileSystemError { .. }));
+
+        let config_path = directory.path().join("api.toml");
+        let token_path = directory.path().join("api.token");
+        std::fs::write(&config_path, "").expect("config fixture should be written");
+        std::fs::write(&token_path, "").expect("token fixture should be written");
+        let error = write_example_files(
+            std::fs::File::open(&config_path).expect("config fixture should open"),
+            std::fs::File::open(&token_path).expect("token fixture should open"),
+            &config_path,
+            &token_path,
+            "config",
+            "secret",
+        )
+        .expect_err("read-only example handles fail");
+        assert!(matches!(error, TlsError::FileSystemError { .. }));
+        assert!(!config_path.exists(), "partial config must be removed");
+        assert!(!token_path.exists(), "partial token must be removed");
+    }
+
+    #[test]
     fn runtime_config_persistence_reports_write_failures() {
         struct FailedWriter;
 

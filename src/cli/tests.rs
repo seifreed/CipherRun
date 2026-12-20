@@ -105,7 +105,7 @@ fn test_validate_rejects_conflicting_ip_options() {
                     first_ip_only: true,
                     ..Default::default()
                 },
-                ..Default::default()
+                ..valid_untargeted_args()
             },
         ),
         (
@@ -116,7 +116,7 @@ fn test_validate_rejects_conflicting_ip_options() {
                     test_all_ips: true,
                     ..Default::default()
                 },
-                ..Default::default()
+                ..valid_untargeted_args()
             },
         ),
         (
@@ -127,7 +127,7 @@ fn test_validate_rejects_conflicting_ip_options() {
                     first_ip_only: true,
                     ..Default::default()
                 },
-                ..Default::default()
+                ..valid_untargeted_args()
             },
         ),
         (
@@ -137,7 +137,7 @@ fn test_validate_rejects_conflicting_ip_options() {
                     scan_all_ips: true,
                     ..Default::default()
                 },
-                ..Default::default()
+                ..valid_untargeted_args()
             },
         ),
         (
@@ -149,7 +149,7 @@ fn test_validate_rejects_conflicting_ip_options() {
                     test_all_ips: true,
                     ..Default::default()
                 },
-                ..Default::default()
+                ..valid_untargeted_args()
             },
         ),
     ] {
@@ -165,7 +165,7 @@ fn test_validate_rejects_non_positive_history_limit() {
             history_limit: 0,
             ..Default::default()
         },
-        ..Default::default()
+        ..valid_untargeted_args()
     };
     assert!(args.validate().is_err());
 }
@@ -177,7 +177,7 @@ fn test_validate_rejects_negative_cleanup_days() {
             cleanup_days: Some(-1),
             ..Default::default()
         },
-        ..Default::default()
+        ..valid_untargeted_args()
     };
     assert!(args.validate().is_err());
 }
@@ -190,7 +190,7 @@ fn test_validate_xmpphost_requires_xmpp_starttls() {
             xmpphost: Some("chat.example.com".to_string()),
             ..Default::default()
         },
-        ..Default::default()
+        ..valid_untargeted_args()
     };
     assert!(args.validate().is_err());
 }
@@ -222,7 +222,7 @@ fn test_validate_rejects_rooted_xmpphost() {
 fn test_validate_invalid_mx_domain() {
     let args = Args {
         mx_domain: Some("example..com".to_string()),
-        ..Default::default()
+        ..valid_untargeted_args()
     };
     assert!(args.validate().is_err());
 }
@@ -242,7 +242,7 @@ fn test_validate_parallel_options_require_mass_or_mx_mode() {
         let args = Args {
             target: Some("example.com:443".to_string()),
             network,
-            ..Default::default()
+            ..valid_untargeted_args()
         };
         assert!(args.validate().is_err());
     }
@@ -307,7 +307,7 @@ fn test_validate_mx_rejects_json_multi_ip() {
             json_multi_ip: Some(std::path::PathBuf::from("multi-ip.json")),
             ..Default::default()
         },
-        ..Default::default()
+        ..valid_untargeted_args()
     };
     assert!(args.validate().is_err());
 }
@@ -320,7 +320,7 @@ fn test_validate_json_multi_ip_requires_test_all_ips() {
             json_multi_ip: Some(std::path::PathBuf::from("multi-ip.json")),
             ..Default::default()
         },
-        ..Default::default()
+        ..valid_untargeted_args()
     };
     assert!(args.validate().is_err());
 }
@@ -1219,9 +1219,87 @@ fn test_validate_rejects_mass_scan_single_report_exports() {
         let args = Args {
             input_file: Some(std::path::PathBuf::from("targets.txt")),
             output,
-            ..Default::default()
+            ..valid_untargeted_args()
         };
 
         assert!(args.validate().is_err());
     }
+}
+
+/// Parsed defaults pass `validate()`, so each case below fails on its own
+/// rule rather than on the (invalid) empty compliance formats of
+/// `Args::default()`.
+fn parsed_single_target_args() -> Args {
+    let args = Args::parse_with_sources_from(["cipherrun", "example.com:443"])
+        .expect("parse should succeed");
+    args.validate()
+        .expect("parsed single-target defaults should be valid");
+    args
+}
+
+#[test]
+fn validate_reports_each_rule_against_an_otherwise_valid_request() {
+    type Mutation = Box<dyn Fn(&mut Args)>;
+    let cases: Vec<(&str, Mutation)> = vec![
+        (
+            "--baseline is only supported for a single-target scan",
+            Box::new(|args| {
+                args.output.baseline = Some("baseline.json".into());
+                args.network.scan_all_ips = true;
+            }),
+        ),
+        (
+            "--history-limit must be positive",
+            Box::new(|args| {
+                args.database.history = Some("example.com:443".to_string());
+                args.database.history_limit = 0;
+            }),
+        ),
+        (
+            "--cleanup-days cannot be negative",
+            Box::new(|args| args.database.cleanup_days = Some(-1)),
+        ),
+        (
+            "Cannot combine --append with --overwrite",
+            Box::new(|args| {
+                args.output.append = true;
+                args.output.overwrite = true;
+            }),
+        ),
+        (
+            "Mass scan only supports JSON collection export",
+            Box::new(|args| {
+                args.target = None;
+                args.input_file = Some("targets.txt".into());
+                args.output.junit = Some("report.xml".into());
+            }),
+        ),
+    ];
+
+    for (expected, mutate) in cases {
+        let mut args = parsed_single_target_args();
+        mutate(&mut args);
+        let error = args.validate().expect_err(expected);
+        assert!(error.to_string().contains(expected), "{expected}: {error}");
+    }
+}
+
+#[test]
+fn validate_rejects_malformed_mx_and_xmpp_hostnames_on_a_valid_request() {
+    let mut args = parsed_single_target_args();
+    args.target = None;
+    args.mx_domain = Some("example..com".to_string());
+    assert!(matches!(args.validate(), Err(crate::TlsError::Other(_))));
+
+    let mut args = parsed_single_target_args();
+    args.starttls.xmpphost = Some("chat..example.com".to_string());
+    assert!(matches!(args.validate(), Err(crate::TlsError::Other(_))));
+}
+
+/// Valid parsed defaults without a target, so struct-literal cases fail on
+/// the rule they name rather than on `Args::default()`'s empty formats.
+fn valid_untargeted_args() -> Args {
+    let mut args = parsed_single_target_args();
+    args.target = None;
+    args
 }

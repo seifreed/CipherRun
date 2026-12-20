@@ -813,6 +813,73 @@ mod tests {
         assert_eq!(attempts.load(Ordering::SeqCst), 4); // 1 initial + 3 retries
     }
 
+    /// Drives every retry outcome through one `retry_with_backoff`
+    /// instantiation so the shared operation type exercises all branches.
+    async fn run_scripted(config: &RetryConfig, script: Vec<Result<u32>>) -> (Result<u32>, usize) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let script = std::sync::Mutex::new(std::collections::VecDeque::from(script));
+        let calls = AtomicUsize::new(0);
+        let result = retry_with_backoff(config, || async {
+            calls.fetch_add(1, Ordering::SeqCst);
+            script
+                .lock()
+                .expect("script lock")
+                .pop_front()
+                .expect("script has an entry for every attempt")
+        })
+        .await;
+        (result, calls.load(Ordering::SeqCst))
+    }
+
+    #[tokio::test]
+    async fn scripted_retry_covers_every_outcome_with_and_without_adaptive_control() {
+        let timeout = || TlsError::from(Error::new(ErrorKind::TimedOut, "timeout"));
+        let unreachable = || TlsError::Other("Network unreachable".to_string());
+        let refused = || TlsError::Other("Connection refused".to_string());
+        let plain = RetryConfig::new(1, Duration::ZERO, Duration::ZERO);
+        let adaptive = Arc::new(AdaptiveController::new(
+            Duration::from_secs(2),
+            Duration::from_secs(2),
+            Duration::from_millis(1),
+            Duration::from_millis(4),
+            1,
+            8,
+        ));
+        let adaptive_config =
+            RetryConfig::new(2, Duration::ZERO, Duration::ZERO).with_adaptive(adaptive.clone());
+
+        let (result, calls) = run_scripted(&plain, vec![Ok(1)]).await;
+        assert_eq!((result.expect("first attempt succeeds"), calls), (1, 1));
+
+        let (result, calls) = run_scripted(&plain, vec![Err(timeout()), Ok(2)]).await;
+        assert_eq!((result.expect("recovers after retry"), calls), (2, 2));
+
+        let (result, calls) = run_scripted(&plain, vec![Err(refused())]).await;
+        assert!(result.is_err());
+        assert_eq!(calls, 1);
+
+        let (result, calls) = run_scripted(&plain, vec![Err(timeout()), Err(timeout())]).await;
+        assert!(result.is_err());
+        assert_eq!(calls, 2, "one initial attempt plus one retry");
+
+        let (result, calls) = run_scripted(
+            &adaptive_config,
+            vec![Err(timeout()), Err(unreachable()), Ok(3)],
+        )
+        .await;
+        assert_eq!((result.expect("adaptive retry recovers"), calls), (3, 3));
+
+        let (result, calls) = run_scripted(&adaptive_config, vec![Err(refused())]).await;
+        assert!(result.is_err());
+        assert_eq!(calls, 1);
+
+        let (result, calls) = run_scripted(&adaptive_config, vec![Ok(4)]).await;
+        assert_eq!(
+            (result.expect("adaptive first attempt succeeds"), calls),
+            (4, 1)
+        );
+    }
+
     #[test]
     fn test_next_backoff_caps_overflow() {
         assert_eq!(

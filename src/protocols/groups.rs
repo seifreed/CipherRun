@@ -322,14 +322,13 @@ impl GroupTester {
         .await
     }
 
-    async fn probe_group_with_stream_converter<F>(
+    /// `convert_stream` is a plain function pointer so the production converter
+    /// and test converters share one compiled copy of this probe loop.
+    async fn probe_group_with_stream_converter(
         &self,
         openssl_name: &str,
-        convert_stream: F,
-    ) -> GroupProbeOutcome
-    where
-        F: Fn(tokio::net::TcpStream, Duration) -> Result<std::net::TcpStream> + Copy,
-    {
+        convert_stream: fn(tokio::net::TcpStream, Duration) -> Result<std::net::TcpStream>,
+    ) -> GroupProbeOutcome {
         let addrs = self.target.socket_addrs();
         if addrs.is_empty() {
             return GroupProbeOutcome::Inconclusive;

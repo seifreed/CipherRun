@@ -234,3 +234,38 @@ impl AnycastScanResults {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{AnycastDetection, AnycastScanResults};
+    use std::collections::{HashMap, HashSet};
+
+    #[test]
+    fn summary_for_a_single_unicast_endpoint_omits_reasons_and_certificate_count() {
+        let results = AnycastScanResults {
+            hostname: "example.com".to_string(),
+            port: 443,
+            total_ips: 0,
+            successful_scans: 0,
+            ip_results: Vec::new(),
+            anycast_detection: AnycastDetection {
+                is_anycast: false,
+                confidence: 0.0,
+                reasons: Vec::new(),
+                certificate_fingerprints: HashSet::from(["fp1".to_string()]),
+                cipher_preferences: HashMap::new(),
+                protocol_support: HashMap::new(),
+            },
+        };
+        let mut output = Vec::new();
+
+        results
+            .write_summary(&mut output)
+            .expect("writing to memory succeeds");
+
+        let output = String::from_utf8(output).expect("summary is UTF-8");
+        assert!(output.contains("Anycast Detected: NO"), "{output}");
+        assert!(!output.contains("Reasons:"), "{output}");
+        assert!(!output.contains("Unique Certificates"), "{output}");
+    }
+}

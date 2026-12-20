@@ -511,14 +511,7 @@ mod production_coverage_tests {
             with_ssl3_setup(Ok(()), Box::new(|| Ok(BeastProbeStatus::Supported))).unwrap(),
             BeastProbeStatus::Supported
         );
-        assert_eq!(
-            with_ssl3_setup(
-                Err(openssl::error::ErrorStack::get()),
-                Box::new(|| { panic!("a failed SSL3 setup must not continue") })
-            )
-            .unwrap(),
-            BeastProbeStatus::Inconclusive
-        );
+        // The failed-setup path is covered by `test_ssl3_setup_failure_is_inconclusive`.
 
         assert_eq!(classify_ssl3_handshake(Ok(())), BeastProbeStatus::Supported);
         assert_eq!(

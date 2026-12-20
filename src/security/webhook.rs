@@ -313,6 +313,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn production_resolver_fails_closed_for_unresolvable_hosts() {
+        // `.invalid` never resolves (RFC 6761), so the system resolver fails
+        // without network access and validation must fail closed.
+        let error = validate_webhook_url("https://hooks.example.invalid/callback")
+            .await
+            .expect_err("unresolvable webhook hosts must be rejected");
+
+        assert!(
+            error
+                .to_string()
+                .contains("DNS resolution failed for hooks.example.invalid"),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
     async fn test_validate_webhook_url_accepts_public_dns_answers() {
         let validated = validate_webhook_url_with_resolver(
             "https://example.com/callback",

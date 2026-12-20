@@ -267,15 +267,22 @@ async fn spawn_self_signed_tls_server(max_accepts: usize) -> std::net::SocketAdd
 
 #[tokio::test]
 async fn baseline_handshake_maps_success_failure_and_timeout() {
-    let success = await_baseline_handshake(
-        async { Ok::<_, std::io::Error>(()) },
-        Duration::from_secs(1),
-    )
-    .await;
+    // One future type for every outcome keeps all branches on one instantiation.
+    async fn scripted_handshake(
+        outcome: Option<std::result::Result<(), std::io::Error>>,
+    ) -> std::result::Result<(), std::io::Error> {
+        match outcome {
+            Some(outcome) => outcome,
+            None => std::future::pending().await,
+        }
+    }
+
+    let success =
+        await_baseline_handshake(scripted_handshake(Some(Ok(()))), Duration::from_secs(1)).await;
     assert!(success.is_ok());
 
     let failure = await_baseline_handshake(
-        async { Err::<(), _>(std::io::Error::other("rejected")) },
+        scripted_handshake(Some(Err(std::io::Error::other("rejected")))),
         Duration::from_secs(1),
     )
     .await;
@@ -284,11 +291,7 @@ async fn baseline_handshake_maps_success_failure_and_timeout() {
         Err(crate::TlsError::InvalidHandshake { .. })
     ));
 
-    let timeout = await_baseline_handshake(
-        std::future::pending::<std::result::Result<(), std::io::Error>>(),
-        Duration::ZERO,
-    )
-    .await;
+    let timeout = await_baseline_handshake(scripted_handshake(None), Duration::ZERO).await;
     assert!(matches!(
         timeout,
         Err(crate::TlsError::Timeout {

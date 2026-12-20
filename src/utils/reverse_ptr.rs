@@ -828,6 +828,8 @@ pub(crate) mod tests {
 #[cfg(test)]
 mod production_coverage_tests {
     use super::{ReversePtrLookup, TEST_RESOLVER, tests::local_resolver_for};
+    use crate::utils::sni_generator::SniGenerator;
+    use crate::{Result, TlsError};
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
     #[tokio::test]
@@ -868,5 +870,32 @@ mod production_coverage_tests {
                 );
             })
             .await;
+    }
+
+    #[tokio::test]
+    async fn ready_lookup_covers_ptr_pattern_and_random_strategies() {
+        // One future type for every strategy, so a single instantiation of
+        // `get_sni_for_ip_with_lookup` exercises each fallback.
+        async fn resolve(ip: &str, lookup: Result<String>) -> String {
+            let ip: IpAddr = ip.parse().expect("valid IP address");
+            ReversePtrLookup::get_sni_for_ip_with_lookup(&ip, std::future::ready(lookup)).await
+        }
+        let failed = || {
+            Err(TlsError::InvalidInput {
+                message: "PTR lookup failed".to_string(),
+            })
+        };
+
+        assert_eq!(
+            resolve("52.1.2.3", Ok("ptr.example.com".to_string())).await,
+            "ptr.example.com"
+        );
+        assert_eq!(
+            resolve("52.1.2.3", failed()).await,
+            "ec2-52-1-2-3.compute-1.amazonaws.com"
+        );
+        assert!(SniGenerator::is_valid_hostname(
+            &resolve("192.0.2.1", failed()).await
+        ));
     }
 }

@@ -838,4 +838,162 @@ mod coverage_tests {
 
         assert!(error.to_string().contains("overall_score"));
     }
+
+    #[tokio::test]
+    async fn dashboard_labels_ungraded_scores_and_colors_legacy_and_unknown_protocols() {
+        let directory = tempfile::tempdir().expect("temporary database directory should exist");
+        let database = CipherRunDatabase::new(&crate::db::DatabaseConfig::sqlite(
+            directory.path().join("dashboard-labels.db"),
+        ))
+        .await
+        .expect("SQLite database should initialize");
+        let DatabasePool::Sqlite(pool) = database.pool() else {
+            unreachable!("SQLite configuration should create a SQLite pool");
+        };
+        sqlx::query(
+            "INSERT INTO scans (target_hostname, target_port, scan_timestamp) VALUES ('legacy.example', 443, ?)",
+        )
+        .bind(Utc::now())
+        .execute(pool)
+        .await
+        .expect("dashboard scan fixture should be inserted");
+        sqlx::query(
+            "INSERT INTO protocols (scan_id, protocol_name, enabled, preferred) VALUES \
+             (1, 'sslv3', TRUE, FALSE), (1, 'SSLv3', TRUE, FALSE), \
+             (1, 'TLSv1.0', TRUE, FALSE), (1, 'Custom Protocol', TRUE, TRUE)",
+        )
+        .execute(pool)
+        .await
+        .expect("dashboard protocol fixtures should be inserted");
+        let generator = DashboardGenerator::new(Arc::new(database));
+
+        let mut ungraded = ScanRecord::new("legacy.example".to_string(), 443);
+        ungraded.scan_id = Some(1);
+        ungraded.overall_score = Some(70);
+        let timeseries = generator
+            .generate_rating_timeseries(&[&ungraded])
+            .await
+            .expect("valid scores without a grade should be charted");
+        assert_eq!(timeseries.len(), 1);
+        assert_eq!(timeseries[0].label, "N/A");
+        assert_eq!(timeseries[0].value, 70.0);
+
+        let distribution = generator
+            .generate_protocol_distribution(&[&ungraded])
+            .await
+            .expect("protocol distribution should be generated");
+        let colors = distribution
+            .iter()
+            .map(|point| (point.label.as_str(), point.value, point.color.as_deref()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            colors,
+            [
+                ("SSLv3", 2, Some("#dc3545")),
+                ("Custom Protocol", 1, Some("#ffc107")),
+                ("TLS 1.0", 1, Some("#ffc107")),
+            ]
+        );
+    }
+
+    #[cfg(feature = "db-postgres")]
+    #[tokio::test]
+    async fn dashboard_detail_queries_read_postgres_and_preserve_errors() {
+        dashboard_postgres_detail_queries_with_url(
+            std::env::var("CIPHERRUN_TEST_POSTGRES_URL").ok(),
+        )
+        .await;
+    }
+
+    #[cfg(feature = "db-postgres")]
+    #[tokio::test]
+    async fn dashboard_postgres_test_skips_without_database_url() {
+        dashboard_postgres_detail_queries_with_url(None).await;
+    }
+
+    #[cfg(feature = "db-postgres")]
+    async fn dashboard_postgres_detail_queries_with_url(url: Option<String>) {
+        use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+
+        let Some(url) = url else {
+            return;
+        };
+        let options = PgConnectOptions::from_str(&url).expect("test URL should be valid");
+        let admin = PgPoolOptions::new()
+            .connect_with(options.clone())
+            .await
+            .expect("test PostgreSQL should accept connections");
+        let schema = format!("cipherrun_dashboard_{}", uuid::Uuid::new_v4().simple());
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
+            .execute(&admin)
+            .await
+            .expect("test schema should be created");
+        let pool = PgPoolOptions::new()
+            .connect_with(options.options([("search_path", schema.as_str())]))
+            .await
+            .expect("test schema should accept connections");
+        for statement in [
+            "CREATE TABLE vulnerabilities (vuln_id BIGSERIAL PRIMARY KEY, scan_id BIGINT NOT NULL, vulnerability_type TEXT NOT NULL, severity TEXT NOT NULL, description TEXT, cve_id TEXT, affected_component TEXT)",
+            "CREATE TABLE protocols (protocol_id BIGSERIAL PRIMARY KEY, scan_id BIGINT NOT NULL, protocol_name TEXT NOT NULL, enabled BOOLEAN NOT NULL, preferred BOOLEAN NOT NULL)",
+            "CREATE TABLE cipher_suites (cipher_id BIGSERIAL PRIMARY KEY, scan_id BIGINT NOT NULL, protocol_name TEXT NOT NULL, cipher_name TEXT NOT NULL, key_exchange TEXT, authentication TEXT, encryption TEXT, mac TEXT, bits INTEGER, forward_secrecy BOOLEAN NOT NULL, strength TEXT NOT NULL)",
+            "INSERT INTO vulnerabilities (scan_id, vulnerability_type, severity) VALUES (3, 'ROBOT', 'high')",
+            "INSERT INTO protocols (scan_id, protocol_name, enabled, preferred) VALUES (3, 'TLS 1.3', TRUE, TRUE)",
+            "INSERT INTO cipher_suites (scan_id, protocol_name, cipher_name, forward_secrecy, strength) VALUES (3, 'TLS 1.3', 'TLS_AES_128_GCM_SHA256', TRUE, 'strong')",
+        ] {
+            sqlx::query(statement)
+                .execute(&pool)
+                .await
+                .expect("dashboard PostgreSQL fixture should be created");
+        }
+
+        let generator = DashboardGenerator::new(Arc::new(CipherRunDatabase::from_pool(
+            DatabasePool::Postgres(pool.clone()),
+        )));
+        let vulnerabilities = generator
+            .get_vulnerabilities(3)
+            .await
+            .expect("PostgreSQL vulnerabilities should be readable");
+        assert_eq!(vulnerabilities.len(), 1);
+        assert_eq!(vulnerabilities[0].vulnerability_type, "ROBOT");
+        let protocols = generator
+            .get_protocols(3)
+            .await
+            .expect("PostgreSQL protocols should be readable");
+        assert_eq!(protocols.len(), 1);
+        assert_eq!(protocols[0].protocol_name, "TLS 1.3");
+        let ciphers = generator
+            .get_ciphers(3)
+            .await
+            .expect("PostgreSQL ciphers should be readable");
+        assert_eq!(ciphers.len(), 1);
+        assert_eq!(ciphers[0].strength, "strong");
+
+        for (table, expected) in [
+            ("vulnerabilities", "Failed to fetch vulnerabilities"),
+            ("protocols", "Failed to fetch protocols"),
+            ("cipher_suites", "Failed to fetch ciphers"),
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
+                .execute(&pool)
+                .await
+                .expect("dashboard PostgreSQL table should be dropped");
+            let error = match table {
+                "vulnerabilities" => generator.get_vulnerabilities(3).await.map(|_| ()),
+                "protocols" => generator.get_protocols(3).await.map(|_| ()),
+                _ => generator.get_ciphers(3).await.map(|_| ()),
+            }
+            .expect_err("missing PostgreSQL table should fail the query");
+            assert!(
+                matches!(&error, crate::TlsError::DatabaseError(message) if message.contains(expected)),
+                "PostgreSQL error should keep its operation context: {error}"
+            );
+        }
+
+        drop(generator);
+        pool.close().await;
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+            .execute(&admin)
+            .await
+            .expect("test schema should be removed");
+    }
 }

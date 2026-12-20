@@ -1478,4 +1478,69 @@ mod tests {
         }));
         let _ = shutdown.send(());
     }
+
+    /// Drives the production sink/stream types (`SplitSink<WebSocket, _>`,
+    /// `SplitStream<WebSocket>`) through the closed-channel and failed-initial-
+    /// send exits, which the full-handler tests cannot reach because the
+    /// handler keeps the broadcast sender alive.
+    #[tokio::test]
+    async fn production_websocket_halves_stop_on_closed_channels_and_failed_initial_send() {
+        let (done_tx, mut done_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let app = Router::new().route(
+            "/{mode}",
+            get(move |ws: WebSocketUpgrade, Path(mode): Path<String>| {
+                let done_tx = done_tx.clone();
+                async move {
+                    ws.on_upgrade(move |socket| async move {
+                        let (mut sender, receiver) = socket.split();
+                        let (tx, rx) = broadcast::channel::<ProgressMessage>(1);
+                        match mode.as_str() {
+                            "global" => {
+                                drop(tx);
+                                send_global_progress(sender, rx, 30).await;
+                            }
+                            "scan" => {
+                                drop(tx);
+                                assert!(
+                                    !send_scan_progress(sender, rx, "scan-closed".into(), 30).await
+                                );
+                            }
+                            _ => {
+                                let _ = sender.close().await;
+                                scan_websocket_connection(
+                                    sender,
+                                    receiver,
+                                    "scan-initial-failure".to_string(),
+                                    rx,
+                                    30,
+                                )
+                                .await;
+                                drop(tx);
+                            }
+                        }
+                        let _ = done_tx.send(mode);
+                    })
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let addr = listener.local_addr().expect("address should resolve");
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        for mode in ["global", "scan", "initial-failure"] {
+            let (_socket, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/{mode}"))
+                .await
+                .expect("websocket should connect");
+            let finished = tokio::time::timeout(Duration::from_secs(5), done_rx.recv())
+                .await
+                .expect("server half should finish")
+                .expect("completion should be reported");
+            assert_eq!(finished, mode);
+        }
+        server.abort();
+    }
 }

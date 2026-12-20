@@ -1137,6 +1137,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn spdy_probe_reports_support_when_server_selects_spdy() {
+        crate::utils::insecure_tls::ensure_ring_provider();
+        let certificate = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
+            .expect("test certificate should be generated");
+        let key = rustls_pki_types::PrivateKeyDer::Pkcs8(
+            rustls_pki_types::PrivatePkcs8KeyDer::from(certificate.signing_key.serialize_der()),
+        );
+        let mut config = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(vec![certificate.cert.der().clone()], key)
+            .expect("test TLS server configuration should be valid");
+        config.alpn_protocols = vec![b"spdy/3.1".to_vec()];
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("TLS listener should bind");
+        let address = listener
+            .local_addr()
+            .expect("TLS listener should expose its address");
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener
+                .accept()
+                .await
+                .expect("TLS connection should be accepted");
+            let tls = acceptor
+                .accept(stream)
+                .await
+                .expect("TLS handshake should succeed");
+            tls.get_ref().1.alpn_protocol().map(ToOwned::to_owned)
+        });
+        let target = Target::with_ips("localhost".to_string(), address.port(), vec![address.ip()])
+            .expect("loopback target should be valid");
+
+        assert!(
+            AlpnTester::new(target)
+                .test_spdy()
+                .await
+                .expect("a server selecting SPDY should be a conclusive probe")
+        );
+        assert_eq!(
+            server.await.expect("TLS server should finish"),
+            Some(b"spdy/3.1".to_vec())
+        );
+    }
+
+    #[tokio::test]
     async fn test_alpn_closed_target_is_inconclusive() {
         use std::{
             io::Write,

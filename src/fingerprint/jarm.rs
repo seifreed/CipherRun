@@ -543,59 +543,74 @@ mod tests {
     use tokio::net::TcpListener;
     use tokio::time::{Duration, sleep};
 
-    struct PendingReader;
+    /// One scripted reader type for every `read_complete_response` test so the
+    /// generic reader loop is exercised through a single instantiation.
+    enum ReadStep {
+        Data(Vec<u8>),
+        Error(std::io::ErrorKind),
+        Eof,
+    }
 
-    impl AsyncRead for PendingReader {
-        fn poll_read(
+    /// Replays `steps` in order and then stays pending forever (a silent peer).
+    /// Writes are accepted immediately unless `write_pending` is set, in which
+    /// case they never complete (a peer that stopped reading).
+    struct ScriptedReader {
+        steps: std::collections::VecDeque<ReadStep>,
+        write_pending: bool,
+    }
+
+    impl ScriptedReader {
+        fn new(steps: impl IntoIterator<Item = ReadStep>) -> Self {
+            Self {
+                steps: steps.into_iter().collect(),
+                write_pending: false,
+            }
+        }
+    }
+
+    impl tokio::io::AsyncWrite for ScriptedReader {
+        fn poll_write(
             self: Pin<&mut Self>,
             _cx: &mut Context<'_>,
-            _buffer: &mut ReadBuf<'_>,
-        ) -> Poll<std::io::Result<()>> {
-            Poll::Pending
-        }
-    }
-
-    struct PartialThenPendingReader(bool);
-
-    impl AsyncRead for PartialThenPendingReader {
-        fn poll_read(
-            mut self: Pin<&mut Self>,
-            _cx: &mut Context<'_>,
-            buffer: &mut ReadBuf<'_>,
-        ) -> Poll<std::io::Result<()>> {
-            if self.0 {
+            buffer: &[u8],
+        ) -> Poll<std::io::Result<usize>> {
+            if self.write_pending {
                 Poll::Pending
             } else {
-                self.0 = true;
-                buffer.put_slice(&[0x16, 0x03, 0x03]);
-                Poll::Ready(Ok(()))
+                Poll::Ready(Ok(buffer.len()))
             }
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
         }
     }
 
-    struct ErrorReader {
-        kind: std::io::ErrorKind,
-        send_partial_bytes: bool,
-        sent_partial_bytes: bool,
-    }
-
-    impl AsyncRead for ErrorReader {
+    impl AsyncRead for ScriptedReader {
         fn poll_read(
             mut self: Pin<&mut Self>,
             _cx: &mut Context<'_>,
             buffer: &mut ReadBuf<'_>,
         ) -> Poll<std::io::Result<()>> {
-            if self.send_partial_bytes && !self.sent_partial_bytes {
-                self.sent_partial_bytes = true;
-                buffer.put_slice(&[0x16, 0x03, 0x03]);
-                return Poll::Ready(Ok(()));
+            match self.steps.pop_front() {
+                Some(ReadStep::Data(bytes)) => {
+                    buffer.put_slice(&bytes);
+                    Poll::Ready(Ok(()))
+                }
+                Some(ReadStep::Error(kind)) => {
+                    Poll::Ready(Err(std::io::Error::new(kind, "synthetic read failure")))
+                }
+                Some(ReadStep::Eof) => Poll::Ready(Ok(())),
+                None => Poll::Pending,
             }
-            Poll::Ready(Err(std::io::Error::new(
-                self.kind,
-                "synthetic read failure",
-            )))
         }
     }
+
+    const PARTIAL_RECORD: &[u8] = &[0x16, 0x03, 0x03];
 
     #[tokio::test]
     async fn jarm_completion_event_reports_inconclusive_probes_without_target_data() {
@@ -1156,7 +1171,7 @@ mod tests {
     async fn test_read_complete_response_returns_zero_when_peer_is_silent() {
         let read = tokio::spawn(async {
             JarmFingerprinter::read_complete_response(
-                &mut PendingReader,
+                &mut ScriptedReader::new([]),
                 &mut [0u8; 32],
                 Duration::from_secs(1),
             )
@@ -1173,7 +1188,7 @@ mod tests {
     async fn test_read_complete_response_preserves_partial_bytes_on_timeout() {
         let read = tokio::spawn(async {
             JarmFingerprinter::read_complete_response(
-                &mut PartialThenPendingReader(false),
+                &mut ScriptedReader::new([ReadStep::Data(PARTIAL_RECORD.to_vec())]),
                 &mut [0u8; 32],
                 Duration::from_secs(1),
             )
@@ -1194,11 +1209,7 @@ mod tests {
 
         for kind in [ErrorKind::TimedOut, ErrorKind::WouldBlock] {
             let bytes_read = JarmFingerprinter::read_complete_response(
-                &mut ErrorReader {
-                    kind,
-                    send_partial_bytes: false,
-                    sent_partial_bytes: false,
-                },
+                &mut ScriptedReader::new([ReadStep::Error(kind)]),
                 &mut [0u8; 32],
                 Duration::from_secs(1),
             )
@@ -1214,11 +1225,10 @@ mod tests {
             ErrorKind::ConnectionReset,
         ] {
             let bytes_read = JarmFingerprinter::read_complete_response(
-                &mut ErrorReader {
-                    kind,
-                    send_partial_bytes: true,
-                    sent_partial_bytes: false,
-                },
+                &mut ScriptedReader::new([
+                    ReadStep::Data(PARTIAL_RECORD.to_vec()),
+                    ReadStep::Error(kind),
+                ]),
                 &mut [0u8; 32],
                 Duration::from_secs(1),
             )
@@ -1228,17 +1238,90 @@ mod tests {
         }
 
         let error = JarmFingerprinter::read_complete_response(
-            &mut ErrorReader {
-                kind: ErrorKind::PermissionDenied,
-                send_partial_bytes: true,
-                sent_partial_bytes: false,
-            },
+            &mut ScriptedReader::new([
+                ReadStep::Data(PARTIAL_RECORD.to_vec()),
+                ReadStep::Error(ErrorKind::PermissionDenied),
+            ]),
             &mut [0u8; 32],
             Duration::from_secs(1),
         )
         .await
         .expect_err("non-recoverable reader errors must propagate");
         assert_eq!(error.kind(), ErrorKind::PermissionDenied);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn test_send_probe_on_stream_classifies_write_read_and_parse_outcomes() {
+        let probe = get_probes("example.com", 443).unwrap().remove(0);
+        let timeout = Duration::from_secs(1);
+
+        let mut blocked_writer = ScriptedReader::new([]);
+        blocked_writer.write_pending = true;
+        let blocked = JarmFingerprinter::send_probe_on_stream(blocked_writer, &probe, timeout)
+            .await
+            .unwrap();
+        assert_eq!(blocked, "|||");
+
+        let read_error =
+            ScriptedReader::new([ReadStep::Error(std::io::ErrorKind::PermissionDenied)]);
+        let failed = JarmFingerprinter::send_probe_on_stream(read_error, &probe, timeout)
+            .await
+            .unwrap();
+        assert_eq!(failed, "|||");
+
+        let response = build_server_hello_response();
+        let expected = parse_server_hello(&response, &probe).unwrap();
+        assert_ne!(expected, "|||");
+        let answering = ScriptedReader::new([ReadStep::Data(response), ReadStep::Eof]);
+        let parsed = JarmFingerprinter::send_probe_on_stream(answering, &probe, timeout)
+            .await
+            .unwrap();
+        assert_eq!(parsed, expected);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn test_send_probe_reports_inconclusive_when_connect_times_out() {
+        use socket2::{Domain, Socket, Type};
+
+        // A listener that never accepts stops completing handshakes once its
+        // backlog is full, so the probe's next connect hangs until it times out.
+        let listener = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+        listener
+            .bind(&std::net::SocketAddr::from(([127, 0, 0, 1], 0)).into())
+            .unwrap();
+        listener.listen(1).unwrap();
+        let addr = listener.local_addr().unwrap().as_socket().unwrap();
+        let mut queued = Vec::new();
+        while let Ok(stream) =
+            std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(200))
+        {
+            queued.push(stream);
+            assert!(queued.len() < 1024, "listener backlog should fill up");
+        }
+
+        let probe = get_probes("example.com", 443).unwrap().remove(0);
+        let fingerprinter =
+            JarmFingerprinter::with_database(Duration::from_secs(1), JarmDatabase::new());
+
+        let response = fingerprinter
+            .send_probe(addr, "example.com", &probe)
+            .await
+            .unwrap();
+
+        assert_eq!(response, "|||");
+        drop(queued);
+    }
+
+    #[tokio::test]
+    async fn test_read_complete_response_stops_at_peer_close() {
+        let bytes_read = JarmFingerprinter::read_complete_response(
+            &mut ScriptedReader::new([ReadStep::Data(PARTIAL_RECORD.to_vec()), ReadStep::Eof]),
+            &mut [0u8; 32],
+            Duration::from_secs(1),
+        )
+        .await
+        .expect("an orderly close after response bytes keeps the partial response");
+        assert_eq!(bytes_read, PARTIAL_RECORD.len());
     }
 }
 

@@ -613,6 +613,13 @@ mod tests {
         );
         assert_eq!(&buffer[..4], b"data");
 
+        let mut partial_then_close = ScriptedReader([Ok(b"ab".to_vec())].into());
+        assert_eq!(
+            BreachTester::read_http_response(&mut partial_then_close, &mut buffer).unwrap(),
+            2
+        );
+        assert_eq!(&buffer[..2], b"ab");
+
         let mut fatal_error =
             ScriptedReader([Err(Error::from(ErrorKind::PermissionDenied))].into());
         assert_eq!(
@@ -625,7 +632,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_blocking_task_error_preserves_join_failure_context() {
-        let task = tokio::spawn(std::future::pending::<Result<()>>());
+        // Same result type as the production probes, so this exercises their
+        // compiled copy of the join-error path.
+        let task = tokio::spawn(std::future::pending::<Result<Option<bool>>>());
         task.abort();
         let error = await_blocking_task(task)
             .await

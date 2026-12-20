@@ -19,6 +19,11 @@ use result::{LogjamProbeStatus, WeakDhStatus};
 
 type CipherProbeFuture<'a> = Pin<Box<dyn Future<Output = CipherProbeStatus> + Send + 'a>>;
 type WeakDhProbeFuture<'a> = Pin<Box<dyn Future<Output = Result<WeakDhStatus>> + Send + 'a>>;
+// Probe hooks are plain function pointers (not generic closures) so production
+// and test probes share one compiled copy of each probe loop.
+type ExportDhProbe = for<'a> fn(&'a LogjamTester, u16) -> CipherProbeFuture<'a>;
+type WeakDhProbe = for<'a> fn(&'a LogjamTester, std::net::SocketAddr) -> WeakDhProbeFuture<'a>;
+type Ssl3MinimumSetter = fn(&mut openssl::ssl::SslConnectorBuilder) -> bool;
 
 /// LOGJAM vulnerability tester
 pub struct LogjamTester {
@@ -210,10 +215,7 @@ impl LogjamTester {
         .await
     }
 
-    async fn test_export_dh_with<F>(&self, mut probe: F) -> Result<(bool, bool)>
-    where
-        F: for<'a> FnMut(&'a LogjamTester, u16) -> CipherProbeFuture<'a> + Send,
-    {
+    async fn test_export_dh_with(&self, probe: ExportDhProbe) -> Result<(bool, bool)> {
         let mut inconclusive = false;
         for &hexcode in EXPORT_DH_CIPHER_SUITES {
             match probe(self, hexcode).await {
@@ -238,10 +240,7 @@ impl LogjamTester {
         .await
     }
 
-    async fn test_weak_dh_params_with<F>(&self, mut probe: F) -> Result<WeakDhStatus>
-    where
-        F: for<'a> FnMut(&'a LogjamTester, std::net::SocketAddr) -> WeakDhProbeFuture<'a> + Send,
-    {
+    async fn test_weak_dh_params_with(&self, probe: WeakDhProbe) -> Result<WeakDhStatus> {
         let mut inconclusive = false;
         for addr in self.probe_addrs()? {
             if let Some(weak) =
@@ -387,15 +386,12 @@ impl LogjamTester {
         .await
     }
 
-    async fn test_cipher_addr_with_ssl3_setter<F>(
+    async fn test_cipher_addr_with_ssl3_setter(
         &self,
         addr: std::net::SocketAddr,
         cipher: &str,
-        set_ssl3_minimum: F,
-    ) -> Result<LogjamProbeStatus>
-    where
-        F: FnOnce(&mut openssl::ssl::SslConnectorBuilder) -> bool + Send + 'static,
-    {
+        set_ssl3_minimum: Ssl3MinimumSetter,
+    ) -> Result<LogjamProbeStatus> {
         use openssl::ssl::{SslConnector, SslMethod, SslVerifyMode, SslVersion};
 
         let cipher = cipher.to_string();
@@ -657,20 +653,22 @@ mod tests {
 
     #[tokio::test]
     async fn supported_export_probe_stops_after_the_first_cipher_suite() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+
         let tester = LogjamTester::new(localhost_target(443));
-        let mut calls = 0;
 
         assert_eq!(
             tester
                 .test_export_dh_with(|_, _| {
-                    calls += 1;
+                    CALLS.fetch_add(1, Ordering::SeqCst);
                     Box::pin(async { CipherProbeStatus::Supported })
                 })
                 .await
                 .unwrap(),
             (true, false)
         );
-        assert_eq!(calls, 1);
+        assert_eq!(CALLS.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

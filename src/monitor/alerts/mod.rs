@@ -704,6 +704,99 @@ mod tests_extra {
         }
     }
 
+    /// Validates through one resolver type so a single instantiation of the
+    /// generic validator exercises every validation branch.
+    async fn validate_with_scripted_dns(
+        url: &str,
+        dns: std::io::Result<Vec<SocketAddr>>,
+    ) -> Result<ValidatedWebhookTarget> {
+        validated_webhook_target_with_resolver(
+            url,
+            std::time::Duration::from_secs(1),
+            move |_lookup_target| async move { dns },
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn scripted_dns_validation_covers_every_webhook_target_outcome() {
+        let public = || Ok(vec![SocketAddr::from(([8, 8, 8, 8], 443))]);
+        for (url, dns, expected_error) in [
+            (
+                "https://0x7f000001/alerts",
+                public(),
+                "obfuscated IP notation",
+            ),
+            ("https://10.0.0.1./alerts", public(), "dotted IP literals"),
+            ("not a url", public(), "Invalid webhook url"),
+            (
+                "ftp://example.com/alerts",
+                public(),
+                "scheme must be http or https",
+            ),
+            (
+                "http://example.com:0/alerts",
+                public(),
+                "port must be between",
+            ),
+            (
+                "https://user:pw@example.com/alerts",
+                public(),
+                "must not contain credentials",
+            ),
+            (
+                "https://-bad.example.com/alerts",
+                public(),
+                "Invalid hostname",
+            ),
+            (
+                "https://10.0.0.1/alerts",
+                public(),
+                "private/internal IP literal",
+            ),
+            (
+                "https://hooks.example.test/alerts",
+                Err(std::io::Error::other("resolver unavailable")),
+                "DNS resolution failed",
+            ),
+            (
+                "https://hooks.example.test/alerts",
+                Ok(Vec::new()),
+                "returned no addresses",
+            ),
+            (
+                "https://hooks.example.test/alerts",
+                Ok(vec![SocketAddr::from(([10, 0, 0, 1], 443))]),
+                "private/internal IP",
+            ),
+        ] {
+            let error = match validate_with_scripted_dns(url, dns).await {
+                Ok(_) => panic!("{url} should be rejected"),
+                Err(error) => error,
+            };
+            assert!(
+                error.to_string().contains(expected_error),
+                "{url} returned unexpected error: {error}"
+            );
+        }
+
+        let pinned = validate_with_scripted_dns(
+            "https://hooks.example.test/alerts",
+            Ok(vec![
+                SocketAddr::from(("2001:4860:4860::8888".parse::<IpAddr>().unwrap(), 443)),
+                SocketAddr::from(([8, 8, 8, 8], 443)),
+            ]),
+        )
+        .await
+        .expect("public DNS results are pinned");
+        assert_eq!(pinned.url.host_str(), Some("hooks.example.test"));
+
+        let loopback = validate_with_scripted_dns("http://[::1]:4318/alerts", Ok(Vec::new()))
+            .await
+            .expect("loopback literal needs no DNS resolution");
+        assert_eq!(loopback.url.host_str(), Some("[::1]"));
+    }
+
     #[test]
     fn test_validate_webhook_addrs_rejects_localhost_offloopback() {
         let addrs = [SocketAddr::from(([8, 8, 8, 8], 443))];

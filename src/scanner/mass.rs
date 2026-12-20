@@ -1113,6 +1113,40 @@ mod tests {
     }
 
     #[test]
+    fn export_all_json_records_failed_targets_with_their_error() {
+        let dir = tempdir().expect("test assertion should succeed");
+        let path = dir.path().join("mass_scan_failures.json");
+        let results = vec![
+            ("ok.example:443".to_string(), Ok(ScanResults::default())),
+            (
+                "failed.example:443".to_string(),
+                Err(crate::TlsError::Other("connection refused".to_string())),
+            ),
+        ];
+
+        MassScanner::export_all_json(
+            &results,
+            path.to_str().expect("test path should be valid UTF-8"),
+            false,
+        )
+        .expect("export should succeed");
+
+        let exported: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(&path).expect("export should be readable"),
+        )
+        .expect("export is JSON");
+        assert_eq!(exported["failed_scans"], 1);
+        let failed = &exported["results"][1];
+        assert_eq!(failed["target"], "failed.example:443");
+        assert_eq!(failed["success"], false);
+        assert!(
+            failed["error"]
+                .as_str()
+                .is_some_and(|error| error.contains("connection refused"))
+        );
+    }
+
+    #[test]
     fn test_from_file_with_only_comments_returns_error() {
         let dir = tempdir().expect("test assertion should succeed");
         let path = dir.path().join("targets.txt");

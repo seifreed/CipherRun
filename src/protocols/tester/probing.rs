@@ -490,14 +490,13 @@ impl ProtocolTester {
         .await
     }
 
-    async fn test_tls13_on_ip_with_ech_connector<F>(
+    /// `ech_connector` is a plain function pointer so the production ECH
+    /// lookup and test lookups share one compiled copy of this probe.
+    async fn test_tls13_on_ip_with_ech_connector(
         &self,
         addr: std::net::SocketAddr,
-        ech_connector: F,
-    ) -> Result<ProtocolProbeOutcome>
-    where
-        F: for<'a> FnOnce(&'a str) -> EchConnectorFuture<'a> + Send,
-    {
+        ech_connector: for<'a> fn(&'a str) -> EchConnectorFuture<'a>,
+    ) -> Result<ProtocolProbeOutcome> {
         let mut stream = match crate::utils::network::connect_with_timeout(
             addr,
             self.connect_timeout,
@@ -1128,63 +1127,108 @@ mod legacy_probe_tests {
         );
     }
 
+    /// Scripted behaviour for one QUIC probe socket.
     #[derive(Clone, Copy)]
-    enum QuicSocketFailure {
-        Connect,
-        Send,
+    enum QuicScript {
+        BindFails,
+        ConnectFails,
+        SendFails,
+        Replies(&'static [u8]),
+        RecvFails(std::io::ErrorKind),
+        Silent,
     }
 
-    struct FailingQuicSocket(QuicSocketFailure);
+    struct ScriptedQuicSocket(QuicScript);
 
     #[async_trait::async_trait]
-    impl QuicProbeSocket for FailingQuicSocket {
+    impl QuicProbeSocket for ScriptedQuicSocket {
         async fn connect(&self, _addr: SocketAddr) -> std::io::Result<()> {
-            if matches!(self.0, QuicSocketFailure::Connect) {
-                Err(std::io::Error::other("fixture connect failure"))
-            } else {
-                Ok(())
+            match self.0 {
+                QuicScript::ConnectFails => Err(std::io::Error::other("fixture connect failure")),
+                _ => Ok(()),
             }
         }
 
         async fn send(&self, packet: &[u8]) -> std::io::Result<usize> {
-            if matches!(self.0, QuicSocketFailure::Send) {
-                Err(std::io::Error::other("fixture send failure"))
-            } else {
-                Ok(packet.len())
+            match self.0 {
+                QuicScript::SendFails => Err(std::io::Error::other("fixture send failure")),
+                _ => Ok(packet.len()),
             }
         }
 
-        async fn recv(&self, _buffer: &mut [u8]) -> std::io::Result<usize> {
-            Err(std::io::Error::other("unexpected receive"))
+        async fn recv(&self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            match self.0 {
+                QuicScript::Replies(response) => {
+                    buffer[..response.len()].copy_from_slice(response);
+                    Ok(response.len())
+                }
+                QuicScript::RecvFails(kind) => Err(std::io::Error::from(kind)),
+                QuicScript::Silent => std::future::pending().await,
+                _ => Err(std::io::Error::other("unexpected receive")),
+            }
         }
     }
 
-    #[tokio::test]
-    async fn quic_bind_connect_and_send_failures_are_inconclusive() {
-        let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, 443));
-        let tester = ProtocolTester::new(example_target_for_addr(addr));
-        let bind_failure = tester
-            .test_quic_on_ip_with_socket::<FailingQuicSocket, _, _>(addr, |_| async {
-                Err(std::io::Error::other("fixture bind failure"))
+    /// Every scenario uses this one binder so the probe loop is exercised
+    /// through a single instantiation.
+    fn scripted_quic_bind(
+        script: QuicScript,
+    ) -> impl FnOnce(SocketAddr) -> std::future::Ready<std::io::Result<ScriptedQuicSocket>> + Send
+    {
+        move |_| {
+            std::future::ready(match script {
+                QuicScript::BindFails => Err(std::io::Error::other("fixture bind failure")),
+                script => Ok(ScriptedQuicSocket(script)),
             })
-            .await
-            .expect("bind failure should be classified");
-        let connect_failure = tester
-            .test_quic_on_ip_with_socket(addr, |_| async {
-                Ok(FailingQuicSocket(QuicSocketFailure::Connect))
-            })
-            .await
-            .expect("connect failure should be classified");
-        let send_failure = tester
-            .test_quic_on_ip_with_socket(addr, |_| async {
-                Ok(FailingQuicSocket(QuicSocketFailure::Send))
-            })
-            .await
-            .expect("send failure should be classified");
+        }
+    }
 
-        assert_eq!(bind_failure, ProtocolProbeOutcome::Inconclusive);
-        assert_eq!(connect_failure, ProtocolProbeOutcome::Inconclusive);
-        assert_eq!(send_failure, ProtocolProbeOutcome::Inconclusive);
+    #[tokio::test(start_paused = true)]
+    async fn quic_probe_classifies_every_socket_outcome() {
+        let ipv4 = SocketAddr::from((Ipv4Addr::LOCALHOST, 443));
+        let ipv6 = SocketAddr::from((Ipv6Addr::LOCALHOST, 443));
+        let tester = ProtocolTester::new(example_target_for_addr(ipv4));
+        let cases = [
+            (
+                ipv4,
+                QuicScript::BindFails,
+                ProtocolProbeOutcome::Inconclusive,
+            ),
+            (
+                ipv6,
+                QuicScript::ConnectFails,
+                ProtocolProbeOutcome::Inconclusive,
+            ),
+            (
+                ipv4,
+                QuicScript::SendFails,
+                ProtocolProbeOutcome::Inconclusive,
+            ),
+            (
+                ipv4,
+                QuicScript::Replies(&[0xc0, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00]),
+                ProtocolProbeOutcome::Supported,
+            ),
+            (
+                ipv4,
+                QuicScript::RecvFails(std::io::ErrorKind::ConnectionRefused),
+                ProtocolProbeOutcome::NotSupported,
+            ),
+            (
+                ipv4,
+                QuicScript::RecvFails(std::io::ErrorKind::PermissionDenied),
+                ProtocolProbeOutcome::Inconclusive,
+            ),
+            (ipv4, QuicScript::Silent, ProtocolProbeOutcome::Inconclusive),
+        ];
+
+        for (addr, script, expected) in cases {
+            let outcome = tester
+                .test_quic_on_ip_with_socket(addr, scripted_quic_bind(script))
+                .await
+                .expect("QUIC probe outcomes are classified, not errors");
+            assert_eq!(outcome, expected);
+        }
     }
 
     #[tokio::test]
@@ -1623,14 +1667,13 @@ mod legacy_probe_tests {
         let accept_task = tokio::spawn(async move {
             let _ = listener.accept().await.expect("test server should accept");
         });
-        let connector = tls13::connector(None).expect("test TLS connector should build");
         let tester = ProtocolTester::new(example_target_for_addr(addr)).with_ech(true);
 
         assert_eq!(
             tester
-                .test_tls13_on_ip_with_ech_connector(addr, move |_| Box::pin(async move {
-                    Ok(Some(connector))
-                }))
+                .test_tls13_on_ip_with_ech_connector(addr, |_| {
+                    Box::pin(async { tls13::connector(None).map(Some) })
+                })
                 .await
                 .expect("failed handshake should remain inconclusive"),
             ProtocolProbeOutcome::Inconclusive

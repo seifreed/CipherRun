@@ -992,6 +992,22 @@ mod tests {
             .expect_err("startup should return the occupied address error");
     }
 
+    /// Runs the server until the returned sender fires. Every lifecycle test
+    /// shares this one shutdown-future type, so the plain-HTTP and TLS paths
+    /// exercise the same `run_with_shutdown` instantiation.
+    fn run_until_shutdown(
+        server: ApiServer,
+    ) -> (
+        tokio::sync::oneshot::Sender<()>,
+        impl Future<Output = Result<()>> + Send,
+    ) {
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+        let run = server.run_with_shutdown(async move {
+            let _ = shutdown_rx.await;
+        });
+        (shutdown_tx, run)
+    }
+
     #[tokio::test]
     async fn server_serves_health_and_gracefully_stops_on_shutdown_future() {
         use tracing::instrument::WithSubscriber;
@@ -1007,20 +1023,14 @@ mod tests {
             ..Default::default()
         };
         let server = ApiServer::new(config).expect("server configuration should be valid");
-        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+        let (shutdown_tx, run) = run_until_shutdown(server);
         let output = Arc::new(std::sync::Mutex::new(Vec::new()));
         let subscriber = tracing_subscriber::fmt()
             .json()
             .with_ansi(false)
             .with_writer(TlsListenerOutput(output.clone()))
             .finish();
-        let server_task = tokio::spawn(
-            server
-                .run_with_shutdown(async move {
-                    let _ = shutdown_rx.await;
-                })
-                .with_subscriber(tracing::Dispatch::new(subscriber)),
-        );
+        let server_task = tokio::spawn(run.with_subscriber(tracing::Dispatch::new(subscriber)));
 
         let mut connection = tokio::time::timeout(Duration::from_secs(2), async {
             loop {
@@ -1143,10 +1153,8 @@ mod tests {
         };
         let server = ApiServer::with_db_pool(config, Some(Arc::new(pool)))
             .expect("server configuration should be valid");
-        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
-        let server_task = tokio::spawn(server.run_with_shutdown(async move {
-            let _ = shutdown_rx.await;
-        }));
+        let (shutdown_tx, run) = run_until_shutdown(server);
+        let server_task = tokio::spawn(run);
         let connection = tokio::time::timeout(Duration::from_secs(2), async {
             loop {
                 match TcpStream::connect(("127.0.0.1", port)).await {

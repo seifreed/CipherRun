@@ -769,6 +769,25 @@ mod tests {
     }
 
     #[test]
+    fn client_hello_without_extensions_block_parses_with_no_extensions() {
+        let body = client_hello_body();
+        let record = tls_record(HANDSHAKE_TYPE_CLIENT_HELLO, body.len(), &body);
+
+        let capture = ClientHelloCapture::parse(&record).expect("extension-less hello is valid");
+
+        assert!(capture.extensions.is_empty());
+        assert_eq!(capture.cipher_suites, vec![0x1301]);
+    }
+
+    #[test]
+    fn sni_lookup_skips_other_extensions() {
+        let capture =
+            ClientHelloCapture::synthetic(0x0303, vec![0x1301], vec![(0x000a, vec![0, 0])]);
+
+        assert_eq!(capture.get_sni().unwrap(), None);
+    }
+
+    #[test]
     fn absent_extensions_return_empty_values() {
         let capture = ClientHelloCapture::synthetic(0x0303, vec![0x1301], vec![]);
 

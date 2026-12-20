@@ -335,17 +335,24 @@ mod tests {
         let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let probe_calls = calls.clone();
 
+        // An unbuildable target is skipped, a partial result keeps probing, and
+        // the loop stops as soon as both resumption modes are confirmed.
         let result = ProtocolTester::aggregate_session_resumption_probes(
-            [Ok(target.clone()), Ok(target)],
+            [
+                Err(crate::TlsError::Other("unbuildable target".to_string())),
+                Ok(target.clone()),
+                Ok(target.clone()),
+                Ok(target),
+            ],
             move |_| {
-                probe_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                std::future::ready((Some(true), Some(true)))
+                let call = probe_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                std::future::ready((Some(true), Some(call > 0)))
             },
         )
         .await;
 
         assert_eq!(result, (Some(true), Some(true)));
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 
     async fn local_server(response: Vec<u8>) -> (SocketAddr, tokio::task::JoinHandle<()>) {

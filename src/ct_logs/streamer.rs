@@ -1129,6 +1129,64 @@ mod tests {
         assert!(error.to_string().contains("Failed to fetch CT log list"));
     }
 
+    /// One resolver type for every constructor outcome, so a single
+    /// instantiation of `new_with_source_list_url` covers each branch.
+    async fn streamer_from(config: CtConfig, source_list: &str) -> Result<CtStreamer> {
+        CtStreamer::new_with_source_list_url(config, source_list, |_| std::future::ready(Ok(true)))
+            .await
+    }
+
+    #[tokio::test]
+    async fn scripted_streamer_constructor_covers_every_initialization_outcome() {
+        let expect_error = |result: Result<CtStreamer>| match result {
+            Ok(_) => panic!("streamer initialization should fail"),
+            Err(error) => error,
+        };
+
+        let invalid = expect_error(
+            streamer_from(
+                CtConfig {
+                    poll_interval: Duration::ZERO,
+                    ..CtConfig::default()
+                },
+                "http://127.0.0.1:9/unused",
+            )
+            .await,
+        );
+        assert!(matches!(invalid, TlsError::InvalidInput { .. }));
+
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("loopback listener should bind");
+        let port = listener.local_addr().expect("listener address").port();
+        drop(listener);
+        let transport = expect_error(
+            streamer_from(
+                CtConfig::default(),
+                &format!("http://127.0.0.1:{port}/log-list.json"),
+            )
+            .await,
+        );
+        assert!(
+            transport
+                .to_string()
+                .contains("Failed to fetch CT log list")
+        );
+
+        let empty_list = serve_ct_source_list(r#"{"operators":[]}"#).await;
+        let empty = expect_error(streamer_from(CtConfig::default(), &empty_list).await);
+        assert!(matches!(empty, TlsError::ConfigError { .. }));
+
+        let usable_list = serve_ct_source_list(
+            r#"{"operators":[{"name":"Fixture operator","logs":[{"log_id":"fixture-log","url":"https://ct.example.test","state":{"usable":{}}}]}]}"#,
+        )
+        .await;
+        let streamer = streamer_from(CtConfig::default(), &usable_list)
+            .await
+            .expect("a usable source list initializes the streamer");
+        assert_eq!(streamer.source_manager.total_sources(), 1);
+    }
+
     #[tokio::test]
     async fn public_streamer_constructor_rejects_invalid_config_before_network_access() {
         let error = match CtStreamer::new(CtConfig {

@@ -887,7 +887,9 @@ mod tests {
         assert_eq!(inventory.len(), 1);
         assert!(inventory.get_domain("existing.example").is_some());
 
-        assert!(inventory.load_from_json(&missing_path).is_err());
+        // `&Path`, like the successful loads, so one `load_from_json`
+        // instantiation covers both the metadata failure and the happy path.
+        assert!(inventory.load_from_json(missing_path.as_path()).is_err());
         assert_eq!(inventory.len(), 1);
         assert!(inventory.get_domain("existing.example").is_some());
         Ok(())

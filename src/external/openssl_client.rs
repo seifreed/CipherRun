@@ -274,14 +274,16 @@ impl OpenSslClient {
         let process_started = Instant::now();
         let (output, timed_out) = if let Some(timeout) = options.timeout {
             let child = cmd.spawn()?;
-            collect_child_output_with_timeout(child, timeout, |child, timeout| {
+            let wait_for_child = |child: &std::cell::RefCell<std::process::Child>,
+                                  timeout: Duration| {
                 wait_for_openssl_child_until_timeout(
                     timeout,
                     || child.borrow_mut().try_wait(),
                     || child.borrow_mut().kill(),
                     || child.borrow_mut().wait(),
                 )
-            })?
+            };
+            collect_child_output_with_timeout(child, timeout, wait_for_child)?
         } else {
             (cmd.output()?, false)
         };
@@ -767,47 +769,116 @@ SSL-Session:
     fn test_wait_for_child_until_timeout_covers_exit_and_kill_races() {
         use std::os::unix::process::ExitStatusExt;
 
+        use std::collections::VecDeque;
+
+        /// Scripted child-process hooks. Every scenario goes through
+        /// `run_child_script`, so all of them share one instantiation of the
+        /// generic wait loop.
+        struct ChildScript {
+            try_wait: VecDeque<std::io::Result<Option<std::process::ExitStatus>>>,
+            kill: Option<std::io::Result<()>>,
+            wait: Option<std::io::Result<std::process::ExitStatus>>,
+        }
+
+        fn run_child_script(
+            timeout: Duration,
+            script: ChildScript,
+        ) -> std::io::Result<(std::process::ExitStatus, bool)> {
+            let script = std::cell::RefCell::new(script);
+            wait_for_child_until_timeout(
+                timeout,
+                || script.borrow_mut().try_wait.pop_front().unwrap_or(Ok(None)),
+                || {
+                    script
+                        .borrow_mut()
+                        .kill
+                        .take()
+                        .expect("kill must only be attempted when scripted")
+                },
+                || {
+                    script
+                        .borrow_mut()
+                        .wait
+                        .take()
+                        .expect("blocking wait must only happen when scripted")
+                },
+            )
+        }
+
         let status = std::process::ExitStatus::from_raw(0);
-        let mut pending = Some(status);
-        let (actual, timed_out) = wait_for_child_until_timeout(
+
+        // Child already exited: no kill, no blocking wait.
+        let (actual, timed_out) = run_child_script(
             Duration::from_secs(1),
-            || Ok(pending.take()),
-            || panic!("already-exited child must not be killed"),
-            || panic!("already-exited child must not be waited again"),
+            ChildScript {
+                try_wait: VecDeque::from([Ok(Some(status))]),
+                kill: None,
+                wait: None,
+            },
         )
         .expect("completed child status should be returned");
         assert_eq!(actual, status);
         assert!(!timed_out);
 
-        let mut attempts = 0;
-        let (actual, timed_out) = wait_for_child_until_timeout(
-            Duration::ZERO,
-            || {
-                attempts += 1;
-                Ok((attempts > 1).then_some(status))
+        // Child exits while polling before the deadline.
+        let (actual, timed_out) = run_child_script(
+            Duration::from_secs(5),
+            ChildScript {
+                try_wait: VecDeque::from([Ok(None), Ok(Some(status))]),
+                kill: None,
+                wait: None,
             },
-            || Err(std::io::Error::other("already exited")),
-            || panic!("kill race should discover the exited process"),
+        )
+        .expect("child exiting during polling should be returned");
+        assert_eq!(actual, status);
+        assert!(!timed_out);
+
+        // Deadline reached and the kill succeeds.
+        let (actual, timed_out) = run_child_script(
+            Duration::ZERO,
+            ChildScript {
+                try_wait: VecDeque::new(),
+                kill: Some(Ok(())),
+                wait: Some(Ok(status)),
+            },
+        )
+        .expect("killed child should be reaped");
+        assert_eq!(actual, status);
+        assert!(timed_out);
+
+        // Kill fails because the child exited in the meantime.
+        let (actual, timed_out) = run_child_script(
+            Duration::ZERO,
+            ChildScript {
+                try_wait: VecDeque::from([Ok(None), Ok(Some(status))]),
+                kill: Some(Err(std::io::Error::other("already exited"))),
+                wait: None,
+            },
         )
         .expect("exit during kill should return process status");
         assert_eq!(actual, status);
         assert!(timed_out);
 
-        let (actual, timed_out) = wait_for_child_until_timeout(
+        // Kill fails and the child is still running: wait for it anyway.
+        let (actual, timed_out) = run_child_script(
             Duration::ZERO,
-            || Ok(None),
-            || Err(std::io::Error::other("kill failed")),
-            || Ok(status),
+            ChildScript {
+                try_wait: VecDeque::new(),
+                kill: Some(Err(std::io::Error::other("kill failed"))),
+                wait: Some(Ok(status)),
+            },
         )
         .expect("failed kill should still wait for the child");
         assert_eq!(actual, status);
         assert!(timed_out);
 
-        let error = wait_for_child_until_timeout(
+        let error = run_child_script(
             Duration::from_secs(1),
-            || Err(std::io::Error::other("try_wait failed")),
-            || panic!("wait error must return before kill"),
-            || panic!("wait error must return before blocking wait"),
+            ChildScript {
+                try_wait: VecDeque::from([Err(std::io::Error::other("try_wait failed"))]),
+                kill: None,
+                wait: None,
+            },
         )
         .expect_err("try_wait errors must propagate");
         assert_eq!(error.to_string(), "try_wait failed");

@@ -1834,6 +1834,41 @@ mod production_coverage_tests {
     #[test]
     fn drop_monitor_spawn_failure_degrades_to_shutdown_counter() {
         assert!(drop_monitor_spawn_result::<()>(Err(io::Error::other("thread limit"))).is_none());
+        // The production handle type must take the same degraded path.
+        assert!(
+            drop_monitor_spawn_result::<std::thread::JoinHandle<usize>>(Err(io::Error::other(
+                "thread limit"
+            )))
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn production_flush_fallback_reports_file_failures_and_surfaces_stderr_failures() {
+        // Uses the production reporter so the shipped instantiation is exercised.
+        let mut failure_reported = false;
+        destination_result_with_fallback(
+            Ok(()),
+            Some(Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "simulated flush failure",
+            ))),
+            &mut failure_reported,
+            super::report_log_file_write_fallback,
+        )
+        .expect("stderr keeps logging available");
+        assert!(failure_reported);
+
+        let mut failure_reported = false;
+        let error = destination_result_with_fallback(
+            Err(io::Error::new(io::ErrorKind::BrokenPipe, "stderr closed")),
+            None,
+            &mut failure_reported,
+            super::report_log_file_write_fallback,
+        )
+        .expect_err("a failed stderr with no file destination is an error");
+        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+        assert!(!failure_reported);
     }
 
     #[cfg(feature = "otel")]
@@ -1846,5 +1881,31 @@ mod production_coverage_tests {
         tracing::subscriber::with_default(subscriber, || {
             super::report_telemetry_shutdown(Err("simulated provider shutdown failure"));
         });
+    }
+
+    #[cfg(feature = "otel")]
+    #[test]
+    fn telemetry_shutdown_reports_sdk_errors_as_a_structured_warning() {
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let writer = output.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_ansi(false)
+            .with_writer(move || Sink(writer.clone()))
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            super::report_telemetry_shutdown(Ok::<(), opentelemetry_sdk::error::OTelSdkError>(()));
+            super::report_telemetry_shutdown(Err(
+                opentelemetry_sdk::error::OTelSdkError::AlreadyShutdown,
+            ));
+        });
+        let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        let events: Vec<serde_json::Value> = output
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("event is JSON"))
+            .collect();
+        assert_eq!(events.len(), 1, "only the failed shutdown is reported");
+        assert_eq!(events[0]["level"], "WARN");
+        assert_eq!(events[0]["fields"]["event_name"], "telemetry.flush.failed");
     }
 }

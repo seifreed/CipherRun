@@ -354,6 +354,8 @@ mod tests {
     use tokio::net::TcpListener;
     use tokio::time::{Duration, sleep};
 
+    /// Replays scripted reads; an empty chunk is an orderly EOF and an
+    /// exhausted script stalls forever (a silent peer).
     struct ScriptedReader(std::collections::VecDeque<std::io::Result<Vec<u8>>>);
 
     impl AsyncRead for ScriptedReader {
@@ -368,7 +370,7 @@ mod tests {
                     std::task::Poll::Ready(Ok(()))
                 }
                 Some(Err(error)) => std::task::Poll::Ready(Err(error)),
-                None => std::task::Poll::Ready(Ok(())),
+                None => std::task::Poll::Pending,
             }
         }
     }
@@ -831,6 +833,53 @@ mod tests {
             .kind(),
             ErrorKind::PermissionDenied
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn test_read_complete_response_record_framing_eof_and_timeouts() {
+        use std::collections::VecDeque;
+        use std::io::ErrorKind;
+
+        let read = |chunks: Vec<std::io::Result<Vec<u8>>>, buffer_len: usize| async move {
+            let mut reader = ScriptedReader(VecDeque::from(chunks));
+            let mut buffer = vec![0u8; buffer_len];
+            GreaseTester::read_complete_response(&mut reader, &mut buffer, Duration::from_secs(1))
+                .await
+        };
+
+        // Orderly EOF before any data.
+        assert_eq!(read(vec![Ok(Vec::new())], 32).await.unwrap(), 0);
+
+        // A complete record delivered in one read stops at the record boundary.
+        let record = vec![0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28];
+        assert_eq!(
+            read(vec![Ok(record.clone())], 32).await.unwrap(),
+            record.len()
+        );
+
+        // A record split across reads is reassembled up to its declared length.
+        assert_eq!(
+            read(
+                vec![Ok(vec![0x15, 0x03, 0x03, 0x00, 0x02, 0x02]), Ok(vec![0x28])],
+                32
+            )
+            .await
+            .unwrap(),
+            record.len()
+        );
+
+        // A record header that advertises more than the buffer can hold is rejected.
+        let oversized = vec![0x16, 0x03, 0x03, 0x00, 0x40];
+        assert_eq!(
+            read(vec![Ok(oversized)], 32).await.unwrap_err().kind(),
+            ErrorKind::InvalidData
+        );
+
+        // A peer that goes silent after partial data keeps the partial bytes.
+        assert_eq!(read(vec![Ok(vec![0x16, 0x03])], 32).await.unwrap(), 2);
+
+        // A peer that never answers yields an empty response.
+        assert_eq!(read(Vec::new(), 32).await.unwrap(), 0);
     }
 
     #[tokio::test]

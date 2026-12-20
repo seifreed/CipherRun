@@ -391,6 +391,20 @@ mod tests {
     }
 
     #[test]
+    fn test_alpn_rejects_protocol_name_longer_than_wire_limit() {
+        let oversized = "a".repeat(usize::from(u8::MAX) + 1);
+        let mut builder = ClientHelloBuilder::new(Protocol::TLS12);
+
+        assert!(builder.add_alpn(&[oversized.as_str()]).is_err());
+        assert!(
+            !builder
+                .extensions
+                .iter()
+                .any(|extension| extension.extension_type == EXTENSION_ALPN)
+        );
+    }
+
+    #[test]
     fn alpn_total_length_rejects_integer_overflow() {
         assert!(
             checked_alpn_total_len(usize::MAX, 1)

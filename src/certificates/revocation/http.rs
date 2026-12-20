@@ -244,6 +244,18 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn public_hostname_passes_name_checks_and_reaches_system_resolution() {
+        // `.invalid` never resolves (RFC 6761), so the production resolver
+        // fails without network access after every host check has passed.
+        let error =
+            validate_revocation_http_url("http://crl.example.invalid/crl", Duration::from_secs(1))
+                .await
+                .expect_err("an unresolvable revocation host must be rejected");
+
+        assert!(!error.to_string().contains("private/local hosts"));
+    }
+
+    #[tokio::test]
     async fn test_validate_revocation_http_url_rejects_private_hosts() {
         let err = validate_revocation_http_url("http://localhost/crl", Duration::from_secs(1))
             .await

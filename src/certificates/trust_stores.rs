@@ -594,6 +594,38 @@ mod tests {
         assert_eq!(result.summary(), "Not trusted by any major platform");
     }
 
+    #[test]
+    fn summary_lists_trusted_platforms_in_stable_order() {
+        let status = |platform: TrustStore, trusted: bool| PlatformTrustStatus {
+            platform,
+            trusted,
+            trusted_root: trusted.then(|| "CN=Root".to_string()),
+            message: String::new(),
+            details: ValidationDetails {
+                chain_verified: trusted,
+                root_in_store: trusted,
+                signatures_valid: trusted,
+                trust_anchor: None,
+            },
+        };
+        let result = TrustValidationResult {
+            platform_status: BTreeMap::from([
+                (TrustStore::Java, status(TrustStore::Java, true)),
+                (TrustStore::Mozilla, status(TrustStore::Mozilla, true)),
+                (TrustStore::Apple, status(TrustStore::Apple, false)),
+            ]),
+            overall_trusted: true,
+            trusted_count: 2,
+            total_platforms: 3,
+            per_certificate: Vec::new(),
+        };
+
+        assert_eq!(
+            result.summary(),
+            "Trusted by 2/3 platforms: Mozilla NSS, Java"
+        );
+    }
+
     fn cert_with_subject(subject: &str) -> CertificateInfo {
         CertificateInfo {
             subject: subject.to_string(),

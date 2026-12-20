@@ -865,4 +865,82 @@ mod tests {
         );
         assert!(!result.has_caa_records);
     }
+
+    /// One closure type per generic helper so a single instantiation of
+    /// `check_with` covers every outcome.
+    fn check_scripted(domain: &str, outcome: Result<Vec<CaaRecord>>) -> Result<CaaCheckResult> {
+        CaaChecker::new(domain.to_string()).check_with(move || outcome)
+    }
+
+    #[test]
+    fn scripted_check_covers_invalid_domain_failure_empty_and_records() {
+        let invalid = check_scripted("example.com/path", Ok(Vec::new()))
+            .expect_err("invalid domain is rejected");
+        assert!(invalid.to_string().contains("Invalid CAA domain"));
+
+        let failure = check_scripted(
+            "example.com",
+            Err(TlsError::Other("lookup failed".to_string())),
+        )
+        .expect_err("lookup failure propagates");
+        assert!(failure.to_string().contains("lookup failed"));
+
+        let empty = check_scripted("example.com", Ok(Vec::new())).expect("empty records");
+        assert!(!empty.has_caa_records);
+
+        let found = check_scripted(
+            "example.com",
+            Ok(vec![CaaRecord {
+                flags: 0,
+                tag: "issue".to_string(),
+                value: "letsencrypt.org".to_string(),
+            }]),
+        )
+        .expect("records found");
+        assert!(found.has_caa_records);
+        assert!(found.compliant);
+    }
+
+    type ScriptedRun = std::io::Result<(bool, Vec<u8>)>;
+
+    fn query_scripted(responses: Vec<ScriptedRun>) -> Result<Vec<CaaRecord>> {
+        let mut responses = std::collections::VecDeque::from(responses);
+        CaaChecker::new("example.com".to_string()).query_caa_records_with(move |_program, _args| {
+            responses
+                .pop_front()
+                .expect("a scripted response for each resolver invocation")
+        })
+    }
+
+    #[test]
+    fn scripted_query_covers_dig_host_fallback_and_failures() {
+        let dig = query_scripted(vec![Ok((true, b"0 issue \"letsencrypt.org\"\n".to_vec()))])
+            .expect("dig output parses");
+        assert_eq!(dig.len(), 1);
+
+        let host = query_scripted(vec![
+            Ok((false, Vec::new())),
+            Ok((
+                true,
+                b"example.com has CAA record 0 issue \"letsencrypt.org\"\n".to_vec(),
+            )),
+        ])
+        .expect("host fallback parses");
+        assert_eq!(host.len(), 1);
+
+        let unavailable = query_scripted(vec![
+            Err(std::io::Error::other("dig missing")),
+            Err(std::io::Error::other("host missing")),
+        ])
+        .expect_err("missing resolvers fail");
+        assert!(unavailable.to_string().contains("host missing"));
+
+        let failed = query_scripted(vec![Ok((false, Vec::new())), Ok((false, Vec::new()))])
+            .expect_err("both resolvers failing is an error");
+        assert!(
+            failed
+                .to_string()
+                .contains("CAA lookup failed for example.com")
+        );
+    }
 }

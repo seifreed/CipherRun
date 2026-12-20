@@ -431,6 +431,29 @@ mod tests {
     }
 
     #[test]
+    fn aggregated_vulnerabilities_are_ordered_by_report_sort_key() {
+        let ip = "127.0.0.1".parse().unwrap();
+        let mut heartbleed = test_vulnerability("heartbeat probe");
+        heartbleed.vuln_type = VulnerabilityType::Heartbleed;
+        let result = successful_ip_scan(
+            ip,
+            ScanResults {
+                vulnerabilities: vec![test_vulnerability("RC4 probe"), heartbleed],
+                ..Default::default()
+            },
+            10,
+        );
+
+        let aggregated = Scanner::aggregate_vulnerabilities(&HashMap::from([(ip, result)]));
+
+        let order: Vec<_> = aggregated.iter().map(|v| v.vuln_type).collect();
+        assert_eq!(
+            order,
+            vec![VulnerabilityType::Heartbleed, VulnerabilityType::RC4]
+        );
+    }
+
+    #[test]
     fn partial_vulnerability_details_are_not_annotated_twice() {
         let ip = "127.0.0.1".parse().unwrap();
         let result = SingleIpScanResult {

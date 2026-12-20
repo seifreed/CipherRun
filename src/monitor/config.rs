@@ -822,8 +822,10 @@ webhook_url = "https://user:pass@outlook.office.com/webhook/TEST"
         let path = directory.path().join("monitor.toml");
         let config = MonitorConfig::default();
 
+        // Both calls pass a `PathBuf` so one `save_to_file` instantiation
+        // covers the success and write-failure paths.
         config
-            .save_to_file(&path)
+            .save_to_file(path.clone())
             .expect("monitor configuration should be written");
         assert_eq!(
             MonitorConfig::from_file(&path)
@@ -944,6 +946,18 @@ webhook_url = "https://user:pass@outlook.office.com/webhook/TEST"
         assert!(MonitorConfig::validate_url("webhook", "file:///tmp/hook").is_err());
         assert!(MonitorConfig::validate_url("webhook", "https://:secret@example.com").is_err());
         assert!(MonitorConfig::validate_url("webhook", "https://bad..example.com").is_err());
+    }
+
+    #[test]
+    fn validate_url_reports_parse_and_scheme_errors_with_a_host_present() {
+        let parse = MonitorConfig::validate_url("webhook", "https://exa mple.com/hook")
+            .expect_err("a host with whitespace cannot be parsed");
+        assert!(matches!(parse, TlsError::ConfigError { .. }));
+        assert!(parse.to_string().contains("Invalid webhook"));
+
+        let scheme = MonitorConfig::validate_url("webhook", "ftp://example.com/hook")
+            .expect_err("only HTTP(S) webhooks are allowed");
+        assert!(scheme.to_string().contains("scheme must be http or https"));
     }
 
     #[test]

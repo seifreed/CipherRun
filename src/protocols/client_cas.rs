@@ -554,7 +554,15 @@ mod tests {
             )
             .expect("test target should be valid"),
         );
-        let (_writer, mut reader) = tokio::io::duplex(1);
+        // Use a real loopback socket so this exercises the production reader type.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let addr = listener.local_addr().expect("listener address");
+        let (accepted, connected) =
+            tokio::join!(listener.accept(), tokio::net::TcpStream::connect(addr));
+        let (_silent_peer, _) = accepted.expect("connection should be accepted");
+        let mut reader = connected.expect("loopback connect should succeed");
 
         let response = tester
             .read_tls_handshake_bytes(&mut reader, Duration::from_millis(10))
@@ -1309,12 +1317,22 @@ mod tests {
 
     #[tokio::test]
     async fn test_read_tls_handshake_bytes_rejects_oversized_response() {
-        let (mut client, mut server) = tokio::io::duplex(MAX_CLIENT_CA_HANDSHAKE_BYTES + 16);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let addr = listener.local_addr().expect("listener address");
         tokio::spawn(async move {
+            let (mut server, _) = listener
+                .accept()
+                .await
+                .expect("connection should be accepted");
             let _ = server
                 .write_all(&vec![0x16; MAX_CLIENT_CA_HANDSHAKE_BYTES + 1])
                 .await;
         });
+        let mut client = tokio::net::TcpStream::connect(addr)
+            .await
+            .expect("loopback connect should succeed");
 
         let tester = ClientCAsTester::new(
             Target::with_ips(

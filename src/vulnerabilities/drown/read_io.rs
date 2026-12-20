@@ -192,6 +192,15 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn complete_read_returns_a_truncated_sslv2_record_after_peer_close() {
+        // The header promises five body bytes but the peer closes after one.
+        assert_eq!(
+            read_response(&[0x80, 0x05, 0x01]).await,
+            (3, vec![0x80, 0x05, 0x01])
+        );
+    }
+
+    #[tokio::test]
     async fn complete_read_stops_at_a_complete_sslv2_record() {
         assert_eq!(
             read_response(&[0x80, 0x01, 0x04]).await,

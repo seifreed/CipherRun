@@ -743,6 +743,89 @@ mod tests {
         assert!(error.to_string().contains("Failed to read CT log list"));
     }
 
+    /// Uses one resolver type for every fetch outcome so a single
+    /// instantiation of `fetch_sources_from` covers each branch.
+    async fn fetch_with_scripted_resolution(manager: &mut SourceManager, url: &str) -> Result<()> {
+        manager
+            .fetch_sources_from(url, |log_url| {
+                std::future::ready(match log_url.as_str() {
+                    "https://ct.example.com" => Ok(true),
+                    "https://private.example.com" => Ok(false),
+                    _ => Err(TlsError::Other("fixture DNS failure".to_string())),
+                })
+            })
+            .await
+    }
+
+    #[tokio::test]
+    async fn scripted_resolution_fetch_covers_every_source_list_outcome() {
+        let mut manager = SourceManager::new();
+
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("closed-port fixture should bind");
+        let address = listener.local_addr().expect("fixture address");
+        drop(listener);
+        let transport = fetch_with_scripted_resolution(
+            &mut manager,
+            &format!("http://{address}/log-list.json"),
+        )
+        .await
+        .expect_err("refused request fails");
+        assert!(
+            transport
+                .to_string()
+                .contains("Failed to fetch CT log list")
+        );
+
+        let status_url = serve_ct_log_response(503, "unavailable").await;
+        let status = fetch_with_scripted_resolution(&mut manager, &status_url)
+            .await
+            .expect_err("non-success status fails");
+        assert!(matches!(status, TlsError::HttpError { status: 503, .. }));
+
+        let truncated_url = serve_truncated_ct_log_response().await;
+        let body = fetch_with_scripted_resolution(&mut manager, &truncated_url)
+            .await
+            .expect_err("truncated body fails");
+        assert!(body.to_string().contains("Failed to read CT log list"));
+
+        let invalid_url = serve_ct_log_response(200, "not-json").await;
+        let json = fetch_with_scripted_resolution(&mut manager, &invalid_url)
+            .await
+            .expect_err("invalid JSON fails");
+        assert!(json.to_string().contains("Failed to parse CT log list"));
+
+        let list = r#"{"operators":[{"name":"Op","logs":[
+            {"log_id":"public","url":"https://ct.example.com","state":{"usable":{}},"description":"Public log"},
+            {"log_id":"private","url":"https://private.example.com","state":{"usable":{}}},
+            {"log_id":"dns","url":"https://unresolved.example.com","state":{"usable":{}}},
+            {"log_id":"invalid","url":"file:///tmp/log","state":{"usable":{}}},
+            {"log_id":"unusable","url":"https://ignored.example.com"}
+        ]}]}"#;
+        let list_url = serve_ct_log_response(200, list).await;
+        fetch_with_scripted_resolution(&mut manager, &list_url)
+            .await
+            .expect("valid list loads");
+        assert_eq!(manager.total_sources(), 1);
+        assert_eq!(
+            manager
+                .get_source("public")
+                .map(|source| source.description.as_str()),
+            Some("Public log")
+        );
+    }
+
+    #[tokio::test]
+    async fn ct_log_url_resolution_classifies_numeric_hosts_resolved_locally() {
+        // `0x7f000001` is not a literal the pre-checks recognise, so it is
+        // resolved (without network access) and classified by its address.
+        let public = ct_log_url_resolves_publicly("https://0x7f000001/log")
+            .await
+            .expect("numeric host resolves locally");
+        assert!(!public, "loopback resolution is not public");
+    }
+
     #[test]
     fn test_is_valid_ct_log_url_rejects_unsafe_urls() {
         assert!(is_valid_ct_log_url("https://ct.example.com"));

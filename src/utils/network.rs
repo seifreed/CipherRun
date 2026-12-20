@@ -182,9 +182,15 @@ const FALLBACK_DNS_SERVERS: [IpAddr; 2] = [
 pub fn build_system_resolver() -> Result<TokioResolver> {
     build_resolver_from_system_configuration(
         TokioResolver::builder_tokio(),
-        |builder| map_system_resolver_build_result(builder.build()),
+        build_resolver_from_system_builder,
         build_fallback_resolver,
     )
+}
+
+fn build_resolver_from_system_builder(
+    builder: hickory_resolver::ResolverBuilder<TokioRuntimeProvider>,
+) -> Result<TokioResolver> {
+    map_system_resolver_build_result(builder.build())
 }
 
 fn build_resolver_from_system_configuration<B, E>(
@@ -863,7 +869,7 @@ pub async fn test_cipher_support_outcome(
                     builder.set_min_proto_version(Some(SslVersion::SSL3))
                 }),
                 Ok(CipherSupportOutcome::Inconclusive),
-                || {
+                Box::new(|| {
                     // A `set_cipher_list` failure means the local OpenSSL build cannot offer
                     // this cipher (e.g. RC4/3DES/export are compiled out of the vendored
                     // build), so the server's support is undeterminable — not "unsupported".
@@ -888,7 +894,7 @@ pub async fn test_cipher_support_outcome(
                             }
                         }
                     }
-                },
+                }),
             )
         },
     )
@@ -908,10 +914,13 @@ fn configure_ssl3_minimum<E>(
     Ok(())
 }
 
+/// The probe continuation is boxed so the shipped probe and its tests share a
+/// single instantiation (the continuation type would otherwise be unique to
+/// each call site).
 fn run_after_ssl3_configuration<T>(
     configuration: std::result::Result<(), CipherSupportOutcome>,
     configuration_failure: T,
-    continue_probe: impl FnOnce() -> T,
+    continue_probe: Box<dyn FnOnce() -> T + '_>,
 ) -> T {
     match configuration {
         Ok(()) => continue_probe(),

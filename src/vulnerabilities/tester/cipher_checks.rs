@@ -227,12 +227,13 @@ pub(crate) fn evaluate_beast(
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
-    use super::{cipher_uses_cbc, summary_has_cipher_evidence};
+    use super::{cipher_uses_cbc, evaluate_export, summary_has_cipher_evidence};
     use crate::ciphers::{
         CipherSuite,
         tester::{CipherCounts, ProtocolCipherSummary},
     };
     use crate::protocols::Protocol;
+    use crate::vulnerabilities::VulnerabilityType;
 
     fn summary() -> ProtocolCipherSummary {
         ProtocolCipherSummary {
@@ -293,5 +294,18 @@ mod tests {
             "",
             "TLS_AES_128_GCM_SHA256"
         )));
+    }
+
+    #[test]
+    fn export_verdict_without_any_cipher_evidence_is_inconclusive() {
+        // A protocol summary that carries no cipher evidence at all must not be
+        // reported as a clean "no EXPORT ciphers" result.
+        let item = summary();
+        let result = evaluate_export(std::iter::once((Protocol::TLS12, &item)));
+
+        assert_eq!(result.vuln_type, VulnerabilityType::FREAK);
+        assert!(!result.vulnerable);
+        assert!(result.inconclusive);
+        assert_eq!(result.cve.as_deref(), Some("CVE-2015-0204"));
     }
 }
