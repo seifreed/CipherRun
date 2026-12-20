@@ -108,34 +108,41 @@ impl ScanWorkflow {
                 });
             }
 
+            // Load the requested framework and policy before scanning so a
+            // missing or invalid file fails fast instead of after a full scan.
+            let compliance = match input.compliance_framework.as_deref() {
+                Some(framework_id) => Some((
+                    Self::compliance_evaluator(services)?,
+                    Self::compliance_source(services)?.load_framework(framework_id)?,
+                )),
+                None => None,
+            };
+            let policy = match input.policy_path.as_deref() {
+                Some(policy_path) => Some((
+                    Self::policy_evaluator(services)?,
+                    Self::policy_source(services)?.load_policy(policy_path)?,
+                )),
+                None => None,
+            };
+
             let request = input.request.clone();
             let scan_results = RunScan::execute(request, services.scanner_port.as_ref()).await?;
             let mut assessment = None;
 
-            let compliance_report = match input.compliance_framework.as_deref() {
-                Some(framework_id) => {
+            let compliance_report = match compliance {
+                Some((evaluator, framework)) => {
                     let assessment =
                         assessment.get_or_insert_with(|| Self::build_assessment(&scan_results));
-                    Some(EvaluateCompliance::execute_with_provider(
-                        Self::compliance_evaluator(services)?,
-                        Self::compliance_source(services)?,
-                        framework_id,
-                        assessment,
-                    )?)
+                    Some(EvaluateCompliance::execute(evaluator, &framework, assessment)?)
                 }
                 None => None,
             };
 
-            let policy_result = match input.policy_path.as_deref() {
-                Some(policy_path) => {
+            let policy_result = match policy {
+                Some((evaluator, policy)) => {
                     let assessment =
                         assessment.get_or_insert_with(|| Self::build_assessment(&scan_results));
-                    Some(EvaluatePolicy::execute_with_provider(
-                        Self::policy_evaluator(services)?,
-                        Self::policy_source(services)?,
-                        policy_path,
-                        assessment,
-                    )?)
+                    Some(EvaluatePolicy::execute(evaluator, &policy, assessment)?)
                 }
                 None => None,
             };
@@ -612,6 +619,63 @@ mod tests {
             ..default_input()
         };
 
+        assert!(is_config_error(
+            ScanWorkflow::execute(input, &services).await
+        ));
+    }
+
+    struct UnreachableScanner;
+
+    #[async_trait]
+    impl ScannerPort for UnreachableScanner {
+        async fn scan(&self, _request: ScanRequest) -> Result<ScanResults> {
+            unreachable!("the scan must not start when the policy or framework cannot load")
+        }
+    }
+
+    struct MissingPolicySource;
+
+    impl PolicySource for MissingPolicySource {
+        fn load_policy(&self, _path: &std::path::Path) -> Result<crate::policy::Policy> {
+            Err(crate::TlsError::ConfigError {
+                message: "policy file not found".to_string(),
+            })
+        }
+    }
+
+    struct MissingFrameworkSource;
+
+    impl ComplianceFrameworkSource for MissingFrameworkSource {
+        fn load_framework(
+            &self,
+            _framework_id: &str,
+        ) -> Result<crate::compliance::ComplianceFramework> {
+            Err(crate::TlsError::ConfigError {
+                message: "framework not found".to_string(),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn execute_loads_policy_and_framework_before_scanning() {
+        let mut services = make_services(Arc::new(UnreachableScanner));
+        services.policy_source = Some(Arc::new(MissingPolicySource));
+        services.policy_evaluator = Some(Arc::new(UnusedPolicyEvaluator));
+        let input = ScanWorkflowInput {
+            policy_path: Some(PathBuf::from("missing.yaml")),
+            ..default_input()
+        };
+        assert!(is_config_error(
+            ScanWorkflow::execute(input, &services).await
+        ));
+
+        let mut services = make_services(Arc::new(UnreachableScanner));
+        services.compliance_framework_source = Some(Arc::new(MissingFrameworkSource));
+        services.compliance_evaluator = Some(Arc::new(UnusedComplianceEvaluator));
+        let input = ScanWorkflowInput {
+            compliance_framework: Some("missing".to_string()),
+            ..default_input()
+        };
         assert!(is_config_error(
             ScanWorkflow::execute(input, &services).await
         ));
