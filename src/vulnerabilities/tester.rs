@@ -123,10 +123,18 @@ pub struct VulnerabilityScanner {
     test_all_ips: bool,
 }
 
+/// Cipher tester for the summary-based checks (BEAST, EXPORT, cached
+/// verdicts). It enumerates every suite: the recommended set excludes 3DES,
+/// DES, RC4, EXPORT and NULL, so a server offering only such legacy CBC suites
+/// would show no cipher evidence and BEAST could never be confirmed.
+fn vulnerability_cipher_tester(target: &Target) -> CipherTester {
+    CipherTester::new(target.clone()).test_all(true)
+}
+
 impl VulnerabilityScanner {
     pub fn new(target: Target) -> Self {
         let protocol_tester = ProtocolTester::new(target.clone());
-        let cipher_tester = CipherTester::new(target.clone());
+        let cipher_tester = vulnerability_cipher_tester(&target);
 
         Self {
             target,
@@ -149,7 +157,7 @@ impl VulnerabilityScanner {
 
     pub fn with_args(target: Target, args: &ScanRequest) -> Self {
         let mut protocol_tester = ProtocolTester::new(target.clone());
-        let mut cipher_tester = CipherTester::new(target.clone());
+        let mut cipher_tester = vulnerability_cipher_tester(&target);
 
         if args.network.test_all_ips {
             protocol_tester = protocol_tester.with_test_all_ips(true);

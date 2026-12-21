@@ -857,6 +857,48 @@ mod production_coverage_tests {
     }
 
     #[tokio::test]
+    async fn beast_confirms_a_tls10_server_limited_to_3des_cbc() {
+        use crate::vulnerabilities::test_support::offered_cipher_suites;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        // Accepts only TLS_RSA_WITH_3DES_EDE_CBC_SHA, which the recommended
+        // cipher set omits, and answers every other probe with an alert.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("fixture listener should bind");
+        let addr = listener.local_addr().expect("fixture address should exist");
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut hello = vec![0; 16_384];
+                    let read = socket.read(&mut hello).await.unwrap_or(0);
+                    let response = if read > 44 && offered_cipher_suites(&hello).contains(&0x000a) {
+                        let mut body = vec![0x03, 0x01];
+                        body.extend_from_slice(&[0; 32]);
+                        body.extend_from_slice(&[0x00, 0x00, 0x0a, 0x00]);
+                        let mut handshake = vec![0x02, 0x00, 0x00, body.len() as u8];
+                        handshake.extend_from_slice(&body);
+                        let mut record = vec![0x16, 0x03, 0x01, 0x00, handshake.len() as u8];
+                        record.extend_from_slice(&handshake);
+                        record
+                    } else {
+                        vec![0x15, 0x03, 0x01, 0x00, 0x02, 0x02, 0x28]
+                    };
+                    let _ = socket.write_all(&response).await;
+                });
+            }
+        });
+
+        let result = VulnerabilityScanner::new(localhost_target(addr.port()))
+            .test_beast_for_protocol_support(true, false, false)
+            .await
+            .expect("TLS 1.0 cipher enumeration should be classified");
+
+        assert!(result.vulnerable, "{}", result.details);
+        assert!(!result.inconclusive);
+    }
+
+    #[tokio::test]
     async fn padding_oracle_returns_its_probe_result_when_tcp_is_open() {
         let addr = spawn_dummy_server(256).await;
         let result = VulnerabilityScanner::new(localhost_target(addr.port()))
