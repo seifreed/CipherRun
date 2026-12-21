@@ -10,6 +10,7 @@ use crate::application::use_cases::{EvaluateCompliance, EvaluatePolicy, StoreSca
 use crate::application::{ScanAssessment, ScanExecutionReport};
 use crate::compliance::{BuiltinFrameworkSource, engine::DefaultComplianceEvaluator};
 use crate::db::ConfigFileScanResultsStoreFactory;
+use crate::mail_security::{MailSecurityReport, render_mail_security};
 use crate::policy::{FilesystemPolicySource, evaluator::DefaultPolicyEvaluator};
 use crate::scanner::ScanResults;
 use crate::utils::mx::MxRecord;
@@ -19,6 +20,8 @@ use crate::utils::mx_pqc::{
 use crate::{Args, Result, TlsError};
 use async_trait::async_trait;
 use std::sync::Arc;
+
+const MAIL_SECURITY_FAILED: &str = "mx.mail_security.skipped";
 
 /// MxTestCommand handles MX record testing for mail servers
 ///
@@ -92,11 +95,38 @@ impl MxTestCommand {
         }
     }
 
+    /// MTA-STS, TLS-RPT and DANE checks for the domain and its MX hosts;
+    /// `None` (with a warning event) when the resolver cannot be built.
+    async fn assess_mail_security(
+        &self,
+        mx_domain: &str,
+        results: &[(MxRecord, Result<ScanResults>)],
+    ) -> Option<MailSecurityReport> {
+        let network = &self.args.network;
+        let assessed = crate::mail_security::assess_with_resolvers(
+            mx_domain,
+            results,
+            &network.resolvers,
+            network.allow_private,
+        )
+        .await;
+        match assessed {
+            Ok(report) => Some(report),
+            Err(error) => {
+                let error_code = error.observability_code();
+                #[rustfmt::skip]
+                tracing::warn!(event_name = MAIL_SECURITY_FAILED, error_code, "Mail transport security checks skipped");
+                None
+            }
+        }
+    }
+
     fn export_collection_json(
         &self,
         mx_domain: &str,
         results: &[(MxRecord, Result<ScanResults>)],
         pqc_summary: &[MxPqcSummary],
+        mail_security: Option<&MailSecurityReport>,
     ) -> Result<bool> {
         let exporter = ScanExporter::new(&self.args);
         let json_path = exporter.collection_json_output_path()?;
@@ -111,6 +141,7 @@ impl MxTestCommand {
             "domain": mx_domain,
             "total_mx_servers": results.len(),
             "pqc_summary": pqc_summary,
+            "mail_security": mail_security,
             "results": results.iter().map(|(mx, result)| {
                 json!({
                     "priority": mx.priority,
@@ -292,7 +323,12 @@ impl Command for MxTestCommand {
             print!("{}", self.mail_transport_pqc_text(&results, &pqc_summary));
         }
 
-        self.export_collection_json(mx_domain, &results, &pqc_summary)?;
+        let mail_security = self.assess_mail_security(mx_domain, &results).await;
+        if let Some(report) = mail_security.as_ref().filter(|_| !self.args.output.quiet) {
+            print!("{}", render_mail_security(report));
+        }
+
+        self.export_collection_json(mx_domain, &results, &pqc_summary, mail_security.as_ref())?;
 
         if !self.needs_aggregated_post_processing() {
             return Ok(scan_exit);
@@ -362,7 +398,7 @@ mod tests {
             let pqc_summary = summarize_mail_transport_pqc(&results);
             assert!(
                 command
-                    .export_collection_json("example.com", &results, &pqc_summary)
+                    .export_collection_json("example.com", &results, &pqc_summary, None)
                     .unwrap()
             );
             let serialized = std::fs::read_to_string(path).unwrap();
@@ -385,6 +421,7 @@ mod tests {
             assert_eq!(report["pqc_summary"][0]["hostname"], "mx1.example.com");
             assert_eq!(report["pqc_summary"][0]["status"], "unmeasured");
             assert_eq!(report["pqc_summary"][1]["status"], "error");
+            assert!(report["mail_security"].is_null());
         }
     }
 
@@ -440,12 +477,57 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn mail_security_is_assessed_through_the_configured_resolvers() {
+        use crate::mail_security::test_dns::{FakeZone, serve_fake_dns};
+        let mut zone = FakeZone::default();
+        zone.txt(
+            "_smtp._tls.example.test",
+            &["v=TLSRPTv1; rua=mailto:r@example.test"],
+        );
+        let (port, server) = serve_fake_dns(zone).await;
+        let mut args = Args::default();
+        args.network.resolvers = vec![format!("127.0.0.1:{port}")];
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("mx.json");
+        args.output.json = Some(path.clone());
+        let command = MxTestCommand::new(args);
+        let report = command
+            .assess_mail_security("example.test", &[])
+            .await
+            .expect("resolver builds");
+        server.abort();
+        assert!(report.tls_rpt.published);
+        assert!(
+            command
+                .export_collection_json("example.test", &[], &[], Some(&report))
+                .unwrap()
+        );
+        let json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        assert_eq!(json["mail_security"]["tls_rpt"]["published"], true);
+        assert_eq!(json["mail_security"]["mta_sts"]["status"], "not_published");
+    }
+
+    #[tokio::test]
+    async fn mail_security_is_skipped_when_the_resolver_cannot_be_built() {
+        let mut args = Args::default();
+        args.network.resolvers = vec!["not-an-ip".to_string()];
+        let command = MxTestCommand::new(args);
+        assert!(
+            command
+                .assess_mail_security("example.test", &[])
+                .await
+                .is_none()
+        );
+    }
+
     #[test]
     fn collection_json_export_is_skipped_without_an_output_path() {
         let command = MxTestCommand::new(Args::default());
         assert!(
             !command
-                .export_collection_json("example.com", &[], &[])
+                .export_collection_json("example.com", &[], &[], None)
                 .unwrap()
         );
     }

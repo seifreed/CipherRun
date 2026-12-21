@@ -1,0 +1,277 @@
+// Terminal rendering of the mail transport security section.
+
+use super::MailSecurityReport;
+use super::dane::{DaneMxReport, DaneStatus};
+use super::mta_sts::{MtaStsReport, MtaStsStatus, TlsRptReport};
+use colored::Colorize;
+use std::fmt::Write;
+
+/// Hex digits of TLSA association data shown before truncation.
+const DATA_PREVIEW: usize = 16;
+
+/// Render the MTA-STS / TLS-RPT / DANE section for one domain.
+pub fn render_mail_security(report: &MailSecurityReport) -> String {
+    let mut out = String::new();
+    let title = format!(
+        "Mail Transport Security (MTA-STS / DANE): {}",
+        report.domain
+    );
+    let _ = writeln!(out, "\n{}", title.cyan().bold());
+    let _ = writeln!(out, "{}", "=".repeat(title.len()));
+    render_mta_sts(&mut out, &report.mta_sts);
+    render_tls_rpt(&mut out, &report.tls_rpt);
+    let _ = writeln!(out, "{}", "DANE (TLSA _25._tcp.<mx>):".bold());
+    for mx in &report.dane {
+        render_dane(&mut out, mx);
+    }
+    out
+}
+
+fn mta_sts_status(status: MtaStsStatus) -> String {
+    match status {
+        MtaStsStatus::Valid => status.label().green().to_string(),
+        MtaStsStatus::NotPublished => status.label().yellow().to_string(),
+        _ => status.label().red().to_string(),
+    }
+}
+
+fn render_mta_sts(out: &mut String, report: &MtaStsReport) {
+    let mut line = format!("{} {}", "MTA-STS:".bold(), mta_sts_status(report.status));
+    if let Some(policy) = &report.policy {
+        let mode = policy.mode.as_deref().unwrap_or("?");
+        let max_age = policy
+            .max_age
+            .map_or("?".to_string(), |age| age.to_string());
+        let _ = write!(line, " (mode {mode}, max_age {max_age})");
+    }
+    let _ = writeln!(out, "{line}");
+    if let Some(id) = &report.id {
+        let _ = writeln!(out, "  TXT id: {id}");
+    }
+    if report.txt_record.is_some() {
+        let _ = writeln!(out, "  Policy: {}", report.policy_url);
+    }
+    if let Some(policy) = &report.policy {
+        let _ = writeln!(out, "  MX patterns: {}", policy.mx.join(", "));
+        for mx in &report.mx_coverage {
+            let coverage = match &mx.matched_pattern {
+                Some(pattern) => format!("covered by {pattern}").green().to_string(),
+                None => "not covered by policy".red().to_string(),
+            };
+            let cert = match mx.certificate_valid {
+                Some(true) => ", certificate valid".to_string(),
+                Some(false) => ", certificate INVALID".red().to_string(),
+                None => String::new(),
+            };
+            let _ = writeln!(out, "    {}: {coverage}{cert}", mx.hostname);
+        }
+    }
+    for error in &report.errors {
+        let _ = writeln!(out, "  {} {error}", "Error:".red());
+    }
+    for warning in &report.warnings {
+        let _ = writeln!(out, "  {} {warning}", "Warning:".yellow());
+    }
+}
+
+fn render_tls_rpt(out: &mut String, report: &TlsRptReport) {
+    let status = if report.published {
+        format!("published (rua: {})", report.rua.join(", "))
+            .green()
+            .to_string()
+    } else {
+        "not published".yellow().to_string()
+    };
+    let _ = writeln!(out, "{} {status}", "TLS-RPT:".bold());
+    for error in &report.errors {
+        let _ = writeln!(out, "  {} {error}", "Error:".red());
+    }
+}
+
+fn dane_status(status: DaneStatus) -> String {
+    match status {
+        DaneStatus::Valid => status.label().green().to_string(),
+        DaneStatus::NotPublished | DaneStatus::Insecure | DaneStatus::Indeterminate => {
+            status.label().yellow().to_string()
+        }
+        _ => status.label().red().to_string(),
+    }
+}
+
+fn render_dane(out: &mut String, report: &DaneMxReport) {
+    let mut line = format!("  {}: {}", report.hostname, dane_status(report.status));
+    if let Some(dnssec) = &report.tlsa_dnssec {
+        let address = report.address_dnssec.as_deref().unwrap_or("?");
+        let _ = write!(line, " [TLSA DNSSEC: {dnssec}, address DNSSEC: {address}]");
+    }
+    if let Some(code) = &report.error_code {
+        let _ = write!(line, " ({code})");
+    }
+    let _ = writeln!(out, "{line}");
+    for record in &report.records {
+        let data = if record.data.len() > DATA_PREVIEW {
+            format!("{}...", &record.data[..DATA_PREVIEW])
+        } else {
+            record.data.clone()
+        };
+        let matched = match (record.usable, record.matched) {
+            (false, _) => " (unusable for SMTP)".to_string(),
+            (true, Some(true)) => " matches".green().to_string(),
+            (true, Some(false)) => " no match".red().to_string(),
+            (true, None) => String::new(),
+        };
+        let _ = writeln!(
+            out,
+            "    {} {} {} {} {data}{matched}",
+            record.usage_name, record.usage, record.selector, record.matching_type
+        );
+    }
+}
+
+#[cfg_attr(coverage_nightly, coverage(off))]
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mail_security::dane::TlsaRecordInfo;
+    use crate::mail_security::mta_sts::{MtaStsPolicy, MxPolicyMatch};
+
+    fn tlsa(usable: bool, matched: Option<bool>, data: &str) -> TlsaRecordInfo {
+        TlsaRecordInfo {
+            usage: 3,
+            selector: 1,
+            matching_type: 1,
+            usage_name: "DANE-EE".into(),
+            data: data.into(),
+            usable,
+            matched,
+        }
+    }
+
+    fn dane(status: DaneStatus, records: Vec<TlsaRecordInfo>) -> DaneMxReport {
+        DaneMxReport {
+            hostname: "mx1.example.com".into(),
+            tlsa_name: "_25._tcp.mx1.example.com".into(),
+            status,
+            tlsa_dnssec: Some("secure".into()),
+            address_dnssec: None,
+            records,
+            error_code: Some("servfail".into()),
+        }
+    }
+
+    #[test]
+    fn renders_every_section_and_state() {
+        colored::control::set_override(false);
+        let report = MailSecurityReport {
+            domain: "example.com".into(),
+            mta_sts: MtaStsReport {
+                status: MtaStsStatus::Invalid,
+                txt_record: Some("v=STSv1; id=1".into()),
+                id: Some("1".into()),
+                policy_url: "https://mta-sts.example.com/.well-known/mta-sts.txt".into(),
+                policy: Some(MtaStsPolicy {
+                    version: Some("STSv1".into()),
+                    mode: Some("enforce".into()),
+                    mx: vec!["*.example.com".into()],
+                    max_age: Some(86400),
+                }),
+                mx_coverage: vec![
+                    MxPolicyMatch {
+                        hostname: "mx1.example.com".into(),
+                        matched_pattern: Some("*.example.com".into()),
+                        certificate_valid: Some(true),
+                    },
+                    MxPolicyMatch {
+                        hostname: "mx.other.net".into(),
+                        matched_pattern: None,
+                        certificate_valid: Some(false),
+                    },
+                    MxPolicyMatch {
+                        hostname: "mx3.example.com".into(),
+                        matched_pattern: Some("*.example.com".into()),
+                        certificate_valid: None,
+                    },
+                ],
+                errors: vec!["mx_not_in_policy: mx.other.net".into()],
+                warnings: vec!["policy_content_type_not_text_plain".into()],
+            },
+            tls_rpt: TlsRptReport {
+                published: true,
+                record: None,
+                rua: vec!["mailto:r@example.com".into()],
+                errors: vec!["missing_rua".into()],
+            },
+            dane: vec![
+                dane(
+                    DaneStatus::Valid,
+                    vec![
+                        tlsa(true, Some(true), &"ab".repeat(32)),
+                        tlsa(true, Some(false), "cd"),
+                        tlsa(true, None, "ef"),
+                        tlsa(false, None, "01"),
+                    ],
+                ),
+                dane(DaneStatus::Mismatch, Vec::new()),
+                DaneMxReport {
+                    tlsa_dnssec: None,
+                    error_code: None,
+                    ..dane(DaneStatus::NotPublished, Vec::new())
+                },
+            ],
+        };
+        let text = render_mail_security(&report);
+        for expected in [
+            "Mail Transport Security (MTA-STS / DANE): example.com",
+            "MTA-STS: INVALID (mode enforce, max_age 86400)",
+            "TXT id: 1",
+            "Policy: https://mta-sts.example.com/.well-known/mta-sts.txt",
+            "MX patterns: *.example.com",
+            "mx1.example.com: covered by *.example.com, certificate valid",
+            "mx.other.net: not covered by policy, certificate INVALID",
+            "mx3.example.com: covered by *.example.com\n",
+            "Error: mx_not_in_policy: mx.other.net",
+            "Warning: policy_content_type_not_text_plain",
+            "TLS-RPT: published (rua: mailto:r@example.com)",
+            "Error: missing_rua",
+            "mx1.example.com: valid (TLSA matches certificate) [TLSA DNSSEC: secure, address DNSSEC: ?] (servfail)",
+            "DANE-EE 3 1 1 abababababababab... matches",
+            "DANE-EE 3 1 1 cd no match",
+            "DANE-EE 3 1 1 ef\n",
+            "DANE-EE 3 1 1 01 (unusable for SMTP)",
+            "MISMATCH",
+            "mx1.example.com: not published\n",
+        ] {
+            assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
+        }
+
+        let minimal = MailSecurityReport {
+            domain: "example.org".into(),
+            mta_sts: MtaStsReport {
+                status: MtaStsStatus::NotPublished,
+                txt_record: None,
+                id: None,
+                policy_url: String::new(),
+                policy: None,
+                mx_coverage: Vec::new(),
+                errors: Vec::new(),
+                warnings: Vec::new(),
+            },
+            tls_rpt: TlsRptReport {
+                published: false,
+                record: None,
+                rua: Vec::new(),
+                errors: Vec::new(),
+            },
+            dane: Vec::new(),
+        };
+        let text = render_mail_security(&minimal);
+        assert!(text.contains("MTA-STS: not published\n"), "{text}");
+        assert!(text.contains("TLS-RPT: not published"), "{text}");
+        assert!(!text.contains("Policy:"));
+
+        let mut partial = minimal;
+        partial.mta_sts.status = MtaStsStatus::Valid;
+        partial.mta_sts.policy = Some(MtaStsPolicy::default());
+        assert!(render_mail_security(&partial).contains("(mode ?, max_age ?)"));
+    }
+}

@@ -570,6 +570,12 @@ the outcome and record count.
 Empty MX answers emit a terminal failure event with a stable error code.
 MX server scan summaries emit the same `dns.mx.scan.completed` event for full
 success and partial failure, with counts and duration but no hostnames.
+Mail transport security checks emit `mail_security.mta_sts.assessed` and
+`mail_security.dane.assessed` (INFO, `status` code and counts),
+`mail_security.mta_sts.fetch_failed` (WARN, stable `error_code`) and
+`mail_security.assessment.completed` (MX host count, duration); none of them
+carry the domain, the policy body or TLS-RPT addresses.
+`mx.mail_security.skipped` (WARN) is emitted when the resolver cannot be built.
 Serial and parallel fan-out tests use a loopback DNS responder to preserve a
 host-level resolution error and verify partial-failure summaries without external DNS.
 MX aggregation tests also cover duplicate vulnerability merging, preservation of existing
@@ -878,6 +884,57 @@ their own group settings offer other groups and can negotiate differently. Mail
 transport checks only run with `--mx`; a plain domain scan never connects to
 port 25. The aggregated `--mx` result keeps the groups and PQC readiness of
 the weakest MX host; JSON and XML exports render them, CSV and HTML do not.
+
+Every `--mx` scan also checks mail transport security for the domain, in a
+"Mail Transport Security (MTA-STS / DANE)" section and a `mail_security`
+object in the `--json` MX report:
+
+- **MTA-STS** (RFC 8461): the `_mta-sts.<domain>` TXT record (`v=STSv1`, a
+  valid `id`; several records = no policy), then
+  `https://mta-sts.<domain>/.well-known/mta-sts.txt` fetched with strict
+  certificate validation (system roots), no redirects, no proxy, a 64 KiB cap
+  and a 15 s timeout. The policy host is resolved through `--resolvers` (or
+  the system resolver) and must not resolve to a private address unless
+  `--allow-private`; the request goes only to the addresses that passed that
+  check. The policy's `version`, `mode` (`enforce`/`testing`/`none`), `mx`
+  patterns and `max_age` are parsed, and every MX host is matched against the
+  `mx` patterns (`*.` covers one label). In `enforce` mode an MX host not
+  covered by the policy, or whose port 25 certificate did not validate, is an
+  error; in `testing` mode it is a warning. `status` is `not_published`,
+  `valid`, `invalid`, `policy_unavailable` or `dns_error`, with the reasons
+  in `errors`/`warnings` as stable codes.
+- **TLS-RPT** (RFC 8460): whether `_smtp._tls.<domain>` publishes a
+  `v=TLSRPTv1` record and its `rua` destinations.
+- **DANE for SMTP** (RFC 7672): per MX host, the `_25._tcp.<mx>` TLSA records
+  (usage, selector, matching type, data), whether the RRset validates under
+  DNSSEC (through a validating resolver over the same `--resolvers`), the
+  DNSSEC status of the MX host's address records, and whether a record
+  matches the certificate chain the MX host presented over STARTTLS: DANE-EE
+  (3) against the leaf, DANE-TA (2) against a certificate the server sent
+  after the leaf (RFC 7672 requires the trust anchor in the chain), selector
+  0/1 (full certificate/SPKI), matching 0/1/2 (exact/SHA-256/SHA-512).
+  PKIX-TA/PKIX-EE (0/1) records are listed as unusable for SMTP. `status` is
+  `not_published`, `valid`, `mismatch`, `no_usable_records`, `insecure`
+  (TLSA not signed: DANE does not apply), `bogus`, `indeterminate`,
+  `certificate_unavailable` or `dns_error`. A resolver that strips DNSSEC
+  (the root zone does not validate either) gives `indeterminate`, not
+  `insecure`; try `--resolvers 1.1.1.1`.
+
+DANE matching and the MTA-STS certificate check use the certificate chain the
+MX scan retrieved, so they need the certificate phase (the default scan,
+`--show-certificates` or `--pq-readiness`); with only `-p` or `-e` the DANE
+status is `certificate_unavailable` and `certificate_valid` is `null`. Example
+evidence (Dec 2026): gmail.com and outlook.com publish MTA-STS `enforce` and
+TLS-RPT without DANE; posteo.de publishes MTA-STS and DANE-EE 3 1 1 records
+that are DNSSEC-secure through `--resolvers 1.1.1.1` and match each MX
+certificate.
+
+Limits: DANE-TA matching checks that the trust anchor is in the presented
+chain; it does not re-verify the chain signatures up to it or the leaf name
+(the separate certificate validation does that against the public roots).
+The MX RRset's own DNSSEC status is not checked, and the certificate used is
+the one the scan retrieved from one address of each MX host. The policy is
+fetched once per run and is not cached between runs.
 
 A STARTTLS mode only selects the transport: the default baseline (ciphers,
 certificate, rating, client simulation, TLS intolerance probes, ...) still runs

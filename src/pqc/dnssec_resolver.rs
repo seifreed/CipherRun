@@ -36,17 +36,8 @@ impl HickoryDnssecSource {
     /// Build from the scan's resolver configuration: the `--resolvers`
     /// servers when given, the system resolver otherwise.
     pub fn from_resolvers(resolvers: &[String]) -> crate::Result<Self> {
-        if resolvers.is_empty() {
-            return Ok(Self::new(
-                crate::utils::network::build_system_resolver()?,
-                crate::utils::network::build_system_validating_resolver()?,
-            ));
-        }
-        let custom = crate::utils::custom_resolvers::CustomResolver::new(resolvers.to_vec())?;
-        Ok(Self::new(
-            custom.build_resolver()?,
-            custom.build_validating_resolver()?,
-        ))
+        let (plain, validating) = resolver_pair(resolvers)?;
+        Ok(Self::new(plain, validating))
     }
 
     async fn lookup(&self, name: &str, record_type: RecordType) -> Result<Vec<RData>, String> {
@@ -64,7 +55,23 @@ impl HickoryDnssecSource {
     }
 }
 
-fn fqdn(name: &str) -> Result<Name, String> {
+/// A plain and a DNSSEC-validating resolver over the same servers: the
+/// `--resolvers` servers when given, the system resolver otherwise.
+pub(crate) fn resolver_pair(resolvers: &[String]) -> crate::Result<(TokioResolver, TokioResolver)> {
+    if resolvers.is_empty() {
+        return Ok((
+            crate::utils::network::build_system_resolver()?,
+            crate::utils::network::build_system_validating_resolver()?,
+        ));
+    }
+    let custom = crate::utils::custom_resolvers::CustomResolver::new(resolvers.to_vec())?;
+    Ok((
+        custom.build_resolver()?,
+        custom.build_validating_resolver()?,
+    ))
+}
+
+pub(crate) fn fqdn(name: &str) -> Result<Name, String> {
     Name::from_ascii(format!("{}.", name.trim_end_matches('.')))
         .map_err(|_| "invalid_dns_name".to_string())
 }
@@ -110,7 +117,7 @@ impl HickoryDnssecSource {
     async fn validate_name(&self, name: Name) -> DnssecValidation {
         let lookup = self.validating.lookup(name, RecordType::SOA);
         match tokio::time::timeout(self.validation_timeout, lookup).await {
-            Ok(result) => validation_from_result(&result),
+            Ok(result) => validation_from_result(&result, RecordType::SOA),
             Err(_) => DnssecValidation::Indeterminate,
         }
     }
@@ -119,7 +126,10 @@ impl HickoryDnssecSource {
 const RESOLVER_WITHOUT_DNSSEC_EVENT: &str = "pqc.dnssec.resolver.unsupported";
 
 /// Keep a failed zone verdict only when the resolver validates the root zone.
-fn reconcile_with_root(zone: DnssecValidation, root: DnssecValidation) -> DnssecValidation {
+pub(crate) fn reconcile_with_root(
+    zone: DnssecValidation,
+    root: DnssecValidation,
+) -> DnssecValidation {
     match (zone, root) {
         (DnssecValidation::Secure | DnssecValidation::Insecure, _) => zone,
         (_, DnssecValidation::Secure) => zone,
@@ -165,14 +175,18 @@ fn dnskey_info(data: &RData) -> Option<DnskeyInfo> {
     })
 }
 
-/// Map a validating lookup of the apex SOA to a validation verdict.
-fn validation_from_result(result: &Result<Lookup, NetError>) -> DnssecValidation {
+/// Map a validating lookup of `record_type` (the apex SOA for zones) to a
+/// validation verdict.
+pub(crate) fn validation_from_result(
+    result: &Result<Lookup, NetError>,
+    record_type: RecordType,
+) -> DnssecValidation {
     match result {
         Ok(lookup) => validation_from_proofs(
             lookup
                 .answers()
                 .iter()
-                .filter(|record| record.record_type() == RecordType::SOA)
+                .filter(|record| record.record_type() == record_type)
                 .map(|record| record.proof),
         ),
         Err(NetError::Dns(DnsError::DnssecBogus)) => DnssecValidation::Bogus,
@@ -443,15 +457,15 @@ mod tests {
             vec![record],
         );
         assert_eq!(
-            validation_from_result(&Ok(lookup)),
+            validation_from_result(&Ok(lookup), RecordType::SOA),
             DnssecValidation::Secure
         );
         assert_eq!(
-            validation_from_result(&Err(NetError::Dns(DnsError::DnssecBogus))),
+            validation_from_result(&Err(NetError::Dns(DnsError::DnssecBogus)), RecordType::SOA),
             DnssecValidation::Bogus
         );
         assert_eq!(
-            validation_from_result(&Err(NetError::Timeout)),
+            validation_from_result(&Err(NetError::Timeout), RecordType::SOA),
             DnssecValidation::Indeterminate
         );
     }

@@ -1,0 +1,223 @@
+// Mail transport security for `--mx` scans: MTA-STS (RFC 8461), TLS-RPT
+// (RFC 8460) and DANE for SMTP (RFC 7672).
+
+pub mod dane;
+pub mod dns;
+pub mod mta_sts;
+mod render;
+#[cfg(test)]
+pub(crate) mod test_dns;
+
+pub use dane::{DaneMxReport, DaneStatus};
+pub use dns::{HickoryMailDns, MailDnsSource};
+pub use mta_sts::{HttpsPolicyFetcher, MtaStsReport, MtaStsStatus, PolicyFetcher, TlsRptReport};
+pub use render::render_mail_security;
+
+use crate::Result;
+use crate::scanner::ScanResults;
+use crate::utils::mx::MxRecord;
+use serde::Serialize;
+use std::time::Instant;
+
+const ASSESSMENT_COMPLETED: &str = "mail_security.assessment.completed";
+
+/// MTA-STS, TLS-RPT and per-MX DANE results for one mail domain.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MailSecurityReport {
+    pub domain: String,
+    pub mta_sts: MtaStsReport,
+    pub tls_rpt: TlsRptReport,
+    /// One entry per MX host, in MX priority order.
+    pub dane: Vec<DaneMxReport>,
+}
+
+/// DER certificate chain (leaf first) the MX scan retrieved, if any.
+fn presented_chain(result: &Result<ScanResults>) -> Option<Vec<Vec<u8>>> {
+    let analysis = result.as_ref().ok()?.certificate_chain.as_ref()?;
+    let chain: Vec<Vec<u8>> = analysis
+        .chain
+        .certificates
+        .iter()
+        .map(|cert| cert.der_bytes.clone())
+        .filter(|der| !der.is_empty())
+        .collect();
+    (!chain.is_empty()).then_some(chain)
+}
+
+/// Whether the port 25 certificate validated (trusted, name match, dates).
+fn certificate_valid(result: &Result<ScanResults>) -> Option<bool> {
+    let analysis = result.as_ref().ok()?.certificate_chain.as_ref()?;
+    Some(analysis.validation.valid)
+}
+
+/// Assess MTA-STS, TLS-RPT and DANE for `domain` and its scanned MX hosts.
+pub async fn assess(
+    dns: &dyn MailDnsSource,
+    fetcher: &dyn PolicyFetcher,
+    domain: &str,
+    results: &[(MxRecord, Result<ScanResults>)],
+    allow_private: bool,
+) -> MailSecurityReport {
+    let started = Instant::now();
+    let mx_hosts: Vec<(String, Option<bool>)> = results
+        .iter()
+        .map(|(record, result)| (record.hostname.clone(), certificate_valid(result)))
+        .collect();
+    let mta_sts = mta_sts::assess_mta_sts(dns, fetcher, domain, &mx_hosts, allow_private).await;
+    let tls_rpt = mta_sts::assess_tls_rpt(dns, domain).await;
+    let mut dane = Vec::with_capacity(results.len());
+    for (record, result) in results {
+        let chain = presented_chain(result);
+        dane.push(dane::assess_mx(dns, &record.hostname, chain.as_deref()).await);
+    }
+    let (mx_hosts, duration_ms) = (results.len(), started.elapsed().as_millis() as u64);
+    #[rustfmt::skip]
+    tracing::info!(event_name = ASSESSMENT_COMPLETED, mx_hosts, duration_ms, outcome = "completed", "Mail transport security assessed");
+    MailSecurityReport {
+        domain: domain.to_string(),
+        mta_sts,
+        tls_rpt,
+        dane,
+    }
+}
+
+/// Assess with the scan's resolver configuration (`--resolvers` or system)
+/// and the HTTPS policy fetcher.
+pub async fn assess_with_resolvers(
+    domain: &str,
+    results: &[(MxRecord, Result<ScanResults>)],
+    resolvers: &[String],
+    allow_private: bool,
+) -> Result<MailSecurityReport> {
+    let dns = HickoryMailDns::from_resolvers(resolvers)?;
+    let fetcher = HttpsPolicyFetcher::default();
+    Ok(assess(&dns, &fetcher, domain, results, allow_private).await)
+}
+
+#[cfg_attr(coverage_nightly, coverage(off))]
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::certificates::parser::{CertificateChain, CertificateInfo};
+    use crate::certificates::validator::ValidationResult;
+    use crate::mail_security::mta_sts::FetchedPolicy;
+    use crate::mail_security::test_dns::{FakeZone, serve_fake_dns};
+    use crate::scanner::CertificateAnalysisResult;
+
+    fn record(priority: u16, hostname: &str) -> MxRecord {
+        MxRecord {
+            priority,
+            hostname: hostname.to_string(),
+        }
+    }
+
+    fn scanned(der: Vec<Vec<u8>>, valid: bool) -> Result<ScanResults> {
+        let certificates = der
+            .into_iter()
+            .map(|der_bytes| CertificateInfo {
+                der_bytes,
+                ..Default::default()
+            })
+            .collect();
+        Ok(ScanResults {
+            certificate_chain: Some(CertificateAnalysisResult {
+                chain: CertificateChain {
+                    certificates,
+                    chain_length: 1,
+                    chain_size_bytes: 0,
+                },
+                validation: ValidationResult {
+                    valid,
+                    issues: Vec::new(),
+                    trust_chain_valid: valid,
+                    hostname_match: valid,
+                    not_expired: valid,
+                    signature_valid: valid,
+                    trusted_ca: None,
+                    platform_trust: None,
+                },
+                revocation: None,
+            }),
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn chain_and_validity_come_from_the_mx_scan() {
+        let ok = scanned(vec![vec![1], vec![], vec![2]], true);
+        assert_eq!(presented_chain(&ok), Some(vec![vec![1], vec![2]]));
+        assert_eq!(certificate_valid(&ok), Some(true));
+        assert_eq!(presented_chain(&scanned(vec![vec![]], false)), None);
+        let bare: Result<ScanResults> = Ok(ScanResults::default());
+        assert_eq!(presented_chain(&bare), None);
+        assert_eq!(certificate_valid(&bare), None);
+        let failed: Result<ScanResults> = Err(crate::TlsError::Other("x".into()));
+        assert_eq!(certificate_valid(&failed), None);
+    }
+
+    #[tokio::test]
+    async fn full_assessment_over_fake_dns_and_fetcher() {
+        let leaf = rcgen::generate_simple_self_signed(vec!["mx1.example.test".to_string()])
+            .unwrap()
+            .cert
+            .der()
+            .to_vec();
+        let mut zone = FakeZone::default();
+        zone.txt("_mta-sts.example.test", &["v=STSv1; id=1"]);
+        zone.txt(
+            "_smtp._tls.example.test",
+            &["v=TLSRPTv1; rua=mailto:r@example.test"],
+        );
+        zone.a("mta-sts.example.test", "93.184.215.14");
+        zone.tlsa("_25._tcp.mx1.example.test", 3, 1, 1, vec![0; 32]);
+        let (port, server) = serve_fake_dns(zone).await;
+        let resolver = crate::mail_security::test_dns::resolver_for_port(port);
+        let dns = HickoryMailDns::new(resolver.clone(), resolver);
+        let fetcher = mta_sts::tests::FakeFetcher::new(Ok(FetchedPolicy {
+            body: "version: STSv1\nmode: enforce\nmx: *.example.test\nmax_age: 86400\n".into(),
+            content_type: Some("text/plain".into()),
+        }));
+        let results = vec![
+            (record(10, "mx1.example.test"), scanned(vec![leaf], true)),
+            (
+                record(20, "mx2.example.test"),
+                Err(crate::TlsError::Other("down".into())),
+            ),
+        ];
+        let report = assess(&dns, &fetcher, "example.test", &results, false).await;
+        server.abort();
+
+        assert_eq!(report.domain, "example.test");
+        assert_eq!(
+            report.mta_sts.status,
+            MtaStsStatus::Valid,
+            "{:?}",
+            report.mta_sts
+        );
+        assert!(report.tls_rpt.published);
+        assert_eq!(report.dane.len(), 2);
+        // The fake server sends no DNSSEC proofs, so DANE is indeterminate.
+        assert_eq!(report.dane[0].status, DaneStatus::Indeterminate);
+        assert_eq!(report.dane[1].status, DaneStatus::NotPublished);
+        let json = serde_json::to_value(&report).unwrap();
+        assert_eq!(json["mta_sts"]["status"], "valid");
+        assert_eq!(json["dane"][0]["records"][0]["usage_name"], "DANE-EE");
+    }
+
+    #[tokio::test]
+    async fn assess_with_resolvers_uses_the_configured_servers() {
+        let (port, server) = serve_fake_dns(FakeZone::default()).await;
+        let resolvers = vec![format!("127.0.0.1:{port}")];
+        let report = assess_with_resolvers("example.test", &[], &resolvers, false)
+            .await
+            .unwrap();
+        server.abort();
+        assert_eq!(report.mta_sts.status, MtaStsStatus::NotPublished);
+        assert!(!report.tls_rpt.published);
+        assert!(
+            assess_with_resolvers("example.test", &[], &["bad".to_string()], false)
+                .await
+                .is_err()
+        );
+    }
+}

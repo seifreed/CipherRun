@@ -127,6 +127,17 @@ Other MTA TLS stacks can negotiate differently. Single-host scans carry the
 same probe as `pqc_readiness.negotiated_group` (HRR noted; TLS 1.2 = unknown).
 Plain domain scans never touch port 25.
 
+Every `--mx` run also prints "Mail Transport Security (MTA-STS / DANE)" (JSON
+`mail_security`): MTA-STS TXT + policy (strict-TLS HTTPS fetch, no redirects,
+SSRF-checked, 64 KiB, 15 s), `mode`/`mx`/`max_age`, MX coverage (`*.` = one
+label; enforce = errors, testing = warnings) and port-25 cert validity;
+TLS-RPT `rua`; per-MX DANE: TLSA `_25._tcp.<mx>`, RRset + address DNSSEC,
+DANE-EE(3)/DANE-TA(2) match vs the presented chain (PKIX 0/1 = unusable).
+Matching needs the cert phase (default scan or `--show-certificates`; `-p`
+alone = `certificate_unavailable`). System resolver stripping DNSSEC =
+`indeterminate`: use `--resolvers 1.1.1.1`. Not checked: MX RRset DNSSEC,
+DANE-TA chain signatures.
+
 ## Output
 
 - **Terminal:** the default. `-q` hides progress but still prints requested reports.
