@@ -18,11 +18,13 @@ pub struct ConnectionArgs {
     #[arg(long = "connect-timeout", value_name = "SECONDS")]
     pub connect_timeout: Option<u64>,
 
-    /// Sleep between connection requests in milliseconds
+    /// Sleep between cipher-suite probe connections in milliseconds
+    /// (other scan phases are not throttled)
     #[arg(long = "sleep", value_name = "MSEC")]
     pub sleep: Option<u64>,
 
-    /// Delay between connections (e.g "200ms", "1s")
+    /// Delay between cipher-suite probe connections (e.g "200ms", "1s");
+    /// other scan phases are not throttled
     #[arg(long = "delay")]
     pub delay: Option<String>,
 

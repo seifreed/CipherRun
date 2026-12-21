@@ -28,7 +28,7 @@ pub struct HttpArgs {
     pub assume_http: bool,
 
     // ============ Operational Modes ============
-    /// IDS-friendly mode (slower, avoid triggering IDS/IPS)
+    /// IDS-friendly mode: throttle cipher-suite probes to avoid triggering IDS/IPS
     #[arg(long = "ids-friendly")]
     pub ids_friendly: bool,
 
