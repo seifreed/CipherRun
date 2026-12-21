@@ -1995,6 +1995,23 @@ mod legacy_probe_tests {
     }
 
     #[tokio::test]
+    async fn tls13_probe_detects_an_ml_dsa_only_server() {
+        let addr = crate::utils::test_support::spawn_ml_dsa_tls13_server(1);
+        let target = Target::with_ips("localhost".to_string(), addr.port(), vec![addr.ip()])
+            .expect("test target should be valid");
+        let tester = ProtocolTester::new(target)
+            .with_connect_timeout(Duration::from_secs(2))
+            .with_read_timeout(Duration::from_secs(2));
+
+        let outcome = tester
+            .test_tls13_on_ip(addr)
+            .await
+            .expect("TLS 1.3 probe should run");
+
+        assert_eq!(outcome, ProtocolProbeOutcome::Supported);
+    }
+
+    #[tokio::test]
     async fn test_tls13_transport_anomaly_is_inconclusive() {
         let _ = crate::utils::rustls_provider::install_default();
         let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))

@@ -278,6 +278,22 @@ mod tests {
     }
 
     #[test]
+    fn client_hello_offers_ml_dsa_signature_schemes() {
+        let client_hello = test_scanner()
+            .build_client_hello()
+            .expect("client hello should build");
+        let header = [0x00, 0x0d, 0x00, 0x24, 0x00, 0x22];
+        let start = client_hello
+            .windows(header.len())
+            .position(|window| window == header)
+            .expect("signature_algorithms extension")
+            + header.len();
+        let schemes = &client_hello[start..start + 0x22];
+
+        assert!(schemes.ends_with(&[0x09, 0x04, 0x09, 0x05, 0x09, 0x06]));
+    }
+
+    #[test]
     fn checked_response_data_rejects_lengths_beyond_the_buffer() {
         let error = checked_response_data(&[0], 2).expect_err("oversized read length must fail");
 

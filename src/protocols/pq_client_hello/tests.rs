@@ -809,3 +809,14 @@ fn merge_event_is_logged_with_the_verdict_and_address_count() {
     );
     assert!(output.contains("\"addresses\":2"), "{output}");
 }
+
+#[tokio::test]
+async fn ml_dsa_only_server_answers_the_baseline_hello() {
+    // A server holding only an ML-DSA certificate aborts with
+    // handshake_failure unless the hello offers an ML-DSA signature scheme.
+    let addr = crate::utils::test_support::spawn_ml_dsa_tls13_server(3);
+
+    let result = tester(addr).test().await;
+
+    assert_eq!(result.verdict, ClientHelloToleranceVerdict::Tolerant);
+}

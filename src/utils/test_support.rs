@@ -104,3 +104,70 @@ pub(crate) fn localhost_target(port: u16) -> Target {
     )
     .unwrap()
 }
+
+/// Seed-only PKCS#8 ML-DSA-65 private key (FIPS 204), small enough to inline.
+const ML_DSA_65_SEED_KEY_PEM: &[u8] = b"-----BEGIN PRIVATE KEY-----
+MDQCAQAwCwYJYIZIAWUDBAMSBCKAIE6ytap4nSJ+2eid2csmiNuPpSVNu5x5zg6k
+ECEZEo6g
+-----END PRIVATE KEY-----
+";
+
+/// A self-signed `CN=localhost` certificate with an ML-DSA-65 key and
+/// signature, plus its key, for servers that authenticate post-quantum only.
+pub(crate) fn ml_dsa_65_self_signed() -> (
+    openssl::pkey::PKey<openssl::pkey::Private>,
+    openssl::x509::X509,
+) {
+    use openssl::asn1::Asn1Time;
+    use openssl::hash::MessageDigest;
+    use openssl::x509::{X509Builder, X509NameBuilder};
+
+    let key = openssl::pkey::PKey::private_key_from_pem(ML_DSA_65_SEED_KEY_PEM)
+        .expect("ML-DSA-65 key should load (OpenSSL 3.5+)");
+    let mut name = X509NameBuilder::new().expect("name builder");
+    name.append_entry_by_text("CN", "localhost").expect("CN");
+    let name = name.build();
+    let mut builder = X509Builder::new().expect("x509 builder");
+    builder.set_version(2).expect("version");
+    builder.set_subject_name(&name).expect("subject");
+    builder.set_issuer_name(&name).expect("issuer");
+    builder.set_pubkey(&key).expect("public key");
+    builder
+        .set_not_before(&Asn1Time::days_from_now(0).expect("not before"))
+        .expect("set not before");
+    builder
+        .set_not_after(&Asn1Time::days_from_now(1).expect("not after"))
+        .expect("set not after");
+    builder
+        .sign(&key, MessageDigest::null())
+        .expect("ML-DSA signing takes no digest");
+    (key, builder.build())
+}
+
+/// Spawn a TLS 1.3-only OpenSSL server that authenticates with only the
+/// ML-DSA-65 certificate, answering `connections` handshakes.
+pub(crate) fn spawn_ml_dsa_tls13_server(connections: usize) -> std::net::SocketAddr {
+    use openssl::ssl::{SslAcceptor, SslMethod, SslVersion};
+
+    let (key, cert) = ml_dsa_65_self_signed();
+    let mut acceptor = SslAcceptor::mozilla_modern_v5(SslMethod::tls()).expect("acceptor");
+    acceptor.set_private_key(&key).expect("private key");
+    acceptor.set_certificate(&cert).expect("certificate");
+    acceptor
+        .set_min_proto_version(Some(SslVersion::TLS1_3))
+        .expect("TLS 1.3 only");
+    let acceptor = acceptor.build();
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener should bind");
+    let addr = listener.local_addr().expect("listener address");
+    std::thread::spawn(move || {
+        for stream in listener.incoming().take(connections).flatten() {
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+                .expect("read timeout");
+            // Probes may abandon the handshake after ServerHello.
+            let _ = acceptor.accept(stream);
+        }
+    });
+    addr
+}

@@ -7,6 +7,9 @@ const TLS13_SUPPORTED_GROUPS: &[u16] = &[
     0x001d, 0x0017, 0x001e, 0x0019, 0x0018, 0x0100, 0x0101, 0x0102, 0x0103, 0x0104,
 ];
 const LEGACY_SUPPORTED_GROUPS: &[u16] = &[0x001d, 0x0017, 0x0018, 0x0019];
+/// TLS 1.3 probe signature schemes. ML-DSA (mldsa44/65/87, 0x0904-0x0906)
+/// comes last so a server holding only an ML-DSA certificate still answers,
+/// while classical servers keep choosing the schemes listed first.
 pub(crate) const TLS13_SIGNATURE_ALGORITHMS: &[(u8, u8)] = &[
     (0x04, 0x03),
     (0x05, 0x03),
@@ -22,6 +25,9 @@ pub(crate) const TLS13_SIGNATURE_ALGORITHMS: &[(u8, u8)] = &[
     (0x04, 0x01),
     (0x05, 0x01),
     (0x06, 0x01),
+    (0x09, 0x04),
+    (0x09, 0x05),
+    (0x09, 0x06),
 ];
 const LEGACY_SIGNATURE_ALGORITHMS: &[(u8, u8)] = &[
     (0x04, 0x03),
@@ -131,6 +137,27 @@ mod tests {
         ] {
             assert!(BROAD_PROBE_CIPHERS.contains(&suite), "missing {suite:#06x}");
         }
+    }
+
+    #[test]
+    fn tls13_defaults_offer_ml_dsa_after_classical_schemes() {
+        let mut builder = ClientHelloBuilder::new(Protocol::TLS13);
+        builder
+            .add_tls13_defaults(None)
+            .expect("TLS 1.3 defaults should build");
+        let sigalgs = builder
+            .extensions
+            .iter()
+            .find(|extension| extension.extension_type == 0x000d)
+            .expect("signature_algorithms extension");
+
+        assert!(
+            sigalgs
+                .data
+                .ends_with(&[0x09, 0x04, 0x09, 0x05, 0x09, 0x06])
+        );
+        assert_eq!(&sigalgs.data[2..4], &[0x04, 0x03]);
+        assert!(!LEGACY_SIGNATURE_ALGORITHMS.contains(&(0x09, 0x05)));
     }
 
     #[test]

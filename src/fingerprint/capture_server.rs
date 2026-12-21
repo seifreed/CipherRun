@@ -331,8 +331,8 @@ impl ServerHelloNetworkCapture {
         // signature_algorithms
         client_hello.extend_from_slice(&[
             0x00, 0x0D, // Extension type
-            0x00, 0x14, // Extension length: 20
-            0x00, 0x12, // Algorithms length: 18
+            0x00, 0x1A, // Extension length: 26
+            0x00, 0x18, // Algorithms length: 24
             0x04, 0x03, // ecdsa_secp256r1_sha256
             0x05, 0x03, // ecdsa_secp384r1_sha384
             0x06, 0x03, // ecdsa_secp521r1_sha512
@@ -342,6 +342,9 @@ impl ServerHelloNetworkCapture {
             0x04, 0x01, // rsa_pkcs1_sha256
             0x05, 0x01, // rsa_pkcs1_sha384
             0x06, 0x01, // rsa_pkcs1_sha512
+            // ML-DSA-44/65/87 last: an ML-DSA-only TLS 1.3 server aborts
+            // without them, and a classical server never picks them.
+            0x09, 0x04, 0x09, 0x05, 0x09, 0x06,
         ]);
 
         // ec_point_formats
@@ -481,6 +484,20 @@ mod tests {
         // Should have reasonable length
         assert!(client_hello.len() > 50);
         assert!(client_hello.len() < 1024);
+    }
+
+    #[test]
+    fn capture_reaches_an_ml_dsa_only_tls13_server() {
+        let addr = crate::utils::test_support::spawn_ml_dsa_tls13_server(1);
+        let target = Target::with_ips("localhost".to_string(), addr.port(), vec![addr.ip()])
+            .expect("target should build");
+
+        let capture = ServerHelloNetworkCapture::new(target)
+            .with_timeout(Duration::from_secs(2))
+            .capture()
+            .expect("an ML-DSA-only server must answer with a ServerHello");
+
+        assert_eq!(capture.cipher_suite >> 8, 0x13);
     }
 
     #[test]
