@@ -28,7 +28,7 @@ impl<'a> ScannerFormatter<'a> {
                 continue;
             }
 
-            if self.args.scan.each_cipher {
+            if self.lists_each_cipher() {
                 self.display_each_cipher_list(summary);
             } else if self.args.scan.categories {
                 self.display_category_focus(summary);
@@ -42,6 +42,12 @@ impl<'a> ScannerFormatter<'a> {
                 self.display_cipher_ordering(summary);
             }
         }
+    }
+
+    /// `-e` and `-E` (ciphers per protocol) both ask for the accepted suites
+    /// by name, not only the strength summary every scan prints.
+    pub(super) fn lists_each_cipher(&self) -> bool {
+        self.args.scan.each_cipher || self.args.scan.cipher_per_proto
     }
 
     fn display_each_cipher_list(&self, summary: &ProtocolCipherSummary) {

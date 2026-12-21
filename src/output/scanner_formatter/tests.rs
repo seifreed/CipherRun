@@ -577,6 +577,19 @@ fn test_cipher_results_render_each_scan_focus_and_empty_states() {
 }
 
 #[test]
+fn cipher_per_proto_lists_each_cipher_like_each_cipher() {
+    assert!(!ScannerFormatter::new(&Args::default()).lists_each_cipher());
+
+    let mut each = Args::default();
+    each.scan.each_cipher = true;
+    assert!(ScannerFormatter::new(&each).lists_each_cipher());
+
+    let mut per_proto = Args::default();
+    per_proto.scan.cipher_per_proto = true;
+    assert!(ScannerFormatter::new(&per_proto).lists_each_cipher());
+}
+
+#[test]
 fn test_client_sim_summary_helper() {
     let all_ok = format_client_sim_summary(2, 2);
     let none_ok = format_client_sim_summary(0, 2);
