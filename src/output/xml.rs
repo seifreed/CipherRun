@@ -250,6 +250,9 @@ pub fn generate_xml_report(results: &ScanResults) -> Result<String> {
     if let Some(pqc) = results.pqc_readiness() {
         write_serde_section(&mut xml, "pqc_readiness", pqc)?;
     }
+    if let Some(mail) = &results.mail_security {
+        write_serde_section(&mut xml, "mail_security", mail)?;
+    }
 
     xml.push_str("</document>\n");
 

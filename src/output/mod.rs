@@ -15,6 +15,7 @@ pub mod hello_export;
 pub mod html;
 pub mod json;
 pub mod junit;
+pub(crate) mod mail_security_tables;
 pub mod multi_ip_terminal;
 mod pqc_tables;
 pub mod probe_status;

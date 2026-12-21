@@ -1,5 +1,6 @@
 // CSV Output Module
 
+use super::mail_security_tables::mail_security_tables;
 use super::pqc_tables::{ReportTable, pqc_tables};
 use crate::Result;
 use crate::scanner::ScanResults;
@@ -346,8 +347,12 @@ pub fn generate_csv(results: &ScanResults) -> Result<String> {
         output.push('\n');
     }
 
-    // Key exchange groups, PQC readiness and sibling hosts, when measured.
-    for table in pqc_tables(results) {
+    // Key exchange groups, PQC readiness and sibling hosts, when measured,
+    // then the `--mx` mail transport security tables.
+    for table in pqc_tables(results)
+        .into_iter()
+        .chain(mail_security_tables(results))
+    {
         write_report_table(&mut output, &table);
     }
 

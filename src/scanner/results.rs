@@ -183,6 +183,11 @@ pub struct ScanResults {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_discovery: Option<crate::pqc::host_discovery::HostDiscoveryReport>,
 
+    /// MTA-STS, TLS-RPT and per-MX DANE of an `--mx` domain (aggregated
+    /// MX results only)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mail_security: Option<crate::mail_security::MailSecurityReport>,
+
     // Scan metadata (multi-IP, SNI, probe status)
     #[serde(flatten)]
     pub scan_metadata: ScanMetadata,

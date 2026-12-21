@@ -168,8 +168,10 @@ impl MxTestCommand {
         &self,
         mx_tester: &crate::utils::mx::MxTester,
         results: &[(MxRecord, Result<ScanResults>)],
+        mail_security: Option<&MailSecurityReport>,
     ) -> Result<ScanExecutionReport> {
-        let aggregated_results = mx_tester.aggregate_scan_results(results)?;
+        let mut aggregated_results = mx_tester.aggregate_scan_results(results)?;
+        aggregated_results.mail_security = mail_security.cloned();
         let dependencies = self.workflow_dependencies();
         let (compliance_report, policy_result) =
             if self.args.compliance.framework.is_some() || self.args.compliance.policy.is_some() {
@@ -334,7 +336,9 @@ impl Command for MxTestCommand {
             return Ok(scan_exit);
         }
 
-        let report = self.build_execution_report(&mx_tester, &results).await?;
+        let report = self
+            .build_execution_report(&mx_tester, &results, mail_security.as_ref())
+            .await?;
         let findings_exit = self.findings_exit(report.results());
         let cli_view = report.cli_view(self.args.compliance.enforce);
         // Requested compliance/policy reports are printed even with -q.
@@ -604,11 +608,13 @@ mod tests {
             }),
         )];
 
+        let mail = crate::output::mail_security_tables::tests::mail_report();
         let report = command
-            .build_execution_report(&tester, &results)
+            .build_execution_report(&tester, &results, Some(&mail))
             .await
             .unwrap();
 
+        assert_eq!(report.results().mail_security.as_ref(), Some(&mail));
         assert_eq!(report.results().target, "example.com:25");
         assert_eq!(report.results().scan_time_ms, 17);
         assert!(report.compliance_report().is_none());
@@ -638,7 +644,7 @@ mod tests {
         )];
 
         let report = command
-            .build_execution_report(&tester, &results)
+            .build_execution_report(&tester, &results, None)
             .await
             .unwrap();
 
@@ -667,7 +673,7 @@ mod tests {
         )];
 
         let report = command
-            .build_execution_report(&tester, &results)
+            .build_execution_report(&tester, &results, None)
             .await
             .expect("valid policy should be evaluated");
 
@@ -692,7 +698,7 @@ mod tests {
         let mut args = Args::default();
         args.compliance.framework = Some("missing-framework".to_string());
         let error = match MxTestCommand::new(args)
-            .build_execution_report(&tester, &results)
+            .build_execution_report(&tester, &results, None)
             .await
         {
             Err(error) => error,
@@ -704,7 +710,7 @@ mod tests {
         let mut args = Args::default();
         args.compliance.policy = Some(temp_dir.path().join("missing-policy.yaml"));
         let error = match MxTestCommand::new(args)
-            .build_execution_report(&tester, &results)
+            .build_execution_report(&tester, &results, None)
             .await
         {
             Err(error) => error,
@@ -730,7 +736,10 @@ mod tests {
             }),
         )];
 
-        let error = match command.build_execution_report(&tester, &results).await {
+        let error = match command
+            .build_execution_report(&tester, &results, None)
+            .await
+        {
             Ok(_) => panic!("persistence without a database config path must fail"),
             Err(error) => error,
         };
@@ -771,7 +780,7 @@ mod tests {
         )];
 
         let report = command
-            .build_execution_report(&tester, &results)
+            .build_execution_report(&tester, &results, None)
             .await
             .expect("successful scan results should persist");
 
@@ -822,6 +831,53 @@ mod tests {
             .expect("JSON-only output should not produce a second export");
 
         assert!(!outcome.exported());
+    }
+
+    #[test]
+    fn aggregate_exports_carry_escaped_mail_security() {
+        use crate::output::mail_security_tables::tests::{HOSTILE, mail_results};
+        let directory = tempfile::tempdir().expect("temporary directory should be created");
+        let path = |name: &str| directory.path().join(name);
+        let mut args = Args::default();
+        args.output.csv = Some(path("mx.csv"));
+        args.output.html = Some(path("mx.html"));
+        args.output.xml = Some(path("mx.xml"));
+        let command = MxTestCommand::new(args);
+        let mut results = mail_results();
+        results.protocols = vec![crate::protocols::ProtocolTestResult {
+            protocol: crate::protocols::Protocol::TLS12,
+            supported: true,
+            inconclusive: false,
+            preferred: false,
+            ciphers_count: 0,
+            handshake_time_ms: None,
+            heartbeat_enabled: None,
+            session_resumption_caching: None,
+            session_resumption_tickets: None,
+            secure_renegotiation: None,
+        }];
+        let report = ScanExecutionReport::new(results, None, None, None);
+        assert!(
+            command
+                .export_aggregated_artifacts(&report)
+                .unwrap()
+                .exported()
+        );
+        let read = |name: &str| std::fs::read_to_string(path(name)).unwrap();
+        let (csv, html, xml) = (read("mx.csv"), read("mx.html"), read("mx.xml"));
+        assert!(csv.contains("=== DANE (TLSA _25._TCP.<MX>) ==="));
+        // Commas inside a cell are neutralized so the row keeps its columns.
+        assert!(csv.contains("<script>a;\"b\"</script>,TLSA lookup failed,N/A,N/A,N/A,servfail"));
+        assert!(html.contains("<h2>Mail Transport Security (MTA-STS / TLS-RPT)</h2>"));
+        assert!(
+            html.contains("&lt;script&gt;a,&quot;b&quot;&lt;/script&gt;")
+                && !html.contains(HOSTILE)
+        );
+        assert!(
+            xml.contains("<mail_security>")
+                && xml.contains("&lt;script&gt;")
+                && !xml.contains(HOSTILE)
+        );
     }
 
     #[test]

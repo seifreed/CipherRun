@@ -1,5 +1,6 @@
 // HTML Report Generator
 
+use super::mail_security_tables::mail_security_tables;
 use super::pqc_tables::{ReportTable, pqc_tables};
 use crate::Result;
 use crate::scanner::ScanResults;
@@ -362,7 +363,11 @@ pub fn generate_html_report(results: &ScanResults) -> Result<String> {
                 cdn.indicators.join("; ")
             },
         })),
-        "pqc_tables": pqc_tables(results).iter().map(table_json).collect::<Vec<_>>(),
+        "pqc_tables": pqc_tables(results)
+            .iter()
+            .chain(&mail_security_tables(results))
+            .map(table_json)
+            .collect::<Vec<_>>(),
         "load_balancer_info": results.load_balancer_info().map(|load_balancer| json!({
             "detected": load_balancer.detected,
             "lb_type": load_balancer.lb_type.as_deref().unwrap_or("N/A"),
