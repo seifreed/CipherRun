@@ -115,7 +115,7 @@ openssl-sys = { version = "0.9.116", default-features = false }
 foreign-types-shared = "0.1.1"
 
 # Networking
-hickory-resolver = "0.26"
+hickory-resolver = { version = "0.26", features = ["dnssec-ring"] }
 ipnetwork = { version = "0.21", features = ["serde"] }
 
 # HTTP client

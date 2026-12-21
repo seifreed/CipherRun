@@ -1541,3 +1541,13 @@ fn test_with_ips_normalizes_rooted_fqdn_hostname() {
     // the hostname must be canonicalized identically to the DNS path.
     assert_eq!(target.hostname, "example.com");
 }
+
+#[test]
+fn validating_resolver_builders_cover_system_and_fallback_configurations() {
+    build_system_validating_resolver().expect("validating system resolver should build");
+    build_validating_fallback_resolver().expect("validating fallback resolver should build");
+    if let Ok(builder) = TokioResolver::builder_tokio() {
+        build_validating_resolver_from_system_builder(builder)
+            .expect("validating resolver should build from the system configuration");
+    }
+}

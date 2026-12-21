@@ -107,7 +107,22 @@ impl CustomResolver {
         self
     }
 
-    fn build_resolver(&self) -> Result<TokioResolver> {
+    /// Build a plain (non-validating) resolver over the configured servers.
+    pub fn build_resolver(&self) -> Result<TokioResolver> {
+        self.resolver_builder()
+            .build()
+            .map_err(map_resolver_initialization_error)
+    }
+
+    /// Build a resolver over the configured servers that validates DNSSEC
+    /// from the root trust anchor and marks each answer with its proof.
+    pub fn build_validating_resolver(&self) -> Result<TokioResolver> {
+        let mut builder = self.resolver_builder();
+        builder.options_mut().validate = true;
+        builder.build().map_err(map_resolver_initialization_error)
+    }
+
+    fn resolver_builder(&self) -> hickory_resolver::ResolverBuilder<TokioRuntimeProvider> {
         let name_servers = self
             .resolvers
             .iter()
@@ -125,8 +140,6 @@ impl CustomResolver {
         let config = ResolverConfig::from_parts(None, Vec::new(), name_servers);
 
         TokioResolver::builder_with_config(config, TokioRuntimeProvider::default())
-            .build()
-            .map_err(map_resolver_initialization_error)
     }
 
     /// Resolve a hostname to IP addresses using custom resolvers

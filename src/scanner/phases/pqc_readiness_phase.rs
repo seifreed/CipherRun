@@ -4,15 +4,28 @@ use super::{ScanContext, ScanPhase};
 use crate::Result;
 use crate::application::ScanRequest;
 use crate::pqc::PqcReadinessScorer;
+use crate::pqc::dnssec::{self, DnssecAssessment, DnssecRecordSource};
+use crate::pqc::dnssec_resolver::HickoryDnssecSource;
 use crate::protocols::pq_client_hello::{PqClientHelloTester, PqClientHelloToleranceResult};
 use async_trait::async_trait;
+use std::sync::Arc;
 
 #[derive(Default)]
-pub struct PqcReadinessPhase;
+pub struct PqcReadinessPhase {
+    /// DNSSEC record source; `None` builds one from the scan's resolver configuration.
+    dnssec_source: Option<Arc<dyn DnssecRecordSource>>,
+}
 
 impl PqcReadinessPhase {
     pub fn new() -> Self {
-        Self
+        Self::default()
+    }
+
+    /// Use `source` for the DNSSEC lookups instead of the configured resolver.
+    pub fn with_dnssec_source(source: Arc<dyn DnssecRecordSource>) -> Self {
+        Self {
+            dnssec_source: Some(source),
+        }
     }
 
     /// Probe large and fragmented post-quantum ClientHellos with the scan's
@@ -31,6 +44,17 @@ impl PqcReadinessPhase {
             )
             .test()
             .await
+    }
+
+    async fn assess_dnssec(&self, context: &ScanContext) -> DnssecAssessment {
+        let hostname = context.target.hostname.as_str();
+        if let Some(source) = &self.dnssec_source {
+            return dnssec::assess(source.as_ref(), hostname).await;
+        }
+        match HickoryDnssecSource::from_resolvers(&context.args.network.resolvers) {
+            Ok(source) => dnssec::assess(&source, hostname).await,
+            Err(error) => DnssecAssessment::unavailable(hostname, error.observability_code()),
+        }
     }
 }
 
@@ -55,6 +79,7 @@ impl ScanPhase for PqcReadinessPhase {
 
         let mut assessment =
             PqcReadinessScorer::assess(groups, cert_chain, &context.results.protocols);
+        assessment.dnssec = Some(self.assess_dnssec(context).await);
         assessment.apply_client_hello_tolerance(Self::client_hello_tolerance(context).await);
         context.results.advanced_mut().pqc_readiness = Some(assessment);
         Ok(())
@@ -66,25 +91,80 @@ impl ScanPhase for PqcReadinessPhase {
 mod tests {
     use super::*;
 
+    use crate::pqc::dnssec::{DnskeyInfo, DnssecStatus, DnssecValidation, DsRecordInfo};
+
+    /// Canned unsigned zone: `example.com` is the apex and has no DNSSEC records.
+    struct UnsignedZone;
+
+    #[async_trait]
+    impl DnssecRecordSource for UnsignedZone {
+        async fn is_zone_apex(&self, name: &str) -> std::result::Result<bool, String> {
+            Ok(name == "example.com")
+        }
+
+        async fn ds_records(&self, _zone: &str) -> std::result::Result<Vec<DsRecordInfo>, String> {
+            Ok(Vec::new())
+        }
+
+        async fn dnskeys(&self, _zone: &str) -> std::result::Result<Vec<DnskeyInfo>, String> {
+            Ok(Vec::new())
+        }
+
+        async fn validate(&self, _zone: &str) -> DnssecValidation {
+            DnssecValidation::Insecure
+        }
+    }
+
+    fn offline_phase() -> PqcReadinessPhase {
+        PqcReadinessPhase::with_dnssec_source(Arc::new(UnsignedZone))
+    }
+
     #[test]
     fn test_pqc_readiness_phase_name() {
         assert_eq!(
             PqcReadinessPhase::new().name(),
             "Analyzing Post-Quantum Readiness"
         );
-        assert_eq!(PqcReadinessPhase.name(), "Analyzing Post-Quantum Readiness");
+        assert_eq!(offline_phase().name(), "Analyzing Post-Quantum Readiness");
     }
 
     #[tokio::test]
     async fn test_execute_stores_assessment_without_optional_inputs() {
         let mut context = super::super::test_scan_context(ScanRequest::default());
 
-        PqcReadinessPhase::new()
+        offline_phase()
             .execute(&mut context)
             .await
             .expect("assessment should succeed without optional inputs");
 
-        assert!(context.results.advanced.unwrap().pqc_readiness.is_some());
+        let assessment = context.results.advanced.unwrap().pqc_readiness.unwrap();
+        let dnssec = assessment.dnssec.expect("DNSSEC assessment is attached");
+        assert_eq!(dnssec.zone.as_deref(), Some("example.com"));
+        assert_eq!(dnssec.status, DnssecStatus::Unsigned);
+        assert_eq!(
+            UnsignedZone.validate("example.com").await,
+            DnssecValidation::Insecure
+        );
+    }
+
+    #[tokio::test]
+    async fn test_configured_resolver_is_used_and_bad_configuration_is_inconclusive() {
+        let target = crate::utils::network::Target::with_ips(
+            "192.0.2.10".to_string(),
+            443,
+            vec!["192.0.2.10".parse().unwrap()],
+        )
+        .unwrap();
+        let context = ScanContext::new(target, Arc::new(ScanRequest::default()), None, None);
+        let dnssec = PqcReadinessPhase::new().assess_dnssec(&context).await;
+        assert_eq!(dnssec.status, DnssecStatus::NotApplicable);
+
+        let mut request = ScanRequest::default();
+        request.network.resolvers = vec!["not-an-ip".to_string()];
+        let context = super::super::test_scan_context(request);
+        let dnssec = PqcReadinessPhase::new().assess_dnssec(&context).await;
+        assert_eq!(dnssec.status, DnssecStatus::Inconclusive);
+        assert!(dnssec.error.is_some());
     }
 
     #[tokio::test]
@@ -117,7 +197,7 @@ mod tests {
             revocation: None,
         });
 
-        PqcReadinessPhase::new()
+        offline_phase()
             .execute(&mut context)
             .await
             .expect("assessment should accept available inputs");
@@ -154,7 +234,7 @@ mod tests {
         // fails and the verdict must stay inconclusive without a score change.
         let mut context = super::super::test_scan_context(ScanRequest::default());
 
-        PqcReadinessPhase::new()
+        offline_phase()
             .execute(&mut context)
             .await
             .expect("assessment should succeed");

@@ -85,6 +85,12 @@ cipherrun pqc --ssh-host github.com [--ssh-port 22] [--json]           # live SS
   record vs split across two records. `intolerant` = PQ browsers can't connect
   (score -20); `fragmentation_intolerant` = advisory only; `inconclusive` when
   the baseline fails. Middleboxes on the scanner's path can also cause failures.
+- `dnssec`: zone apex via SOA walk, DS/DNSKEY via the configured resolver,
+  hickory chain validation (`secure`/`insecure`/`bogus`/`indeterminate`).
+  Signed zones are always quantum-vulnerable (no PQ DNSSEC algorithm exists yet);
+  alg 5/7 and SHA-1 DS are weak today; `unsigned` = no DNS authenticity.
+  DNSSEC-stripping resolver (root fails too) = `indeterminate`, try
+  `--resolvers 1.1.1.1`; DNS failure = `inconclusive`.
 
 ## STARTTLS and other transports
 

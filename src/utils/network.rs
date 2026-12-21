@@ -193,6 +193,34 @@ fn build_resolver_from_system_builder(
     map_system_resolver_build_result(builder.build())
 }
 
+/// Build a resolver from the system configuration (or the public fallback)
+/// that validates DNSSEC from the root trust anchor and marks each answer
+/// with its proof (secure, insecure, bogus or indeterminate).
+pub fn build_system_validating_resolver() -> Result<TokioResolver> {
+    build_resolver_from_system_configuration(
+        TokioResolver::builder_tokio(),
+        build_validating_resolver_from_system_builder,
+        build_validating_fallback_resolver,
+    )
+}
+
+fn build_validating_resolver_from_system_builder(
+    builder: hickory_resolver::ResolverBuilder<TokioRuntimeProvider>,
+) -> Result<TokioResolver> {
+    build_resolver_from_system_builder(with_dnssec_validation(builder))
+}
+
+fn build_validating_fallback_resolver() -> Result<TokioResolver> {
+    map_fallback_resolver_build_result(with_dnssec_validation(fallback_resolver_builder()).build())
+}
+
+fn with_dnssec_validation(
+    mut builder: hickory_resolver::ResolverBuilder<TokioRuntimeProvider>,
+) -> hickory_resolver::ResolverBuilder<TokioRuntimeProvider> {
+    builder.options_mut().validate = true;
+    builder
+}
+
 fn build_resolver_from_system_configuration<B, E>(
     system_configuration: std::result::Result<B, E>,
     build_system: impl FnOnce(B) -> Result<TokioResolver>,
@@ -222,6 +250,10 @@ fn map_fallback_resolver_build_result<E: std::fmt::Display>(
 }
 
 fn build_fallback_resolver() -> Result<TokioResolver> {
+    map_fallback_resolver_build_result(fallback_resolver_builder().build())
+}
+
+fn fallback_resolver_builder() -> hickory_resolver::ResolverBuilder<TokioRuntimeProvider> {
     let name_servers = FALLBACK_DNS_SERVERS
         .iter()
         .map(|ip| {
@@ -233,9 +265,7 @@ fn build_fallback_resolver() -> Result<TokioResolver> {
         })
         .collect();
     let config = ResolverConfig::from_parts(None, Vec::new(), name_servers);
-    map_fallback_resolver_build_result(
-        TokioResolver::builder_with_config(config, TokioRuntimeProvider::default()).build(),
-    )
+    TokioResolver::builder_with_config(config, TokioRuntimeProvider::default())
 }
 
 /// A refused private/local target is a user-input problem: say how to opt in.

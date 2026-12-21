@@ -54,6 +54,9 @@ pub struct PqcReadinessAssessment {
     /// signature if every classical key/signature were replaced by ML-DSA.
     #[serde(default)]
     pub chain_size_projection: Option<MlDsaChainProjection>,
+    /// DNSSEC posture of the scanned zone; filled by the PQC readiness phase.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dnssec: Option<super::dnssec::DnssecAssessment>,
     /// Large post-quantum ClientHello size/fragmentation tolerance; filled by
     /// the PQC readiness phase.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -215,6 +218,7 @@ impl PqcReadinessScorer {
             hndl_risk,
             recommendations,
             chain_size_projection,
+            dnssec: None,
             client_hello_tolerance: None,
         }
     }

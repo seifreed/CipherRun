@@ -126,6 +126,24 @@ only (ServerHello, EncryptedExtensions, Finished and record/packet overhead are
 not counted) and it does not model certificate compression or SCT/OCSP
 extensions.
 
+The same section also reports the DNSSEC posture of the scanned hostname's zone
+(`pqc_readiness.dnssec` in JSON). CipherRun walks up from the hostname with SOA
+queries to the zone apex, reads DS (from the parent) and DNSKEY through the
+configured resolver (`--resolvers`, otherwise the system resolver), and has
+hickory validate the chain of trust from the root trust anchor. It reports
+`signed`, `unsigned`, `dnskey_without_ds`, `ds_without_dnskey`, `inconclusive`
+(lookups failed) or `not_applicable` (IP target); the validation verdict
+(`secure`/`insecure`/`bogus`/`indeterminate`); the DNSSEC algorithms (RFC 8624
+numbers) with key sizes and key roles; and findings. Every standardised DNSSEC
+algorithm (RSA, ECDSA, EdDSA) is quantum-vulnerable and no post-quantum DNSSEC
+algorithm is standardised yet, so a signed zone is reported as quantum-vulnerable
+with no migration target; SHA-1 algorithms (5, 7) and SHA-1 DS digests are
+flagged as weak today; an unsigned zone is flagged for having no origin
+authentication at all. A resolver that strips DNSSEC signatures (common on home
+routers and hotspots) is detected by also validating the root zone; the verdict
+is then `indeterminate`, not `bogus` (use `--resolvers 1.1.1.1` to validate).
+The DNSSEC result does not change the PQC score.
+
 The same section also tests large post-quantum ClientHello tolerance, as
 almond.org does. Three raw handshakes are sent on fresh connections: a
 classical TLS 1.3 baseline (X25519 key share), an 1800-byte ClientHello with

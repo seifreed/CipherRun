@@ -5,6 +5,8 @@
 // and PQC algorithm benchmarking.
 
 pub mod chain_size;
+pub mod dnssec;
+pub mod dnssec_resolver;
 pub mod host_discovery;
 pub mod readiness;
 #[cfg(feature = "pqc")]

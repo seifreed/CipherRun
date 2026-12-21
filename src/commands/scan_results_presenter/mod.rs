@@ -239,6 +239,7 @@ mod tests {
                     quantum_vulnerable_only: true,
                     hndl_risk: true,
                     recommendations: Vec::new(),
+                    dnssec: None,
                     chain_size_projection: None,
                     client_hello_tolerance: None,
                 }),
