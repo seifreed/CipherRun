@@ -14,6 +14,7 @@ pub(crate) mod cipher_tables;
 pub mod csv;
 pub mod hello_export;
 pub mod html;
+pub(crate) mod http_tables;
 pub mod json;
 pub mod junit;
 pub(crate) mod mail_security_tables;

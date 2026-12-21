@@ -1375,7 +1375,8 @@ detection and, when measured (`--show-groups`,
 `--pq-readiness`, `--full`), `<key_exchange_groups>` and `<pqc_readiness>`
 sections whose element names and values mirror the JSON fields (unknown values
 are omitted). The HTML and CSV reports carry the same data as tables when it
-was measured: a Cipher Suites table (protocol, IANA and OpenSSL name, hex
+was measured (HTML also shows the HTTP security headers with the HSTS policy
+and the client simulations, which CSV already listed): a Cipher Suites table (protocol, IANA and OpenSSL name, hex
 code, key exchange, authentication, encryption, bits, strength, forward
 secrecy, AEAD) with a Cipher Order table (accepted suites, whether the server
 enforces its order, preferred cipher), a Key Exchange Groups table (group, type, post-quantum,

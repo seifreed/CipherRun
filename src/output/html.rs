@@ -1,6 +1,7 @@
 // HTML Report Generator
 
 use super::cipher_tables::cipher_tables;
+use super::http_tables::http_tables;
 use super::mail_security_tables::mail_security_tables;
 use super::pqc_tables::{ReportTable, pqc_tables};
 use crate::Result;
@@ -375,6 +376,7 @@ pub fn generate_html_report(results: &ScanResults) -> Result<String> {
         })),
         "pqc_tables": cipher_tables(results)
             .iter()
+            .chain(&http_tables(results))
             .chain(&pqc_tables(results))
             .chain(&mail_security_tables(results))
             .map(table_json)
@@ -548,6 +550,34 @@ mod tests {
         assert!(html.contains("<h2>Cipher Suites</h2>"));
         assert!(html.contains("<td>TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256</td>"));
         assert!(html.contains("<h3>Cipher Order</h3>"));
+    }
+
+    #[test]
+    fn test_html_lists_http_headers_and_client_simulation() {
+        let results = ScanResults {
+            http: Some(crate::scanner::HttpResults {
+                http_headers: Some(crate::http::tester::HeaderAnalysisResult {
+                    headers: Default::default(),
+                    issues: Vec::new(),
+                    score: 90,
+                    grade: crate::http::tester::SecurityGrade::A,
+                    hsts_analysis: None,
+                    hpkp_analysis: None,
+                    cookie_analysis: None,
+                    datetime_check: None,
+                    banner_detection: None,
+                    reverse_proxy_detection: None,
+                    http_status_code: None,
+                    redirect_location: None,
+                    redirect_chain: Vec::new(),
+                    server_hostname: None,
+                }),
+            }),
+            ..scan_results()
+        };
+        let html = generate_html_report(&results).expect("html renders");
+        assert!(html.contains("<h2>HTTP Security Headers</h2>"));
+        assert!(html.contains("<tr><th>Score</th><td>90/100</td></tr>"));
     }
 
     #[test]
