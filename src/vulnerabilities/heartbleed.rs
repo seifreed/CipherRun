@@ -186,13 +186,21 @@ impl<'a> HeartbleedTester<'a> {
             }
         }
 
-        // Send malicious heartbeat request
-        self.send_malicious_heartbeat(&mut stream).await
+        // Send the malicious heartbeat in a record of the negotiated version
+        // (ServerHello.server_version); a TLS 1.0-only server answers a TLS 1.1
+        // or 1.2 ClientHello with a TLS 1.0 ServerHello.
+        let negotiated_version = u16::from_be_bytes([response[9], response[10]]);
+        self.send_malicious_heartbeat(&mut stream, negotiated_version)
+            .await
     }
 
     /// Send malicious heartbeat request and check for memory leak
-    async fn send_malicious_heartbeat(&self, stream: &mut TcpStream) -> Result<HeartbleedResult> {
-        let heartbeat = heartbeat_probe::malicious_request()?;
+    async fn send_malicious_heartbeat(
+        &self,
+        stream: &mut TcpStream,
+        record_version: u16,
+    ) -> Result<HeartbleedResult> {
+        let heartbeat = heartbeat_probe::malicious_request(record_version)?;
         stream.write_all(&heartbeat).await?;
         let result = match read_io::complete_tls_record(
             stream,
@@ -800,7 +808,10 @@ mod tests {
         let target = localhost_target(port);
         let tester = HeartbleedTester::new(&target);
         let mut stream = connect_to_target(&target).await;
-        let result = tester.send_malicious_heartbeat(&mut stream).await.unwrap();
+        let result = tester
+            .send_malicious_heartbeat(&mut stream, 0x0303)
+            .await
+            .unwrap();
         assert!(result.vulnerable);
         assert!(result.bytes_received > 16); // Above the threshold for vulnerability detection
     }
@@ -812,7 +823,10 @@ mod tests {
         let tester = HeartbleedTester::new(&target);
         let mut stream = connect_to_target(&target).await;
 
-        let result = tester.send_malicious_heartbeat(&mut stream).await.unwrap();
+        let result = tester
+            .send_malicious_heartbeat(&mut stream, 0x0303)
+            .await
+            .unwrap();
 
         assert!(result.vulnerable, "{result:?}");
         assert_eq!(result.bytes_received, 5 + 256);
@@ -828,9 +842,41 @@ mod tests {
         let target = localhost_target(port);
         let tester = HeartbleedTester::new(&target);
         let mut stream = connect_to_target(&target).await;
-        let result = tester.send_malicious_heartbeat(&mut stream).await.unwrap();
+        let result = tester
+            .send_malicious_heartbeat(&mut stream, 0x0303)
+            .await
+            .unwrap();
         assert!(!result.vulnerable);
         assert!(!result.tested);
+    }
+
+    #[tokio::test]
+    async fn test_heartbeat_record_uses_the_negotiated_tls10_version() {
+        // A TLS 1.0-only server answers the TLS 1.2 ClientHello with a TLS 1.0
+        // ServerHello and, like OpenSSL, rejects records of any other version.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buffer = [0u8; 4096];
+            let _ = socket.read(&mut buffer).await;
+            let mut hello = server_hello_with_heartbeat();
+            hello[10] = 0x01;
+            socket.write_all(&hello).await.unwrap();
+            let read = socket.read(&mut buffer).await.unwrap();
+            let response = if read >= 3 && buffer[1..3] == [0x03, 0x01] {
+                heartbeat_response(256)
+            } else {
+                vec![0x15, 0x03, 0x01, 0x00, 0x02, 0x02, 0x46]
+            };
+            socket.write_all(&response).await.unwrap();
+        });
+        let target = localhost_target(port);
+        let tester = short_timeout_tester(&target, false);
+
+        let result = tester.test_protocol(Protocol::TLS12).await.unwrap();
+
+        assert!(result.vulnerable, "{result:?}");
     }
 
     #[tokio::test]
@@ -862,7 +908,10 @@ mod tests {
         let tester = HeartbleedTester::new(&target);
         let mut stream = connect_to_target(&target).await;
 
-        let result = tester.send_malicious_heartbeat(&mut stream).await.unwrap();
+        let result = tester
+            .send_malicious_heartbeat(&mut stream, 0x0303)
+            .await
+            .unwrap();
         server.await.unwrap();
 
         assert!(!result.tested, "{result:?}");
