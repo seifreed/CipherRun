@@ -188,6 +188,25 @@ pub fn generate_xml_report(results: &ScanResults) -> Result<String> {
         xml.push_str("  <rating>\n");
         xml.push_str(&format!("    <grade>{}</grade>\n", rating.grade));
         xml.push_str(&format!("    <score>{}</score>\n", rating.score));
+        xml.push_str(&format!(
+            "    <certificate_score>{}</certificate_score>\n    <protocol_score>{}</protocol_score>\n    <key_exchange_score>{}</key_exchange_score>\n    <cipher_strength_score>{}</cipher_strength_score>\n",
+            rating.certificate_score,
+            rating.protocol_score,
+            rating.key_exchange_score,
+            rating.cipher_strength_score
+        ));
+        // The warnings carry the reason for a capped or failed grade (for
+        // example "Only RC4 cipher suites supported - grade F").
+        if !rating.warnings.is_empty() {
+            xml.push_str("    <warnings>\n");
+            for warning in &rating.warnings {
+                xml.push_str(&format!(
+                    "      <warning>{}</warning>\n",
+                    escape_xml(warning)
+                ));
+            }
+            xml.push_str("    </warnings>\n");
+        }
         xml.push_str("  </rating>\n");
     }
 
@@ -901,6 +920,48 @@ mod tests {
         assert!(xml.contains("<rating>"));
         assert!(xml.contains("<grade>A</grade>"));
         assert!(xml.contains("<score>90</score>"));
+    }
+
+    #[test]
+    fn test_xml_rating_carries_component_scores_and_warnings() {
+        let results = ScanResults {
+            rating: Some(RatingResults {
+                ssl_rating: Some(RatingResult {
+                    grade: Grade::F,
+                    score: 19,
+                    certificate_score: 95,
+                    protocol_score: 92,
+                    key_exchange_score: 80,
+                    cipher_strength_score: 75,
+                    warnings: vec!["Only RC4 cipher suites supported - grade F <x>".to_string()],
+                }),
+            }),
+            ..Default::default()
+        };
+
+        let xml = generate_xml_report(&results).expect("xml renders");
+        assert!(xml.contains("<certificate_score>95</certificate_score>"));
+        assert!(xml.contains("<protocol_score>92</protocol_score>"));
+        assert!(xml.contains("<key_exchange_score>80</key_exchange_score>"));
+        assert!(xml.contains("<cipher_strength_score>75</cipher_strength_score>"));
+        assert!(xml.contains(
+            "<warnings>\n      <warning>Only RC4 cipher suites supported - grade F &lt;x&gt;</warning>\n    </warnings>"
+        ));
+
+        // No warnings: no empty <warnings> element.
+        let mut clean = results.clone();
+        clean
+            .rating
+            .as_mut()
+            .and_then(|rating| rating.ssl_rating.as_mut())
+            .expect("rating")
+            .warnings
+            .clear();
+        assert!(
+            !generate_xml_report(&clean)
+                .expect("xml renders")
+                .contains("<warnings>")
+        );
     }
 
     #[test]

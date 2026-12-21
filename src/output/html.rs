@@ -70,6 +70,14 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
                 <div class="summary-card"><h3>Key Exchange</h3><div class="value">{{rating.key_exchange_score}}/100</div></div>
                 <div class="summary-card"><h3>Cipher Strength</h3><div class="value">{{rating.cipher_strength_score}}/100</div></div>
             </div>
+            {{#if rating.warnings}}
+            <h3>Rating Warnings</h3>
+            <ul>
+            {{#each rating.warnings}}
+                <li class="status-warn">{{this}}</li>
+            {{/each}}
+            </ul>
+            {{/if}}
         </section>
         {{/if}}
 
@@ -249,6 +257,7 @@ pub fn generate_html_report(results: &ScanResults) -> Result<String> {
                 "protocol_score": r.protocol_score,
                 "key_exchange_score": r.key_exchange_score,
                 "cipher_strength_score": r.cipher_strength_score,
+                "warnings": r.warnings,
             })
         }),
         "protocols": results.protocols.iter().map(|p| json!({
@@ -500,6 +509,33 @@ mod tests {
                 warnings: Vec::new(),
             }),
         }
+    }
+
+    #[test]
+    fn test_html_rating_lists_escaped_warnings() {
+        let mut rating = rating_results(Grade::F, 19);
+        rating.ssl_rating.as_mut().expect("rating").warnings =
+            vec!["Only RC4 cipher suites supported - grade F <b>".to_string()];
+        let results = ScanResults {
+            rating: Some(rating),
+            ..scan_results()
+        };
+
+        let html = generate_html_report(&results).expect("html renders");
+        assert!(html.contains("<h3>Rating Warnings</h3>"));
+        assert!(html.contains(
+            "<li class=\"status-warn\">Only RC4 cipher suites supported - grade F &lt;b&gt;</li>"
+        ));
+
+        let clean = ScanResults {
+            rating: Some(rating_results(Grade::A, 90)),
+            ..scan_results()
+        };
+        assert!(
+            !generate_html_report(&clean)
+                .expect("html renders")
+                .contains("Rating Warnings")
+        );
     }
 
     #[test]

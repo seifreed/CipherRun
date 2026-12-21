@@ -42,6 +42,15 @@ fn csv_cell(value: &str) -> String {
     csv_safe(&neutralized)
 }
 
+/// Join a list with "; ", or "None" when it is empty.
+fn joined_or_none(values: &[String]) -> String {
+    if values.is_empty() {
+        "None".to_string()
+    } else {
+        values.join("; ")
+    }
+}
+
 fn optional_u64_cell(value: Option<u64>) -> String {
     value
         .map(|number| number.to_string())
@@ -334,15 +343,16 @@ pub fn generate_csv(results: &ScanResults) -> Result<String> {
     // Rating (if available)
     if let Some(rating) = results.ssl_rating() {
         output.push_str("=== SSL LABS RATING ===\n");
-        output.push_str("Grade,Overall Score,Certificate Score,Protocol Score,Key Exchange Score,Cipher Strength Score\n");
+        output.push_str("Grade,Overall Score,Certificate Score,Protocol Score,Key Exchange Score,Cipher Strength Score,Warnings\n");
         output.push_str(&format!(
-            "{},{},{},{},{},{}\n",
+            "{},{},{},{},{},{},{}\n",
             rating.grade,
             rating.score,
             rating.certificate_score,
             rating.protocol_score,
             rating.key_exchange_score,
-            rating.cipher_strength_score
+            rating.cipher_strength_score,
+            csv_cell(&joined_or_none(&rating.warnings))
         ));
         output.push('\n');
     }
@@ -974,6 +984,43 @@ mod tests {
         assert!(!csv.contains("=== COOKIE DETAILS ==="));
         assert!(csv.contains("SSL LABS RATING"));
         assert!(csv.contains("CLIENT COMPATIBILITY"));
+    }
+
+    #[test]
+    fn test_csv_rating_row_carries_warnings() {
+        let mut results = ScanResults {
+            rating: Some(RatingResults {
+                ssl_rating: Some(RatingResult {
+                    grade: crate::rating::Grade::F,
+                    score: 19,
+                    certificate_score: 95,
+                    protocol_score: 92,
+                    key_exchange_score: 80,
+                    cipher_strength_score: 75,
+                    warnings: vec![
+                        "Only RC4 cipher suites supported - grade F".to_string(),
+                        "Critical vulnerability: Heartbleed, confirmed".to_string(),
+                    ],
+                }),
+            }),
+            ..Default::default()
+        };
+
+        let csv = generate_csv(&results).expect("csv renders");
+        assert!(csv.contains(
+            "Grade,Overall Score,Certificate Score,Protocol Score,Key Exchange Score,Cipher Strength Score,Warnings\n\
+             F,19,95,92,80,75,Only RC4 cipher suites supported - grade F; Critical vulnerability: Heartbleed; confirmed\n"
+        ));
+
+        results
+            .rating
+            .as_mut()
+            .and_then(|rating| rating.ssl_rating.as_mut())
+            .expect("rating")
+            .warnings
+            .clear();
+        let csv = generate_csv(&results).expect("csv renders");
+        assert!(csv.contains("F,19,95,92,80,75,None\n"));
     }
 
     #[test]

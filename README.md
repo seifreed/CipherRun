@@ -1343,8 +1343,10 @@ fixed workload; its throughput and latency do not establish a production SLO.
 Terminal, JSON, CSV, HTML, XML, SARIF 2.1.0, JUnit XML
 ```
 
-The XML report carries protocols, vulnerabilities, certificate, rating,
-CDN/load-balancer detection and, when measured (`--show-groups`,
+The XML report carries protocols, vulnerabilities, certificate, rating
+(grade, score, component scores and the warnings that explain a capped or
+failed grade, which the CSV and HTML reports also list), CDN/load-balancer
+detection and, when measured (`--show-groups`,
 `--pq-readiness`, `--full`), `<key_exchange_groups>` and `<pqc_readiness>`
 sections whose element names and values mirror the JSON fields (unknown values
 are omitted). The HTML and CSV reports carry the same data as tables when it
