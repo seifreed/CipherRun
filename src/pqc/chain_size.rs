@@ -479,13 +479,22 @@ impl MlDsaChainProjection {
         if crossed.is_empty() {
             return out;
         }
-        out.push(format!(
-            "ML-DSA chain projection: certificate chain + CertificateVerify would grow from {} B to {} B (+{:.0}%), exceeding the {}.",
-            self.current_auth_bytes,
-            self.projected_auth_bytes,
-            self.auth_increase_percent,
-            crossed.join(" and the ")
-        ));
+        if self.projected_auth_bytes == self.current_auth_bytes {
+            // Every certificate already carries a post-quantum key: nothing grows.
+            out.push(format!(
+                "Post-quantum authentication size: certificate chain + CertificateVerify already take {} B, exceeding the {}.",
+                self.current_auth_bytes,
+                crossed.join(" and the ")
+            ));
+        } else {
+            out.push(format!(
+                "ML-DSA chain projection: certificate chain + CertificateVerify would grow from {} B to {} B (+{:.0}%), exceeding the {}.",
+                self.current_auth_bytes,
+                self.projected_auth_bytes,
+                self.auth_increase_percent,
+                crossed.join(" and the ")
+            ));
+        }
         if chain.certificates.len() > 1 && chain.is_complete() {
             let root = self
                 .certificates
@@ -1020,6 +1029,28 @@ mod tests {
         assert!(p.leaf_already_pqc);
         assert_eq!(p.current_certificate_verify_signature_bytes, None);
         assert_eq!(p.projected_certificate_verify_signature_bytes, 3309);
+    }
+
+    #[test]
+    fn fully_post_quantum_chain_is_not_described_as_growing() {
+        let leaf_key = ec(Nid::X9_62_PRIME256V1);
+        let ca_key = ec(Nid::X9_62_PRIME256V1);
+        let mut chain = two_cert_chain(&leaf_key, &ca_key);
+        for cert in &mut chain.certificates {
+            cert.public_key_algorithm = ML_DSA_65_OID.to_string();
+        }
+        let p = MlDsaChainProjection::from_chain(&chain).unwrap();
+        assert_eq!(p.projected_auth_bytes, p.current_auth_bytes);
+        let recs = p.recommendations(&chain);
+        assert!(
+            recs[0].starts_with("Post-quantum authentication size:"),
+            "{recs:?}"
+        );
+        assert!(
+            recs[0].contains("QUIC anti-amplification limit"),
+            "{recs:?}"
+        );
+        assert!(!recs.iter().any(|r| r.contains("would grow")), "{recs:?}");
     }
 
     #[test]
