@@ -95,6 +95,25 @@ pub struct HeaderAnalyzer {
     sni_hostname: Option<String>,
 }
 
+/// Host for the header request URL: the `--sni-name` override when set, so it is
+/// sent as both SNI and `Host`. A proxy CONNECTs to the URL host and reqwest cannot
+/// split SNI from it, so behind `--proxy` the override is dropped rather than
+/// routing the request to the wrong host.
+fn request_host<'a>(behind_proxy: bool, sni: Option<&'a str>, target_host: &'a str) -> &'a str {
+    match (behind_proxy, sni) {
+        (false, Some(sni)) => sni,
+        (true, Some(_)) => {
+            tracing::warn!(
+                event = "http_headers.sni_override_ignored",
+                reason = "proxy",
+                "--sni-name is not applied to the HTTP header request behind --proxy"
+            );
+            target_host
+        }
+        (_, None) => target_host,
+    }
+}
+
 impl HeaderAnalyzer {
     /// Create new header analyzer
     pub fn new(target: Target) -> Self {
@@ -222,20 +241,11 @@ impl HeaderAnalyzer {
     /// Fetch HTTP headers from target
     async fn fetch_headers(&self) -> Result<ResponseMetadata> {
         let proxy = network_runtime::current_proxy();
-        // ponytail: a proxy CONNECTs to the URL host and reqwest cannot split SNI from it,
-        // so behind --proxy the override is dropped rather than routed to the wrong host.
-        let request_host = match (&proxy, self.sni_hostname.as_deref()) {
-            (None, Some(sni)) => sni,
-            (Some(_), Some(_)) => {
-                tracing::warn!(
-                    event = "http_headers.sni_override_ignored",
-                    reason = "proxy",
-                    "--sni-name is not applied to the HTTP header request behind --proxy"
-                );
-                &self.target.hostname
-            }
-            _ => &self.target.hostname,
-        };
+        let request_host = request_host(
+            proxy.is_some(),
+            self.sni_hostname.as_deref(),
+            &self.target.hostname,
+        );
         let url = request_url(request_host, self.target.port);
 
         let mut client_builder = reqwest::Client::builder()
@@ -785,6 +795,14 @@ mod tests {
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
         }
+    }
+
+    #[test]
+    fn test_request_host_prefers_the_sni_override_unless_proxied() {
+        assert_eq!(request_host(false, Some("sni"), "target"), "sni");
+        assert_eq!(request_host(true, Some("sni"), "target"), "target");
+        assert_eq!(request_host(false, None, "target"), "target");
+        assert_eq!(request_host(true, None, "target"), "target");
     }
 
     #[tokio::test]

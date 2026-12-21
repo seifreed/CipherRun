@@ -1072,6 +1072,14 @@ mod tests {
         };
         assert_eq!(validation.kind(), "validation_failure");
         assert_eq!(scan.kind(), "scan_failure");
+        assert_eq!(
+            AlertType::CertificateChange { changes: vec![] }.kind(),
+            "certificate_change"
+        );
+        assert_eq!(
+            AlertType::ExpiryWarning { days_remaining: 1 }.kind(),
+            "expiry_warning"
+        );
     }
 
     #[derive(Clone)]
