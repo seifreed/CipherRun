@@ -42,6 +42,29 @@ struct GroupSpec {
     quantum_vulnerable: bool,
 }
 
+/// IANA code point of the pre-standard X25519Kyber768Draft00 hybrid.
+const KYBER_DRAFT: u16 = 0x6399;
+
+/// Support for `group` from a raw ClientHello that offered only that group:
+/// the server choosing it means supported; choosing anything else or
+/// refusing the handshake means not supported; no answer is inconclusive.
+fn raw_group_outcome(
+    hello: &crate::protocols::pq_client_hello::HelloProbeResult,
+    group: u16,
+) -> GroupProbeOutcome {
+    use crate::protocols::pq_client_hello::HelloProbeOutcome as Outcome;
+    let chosen = group_name(group).map(str::to_string);
+    match hello.outcome {
+        Outcome::ServerHello | Outcome::HelloRetryRequest if hello.selected_group == chosen => {
+            GroupProbeOutcome::Supported
+        }
+        Outcome::ServerHello | Outcome::HelloRetryRequest | Outcome::Alert => {
+            GroupProbeOutcome::NotSupported
+        }
+        _ => GroupProbeOutcome::Inconclusive,
+    }
+}
+
 /// IANA code point of the X25519MLKEM768 hybrid group (draft-ietf-tls-ecdhe-mlkem).
 pub(crate) const X25519_MLKEM768: u16 = 0x11EC;
 
@@ -169,7 +192,7 @@ const GROUP_SPECS: &[GroupSpec] = &[
     GroupSpec {
         name: "X25519Kyber768Draft00",
         openssl_name: "X25519Kyber768Draft00",
-        iana_value: 0x6399,
+        iana_value: KYBER_DRAFT,
         group_type: GroupType::PostQuantum,
         bits: 768,
         quantum_vulnerable: false,
@@ -360,6 +383,27 @@ impl GroupTester {
         self
     }
 
+    /// OpenSSL 3.5 cannot offer the pre-standard X25519Kyber768Draft00, so it
+    /// is probed with a raw ClientHello offering only that group. Its share is
+    /// X25519 (any 32 bytes) followed by a Kyber-768 public key, which has the
+    /// same encoding as an ML-KEM-768 encapsulation key.
+    // ponytail: first address only, like the other raw PQ probes.
+    async fn probe_kyber_draft(&self) -> GroupProbeOutcome {
+        use rand::Rng;
+        let mut share = vec![0u8; 32];
+        rand::rng().fill_bytes(&mut share);
+        share.extend_from_slice(&mlkem768_encapsulation_key());
+        let tester =
+            crate::protocols::pq_client_hello::PqClientHelloTester::new(self.target.clone())
+                .with_sni(self.sni_hostname.clone())
+                .with_starttls(self.starttls, self.starttls_hostname.clone())
+                .with_starttls_server_mode(self.starttls_server_mode);
+        let probe = tester
+            .probe_group_preference(&[KYBER_DRAFT], &[(KYBER_DRAFT, share)])
+            .await;
+        raw_group_outcome(&probe.hello, KYBER_DRAFT)
+    }
+
     pub async fn enumerate_groups(&self) -> Result<GroupEnumerationResult> {
         let mut groups = Vec::with_capacity(GROUP_SPECS.len());
         let mut saw_supported = false;
@@ -368,7 +412,10 @@ impl GroupTester {
         let mut unprobeable = Vec::new();
 
         for spec in GROUP_SPECS {
-            let outcome = self.probe_group(spec.openssl_name).await;
+            let mut outcome = self.probe_group(spec.openssl_name).await;
+            if outcome == GroupProbeOutcome::Unprobeable && spec.iana_value == KYBER_DRAFT {
+                outcome = self.probe_kyber_draft().await;
+            }
             match outcome {
                 GroupProbeOutcome::Supported => saw_supported = true,
                 GroupProbeOutcome::NotSupported => saw_not_supported = true,
@@ -1033,6 +1080,47 @@ mod tests {
 
         assert!(result.measured);
         assert!(result.details.contains("Supported key exchange groups"));
+    }
+
+    #[test]
+    fn raw_group_outcome_classifies_the_server_choice() {
+        use crate::protocols::pq_client_hello::{
+            HelloProbeKind, HelloProbeOutcome as O, HelloProbeResult,
+        };
+        let hello = |outcome, group: Option<&str>| HelloProbeResult {
+            kind: HelloProbeKind::GroupPreference,
+            outcome,
+            client_hello_bytes: 0,
+            records: 1,
+            alert: None,
+            selected_group: group.map(str::to_string),
+            detail: None,
+        };
+        let draft = Some("X25519Kyber768Draft00");
+        assert_eq!(
+            raw_group_outcome(&hello(O::ServerHello, draft), KYBER_DRAFT),
+            GroupProbeOutcome::Supported
+        );
+        assert_eq!(
+            raw_group_outcome(&hello(O::HelloRetryRequest, draft), KYBER_DRAFT),
+            GroupProbeOutcome::Supported
+        );
+        assert_eq!(
+            raw_group_outcome(&hello(O::ServerHello, Some("x25519")), KYBER_DRAFT),
+            GroupProbeOutcome::NotSupported
+        );
+        assert_eq!(
+            raw_group_outcome(&hello(O::ServerHello, None), KYBER_DRAFT),
+            GroupProbeOutcome::NotSupported
+        );
+        assert_eq!(
+            raw_group_outcome(&hello(O::Alert, None), KYBER_DRAFT),
+            GroupProbeOutcome::NotSupported
+        );
+        assert_eq!(
+            raw_group_outcome(&hello(O::Timeout, None), KYBER_DRAFT),
+            GroupProbeOutcome::Inconclusive
+        );
     }
 
     #[tokio::test]

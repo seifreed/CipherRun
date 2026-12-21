@@ -9,6 +9,11 @@ use crate::protocols::pq_client_hello::{
 use crate::protocols::{Protocol, ProtocolTestResult};
 use serde::{Deserialize, Serialize};
 
+const KYBER_DRAFT: &str = "X25519Kyber768Draft00";
+const DEPLOY_MLKEM_RECOMMENDATION: &str =
+    "Deploy X25519MLKEM768 as a preferred key share in TLS 1.3 (IANA 0x11EC).";
+const KYBER_DRAFT_RECOMMENDATION: &str = "Disable X25519Kyber768Draft00 (0x6399): it is the pre-standard Kyber hybrid that browsers removed in 2024-2025; X25519MLKEM768 replaces it.";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PqcLevel {
     None,
@@ -144,6 +149,13 @@ impl PqcReadinessScorer {
             for grp in &pq_supported {
                 pq_safe_groups.push(grp.name.clone());
             }
+            let draft_supported = pq_supported.iter().any(|grp| grp.name == KYBER_DRAFT);
+            if draft_supported {
+                recommendations.push(KYBER_DRAFT_RECOMMENDATION.to_string());
+            }
+            if draft_supported && pq_supported.len() == 1 {
+                recommendations.push(DEPLOY_MLKEM_RECOMMENDATION.to_string());
+            }
 
             if !pq_supported.is_empty() {
                 score = score.saturating_add(30);
@@ -154,10 +166,7 @@ impl PqcReadinessScorer {
                     score = score.saturating_add(20);
                 }
             } else {
-                recommendations.push(
-                    "Deploy X25519MLKEM768 as a preferred key share in TLS 1.3 (IANA 0x11EC)."
-                        .to_string(),
-                );
+                recommendations.push(DEPLOY_MLKEM_RECOMMENDATION.to_string());
             }
         } else {
             recommendations.push(
@@ -603,6 +612,42 @@ mod tests {
                 .filter(|r| intolerance(r))
                 .count(),
             1
+        );
+    }
+
+    #[test]
+    fn kyber_draft_is_flagged_as_deprecated() {
+        let both = groups(vec![
+            kx_group("X25519Kyber768Draft00", false, true),
+            kx_group("X25519MLKEM768", false, true),
+        ]);
+        let assessment = PqcReadinessScorer::assess(Some(&both), None, &[]);
+        assert!(
+            assessment
+                .recommendations
+                .iter()
+                .any(|r| r == KYBER_DRAFT_RECOMMENDATION)
+        );
+        assert!(
+            !assessment
+                .recommendations
+                .iter()
+                .any(|r| r == DEPLOY_MLKEM_RECOMMENDATION)
+        );
+
+        let draft_only = groups(vec![kx_group("X25519Kyber768Draft00", false, true)]);
+        let assessment = PqcReadinessScorer::assess(Some(&draft_only), None, &[]);
+        assert!(
+            assessment
+                .recommendations
+                .iter()
+                .any(|r| r == KYBER_DRAFT_RECOMMENDATION)
+        );
+        assert!(
+            assessment
+                .recommendations
+                .iter()
+                .any(|r| r == DEPLOY_MLKEM_RECOMMENDATION)
         );
     }
 

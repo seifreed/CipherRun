@@ -110,6 +110,12 @@ the Axum/Tower/utoipa dependencies are omitted.
 The standalone PQC configuration scanners and roadmap are enabled by the
 `pqc` feature; readiness scoring remains part of the core scan-result contract.
 
+Key exchange groups (`--show-groups`) are probed one at a time with OpenSSL.
+The pre-standard X25519Kyber768Draft00 (0x6399), which OpenSSL 3.5 cannot
+offer, is probed with a raw ClientHello offering only that group (first
+address only); when it is accepted, PQC readiness recommends disabling it in
+favour of X25519MLKEM768.
+
 The PQC readiness section (`--pq-readiness`, also in `--full`) includes an
 ML-DSA certificate-chain size projection computed offline from the chain the
 server sent: every classical key and signature is replaced by ML-DSA (FIPS 204)

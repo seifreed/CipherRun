@@ -81,7 +81,8 @@ cipherrun pqc --ssh-host github.com [--ssh-port 22] [--json]           # live SS
   SOCKS instead of bypassing it; `--quic` (UDP) never uses a proxy.
 
 - Groups probed: X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024, pure
-  ML-KEM, and the retired X25519Kyber768Draft00.
+  ML-KEM, and the retired X25519Kyber768Draft00 (raw ClientHello, first IP
+  only, since OpenSSL 3.5 cannot offer it; accepted => "disable it" advice).
 - The PQC assessment reports a score, a level (None/Partial/Hybrid/Full),
   `pq_safe_groups`, the HNDL ("harvest now, decrypt later") risk and recommendations.
 - "Partial" plus an HNDL warning means a PQ hybrid group is offered but classical
