@@ -47,6 +47,7 @@ Reference tools: `openssl s_client` 3.5 / 1.0.2, `sslscan` 2.2.4, the lab's own 
 | a353575c | DNS failures (`nonexistent.invalid`) and malformed targets (`"bad host:443"`, `example.com:99999`) exited 1 with no reason; the reason is now shown on stderr. |
 | c8e2f6b2 | `--monitor` ignored `--allow-private`/`--allow-cidr`, so private hosts could not be monitored. |
 | b4bdd250 | BREACH probes ignored `--user-agent`, `--reqheader` and `--basicauth`. |
+| 8555e1fe | BREACH probes ignored `--sni-name`: they sent the target hostname (or no SNI for an IP target) as SNI and `Host`. |
 
 ## Matrix: target selection and input
 
