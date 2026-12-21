@@ -666,7 +666,26 @@ cipherrun --rdp rdp.example.com:3389
 
 # Every MX host of a domain on port 25 (SMTP STARTTLS unless -t selects another mode)
 cipherrun --mx example.com
+
+# Post-quantum readiness of mail delivery: one row per MX host
+cipherrun --mx example.com --pq-readiness --show-groups
 ```
+
+With `--pq-readiness`, `--show-groups` or `--full`, `--mx` adds a "Mail
+Transport PQC" table: per MX host (in priority order) whether a hybrid
+post-quantum key exchange group (X25519MLKEM768, SecP256r1MLKEM768,
+SecP384r1MLKEM1024) is accepted over SMTP STARTTLS, the accepted PQ groups,
+and whether TLS 1.3 is accepted. The `--json` MX report always carries the
+same data as `pqc_summary` (`status`, `hybrid_kex`, `pq_groups`, `tls13`,
+`tls_versions`, `pqc_level`, `pqc_score`); unknowns are `null`. A host that
+refuses or times out the TCP connection is reported `unreachable`, and when no
+MX host completes a handshake the table says so, because outbound port 25 is
+blocked on many ISP and cloud networks: such a run says nothing about the
+mail servers. Groups are probed one at a time, so the table lists what each
+server accepts, not which group a given sending MTA ends up negotiating. Mail
+transport checks only run with `--mx`; a plain domain scan never connects to
+port 25. CSV/HTML/XML exports of an `--mx` scan carry the groups and PQC
+readiness of the weakest MX host.
 
 A STARTTLS mode only selects the transport: the default baseline (ciphers,
 certificate, rating, client simulation, TLS intolerance probes, ...) still runs

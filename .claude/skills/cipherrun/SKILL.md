@@ -88,6 +88,13 @@ cipherrun --nntp / --sieve / --lmtp ...
 A STARTTLS mode only selects the transport; the same baseline runs over the
 upgraded connection.
 
+`cipherrun --mx example.com --pq-readiness --show-groups` adds a "Mail
+Transport PQC" table (and `pqc_summary` in the `--json` MX report): per MX
+host, hybrid PQ kex yes/no, accepted PQ groups, TLS 1.3 yes/no. `unreachable`
+= no TCP to port 25 (often blocked by ISPs/clouds) — not a server verdict.
+Groups are probed one at a time: accepted, not negotiated-by-a-given-MTA.
+Plain domain scans never touch port 25.
+
 ## Output
 
 - **Terminal:** the default. `-q` hides progress but still prints requested reports.
