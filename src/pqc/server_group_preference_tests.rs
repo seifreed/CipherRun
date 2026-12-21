@@ -242,6 +242,19 @@ fn merge_keeps_the_least_post_quantum_verdict_in_any_order() {
     let flattened = ServerGroupPreference::merge(&[nested, follows.clone()]).unwrap();
     assert_eq!(flattened, forward);
 
+    // TLS 1.2 (not applicable) beats follows-client.
+    let tls12 = at(
+        "192.0.2.12:443",
+        GroupNegotiationResult {
+            detail: Some("TLS 1.2 RSA key transport: no ephemeral key exchange group".to_string()),
+            ..probe(HelloProbeOutcome::ServerHello, None, None)
+        },
+        Some(true),
+    );
+    assert_eq!(tls12.verdict, V::NotApplicable);
+    let with_tls12 = ServerGroupPreference::merge(&[follows.clone(), tls12]).unwrap();
+    assert_eq!(with_tls12.verdict, V::NotApplicable);
+
     let mut fleet = assessment(&[HYBRID]);
     fleet.record_server_group_preference(forward);
     assert!(

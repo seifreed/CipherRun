@@ -405,13 +405,17 @@ impl GroupTester {
     }
 
     pub async fn enumerate_groups(&self) -> Result<GroupEnumerationResult> {
-        let mut groups = Vec::with_capacity(GROUP_SPECS.len());
+        self.enumerate_specs(GROUP_SPECS).await
+    }
+
+    async fn enumerate_specs(&self, specs: &[GroupSpec]) -> Result<GroupEnumerationResult> {
+        let mut groups = Vec::with_capacity(specs.len());
         let mut saw_supported = false;
         let mut saw_not_supported = false;
         let mut saw_inconclusive = false;
         let mut unprobeable = Vec::new();
 
-        for spec in GROUP_SPECS {
+        for spec in specs {
             let mut outcome = self.probe_group(spec.openssl_name).await;
             if outcome == GroupProbeOutcome::Unprobeable && spec.iana_value == KYBER_DRAFT {
                 outcome = self.probe_kyber_draft().await;
@@ -908,6 +912,40 @@ mod tests {
         let contains = |needle: &[u8]| client_hello.windows(needle.len()).any(|w| w == needle);
         assert!(contains(b"vhost.example.net"));
         assert!(!contains(b"xmpp.example.org"));
+    }
+
+    #[tokio::test]
+    async fn enumeration_lists_groups_the_local_library_cannot_offer() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("loopback listener should bind");
+        let address = listener
+            .local_addr()
+            .expect("listener address should exist");
+        let target = Target::with_ips(
+            "example.com".to_string(),
+            address.port(),
+            vec![address.ip()],
+        )
+        .expect("loopback target should be valid");
+        let server = tokio::spawn(async move {
+            let (_stream, _) = listener.accept().await.expect("probe should connect");
+        });
+        let spec = GroupSpec {
+            name: "NotAGroup",
+            openssl_name: "not-a-valid-openssl-group",
+            iana_value: 0xfefe,
+            group_type: GroupType::EllipticCurve,
+            bits: 0,
+            quantum_vulnerable: true,
+        };
+        let result = GroupTester::new(target)
+            .enumerate_specs(std::slice::from_ref(&spec))
+            .await
+            .expect("enumeration should return its outcomes");
+        server.await.expect("loopback server should finish");
+        assert!(!result.measured);
+        assert!(!result.groups[0].supported);
     }
 
     #[tokio::test]

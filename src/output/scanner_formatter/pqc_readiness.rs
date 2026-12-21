@@ -249,6 +249,11 @@ mod tests {
             ServerGroupPreference::classify(probe("192.0.2.3:443", "x25519", false), Some(false));
         let unknown =
             ServerGroupPreference::classify(probe("192.0.2.4:443", "x25519", false), None);
+        assert!(
+            server_group_preference_line(&unknown).contains("    Inconclusive: "),
+            "{}",
+            server_group_preference_line(&unknown)
+        );
         let merged = ServerGroupPreference::merge(&[insists, follows, classical, unknown]).unwrap();
         let line = server_group_preference_line(&merged);
         assert!(
