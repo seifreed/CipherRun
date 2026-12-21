@@ -67,7 +67,9 @@ cipherrun pqc --ssh-host github.com [--ssh-port 22] [--json]           # live SS
   decides what is negotiated.
 - It probes every resolved address (max 4 at once, IPv4 then IPv6); the
   summary is the worst address, JSON `addresses[]` has each one,
-  `addresses_differ` flags disagreement, `failed_addresses > 0` also exits 1.
+  `addresses_differ` flags disagreement, `failed_addresses > 0` also exits 1;
+  a family that is wholly unreachable (no route/timeout, not refused) while
+  the other answers is listed as `family_unreachable` and not counted.
 - `--proxy socks5://[user:pass@]host[:1080]` works for this probe only (local
   DNS, every address via the proxy); `socks5h://` lets the proxy resolve the
   name (one address, `-4`/`-6` refused). TLS scans reject SOCKS proxies.

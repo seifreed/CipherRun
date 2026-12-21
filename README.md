@@ -768,10 +768,18 @@ fields and the HNDL exposure describe the worst address (`high` beats
 JSON (and an `Addresses probed` block in the terminal when there is more than
 one) gives each address's banner, software, kex list, PQ hybrids, preferred
 kex and exposure, or its error. `addresses_differ` is `true` when answering
-addresses disagree on banner, kex or host-key lists, and `failed_addresses`
-counts addresses that could not be probed: if any failed, the run exits 1
-even when every answering address is `mitigated`, since the others are
-unknown. The probe fails only when no address answers.
+addresses disagree on SSH version, software version, kex or host-key lists
+(banner comments, which often name the node, are ignored), and
+`failed_addresses` counts addresses that could not be probed: if any failed,
+the run exits 1 even when every answering address is `mitigated`, since the
+others are unknown. Like the TLS scan, an address family none of whose
+addresses can be reached while the other family answers (typically IPv6 from
+an IPv4-only host: no route, timeout) is skipped, except that a refused
+connection counts as reached, so an SSH service missing on one family is
+still a failure. A skipped family's addresses are listed with
+`family_unreachable: true`, are not counted in `failed_addresses`, a note
+names the family, and a `pqc.ssh_kex_probe.address_family_unreachable`
+warning is logged. The probe fails only when no address answers.
 
 `--proxy` can be an HTTP CONNECT proxy (`host:port`, `http://...`) or, for
 this probe only, a SOCKS5 proxy (RFC 1928, no authentication or RFC 1929
