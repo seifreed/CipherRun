@@ -292,6 +292,7 @@ fn chain_projection_tables(projection: &MlDsaChainProjection) -> Vec<ReportTable
                 "Subject",
                 "Current Key",
                 "Projected Key",
+                "Projected Signature",
                 "Current Bytes",
                 "Projected Bytes",
             ],
@@ -303,6 +304,9 @@ fn chain_projection_tables(projection: &MlDsaChainProjection) -> Vec<ReportTable
                         cert.subject.clone(),
                         cert.current_key.clone(),
                         cert.projected_key.name().to_string(),
+                        // The issuer's ML-DSA level signs this certificate,
+                        // and that signature dominates its projected size.
+                        cert.projected_signature.name().to_string(),
                         cert.current_der_bytes.to_string(),
                         cert.projected_der_bytes.to_string(),
                     ]
@@ -810,7 +814,10 @@ pub(crate) mod tests {
             Some("2500 B -> 13500 B (+440.0%)")
         );
         assert_eq!(field(chain, "Leaf Already PQC"), Some("No"));
-        assert_eq!(tables[5].rows[0][2], "ML-DSA-44");
+        assert_eq!(
+            tables[5].rows[0][1..],
+            ["ECDSA P-256", "ML-DSA-44", "ML-DSA-65", "1200", "5600"]
+        );
         assert_eq!(
             tables[6].rows[0],
             vec![
