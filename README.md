@@ -1101,13 +1101,6 @@ fixed workload; its throughput and latency do not establish a production SLO.
 Terminal, JSON, CSV, HTML, XML, SARIF 2.1.0, JUnit XML
 ```
 
-Exit codes are stable for automation: `0` success, `1` operational/partial-scan
-failure, `2` confirmed finding at the `--fail-on` threshold, and `3` failed
-policy or mapped compliance checks. `4` reports drift from `diff` or a baseline.
-
----
-
-## Architecture
 The XML report carries protocols, vulnerabilities, certificate, rating,
 CDN/load-balancer detection and, when measured (`--show-groups`,
 `--pq-readiness`, `--full`), `<key_exchange_groups>` and `<pqc_readiness>`
@@ -1115,6 +1108,13 @@ sections whose element names and values mirror the JSON fields (unknown values
 are omitted). The CSV and HTML reports do not include key-exchange groups or
 PQC readiness.
 
+Exit codes are stable for automation: `0` success, `1` operational/partial-scan
+failure, `2` confirmed finding at the `--fail-on` threshold, and `3` failed
+policy or mapped compliance checks. `4` reports drift from `diff` or a baseline.
+
+---
+
+## Architecture
 
 - **Scanner Engine**: Async Tokio-based probes
 - **Protocols**: SSLv2 → TLS 1.3
