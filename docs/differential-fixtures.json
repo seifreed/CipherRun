@@ -156,11 +156,11 @@
     },
     {
       "name": "robot-tls",
-      "positive": "Synthetic RSA handshake returns stable distinct alert codes per invalid vector",
+      "positive": "Synthetic RSA handshake decrypts the ClientKeyExchange and returns a distinct alert per PKCS#1 failure",
       "negative": "Synthetic RSA handshake returns one alert code for every invalid vector",
       "expected": "CR-TLS-ROBOT-001=confirmed_vulnerable",
       "false_positive_notes": "The fixture validates alert-code oracle classification only; it is not a vulnerable RSA TLS implementation.",
-      "false_negative_notes": "The responder does not perform RSA decryption or model timing behavior.",
+      "false_negative_notes": "The responder decrypts with raw RSA but does not complete the handshake or model timing behavior.",
       "safety": "active-synthetic-wire"
     },
     {

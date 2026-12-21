@@ -247,12 +247,14 @@ PY
         ;;
     robot|robot-patched)
         openssl x509 -in "$workdir/cert.pem" -outform DER -out "$workdir/cert.der"
-        exec python3 - "$workdir/cert.der" "${profile}" <<'PY'
+        exec python3 - "$workdir/cert.der" "$workdir/key.pem" "${profile}" <<'PY'
 import socket
+import subprocess
 import sys
 
 cert = open(sys.argv[1], "rb").read()
-vulnerable = sys.argv[2] == "robot"
+key = sys.argv[2]
+vulnerable = sys.argv[3] == "robot"
 
 def handshake(kind, body=b""):
     return bytes([kind]) + len(body).to_bytes(3, "big") + body
@@ -266,17 +268,39 @@ def server_messages():
     cert_body = (3 + len(cert)).to_bytes(3, "big") + len(cert).to_bytes(3, "big") + cert
     return handshake_record((handshake(0x02, hello_body), handshake(0x0b, cert_body), handshake(0x0e)))
 
+def read_record(connection):
+    data = b""
+    while len(data) < 5 or len(data) < 5 + int.from_bytes(data[3:5], "big"):
+        chunk = connection.recv(16384)
+        if not chunk:
+            break
+        data += chunk
+    return data
+
+def decrypt(ciphertext):
+    # Raw RSA decryption: the fixture inspects the PKCS#1 block like a TLS
+    # server before it derives the premaster secret.
+    result = subprocess.run(
+        ["openssl", "pkeyutl", "-decrypt", "-inkey", key, "-pkeyopt", "rsa_padding_mode:none"],
+        input=ciphertext, capture_output=True, check=False,
+    )
+    return result.stdout
+
 def alert_code(client_data):
+    # A patched server answers every ClientKeyExchange identically.
     if not vulnerable:
-        return 0x46
-    payload = client_data[12:]
-    if payload and payload[0] == 0xff:
-        return 0x47
-    if payload[:2] == b"\x00\x01":
-        return 0x48
-    if payload and payload[0] == 0xaa:
-        return 0x49
-    return 0x46
+        return 0x28
+    ciphertext = client_data[11:11 + int.from_bytes(client_data[9:11], "big")]
+    block = decrypt(ciphertext)
+    # A Bleichenbacher oracle: the alert reveals how far PKCS#1 checks got.
+    if block[:2] != b"\x00\x02":
+        return 0x33
+    if 0 not in block[2:]:
+        return 0x32
+    separator = block.index(0, 2)
+    if separator < 10 or len(block) - separator - 1 != 48:
+        return 0x2f
+    return 0x14
 
 with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
     server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -287,11 +311,10 @@ with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
         with connection:
             connection.settimeout(4)
             try:
-                connection.recv(16384)
+                read_record(connection)
                 connection.sendall(server_messages())
-                client_data = connection.recv(16384)
-                code = alert_code(client_data)
-                connection.sendall(bytes.fromhex(f"150303000202{code:02x}"))
+                code = alert_code(read_record(connection))
+                connection.sendall(bytes.fromhex(f"150301000202{code:02x}"))
             except (OSError, TimeoutError):
                 pass
 PY
