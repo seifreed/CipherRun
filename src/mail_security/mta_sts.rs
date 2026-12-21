@@ -270,7 +270,8 @@ pub fn parse_policy(body: &str) -> (MtaStsPolicy, Vec<String>) {
     (policy, errors)
 }
 
-fn normalize(name: &str) -> String {
+/// Lowercase without the root dot: `Example.COM.` -> `example.com`.
+pub(crate) fn normalize(name: &str) -> String {
     name.trim().trim_end_matches('.').to_ascii_lowercase()
 }
 

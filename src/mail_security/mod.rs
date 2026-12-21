@@ -62,6 +62,9 @@ pub async fn assess(
     allow_private: bool,
 ) -> MailSecurityReport {
     let started = Instant::now();
+    // A root dot or upper case in `--mx` would end up in the policy URL and
+    // its Host header (`mta-sts.Example.com.`), which servers redirect.
+    let domain = &mta_sts::normalize(domain);
     let mx_hosts: Vec<(String, Option<bool>)> = results
         .iter()
         .map(|(record, result)| (record.hostname.clone(), certificate_valid(result)))
@@ -209,6 +212,29 @@ mod tests {
         let json = serde_json::to_value(&report).unwrap();
         assert_eq!(json["mta_sts"]["status"], "valid");
         assert_eq!(json["dane"][0]["records"][0]["usage_name"], "DANE-EE");
+    }
+
+    #[tokio::test]
+    async fn the_domain_is_normalized_before_building_names_and_the_policy_url() {
+        let mut zone = FakeZone::default();
+        zone.txt("_mta-sts.example.test", &["v=STSv1; id=1"]);
+        zone.a("mta-sts.example.test", "93.184.215.14");
+        let (port, server) = serve_fake_dns(zone).await;
+        let resolver = crate::mail_security::test_dns::resolver_for_port(port);
+        let dns = HickoryMailDns::new(resolver.clone(), resolver);
+        let fetcher = mta_sts::tests::FakeFetcher::new(Ok(FetchedPolicy {
+            body: "version: STSv1\nmode: none\nmax_age: 86400\n".into(),
+            content_type: Some("text/plain".into()),
+        }));
+        let report = assess(&dns, &fetcher, "Example.TEST.", &[], false).await;
+        server.abort();
+        assert_eq!(report.domain, "example.test");
+        assert_eq!(
+            report.mta_sts.policy_url,
+            "https://mta-sts.example.test/.well-known/mta-sts.txt"
+        );
+        assert_eq!(report.mta_sts.status, MtaStsStatus::Valid);
+        assert_eq!(fetcher.calls.lock().unwrap()[0].0, "mta-sts.example.test");
     }
 
     #[tokio::test]
