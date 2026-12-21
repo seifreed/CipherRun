@@ -361,6 +361,20 @@ fn address_policy_honours_private_rules_and_address_family() {
     s.network.ipv6_only = false;
     s.network.ipv4_only = true;
     assert_eq!(s.pick_address(&[ip("2606:4700::7")]), None);
+    // A public IPv6-only name under -4 is unresolved, not private/reserved.
+    assert!(matches!(
+        s.resolution(&[ip("2606:4700::7")]),
+        Resolution::Unresolved
+    ));
+    assert!(matches!(s.resolution(&[]), Resolution::Unresolved));
+    assert!(matches!(
+        s.resolution(&[ip("10.0.0.1"), ip("2606:4700::7")]),
+        Resolution::Blocked
+    ));
+    assert!(matches!(
+        s.resolution(&[ip("9.9.9.9")]),
+        Resolution::Usable(_)
+    ));
     s.network.ipv4_only = false;
     assert_eq!(s.pick_address(&[ip("10.0.0.1")]), None);
     s.network.allow_private = true;

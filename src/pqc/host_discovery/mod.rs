@@ -227,12 +227,27 @@ impl DiscoverySettings {
         let mut allowed: Vec<IpAddr> = ips
             .iter()
             .copied()
-            .filter(|ip| !(self.network.ipv4_only && ip.is_ipv6()))
-            .filter(|ip| !(self.network.ipv6_only && ip.is_ipv4()))
+            .filter(|ip| self.in_family(*ip))
             .filter(|ip| self.network.validate_resolved_ips(&[*ip]).is_ok())
             .collect();
         allowed.sort_by_key(|ip| ip.is_ipv6());
         allowed.first().copied()
+    }
+
+    /// Whether `ip` belongs to the address family `-4`/`-6` selects.
+    fn in_family(&self, ip: IpAddr) -> bool {
+        !(self.network.ipv4_only && ip.is_ipv6()) && !(self.network.ipv6_only && ip.is_ipv4())
+    }
+
+    /// A name with no address in the selected family is unresolved for this
+    /// scan; only one whose addresses are all refused by the address policy
+    /// counts as private/reserved.
+    fn resolution(&self, ips: &[IpAddr]) -> Resolution {
+        if !ips.iter().any(|ip| self.in_family(*ip)) {
+            return Resolution::Unresolved;
+        }
+        self.pick_address(ips)
+            .map_or(Resolution::Blocked, Resolution::Usable)
     }
 }
 
@@ -301,10 +316,7 @@ pub async fn discover(
     let resolutions: Vec<_> = stream::iter(prioritized.into_iter().take(budget))
         .map(|(name, found_in)| async move {
             let resolution = match services.resolver.resolve(&name).await {
-                Ok(ips) if ips.is_empty() => Resolution::Unresolved,
-                Ok(ips) => settings
-                    .pick_address(&ips)
-                    .map_or(Resolution::Blocked, Resolution::Usable),
+                Ok(ips) => settings.resolution(&ips),
                 Err(_) => Resolution::Unresolved,
             };
             (name, found_in, resolution)
