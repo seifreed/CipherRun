@@ -99,14 +99,12 @@ pub struct HeaderAnalyzer {
 /// sent as both SNI and `Host`. A proxy CONNECTs to the URL host and reqwest cannot
 /// split SNI from it, so behind `--proxy` the override is dropped rather than
 /// routing the request to the wrong host.
+const SNI_IGNORED_EVENT: &str = "http.headers.sni_ignored";
+const SNI_IGNORED: &str = "--sni-name is not applied to the HTTP header request behind --proxy";
+
 fn request_host<'a>(behind_proxy: bool, sni: Option<&'a str>, target_host: &'a str) -> &'a str {
     if behind_proxy && sni.is_some() {
-        tracing::warn!(
-            event_name = "http.headers.sni_ignored",
-            reason = "proxy",
-            outcome = "target_host_used",
-            "--sni-name is not applied to the HTTP header request behind --proxy"
-        );
+        tracing::warn!(event_name = SNI_IGNORED_EVENT, "{SNI_IGNORED}");
         return target_host;
     }
     sni.unwrap_or(target_host)
