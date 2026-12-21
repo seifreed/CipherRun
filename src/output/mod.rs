@@ -10,6 +10,7 @@ pub enum OutputFormat {
     Log,
 }
 
+pub(crate) mod cipher_tables;
 pub mod csv;
 pub mod hello_export;
 pub mod html;

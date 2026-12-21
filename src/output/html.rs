@@ -1,5 +1,6 @@
 // HTML Report Generator
 
+use super::cipher_tables::cipher_tables;
 use super::mail_security_tables::mail_security_tables;
 use super::pqc_tables::{ReportTable, pqc_tables};
 use crate::Result;
@@ -372,8 +373,9 @@ pub fn generate_html_report(results: &ScanResults) -> Result<String> {
                 cdn.indicators.join("; ")
             },
         })),
-        "pqc_tables": pqc_tables(results)
+        "pqc_tables": cipher_tables(results)
             .iter()
+            .chain(&pqc_tables(results))
             .chain(&mail_security_tables(results))
             .map(table_json)
             .collect::<Vec<_>>(),
@@ -509,6 +511,43 @@ mod tests {
                 warnings: Vec::new(),
             }),
         }
+    }
+
+    fn cipher_results() -> ScanResults {
+        let cipher = crate::ciphers::CipherSuite {
+            hexcode: "c02f".to_string(),
+            openssl_name: "ECDHE-RSA-AES128-GCM-SHA256".to_string(),
+            iana_name: "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256".to_string(),
+            protocol: "TLSv1.2".to_string(),
+            key_exchange: "ECDH".to_string(),
+            authentication: "RSA".to_string(),
+            encryption: "AESGCM(128)".to_string(),
+            mac: "AEAD".to_string(),
+            bits: 128,
+            export: false,
+        };
+        let mut results = ScanResults::default();
+        results.ciphers.insert(
+            crate::protocols::Protocol::TLS12,
+            crate::ciphers::tester::ProtocolCipherSummary {
+                protocol: crate::protocols::Protocol::TLS12,
+                supported_ciphers: vec![cipher.clone()],
+                server_ordered: true,
+                server_preference: Vec::new(),
+                preferred_cipher: Some(cipher),
+                counts: crate::ciphers::tester::CipherCounts::default(),
+                avg_handshake_time_ms: None,
+            },
+        );
+        results
+    }
+
+    #[test]
+    fn test_html_lists_accepted_cipher_suites() {
+        let html = generate_html_report(&cipher_results()).expect("html renders");
+        assert!(html.contains("<h2>Cipher Suites</h2>"));
+        assert!(html.contains("<td>TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256</td>"));
+        assert!(html.contains("<h3>Cipher Order</h3>"));
     }
 
     #[test]

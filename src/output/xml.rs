@@ -22,6 +22,12 @@ pub fn generate_xml_report(results: &ScanResults) -> Result<String> {
     // Protocols
     write_protocols_block(&mut xml, &results.protocols);
 
+    // Accepted cipher suites per protocol, with the same field names as the
+    // JSON `ciphers` object (protocols come out in sorted key order).
+    if !results.ciphers.is_empty() {
+        write_serde_section(&mut xml, "ciphers", &results.ciphers)?;
+    }
+
     // Vulnerabilities
     write_vulnerabilities_block(&mut xml, &results.vulnerabilities);
 
@@ -962,6 +968,47 @@ mod tests {
                 .expect("xml renders")
                 .contains("<warnings>")
         );
+    }
+
+    fn cipher_results() -> ScanResults {
+        let cipher = crate::ciphers::CipherSuite {
+            hexcode: "c02f".to_string(),
+            openssl_name: "ECDHE-RSA-AES128-GCM-SHA256".to_string(),
+            iana_name: "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256".to_string(),
+            protocol: "TLSv1.2".to_string(),
+            key_exchange: "ECDH".to_string(),
+            authentication: "RSA".to_string(),
+            encryption: "AESGCM(128)".to_string(),
+            mac: "AEAD".to_string(),
+            bits: 128,
+            export: false,
+        };
+        let mut results = ScanResults::default();
+        results.ciphers.insert(
+            crate::protocols::Protocol::TLS12,
+            crate::ciphers::tester::ProtocolCipherSummary {
+                protocol: crate::protocols::Protocol::TLS12,
+                supported_ciphers: vec![cipher.clone()],
+                server_ordered: true,
+                server_preference: Vec::new(),
+                preferred_cipher: Some(cipher),
+                counts: crate::ciphers::tester::CipherCounts::default(),
+                avg_handshake_time_ms: None,
+            },
+        );
+        results
+    }
+
+    #[test]
+    fn test_xml_lists_accepted_cipher_suites() {
+        let xml = generate_xml_report(&cipher_results()).expect("xml renders");
+        assert!(xml.contains("  <ciphers>\n    <TLS12>\n"));
+        assert!(xml.contains("<iana_name>TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256</iana_name>"));
+        assert!(xml.contains("<server_ordered>true</server_ordered>"));
+        assert!(xml.contains("<preferred_cipher>"));
+
+        let empty = generate_xml_report(&ScanResults::default()).expect("xml renders");
+        assert!(!empty.contains("<ciphers>"));
     }
 
     #[test]

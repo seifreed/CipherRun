@@ -1,5 +1,6 @@
 // CSV Output Module
 
+use super::cipher_tables::cipher_tables;
 use super::mail_security_tables::mail_security_tables;
 use super::pqc_tables::{ReportTable, pqc_tables};
 use crate::Result;
@@ -93,6 +94,11 @@ pub fn generate_csv(results: &ScanResults) -> Result<String> {
         ));
     }
     output.push('\n');
+
+    // Accepted cipher suites per protocol and the server's cipher order.
+    for table in cipher_tables(results) {
+        write_report_table(&mut output, &table);
+    }
 
     // Certificate (if available). Mirrors the certificate data the terminal,
     // JSON, and XML formats expose so --csv is not missing the central TLS
@@ -984,6 +990,53 @@ mod tests {
         assert!(!csv.contains("=== COOKIE DETAILS ==="));
         assert!(csv.contains("SSL LABS RATING"));
         assert!(csv.contains("CLIENT COMPATIBILITY"));
+    }
+
+    fn cipher_results() -> ScanResults {
+        let cipher = crate::ciphers::CipherSuite {
+            hexcode: "c02f".to_string(),
+            openssl_name: "ECDHE-RSA-AES128-GCM-SHA256".to_string(),
+            iana_name: "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256".to_string(),
+            protocol: "TLSv1.2".to_string(),
+            key_exchange: "ECDH".to_string(),
+            authentication: "RSA".to_string(),
+            encryption: "AESGCM(128)".to_string(),
+            mac: "AEAD".to_string(),
+            bits: 128,
+            export: false,
+        };
+        let mut results = ScanResults::default();
+        results.ciphers.insert(
+            crate::protocols::Protocol::TLS12,
+            crate::ciphers::tester::ProtocolCipherSummary {
+                protocol: crate::protocols::Protocol::TLS12,
+                supported_ciphers: vec![cipher.clone()],
+                server_ordered: true,
+                server_preference: Vec::new(),
+                preferred_cipher: Some(cipher),
+                counts: crate::ciphers::tester::CipherCounts::default(),
+                avg_handshake_time_ms: None,
+            },
+        );
+        results
+    }
+
+    #[test]
+    fn test_csv_lists_accepted_cipher_suites() {
+        let csv = generate_csv(&cipher_results()).expect("csv renders");
+        assert!(csv.contains(
+            "=== CIPHER SUITES ===\nProtocol,Cipher Suite (IANA),OpenSSL Name,Hex Code,Key Exchange,Authentication,Encryption,Bits,Strength,Forward Secrecy,AEAD\n\
+             TLS 1.2,TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,ECDHE-RSA-AES128-GCM-SHA256,0xc02f,ECDH,RSA,AESGCM(128),128,MEDIUM,Yes,Yes\n"
+        ));
+        assert!(csv.contains(
+            "=== CIPHER ORDER ===\nProtocol,Accepted Suites,Server Enforces Order,Preferred Cipher\n\
+             TLS 1.2,1,Yes,TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256\n"
+        ));
+        assert!(
+            !generate_csv(&ScanResults::default())
+                .expect("csv renders")
+                .contains("CIPHER SUITES")
+        );
     }
 
     #[test]
