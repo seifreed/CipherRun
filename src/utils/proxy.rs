@@ -296,8 +296,11 @@ pub async fn connect_via_proxy(
 
     stream.write_all(connect_request.as_bytes()).await?;
 
-    // Read proxy response
-    let mut reader = BufReader::new(stream);
+    // Read proxy response one byte at a time: `into_inner` below discards
+    // whatever a larger buffer had read past the blank line, and a server that
+    // speaks first (SMTP/IMAP/FTP banner) can arrive in the same segment as
+    // the `200` response.
+    let mut reader = BufReader::with_capacity(1, stream);
     let mut status_line = String::new();
 
     timeout(
@@ -1403,5 +1406,42 @@ mod tests {
             seen.await.unwrap().destination,
             format!("localhost:{target_port}")
         );
+    }
+
+    /// A server that speaks first (SMTP/IMAP/FTP banners, SSH) can have its
+    /// greeting arrive in the same segment as the proxy's `200` response; those
+    /// bytes belong to the tunnel and must not be swallowed by the header reader.
+    #[tokio::test]
+    async fn connect_via_proxy_keeps_tunnel_bytes_sent_with_the_connect_response() {
+        use tokio::io::AsyncReadExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                let mut chunk = [0_u8; 512];
+                let read = socket.read(&mut chunk).await.unwrap();
+                assert_ne!(read, 0, "client closed before finishing CONNECT");
+                request.extend_from_slice(&chunk[..read]);
+            }
+            socket
+                .write_all(b"HTTP/1.1 200 Connection established\r\nVia: test\r\n\r\n220 mail ESMTP ready\r\n")
+                .await
+                .unwrap();
+            socket
+        });
+        let proxy = ProxyConfig::parse(&format!("127.0.0.1:{port}")).unwrap();
+        let mut stream = connect_via_proxy(&proxy, "192.0.2.1", 25, Duration::from_secs(5))
+            .await
+            .expect("CONNECT tunnel should open");
+        let mut banner = [0u8; 22];
+        tokio::time::timeout(Duration::from_secs(5), stream.read_exact(&mut banner))
+            .await
+            .expect("the banner sent with the CONNECT response must reach the caller")
+            .unwrap();
+        assert_eq!(&banner, b"220 mail ESMTP ready\r\n");
+        drop(server.await.unwrap());
     }
 }
