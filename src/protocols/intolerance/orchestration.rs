@@ -97,9 +97,12 @@ impl IntoleranceTester {
     }
 
     async fn test_sni_alerts(&self) -> Result<IntoleranceProbe> {
+        let baseline_hello = self.build_extended_client_hello()?;
+        let baseline = self.send_and_read_alert(&baseline_hello).await;
         let invalid_sni_hello = self.build_invalid_sni_client_hello()?;
 
         Ok(classify_sni_alert(
+            baseline,
             self.send_and_read_alert(&invalid_sni_hello).await,
         ))
     }
@@ -145,11 +148,19 @@ fn apply_probe_result(
     }
 }
 
-fn classify_sni_alert(result: Result<Option<u8>>) -> IntoleranceProbe {
-    match result {
-        Ok(Some(alert_code)) if alert_code != ALERT_UNRECOGNIZED_NAME => IntoleranceProbe::Detected,
-        Ok(_) => IntoleranceProbe::NotDetected,
-        Err(_) => IntoleranceProbe::Inconclusive,
+/// An alert is attributed to the unknown SNI name only when the identical
+/// hello carrying the target's own name was accepted; a server that refuses
+/// the probe hello either way says nothing about its SNI handling.
+fn classify_sni_alert(
+    baseline: Result<Option<u8>>,
+    invalid_sni: Result<Option<u8>>,
+) -> IntoleranceProbe {
+    match (baseline, invalid_sni) {
+        (Ok(None), Ok(Some(alert_code))) if alert_code != ALERT_UNRECOGNIZED_NAME => {
+            IntoleranceProbe::Detected
+        }
+        (Ok(None), Ok(_)) => IntoleranceProbe::NotDetected,
+        _ => IntoleranceProbe::Inconclusive,
     }
 }
 
@@ -258,13 +269,94 @@ mod tests {
     #[test]
     fn sni_alert_outcomes_are_classified() {
         let failed = || Err(crate::TlsError::Other("alert read failed".into()));
-        assert_eq!(classify_sni_alert(Ok(Some(42))), IntoleranceProbe::Detected);
         assert_eq!(
-            classify_sni_alert(Ok(Some(ALERT_UNRECOGNIZED_NAME))),
+            classify_sni_alert(Ok(None), Ok(Some(42))),
+            IntoleranceProbe::Detected
+        );
+        assert_eq!(
+            classify_sni_alert(Ok(None), Ok(Some(ALERT_UNRECOGNIZED_NAME))),
             IntoleranceProbe::NotDetected
         );
-        assert_eq!(classify_sni_alert(Ok(None)), IntoleranceProbe::NotDetected);
-        assert_eq!(classify_sni_alert(failed()), IntoleranceProbe::Inconclusive);
+        assert_eq!(
+            classify_sni_alert(Ok(None), Ok(None)),
+            IntoleranceProbe::NotDetected
+        );
+        assert_eq!(
+            classify_sni_alert(Ok(None), failed()),
+            IntoleranceProbe::Inconclusive
+        );
+        // The server refuses the probe hello whatever its SNI says
+        // (e.g. handshake_failure): the alert is not about the name.
+        assert_eq!(
+            classify_sni_alert(Ok(Some(40)), Ok(Some(40))),
+            IntoleranceProbe::Inconclusive
+        );
+        assert_eq!(
+            classify_sni_alert(failed(), Ok(Some(42))),
+            IntoleranceProbe::Inconclusive
+        );
+    }
+
+    #[tokio::test]
+    async fn sni_probe_does_not_blame_sni_for_an_openssl_server_without_sni_callback() {
+        use openssl::ssl::{SslAcceptor, SslMethod};
+
+        let key = openssl::pkey::PKey::from_rsa(
+            openssl::rsa::Rsa::generate(2048).expect("RSA key should generate"),
+        )
+        .expect("private key should build");
+        let mut name = openssl::x509::X509NameBuilder::new().expect("name builder");
+        name.append_entry_by_text("CN", "example.test")
+            .expect("common name should be set");
+        let name = name.build();
+        let mut certificate = openssl::x509::X509::builder().expect("certificate builder");
+        certificate.set_version(2).expect("version");
+        certificate.set_subject_name(&name).expect("subject");
+        certificate.set_issuer_name(&name).expect("issuer");
+        certificate.set_pubkey(&key).expect("public key");
+        certificate
+            .set_not_before(&openssl::asn1::Asn1Time::days_from_now(0).expect("start"))
+            .expect("start time");
+        certificate
+            .set_not_after(&openssl::asn1::Asn1Time::days_from_now(1).expect("end"))
+            .expect("end time");
+        certificate
+            .sign(&key, openssl::hash::MessageDigest::sha256())
+            .expect("certificate should be signed");
+        let mut acceptor =
+            SslAcceptor::mozilla_intermediate(SslMethod::tls()).expect("TLS acceptor should build");
+        acceptor.set_private_key(&key).expect("private key");
+        acceptor
+            .set_certificate(&certificate.build())
+            .expect("certificate");
+        let acceptor = std::sync::Arc::new(acceptor.build());
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener should bind");
+        let addr = listener.local_addr().expect("listener address");
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (socket, _) = listener.accept().expect("probe should connect");
+                socket
+                    .set_read_timeout(Some(std::time::Duration::from_secs(3)))
+                    .expect("read timeout");
+                // The probe reads the first flight and hangs up.
+                let _ = acceptor.accept(socket);
+            }
+        });
+
+        let target = crate::utils::network::Target::with_ips(
+            "example.test".to_string(),
+            addr.port(),
+            vec![addr.ip()],
+        )
+        .expect("loopback target should be valid");
+        let probe = crate::protocols::intolerance::IntoleranceTester::new(target)
+            .test_sni_alerts()
+            .await
+            .expect("SNI probe should complete");
+        server.join().expect("TLS server thread should finish");
+
+        assert_eq!(probe, IntoleranceProbe::NotDetected);
     }
 
     #[test]

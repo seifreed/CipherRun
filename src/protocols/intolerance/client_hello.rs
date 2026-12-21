@@ -77,12 +77,19 @@ impl IntoleranceTester {
         self.finalize_client_hello(buf)
     }
 
+    /// Same offer as [`Self::build_extended_client_hello`] except for an SNI
+    /// name the server cannot know, so an alert can only be caused by the name
+    /// (a hello without groups/signature algorithms is refused by modern
+    /// servers whatever its SNI says).
     pub(super) fn build_invalid_sni_client_hello(&self) -> Result<Vec<u8>> {
         let mut buf = self.begin_client_hello(VERSION_TLS_1_0);
-        self.write_randomized_hello_prefix(&mut buf, vec![0xc02f, 0xc030])?;
+        self.write_randomized_hello_prefix(&mut buf, vec![0xc02f, 0xc030, 0x009c, 0x009d])?;
 
         let mut extensions = BytesMut::new();
         self.add_sni_extension(&mut extensions, "invalid.nonexistent.example.com")?;
+        self.add_supported_groups_extension(&mut extensions)?;
+        self.add_ec_point_formats_extension(&mut extensions);
+        self.add_signature_algorithms_extension(&mut extensions)?;
 
         buf.put_u16(crate::protocols::tls_vector::u16_len(
             extensions.len(),
