@@ -36,6 +36,11 @@ async fn await_openssl_certificate_fetch<T: Send + 'static>(
     })?
 }
 
+/// Cipher list for the legacy certificate-fetch fallback: every suite the
+/// linked OpenSSL offers, at security level 0, so legacy-only servers complete
+/// the handshake that carries their certificate.
+const LEGACY_FALLBACK_CIPHERS: &str = "ALL:COMPLEMENTOFALL:@SECLEVEL=0";
+
 /// Certificate analysis phase
 ///
 /// Analyzes the server's certificate chain including:
@@ -88,7 +93,123 @@ impl CertificatePhase {
         .with_starttls_server_mode(context.args.starttls_server_mode());
 
         // Extract certificate chain from TLS handshake
-        parser.get_certificate_chain().await
+        let rustls_error = match parser.get_certificate_chain().await {
+            Ok(chain) => return Ok(chain),
+            Err(error) => error,
+        };
+
+        // rustls speaks only TLS 1.2/1.3 with modern suites, so servers limited
+        // to TLS 1.0/1.1 or to legacy suites (3DES, RC4, CBC-only static RSA)
+        // yield no certificate and the scan would be graded "Unverified". Retry
+        // with a permissive OpenSSL handshake; mTLS keeps the rustls result
+        // because the fallback presents no client certificate.
+        if context.mtls_config.is_some() {
+            return Err(rustls_error);
+        }
+        let mut legacy_target = context.target();
+        legacy_target.hostname = Self::tls_hostname(context);
+        let config = crate::utils::network::VulnSslConfig {
+            cipher_list: Some(LEGACY_FALLBACK_CIPHERS),
+            timeout_secs: Self::fallback_timeout(context).as_secs(),
+            starttls: context.args.starttls_protocol(),
+            starttls_hostname: context.args.starttls.xmpphost.clone(),
+            starttls_server_mode: context.args.starttls_server_mode(),
+            ..Default::default()
+        };
+        let timeout = Duration::from_secs(config.timeout_secs);
+        let started = std::time::Instant::now();
+        let (method, fallback) = match Self::legacy_certificate_chain(&legacy_target, config).await
+        {
+            Ok(chain) => ("openssl", Ok(chain)),
+            // Suites the linked OpenSSL lacks (3DES, RC4, export, NULL):
+            // read the clear-text Certificate message of a raw handshake.
+            Err(_) => (
+                "raw_handshake",
+                Self::raw_handshake_certificate_chain(context, &legacy_target, timeout).await,
+            ),
+        };
+        let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        match fallback {
+            Ok(chain) => {
+                #[rustfmt::skip]
+                tracing::debug!(event_name = "certificate.fetch.legacy_fallback", operation = "certificate_fetch", method, duration_ms, certificate_count = chain.certificates.len(), outcome = "success", "Certificate chain retrieved through legacy fallback");
+                Ok(chain)
+            }
+            Err(_) => {
+                #[rustfmt::skip]
+                tracing::debug!(event_name = "certificate.fetch.legacy_fallback", operation = "certificate_fetch", method, duration_ms, outcome = "failure", "Legacy certificate fetch failed");
+                Err(rustls_error)
+            }
+        }
+    }
+
+    async fn raw_handshake_certificate_chain(
+        context: &ScanContext,
+        target: &crate::utils::network::Target,
+        timeout: Duration,
+    ) -> Result<CertificateChain> {
+        let sni = crate::utils::network::sni_hostname_for_target(&target.hostname, None);
+        let starttls_hostname = context
+            .args
+            .starttls
+            .xmpphost
+            .clone()
+            .unwrap_or_else(|| target.hostname.clone());
+        let ders = crate::certificates::legacy_fetch::fetch_certificate_chain(
+            target,
+            sni.as_deref(),
+            context.args.starttls_protocol(),
+            &starttls_hostname,
+            context.args.starttls_server_mode(),
+            timeout,
+        )
+        .await?;
+        Self::chain_from_ders(&ders)
+    }
+
+    fn chain_from_ders(ders: &[Vec<u8>]) -> Result<CertificateChain> {
+        let mut parsed_certs = Vec::with_capacity(ders.len());
+        for der in ders {
+            parsed_certs.push(CertificateParser::parse_certificate(der)?);
+        }
+        let chain_size_bytes: usize = parsed_certs.iter().map(|c| c.der_bytes.len()).sum();
+        Ok(CertificateChain {
+            chain_length: parsed_certs.len(),
+            chain_size_bytes,
+            certificates: parsed_certs,
+        })
+    }
+
+    /// Retrieve the peer certificate chain through a non-verifying OpenSSL
+    /// handshake that allows legacy protocol versions and cipher suites.
+    async fn legacy_certificate_chain(
+        target: &crate::utils::network::Target,
+        config: crate::utils::network::VulnSslConfig,
+    ) -> Result<CertificateChain> {
+        let crate::utils::network::VulnSslResult::Connected(stream) =
+            crate::utils::network::try_vuln_ssl_connection(target, config).await?
+        else {
+            return Err(crate::TlsError::Other(
+                "legacy OpenSSL handshake did not complete".to_string(),
+            ));
+        };
+        let ders = stream
+            .ssl()
+            .peer_cert_chain()
+            .map(|stack| {
+                stack
+                    .iter()
+                    .map(|certificate| certificate.to_der())
+                    .collect::<std::result::Result<Vec<_>, _>>()
+            })
+            .transpose()?
+            .unwrap_or_default();
+        if ders.is_empty() {
+            return Err(crate::TlsError::Other(
+                "No certificates received from server".to_string(),
+            ));
+        }
+        Self::chain_from_ders(&ders)
     }
 
     async fn parse_certificate_chain_with_openssl(
@@ -331,13 +452,70 @@ impl CertificatePhase {
             }
         };
 
-        if let Some(pre_handshake) = context.pre_handshake.as_ref() {
-            let stapling = stapling_checker.check_ocsp_stapling(&pre_handshake.handshake_data)?;
+        let stapling = match Self::stapling_probe_flight(context).await {
+            Some(flight) => Some(stapling_checker.check_ocsp_stapling(&flight)?),
+            None => match context.pre_handshake.as_ref() {
+                Some(pre_handshake) => {
+                    Some(stapling_checker.check_ocsp_stapling(&pre_handshake.handshake_data)?)
+                }
+                None => None,
+            },
+        };
+        if let Some(stapling) = stapling {
             revocation.ocsp_stapling = stapling.stapled_response_present;
             revocation.ocsp_stapling_details = Some(stapling);
         }
 
         Ok(Some(revocation))
+    }
+
+    /// For `--ocsp`, capture a TLS 1.2 server flight answering a ClientHello
+    /// that requests stapling. The generic pre-handshake capture offers TLS 1.3
+    /// without status_request, so a stapled response is either never requested
+    /// or encrypted inside the TLS 1.3 Certificate message and stapling always
+    /// read as absent. Returns `None` when the probe fails (e.g. TLS 1.3-only
+    /// servers), leaving the pre-handshake capture as the fallback.
+    async fn stapling_probe_flight(context: &ScanContext) -> Option<Vec<u8>> {
+        if !context.args.scan.certs.ocsp {
+            return None;
+        }
+        let mut target = context.target();
+        target.hostname = Self::tls_hostname(context);
+        let sni = crate::utils::network::sni_hostname_for_target(&target.hostname, None);
+        let starttls_hostname = context
+            .args
+            .starttls
+            .xmpphost
+            .clone()
+            .unwrap_or_else(|| target.hostname.clone());
+        let flight = crate::certificates::legacy_fetch::fetch_server_flight(
+            &target,
+            sni.as_deref(),
+            context.args.starttls_protocol(),
+            &starttls_hostname,
+            context.args.starttls_server_mode(),
+            Self::fallback_timeout(context),
+        )
+        .await
+        .ok()?;
+        let records = crate::certificates::legacy_fetch::normalized_handshake_records(&flight)
+            .ok()
+            .filter(|records| !records.is_empty());
+        #[rustfmt::skip]
+        tracing::debug!(event_name = "certificate.ocsp_stapling.probe", operation = "stapling_probe", outcome = if records.is_some() { "captured" } else { "unavailable" }, "OCSP stapling probe finished");
+        records
+    }
+
+    fn fallback_timeout(context: &ScanContext) -> Duration {
+        Duration::from_secs(
+            context
+                .args
+                .connection
+                .socket_timeout
+                .or(context.args.connection.connect_timeout)
+                .unwrap_or(10)
+                .max(1),
+        )
     }
 }
 
@@ -392,6 +570,198 @@ mod tests {
     use std::sync::Arc;
 
     type StarttlsFlag = fn(&mut ScanRequest);
+
+    /// Local TLS 1.2 server limited to a CBC suite that rustls does not
+    /// implement, accepting `connections` handshakes (failures tolerated).
+    async fn legacy_only_server(connections: usize) -> (u16, Vec<u8>, tokio::task::JoinHandle<()>) {
+        use openssl::ssl::{SslAcceptor, SslMethod, SslVersion};
+
+        let identity = rcgen::generate_simple_self_signed(vec!["example.com".to_string()])
+            .expect("identity should build");
+        let cert_der = identity.cert.der().to_vec();
+        let mut acceptor =
+            SslAcceptor::mozilla_intermediate(SslMethod::tls()).expect("acceptor should build");
+        acceptor
+            .set_private_key(
+                &openssl::pkey::PKey::private_key_from_der(&identity.signing_key.serialize_der())
+                    .expect("key should load"),
+            )
+            .expect("key should apply");
+        acceptor
+            .set_certificate(&openssl::x509::X509::from_der(&cert_der).expect("cert should load"))
+            .expect("certificate should apply");
+        acceptor
+            .set_cipher_list("ECDHE-ECDSA-AES128-SHA:@SECLEVEL=0")
+            .expect("cipher list should apply");
+        acceptor
+            .set_min_proto_version(Some(SslVersion::TLS1_2))
+            .expect("min version");
+        acceptor
+            .set_max_proto_version(Some(SslVersion::TLS1_2))
+            .expect("max version");
+        let acceptor = Arc::new(acceptor.build());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let port = listener.local_addr().expect("local address").port();
+        let server = tokio::spawn(async move {
+            for _ in 0..connections {
+                let Ok((socket, _)) = listener.accept().await else {
+                    return;
+                };
+                let stream = socket.into_std().expect("std stream");
+                stream.set_nonblocking(false).expect("blocking mode");
+                let acceptor = Arc::clone(&acceptor);
+                let _ = tokio::task::spawn_blocking(move || {
+                    let _ = acceptor.accept(stream);
+                })
+                .await;
+            }
+        });
+        (port, cert_der, server)
+    }
+
+    #[tokio::test]
+    async fn certificate_fetch_falls_back_to_openssl_for_legacy_only_servers() {
+        let (port, cert_der, server) = legacy_only_server(2).await;
+        let mut args = ScanRequest::default();
+        args.connection.socket_timeout = Some(3);
+        let context = ScanContext::new(
+            example_com_loopback_target(port),
+            Arc::new(args),
+            None,
+            None,
+        );
+
+        let chain = CertificatePhase::new()
+            .parse_certificate_chain(&context)
+            .await
+            .expect("legacy fallback should retrieve the chain");
+        server.await.expect("server task");
+
+        assert_eq!(chain.chain_length, 1);
+        assert_eq!(chain.certificates[0].der_bytes, cert_der);
+        assert_eq!(chain.chain_size_bytes, cert_der.len());
+    }
+
+    #[tokio::test]
+    async fn certificate_fetch_reads_the_clear_text_chain_when_no_library_can_negotiate() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let identity = rcgen::generate_simple_self_signed(vec!["example.com".to_string()])
+            .expect("identity should build");
+        let der = identity.cert.der().to_vec();
+        let u24 = |len: usize| [(len >> 16) as u8, (len >> 8) as u8, len as u8];
+        let mut entries = u24(der.len()).to_vec();
+        entries.extend_from_slice(&der);
+        let mut certificate = u24(entries.len()).to_vec();
+        certificate.extend_from_slice(&entries);
+        // ServerHello (deliberately unusable by rustls/OpenSSL), Certificate,
+        // ServerHelloDone.
+        let mut flight = vec![0x02, 0, 0, 2, 0x03, 0x03, 0x0b];
+        flight.extend_from_slice(&u24(certificate.len()));
+        flight.extend_from_slice(&certificate);
+        flight.extend_from_slice(&[0x0e, 0, 0, 0]);
+        let mut wire = vec![0x16, 0x03, 0x03];
+        wire.extend_from_slice(&(flight.len() as u16).to_be_bytes());
+        wire.extend_from_slice(&flight);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let port = listener.local_addr().expect("local address").port();
+        let server = tokio::spawn(async move {
+            // rustls, OpenSSL and the raw ClientHello each connect once.
+            for _ in 0..3 {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    return;
+                };
+                let mut hello = [0u8; 512];
+                let _ = socket.read(&mut hello).await;
+                let _ = socket.write_all(&wire).await;
+            }
+        });
+        let mut args = ScanRequest::default();
+        args.connection.socket_timeout = Some(2);
+        let context = ScanContext::new(
+            example_com_loopback_target(port),
+            Arc::new(args),
+            None,
+            None,
+        );
+
+        let chain = CertificatePhase::new()
+            .parse_certificate_chain(&context)
+            .await
+            .expect("raw handshake fallback should retrieve the chain");
+        server.await.expect("server task");
+
+        assert_eq!(chain.chain_length, 1);
+        assert_eq!(chain.certificates[0].der_bytes, der);
+    }
+
+    #[tokio::test]
+    async fn certificate_fetch_keeps_the_rustls_error_when_no_fallback_applies() {
+        // A peer that closes every connection: both handshakes fail.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let port = listener.local_addr().expect("local address").port();
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let Ok((socket, _)) = listener.accept().await else {
+                    return;
+                };
+                drop(socket);
+            }
+        });
+        let mut args = ScanRequest::default();
+        args.connection.connect_timeout = Some(2);
+        let context = ScanContext::new(
+            example_com_loopback_target(port),
+            Arc::new(args),
+            None,
+            None,
+        );
+        assert!(
+            CertificatePhase::new()
+                .parse_certificate_chain(&context)
+                .await
+                .is_err()
+        );
+        server.await.expect("server task");
+
+        // mTLS presents a client identity the fallback cannot, so the rustls
+        // error is returned without a second handshake.
+        let (port, _, server) = legacy_only_server(1).await;
+        let identity = rcgen::generate_simple_self_signed(vec!["client.example".to_string()])
+            .expect("client identity");
+        let mut pem = tempfile::NamedTempFile::new().expect("temp file");
+        std::io::Write::write_all(
+            &mut pem,
+            format!(
+                "{}{}",
+                identity.cert.pem(),
+                identity.signing_key.serialize_pem()
+            )
+            .as_bytes(),
+        )
+        .expect("pem written");
+        let mtls = crate::utils::mtls::MtlsConfig::from_pem_file(pem.path()).expect("mTLS config");
+        let context = ScanContext::new(
+            example_com_loopback_target(port),
+            Arc::new(ScanRequest::default()),
+            Some(mtls),
+            None,
+        );
+        assert!(
+            CertificatePhase::new()
+                .parse_certificate_chain(&context)
+                .await
+                .is_err()
+        );
+        server.await.expect("server task");
+    }
 
     #[allow(clippy::default_constructed_unit_structs)]
     #[test]
@@ -839,6 +1209,77 @@ mod tests {
             crate::certificates::revocation::RevocationStatus::NotChecked
         );
         assert!(result.ocsp_stapling_details.is_some());
+    }
+
+    #[tokio::test]
+    async fn ocsp_request_detects_a_stapled_response_fragmented_across_records() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let message = |kind: u8, body: &[u8]| {
+            let mut message = vec![kind, 0, (body.len() >> 8) as u8, body.len() as u8];
+            message.extend_from_slice(body);
+            message
+        };
+        // ServerHello advertising status_request (0x0005).
+        let mut server_hello = vec![0x03, 0x03];
+        server_hello.extend_from_slice(&[0u8; 32]);
+        server_hello
+            .extend_from_slice(&[0x00, 0xc0, 0x2f, 0x00, 0x00, 0x04, 0x00, 0x05, 0x00, 0x00]);
+        // CertificateStatus: status_type ocsp(1) + u24 length + response.
+        let ocsp_response = [0x30u8; 40];
+        let mut status = vec![0x01, 0x00, 0x00, ocsp_response.len() as u8];
+        status.extend_from_slice(&ocsp_response);
+        let mut flight = message(0x02, &server_hello);
+        flight.extend(message(0x16, &status));
+        flight.extend(message(0x0e, &[]));
+        let wire: Vec<u8> = flight
+            .chunks(10)
+            .flat_map(|chunk| {
+                let mut record = vec![0x16, 0x03, 0x03, 0x00, chunk.len() as u8];
+                record.extend_from_slice(chunk);
+                record
+            })
+            .collect();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let port = listener.local_addr().expect("local address").port();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("probe should connect");
+            let mut hello = [0u8; 512];
+            let _ = socket.read(&mut hello).await;
+            socket.write_all(&wire).await.expect("flight written");
+        });
+        let generated = rcgen::generate_simple_self_signed(vec!["example.com".to_string()])
+            .expect("test certificate should generate");
+        let certificate = CertificateParser::parse_certificate(generated.cert.der().as_ref())
+            .expect("test certificate should parse");
+        let mut args = ScanRequest::default();
+        args.scan.certs.ocsp = true;
+        args.connection.socket_timeout = Some(2);
+        let context = ScanContext::new(
+            example_com_loopback_target(port),
+            Arc::new(args),
+            None,
+            None,
+        );
+        let chain = CertificateChain {
+            certificates: vec![certificate],
+            chain_length: 1,
+            chain_size_bytes: 0,
+        };
+
+        let result = CertificatePhase::new()
+            .check_revocation_status(&context, &chain)
+            .await
+            .expect("stapling analysis should succeed")
+            .expect("OCSP was requested");
+        server.await.expect("server task");
+
+        assert!(result.ocsp_stapling);
+        let details = result.ocsp_stapling_details.expect("stapling details");
+        assert!(details.stapling_supported);
+        assert_eq!(details.stapled_response_valid, Some(true));
     }
 
     #[tokio::test]

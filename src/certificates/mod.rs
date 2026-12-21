@@ -3,6 +3,7 @@
 pub mod advanced;
 pub mod caa;
 pub mod ct;
+pub(crate) mod legacy_fetch;
 pub mod parser;
 pub mod revocation;
 pub(crate) mod signature_algorithm;

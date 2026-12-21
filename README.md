@@ -330,6 +330,15 @@ Revocation downloads pin the distribution-point host to every validated
 address (IPv4 first) so CRL/OCSP checks also work on hosts without IPv6
 routing. A certificate confirmed revoked under `--phone-out` grades `F`, as
 SSL Labs does; `T`, `M`, and `Unverified` grades are kept.
+When rustls cannot complete a handshake (TLS 1.0/1.1-only servers or servers
+limited to legacy suites), the certificate phase retries with a permissive
+OpenSSL handshake and then reads the clear-text TLS 1.2 Certificate message
+from a raw ClientHello, so such servers are graded instead of `Unverified`;
+`certificate.fetch.legacy_fallback` records the method, duration, and outcome.
+`--ocsp` detects stapling with a dedicated TLS 1.2 ClientHello that requests
+`status_request` (`certificate.ocsp_stapling.probe`); servers that only offer
+TLS 1.3 fall back to the pre-handshake capture, where a stapled response is
+encrypted and cannot be observed.
 OCSP now uses the same injectable URL-validation boundary as CRL, so its full
 validated HTTP flow is tested against a signed loopback responder without
 relaxing production URL validation or making external network requests.
