@@ -786,8 +786,8 @@ blocked on many ISP and cloud networks: such a run says nothing about the
 mail servers. Groups are probed one at a time, so the table lists what each
 server accepts, not which group a given sending MTA ends up negotiating. Mail
 transport checks only run with `--mx`; a plain domain scan never connects to
-port 25. CSV/HTML/XML exports of an `--mx` scan carry the groups and PQC
-readiness of the weakest MX host.
+port 25. The aggregated `--mx` result keeps the groups and PQC readiness of
+the weakest MX host; JSON and XML exports render them, CSV and HTML do not.
 
 A STARTTLS mode only selects the transport: the default baseline (ciphers,
 certificate, rating, client simulation, TLS intolerance probes, ...) still runs
@@ -1101,6 +1101,13 @@ policy or mapped compliance checks. `4` reports drift from `diff` or a baseline.
 ---
 
 ## Architecture
+The XML report carries protocols, vulnerabilities, certificate, rating,
+CDN/load-balancer detection and, when measured (`--show-groups`,
+`--pq-readiness`, `--full`), `<key_exchange_groups>` and `<pqc_readiness>`
+sections whose element names and values mirror the JSON fields (unknown values
+are omitted). The CSV and HTML reports do not include key-exchange groups or
+PQC readiness.
+
 
 - **Scanner Engine**: Async Tokio-based probes
 - **Protocols**: SSLv2 → TLS 1.3

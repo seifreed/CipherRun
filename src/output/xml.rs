@@ -243,6 +243,14 @@ pub fn generate_xml_report(results: &ScanResults) -> Result<String> {
         xml.push_str("  </load_balancer_info>\n");
     }
 
+    if let Some(groups) = results.key_exchange_groups() {
+        write_serde_section(&mut xml, "key_exchange_groups", groups)?;
+    }
+
+    if let Some(pqc) = results.pqc_readiness() {
+        write_serde_section(&mut xml, "pqc_readiness", pqc)?;
+    }
+
     xml.push_str("</document>\n");
 
     Ok(xml)
@@ -354,6 +362,77 @@ fn write_vulnerabilities_block(
         xml.push_str("    </vulnerability>\n");
     }
     xml.push_str("  </vulnerabilities>\n");
+}
+
+/// Render a serializable section through its JSON form, so element names and
+/// enum values mirror the JSON report exactly. Object keys come out in sorted
+/// order (deterministic), `null` fields are omitted like every other optional
+/// XML field, and arrays become a plural container holding one singular child
+/// element per entry (`<groups><group>..</group></groups>`).
+fn write_serde_section<T: serde::Serialize>(xml: &mut String, tag: &str, value: &T) -> Result<()> {
+    let value = serde_json::to_value(value)?;
+    write_json_value(xml, tag, &value, 1);
+    Ok(())
+}
+
+fn write_json_value(xml: &mut String, tag: &str, value: &serde_json::Value, depth: usize) {
+    use serde_json::Value;
+    let indent = "  ".repeat(depth);
+    let tag = xml_element_name(tag);
+    match value {
+        Value::Null => {}
+        Value::Bool(b) => xml.push_str(&format!("{indent}<{tag}>{b}</{tag}>\n")),
+        Value::Number(n) => xml.push_str(&format!("{indent}<{tag}>{n}</{tag}>\n")),
+        Value::String(s) => {
+            xml.push_str(&format!("{indent}<{tag}>{}</{tag}>\n", escape_xml(s)));
+        }
+        Value::Array(items) => {
+            let child = singular_element_name(&tag);
+            xml.push_str(&format!("{indent}<{tag}>\n"));
+            for item in items {
+                write_json_value(xml, &child, item, depth + 1);
+            }
+            xml.push_str(&format!("{indent}</{tag}>\n"));
+        }
+        Value::Object(map) => {
+            let mut entries: Vec<_> = map.iter().collect();
+            entries.sort_by(|a, b| a.0.cmp(b.0));
+            xml.push_str(&format!("{indent}<{tag}>\n"));
+            for (key, item) in entries {
+                write_json_value(xml, key, item, depth + 1);
+            }
+            xml.push_str(&format!("{indent}</{tag}>\n"));
+        }
+    }
+}
+
+/// Child element name for an array container: `groups` -> `group`,
+/// otherwise `item`.
+fn singular_element_name(container: &str) -> String {
+    match container.strip_suffix('s') {
+        Some(stem) if !stem.is_empty() => stem.to_string(),
+        _ => "item".to_string(),
+    }
+}
+
+/// Make a JSON key usable as an XML element name: keep ASCII letters, digits,
+/// `_`, `-` and `.`, replace anything else with `_`, and prefix `_` when the
+/// name would not start with a letter or underscore.
+fn xml_element_name(key: &str) -> String {
+    let mut name: String = key
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if !name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') {
+        name.insert(0, '_');
+    }
+    name
 }
 
 pub(crate) fn escape_xml(s: &str) -> String {
@@ -866,5 +945,165 @@ mod tests {
         let xml = generate_xml_report(&results).expect("test assertion should succeed");
         assert!(xml.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<document"));
         assert!(xml.ends_with("</document>\n"));
+    }
+
+    fn pqc_results() -> ScanResults {
+        use crate::pqc::dnssec::{DnssecAssessment, DnssecStatus, DnssecValidation};
+        use crate::pqc::{PqcLevel, PqcReadinessAssessment};
+        use crate::protocols::groups::{GroupEnumerationResult, GroupType, KeyExchangeGroup};
+        use crate::protocols::pq_client_hello::{
+            ClientHelloToleranceVerdict, HelloProbeKind, HelloProbeOutcome, HelloProbeResult,
+            PqClientHelloToleranceResult,
+        };
+        use crate::scanner::AdvancedResults;
+
+        ScanResults {
+            target: "example.com:443".to_string(),
+            advanced: Some(AdvancedResults {
+                key_exchange_groups: Some(GroupEnumerationResult {
+                    groups: vec![
+                        KeyExchangeGroup {
+                            name: "X25519MLKEM768".to_string(),
+                            iana_value: 0x11EC,
+                            group_type: GroupType::PostQuantum,
+                            bits: 768,
+                            supported: true,
+                            quantum_vulnerable: false,
+                        },
+                        KeyExchangeGroup {
+                            name: "x25519".to_string(),
+                            iana_value: 29,
+                            group_type: GroupType::EllipticCurve,
+                            bits: 253,
+                            supported: true,
+                            quantum_vulnerable: true,
+                        },
+                    ],
+                    measured: true,
+                    details: "2 groups <probed> & ok".to_string(),
+                }),
+                pqc_readiness: Some(PqcReadinessAssessment {
+                    score: 70,
+                    level: PqcLevel::Hybrid,
+                    pq_safe_groups: vec!["X25519MLKEM768".to_string()],
+                    quantum_vulnerable_only: false,
+                    hndl_risk: true,
+                    recommendations: vec!["Disable classical-only groups & <x25519>".to_string()],
+                    chain_size_projection: None,
+                    dnssec: Some(DnssecAssessment {
+                        hostname: "example.com".to_string(),
+                        zone: None,
+                        status: DnssecStatus::Inconclusive,
+                        validation: DnssecValidation::NotPerformed,
+                        ds_records: Vec::new(),
+                        dnskeys: Vec::new(),
+                        algorithms: Vec::new(),
+                        quantum_vulnerable: None,
+                        legacy_sha1: false,
+                        findings: Vec::new(),
+                        error: Some("dns_lookup_failed".to_string()),
+                    }),
+                    client_hello_tolerance: Some(PqClientHelloToleranceResult {
+                        verdict: ClientHelloToleranceVerdict::Tolerant,
+                        probes: vec![HelloProbeResult {
+                            kind: HelloProbeKind::LargeSingleRecord,
+                            outcome: HelloProbeOutcome::ServerHello,
+                            client_hello_bytes: 1800,
+                            records: 1,
+                            alert: None,
+                            selected_group: Some("X25519MLKEM768".to_string()),
+                            detail: None,
+                        }],
+                        details: "accepted".to_string(),
+                    }),
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn test_xml_includes_key_exchange_groups_section() {
+        let xml = generate_xml_report(&pqc_results()).expect("xml report");
+        assert!(xml.contains("  <key_exchange_groups>\n"));
+        assert!(xml.contains("    <measured>true</measured>\n"));
+        assert!(xml.contains("<details>2 groups &lt;probed&gt; &amp; ok</details>"));
+        assert!(xml.contains("    <groups>\n      <group>\n"));
+        assert!(xml.contains("<name>X25519MLKEM768</name>"));
+        assert!(xml.contains("<iana_value>4588</iana_value>"));
+        assert!(xml.contains("<group_type>PostQuantum</group_type>"));
+        assert!(xml.contains("<quantum_vulnerable>true</quantum_vulnerable>"));
+        // Enumeration order is preserved; fields are sorted alphabetically.
+        let pq = xml.find("<name>X25519MLKEM768</name>").expect("pq group");
+        let classical = xml.find("<name>x25519</name>").expect("classical group");
+        assert!(pq < classical);
+        assert!(xml.find("<bits>768</bits>").expect("bits") < pq);
+    }
+
+    #[test]
+    fn test_xml_includes_pqc_readiness_section() {
+        let xml = generate_xml_report(&pqc_results()).expect("xml report");
+        assert!(xml.contains("  <pqc_readiness>\n"));
+        assert!(xml.contains("    <score>70</score>\n"));
+        assert!(xml.contains("    <level>Hybrid</level>\n"));
+        assert!(xml.contains("    <hndl_risk>true</hndl_risk>\n"));
+        assert!(xml.contains("<quantum_vulnerable_only>false</quantum_vulnerable_only>"));
+        assert!(xml.contains(
+            "    <pq_safe_groups>\n      <pq_safe_group>X25519MLKEM768</pq_safe_group>\n"
+        ));
+        assert!(xml.contains(
+            "<recommendation>Disable classical-only groups &amp; &lt;x25519&gt;</recommendation>"
+        ));
+        assert!(xml.contains("<verdict>tolerant</verdict>"));
+        assert!(xml.contains("<kind>large_single_record</kind>"));
+        assert!(xml.contains("<selected_group>X25519MLKEM768</selected_group>"));
+        assert!(xml.contains("<status>inconclusive</status>"));
+        assert!(xml.contains("<validation>not_performed</validation>"));
+        assert!(xml.contains("<error>dns_lookup_failed</error>"));
+        // Unknown (null) values are omitted rather than rendered as a guess.
+        assert!(!xml.contains("<chain_size_projection"));
+        assert!(!xml.contains("<zone>"));
+        assert!(!xml.contains("<alert>"));
+        // Empty lists stay as empty containers.
+        assert!(xml.contains("<ds_records>\n      </ds_records>"));
+        // Twice-rendered output is identical (sorted keys, no map iteration order).
+        assert_eq!(
+            xml,
+            generate_xml_report(&pqc_results()).expect("xml report")
+        );
+    }
+
+    #[test]
+    fn test_xml_omits_pqc_sections_when_not_scanned() {
+        let xml = generate_xml_report(&ScanResults::default()).expect("xml report");
+        assert!(!xml.contains("<key_exchange_groups>"));
+        assert!(!xml.contains("<pqc_readiness>"));
+    }
+
+    #[test]
+    fn test_write_json_value_handles_floats_nested_arrays_and_odd_keys() {
+        let value = serde_json::json!({
+            "chain_increase_percent": 512.5,
+            "matrix": [[1, 2]],
+            "9 bad<key>": "v",
+            "s": [true],
+        });
+        let mut xml = String::new();
+        write_json_value(&mut xml, "root", &value, 0);
+        assert!(xml.contains("<chain_increase_percent>512.5</chain_increase_percent>"));
+        assert!(xml.contains("<matrix>\n    <item>\n      <item>1</item>"));
+        assert!(xml.contains("<_9_bad_key_>v</_9_bad_key_>"));
+        assert!(xml.contains("<s>\n    <item>true</item>\n  </s>"));
+    }
+
+    #[test]
+    fn test_singular_and_element_names() {
+        assert_eq!(singular_element_name("groups"), "group");
+        assert_eq!(singular_element_name("s"), "item");
+        assert_eq!(singular_element_name("matrix"), "item");
+        assert_eq!(xml_element_name("score"), "score");
+        assert_eq!(xml_element_name("_x"), "_x");
+        assert_eq!(xml_element_name("a-b.c"), "a-b.c");
     }
 }
