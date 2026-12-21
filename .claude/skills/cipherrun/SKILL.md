@@ -90,7 +90,8 @@ cipherrun pqc --ssh-host github.com [--ssh-port 22] [--json]           # live SS
   Signed zones are always quantum-vulnerable (no PQ DNSSEC algorithm exists yet);
   alg 5/7 and SHA-1 DS are weak today; `unsigned` = no DNS authenticity.
   DNSSEC-stripping resolver (root fails too) = `indeterminate`, try
-  `--resolvers 1.1.1.1`; DNS failure = `inconclusive`.
+  `--resolvers 1.1.1.1`; DNS failure = `inconclusive`. Assessed once per
+  hostname per scan: every IP of a multi-IP host carries the same verdict.
 
 ## STARTTLS and other transports
 

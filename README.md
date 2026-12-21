@@ -159,7 +159,9 @@ flagged as weak today; an unsigned zone is flagged for having no origin
 authentication at all. A resolver that strips DNSSEC signatures (common on home
 routers and hotspots) is detected by also validating the root zone; the verdict
 is then `indeterminate`, not `bogus` (use `--resolvers 1.1.1.1` to validate).
-The DNSSEC result does not change the PQC score.
+The DNSSEC result does not change the PQC score. DNSSEC belongs to the hostname,
+not to an address, so a multi-IP scan looks the zone up once and every IP (and
+the aggregated result) carries the same DNSSEC verdict.
 
 The reduced feature matrix is checked in CI with `--no-default-features`,
 `monitoring`, `ct,pqc`, both database backends, and `--all-features` builds.
