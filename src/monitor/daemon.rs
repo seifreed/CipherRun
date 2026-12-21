@@ -1,6 +1,7 @@
 // Monitoring Daemon - Main orchestration
 
 use crate::Result;
+use crate::application::scan_request::ScanRequestNetwork;
 use crate::certificates::parser::{CertificateInfo, CertificateParser};
 use crate::certificates::validator::parse_cert_date;
 use crate::ct_logs::{CtEntrySink, CtLogEntry};
@@ -35,6 +36,7 @@ pub struct MonitorDaemon {
     running: Arc<AtomicBool>,
     shutdown_notify: Arc<Notify>,
     scan_semaphore: Arc<Semaphore>,
+    target_network: Arc<ScanRequestNetwork>,
 }
 
 #[async_trait::async_trait]
@@ -43,12 +45,22 @@ trait MonitoredCertificateClient: Send + Sync {
     async fn fetch_leaf_certificate(&self, target: Target) -> Result<CertificateInfo>;
 }
 
-struct DefaultMonitoredCertificateClient;
+/// Resolves monitored targets with the same private-address opt-ins as a
+/// scan: `--allow-private` admits every address, `--allow-cidr` admits
+/// addresses inside its ranges, and everything else stays SSRF-checked.
+struct DefaultMonitoredCertificateClient<'a> {
+    network: &'a ScanRequestNetwork,
+}
 
 #[async_trait::async_trait]
-impl MonitoredCertificateClient for DefaultMonitoredCertificateClient {
+impl MonitoredCertificateClient for DefaultMonitoredCertificateClient<'_> {
     async fn parse_target(&self, identifier: &str) -> Result<Target> {
-        Target::parse(identifier).await
+        if !self.network.permits_private_resolution() {
+            return Target::parse(identifier).await;
+        }
+        let target = Target::parse_with_port_override_and_private(identifier, None, true).await?;
+        self.network.validate_resolved_ips(&target.ip_addresses)?;
+        Ok(target)
     }
 
     async fn fetch_leaf_certificate(&self, target: Target) -> Result<CertificateInfo> {
@@ -128,7 +140,27 @@ impl MonitorDaemon {
             running: Arc::new(AtomicBool::new(false)),
             shutdown_notify: Arc::new(Notify::new()),
             scan_semaphore: Arc::new(Semaphore::new(max_concurrent)),
+            target_network: Arc::new(ScanRequestNetwork::default()),
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn target_network(&self) -> &ScanRequestNetwork {
+        &self.target_network
+    }
+
+    /// Apply `--allow-private` / `--allow-cidr` to the monitored targets.
+    pub fn with_private_targets(
+        mut self,
+        allow_private: bool,
+        allow_cidrs: Vec<ipnetwork::IpNetwork>,
+    ) -> Self {
+        self.target_network = Arc::new(ScanRequestNetwork {
+            allow_private,
+            allow_cidrs,
+            ..ScanRequestNetwork::default()
+        });
+        self
     }
 
     /// Load domains from file
@@ -326,6 +358,7 @@ impl MonitorDaemon {
             let alert_manager_clone = Arc::clone(&self.alert_manager);
             let detector_clone = Arc::clone(&self.detector);
             let semaphore_clone = Arc::clone(&self.scan_semaphore);
+            let network_clone = Arc::clone(&self.target_network);
 
             let task = crate::utils::task::spawn_with_current_span(async move {
                 // Acquire semaphore permit - abort scan if semaphore is closed
@@ -343,6 +376,7 @@ impl MonitorDaemon {
                     inventory_clone,
                     alert_manager_clone,
                     detector_clone,
+                    &network_clone,
                 )
                 .await
             });
@@ -372,13 +406,14 @@ impl MonitorDaemon {
         inventory: Arc<Mutex<CertificateInventory>>,
         alert_manager: Arc<AlertManager>,
         detector: Arc<ChangeDetector>,
+        network: &ScanRequestNetwork,
     ) -> Result<()> {
         Self::scan_domain_with_fetcher(
             domain,
             inventory,
             alert_manager,
             detector,
-            &DefaultMonitoredCertificateClient,
+            &DefaultMonitoredCertificateClient { network },
         )
         .await
     }
@@ -956,7 +991,8 @@ mod tests {
             drop(stream);
         });
 
-        let client = DefaultMonitoredCertificateClient;
+        let network = ScanRequestNetwork::default();
+        let client = DefaultMonitoredCertificateClient { network: &network };
         let target = Target {
             hostname: "127.0.0.1".to_string(),
             port: address.port(),
@@ -1880,6 +1916,7 @@ mod tests {
                     inventory,
                     alert_manager,
                     Arc::new(ChangeDetector::new()),
+                    &ScanRequestNetwork::default(),
                 ))
                 .expect("invalid targets are reported without failing the daemon");
             MonitorDaemon::log_certificate_fetch_failed(
@@ -2048,5 +2085,56 @@ mod tests {
         assert_eq!(stats.total_domains, 0);
         assert_eq!(stats.enabled_domains, 0);
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn monitored_targets_honour_private_address_opt_ins() {
+        let blocked = ScanRequestNetwork::default();
+        DefaultMonitoredCertificateClient { network: &blocked }
+            .parse_target("127.0.0.1:443")
+            .await
+            .expect_err("private targets stay blocked without an opt-in");
+
+        let allow_private = ScanRequestNetwork {
+            allow_private: true,
+            ..ScanRequestNetwork::default()
+        };
+        let target = DefaultMonitoredCertificateClient {
+            network: &allow_private,
+        }
+        .parse_target("127.0.0.1:443")
+        .await
+        .expect("--allow-private admits a private target");
+        assert_eq!(target.port, 443);
+
+        let loopback_only = ScanRequestNetwork {
+            allow_cidrs: vec!["127.0.0.0/8".parse().unwrap()],
+            ..ScanRequestNetwork::default()
+        };
+        let client = DefaultMonitoredCertificateClient {
+            network: &loopback_only,
+        };
+        client
+            .parse_target("127.0.0.1:443")
+            .await
+            .expect("--allow-cidr admits an address inside its range");
+        client
+            .parse_target("10.0.0.1:443")
+            .await
+            .expect_err("addresses outside --allow-cidr stay blocked");
+        client
+            .parse_target("bad host:443")
+            .await
+            .expect_err("malformed targets are still rejected");
+    }
+
+    #[tokio::test]
+    async fn daemon_applies_private_target_opt_ins() {
+        let daemon = MonitorDaemon::new(MonitorConfig::default())
+            .await
+            .expect("default daemon should build");
+        assert!(!daemon.target_network().permits_private_resolution());
+        let daemon = daemon.with_private_targets(true, Vec::new());
+        assert!(daemon.target_network().allow_private);
     }
 }

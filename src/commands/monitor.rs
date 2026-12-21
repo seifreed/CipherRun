@@ -100,7 +100,22 @@ impl MonitorCommand {
         use crate::monitor::MonitorDaemon;
 
         let default_interval_seconds = monitor_config.monitor.default_interval_seconds;
-        let daemon = MonitorDaemon::new(monitor_config).await?;
+        let allow_cidrs = self
+            .args
+            .network
+            .allow_cidrs
+            .iter()
+            .map(|cidr| {
+                cidr.parse::<ipnetwork::IpNetwork>().map_err(|error| {
+                    crate::TlsError::InvalidInput {
+                        message: format!("Invalid --allow-cidr '{cidr}': {error}"),
+                    }
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let daemon = MonitorDaemon::new(monitor_config)
+            .await?
+            .with_private_targets(self.args.network.allow_private, allow_cidrs);
         self.load_domains_from_file(&daemon).await?;
         self.add_single_domain(&daemon, default_interval_seconds)
             .await?;
@@ -325,6 +340,28 @@ mod tests {
             .err()
             .expect("invalid domain input should fail preparation");
         assert!(err.to_string().contains("Invalid"));
+    }
+
+    #[tokio::test]
+    async fn monitor_passes_private_address_opt_ins_to_the_daemon() {
+        let mut args = Args::default();
+        args.network.allow_private = true;
+        args.network.allow_cidrs = vec!["10.0.0.0/8".to_string()];
+        let daemon = MonitorCommand::new(args)
+            .prepare_monitor(crate::monitor::MonitorConfig::default())
+            .await
+            .expect("private opt-ins should be accepted");
+        assert!(daemon.target_network().allow_private);
+        assert_eq!(daemon.target_network().allow_cidrs.len(), 1);
+
+        let mut args = Args::default();
+        args.network.allow_cidrs = vec!["not-a-cidr".to_string()];
+        let err = MonitorCommand::new(args)
+            .prepare_monitor(crate::monitor::MonitorConfig::default())
+            .await
+            .err()
+            .expect("an invalid --allow-cidr should fail preparation");
+        assert!(err.to_string().contains("--allow-cidr"));
     }
 
     #[tokio::test]

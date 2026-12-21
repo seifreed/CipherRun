@@ -284,8 +284,8 @@ Connection timestamps from the https-logger, `-e --tls12` (363 probe connections
 | `--test-alert --monitor-config` | webhook received a well-formed test alert | verified |
 | `--monitor` | daemon starts, schedules, stops on SIGTERM; with no config and no domains it runs idle (logs `domains=0`) | verified (note) |
 | `--monitor-config` | channels and interval loaded | verified |
-| `--monitor-domain 127.0.0.1:19446 --allow-private` | target rejected by SSRF validation; webhook got a ScanFailure alert | verified (note): the daemon ignores `--allow-private`, so private hosts cannot be monitored |
-| `--monitor-domains` | both file entries scheduled (same SSRF note) | verified (note) |
+| `--monitor-domain 127.0.0.1:19447 --allow-private` | certificate fetched from a local `openssl s_server` (event `monitor.domain_scan.completed`, expiry warning for its 2-day certificate); without `--allow-private` the target is still refused with a ScanFailure alert | verified after fix: the daemon now applies `--allow-private` and `--allow-cidr` like a scan |
+| `--monitor-domains` | both file entries scheduled | verified |
 
 ## Matrix: REST API and worker
 
@@ -335,7 +335,6 @@ Connection timestamps from the https-logger, `-e --tls12` (363 probe connections
 
 ## Open observations (not fixed here)
 
-- `--monitor` ignores `--allow-private`.
 - The BREACH probe does not use `--user-agent`/`--basicauth`/`--reqheader`.
 - `--colorblind` only changes header colours.
 - `--ech` could not be confirmed (see its row).
