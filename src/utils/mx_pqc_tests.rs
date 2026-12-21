@@ -201,7 +201,12 @@ fn summary_reports_hybrid_groups_tls13_and_reachability_per_mx() {
     assert!(rendered.contains("unreachable from this network"));
     assert!(rendered.contains("no TLS handshake"));
     assert!(rendered.contains("scan error"));
-    assert!(rendered.contains("1/6 MX hosts accept a hybrid post-quantum key exchange"));
+    // Four hosts have no measured groups: they are not counted as "no".
+    assert!(rendered.contains(
+        "1/2 measured MX hosts accept a hybrid post-quantum key exchange (4 of 6 not measured)."
+    ));
+    let measured_only = render_mail_transport_pqc(&summaries[..2]);
+    assert!(measured_only.contains("1/2 MX hosts accept a hybrid post-quantum key exchange.\n"));
     assert!(!rendered.contains("Outbound port 25"));
 }
 

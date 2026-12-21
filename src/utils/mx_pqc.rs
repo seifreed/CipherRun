@@ -253,19 +253,26 @@ pub fn render_mail_transport_pqc(summaries: &[MxPqcSummary]) -> String {
         .iter()
         .filter(|s| s.hybrid_kex == Some(true))
         .count();
+    let known = summaries.iter().filter(|s| s.hybrid_kex.is_some()).count();
     if measured == 0 {
         out.push_str(&format!(
             "{}\n",
             "No MX host completed a TLS handshake. Outbound port 25 is often blocked by ISPs and cloud providers; run from a network allowed to reach port 25.".yellow()
         ));
-    } else {
+    } else if known == summaries.len() {
         out.push_str(&format!(
-            "{hybrid}/{} MX hosts accept a hybrid post-quantum key exchange.\n",
+            "{hybrid}/{known} MX hosts accept a hybrid post-quantum key exchange.\n"
+        ));
+    } else {
+        // Hosts whose groups were not measured are unknown, not "no".
+        out.push_str(&format!(
+            "{hybrid}/{known} measured MX hosts accept a hybrid post-quantum key exchange ({} of {} not measured).\n",
+            summaries.len() - known,
             summaries.len()
         ));
-        if summaries.iter().any(|s| s.client_profile.is_some()) {
-            out.push_str("Negotiated: the group chosen when the sending MTA offers OpenSSL 3.5's default groups (X25519MLKEM768, x25519, P-256, x448, P-384, P-521, ffdhe2048, ffdhe3072). Accepted PQ groups: each group offered alone.\n");
-        }
+    }
+    if measured > 0 && summaries.iter().any(|s| s.client_profile.is_some()) {
+        out.push_str("Negotiated: the group chosen when the sending MTA offers OpenSSL 3.5's default groups (X25519MLKEM768, x25519, P-256, x448, P-384, P-521, ffdhe2048, ffdhe3072). Accepted PQ groups: each group offered alone.\n");
     }
     out
 }
