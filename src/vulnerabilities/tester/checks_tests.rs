@@ -1089,3 +1089,28 @@ async fn renegotiation_and_padding_oracle_checks_forward_sni_override() {
         "unprobed padding oracle must be inconclusive"
     );
 }
+
+#[tokio::test]
+async fn opossum_and_early_data_checks_forward_sni_override() {
+    let (scanner, captured) = sni_override_scanner().await;
+    let opossum = scanner
+        .test_opossum()
+        .await
+        .expect("Opossum should complete");
+    assert_sni_override_sent(captured).await;
+    assert!(
+        opossum.inconclusive,
+        "unprobed Opossum must be inconclusive"
+    );
+
+    let (scanner, captured) = sni_override_scanner().await;
+    let early_data = scanner
+        .test_early_data()
+        .await
+        .expect("early data should complete");
+    assert_sni_override_sent(captured).await;
+    assert!(
+        early_data.inconclusive,
+        "unprobed 0-RTT must be inconclusive"
+    );
+}

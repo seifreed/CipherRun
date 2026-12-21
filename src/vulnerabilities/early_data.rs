@@ -37,6 +37,8 @@ pub struct EarlyDataTester<'a> {
     starttls: Option<crate::starttls::StarttlsProtocol>,
     starttls_server_mode: bool,
     starttls_hostname: Option<String>,
+    /// SNI override (`--sni-name`); `None` derives it from the target hostname.
+    sni_hostname: Option<String>,
     test_all_ips: bool,
     /// Largest early-data allowance rustls reported for a resumed session
     /// (taken from the server's NewSessionTicket `early_data` extension).
@@ -50,6 +52,7 @@ impl<'a> EarlyDataTester<'a> {
             starttls: None,
             starttls_server_mode: false,
             starttls_hostname: None,
+            sni_hostname: None,
             test_all_ips: false,
             observed_max_early_data: AtomicU32::new(0),
         }
@@ -66,6 +69,20 @@ impl<'a> EarlyDataTester<'a> {
         self.starttls_hostname = hostname;
         self.starttls_server_mode = server_mode;
         self
+    }
+
+    /// Send `sni` (from `--sni-name`) instead of the target hostname as SNI
+    /// and HTTP `Host`.
+    pub fn with_sni(mut self, sni: Option<String>) -> Self {
+        self.sni_hostname = sni;
+        self
+    }
+
+    /// Name the TLS handshakes present: the SNI override or the target hostname.
+    fn tls_hostname(&self) -> &str {
+        self.sni_hostname
+            .as_deref()
+            .unwrap_or(&self.target.hostname)
     }
 
     pub fn with_test_all_ips(mut self, enable: bool) -> Self {
@@ -200,7 +217,7 @@ impl<'a> EarlyDataTester<'a> {
     /// offers early data and checks whether the server accepted it via rustls'
     /// `is_early_data_accepted`.
     async fn probe_zero_rtt_early_data(&self) -> Result<EarlyDataSupportStatus> {
-        let domain = match crate::utils::network::server_name_for_hostname(&self.target.hostname) {
+        let domain = match crate::utils::network::server_name_for_hostname(self.tls_hostname()) {
             Ok(d) => d,
             Err(_) => return Ok(EarlyDataSupportStatus::Inconclusive),
         };
@@ -344,7 +361,7 @@ impl<'a> EarlyDataTester<'a> {
     fn minimal_http_request(&self) -> String {
         format!(
             "GET / HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
-            self.target.hostname
+            self.tls_hostname()
         )
     }
 
@@ -406,7 +423,7 @@ impl<'a> EarlyDataTester<'a> {
         // `connect_tls13` above already validated this same immutable target
         // hostname, so a second fallible conversion cannot produce a distinct
         // result here.
-        let domain = crate::utils::network::server_name_for_hostname(&self.target.hostname)?;
+        let domain = crate::utils::network::server_name_for_hostname(self.tls_hostname())?;
         let mut config = crate::utils::insecure_tls::insecure_client_config();
         config.enable_early_data = true;
         let config = Arc::new(config);
@@ -448,7 +465,7 @@ impl<'a> EarlyDataTester<'a> {
     async fn connect_tls13(&self) -> Result<Tls13SupportStatus> {
         let addrs = self.probe_addrs()?;
 
-        let domain = crate::utils::network::server_name_for_hostname(&self.target.hostname)?;
+        let domain = crate::utils::network::server_name_for_hostname(self.tls_hostname())?;
         let mut saw_inconclusive = false;
         for addr in addrs {
             let stream = match self.starttls_connect(addr, TLS_HANDSHAKE_TIMEOUT).await {
@@ -1221,5 +1238,21 @@ mod tests {
 
         // Cloudflare supports TLS 1.3
         assert!(result.supports_early_data || !result.vulnerable);
+    }
+
+    #[test]
+    fn sni_override_is_also_the_replay_request_host() {
+        let target = crate::vulnerabilities::test_support::localhost_target(443);
+        let tester = EarlyDataTester::new(&target).with_sni(Some("vhost.example.test".to_string()));
+        assert!(
+            tester
+                .minimal_http_request()
+                .contains("\r\nHost: vhost.example.test\r\n")
+        );
+        assert!(
+            EarlyDataTester::new(&target)
+                .minimal_http_request()
+                .contains("\r\nHost: localhost\r\n")
+        );
     }
 }

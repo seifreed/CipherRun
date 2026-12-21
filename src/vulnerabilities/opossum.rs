@@ -33,6 +33,8 @@ pub struct OpossumTester {
     starttls: Option<crate::starttls::StarttlsProtocol>,
     starttls_server_mode: bool,
     starttls_hostname: Option<String>,
+    /// SNI override (`--sni-name`); `None` derives it from the target hostname.
+    sni_hostname: Option<String>,
     test_all_ips: bool,
 }
 
@@ -43,6 +45,7 @@ impl OpossumTester {
             starttls: None,
             starttls_server_mode: false,
             starttls_hostname: None,
+            sni_hostname: None,
             test_all_ips: false,
         }
     }
@@ -58,6 +61,19 @@ impl OpossumTester {
         self.starttls_hostname = hostname;
         self.starttls_server_mode = server_mode;
         self
+    }
+
+    /// Send `sni` (from `--sni-name`) instead of the target hostname as SNI.
+    pub fn with_sni(mut self, sni: Option<String>) -> Self {
+        self.sni_hostname = sni;
+        self
+    }
+
+    /// Name the TLS handshakes present: the SNI override or the target hostname.
+    fn tls_hostname(&self) -> &str {
+        self.sni_hostname
+            .as_deref()
+            .unwrap_or(&self.target.hostname)
     }
 
     pub fn with_test_all_ips(mut self, test_all_ips: bool) -> Self {
@@ -138,7 +154,7 @@ impl OpossumTester {
             .with_no_client_auth();
 
         let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
-        let server_name = crate::utils::network::server_name_for_hostname(&self.target.hostname)?;
+        let server_name = crate::utils::network::server_name_for_hostname(self.tls_hostname())?;
 
         // Connect with timeout to detect hanging
         Ok(classify_openssl_version_handshake(
@@ -181,7 +197,7 @@ impl OpossumTester {
         addr: std::net::SocketAddr,
         timeout_duration: Duration,
     ) -> Result<OpossumStatus> {
-        let hostname = self.target.hostname.clone();
+        let hostname = self.tls_hostname().to_string();
         // Upgrade via STARTTLS first, mirroring the control handshake below. A raw
         // connect against a plaintext-first service would send the ClientHello in
         // the clear, fail/hang, and then trip the control-driven "hang detected"
@@ -204,7 +220,7 @@ impl OpossumTester {
             .with_no_client_auth();
 
         let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
-        let server_name = crate::utils::network::server_name_for_hostname(&self.target.hostname)?;
+        let server_name = crate::utils::network::server_name_for_hostname(self.tls_hostname())?;
 
         // Attempt connection with shorter timeout for parsing issues
         match timeout(timeout_duration, connector.connect(server_name, stream)).await {
