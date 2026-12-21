@@ -182,6 +182,15 @@ impl CertificatePhase {
 
     /// Retrieve the peer certificate chain through a non-verifying OpenSSL
     /// handshake that allows legacy protocol versions and cipher suites.
+    fn chain_ders(
+        stack: &openssl::stack::StackRef<openssl::x509::X509>,
+    ) -> std::result::Result<Vec<Vec<u8>>, openssl::error::ErrorStack> {
+        stack
+            .iter()
+            .map(|certificate| certificate.to_der())
+            .collect()
+    }
+
     async fn legacy_certificate_chain(
         target: &crate::utils::network::Target,
         config: crate::utils::network::VulnSslConfig,
@@ -193,17 +202,10 @@ impl CertificatePhase {
                 "legacy OpenSSL handshake did not complete".to_string(),
             ));
         };
-        let ders = stream
-            .ssl()
-            .peer_cert_chain()
-            .map(|stack| {
-                stack
-                    .iter()
-                    .map(|certificate| certificate.to_der())
-                    .collect::<std::result::Result<Vec<_>, _>>()
-            })
-            .transpose()?
-            .unwrap_or_default();
+        let ders = match stream.ssl().peer_cert_chain() {
+            Some(stack) => Self::chain_ders(stack)?,
+            None => Vec::new(),
+        };
         if ders.is_empty() {
             return Err(crate::TlsError::Other(
                 "No certificates received from server".to_string(),
@@ -651,6 +653,46 @@ mod tests {
         assert_eq!(chain.chain_length, 1);
         assert_eq!(chain.certificates[0].der_bytes, cert_der);
         assert_eq!(chain.chain_size_bytes, cert_der.len());
+    }
+
+    #[tokio::test]
+    async fn legacy_fetch_rejects_an_anonymous_handshake_without_certificates() {
+        use openssl::ssl::{SslAcceptor, SslMethod, SslVersion};
+
+        // An anonymous (aNULL) suite completes the handshake without any
+        // server certificate, which the permissive fallback cipher list allows.
+        let mut acceptor =
+            SslAcceptor::mozilla_intermediate(SslMethod::tls()).expect("acceptor should build");
+        acceptor
+            .set_cipher_list("AECDH-AES128-SHA:@SECLEVEL=0")
+            .expect("anonymous cipher list should apply");
+        acceptor
+            .set_max_proto_version(Some(SslVersion::TLS1_2))
+            .expect("max version");
+        let acceptor = acceptor.build();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener should bind");
+        let port = listener.local_addr().expect("local address").port();
+        let server = std::thread::spawn(move || {
+            let (socket, _) = listener.accept().expect("client should connect");
+            let mut stream = acceptor
+                .accept(socket)
+                .expect("anonymous handshake should complete");
+            let mut buffer = [0u8; 1];
+            let _ = std::io::Read::read(&mut stream, &mut buffer);
+        });
+        let config = crate::utils::network::VulnSslConfig {
+            cipher_list: Some(LEGACY_FALLBACK_CIPHERS),
+            timeout_secs: 3,
+            ..Default::default()
+        };
+
+        let error =
+            CertificatePhase::legacy_certificate_chain(&example_com_loopback_target(port), config)
+                .await
+                .expect_err("a certificate-less handshake yields no chain");
+        server.join().expect("server thread");
+
+        assert!(error.to_string().contains("No certificates received"));
     }
 
     #[tokio::test]

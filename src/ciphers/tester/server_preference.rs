@@ -418,6 +418,62 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn preference_probe_ranks_probe_choices_when_the_first_probe_selects_nothing() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for connection in 0..3 {
+                let (mut stream, _) =
+                    tokio::time::timeout(std::time::Duration::from_secs(2), listener.accept())
+                        .await
+                        .expect("probe should open each connection")
+                        .unwrap();
+                let mut client_hello = [0; 4096];
+                assert!(stream.read(&mut client_hello).await.unwrap() > 0);
+                if connection == 0 {
+                    // Too short to be a ServerHello: the original-order probe
+                    // yields no selection.
+                    stream
+                        .write_all(&[0x16, 0x03, 0x03, 0, 1, 0])
+                        .await
+                        .unwrap();
+                    continue;
+                }
+                let mut response = vec![0; CIPHER_SUITE_BASE_OFFSET + 2];
+                response[0] = CONTENT_TYPE_HANDSHAKE;
+                let record_length = (response.len() - 5) as u16;
+                response[3..5].copy_from_slice(&record_length.to_be_bytes());
+                response[5] = HANDSHAKE_TYPE_SERVER_HELLO;
+                response[CIPHER_SUITE_BASE_OFFSET..].copy_from_slice(&0xc030_u16.to_be_bytes());
+                stream.write_all(&response).await.unwrap();
+            }
+        });
+        let target = crate::utils::network::Target::with_ips(
+            "example.test".to_string(),
+            addr.port(),
+            vec![addr.ip()],
+        )
+        .unwrap();
+
+        // The reversed and rotated probes both pick c030 from different
+        // positions, which proves server preference even though the first
+        // probe could not be read, so the order is built from probe results.
+        let order = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            CipherTester::new(target).determine_server_preference(
+                Protocol::TLS12,
+                &[cipher("c02f"), cipher("c030"), cipher("c031")],
+            ),
+        )
+        .await
+        .expect("preference probes should finish")
+        .unwrap();
+
+        server.await.unwrap();
+        assert_eq!(order, ["c030", "c02f", "c031"]);
+    }
+
+    #[tokio::test]
     async fn preference_probe_propagates_starttls_negotiation_failure() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();

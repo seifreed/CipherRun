@@ -253,6 +253,9 @@ mod tests {
             )
             .is_ok()
         );
+        let unbuildable = profile_client_config(&profile(None, None, &[]), &[])
+            .expect_err("no protocol version leaves no usable cipher suite");
+        assert!(unbuildable.to_string().contains("'test'"));
     }
 
     #[test]

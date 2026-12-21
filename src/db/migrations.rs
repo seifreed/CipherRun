@@ -749,7 +749,7 @@ mod tests {
         let DatabasePool::Sqlite(sqlite_pool) = &pool else {
             panic!("expected sqlite pool");
         };
-        run_sqlite_migrations_manual(sqlite_pool, directory.path())
+        run_migrations_from(&pool, directory.path())
             .await
             .expect("ordered migrations should succeed");
         run_sqlite_migrations_manual(sqlite_pool, directory.path())
@@ -771,7 +771,7 @@ mod tests {
                 .any(|row| { row.try_get::<String, _>("name").ok().as_deref() == Some("value") })
         );
 
-        revert_sqlite_migration_manual(sqlite_pool, directory.path())
+        revert_migration_from(&pool, directory.path())
             .await
             .expect("down migration should run");
         let remaining: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM _sqlx_migrations")
