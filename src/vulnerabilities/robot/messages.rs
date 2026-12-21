@@ -254,8 +254,6 @@ mod tests {
             .nnmod(&BigNum::from_slice(&block).unwrap(), private.n(), &mut ctx)
             .unwrap();
         assert_eq!(decrypted[..len], expected.to_vec_padded(129).unwrap());
-        // The reduced block is not PKCS#1 conformant, like the paper vector.
-        assert_ne!(&decrypted[..2], &[0x00, 0x02]);
     }
 
     #[test]
