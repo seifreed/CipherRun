@@ -99,12 +99,6 @@ impl CipherPhase {
             tester = tester.with_retry_config(Some(retry_config.with_adaptive(adaptive.clone())));
         }
 
-        // Enable RDP mode if specified
-        // RDP requires special TLS negotiation sequence
-        if context.args.starttls.rdp {
-            tester = tester.with_rdp(true);
-        }
-
         // Enable STARTTLS if specified
         // Must perform application protocol handshake before TLS
         if let Some(starttls_proto) = context.args.starttls_protocol() {

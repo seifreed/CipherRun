@@ -29,6 +29,9 @@ pub enum StarttlsProtocol {
     SIEVE,
     LMTP,
     Telnet,
+    /// RDP X.224 security negotiation (not STARTTLS proper, but the same
+    /// "plaintext exchange, then TLS on the same socket" shape).
+    RDP,
 }
 
 impl StarttlsProtocol {
@@ -56,6 +59,7 @@ impl StarttlsProtocol {
             StarttlsProtocol::SIEVE => 4190,
             StarttlsProtocol::LMTP => 24,
             StarttlsProtocol::Telnet => 23,
+            StarttlsProtocol::RDP => 3389,
         }
     }
 
@@ -98,6 +102,7 @@ impl StarttlsProtocol {
             StarttlsProtocol::SIEVE => "SIEVE",
             StarttlsProtocol::LMTP => "LMTP",
             StarttlsProtocol::Telnet => "Telnet",
+            StarttlsProtocol::RDP => "RDP",
         }
     }
 }
@@ -209,6 +214,7 @@ pub fn get_negotiator(
             Box::new(crate::starttls::lmtp::LmtpNegotiator::new(hostname.clone()))
         }
         StarttlsProtocol::Telnet => Box::new(crate::starttls::telnet::TelnetNegotiator::new()),
+        StarttlsProtocol::RDP => Box::new(crate::protocols::rdp::RdpNegotiator),
     }
 }
 
@@ -294,6 +300,7 @@ mod tests {
             (StarttlsProtocol::SIEVE, "SIEVE"),
             (StarttlsProtocol::LMTP, "LMTP"),
             (StarttlsProtocol::Telnet, "Telnet"),
+            (StarttlsProtocol::RDP, "RDP"),
         ];
 
         for (protocol, name) in cases {
@@ -383,6 +390,7 @@ mod tests {
             (StarttlsProtocol::SIEVE, 4190, false),
             (StarttlsProtocol::LMTP, 24, false),
             (StarttlsProtocol::Telnet, 23, false),
+            (StarttlsProtocol::RDP, 3389, false),
         ];
 
         for (protocol, port, implicit_tls) in cases {

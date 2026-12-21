@@ -63,7 +63,7 @@ pub struct StarttlsArgs {
     #[arg(long = "xmpphost", value_name = "DOMAIN")]
     pub xmpphost: Option<String>,
 
-    /// RDP mode - send RDP preamble before TLS handshake
+    /// RDP mode - negotiate RDP TLS/NLA security (X.224) before every TLS handshake (implied for port 3389)
     #[arg(long = "rdp")]
     pub rdp: bool,
 

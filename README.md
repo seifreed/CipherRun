@@ -621,6 +621,9 @@ cipherrun -t imap mail.example.com:143
 # Telnet with STARTTLS
 cipherrun -t telnet legacy.example.com:23
 
+# RDP (X.224 negotiation first; implied when the target port is 3389)
+cipherrun --rdp rdp.example.com:3389
+
 # Every MX host of a domain on port 25 (SMTP STARTTLS unless -t selects another mode)
 cipherrun --mx example.com
 ```
@@ -630,6 +633,13 @@ certificate, rating, client simulation, TLS intolerance probes, ...) still runs
 over the upgraded connection. `--starttls-only` resolves the target like a scan (`--ip`,
 `--resolvers`, `-4`/`-6`) and honours `--xmpphost`, `--connect-timeout` and
 `--proxy`.
+
+`--rdp` is handled the same way: every scan connection first performs the RDP
+X.224 Connection Request offering both TLS (`PROTOCOL_SSL`) and NLA/CredSSP
+(`PROTOCOL_HYBRID`) security, so servers that require Network Level
+Authentication are scanned too. A server that answers with an RDP negotiation
+failure, or that only offers Standard RDP Security, reports its TLS results as
+inconclusive with the server's failure code.
 
 ### JSON Contract
 

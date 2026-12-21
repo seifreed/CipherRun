@@ -143,14 +143,6 @@ impl ProtocolTester {
             Err(_) => return Ok(None),
         };
 
-        if self.use_rdp
-            && crate::protocols::rdp::RdpPreamble::send(&mut stream)
-                .await
-                .is_err()
-        {
-            return Ok(None);
-        }
-
         if let Some(starttls_proto) = self.starttls_protocol {
             let negotiator = crate::starttls::protocols::get_negotiator(
                 starttls_proto,
@@ -948,7 +940,7 @@ mod tests {
         )
         .expect("test target should be valid");
         let tester = ProtocolTester::new(target)
-            .with_rdp(true)
+            .with_starttls(Some(crate::starttls::StarttlsProtocol::RDP))
             .with_connect_timeout(std::time::Duration::from_secs(1))
             .with_read_timeout(std::time::Duration::from_secs(1));
 

@@ -83,7 +83,6 @@ pub struct CipherTester {
     read_timeout: Duration,
     test_all_ciphers: bool,
     sleep_duration: Option<Duration>,
-    use_rdp: bool,
     starttls_protocol: Option<crate::starttls::StarttlsProtocol>,
     starttls_server_mode: bool,
     starttls_hostname: Option<String>,
@@ -97,15 +96,12 @@ pub struct CipherTester {
 
 impl CipherTester {
     pub fn new(target: Target) -> Self {
-        let use_rdp = crate::protocols::rdp::RdpPreamble::should_use_rdp(target.port);
-
         Self {
             target,
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             read_timeout: CIPHER_TEST_READ_TIMEOUT,
             test_all_ciphers: false,
             sleep_duration: None,
-            use_rdp,
             starttls_protocol: None,
             starttls_server_mode: false,
             starttls_hostname: None,
@@ -135,11 +131,6 @@ impl CipherTester {
 
     pub fn with_sleep(mut self, duration: Duration) -> Self {
         self.sleep_duration = Some(duration);
-        self
-    }
-
-    pub fn with_rdp(mut self, enable: bool) -> Self {
-        self.use_rdp = enable;
         self
     }
 
@@ -736,7 +727,10 @@ mod tests {
                 .expect("RDP negotiation request should be sent");
             assert_eq!(rdp_request[5], 0xe0);
             stream
-                .write_all(&[0x03, 0x00, 0x00, 0x0b, 0x06, 0xd0, 0, 0, 0, 0, 0])
+                .write_all(&[
+                    0x03, 0x00, 0x00, 0x13, 0x0e, 0xd0, 0, 0, 0, 0, 0, 0x02, 0x00, 0x08, 0x00,
+                    0x01, 0x00, 0x00, 0x00,
+                ])
                 .await
                 .expect("RDP negotiation response should be sent");
 
@@ -758,7 +752,8 @@ mod tests {
             vec![IpAddr::from([127, 0, 0, 1])],
         )
         .expect("target should build");
-        let tester = local_cipher_tester(target).with_rdp(true);
+        let tester =
+            local_cipher_tester(target).with_starttls(Some(crate::starttls::StarttlsProtocol::RDP));
         let mut stream = TcpStream::connect(addr)
             .await
             .expect("probe should connect");

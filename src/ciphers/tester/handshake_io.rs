@@ -116,16 +116,6 @@ impl CipherTester {
         protocol: Protocol,
         cipher_hexcode: u16,
     ) -> Result<bool> {
-        if self.use_rdp
-            && crate::protocols::rdp::RdpPreamble::send(stream)
-                .await
-                .is_err()
-        {
-            return Err(crate::TlsError::UnexpectedResponse {
-                details: "RDP preamble failed before cipher probe".to_string(),
-            });
-        }
-
         if let Some(starttls_proto) = self.starttls_protocol {
             let negotiator = crate::starttls::protocols::get_negotiator(
                 starttls_proto,
@@ -379,7 +369,8 @@ mod tests {
             vec![IpAddr::from([127, 0, 0, 1])],
         )
         .expect("target should build");
-        let tester = CipherTester::new(target).with_rdp(true);
+        let tester =
+            CipherTester::new(target).with_starttls(Some(crate::starttls::StarttlsProtocol::RDP));
         let mut stream = TcpStream::connect(addr)
             .await
             .expect("peer should accept the local connection");
@@ -389,8 +380,9 @@ mod tests {
             .await
             .expect_err("a peer that closes before RDP negotiation must fail the probe");
         peer.await.expect("mock peer should finish");
-        assert!(matches!(error, crate::TlsError::UnexpectedResponse { .. }));
-        assert!(error.to_string().contains("RDP preamble failed"));
+        assert!(
+            matches!(error, crate::TlsError::StarttlsError { ref protocol, .. } if protocol == "RDP")
+        );
     }
 
     #[tokio::test]

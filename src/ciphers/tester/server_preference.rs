@@ -220,11 +220,6 @@ impl CipherTester {
         )
         .await?;
 
-        // Send RDP preamble if needed (same as perform_cipher_handshake)
-        if self.use_rdp {
-            crate::protocols::rdp::RdpPreamble::send(&mut stream).await?;
-        }
-
         if let Some(starttls_proto) = self.starttls_protocol {
             let negotiator = crate::starttls::protocols::get_negotiator(
                 starttls_proto,
@@ -580,7 +575,10 @@ mod tests {
             stream.read_exact(&mut rdp_request).await.unwrap();
             assert_eq!(rdp_request[5], 0xe0, "client should send X.224 CR_TPDU");
             stream
-                .write_all(&[0x03, 0x00, 0x00, 0x0b, 0x06, 0xd0, 0, 0, 0, 0, 0])
+                .write_all(&[
+                    0x03, 0x00, 0x00, 0x13, 0x0e, 0xd0, 0, 0, 0, 0, 0, 0x02, 0x00, 0x08, 0x00,
+                    0x01, 0x00, 0x00, 0x00,
+                ])
                 .await
                 .unwrap();
 
@@ -598,7 +596,8 @@ mod tests {
             vec![addr.ip()],
         )
         .unwrap();
-        let tester = CipherTester::new(target).with_rdp(true);
+        let tester =
+            CipherTester::new(target).with_starttls(Some(crate::starttls::StarttlsProtocol::RDP));
 
         assert_eq!(
             tester

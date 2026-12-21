@@ -41,7 +41,27 @@ impl ScanRequest {
         None
     }
 
+    /// The plaintext-first negotiation every scan connection must perform
+    /// before its TLS handshake. An explicit mode wins; otherwise a target on
+    /// the RDP port (3389) implies the RDP X.224 negotiation, so all scan
+    /// phases treat it alike.
     pub fn starttls_protocol(&self) -> Option<StarttlsProtocol> {
+        self.explicit_starttls_protocol()
+            .or_else(|| self.targets_rdp_port().then_some(StarttlsProtocol::RDP))
+    }
+
+    fn targets_rdp_port(&self) -> bool {
+        let embedded_port = self
+            .target
+            .as_deref()
+            .and_then(|target| crate::utils::network::split_target_host_port(target).ok())
+            .and_then(|(_, port)| port);
+        self.port
+            .or(embedded_port)
+            .is_some_and(crate::protocols::rdp::RdpPreamble::should_use_rdp)
+    }
+
+    fn explicit_starttls_protocol(&self) -> Option<StarttlsProtocol> {
         use StarttlsProtocol::*;
 
         if self.starttls.smtp {
@@ -68,6 +88,8 @@ impl ScanRequest {
             Some(SIEVE)
         } else if self.starttls.lmtp {
             Some(LMTP)
+        } else if self.starttls.rdp {
+            Some(RDP)
         } else {
             let protocol = self
                 .starttls
@@ -121,6 +143,8 @@ impl ScanRequest {
             Some(4190)
         } else if self.starttls.lmtp {
             Some(24)
+        } else if self.starttls.rdp {
+            Some(3389)
         } else {
             let protocol = self
                 .starttls
@@ -346,6 +370,61 @@ mod extra_tests {
         };
         assert_eq!(request.starttls_protocol(), Some(StarttlsProtocol::SMTP));
         assert_eq!(request.starttls_port(), Some(25));
+    }
+
+    #[test]
+    fn rdp_flag_and_rdp_port_select_the_rdp_negotiation_for_every_phase() {
+        let flagged = ScanRequest {
+            starttls: crate::application::scan_request::ScanRequestStarttls {
+                rdp: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert_eq!(flagged.starttls_protocol(), Some(StarttlsProtocol::RDP));
+        assert_eq!(flagged.starttls_port(), Some(3389));
+        assert!(!flagged.has_starttls_negotiation_request());
+
+        for (target, port) in [
+            (Some("rdp.example:3389"), None),
+            (Some("[::1]:3389"), None),
+            (Some("rdp.example"), Some(3389)),
+        ] {
+            let request = ScanRequest {
+                target: target.map(str::to_string),
+                port,
+                ..Default::default()
+            };
+            assert_eq!(
+                request.starttls_protocol(),
+                Some(StarttlsProtocol::RDP),
+                "{target:?} {port:?}"
+            );
+        }
+
+        for (target, port) in [
+            (Some("rdp.example:443"), None),
+            (Some("rdp.example:3389"), Some(443)),
+            (Some(""), None),
+            (None, None),
+        ] {
+            let request = ScanRequest {
+                target: target.map(str::to_string),
+                port,
+                ..Default::default()
+            };
+            assert_eq!(request.starttls_protocol(), None, "{target:?} {port:?}");
+        }
+
+        let explicit = ScanRequest {
+            target: Some("mail.example:3389".to_string()),
+            starttls: crate::application::scan_request::ScanRequestStarttls {
+                smtp: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert_eq!(explicit.starttls_protocol(), Some(StarttlsProtocol::SMTP));
     }
 
     #[test]

@@ -74,11 +74,6 @@ impl ProtocolPhase {
             tester = tester.with_retry_config(Some(retry_config.with_adaptive(adaptive.clone())));
         }
 
-        // Enable RDP mode if specified
-        if context.args.starttls.rdp {
-            tester = tester.with_rdp(true);
-        }
-
         // Enable bug workarounds if specified
         // This helps scan servers with broken TLS implementations
         if context.args.tls.bugs {

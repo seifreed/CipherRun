@@ -48,11 +48,13 @@ impl ScanRequest {
     }
 
     pub fn should_run_http_headers_phase(&self) -> bool {
-        // STARTTLS services (SMTP, IMAP, XMPP, ...) do not speak HTTP, so the
-        // baseline must not send them an HTTPS request that can only fail.
+        // STARTTLS services (SMTP, IMAP, XMPP, ...) and RDP do not speak HTTP,
+        // so the baseline must not send them an HTTPS request that can only fail.
         self.scan.prefs.headers
             || self.http.assume_http
-            || (self.baseline_scan_requested() && !self.has_starttls_negotiation_request())
+            || (self.baseline_scan_requested()
+                && !self.has_starttls_negotiation_request()
+                && self.starttls_protocol().is_none())
     }
 
     pub fn should_run_client_simulation_phase(&self) -> bool {
@@ -176,6 +178,19 @@ mod tests {
         // An explicit request still runs it.
         args.scan.prefs.headers = true;
         assert!(args.should_run_http_headers_phase());
+    }
+
+    #[test]
+    fn baseline_skips_http_headers_for_rdp_targets() {
+        for configure in [
+            (|args: &mut ScanRequest| args.starttls.rdp = true) as fn(&mut ScanRequest),
+            |args| args.target = Some("rdp.example:3389".to_string()),
+        ] {
+            let mut args = ScanRequest::default();
+            args.scan.scope.all = true;
+            configure(&mut args);
+            assert!(!args.should_run_http_headers_phase());
+        }
     }
 
     #[test]

@@ -23,7 +23,6 @@ pub struct ProtocolTester {
     pub(super) connect_timeout: Duration,
     pub(super) read_timeout: Duration,
     pub(super) mtls_config: Option<MtlsConfig>,
-    pub(super) use_rdp: bool,
     pub(super) enable_bugs_mode: bool,
     pub(super) starttls_protocol: Option<crate::starttls::StarttlsProtocol>,
     pub(super) starttls_server_mode: bool,
@@ -37,14 +36,11 @@ pub struct ProtocolTester {
 
 impl ProtocolTester {
     pub fn new(target: Target) -> Self {
-        let use_rdp = crate::protocols::rdp::RdpPreamble::should_use_rdp(target.port);
-
         Self {
             target,
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             read_timeout: DEFAULT_READ_TIMEOUT,
             mtls_config: None,
-            use_rdp,
             enable_bugs_mode: false,
             starttls_protocol: None,
             starttls_server_mode: false,
@@ -58,14 +54,11 @@ impl ProtocolTester {
     }
 
     pub fn with_mtls(target: Target, mtls_config: MtlsConfig) -> Self {
-        let use_rdp = crate::protocols::rdp::RdpPreamble::should_use_rdp(target.port);
-
         Self {
             target,
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             read_timeout: DEFAULT_READ_TIMEOUT,
             mtls_config: Some(mtls_config),
-            use_rdp,
             enable_bugs_mode: false,
             starttls_protocol: None,
             starttls_server_mode: false,
@@ -115,11 +108,6 @@ impl ProtocolTester {
 
     pub fn with_read_timeout(mut self, timeout: Duration) -> Self {
         self.read_timeout = timeout;
-        self
-    }
-
-    pub fn with_rdp(mut self, enable: bool) -> Self {
-        self.use_rdp = enable;
         self
     }
 
@@ -371,14 +359,12 @@ mod tests {
         let tester = ProtocolTester::new(example_target())
             .with_connect_timeout(Duration::from_secs(3))
             .with_read_timeout(Duration::from_secs(4))
-            .with_rdp(true)
             .with_test_all_ips(true)
             .with_retry_config(Some(retry.clone()))
             .with_starttls(Some(crate::starttls::StarttlsProtocol::SMTP));
 
         assert_eq!(tester.connect_timeout, Duration::from_secs(3));
         assert_eq!(tester.read_timeout, Duration::from_secs(4));
-        assert!(tester.use_rdp);
         assert!(tester.test_all_ips);
         assert!(tester.retry_config.is_some());
         assert_eq!(

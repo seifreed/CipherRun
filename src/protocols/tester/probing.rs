@@ -262,14 +262,6 @@ impl ProtocolTester {
 
         match stream_result {
             Ok(mut stream) => {
-                if self.use_rdp
-                    && crate::protocols::rdp::RdpPreamble::send(&mut stream)
-                        .await
-                        .is_err()
-                {
-                    return Ok(ProtocolProbeOutcome::Inconclusive);
-                }
-
                 if let Some(starttls_proto) = self.starttls_protocol {
                     let negotiator = crate::starttls::protocols::get_negotiator(
                         starttls_proto,
@@ -366,14 +358,6 @@ impl ProtocolTester {
             Ok(s) => s,
             Err(_) => return Ok(ProtocolProbeOutcome::Inconclusive),
         };
-
-        if self.use_rdp
-            && crate::protocols::rdp::RdpPreamble::send(&mut stream)
-                .await
-                .is_err()
-        {
-            return Ok(ProtocolProbeOutcome::Inconclusive);
-        }
 
         if let Some(starttls_proto) = self.starttls_protocol {
             let negotiator = crate::starttls::protocols::get_negotiator(
@@ -2098,7 +2082,8 @@ mod legacy_probe_tests {
             let server = tokio::spawn(async move {
                 let _ = listener.accept().await.expect("test server should accept");
             });
-            let tester = short_timeout_tester(addr).with_rdp(true);
+            let tester = short_timeout_tester(addr)
+                .with_starttls(Some(crate::starttls::StarttlsProtocol::RDP));
 
             let outcome = match protocol {
                 Protocol::SSLv2 => tester.test_sslv2_on_ip(addr).await,
