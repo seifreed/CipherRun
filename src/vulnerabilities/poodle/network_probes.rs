@@ -775,6 +775,34 @@ mod tests {
         );
         server.await.unwrap();
 
+        // A server that answers with a ServerHello accepted a CBC suite.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut header = [0; 5];
+            socket.read_exact(&mut header).await.unwrap();
+            let mut client_hello = vec![0; usize::from(u16::from_be_bytes([header[3], header[4]]))];
+            socket.read_exact(&mut client_hello).await.unwrap();
+            // ServerHello body: version, random, empty session id, 0x000a, null compression.
+            let mut body = vec![0x03, 0x03];
+            body.extend_from_slice(&[0; 32]);
+            body.extend_from_slice(&[0x00, 0x00, 0x0a, 0x00]);
+            let mut record = vec![0x16, 0x03, 0x03, 0x00, (body.len() + 4) as u8, 0x02, 0x00];
+            record.extend_from_slice(&(body.len() as u16).to_be_bytes());
+            record.extend_from_slice(&body);
+            socket.write_all(&record).await.unwrap();
+        });
+        let target =
+            Target::with_ips("localhost".to_string(), address.port(), vec![address.ip()]).unwrap();
+        assert_eq!(
+            supports_cbc_ciphers(&target, None, None, false)
+                .await
+                .unwrap(),
+            Some(true)
+        );
+        server.await.unwrap();
+
         // No listener: the probe cannot tell, so CBC support stays unknown.
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
