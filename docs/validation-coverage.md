@@ -45,3 +45,27 @@ an explicit safety classification, a structured result, and a non-empty captured
 CipherRun transcript at `results/differential/<fixture>.cipherrun.txt`. These
 artifacts validate the detector contract; synthetic and isolated fixtures still
 do not claim implementation-level exploitation of a historical CVE.
+
+## SSL Labs grade comparison (December 2026)
+
+SSL Labs API v3 grades, collected the same day as the CipherRun scans:
+
+| Host | SSL Labs | CipherRun | Notes |
+|---|---|---|---|
+| github.com | A+ | A (94) | CipherRun does not award the HSTS "+" |
+| microsoft.com | A+ | A (94) | Same as above |
+| cloudflare.com | B | B (79) | Match |
+| google.com | B | B | Match |
+
+SSL Labs answers "Unable to connect to the server" for every badssl.com host,
+so badssl has no SSL Labs reference grade. CipherRun's badssl grades follow the
+published SSL Labs caps:
+
+| Host | CipherRun | Why |
+|---|---|---|
+| 3des.badssl.com | C (64) | 3DES with TLS 1.1 or newer caps the grade at C |
+| mozilla-intermediate.badssl.com | C (64) | No TLS 1.2 caps the grade at C |
+| rc4.badssl.com | F | Only RC4 suites are offered |
+| static-rsa.badssl.com | F | NULL-SHA is accepted; openssl 3.5 confirms with `-cipher NULL:@SECLEVEL=0` |
+| mozilla-modern.badssl.com | A- (84) | No forward-secrecy or protocol caps |
+| cbc, dh480, dh512, mozilla-old, sha256 (.badssl.com) | B (79) | TLS 1.0/1.1 still enabled |
