@@ -417,16 +417,16 @@ impl MlDsaChainProjection {
 
         let thresholds = vec![
             threshold(
-                "TCP initial congestion window (10 x 1460 B)",
+                "TCP initial congestion window",
                 TCP_INITCWND_BYTES,
-                "RFC 6928",
+                "RFC 6928, 10 x 1460 B",
                 current_auth_bytes,
                 projected_auth_bytes,
             ),
             threshold(
-                "QUIC anti-amplification limit (3 x 1200 B Initial)",
+                "QUIC anti-amplification limit",
                 QUIC_AMPLIFICATION_LIMIT_BYTES,
-                "RFC 9000 §8.1",
+                "RFC 9000 §8.1, 3 x 1200 B Initial",
                 current_auth_bytes,
                 projected_auth_bytes,
             ),

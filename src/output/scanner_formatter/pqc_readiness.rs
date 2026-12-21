@@ -59,6 +59,7 @@ impl<'a> ScannerFormatter<'a> {
             "    Auth data (TLS 1.3):   {} B -> {} B (+{:.1}%)",
             p.current_auth_bytes, p.projected_auth_bytes, p.auth_increase_percent
         );
+        println!("    Per certificate:");
         for cert in &p.certificates {
             println!(
                 "      {}: {} -> {} (signed {}), {} B -> {} B",
