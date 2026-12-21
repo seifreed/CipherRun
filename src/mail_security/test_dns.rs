@@ -113,12 +113,12 @@ pub(crate) async fn serve_fake_dns(zone: FakeZone) -> (u16, tokio::task::JoinHan
     let port = socket.local_addr().unwrap().port();
     let server = tokio::spawn(async move {
         let mut buffer = [0; 4096];
-        while let Ok((len, peer)) = socket.recv_from(&mut buffer).await {
-            let Ok(query) = Message::from_vec(&buffer[..len]) else {
-                continue;
-            };
-            let response = zone.answer(&query);
-            let _ = socket.send_to(&response.to_vec().unwrap(), peer).await;
+        loop {
+            let (len, peer) = socket.recv_from(&mut buffer).await.unwrap();
+            if let Ok(query) = Message::from_vec(&buffer[..len]) {
+                let response = zone.answer(&query);
+                let _ = socket.send_to(&response.to_vec().unwrap(), peer).await;
+            }
         }
     });
     (port, server)

@@ -214,6 +214,9 @@ mod tests {
     #[tokio::test]
     async fn assess_with_resolvers_uses_the_configured_servers() {
         let (port, server) = serve_fake_dns(FakeZone::default()).await;
+        // A garbage datagram is ignored and the server keeps answering.
+        let probe = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        probe.send_to(b"junk", ("127.0.0.1", port)).await.unwrap();
         let resolvers = vec![format!("127.0.0.1:{port}")];
         let report = assess_with_resolvers("example.test", &[], &resolvers, false)
             .await

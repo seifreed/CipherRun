@@ -384,6 +384,13 @@ fn status_labels_and_codes() {
     let fetcher = HttpsPolicyFetcher::default();
     assert_eq!(fetcher.port, 443);
     assert!(fetcher.roots.is_none());
+    // Without test roots the client trusts the system store.
+    let _ = crate::utils::rustls_provider::install_default();
+    assert!(
+        fetcher
+            .client(POLICY_HOST, &[IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)])
+            .is_ok()
+    );
 }
 
 // ---- Local HTTPS policy server -------------------------------------------

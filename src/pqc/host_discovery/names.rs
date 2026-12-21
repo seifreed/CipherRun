@@ -245,6 +245,24 @@ mod tests {
     }
 
     #[test]
+    fn candidate_set_records_a_repeated_source_once() {
+        let mut set = CandidateSet::default();
+        let names = vec!["api.example.com".to_string()];
+        for _ in 0..2 {
+            set.add(
+                DiscoverySource::Mx,
+                &names,
+                "example.com",
+                "www.example.com",
+            );
+        }
+        assert_eq!(
+            set.into_prioritized(),
+            vec![("api.example.com".to_string(), vec![DiscoverySource::Mx])]
+        );
+    }
+
+    #[test]
     fn candidate_set_dedupes_scopes_and_prioritizes() {
         let mut set = CandidateSet::default();
         assert!(set.is_empty());

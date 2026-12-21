@@ -121,6 +121,16 @@ impl MxTestCommand {
         }
     }
 
+    /// Print the mail transport security tables unless `-q` is set.
+    fn print_mail_security(&self, mail_security: Option<&MailSecurityReport>) {
+        if self.args.output.quiet {
+            return;
+        }
+        if let Some(report) = mail_security {
+            print!("{}", render_mail_security(report));
+        }
+    }
+
     fn export_collection_json(
         &self,
         mx_domain: &str,
@@ -326,9 +336,7 @@ impl Command for MxTestCommand {
         }
 
         let mail_security = self.assess_mail_security(mx_domain, &results).await;
-        if let Some(report) = mail_security.as_ref().filter(|_| !self.args.output.quiet) {
-            print!("{}", render_mail_security(report));
-        }
+        self.print_mail_security(mail_security.as_ref());
 
         self.export_collection_json(mx_domain, &results, &pqc_summary, mail_security.as_ref())?;
 
@@ -511,6 +519,18 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         assert_eq!(json["mail_security"]["tls_rpt"]["published"], true);
         assert_eq!(json["mail_security"]["mta_sts"]["status"], "not_published");
+    }
+
+    #[test]
+    fn mail_security_tables_print_unless_quiet() {
+        let mail = crate::output::mail_security_tables::tests::mail_report();
+        for quiet in [false, true] {
+            let mut args = Args::default();
+            args.output.quiet = quiet;
+            let command = MxTestCommand::new(args);
+            command.print_mail_security(Some(&mail));
+            command.print_mail_security(None);
+        }
     }
 
     #[tokio::test]
