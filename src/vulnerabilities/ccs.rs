@@ -27,6 +27,8 @@ pub struct CcsInjectionTester {
     starttls: Option<crate::starttls::StarttlsProtocol>,
     starttls_server_mode: bool,
     starttls_hostname: Option<String>,
+    /// SNI override (`--sni-name`); `None` derives it from the target hostname.
+    sni_hostname: Option<String>,
     test_all_ips: bool,
 }
 
@@ -37,6 +39,7 @@ impl CcsInjectionTester {
             starttls: None,
             starttls_server_mode: false,
             starttls_hostname: None,
+            sni_hostname: None,
             test_all_ips: false,
         }
     }
@@ -52,6 +55,19 @@ impl CcsInjectionTester {
         self.starttls_hostname = hostname;
         self.starttls_server_mode = server_mode;
         self
+    }
+
+    /// Send `sni` (from `--sni-name`) instead of the target hostname as SNI.
+    pub fn with_sni(mut self, sni: Option<String>) -> Self {
+        self.sni_hostname = sni;
+        self
+    }
+
+    fn sni(&self) -> Option<String> {
+        crate::utils::network::sni_hostname_for_target(
+            &self.target.hostname,
+            self.sni_hostname.as_deref(),
+        )
     }
 
     pub fn with_test_all_ips(mut self, test_all_ips: bool) -> Self {
@@ -96,7 +112,7 @@ impl CcsInjectionTester {
         {
             Ok(mut stream) => {
                 // Send TLS ClientHello
-                let client_hello = client_hello::minimal_tls10_rsa()?;
+                let client_hello = client_hello::minimal_tls10_rsa(self.sni().as_deref())?;
                 stream.write_all(&client_hello).await?;
 
                 // Read ServerHello
@@ -392,7 +408,7 @@ mod tests {
 
     #[test]
     fn test_client_hello_build() {
-        let hello = client_hello::minimal_tls10_rsa().expect("ClientHello should build");
+        let hello = client_hello::minimal_tls10_rsa(None).expect("ClientHello should build");
 
         assert!(hello.len() > 40);
         assert_eq!(hello.first(), Some(&CONTENT_TYPE_HANDSHAKE)); // Handshake (0x16)

@@ -1114,3 +1114,22 @@ async fn opossum_and_early_data_checks_forward_sni_override() {
         "unprobed 0-RTT must be inconclusive"
     );
 }
+
+#[tokio::test]
+async fn ccs_and_ticketbleed_checks_forward_sni_override() {
+    let (scanner, captured) = sni_override_scanner().await;
+    let ccs = scanner.test_ccs().await.expect("CCS should complete");
+    assert_sni_override_sent(captured).await;
+    assert!(ccs.inconclusive, "unprobed CCS must be inconclusive");
+
+    let (scanner, captured) = sni_override_scanner().await;
+    let ticketbleed = scanner
+        .test_ticketbleed()
+        .await
+        .expect("Ticketbleed should complete");
+    assert_sni_override_sent(captured).await;
+    assert!(
+        ticketbleed.inconclusive,
+        "unprobed Ticketbleed must be inconclusive"
+    );
+}

@@ -26,6 +26,8 @@ pub struct TicketbleedTester {
     starttls: Option<crate::starttls::StarttlsProtocol>,
     starttls_server_mode: bool,
     starttls_hostname: Option<String>,
+    /// SNI override (`--sni-name`); `None` derives it from the target hostname.
+    sni_hostname: Option<String>,
     test_all_ips: bool,
 }
 
@@ -36,6 +38,7 @@ impl TicketbleedTester {
             starttls: None,
             starttls_server_mode: false,
             starttls_hostname: None,
+            sni_hostname: None,
             test_all_ips: false,
         }
     }
@@ -51,6 +54,19 @@ impl TicketbleedTester {
         self.starttls_hostname = hostname;
         self.starttls_server_mode = server_mode;
         self
+    }
+
+    /// Send `sni` (from `--sni-name`) instead of the target hostname as SNI.
+    pub fn with_sni(mut self, sni: Option<String>) -> Self {
+        self.sni_hostname = sni;
+        self
+    }
+
+    fn sni(&self) -> Option<String> {
+        crate::utils::network::sni_hostname_for_target(
+            &self.target.hostname,
+            self.sni_hostname.as_deref(),
+        )
     }
 
     pub fn with_test_all_ips(mut self, test_all_ips: bool) -> Self {
@@ -107,7 +123,7 @@ impl TicketbleedTester {
     ) -> Result<TicketbleedProbeOutcome> {
         match self.starttls_connect(addr, TLS_HANDSHAKE_TIMEOUT).await {
             Ok(mut stream) => {
-                let client_hello = client_hello::with_empty_session_ticket()?;
+                let client_hello = client_hello::with_empty_session_ticket(self.sni().as_deref())?;
                 stream.write_all(&client_hello).await?;
 
                 let mut buffer = vec![0u8; BUFFER_SIZE_MAX_WITH_OVERHEAD];
@@ -134,6 +150,7 @@ impl TicketbleedTester {
                             let client_hello2 = match client_hello::with_received_ticket(
                                 server_response,
                                 session_ticket::extract,
+                                self.sni().as_deref(),
                             ) {
                                 Ok(value) => value,
                                 Err(_) => {
@@ -283,7 +300,8 @@ mod tests {
 
     #[test]
     fn test_client_hello_with_session_ticket() {
-        let hello = client_hello::with_empty_session_ticket().expect("ClientHello should build");
+        let hello =
+            client_hello::with_empty_session_ticket(None).expect("ClientHello should build");
 
         assert!(hello.len() > 50);
         assert_eq!(hello.first(), Some(&0x16)); // Handshake
