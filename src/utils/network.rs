@@ -604,6 +604,8 @@ pub struct VulnSslConfig {
     pub starttls_hostname: Option<String>,
     /// Whether STARTTLS should use the XMPP server-to-server stream dialect.
     pub starttls_server_mode: bool,
+    /// SNI override (`--sni-name`) for the TLS handshake.
+    pub sni_hostname: Option<String>,
 }
 
 impl Default for VulnSslConfig {
@@ -617,6 +619,7 @@ impl Default for VulnSslConfig {
             starttls: None,
             starttls_hostname: None,
             starttls_server_mode: false,
+            sni_hostname: None,
         }
     }
 }
@@ -678,6 +681,12 @@ impl VulnSslConfig {
 
     pub fn with_starttls_server_mode(mut self, server_mode: bool) -> Self {
         self.starttls_server_mode = server_mode;
+        self
+    }
+
+    /// Send `sni` (from `--sni-name`) as the handshake SNI.
+    pub fn with_sni(mut self, sni: Option<String>) -> Self {
+        self.sni_hostname = sni;
         self
     }
 }
@@ -743,8 +752,11 @@ pub async fn try_vuln_ssl_connection(
     };
 
     let std_stream = into_blocking_std_stream(stream, Duration::from_secs(config.timeout_secs))?;
-    let (hostname, use_sni) =
-        openssl_hostname_and_sni(&target.hostname, config.starttls_hostname.as_deref());
+    let sni_override = config
+        .sni_hostname
+        .as_deref()
+        .or(config.starttls_hostname.as_deref());
+    let (hostname, use_sni) = openssl_hostname_and_sni(&target.hostname, sni_override);
 
     // Wrap blocking SSL operations in spawn_blocking to avoid blocking async runtime
     let result =

@@ -16,8 +16,7 @@ impl network_probes::ProbeBackend for ScriptedProbeBackend {
     async fn ssl3_supported(
         &self,
         _target: &Target,
-        _starttls: Option<crate::starttls::StarttlsProtocol>,
-        _starttls_server_mode: bool,
+        _options: network_probes::ProbeOptions<'_>,
     ) -> Result<Option<bool>> {
         Ok(self.ssl3_supported)
     }
@@ -25,9 +24,7 @@ impl network_probes::ProbeBackend for ScriptedProbeBackend {
     async fn cbc_connection_outcome(
         &self,
         _target: &Target,
-        _starttls: Option<crate::starttls::StarttlsProtocol>,
-        _starttls_hostname: Option<&str>,
-        _starttls_server_mode: bool,
+        _options: network_probes::ProbeOptions<'_>,
     ) -> Result<Option<bool>> {
         Ok(self.cbc_connection)
     }
@@ -35,9 +32,7 @@ impl network_probes::ProbeBackend for ScriptedProbeBackend {
     async fn supports_cbc_ciphers(
         &self,
         _target: &Target,
-        _starttls: Option<crate::starttls::StarttlsProtocol>,
-        _starttls_hostname: Option<&str>,
-        _starttls_server_mode: bool,
+        _options: network_probes::ProbeOptions<'_>,
     ) -> Result<Option<bool>> {
         Ok(self.cbc_supported)
     }
@@ -46,9 +41,7 @@ impl network_probes::ProbeBackend for ScriptedProbeBackend {
         &self,
         _target: &Target,
         record_type: MalformedRecordType,
-        _starttls: Option<crate::starttls::StarttlsProtocol>,
-        _starttls_hostname: Option<&str>,
-        _starttls_server_mode: bool,
+        _options: network_probes::ProbeOptions<'_>,
     ) -> Result<ServerResponse> {
         if self.fail_probes {
             return Err(crate::TlsError::InvalidInput {
@@ -74,9 +67,7 @@ impl network_probes::ProbeBackend for ScriptedProbeBackend {
         &self,
         _target: &Target,
         record_type: MalformedRecordType,
-        _starttls: Option<crate::starttls::StarttlsProtocol>,
-        _starttls_hostname: Option<&str>,
-        _starttls_server_mode: bool,
+        _options: network_probes::ProbeOptions<'_>,
     ) -> Result<f64> {
         if self.fail_probes {
             return Err(crate::TlsError::InvalidInput {
@@ -544,7 +535,7 @@ fn test_with_starttls_sets_hostname_and_mode() {
 
 #[test]
 fn test_client_hello_cbc_structure() {
-    let hello = record_builder::build_client_hello_cbc().expect("CBC ClientHello should build");
+    let hello = record_builder::build_client_hello_cbc(None).expect("CBC ClientHello should build");
 
     // Verify TLS record header
     assert_eq!(hello[0], 0x16); // Handshake

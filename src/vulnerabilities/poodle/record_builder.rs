@@ -10,11 +10,18 @@ use crate::protocols::handshake::ClientHelloBuilder;
 
 use super::MalformedRecordType;
 
-/// Build ClientHello with CBC cipher preference using ClientHelloBuilder
-pub(super) fn build_client_hello_cbc() -> Result<Vec<u8>> {
+/// Build ClientHello with CBC cipher preference using ClientHelloBuilder,
+/// carrying `sni` so SNI-routed servers answer for the scanned name.
+pub(super) fn build_client_hello_cbc(sni: Option<&str>) -> Result<Vec<u8>> {
     let mut builder = ClientHelloBuilder::new(Protocol::TLS12);
     builder.for_cbc_ciphers();
-    builder.build_minimal()
+    match sni {
+        Some(host) => {
+            builder.add_sni(host)?;
+            builder.build()
+        }
+        None => builder.build_minimal(),
+    }
 }
 
 /// Build malformed TLS record based on type

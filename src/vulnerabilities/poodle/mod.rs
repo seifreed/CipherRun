@@ -37,6 +37,8 @@ pub struct PoodleTester<'a> {
     starttls: Option<crate::starttls::StarttlsProtocol>,
     starttls_hostname: Option<String>,
     starttls_server_mode: bool,
+    /// SNI override (`--sni-name`); `None` derives it from the target hostname.
+    sni_hostname: Option<String>,
     probe_backend: Arc<dyn network_probes::ProbeBackend>,
 }
 
@@ -47,6 +49,7 @@ impl<'a> PoodleTester<'a> {
             starttls: None,
             starttls_hostname: None,
             starttls_server_mode: false,
+            sni_hostname: None,
             probe_backend: Arc::new(network_probes::NetworkProbeBackend),
         }
     }
@@ -71,6 +74,21 @@ impl<'a> PoodleTester<'a> {
         self
     }
 
+    /// Send `sni` (from `--sni-name`) instead of the target hostname as SNI.
+    pub fn with_sni(mut self, sni: Option<String>) -> Self {
+        self.sni_hostname = sni;
+        self
+    }
+
+    fn probe_options(&self) -> network_probes::ProbeOptions<'_> {
+        network_probes::ProbeOptions {
+            starttls: self.starttls,
+            starttls_hostname: self.starttls_hostname.as_deref(),
+            starttls_server_mode: self.starttls_server_mode,
+            sni_hostname: self.sni_hostname.as_deref(),
+        }
+    }
+
     /// Test for all POODLE vulnerability variants
     pub async fn test(&self) -> Result<PoodleTestResult> {
         let ssl3_supported = self.test_ssl3().await?;
@@ -89,12 +107,7 @@ impl<'a> PoodleTester<'a> {
         // Check CBC connectivity once (same check test_tls_poodle does internally).
         let cbc_connected = self
             .probe_backend
-            .cbc_connection_outcome(
-                self.target,
-                self.starttls,
-                self.starttls_hostname.as_deref(),
-                self.starttls_server_mode,
-            )
+            .cbc_connection_outcome(self.target, self.probe_options())
             .await?;
 
         // Run each sub-test once and reuse results for both tls_poodle and variants list.
@@ -160,7 +173,7 @@ impl<'a> PoodleTester<'a> {
     /// Test if SSL 3.0 is supported
     async fn test_ssl3(&self) -> Result<Option<bool>> {
         self.probe_backend
-            .ssl3_supported(self.target, self.starttls, self.starttls_server_mode)
+            .ssl3_supported(self.target, self.probe_options())
             .await
     }
 
@@ -168,12 +181,7 @@ impl<'a> PoodleTester<'a> {
     async fn test_tls_poodle(&self) -> Result<Option<bool>> {
         let connected = self
             .probe_backend
-            .cbc_connection_outcome(
-                self.target,
-                self.starttls,
-                self.starttls_hostname.as_deref(),
-                self.starttls_server_mode,
-            )
+            .cbc_connection_outcome(self.target, self.probe_options())
             .await?;
 
         if connected != Some(true) {
@@ -224,12 +232,7 @@ impl<'a> PoodleTester<'a> {
     ) -> Result<PoodleVariantResult> {
         match self
             .probe_backend
-            .supports_cbc_ciphers(
-                self.target,
-                self.starttls,
-                self.starttls_hostname.as_deref(),
-                self.starttls_server_mode,
-            )
+            .supports_cbc_ciphers(self.target, self.probe_options())
             .await?
         {
             Some(true) => {}
@@ -245,25 +248,13 @@ impl<'a> PoodleTester<'a> {
         for _ in 0..ITERATIONS {
             responses_a.extend(
                 self.probe_backend
-                    .send_malformed_record(
-                        self.target,
-                        record_type_a,
-                        self.starttls,
-                        self.starttls_hostname.as_deref(),
-                        self.starttls_server_mode,
-                    )
+                    .send_malformed_record(self.target, record_type_a, self.probe_options())
                     .await
                     .ok(),
             );
             responses_b.extend(
                 self.probe_backend
-                    .send_malformed_record(
-                        self.target,
-                        record_type_b,
-                        self.starttls,
-                        self.starttls_hostname.as_deref(),
-                        self.starttls_server_mode,
-                    )
+                    .send_malformed_record(self.target, record_type_b, self.probe_options())
                     .await
                     .ok(),
             );
@@ -320,12 +311,7 @@ impl<'a> PoodleTester<'a> {
     async fn test_sleeping_poodle(&self) -> Result<PoodleVariantResult> {
         match self
             .probe_backend
-            .supports_cbc_ciphers(
-                self.target,
-                self.starttls,
-                self.starttls_hostname.as_deref(),
-                self.starttls_server_mode,
-            )
+            .supports_cbc_ciphers(self.target, self.probe_options())
             .await?
         {
             Some(true) => {}
@@ -348,9 +334,7 @@ impl<'a> PoodleTester<'a> {
                 .measure_response_time(
                     self.target,
                     MalformedRecordType::ValidPaddingInvalidMac,
-                    self.starttls,
-                    self.starttls_hostname.as_deref(),
-                    self.starttls_server_mode,
+                    self.probe_options(),
                 )
                 .await
                 .map(|timing| valid_timings.push(timing));
@@ -359,9 +343,7 @@ impl<'a> PoodleTester<'a> {
                 .measure_response_time(
                     self.target,
                     MalformedRecordType::InvalidPaddingInvalidMac,
-                    self.starttls,
-                    self.starttls_hostname.as_deref(),
-                    self.starttls_server_mode,
+                    self.probe_options(),
                 )
                 .await
                 .map(|timing| invalid_timings.push(timing));
@@ -531,12 +513,7 @@ impl<'a> PoodleTester<'a> {
 
         match self
             .probe_backend
-            .supports_cbc_ciphers(
-                self.target,
-                self.starttls,
-                self.starttls_hostname.as_deref(),
-                self.starttls_server_mode,
-            )
+            .supports_cbc_ciphers(self.target, self.probe_options())
             .await?
         {
             Some(true) => {}
@@ -562,9 +539,7 @@ impl<'a> PoodleTester<'a> {
                 .send_malformed_record(
                     self.target,
                     MalformedRecordType::ZeroLengthFragment,
-                    self.starttls,
-                    self.starttls_hostname.as_deref(),
-                    self.starttls_server_mode,
+                    self.probe_options(),
                 )
                 .await
             {

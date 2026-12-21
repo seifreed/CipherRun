@@ -1050,3 +1050,17 @@ async fn robot_and_crime_checks_forward_sni_override() {
     assert_sni_override_sent(captured).await;
     assert!(crime.inconclusive, "unprobed CRIME must be inconclusive");
 }
+
+#[tokio::test]
+async fn lucky13_check_forwards_sni_override() {
+    let (scanner, captured) = sni_override_scanner().await;
+    let lucky13 = scanner
+        .test_lucky13()
+        .await
+        .expect("Lucky13 should complete");
+    assert_sni_override_sent(captured).await;
+    assert!(
+        lucky13.inconclusive,
+        "unprobed Lucky13 must be inconclusive"
+    );
+}

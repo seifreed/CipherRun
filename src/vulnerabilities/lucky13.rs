@@ -19,6 +19,8 @@ pub struct Lucky13Tester {
     starttls: Option<crate::starttls::StarttlsProtocol>,
     starttls_server_mode: bool,
     starttls_hostname: Option<String>,
+    /// SNI override (`--sni-name`); `None` derives it from the target hostname.
+    sni_hostname: Option<String>,
     test_all_ips: bool,
 }
 
@@ -36,6 +38,7 @@ impl Lucky13Tester {
             starttls: None,
             starttls_server_mode: false,
             starttls_hostname: None,
+            sni_hostname: None,
             test_all_ips: false,
         }
     }
@@ -50,6 +53,12 @@ impl Lucky13Tester {
         self.starttls = protocol;
         self.starttls_hostname = hostname;
         self.starttls_server_mode = server_mode;
+        self
+    }
+
+    /// Send `sni` (from `--sni-name`) instead of the target hostname as SNI.
+    pub fn with_sni(mut self, sni: Option<String>) -> Self {
+        self.sni_hostname = sni;
         self
     }
 
@@ -91,7 +100,7 @@ impl Lucky13Tester {
             &[Protocol::TLS12, Protocol::TLS11, Protocol::TLS10],
             CipherProbeOptions {
                 starttls: self.starttls,
-                sni_override: None,
+                sni_override: self.sni_hostname.as_deref(),
                 starttls_hostname: self.starttls_hostname.as_deref(),
                 starttls_server_mode: self.starttls_server_mode,
                 test_all_ips: self.test_all_ips,

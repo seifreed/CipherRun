@@ -14,6 +14,16 @@ use tokio::time::{Instant, timeout};
 use super::record_builder;
 use super::{MalformedRecordType, ServerResponse};
 
+/// Per-scan connection parameters every POODLE probe honours.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct ProbeOptions<'a> {
+    pub(super) starttls: Option<crate::starttls::StarttlsProtocol>,
+    pub(super) starttls_hostname: Option<&'a str>,
+    pub(super) starttls_server_mode: bool,
+    /// SNI override (`--sni-name`); `None` derives it from the target hostname.
+    pub(super) sni_hostname: Option<&'a str>,
+}
+
 /// Network boundary for POODLE probing. Keeping these operations behind one
 /// seam lets the detector's decision paths run against deterministic responses.
 #[async_trait::async_trait]
@@ -21,42 +31,33 @@ pub(super) trait ProbeBackend: Send + Sync {
     async fn ssl3_supported(
         &self,
         target: &Target,
-        starttls: Option<crate::starttls::StarttlsProtocol>,
-        starttls_server_mode: bool,
+        options: ProbeOptions<'_>,
     ) -> Result<Option<bool>>;
 
     async fn cbc_connection_outcome(
         &self,
         target: &Target,
-        starttls: Option<crate::starttls::StarttlsProtocol>,
-        starttls_hostname: Option<&str>,
-        starttls_server_mode: bool,
+        options: ProbeOptions<'_>,
     ) -> Result<Option<bool>>;
 
     async fn supports_cbc_ciphers(
         &self,
         target: &Target,
-        starttls: Option<crate::starttls::StarttlsProtocol>,
-        starttls_hostname: Option<&str>,
-        starttls_server_mode: bool,
+        options: ProbeOptions<'_>,
     ) -> Result<Option<bool>>;
 
     async fn send_malformed_record(
         &self,
         target: &Target,
         record_type: MalformedRecordType,
-        starttls: Option<crate::starttls::StarttlsProtocol>,
-        starttls_hostname: Option<&str>,
-        starttls_server_mode: bool,
+        options: ProbeOptions<'_>,
     ) -> Result<ServerResponse>;
 
     async fn measure_response_time(
         &self,
         target: &Target,
         record_type: MalformedRecordType,
-        starttls: Option<crate::starttls::StarttlsProtocol>,
-        starttls_hostname: Option<&str>,
-        starttls_server_mode: bool,
+        options: ProbeOptions<'_>,
     ) -> Result<f64>;
 }
 
@@ -67,15 +68,16 @@ impl ProbeBackend for NetworkProbeBackend {
     async fn ssl3_supported(
         &self,
         target: &Target,
-        starttls: Option<crate::starttls::StarttlsProtocol>,
-        starttls_server_mode: bool,
+        options: ProbeOptions<'_>,
     ) -> Result<Option<bool>> {
         let protocol = crate::protocols::ProtocolTester::new(target.clone())
             .with_connect_timeout(Duration::from_secs(5))
             .with_read_timeout(Duration::from_secs(5))
             .with_test_all_ips(true)
-            .with_starttls(starttls)
-            .with_starttls_server_mode(starttls_server_mode)
+            .with_starttls(options.starttls)
+            .with_starttls_server_mode(options.starttls_server_mode)
+            .with_starttls_hostname(options.starttls_hostname.map(str::to_owned))
+            .with_sni(options.sni_hostname.map(str::to_owned))
             .test_protocol(crate::protocols::Protocol::SSLv3)
             .await?;
 
@@ -91,16 +93,15 @@ impl ProbeBackend for NetworkProbeBackend {
     async fn cbc_connection_outcome(
         &self,
         target: &Target,
-        starttls: Option<crate::starttls::StarttlsProtocol>,
-        starttls_hostname: Option<&str>,
-        starttls_server_mode: bool,
+        options: ProbeOptions<'_>,
     ) -> Result<Option<bool>> {
         test_vuln_ssl_connection_outcome(
             target,
             VulnSslConfig::tls10_with_ciphers("AES128-SHA:AES256-SHA:DES-CBC3-SHA")
-                .with_starttls(starttls)
-                .with_starttls_hostname(starttls_hostname.map(str::to_owned))
-                .with_starttls_server_mode(starttls_server_mode),
+                .with_starttls(options.starttls)
+                .with_starttls_hostname(options.starttls_hostname.map(str::to_owned))
+                .with_starttls_server_mode(options.starttls_server_mode)
+                .with_sni(options.sni_hostname.map(str::to_owned)),
         )
         .await
     }
@@ -108,47 +109,27 @@ impl ProbeBackend for NetworkProbeBackend {
     async fn supports_cbc_ciphers(
         &self,
         target: &Target,
-        starttls: Option<crate::starttls::StarttlsProtocol>,
-        starttls_hostname: Option<&str>,
-        starttls_server_mode: bool,
+        options: ProbeOptions<'_>,
     ) -> Result<Option<bool>> {
-        supports_cbc_ciphers(target, starttls, starttls_hostname, starttls_server_mode).await
+        supports_cbc_ciphers(target, options).await
     }
 
     async fn send_malformed_record(
         &self,
         target: &Target,
         record_type: MalformedRecordType,
-        starttls: Option<crate::starttls::StarttlsProtocol>,
-        starttls_hostname: Option<&str>,
-        starttls_server_mode: bool,
+        options: ProbeOptions<'_>,
     ) -> Result<ServerResponse> {
-        send_malformed_record(
-            target,
-            record_type,
-            starttls,
-            starttls_hostname,
-            starttls_server_mode,
-        )
-        .await
+        send_malformed_record(target, record_type, options).await
     }
 
     async fn measure_response_time(
         &self,
         target: &Target,
         record_type: MalformedRecordType,
-        starttls: Option<crate::starttls::StarttlsProtocol>,
-        starttls_hostname: Option<&str>,
-        starttls_server_mode: bool,
+        options: ProbeOptions<'_>,
     ) -> Result<f64> {
-        measure_response_time(
-            target,
-            record_type,
-            starttls,
-            starttls_hostname,
-            starttls_server_mode,
-        )
-        .await
+        measure_response_time(target, record_type, options).await
     }
 }
 
@@ -207,9 +188,7 @@ fn find_alert_description(response: &[u8], n: usize) -> Result<Option<u8>> {
 /// Check if server supports CBC cipher suites
 pub(super) async fn supports_cbc_ciphers(
     target: &Target,
-    starttls: Option<crate::starttls::StarttlsProtocol>,
-    starttls_hostname: Option<&str>,
-    starttls_server_mode: bool,
+    options: ProbeOptions<'_>,
 ) -> Result<Option<bool>> {
     use crate::vulnerabilities::cipher_probe::{
         CBC_SUITES, CipherProbeOptions, CipherProbeStatus, probe_any_suite,
@@ -225,10 +204,10 @@ pub(super) async fn supports_cbc_ciphers(
             crate::protocols::Protocol::TLS10,
         ],
         CipherProbeOptions {
-            starttls,
-            sni_override: None,
-            starttls_hostname,
-            starttls_server_mode,
+            starttls: options.starttls,
+            sni_override: options.sni_hostname,
+            starttls_hostname: options.starttls_hostname,
+            starttls_server_mode: options.starttls_server_mode,
             test_all_ips: false,
         },
     )
@@ -245,28 +224,34 @@ pub(super) async fn supports_cbc_ciphers(
 pub(super) async fn send_malformed_record(
     target: &Target,
     record_type: MalformedRecordType,
-    starttls: Option<crate::starttls::StarttlsProtocol>,
-    starttls_hostname: Option<&str>,
-    starttls_server_mode: bool,
+    options: ProbeOptions<'_>,
 ) -> Result<ServerResponse> {
     let addr = target
         .socket_addrs()
         .first()
         .copied()
         .ok_or(crate::TlsError::NoSocketAddresses)?;
-    let starttls_host = starttls_hostname.unwrap_or(target.hostname.as_str());
+    let starttls_host = options
+        .starttls_hostname
+        .unwrap_or(target.hostname.as_str());
     match crate::utils::network::connect_with_starttls(
         addr,
         TLS_HANDSHAKE_TIMEOUT,
-        starttls,
+        options.starttls,
         starttls_host,
-        starttls_server_mode,
+        options.starttls_server_mode,
     )
     .await
     {
         Ok(mut stream) => {
             // Send ClientHello
-            let client_hello = record_builder::build_client_hello_cbc()?;
+            let client_hello = record_builder::build_client_hello_cbc(
+                crate::utils::network::sni_hostname_for_target(
+                    &target.hostname,
+                    options.sni_hostname,
+                )
+                .as_deref(),
+            )?;
             stream.write_all(&client_hello).await?;
 
             // V5 fix: read until ServerHelloDone. Previously a single `stream.read`
@@ -375,18 +360,9 @@ impl<'a> super::PoodleTester<'a> {
 pub(super) async fn measure_response_time(
     target: &Target,
     record_type: MalformedRecordType,
-    starttls: Option<crate::starttls::StarttlsProtocol>,
-    starttls_hostname: Option<&str>,
-    starttls_server_mode: bool,
+    options: ProbeOptions<'_>,
 ) -> Result<f64> {
-    let response = send_malformed_record(
-        target,
-        record_type,
-        starttls,
-        starttls_hostname,
-        starttls_server_mode,
-    )
-    .await?;
+    let response = send_malformed_record(target, record_type, options).await?;
     Ok(response.response_time_ms)
 }
 
@@ -573,9 +549,7 @@ mod tests {
         let error = send_malformed_record(
             &target,
             MalformedRecordType::InvalidPaddingValidMac,
-            None,
-            None,
-            false,
+            ProbeOptions::default(),
         )
         .await
         .expect_err("a target without socket addresses should fail");
@@ -587,9 +561,7 @@ mod tests {
             .send_malformed_record(
                 &target,
                 MalformedRecordType::InvalidPaddingValidMac,
-                None,
-                None,
-                false,
+                ProbeOptions::default(),
             )
             .await
             .expect_err("the backend should preserve missing-address errors");
@@ -599,9 +571,7 @@ mod tests {
             .measure_response_time(
                 &target,
                 MalformedRecordType::InvalidPaddingValidMac,
-                None,
-                None,
-                false,
+                ProbeOptions::default(),
             )
             .await
             .expect_err("the backend should preserve probe errors");
@@ -768,7 +738,7 @@ mod tests {
         let target =
             Target::with_ips("localhost".to_string(), address.port(), vec![address.ip()]).unwrap();
         assert_eq!(
-            supports_cbc_ciphers(&target, None, None, false)
+            supports_cbc_ciphers(&target, ProbeOptions::default())
                 .await
                 .unwrap(),
             Some(false)
@@ -796,7 +766,7 @@ mod tests {
         let target =
             Target::with_ips("localhost".to_string(), address.port(), vec![address.ip()]).unwrap();
         assert_eq!(
-            supports_cbc_ciphers(&target, None, None, false)
+            supports_cbc_ciphers(&target, ProbeOptions::default())
                 .await
                 .unwrap(),
             Some(true)
@@ -814,7 +784,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            supports_cbc_ciphers(&closed, None, None, false)
+            supports_cbc_ciphers(&closed, ProbeOptions::default())
                 .await
                 .unwrap(),
             None
@@ -836,9 +806,7 @@ mod tests {
         let response = send_malformed_record(
             &target,
             MalformedRecordType::InvalidPaddingValidMac,
-            None,
-            None,
-            false,
+            ProbeOptions::default(),
         )
         .await
         .unwrap();
@@ -851,9 +819,7 @@ mod tests {
             measure_response_time(
                 &target,
                 MalformedRecordType::InvalidPaddingValidMac,
-                None,
-                None,
-                false,
+                ProbeOptions::default(),
             )
             .await
             .unwrap(),
@@ -893,9 +859,7 @@ mod tests {
         let response = send_malformed_record(
             &target,
             MalformedRecordType::InvalidPaddingValidMac,
-            None,
-            None,
-            false,
+            ProbeOptions::default(),
         )
         .await
         .unwrap();
@@ -934,9 +898,7 @@ mod tests {
         let response = send_malformed_record(
             &target,
             MalformedRecordType::InvalidPaddingValidMac,
-            None,
-            None,
-            false,
+            ProbeOptions::default(),
         )
         .await
         .expect("closed peer response should be classified");
@@ -965,9 +927,7 @@ mod tests {
         let response = send_malformed_record(
             &target,
             MalformedRecordType::InvalidPaddingValidMac,
-            None,
-            None,
-            false,
+            ProbeOptions::default(),
         )
         .await
         .unwrap();
@@ -977,5 +937,81 @@ mod tests {
         assert_eq!(response.alert_type, None);
         assert_eq!(response.response_time_ms, 0.0);
         assert!(!response.shows_differential_behavior);
+    }
+
+    #[tokio::test]
+    async fn malformed_record_probe_sends_sni_override_or_target_hostname() {
+        use crate::vulnerabilities::test_support::{sni_capture_target, spawn_sni_capture};
+
+        let (addr, captured) = spawn_sni_capture().await;
+        let response = send_malformed_record(
+            &sni_capture_target(addr),
+            MalformedRecordType::InvalidPaddingValidMac,
+            ProbeOptions {
+                sni_hostname: Some("vhost.example.test"),
+                ..ProbeOptions::default()
+            },
+        )
+        .await
+        .expect("probe should complete");
+        assert_eq!(
+            captured
+                .await
+                .expect("capture task should finish")
+                .as_deref(),
+            Some("vhost.example.test")
+        );
+        assert!(!response.connection_accepted);
+
+        let (addr, captured) = spawn_sni_capture().await;
+        send_malformed_record(
+            &sni_capture_target(addr),
+            MalformedRecordType::InvalidPaddingValidMac,
+            ProbeOptions::default(),
+        )
+        .await
+        .expect("probe should complete");
+        assert_eq!(
+            captured
+                .await
+                .expect("capture task should finish")
+                .as_deref(),
+            Some("localhost")
+        );
+    }
+
+    #[tokio::test]
+    async fn cbc_probes_send_sni_override() {
+        use crate::vulnerabilities::test_support::{sni_capture_target, spawn_sni_capture};
+
+        let options = ProbeOptions {
+            sni_hostname: Some("vhost.example.test"),
+            ..ProbeOptions::default()
+        };
+        let (addr, captured) = spawn_sni_capture().await;
+        let outcome = NetworkProbeBackend
+            .cbc_connection_outcome(&sni_capture_target(addr), options)
+            .await
+            .expect("probe should complete");
+        assert_eq!(
+            captured
+                .await
+                .expect("capture task should finish")
+                .as_deref(),
+            Some("vhost.example.test")
+        );
+        assert_eq!(outcome, None, "a dropped connection is inconclusive");
+
+        let (addr, captured) = spawn_sni_capture().await;
+        supports_cbc_ciphers(&sni_capture_target(addr), options)
+            .await
+            .expect("probe should complete");
+        assert_eq!(
+            captured
+                .await
+                .expect("capture task should finish")
+                .as_deref(),
+            Some("vhost.example.test")
+        );
     }
 }

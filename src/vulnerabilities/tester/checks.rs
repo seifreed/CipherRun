@@ -135,11 +135,13 @@ impl VulnerabilityScanner {
     pub async fn test_poodle_variants(&self) -> Result<Vec<VulnerabilityResult>> {
         use crate::vulnerabilities::poodle::PoodleTester;
 
-        let tester = PoodleTester::new(&self.target).with_starttls(
-            self.starttls,
-            self.starttls_hostname.clone(),
-            self.starttls_server_mode,
-        );
+        let tester = PoodleTester::new(&self.target)
+            .with_sni(self.sni_hostname.clone())
+            .with_starttls(
+                self.starttls,
+                self.starttls_hostname.clone(),
+                self.starttls_server_mode,
+            );
         let test_result = tester.test_all_variants().await?;
 
         Ok(test_result
@@ -498,6 +500,7 @@ impl VulnerabilityScanner {
         use crate::vulnerabilities::lucky13::Lucky13Tester;
 
         let tester = Lucky13Tester::new(self.target.clone())
+            .with_sni(self.sni_hostname.clone())
             .with_test_all_ips(self.test_all_ips)
             .with_starttls(
                 self.starttls,
