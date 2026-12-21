@@ -2,7 +2,7 @@
 
 use super::dns::MailDnsSource;
 use async_trait::async_trait;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
@@ -17,7 +17,7 @@ const POLICY_FETCH_FAILED: &str = "mail_security.mta_sts.fetch_failed";
 const MTA_STS_ASSESSED: &str = "mail_security.mta_sts.assessed";
 
 /// Overall MTA-STS verdict for the domain.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MtaStsStatus {
     /// No `v=STSv1` TXT record at `_mta-sts.<domain>`.
@@ -56,7 +56,7 @@ impl MtaStsStatus {
 }
 
 /// Parsed `mta-sts.txt` policy.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MtaStsPolicy {
     pub version: Option<String>,
     /// `enforce`, `testing` or `none`.
@@ -66,7 +66,7 @@ pub struct MtaStsPolicy {
 }
 
 /// Whether one MX host is covered by the policy.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MxPolicyMatch {
     pub hostname: String,
     /// The policy `mx` pattern that matches, if any.
@@ -78,7 +78,7 @@ pub struct MxPolicyMatch {
 }
 
 /// MTA-STS assessment of a domain.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MtaStsReport {
     pub status: MtaStsStatus,
     pub txt_record: Option<String>,
@@ -91,7 +91,7 @@ pub struct MtaStsReport {
 }
 
 /// TLS-RPT (RFC 8460) record of a domain.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TlsRptReport {
     pub published: bool,
     pub record: Option<String>,

@@ -16,17 +16,20 @@ pub use render::render_mail_security;
 use crate::Result;
 use crate::scanner::ScanResults;
 use crate::utils::mx::MxRecord;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::time::Instant;
 
 const ASSESSMENT_COMPLETED: &str = "mail_security.assessment.completed";
 
 /// MTA-STS, TLS-RPT and per-MX DANE results for one mail domain.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MailSecurityReport {
     pub domain: String,
     pub mta_sts: MtaStsReport,
     pub tls_rpt: TlsRptReport,
+    /// DNSSEC status of the domain's MX RRset; DANE applies only when it is
+    /// secure (RFC 7672 §2.2.1).
+    pub mx_dnssec: String,
     /// One entry per MX host, in MX priority order.
     pub dane: Vec<DaneMxReport>,
 }
@@ -65,10 +68,13 @@ pub async fn assess(
         .collect();
     let mta_sts = mta_sts::assess_mta_sts(dns, fetcher, domain, &mx_hosts, allow_private).await;
     let tls_rpt = mta_sts::assess_tls_rpt(dns, domain).await;
+    let mx_dnssec = dns.mx_dnssec(domain).await;
     let mut dane = Vec::with_capacity(results.len());
     for (record, result) in results {
         let chain = presented_chain(result);
-        dane.push(dane::assess_mx(dns, &record.hostname, chain.as_deref()).await);
+        let mut report = dane::assess_mx(dns, &record.hostname, chain.as_deref()).await;
+        dane::apply_mx_dnssec(&mut report, mx_dnssec);
+        dane.push(report);
     }
     let (mx_hosts, duration_ms) = (results.len(), started.elapsed().as_millis() as u64);
     #[rustfmt::skip]
@@ -77,6 +83,7 @@ pub async fn assess(
         domain: domain.to_string(),
         mta_sts,
         tls_rpt,
+        mx_dnssec: mx_dnssec.label().to_string(),
         dane,
     }
 }

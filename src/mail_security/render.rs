@@ -20,7 +20,12 @@ pub fn render_mail_security(report: &MailSecurityReport) -> String {
     let _ = writeln!(out, "{}", "=".repeat(title.len()));
     render_mta_sts(&mut out, &report.mta_sts);
     render_tls_rpt(&mut out, &report.tls_rpt);
-    let _ = writeln!(out, "{}", "DANE (TLSA _25._tcp.<mx>):".bold());
+    let _ = writeln!(
+        out,
+        "{} [MX DNSSEC: {}]",
+        "DANE (TLSA _25._tcp.<mx>):".bold(),
+        report.mx_dnssec
+    );
     for mx in &report.dane {
         render_dane(&mut out, mx);
     }
@@ -91,9 +96,11 @@ fn render_tls_rpt(out: &mut String, report: &TlsRptReport) {
 fn dane_status(status: DaneStatus) -> String {
     match status {
         DaneStatus::Valid => status.label().green().to_string(),
-        DaneStatus::NotPublished | DaneStatus::Insecure | DaneStatus::Indeterminate => {
-            status.label().yellow().to_string()
-        }
+        DaneStatus::NotPublished
+        | DaneStatus::Insecure
+        | DaneStatus::Indeterminate
+        | DaneStatus::MxInsecure
+        | DaneStatus::MxIndeterminate => status.label().yellow().to_string(),
         _ => status.label().red().to_string(),
     }
 }
@@ -117,7 +124,14 @@ fn render_dane(out: &mut String, report: &DaneMxReport) {
         let matched = match (record.usable, record.matched) {
             (false, _) => " (unusable for SMTP)".to_string(),
             (true, Some(true)) => " matches".green().to_string(),
-            (true, Some(false)) => " no match".red().to_string(),
+            (true, Some(false)) => match record.failure.as_deref() {
+                Some("chain_not_verified") => " anchor found, chain does not verify to it".red(),
+                Some("name_mismatch") => {
+                    " anchor found, certificate does not name the MX host".red()
+                }
+                _ => " no match".red(),
+            }
+            .to_string(),
             (true, None) => String::new(),
         };
         let _ = writeln!(
@@ -144,6 +158,7 @@ mod tests {
             data: data.into(),
             usable,
             matched,
+            failure: None,
         }
     }
 
@@ -164,6 +179,7 @@ mod tests {
         colored::control::set_override(false);
         let report = MailSecurityReport {
             domain: "example.com".into(),
+            mx_dnssec: "secure".into(),
             mta_sts: MtaStsReport {
                 status: MtaStsStatus::Invalid,
                 txt_record: Some("v=STSv1; id=1".into()),
@@ -240,12 +256,14 @@ mod tests {
             "DANE-EE 3 1 1 01 (unusable for SMTP)",
             "MISMATCH",
             "mx1.example.com: not published\n",
+            "[MX DNSSEC: secure]",
         ] {
             assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
         }
 
         let minimal = MailSecurityReport {
             domain: "example.org".into(),
+            mx_dnssec: "insecure".into(),
             mta_sts: MtaStsReport {
                 status: MtaStsStatus::NotPublished,
                 txt_record: None,
@@ -273,5 +291,31 @@ mod tests {
         partial.mta_sts.status = MtaStsStatus::Valid;
         partial.mta_sts.policy = Some(MtaStsPolicy::default());
         assert!(render_mail_security(&partial).contains("(mode ?, max_age ?)"));
+    }
+
+    #[test]
+    fn dane_ta_failures_are_explained() {
+        let failed = |failure: &str| TlsaRecordInfo {
+            failure: Some(failure.into()),
+            ..tlsa(true, Some(false), "ab")
+        };
+        let report = DaneMxReport {
+            hostname: "mx.example.test".into(),
+            tlsa_name: "_25._tcp.mx.example.test".into(),
+            status: DaneStatus::Mismatch,
+            tlsa_dnssec: Some("secure".into()),
+            address_dnssec: Some("secure".into()),
+            records: vec![
+                failed("chain_not_verified"),
+                failed("name_mismatch"),
+                failed("no_match"),
+            ],
+            error_code: None,
+        };
+        let mut out = String::new();
+        render_dane(&mut out, &report);
+        assert!(out.contains("chain does not verify to it"));
+        assert!(out.contains("does not name the MX host"));
+        assert!(out.contains(" no match"));
     }
 }

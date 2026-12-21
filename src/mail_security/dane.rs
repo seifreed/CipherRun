@@ -3,12 +3,12 @@
 
 use super::dns::{MailDnsSource, TlsaRecord};
 use crate::pqc::dnssec::DnssecValidation;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 const DANE_ASSESSED: &str = "mail_security.dane.assessed";
 
 /// DANE verdict for one MX host.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DaneStatus {
     /// No TLSA records at `_25._tcp.<mx>`.
@@ -33,6 +33,14 @@ pub enum DaneStatus {
     CertificateUnavailable,
     /// The TLSA lookup failed.
     DnsError,
+    /// The domain's MX RRset is not DNSSEC-signed: DANE does not apply to
+    /// its MX hosts (RFC 7672 §2.2.1).
+    MxInsecure,
+    /// The domain's MX RRset failed DNSSEC validation (RFC 7672 §2.2.1:
+    /// delivery must be deferred).
+    MxBogus,
+    /// The MX RRset's DNSSEC status could not be determined from here.
+    MxIndeterminate,
 }
 
 impl DaneStatus {
@@ -47,6 +55,9 @@ impl DaneStatus {
             Self::Indeterminate => "indeterminate (resolver does not pass DNSSEC)",
             Self::CertificateUnavailable => "certificate chain not retrieved",
             Self::DnsError => "TLSA lookup failed",
+            Self::MxInsecure => "MX records not DNSSEC-signed (DANE does not apply)",
+            Self::MxBogus => "DNSSEC BOGUS (MX records failed validation)",
+            Self::MxIndeterminate => "indeterminate (MX DNSSEC status unknown)",
         }
     }
 
@@ -61,12 +72,15 @@ impl DaneStatus {
             Self::Indeterminate => "indeterminate",
             Self::CertificateUnavailable => "certificate_unavailable",
             Self::DnsError => "dns_error",
+            Self::MxInsecure => "mx_insecure",
+            Self::MxBogus => "mx_bogus",
+            Self::MxIndeterminate => "mx_indeterminate",
         }
     }
 }
 
 /// One TLSA record as reported.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TlsaRecordInfo {
     pub usage: u8,
     pub selector: u8,
@@ -79,10 +93,15 @@ pub struct TlsaRecordInfo {
     pub usable: bool,
     /// Whether it matches the presented chain; `None` when not checked.
     pub matched: Option<bool>,
+    /// Why a usable record did not match: `no_match`, `chain_not_verified`
+    /// (DANE-TA chain does not verify up to the anchor) or `name_mismatch`
+    /// (DANE-TA leaf does not name the MX host).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failure: Option<String>,
 }
 
 /// DANE assessment of one MX host.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DaneMxReport {
     pub hostname: String,
     pub tlsa_name: String,
@@ -143,19 +162,88 @@ fn cert_matches(record: &TlsaRecord, der: &[u8]) -> bool {
         .is_some_and(|selected| association(&selected, record.matching_type) == record.data)
 }
 
-/// Whether a usable record matches `chain` (leaf first, DER): DANE-EE
-/// against the leaf, DANE-TA against an issuer certificate the server sent
-/// (RFC 7672 §3.1.2 requires the TA in the presented chain).
-pub fn record_matches(record: &TlsaRecord, chain: &[Vec<u8>]) -> bool {
-    if !is_usable(record) {
-        return false;
+/// Why a usable TLSA record did not match the presented chain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MatchFailure {
+    /// No certificate in the chain hashes to the association data.
+    NoMatch,
+    /// DANE-TA: the anchor is in the chain but the certificates below it do
+    /// not chain to it (signature, CA flag or keyUsage).
+    ChainNotVerified,
+    /// DANE-TA: the leaf does not name the MX host (RFC 7672 §3.2.2).
+    NameMismatch,
+}
+
+impl MatchFailure {
+    fn code(self) -> &'static str {
+        match self {
+            Self::NoMatch => "no_match",
+            Self::ChainNotVerified => "chain_not_verified",
+            Self::NameMismatch => "name_mismatch",
+        }
     }
-    let candidates = if record.usage == 3 {
-        &chain[..chain.len().min(1)]
-    } else {
-        &chain[chain.len().min(1)..]
+}
+
+/// `child` is signed by `issuer`, and `issuer` may sign certificates
+/// (basic constraints CA:TRUE, keyUsage keyCertSign when present).
+fn issued_by(child: &[u8], issuer: &[u8]) -> bool {
+    use crate::certificates::parser::CertificateParser;
+    let Ok(info) = CertificateParser::parse_certificate(issuer) else {
+        return false;
     };
-    candidates.iter().any(|der| cert_matches(record, der))
+    info.is_ca
+        && !info.key_usage_forbids_cert_signing()
+        && crate::certificates::signature_verify::verify_cert_signature(child, issuer)
+            .unwrap_or(false)
+}
+
+/// The leaf names `mx_host` (SAN dNSName, CN only without SANs; one-label
+/// left-most wildcards per RFC 6125), the reference identifier of
+/// RFC 7672 §3.2.2.
+fn leaf_names_host(leaf: &[u8], mx_host: &str) -> bool {
+    use crate::certificates::parser::CertificateParser;
+    use crate::certificates::validator::CertificateValidator;
+    let Ok(info) = CertificateParser::parse_certificate(leaf) else {
+        return false;
+    };
+    CertificateValidator::new(mx_host.to_string()).check_hostname(&info, &mut Vec::new())
+}
+
+/// Check a usable record against `chain` (leaf first, DER) for `mx_host`.
+/// DANE-EE matches the leaf only and ignores names and dates (RFC 7672
+/// §3.1.1). DANE-TA matches an issuer certificate the server sent
+/// (§3.1.2), and then the chain from the leaf up to that anchor must verify
+/// (RFC 7671 §5.2) and the leaf must name the MX host (§3.2.2).
+pub fn check_record(
+    record: &TlsaRecord,
+    chain: &[Vec<u8>],
+    mx_host: &str,
+) -> Result<(), MatchFailure> {
+    if record.usage == 3 {
+        return match chain.first() {
+            Some(leaf) if cert_matches(record, leaf) => Ok(()),
+            _ => Err(MatchFailure::NoMatch),
+        };
+    }
+    let anchor = (1..chain.len())
+        .find(|&i| cert_matches(record, &chain[i]))
+        .ok_or(MatchFailure::NoMatch)?;
+    if !chain[..=anchor]
+        .windows(2)
+        .all(|pair| issued_by(&pair[0], &pair[1]))
+    {
+        return Err(MatchFailure::ChainNotVerified);
+    }
+    if !leaf_names_host(&chain[0], mx_host) {
+        return Err(MatchFailure::NameMismatch);
+    }
+    Ok(())
+}
+
+/// Whether a usable record matches `chain` for `mx_host` (see
+/// [`check_record`]); unusable records never match.
+pub fn record_matches(record: &TlsaRecord, chain: &[Vec<u8>], mx_host: &str) -> bool {
+    is_usable(record) && check_record(record, chain, mx_host).is_ok()
 }
 
 /// Assess DANE for `mx_host`, matching against `chain` (leaf first, DER)
@@ -189,7 +277,7 @@ pub async fn assess_mx(
             report.records = answer
                 .records
                 .iter()
-                .map(|record| record_info(record, chain.filter(|_| secure)))
+                .map(|record| record_info(record, chain.filter(|_| secure), mx_host))
                 .collect();
             // DNS answer order varies between queries; keep the output stable.
             report
@@ -204,7 +292,32 @@ pub async fn assess_mx(
     report
 }
 
-fn record_info(record: &TlsaRecord, chain: Option<&[Vec<u8>]>) -> TlsaRecordInfo {
+/// Apply the DNSSEC status of the domain's MX RRset (RFC 7672 §2.2.1):
+/// DANE only applies when the MX lookup is secure, so a verdict that
+/// assumed it applied is downgraded. TLSA-level failures are kept.
+pub fn apply_mx_dnssec(report: &mut DaneMxReport, mx: DnssecValidation) {
+    let applies = matches!(
+        report.status,
+        DaneStatus::Valid
+            | DaneStatus::Mismatch
+            | DaneStatus::NoUsableRecords
+            | DaneStatus::CertificateUnavailable
+    );
+    report.status = match mx {
+        _ if !applies => report.status,
+        DnssecValidation::Secure => report.status,
+        DnssecValidation::Insecure => DaneStatus::MxInsecure,
+        DnssecValidation::Bogus => DaneStatus::MxBogus,
+        DnssecValidation::Indeterminate | DnssecValidation::NotPerformed => {
+            DaneStatus::MxIndeterminate
+        }
+    };
+}
+
+fn record_info(record: &TlsaRecord, chain: Option<&[Vec<u8>]>, mx_host: &str) -> TlsaRecordInfo {
+    let checked = chain
+        .filter(|_| is_usable(record))
+        .map(|chain| check_record(record, chain, mx_host));
     TlsaRecordInfo {
         usage: record.usage,
         selector: record.selector,
@@ -212,7 +325,8 @@ fn record_info(record: &TlsaRecord, chain: Option<&[Vec<u8>]>) -> TlsaRecordInfo
         usage_name: usage_name(record.usage),
         data: hex::encode(&record.data),
         usable: is_usable(record),
-        matched: chain.map(|chain| record_matches(record, chain)),
+        matched: chain.map(|_| matches!(checked, Some(Ok(())))),
+        failure: checked.and_then(Result::err).map(|f| f.code().to_string()),
     }
 }
 
@@ -265,6 +379,110 @@ mod tests {
         }
     }
 
+    const H: &str = "mx.example.test";
+
+    /// Certificate for `names`, self-signed or issued by `issuer`.
+    fn issue(
+        names: &[&str],
+        ca: bool,
+        issuer: Option<&(rcgen::CertificateParams, rcgen::KeyPair)>,
+    ) -> (Vec<u8>, (rcgen::CertificateParams, rcgen::KeyPair)) {
+        use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
+        let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+        let mut params = CertificateParams::new(names).unwrap();
+        if ca {
+            params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        }
+        let key = KeyPair::generate().unwrap();
+        let cert = match issuer {
+            Some((ip, ik)) => params
+                .signed_by(&key, &Issuer::from_params(ip, ik))
+                .unwrap(),
+            None => params.self_signed(&key).unwrap(),
+        };
+        (cert.der().to_vec(), (params, key))
+    }
+
+    #[test]
+    fn dane_ta_verifies_the_chain_up_to_the_anchor() {
+        let (root, root_id) = issue(&[], true, None);
+        let (int, int_id) = issue(&[], true, Some(&root_id));
+        let (leaf, _) = issue(&[H], false, Some(&int_id));
+        let ta_root = record(2, 0, 1, sha256(&root));
+        let ta_int = record(2, 1, 1, sha256(&spki(&int)));
+        let full = vec![leaf.clone(), int.clone(), root.clone()];
+        assert_eq!(check_record(&ta_root, &full, H), Ok(()));
+        assert_eq!(check_record(&ta_int, &full, H), Ok(()));
+        // Anchor present but the leaf was not issued under it.
+        let (_other_ca, other_id) = issue(&[], true, None);
+        let (stray_leaf, _) = issue(&[H], false, Some(&other_id));
+        let forged = vec![stray_leaf, int.clone(), root.clone()];
+        assert_eq!(
+            check_record(&ta_root, &forged, H),
+            Err(MatchFailure::ChainNotVerified)
+        );
+        // A non-CA certificate used as the anchor cannot vouch for the leaf.
+        let (non_ca, non_ca_id) = issue(&["ee.example.test"], false, None);
+        let (leaf2, _) = issue(&[H], false, Some(&non_ca_id));
+        let ta_non_ca = record(2, 0, 1, sha256(&non_ca));
+        assert_eq!(
+            check_record(&ta_non_ca, &[leaf2, non_ca], H),
+            Err(MatchFailure::ChainNotVerified)
+        );
+        // Anchor missing from the chain, or unparseable issuer.
+        assert_eq!(
+            check_record(&ta_root, &full[..2], H),
+            Err(MatchFailure::NoMatch)
+        );
+        assert_eq!(
+            check_record(&ta_root, &[vec![1], root.clone()], H),
+            Err(MatchFailure::ChainNotVerified)
+        );
+        assert!(!issued_by(&leaf, &[1]));
+    }
+
+    #[test]
+    fn dane_ta_requires_the_mx_name_but_dane_ee_does_not() {
+        let (root, root_id) = issue(&[], true, None);
+        let ta = record(2, 0, 1, sha256(&root));
+        let chain_for = |names: &[&str]| {
+            let (leaf, _) = issue(names, false, Some(&root_id));
+            vec![leaf, root.clone()]
+        };
+        let wrong = chain_for(&["other.example.test"]);
+        assert_eq!(
+            check_record(&ta, &wrong, H),
+            Err(MatchFailure::NameMismatch)
+        );
+        // One-label wildcard matches, a deeper name does not.
+        assert_eq!(
+            check_record(&ta, &chain_for(&["*.example.test"]), H),
+            Ok(())
+        );
+        assert_eq!(
+            check_record(&ta, &chain_for(&["*.example.test"]), "a.mx.example.test"),
+            Err(MatchFailure::NameMismatch)
+        );
+        // Trailing dot and case in the MX name are normalized.
+        assert_eq!(
+            check_record(&ta, &chain_for(&[H]), "MX.Example.Test."),
+            Ok(())
+        );
+        // DANE-EE ignores the name entirely.
+        let ee = record(3, 1, 1, sha256(&spki(&wrong[0])));
+        assert_eq!(check_record(&ee, &wrong, H), Ok(()));
+        assert!(!leaf_names_host(&[1], H));
+        let codes: Vec<&str> = [
+            MatchFailure::NoMatch,
+            MatchFailure::ChainNotVerified,
+            MatchFailure::NameMismatch,
+        ]
+        .into_iter()
+        .map(MatchFailure::code)
+        .collect();
+        assert_eq!(codes, ["no_match", "chain_not_verified", "name_mismatch"]);
+    }
+
     fn spki(der: &[u8]) -> Vec<u8> {
         selected_bytes(der, 1).unwrap()
     }
@@ -289,35 +507,69 @@ mod tests {
         // DANE-EE 3 1 1: SHA-256 of the leaf SPKI.
         assert!(record_matches(
             &record(3, 1, 1, sha256(&spki(&c.leaf))),
-            &full
+            &full,
+            H
         ));
         // DANE-EE 3 0 1 / 3 0 2 / 3 1 0.
-        assert!(record_matches(&record(3, 0, 1, sha256(&c.leaf)), &full));
+        assert!(record_matches(&record(3, 0, 1, sha256(&c.leaf)), &full, H));
         assert!(record_matches(
             &record(3, 0, 2, association(&c.leaf, 2)),
-            &full
+            &full,
+            H
         ));
-        assert!(record_matches(&record(3, 1, 0, spki(&c.leaf)), &full));
+        assert!(record_matches(&record(3, 1, 0, spki(&c.leaf)), &full, H));
         // DANE-EE never matches an issuer certificate.
         assert!(!record_matches(
             &record(3, 1, 1, sha256(&spki(&c.ca))),
-            &full
+            &full,
+            H
         ));
         // DANE-TA 2 0 1 matches the CA the server sent, never the leaf.
-        assert!(record_matches(&record(2, 0, 1, sha256(&c.ca)), &full));
-        assert!(!record_matches(&record(2, 0, 1, sha256(&c.leaf)), &full));
+        assert!(record_matches(&record(2, 0, 1, sha256(&c.ca)), &full, H));
+        assert!(!record_matches(&record(2, 0, 1, sha256(&c.leaf)), &full, H));
         // DANE-TA is not met when the TA is missing from the chain.
-        assert!(!record_matches(&record(2, 0, 1, sha256(&c.ca)), &full[..1]));
+        assert!(!record_matches(
+            &record(2, 0, 1, sha256(&c.ca)),
+            &full[..1],
+            H
+        ));
         // PKIX usages and unknown types are unusable for SMTP.
         assert!(!record_matches(
             &record(1, 1, 1, sha256(&spki(&c.leaf))),
-            &full
+            &full,
+            H
         ));
-        assert!(!record_matches(&record(3, 2, 1, vec![]), &full));
-        assert!(!record_matches(&record(3, 1, 3, vec![]), &full));
+        assert!(!record_matches(&record(3, 2, 1, vec![]), &full, H));
+        assert!(!record_matches(&record(3, 1, 3, vec![]), &full, H));
         // Unparseable certificates never match an SPKI selector.
-        assert!(!record_matches(&record(3, 1, 0, vec![1]), &[vec![1]]));
-        assert!(!record_matches(&record(3, 0, 1, sha256(&c.leaf)), &[]));
+        assert!(!record_matches(&record(3, 1, 0, vec![1]), &[vec![1]], H));
+        assert!(!record_matches(&record(3, 0, 1, sha256(&c.leaf)), &[], H));
+    }
+
+    #[tokio::test]
+    async fn mx_dnssec_gates_dane() {
+        let c = chain();
+        let full = vec![c.leaf.clone(), c.ca.clone()];
+        let good = record(3, 1, 1, sha256(&spki(&c.leaf)));
+        use DnssecValidation::*;
+        let base = assess_with(vec![good.clone()], Secure, Some(&full)).await;
+        assert_eq!(base.status, DaneStatus::Valid);
+        let gated = |mx: DnssecValidation, from: &DaneMxReport| {
+            let mut report = from.clone();
+            apply_mx_dnssec(&mut report, mx);
+            report.status
+        };
+        assert_eq!(gated(Secure, &base), DaneStatus::Valid);
+        assert_eq!(gated(Insecure, &base), DaneStatus::MxInsecure);
+        assert_eq!(gated(Bogus, &base), DaneStatus::MxBogus);
+        assert_eq!(gated(Indeterminate, &base), DaneStatus::MxIndeterminate);
+        assert_eq!(gated(NotPerformed, &base), DaneStatus::MxIndeterminate);
+        // TLSA-level verdicts and absent records are kept.
+        let tlsa_bogus = assess_with(vec![good], Bogus, Some(&full)).await;
+        assert_eq!(gated(Insecure, &tlsa_bogus), DaneStatus::Bogus);
+        let none = assess_with(vec![], Secure, None).await;
+        assert_eq!(gated(Insecure, &none), DaneStatus::NotPublished);
+        assert_eq!(FakeTlsa(Err(String::new())).mx_dnssec("d").await, Secure);
     }
 
     #[test]
@@ -337,6 +589,9 @@ mod tests {
             DaneStatus::Indeterminate,
             DaneStatus::CertificateUnavailable,
             DaneStatus::DnsError,
+            DaneStatus::MxInsecure,
+            DaneStatus::MxBogus,
+            DaneStatus::MxIndeterminate,
         ] {
             assert!(!status.label().is_empty());
             let json = serde_json::to_value(status).unwrap();
@@ -360,6 +615,9 @@ mod tests {
         }
         async fn tlsa(&self, _name: &str) -> Result<TlsaAnswer, String> {
             self.0.clone()
+        }
+        async fn mx_dnssec(&self, _domain: &str) -> DnssecValidation {
+            DnssecValidation::Secure
         }
     }
 

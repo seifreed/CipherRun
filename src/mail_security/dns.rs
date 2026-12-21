@@ -44,6 +44,8 @@ pub trait MailDnsSource: Send + Sync {
     async fn address_dnssec(&self, name: &str) -> DnssecValidation;
     /// TLSA records of `name` (e.g. `_25._tcp.mx.example.com`).
     async fn tlsa(&self, name: &str) -> Result<TlsaAnswer, String>;
+    /// DNSSEC status of the MX RRset of `domain` (RFC 7672 §2.2.1).
+    async fn mx_dnssec(&self, domain: &str) -> DnssecValidation;
 }
 
 /// [`MailDnsSource`] over the scan's resolver configuration: a plain
@@ -130,6 +132,10 @@ impl MailDnsSource for HickoryMailDns {
             _ => RecordType::A,
         };
         self.validate_against_root(name, record_type).await
+    }
+
+    async fn mx_dnssec(&self, domain: &str) -> DnssecValidation {
+        self.validate_against_root(domain, RecordType::MX).await
     }
 
     async fn tlsa(&self, name: &str) -> Result<TlsaAnswer, String> {

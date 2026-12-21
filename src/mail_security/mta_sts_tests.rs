@@ -29,6 +29,9 @@ impl MailDnsSource for FakeDns {
             dnssec: DnssecValidation::Indeterminate,
         })
     }
+    async fn mx_dnssec(&self, _domain: &str) -> DnssecValidation {
+        DnssecValidation::Indeterminate
+    }
 }
 
 pub(crate) struct FakeFetcher {
@@ -358,6 +361,10 @@ async fn tls_rpt_record_vectors() {
     assert_eq!(report.errors, ["txt_lookup_failed: servfail"]);
 
     let report = assess_tls_rpt(&FakeDns::default(), "example.com").await;
+    assert_eq!(
+        FakeDns::default().mx_dnssec("example.com").await,
+        DnssecValidation::Indeterminate
+    );
     assert!(!report.published);
     assert!(report.errors.is_empty());
 }
