@@ -115,6 +115,8 @@ openssl-sys = { version = "0.9.116", default-features = false }
 foreign-types-shared = "0.1.1"
 
 # Networking
+# Public Suffix List compiled into the binary (registrable-domain scoping).
+psl = "2.1"
 hickory-resolver = { version = "0.26", features = ["dnssec-ring"] }
 ipnetwork = { version = "0.21", features = ["serde"] }
 

@@ -508,6 +508,7 @@ dependencies = [
  "opentelemetry_sdk",
  "parking_lot",
  "pem",
+ "psl",
  "rand 0.10.1",
  "rcgen",
  "regex",
@@ -2826,6 +2827,21 @@ dependencies = [
  "quote",
  "syn 2.0.117",
 ]
+
+[[package]]
+name = "psl"
+version = "2.1.282"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0bf7811e8f288c4e51712d00e1955e7eae0088155411f0c546bef88d11d00485"
+dependencies = [
+ "psl-types",
+]
+
+[[package]]
+name = "psl-types"
+version = "2.0.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "33cb294fe86a74cbcf50d4445b37da762029549ebeea341421c7c70370f86cac"
 
 [[package]]
 name = "quanta"

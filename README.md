@@ -781,10 +781,15 @@ JSON API: a wildcard search, falling back to an apex search when crt.sh fails),
 the SANs of the scanned leaf certificate (only when the certificate phase ran)
 and the domain's MX hosts. Names are lowercased, wildcard labels stripped,
 deduplicated and kept only when they equal or sit under the registrable
-domain; MX hosts run by a third party are therefore dropped. The registrable
-domain is derived without a public-suffix list (last two labels, or three for
-a short built-in list such as `co.uk` and `com.au`), so private suffixes like
-`github.io` are treated as ordinary domains. Names that do not resolve, or
+domain; MX hosts run by a third party are therefore dropped. Unicode names
+are converted to punycode first. The registrable domain (eTLD+1) comes from
+the Public Suffix List compiled into the binary (the `psl` crate; the list is
+as fresh as the build), so `example.co.uk`, `example.com.au` or
+`city.kawasaki.jp` are scoped correctly. Private-section entries count too:
+for `docs.alice.github.io` the domain is `alice.github.io` and other
+customers of `github.io` or `herokuapp.com` are never included. A TLD missing
+from the list falls back to the PSL default rule (last label is the suffix).
+Names that do not resolve, or
 that only resolve to private/reserved addresses (unless `--allow-private` /
 `--allow-cidr`), are skipped; `-4`/`-6` and `--resolvers` apply, and IPv4 is
 preferred. At most `--discover-limit` hosts (default 25, max 500) are

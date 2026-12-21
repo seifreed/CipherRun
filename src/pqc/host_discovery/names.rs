@@ -1,42 +1,32 @@
 // Sibling-host name normalisation and registrable-domain scoping.
 //
-// No public-suffix-list crate is a dependency, so the registrable domain is
-// derived with a small heuristic: the last two labels, or the last three when
-// the last two form a well-known multi-label public suffix (`co.uk`,
-// `com.au`, ...). Suffixes outside the built-in list (for example private
-// registries such as `github.io`) are treated as ordinary domains, which can
-// make the scope wider or narrower than a full PSL lookup would.
+// The registrable domain (eTLD+1) comes from the Public Suffix List compiled
+// into the binary by the `psl` crate, so `co.uk`, `com.au` and every other
+// multi-label ICANN suffix is handled, and so are the list's private-section
+// entries (`github.io`, `herokuapp.com`, `blogspot.com`, ...): there each
+// customer name (`alice.github.io`) is its own registrable domain, exactly
+// as browsers scope cookies, so discovery never wanders into other
+// customers' hosts. A TLD missing from the list falls back to the PSL
+// default rule (`*`): the last label is the suffix. Names are compared in
+// their ASCII (punycode) form; Unicode input is converted with IDNA first.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 
 use super::DiscoverySource;
 
-/// Multi-label public suffixes recognised by the registrable-domain heuristic.
-const MULTI_LABEL_SUFFIXES: &[&str] = &[
-    "ac.jp", "ac.uk", "co.in", "co.jp", "co.kr", "co.nz", "co.uk", "co.za", "com.ar", "com.au",
-    "com.br", "com.cn", "com.hk", "com.mx", "com.sg", "com.tr", "com.tw", "gov.uk", "ne.jp",
-    "net.au", "net.br", "or.jp", "org.au", "org.br", "org.uk",
-];
-
-/// Registrable domain (eTLD+1) of `host`, or `None` for IP literals and
-/// single-label names.
+/// Registrable domain (eTLD+1) of `host`, or `None` for IP literals,
+/// single-label names and names that are themselves a public suffix.
 pub fn registrable_domain(host: &str) -> Option<String> {
     let host = normalize_name(host)?;
-    // normalize_name only accepts dotted names, so there are always two labels.
-    let labels: Vec<&str> = host.split('.').collect();
-    let last_two = labels[labels.len() - 2..].join(".");
-    if MULTI_LABEL_SUFFIXES.contains(&last_two.as_str()) {
-        return (labels.len() >= 3).then(|| labels[labels.len() - 3..].join("."));
-    }
-    Some(last_two)
+    psl::domain_str(&host).map(str::to_string)
 }
 
-/// Lowercase, trim, drop a trailing dot and a leading `*.` wildcard label, and
-/// reject anything that is not a valid DNS hostname (IP literals, e-mail
+/// Lowercase (punycode-encode Unicode labels), trim, drop a trailing dot and
+/// a leading `*.` wildcard label, and reject anything that is not a valid DNS hostname (IP literals, e-mail
 /// addresses, embedded wildcards).
 pub fn normalize_name(raw: &str) -> Option<String> {
-    let name = raw.trim().trim_end_matches('.').to_ascii_lowercase();
+    let name = to_ascii_name(raw.trim().trim_end_matches('.'))?;
     let name = name.strip_prefix("*.").unwrap_or(&name);
     if name.is_empty()
         || name.contains(['*', '@'])
@@ -47,6 +37,28 @@ pub fn normalize_name(raw: &str) -> Option<String> {
         return None;
     }
     Some(name.to_string())
+}
+
+/// Lowercase ASCII form of `name`; Unicode names are IDNA-encoded
+/// (`bücher.de` becomes `xn--bcher-kva.de`), invalid ones are dropped.
+fn to_ascii_name(name: &str) -> Option<String> {
+    if name.is_ascii() {
+        return Some(name.to_ascii_lowercase());
+    }
+    match url::Host::parse(name).ok()? {
+        url::Host::Domain(ascii) => Some(ascii),
+        _ => None,
+    }
+}
+
+/// Distinct names in `raw_names` that normalise to a valid hostname inside
+/// `domain`, other than `exclude`.
+pub fn in_scope_names(raw_names: &[String], domain: &str, exclude: &str) -> BTreeSet<String> {
+    raw_names
+        .iter()
+        .filter_map(|raw| normalize_name(raw))
+        .filter(|name| name != exclude && is_within_domain(name, domain))
+        .collect()
 }
 
 /// Whether `name` equals `domain` or is a subdomain of it.
@@ -74,13 +86,9 @@ impl CandidateSet {
         domain: &str,
         exclude: &str,
     ) -> usize {
-        let mut accepted = std::collections::BTreeSet::new();
-        for name in raw_names.iter().filter_map(|raw| normalize_name(raw)) {
-            if name == exclude || !is_within_domain(&name, domain) {
-                continue;
-            }
-            accepted.insert(name.clone());
-            let sources = self.names.entry(name).or_default();
+        let accepted = in_scope_names(raw_names, domain, exclude);
+        for name in &accepted {
+            let sources = self.names.entry(name.clone()).or_default();
             if !sources.contains(&source) {
                 sources.push(source);
             }
@@ -141,8 +149,73 @@ mod tests {
         );
         assert_eq!(registrable_domain("co.uk"), None);
         assert_eq!(registrable_domain("localhost"), None);
+        assert_eq!(
+            registrable_domain("shop.example.com.au"),
+            Some("example.com.au".into())
+        );
+        assert_eq!(registrable_domain("com.au"), None);
+        // Suffixes the old two-label heuristic got wrong.
+        assert_eq!(
+            registrable_domain("www.city.kawasaki.jp"),
+            Some("city.kawasaki.jp".into())
+        );
+        assert_eq!(
+            registrable_domain("a.example.gov.br"),
+            Some("example.gov.br".into())
+        );
         assert_eq!(registrable_domain("192.0.2.1"), None);
         assert_eq!(registrable_domain("::1"), None);
+    }
+
+    #[test]
+    fn private_psl_entries_make_each_customer_its_own_domain() {
+        assert_eq!(
+            registrable_domain("docs.alice.github.io"),
+            Some("alice.github.io".into())
+        );
+        assert_eq!(
+            registrable_domain("myapp.herokuapp.com"),
+            Some("myapp.herokuapp.com".into())
+        );
+        assert_eq!(registrable_domain("github.io"), None);
+        assert!(!is_within_domain("bob.github.io", "alice.github.io"));
+    }
+
+    #[test]
+    fn idn_and_unknown_tlds_use_punycode_and_the_default_rule() {
+        assert_eq!(
+            registrable_domain("www.Bücher.de"),
+            Some("xn--bcher-kva.de".into())
+        );
+        assert_eq!(
+            registrable_domain("www.xn--bcher-kva.de"),
+            Some("xn--bcher-kva.de".into())
+        );
+        // .рф (xn--p1ai) and the multi-label IDN suffix 公司.cn.
+        assert_eq!(
+            registrable_domain("www.пример.рф"),
+            Some("xn--e1afmkfd.xn--p1ai".into())
+        );
+        assert_eq!(
+            registrable_domain("mail.example.xn--55qx5d.cn"),
+            Some("example.xn--55qx5d.cn".into())
+        );
+        assert_eq!(
+            registrable_domain("a.b.example.unknowntld"),
+            Some("example.unknowntld".into())
+        );
+        assert!(url::Host::parse("bad\u{0}name.\u{e9}x").is_err());
+        assert_eq!(normalize_name("bad\u{0}name.\u{e9}x"), None);
+    }
+
+    #[test]
+    fn non_ascii_ip_like_names_are_rejected() {
+        // Full-width digits normalise to an IPv4 literal under IDNA.
+        assert!(matches!(
+            url::Host::parse("\u{ff11}.\u{ff12}.\u{ff13}.\u{ff14}"),
+            Ok(url::Host::Ipv4(_))
+        ));
+        assert_eq!(normalize_name("\u{ff11}.\u{ff12}.\u{ff13}.\u{ff14}"), None);
     }
 
     #[test]

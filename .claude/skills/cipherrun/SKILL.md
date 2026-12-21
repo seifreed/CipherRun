@@ -78,6 +78,7 @@ cipherrun pqc --ssh-host github.com [--ssh-port 22] [--json]           # live SS
   N (25) checked on :443 for X25519MLKEM768/SecP256r1MLKEM768/SecP384r1MLKEM1024.
   JSON `host_discovery`; `pqc` = hybrid/classical/unreachable/unknown. crt.sh
   often 502s (`ct unavailable`); SANs need the certificate phase (not `-p`).
+  Scope = PSL eTLD+1 (`alice.github.io` is its own domain).
 - `chain_size_projection`: offline ML-DSA (FIPS 204) projection of the served
   chain + CertificateVerify, compared with TCP initcwnd (14,600 B) and the QUIC
   anti-amplification limit (3,600 B); an estimate of auth bytes only.
