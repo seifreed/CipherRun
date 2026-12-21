@@ -132,9 +132,9 @@ where
         .timeout(timeout)
         .redirect(reqwest::redirect::Policy::none());
     if host_ip.is_none() {
-        for addr in addrs {
-            client_builder = client_builder.resolve(host, addr);
-        }
+        // One call: `resolve` replaces a host's override each time, which kept
+        // only the last (IPv6) address and broke alerts without IPv6 routing.
+        client_builder = client_builder.resolve_to_addrs(host, &addrs);
     }
 
     Ok(ValidatedWebhookTarget {

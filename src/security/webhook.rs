@@ -15,12 +15,15 @@ pub(crate) struct ValidatedWebhook {
 }
 
 pub(crate) fn webhook_http_client(validated: &ValidatedWebhook) -> Result<reqwest::Client> {
-    let mut client_builder = reqwest::Client::builder()
+    // One call: `resolve` replaces a host's override each time, which kept
+    // only the last (IPv6) address and broke webhooks without IPv6 routing.
+    let client_builder = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
-        .redirect(reqwest::redirect::Policy::none());
-    for addr in ordered_resolved_addrs(&validated.resolved_addrs) {
-        client_builder = client_builder.resolve(&validated.host, addr);
-    }
+        .redirect(reqwest::redirect::Policy::none())
+        .resolve_to_addrs(
+            &validated.host,
+            &ordered_resolved_addrs(&validated.resolved_addrs),
+        );
     build_webhook_http_client(client_builder)
 }
 
@@ -186,6 +189,47 @@ fn ordered_resolved_addrs(addrs: &[SocketAddr]) -> Vec<SocketAddr> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn webhook_client_pins_every_address_and_prefers_ipv4() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("loopback listener should bind");
+        let port = listener.local_addr().expect("local address").port();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("client should connect");
+            let mut request = [0u8; 1024];
+            let _ = stream.read(&mut request).await;
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok")
+                .await
+                .expect("response should be written");
+        });
+        // Nothing listens on the IPv6 loopback; keeping only the last address
+        // (the previous behaviour) made the delivery fail.
+        let validated = ValidatedWebhook {
+            host: "hooks.example.test".to_string(),
+            resolved_addrs: vec![
+                format!("[::1]:{port}").parse().expect("IPv6 address"),
+                format!("127.0.0.1:{port}").parse().expect("IPv4 address"),
+            ],
+        };
+        let client = webhook_http_client(&validated).expect("client should build");
+
+        let body = client
+            .post(format!("http://hooks.example.test:{port}/hook"))
+            .send()
+            .await
+            .expect("delivery should reach the IPv4 address")
+            .text()
+            .await
+            .expect("body should be readable");
+        server.await.expect("server task");
+
+        assert_eq!(body, "ok");
+    }
 
     #[test]
     fn webhook_client_surfaces_builder_failures() {
