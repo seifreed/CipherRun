@@ -30,6 +30,8 @@ pub const QUIC_AMPLIFICATION_LIMIT_BYTES: usize = 3_600;
 const ML_DSA_44_OID: &str = "2.16.840.1.101.3.4.3.17";
 const ML_DSA_65_OID: &str = "2.16.840.1.101.3.4.3.18";
 const ML_DSA_87_OID: &str = "2.16.840.1.101.3.4.3.19";
+/// NIST signature-algorithm arc (CSOR) holding the ML-DSA and SLH-DSA OIDs.
+const NIST_SIGNATURE_ARC: &str = "2.16.840.1.101.3.4.3.";
 /// IETF LAMPS composite ML-DSA signature OIDs (draft-ietf-lamps-pq-composite-sigs).
 const COMPOSITE_PKIX_PREFIX: &str = "1.3.6.1.5.5.7.6.";
 /// Earlier composite drafts used an Entrust arc.
@@ -183,6 +185,17 @@ impl KeyClass {
 
 fn is_composite_oid(oid: &str) -> bool {
     oid.starts_with(COMPOSITE_PKIX_PREFIX) || oid.starts_with(COMPOSITE_ENTRUST_PREFIX)
+}
+
+/// True for a post-quantum signature algorithm OID: ML-DSA (FIPS 204),
+/// SLH-DSA (FIPS 205) and their pre-hash variants (NIST arcs 17 to 46; the
+/// lower arcs of `2.16.840.1.101.3.4.3` are classical DSA/ECDSA/RSA), and
+/// composite ML-DSA. The certificate parser reports these as numeric OIDs.
+pub(crate) fn is_pqc_signature_oid(oid: &str) -> bool {
+    let nist_arc = oid
+        .strip_prefix(NIST_SIGNATURE_ARC)
+        .and_then(|arc| arc.parse::<u32>().ok());
+    is_composite_oid(oid) || nist_arc.is_some_and(|arc| (17..=46).contains(&arc))
 }
 
 /// Maximum DER-encoded ECDSA signature size for the curve size.

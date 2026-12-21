@@ -267,7 +267,8 @@ impl PqcReadinessScorer {
 
 fn is_pqc_sig(sig_alg: &str) -> bool {
     let lower = sig_alg.to_lowercase();
-    has_alg_component(&lower, "dilithium")
+    super::chain_size::is_pqc_signature_oid(sig_alg)
+        || has_alg_component(&lower, "dilithium")
         || has_alg_component(&lower, "falcon")
         || has_alg_component(&lower, "sphincs")
         || has_alg_component(&lower, "ml-dsa")
@@ -537,6 +538,49 @@ mod tests {
         assert!(!is_pqc_sig("ecdsa-with-SHA256"));
         assert!(!is_pqc_sig("notfalcon"));
         assert!(!is_pqc_sig("predilithium3"));
+    }
+
+    #[test]
+    fn pqc_signature_oids_count_as_pqc_certificates() {
+        // The certificate parser has no names for these OIDs and reports
+        // them numerically (an ML-DSA-65 leaf shows 2.16.840.1.101.3.4.3.18).
+        for oid in [
+            "2.16.840.1.101.3.4.3.17",
+            "2.16.840.1.101.3.4.3.18",
+            "2.16.840.1.101.3.4.3.19",
+            "2.16.840.1.101.3.4.3.20",
+            "2.16.840.1.101.3.4.3.46",
+            "1.3.6.1.5.5.7.6.41",
+            "2.16.840.1.114027.80.8.1.6",
+        ] {
+            assert!(is_pqc_sig(oid), "{oid}");
+        }
+        // Classical algorithms in the same NIST arc (DSA/ECDSA/RSA with SHA-2/SHA-3).
+        for oid in [
+            "2.16.840.1.101.3.4.3.2",
+            "2.16.840.1.101.3.4.3.10",
+            "2.16.840.1.101.3.4.3.16",
+            "2.16.840.1.101.3.4.3.47",
+            "2.16.840.1.101.3.4.3.x",
+        ] {
+            assert!(!is_pqc_sig(oid), "{oid}");
+        }
+        let chain = CertificateChain {
+            certificates: vec![crate::certificates::parser::CertificateInfo {
+                signature_algorithm: "2.16.840.1.101.3.4.3.18".to_string(),
+                ..Default::default()
+            }],
+            chain_length: 1,
+            chain_size_bytes: 0,
+        };
+        let assessment = PqcReadinessScorer::assess(None, Some(&chain), &[]);
+        assert_eq!(assessment.score, 30);
+        assert!(
+            !assessment
+                .recommendations
+                .iter()
+                .any(|r| r.contains("Migrate to a hybrid/PQC certificate"))
+        );
     }
 
     fn tolerance(
