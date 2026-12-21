@@ -255,9 +255,14 @@ impl HeaderAnalyzer {
         let request_host = sni.unwrap_or(&self.target.hostname);
         let url = request_url(request_host, self.target.port);
 
+        // Accept any certificate (only headers are checked) and offer ML-DSA,
+        // which reqwest's own no-verify config lacks, so ML-DSA-only servers
+        // answer too.
+        let mut tls = super::proxy_tunnel::insecure_config(self.client_identity_pem.as_deref())?;
+        tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
         let mut client_builder = reqwest::Client::builder()
             .timeout(self.timeout)
-            .danger_accept_invalid_certs(true) // Accept any cert since we're checking headers
+            .tls_backend_preconfigured(tls)
             .user_agent(&self.user_agent)
             .redirect(reqwest::redirect::Policy::none()); // Do not follow redirects
 
@@ -267,10 +272,6 @@ impl HeaderAnalyzer {
 
         if let Some(proxy) = proxy {
             client_builder = client_builder.proxy(reqwest::Proxy::all(proxy.url())?);
-        }
-
-        if let Some(identity_pem) = &self.client_identity_pem {
-            client_builder = client_builder.identity(reqwest::Identity::from_pem(identity_pem)?);
         }
 
         let client = client_builder.build()?;
@@ -623,6 +624,42 @@ mod tests {
             .await
             .expect("header analysis should succeed with the client certificate");
         assert_eq!(with_identity.http_status_code, Some(200));
+    }
+
+    #[tokio::test]
+    async fn headers_are_fetched_from_an_ml_dsa_only_server() {
+        use openssl::ssl::{SslAcceptor, SslMethod, SslVersion};
+        use std::io::{Read, Write};
+
+        let (key, cert) = crate::utils::test_support::ml_dsa_65_self_signed();
+        let mut acceptor = SslAcceptor::mozilla_modern_v5(SslMethod::tls()).unwrap();
+        acceptor.set_private_key(&key).unwrap();
+        acceptor.set_certificate(&cert).unwrap();
+        acceptor
+            .set_min_proto_version(Some(SslVersion::TLS1_3))
+            .unwrap();
+        let acceptor = acceptor.build();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            if let Some(Ok(stream)) = listener.incoming().next()
+                && let Ok(mut tls) = acceptor.accept(stream)
+            {
+                let mut buffer = [0u8; 4096];
+                let _ = tls.read(&mut buffer);
+                let _ = tls.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+                let _ = tls.shutdown();
+            }
+        });
+
+        let result = HeaderAnalyzer::new(localhost_target(port))
+            .analyze()
+            .await
+            .expect("an ML-DSA-only server must serve its headers");
+
+        assert_eq!(result.http_status_code, Some(200));
     }
 
     #[test]

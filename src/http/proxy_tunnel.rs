@@ -63,7 +63,16 @@ pub(super) async fn fetch(request: TunnelRequest<'_>) -> Result<(StatusCode, Hea
 /// No-verify rustls config (like reqwest's `danger_accept_invalid_certs`),
 /// presenting the `--mtls` identity when one is configured, HTTP/1.1 only.
 fn client_config(identity_pem: Option<&[u8]>) -> Result<ClientConfig> {
-    let mut config = match identity_pem {
+    let mut config = insecure_config(identity_pem)?;
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(config)
+}
+
+/// The scanner's no-verify rustls config, which unlike reqwest's
+/// `danger_accept_invalid_certs` also offers ML-DSA signature schemes,
+/// presenting the `--mtls` identity when one is configured.
+pub(super) fn insecure_config(identity_pem: Option<&[u8]>) -> Result<ClientConfig> {
+    Ok(match identity_pem {
         None => crate::utils::insecure_tls::insecure_client_config(),
         Some(pem) => {
             let chain = CertificateDer::pem_slice_iter(pem)
@@ -73,9 +82,7 @@ fn client_config(identity_pem: Option<&[u8]>) -> Result<ClientConfig> {
             crate::utils::insecure_tls::insecure_client_config_with_client_auth(chain, key)
                 .map_err(identity_error)?
         }
-    };
-    config.alpn_protocols = vec![b"http/1.1".to_vec()];
-    Ok(config)
+    })
 }
 
 fn identity_error(error: impl std::fmt::Display) -> TlsError {
