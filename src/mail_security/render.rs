@@ -9,6 +9,25 @@ use std::fmt::Write;
 /// Hex digits of TLSA association data shown before truncation.
 const DATA_PREVIEW: usize = 16;
 
+/// Escape control characters in a value that came from DNS or the policy
+/// body, so a hostile record cannot inject terminal escape sequences.
+fn safe(value: &str) -> String {
+    value
+        .chars()
+        .map(|c| {
+            if c.is_control() {
+                c.escape_default().to_string()
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
+}
+
+fn safe_join(values: &[String]) -> String {
+    safe(&values.join(", "))
+}
+
 /// Render the MTA-STS / TLS-RPT / DANE section for one domain.
 pub fn render_mail_security(report: &MailSecurityReport) -> String {
     let mut out = String::new();
@@ -43,7 +62,7 @@ fn mta_sts_status(status: MtaStsStatus) -> String {
 fn render_mta_sts(out: &mut String, report: &MtaStsReport) {
     let mut line = format!("{} {}", "MTA-STS:".bold(), mta_sts_status(report.status));
     if let Some(policy) = &report.policy {
-        let mode = policy.mode.as_deref().unwrap_or("?");
+        let mode = safe(policy.mode.as_deref().unwrap_or("?"));
         let max_age = policy
             .max_age
             .map_or("?".to_string(), |age| age.to_string());
@@ -51,16 +70,16 @@ fn render_mta_sts(out: &mut String, report: &MtaStsReport) {
     }
     let _ = writeln!(out, "{line}");
     if let Some(id) = &report.id {
-        let _ = writeln!(out, "  TXT id: {id}");
+        let _ = writeln!(out, "  TXT id: {}", safe(id));
     }
     if report.txt_record.is_some() {
         let _ = writeln!(out, "  Policy: {}", report.policy_url);
     }
     if let Some(policy) = &report.policy {
-        let _ = writeln!(out, "  MX patterns: {}", policy.mx.join(", "));
+        let _ = writeln!(out, "  MX patterns: {}", safe_join(&policy.mx));
         for mx in &report.mx_coverage {
             let coverage = match &mx.matched_pattern {
-                Some(pattern) => format!("covered by {pattern}").green().to_string(),
+                Some(pattern) => format!("covered by {}", safe(pattern)).green().to_string(),
                 None => "not covered by policy".red().to_string(),
             };
             let cert = match mx.certificate_valid {
@@ -68,20 +87,20 @@ fn render_mta_sts(out: &mut String, report: &MtaStsReport) {
                 Some(false) => ", certificate INVALID".red().to_string(),
                 None => String::new(),
             };
-            let _ = writeln!(out, "    {}: {coverage}{cert}", mx.hostname);
+            let _ = writeln!(out, "    {}: {coverage}{cert}", safe(&mx.hostname));
         }
     }
     for error in &report.errors {
-        let _ = writeln!(out, "  {} {error}", "Error:".red());
+        let _ = writeln!(out, "  {} {}", "Error:".red(), safe(error));
     }
     for warning in &report.warnings {
-        let _ = writeln!(out, "  {} {warning}", "Warning:".yellow());
+        let _ = writeln!(out, "  {} {}", "Warning:".yellow(), safe(warning));
     }
 }
 
 fn render_tls_rpt(out: &mut String, report: &TlsRptReport) {
     let status = if report.published {
-        format!("published (rua: {})", report.rua.join(", "))
+        format!("published (rua: {})", safe_join(&report.rua))
             .green()
             .to_string()
     } else {
@@ -89,7 +108,7 @@ fn render_tls_rpt(out: &mut String, report: &TlsRptReport) {
     };
     let _ = writeln!(out, "{} {status}", "TLS-RPT:".bold());
     for error in &report.errors {
-        let _ = writeln!(out, "  {} {error}", "Error:".red());
+        let _ = writeln!(out, "  {} {}", "Error:".red(), safe(error));
     }
 }
 
@@ -295,6 +314,49 @@ mod tests {
         partial.mta_sts.status = MtaStsStatus::Valid;
         partial.mta_sts.policy = Some(MtaStsPolicy::default());
         assert!(render_mail_security(&partial).contains("(mode ?, max_age ?)"));
+    }
+
+    #[test]
+    fn hostile_dns_and_policy_values_cannot_inject_terminal_escapes() {
+        colored::control::set_override(false);
+        let esc = "\u{1b}]0;pwned\u{7}\u{1b}[2J";
+        let report = MailSecurityReport {
+            domain: "example.com".into(),
+            mx_dnssec: "insecure".into(),
+            mta_sts: MtaStsReport {
+                status: MtaStsStatus::Invalid,
+                txt_record: Some(format!("v=STSv1; id={esc}")),
+                id: Some(esc.into()),
+                policy_url: String::new(),
+                policy: Some(MtaStsPolicy {
+                    mode: Some(esc.into()),
+                    mx: vec![esc.into()],
+                    ..MtaStsPolicy::default()
+                }),
+                mx_coverage: vec![MxPolicyMatch {
+                    hostname: esc.into(),
+                    matched_pattern: Some(esc.into()),
+                    certificate_valid: None,
+                }],
+                errors: vec![format!("invalid_max_age: {esc}")],
+                warnings: vec![esc.into()],
+            },
+            tls_rpt: TlsRptReport {
+                published: true,
+                record: None,
+                rua: vec![esc.into()],
+                errors: vec![esc.into()],
+            },
+            dane: Vec::new(),
+        };
+        let text = render_mail_security(&report);
+        assert!(!text.contains('\u{1b}'), "{text:?}");
+        assert!(!text.contains('\u{7}'), "{text:?}");
+        assert!(
+            text.contains("invalid_max_age: \\u{1b}]0;pwned\\u{7}"),
+            "{text}"
+        );
+        assert_eq!(safe("tab\there"), "tab\\there");
     }
 
     #[test]
