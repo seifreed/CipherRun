@@ -1,4 +1,4 @@
-use super::super::{RatingResults, ScanMetadata, ScanResults, Scanner};
+use super::super::{AdvancedResults, RatingResults, ScanMetadata, ScanResults, Scanner};
 use super::collect_scanned_ips;
 use crate::Result;
 use crate::utils::network::canonical_target;
@@ -28,10 +28,17 @@ impl Scanner {
         &self,
         report: &crate::scanner::multi_ip::MultiIpScanReport,
     ) -> Result<ScanResults> {
-        let _base_scan = report
+        let successful: Vec<_> = report
             .per_ip_results
             .values()
-            .find(|result| result.is_successful())
+            .filter(|result| result.is_successful())
+            .collect();
+        // Key exchange groups and PQC readiness come from the backend with the
+        // weakest PQC readiness, so a mixed fleet is never reported as more
+        // PQC-ready than its weakest address; ties go to the lowest IP.
+        let weakest_pqc = successful
+            .iter()
+            .min_by_key(|result| (pqc_score(result), result.ip))
             .ok_or_else(|| {
                 crate::TlsError::Other(format!("All {} IP address scans failed", report.total_ips))
             })?;
@@ -48,6 +55,10 @@ impl Scanner {
             ciphers: report.aggregated.ciphers.clone(),
             certificate_chain,
             vulnerabilities: Scanner::aggregate_vulnerabilities(&report.per_ip_results),
+            fingerprints: common_section(&successful, |r| r.fingerprints.as_ref()),
+            http: common_section(&successful, |r| r.http.as_ref()),
+            advanced: Some(common_advanced(&successful, weakest_pqc))
+                .filter(|advanced| !advanced_is_empty(advanced)),
             scan_metadata: ScanMetadata {
                 pre_handshake_used: Scanner::aggregate_pre_handshake_used(&report.per_ip_results),
                 probe_status: Scanner::aggregate_probe_status(report),
@@ -70,4 +81,62 @@ impl Scanner {
 
         Ok(aggregated)
     }
+}
+
+/// PQC readiness score of one backend; a backend without an assessment sorts last.
+fn pqc_score(result: &IpResult) -> u8 {
+    result
+        .scan_result
+        .advanced
+        .as_ref()
+        .and_then(|advanced| advanced.pqc_readiness.as_ref())
+        .map_or(u8::MAX, |pqc| pqc.score)
+}
+
+type IpResult = crate::scanner::inconsistency::SingleIpScanResult;
+
+/// A section reported by every backend identically; `None` when any backend
+/// lacks it or reports something different, so no single address's data is
+/// presented as the whole fleet's.
+fn common_section<T: serde::Serialize + Clone>(
+    results: &[&IpResult],
+    section: impl Fn(&ScanResults) -> Option<&T>,
+) -> Option<T> {
+    let first = section(&results.first()?.scan_result)?;
+    let first_value = serde_json::to_value(first).ok()?;
+    results
+        .iter()
+        .all(|result| {
+            section(&result.scan_result)
+                .and_then(|value| serde_json::to_value(value).ok())
+                .is_some_and(|value| value == first_value)
+        })
+        .then(|| first.clone())
+}
+
+fn common_advanced(results: &[&IpResult], weakest_pqc: &IpResult) -> AdvancedResults {
+    macro_rules! common {
+        ($field:ident) => {
+            common_section(results, |r| r.advanced.as_ref()?.$field.as_ref())
+        };
+    }
+    let weakest = weakest_pqc.scan_result.advanced.as_ref();
+    AdvancedResults {
+        intolerance: common!(intolerance),
+        alpn_result: common!(alpn_result),
+        signature_algorithms: common!(signature_algorithms),
+        key_exchange_groups: weakest.and_then(|a| a.key_exchange_groups.clone()),
+        client_simulations: common!(client_simulations),
+        client_cas: common!(client_cas),
+        cdn_detection: common!(cdn_detection),
+        load_balancer_info: common!(load_balancer_info),
+        pqc_readiness: weakest.and_then(|a| a.pqc_readiness.clone()),
+    }
+}
+
+fn advanced_is_empty(advanced: &AdvancedResults) -> bool {
+    serde_json::to_value(advanced)
+        .ok()
+        .and_then(|value| value.as_object().cloned())
+        .is_none_or(|fields| fields.values().all(serde_json::Value::is_null))
 }

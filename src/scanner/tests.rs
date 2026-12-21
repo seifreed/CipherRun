@@ -924,6 +924,99 @@ fn test_build_conservative_multi_ip_result() {
 }
 
 #[test]
+fn multi_ip_result_keeps_advanced_http_and_fingerprints_from_the_weakest_pqc_backend() {
+    let scanner = Scanner::new(
+        Args {
+            target: Some("example.com".to_string()),
+            scan: crate::cli::ScanArgs {
+                all: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .to_scan_request()
+        .expect("scan request should build"),
+    )
+    .expect("test assertion should succeed");
+
+    let backend = |score: u8, server: &str| ScanResults {
+        protocols: vec![successful_protocol_result(Protocol::TLS13, 5)],
+        http: Some(crate::scanner::HttpResults::default()),
+        fingerprints: Some(crate::scanner::FingerprintResults::default()),
+        advanced: Some(crate::scanner::AdvancedResults {
+            pqc_readiness: Some(crate::pqc::PqcReadinessAssessment {
+                score,
+                level: crate::pqc::PqcLevel::Hybrid,
+                pq_safe_groups: vec![server.to_string()],
+                quantum_vulnerable_only: false,
+                hndl_risk: false,
+                recommendations: Vec::new(),
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let strong: std::net::IpAddr = "192.0.2.1".parse().unwrap();
+    let weak: std::net::IpAddr = "192.0.2.2".parse().unwrap();
+    let no_pqc: std::net::IpAddr = "192.0.2.3".parse().unwrap();
+    let mut per_ip_results = HashMap::new();
+    per_ip_results.insert(
+        strong,
+        successful_ip_scan(strong, backend(90, "strong"), 10),
+    );
+    per_ip_results.insert(weak, successful_ip_scan(weak, backend(40, "weak"), 10));
+    let without_pqc = ScanResults {
+        advanced: None,
+        ..backend(0, "none")
+    };
+    per_ip_results.insert(no_pqc, successful_ip_scan(no_pqc, without_pqc, 10));
+
+    let report = crate::scanner::multi_ip::MultiIpScanReport {
+        target: example_target(vec![strong, weak, no_pqc]),
+        per_ip_results,
+        total_ips: 3,
+        successful_scans: 3,
+        failed_scans: 0,
+        total_duration_ms: 10,
+        inconsistencies: Vec::new(),
+        aggregated: crate::scanner::aggregation::AggregatedScanResult {
+            protocols: Vec::new(),
+            ciphers: HashMap::new(),
+            grade: ("A".to_string(), 90),
+            certificate_info: None,
+            certificate_consistent: true,
+            inconsistencies: Vec::new(),
+            alpn_protocols: Vec::new(),
+            session_resumption_caching: None,
+            session_resumption_tickets: None,
+        },
+    };
+
+    let result = scanner
+        .build_conservative_multi_ip_result(&report)
+        .expect("test assertion should succeed");
+    let pqc = result
+        .advanced
+        .as_ref()
+        .and_then(|advanced| advanced.pqc_readiness.as_ref())
+        .expect("advanced results must survive multi-IP aggregation");
+    assert_eq!(pqc.score, 40);
+    assert_eq!(pqc.pq_safe_groups, vec!["weak".to_string()]);
+    assert!(result.http.is_some());
+    assert!(result.fingerprints.is_some());
+
+    // When no backend reports any advanced section, none is invented.
+    let mut bare = report.clone();
+    for result in bare.per_ip_results.values_mut() {
+        result.scan_result.advanced = None;
+    }
+    let result = scanner
+        .build_conservative_multi_ip_result(&bare)
+        .expect("test assertion should succeed");
+    assert!(result.advanced.is_none());
+}
+
+#[test]
 fn test_build_conservative_multi_ip_result_rejects_all_failed_scans() {
     let request = crate::application::ScanRequest {
         target: Some("example.com".to_string()),
@@ -1446,7 +1539,7 @@ fn test_build_conservative_multi_ip_result_partial_success_preserves_unknown_pro
 }
 
 #[test]
-fn test_build_conservative_multi_ip_result_clears_unaggregated_residual_sections() {
+fn test_build_conservative_multi_ip_result_keeps_only_sections_every_backend_agrees_on() {
     let args = Args {
         target: Some("example.com".to_string()),
         scan: crate::cli::ScanArgs {
@@ -1551,14 +1644,25 @@ fn test_build_conservative_multi_ip_result_clears_unaggregated_residual_sections
             details: HashMap::new(),
         });
 
+    // A second backend that agrees on everything except the HTTP header grade.
+    let other_ip: std::net::IpAddr = "127.0.0.2".parse().unwrap();
+    let mut other = scan_result.clone();
+    other
+        .http_mut()
+        .http_headers
+        .as_mut()
+        .expect("headers set above")
+        .score = 50;
+
     let mut per_ip_results = HashMap::new();
     per_ip_results.insert(ip, successful_ip_scan(ip, scan_result, 10));
+    per_ip_results.insert(other_ip, successful_ip_scan(other_ip, other, 10));
 
     let report = crate::scanner::multi_ip::MultiIpScanReport {
-        target: example_target(vec![ip]),
+        target: example_target(vec![ip, other_ip]),
         per_ip_results,
-        total_ips: 1,
-        successful_scans: 1,
+        total_ips: 2,
+        successful_scans: 2,
         failed_scans: 0,
         total_duration_ms: 10,
         inconsistencies: Vec::new(),
@@ -1569,14 +1673,15 @@ fn test_build_conservative_multi_ip_result_clears_unaggregated_residual_sections
         .build_conservative_multi_ip_result(&report)
         .expect("test assertion should succeed");
 
+    // The backends disagree on the headers, so no single address's view is shown.
     assert!(result.http_headers().is_none());
-    assert!(result.ja3_fingerprint().is_none());
-    assert!(result.client_simulations().is_none());
-    assert!(result.alpn_result().is_none());
-    assert!(result.signature_algorithms().is_none());
-    assert!(result.key_exchange_groups().is_none());
-    assert!(result.client_cas().is_none());
-    assert!(result.intolerance().is_none());
+    assert!(result.ja3_fingerprint().is_some());
+    assert!(result.client_simulations().is_some());
+    assert!(result.alpn_result().is_some());
+    assert!(result.signature_algorithms().is_some());
+    assert!(result.key_exchange_groups().is_some());
+    assert!(result.client_cas().is_some());
+    assert!(result.intolerance().is_some());
 }
 
 #[test]
