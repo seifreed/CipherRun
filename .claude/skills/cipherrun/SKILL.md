@@ -160,6 +160,10 @@ database history (`--db-config`, `--store`, `--history`, ...). See `--help`.
   deduct points. "Unverified" means the certificate or cipher suites could not be
   retrieved. CipherRun gives A where SSL Labs gives A+, because it does not award
   the HSTS "+".
+- **`--proxy` with `--sni-name`.** The TLS probes CONNECT to the scanned IP;
+  the HTTP header request does too and sends the override as SNI and `Host`
+  inside the tunnel (HTTP/1.1, response head only), so HSTS/A+ is read from the
+  same vhost.
 - **Inconclusive is a real answer.** Remote timing oracles (Lucky13, POODLE
   variants, ROBOT timing) stay Inconclusive on purpose, and inconclusive findings
   never lower the grade. In TLS 1.3, heartbeat is Inconclusive (it travels

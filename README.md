@@ -738,6 +738,15 @@ host sections) as JSON.
 Limits: the first-listed server kex is the server's preference; the algorithm
 a session actually uses is the client's first mutually supported choice.
 Host-key algorithms are always classical today and are reported as an
+Behind `--proxy` the TLS probes reach each scanned address with an HTTP
+CONNECT to its IP. The HTTP security-header request (`--headers`) does the
+same when `--sni-name` is set: it opens the CONNECT tunnel to the scanned
+address itself, sends the `--sni-name` value as TLS SNI and as `Host`, and reads only the response head (at most 64 KiB, within the
+10 s request timeout). It keeps `--user-agent`, `--reqheader`, `--basicauth` and
+the `--mtls` client certificate, does not follow redirects, and offers only
+HTTP/1.1 over that tunnel. Without `--sni-name` the proxy is asked to CONNECT
+to the target hostname.
+
 authentication risk, not an HNDL exposure. The probe follows the scanner's
 SSRF rules (`--allow-private`, `--allow-cidr`), `-4`/`-6`, `--connect-timeout`
 and `--socket-timeout` (whole banner + KEXINIT exchange, default 15 s), and

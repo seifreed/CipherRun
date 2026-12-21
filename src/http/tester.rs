@@ -95,21 +95,6 @@ pub struct HeaderAnalyzer {
     sni_hostname: Option<String>,
 }
 
-/// Host for the header request URL: the `--sni-name` override when set, so it is
-/// sent as both SNI and `Host`. A proxy CONNECTs to the URL host and reqwest cannot
-/// split SNI from it, so behind `--proxy` the override is dropped rather than
-/// routing the request to the wrong host.
-const SNI_IGNORED_EVENT: &str = "http.headers.sni_ignored";
-const SNI_IGNORED: &str = "--sni-name is not applied to the HTTP header request behind --proxy";
-
-fn request_host<'a>(behind_proxy: bool, sni: Option<&'a str>, target_host: &'a str) -> &'a str {
-    if behind_proxy && sni.is_some() {
-        tracing::warn!(event_name = SNI_IGNORED_EVENT, "{SNI_IGNORED}");
-        return target_host;
-    }
-    sni.unwrap_or(target_host)
-}
-
 impl HeaderAnalyzer {
     /// Create new header analyzer
     pub fn new(target: Target) -> Self {
@@ -236,12 +221,32 @@ impl HeaderAnalyzer {
 
     /// Fetch HTTP headers from target
     async fn fetch_headers(&self) -> Result<ResponseMetadata> {
-        let proxy = network_runtime::current_proxy();
-        let request_host = request_host(
-            proxy.is_some(),
+        let request_started = std::time::Instant::now();
+        let (status, headers) = match (
+            network_runtime::current_proxy(),
             self.sni_hostname.as_deref(),
-            &self.target.hostname,
-        );
+        ) {
+            (Some(proxy), Some(sni)) => self.fetch_through_tunnel(&proxy, sni).await?,
+            (proxy, sni) => self.fetch_with_reqwest(proxy, sni).await?,
+        };
+
+        // Capture HTTP status code
+        let status_code = status.as_u16();
+        #[rustfmt::skip]
+        tracing::debug!(event_name = "http.headers.fetch.completed", http_status = status_code, duration_ms = request_started.elapsed().as_millis() as u64, "HTTP header request completed");
+
+        response_metadata(status, &headers)
+    }
+
+    /// Fetch through reqwest. Without a proxy the `--sni-name` override (when
+    /// set) is the URL host, pinned to the target address, so it is sent as both
+    /// SNI and `Host`.
+    async fn fetch_with_reqwest(
+        &self,
+        proxy: Option<crate::utils::proxy::ProxyConfig>,
+        sni: Option<&str>,
+    ) -> Result<(reqwest::StatusCode, reqwest::header::HeaderMap)> {
+        let request_host = sni.unwrap_or(&self.target.hostname);
         let url = request_url(request_host, self.target.port);
 
         let mut client_builder = reqwest::Client::builder()
@@ -271,66 +276,62 @@ impl HeaderAnalyzer {
             request = request.header(name, value);
         }
 
-        let request_started = std::time::Instant::now();
-        let response = request
-            .send()
-            .await
-            .map_err(|e| crate::error::TlsError::Other(format!("Failed to fetch headers: {e}")))?;
+        let response = request.send().await.map_err(fetch_error)?;
+        Ok((response.status(), response.headers().clone()))
+    }
 
-        // Capture HTTP status code
-        let status_code = response.status().as_u16();
-        #[rustfmt::skip]
-        tracing::debug!(event_name = "http.headers.fetch.completed", http_status = status_code, duration_ms = request_started.elapsed().as_millis() as u64, "HTTP header request completed");
-
-        // Capture redirect location if this is a redirect (3xx status code)
-        let redirect_location = if response.status().is_redirection() {
-            #[rustfmt::skip]
-            tracing::info!(event_name = "http.headers.redirect.detected", http_status = status_code, reason = response.status().canonical_reason().unwrap_or("Unknown"), "HTTP redirect detected");
-
-            response
-                .headers()
-                .get("location")
-                .map(|value| header_value_to_string("location", value))
-                .transpose()?
-        } else {
-            None
+    /// Behind `--proxy` with `--sni-name`: CONNECT to the scanned address (as
+    /// the TLS probes do) and send the override as SNI and `Host` inside the
+    /// tunnel, which reqwest cannot do (it CONNECTs to the URL host).
+    async fn fetch_through_tunnel(
+        &self,
+        proxy: &crate::utils::proxy::ProxyConfig,
+        sni: &str,
+    ) -> Result<(reqwest::StatusCode, reqwest::header::HeaderMap)> {
+        let connect_host = self
+            .target
+            .socket_addrs()
+            .first()
+            .map(|addr| addr.ip().to_string())
+            .unwrap_or_else(|| self.target.hostname.clone());
+        let request = super::proxy_tunnel::TunnelRequest {
+            proxy,
+            connect_host: &connect_host,
+            port: self.target.port,
+            server_name: sni,
+            headers: self.tunnel_request_headers(sni)?,
+            identity_pem: self.client_identity_pem.as_deref(),
+            connect_timeout: self.timeout,
         };
+        tokio::time::timeout(self.timeout, super::proxy_tunnel::fetch(request))
+            .await
+            .map_err(|_| fetch_error(format!("timed out after {:?}", self.timeout)))?
+            .map_err(fetch_error)
+    }
 
-        // Extract server hostname from Server header
-        let server_hostname = response
-            .headers()
-            .get("server")
-            .map(|value| header_value_to_string("server", value))
-            .transpose()?;
-
-        // Collect Set-Cookie headers separately (RFC 7230 prohibits comma-joining them)
-        let mut set_cookie_values: Vec<String> = Vec::new();
-        // Collect all other headers, preserving duplicates by joining with comma
-        // (RFC 7230 Section 3.2.2: multiple values can be combined with commas)
-        let mut headers = HashMap::new();
-        for (name, value) in response.headers().iter() {
-            let value_str = header_value_to_string(name.as_str(), value)?;
-            if name.as_str().eq_ignore_ascii_case("set-cookie") {
-                // RFC 7230 §3.2.2 prohibits combining Set-Cookie values with commas.
-                set_cookie_values.push(value_str);
-            } else {
-                headers
-                    .entry(name.to_string())
-                    .and_modify(|existing: &mut String| {
-                        existing.push_str(", ");
-                        existing.push_str(&value_str);
-                    })
-                    .or_insert(value_str);
-            }
+    /// Headers reqwest would send: `--reqheader` values (appended, so they win
+    /// over the defaults), then `User-Agent`, `Accept: */*` and `Host` if unset.
+    fn tunnel_request_headers(&self, sni: &str) -> Result<reqwest::header::HeaderMap> {
+        use reqwest::header::{ACCEPT, HOST, HeaderMap, HeaderName, HeaderValue, USER_AGENT};
+        let invalid = |name: &str| {
+            crate::error::TlsError::Other(format!("Invalid HTTP request header {name}"))
+        };
+        let mut headers = HeaderMap::new();
+        for (name, value) in &self.custom_headers {
+            let header_name = HeaderName::from_bytes(name.as_bytes()).map_err(|_| invalid(name))?;
+            let header_value = HeaderValue::from_str(value).map_err(|_| invalid(name))?;
+            headers.append(header_name, header_value);
         }
-
-        Ok(ResponseMetadata {
-            headers,
-            set_cookie_values,
-            status_code,
-            redirect_location,
-            server_hostname,
-        })
+        let user_agent =
+            HeaderValue::from_str(&self.user_agent).map_err(|_| invalid("user-agent"))?;
+        let host = HeaderValue::from_str(&host_header(sni, self.target.port))
+            .map_err(|_| invalid("host"))?;
+        headers.entry(USER_AGENT).or_insert(user_agent);
+        headers
+            .entry(ACCEPT)
+            .or_insert(HeaderValue::from_static("*/*"));
+        headers.entry(HOST).or_insert(host);
+        Ok(headers)
     }
 
     /// Calculate security score (0-100)
@@ -368,6 +369,75 @@ impl HeaderAnalyzer {
 /// URL whose host reqwest sends as both the TLS SNI and the HTTP `Host`.
 fn request_url(request_host: &str, port: u16) -> String {
     format!("https://{}/", canonical_target(request_host, port))
+}
+
+/// `Host` value as reqwest renders it: the port is omitted when it is 443.
+fn host_header(host: &str, port: u16) -> String {
+    let authority = canonical_target(host, port);
+    match authority.strip_suffix(":443") {
+        Some(without_default_port) => without_default_port.to_string(),
+        None => authority,
+    }
+}
+
+fn fetch_error(error: impl std::fmt::Display) -> crate::error::TlsError {
+    crate::error::TlsError::Other(format!("Failed to fetch headers: {error}"))
+}
+
+/// Status, redirect target, `Server` and headers of a header-phase response.
+fn response_metadata(
+    status: reqwest::StatusCode,
+    response_headers: &reqwest::header::HeaderMap,
+) -> Result<ResponseMetadata> {
+    let status_code = status.as_u16();
+
+    // Capture redirect location if this is a redirect (3xx status code)
+    let redirect_location = if status.is_redirection() {
+        #[rustfmt::skip]
+        tracing::info!(event_name = "http.headers.redirect.detected", http_status = status_code, reason = status.canonical_reason().unwrap_or("Unknown"), "HTTP redirect detected");
+
+        response_headers
+            .get("location")
+            .map(|value| header_value_to_string("location", value))
+            .transpose()?
+    } else {
+        None
+    };
+
+    // Extract server hostname from Server header
+    let server_hostname = response_headers
+        .get("server")
+        .map(|value| header_value_to_string("server", value))
+        .transpose()?;
+
+    // Collect Set-Cookie headers separately (RFC 7230 prohibits comma-joining them)
+    let mut set_cookie_values: Vec<String> = Vec::new();
+    // Collect all other headers, preserving duplicates by joining with comma
+    // (RFC 7230 Section 3.2.2: multiple values can be combined with commas)
+    let mut headers = HashMap::new();
+    for (name, value) in response_headers.iter() {
+        let value_str = header_value_to_string(name.as_str(), value)?;
+        if name.as_str().eq_ignore_ascii_case("set-cookie") {
+            // RFC 7230 §3.2.2 prohibits combining Set-Cookie values with commas.
+            set_cookie_values.push(value_str);
+        } else {
+            headers
+                .entry(name.to_string())
+                .and_modify(|existing: &mut String| {
+                    existing.push_str(", ");
+                    existing.push_str(&value_str);
+                })
+                .or_insert(value_str);
+        }
+    }
+
+    Ok(ResponseMetadata {
+        headers,
+        set_cookie_values,
+        status_code,
+        redirect_location,
+        server_hostname,
+    })
 }
 
 /// Address to pin `request_host` to, so the request reaches the scanned
@@ -793,48 +863,243 @@ mod tests {
         }
     }
 
-    #[test]
-    fn test_request_host_prefers_the_sni_override_unless_proxied() {
-        assert_eq!(request_host(false, Some("sni"), "target"), "sni");
-        assert_eq!(request_host(true, Some("sni"), "target"), "target");
-        assert_eq!(request_host(false, None, "target"), "target");
-        assert_eq!(request_host(true, None, "target"), "target");
+    /// Local TLS server that records the SNI and the request it receives.
+    async fn spawn_sni_recording_server(
+        response: &'static [u8],
+    ) -> (u16, tokio::task::JoinHandle<(Option<String>, String)>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let _ = crate::utils::rustls_provider::install_default();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+        let cert_der = rustls_pki_types::CertificateDer::from(cert.cert.der().as_ref().to_vec());
+        let key_der = rustls_pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der());
+        let config = std::sync::Arc::new(
+            rustls::ServerConfig::builder()
+                .with_no_client_auth()
+                .with_single_cert(
+                    vec![cert_der],
+                    rustls_pki_types::PrivateKeyDer::Pkcs8(key_der),
+                )
+                .unwrap(),
+        );
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let start =
+                tokio_rustls::LazyConfigAcceptor::new(rustls::server::Acceptor::default(), stream)
+                    .await
+                    .unwrap();
+            let sni = start.client_hello().server_name().map(str::to_string);
+            let mut tls_stream = start.into_stream(config).await.unwrap();
+            let mut request = [0u8; 4096];
+            let length = tls_stream.read(&mut request).await.unwrap();
+            tls_stream.write_all(response).await.unwrap();
+            let _ = tls_stream.shutdown().await;
+            (
+                sni,
+                String::from_utf8_lossy(&request[..length]).to_lowercase(),
+            )
+        });
+        (port, server)
+    }
+
+    /// Local HTTP CONNECT proxy: records the CONNECT request head and, when
+    /// `tunnel` is set, tunnels to `127.0.0.1:<CONNECT port>`.
+    async fn spawn_connect_proxy(tunnel: bool) -> (u16, tokio::task::JoinHandle<String>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let proxy = tokio::spawn(async move {
+            let (mut client, _) = listener.accept().await.unwrap();
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") && client.read(&mut byte).await.unwrap() == 1 {
+                head.push(byte[0]);
+            }
+            let head = String::from_utf8(head).unwrap();
+            if tunnel {
+                let authority = head.split(' ').nth(1).unwrap();
+                let target_port = authority.rsplit(':').next().unwrap();
+                let mut upstream =
+                    tokio::net::TcpStream::connect(format!("127.0.0.1:{target_port}"))
+                        .await
+                        .unwrap();
+                client
+                    .write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                    .await
+                    .unwrap();
+                let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+            } else {
+                // Hold the connection open without answering.
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+            head
+        });
+        (port, proxy)
     }
 
     #[tokio::test]
-    async fn test_sni_override_is_not_sent_to_the_proxy() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let proxy_port = listener.local_addr().unwrap().port();
-        let accept = tokio::spawn(async move {
-            use tokio::io::AsyncReadExt;
-            let (mut stream, _) = listener.accept().await.unwrap();
-            let mut buf = vec![0u8; 1024];
-            let n = stream.read(&mut buf).await.unwrap();
-            String::from_utf8_lossy(&buf[..n]).into_owned()
-        });
+    async fn test_sni_override_behind_proxy_tunnels_to_the_target_with_override_sni_and_host() {
+        let (server_port, server) = spawn_sni_recording_server(
+            b"HTTP/1.1 301 Moved Permanently\r\nLocation: https://vhost.sni.test/\r\nSet-Cookie: a=1; Secure\r\nStrict-Transport-Security: max-age=31536000\r\nServer: tunnel-fixture\r\nContent-Length: 0\r\n\r\n",
+        )
+        .await;
+        let (proxy_port, proxy) = spawn_connect_proxy(true).await;
+        let target = Target::with_ips(
+            "header-test.invalid".to_string(),
+            server_port,
+            vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+        )
+        .unwrap();
+        let analyzer =
+            HeaderAnalyzer::with_custom_headers(target, vec![("X-Live".into(), "1".into())])
+                .with_user_agent("cr-ua".into())
+                .with_sni(Some("vhost.sni.test".into()));
 
         let logs = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let writer_logs = std::sync::Arc::clone(&logs);
         let subscriber = tracing_subscriber::fmt()
             .json()
-            .with_max_level(tracing::Level::WARN)
+            .with_max_level(tracing::Level::DEBUG)
             .with_writer(move || LogWriter(std::sync::Arc::clone(&writer_logs)))
             .finish();
         let _guard = crate::test_tracing::set_subscriber(subscriber);
-        let analyzer =
-            HeaderAnalyzer::new(localhost_target(443)).with_sni(Some("vhost.sni.test".into()));
         let result = network_runtime::scope_proxy(
             Some(format!("http://127.0.0.1:{proxy_port}")),
             analyzer.analyze(),
         )
-        .await;
+        .await
+        .expect("header analysis through the tunnel should succeed");
         std::io::Write::flush(&mut LogWriter(std::sync::Arc::clone(&logs))).unwrap();
         let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
-        assert!(logs.contains("http.headers.sni_ignored"), "{logs}");
+        assert!(logs.contains("http.headers.proxy_tunnel.opened"), "{logs}");
+        assert!(logs.contains("\"sni\":\"vhost.sni.test\""), "{logs}");
 
-        assert!(result.is_err(), "the fake proxy closes without answering");
-        let connect = accept.await.unwrap();
-        assert!(connect.starts_with("CONNECT localhost:443"), "{connect}");
+        assert_eq!(result.http_status_code, Some(301));
+        assert_eq!(
+            result.redirect_location.as_deref(),
+            Some("https://vhost.sni.test/")
+        );
+        assert_eq!(result.server_hostname.as_deref(), Some("tunnel-fixture"));
+        assert!(result.cookie_analysis.is_some());
+        assert!(result.headers.contains_key("strict-transport-security"));
+
+        let connect = proxy.await.unwrap();
+        assert!(
+            connect.starts_with(&format!("CONNECT 127.0.0.1:{server_port} HTTP/1.1\r\n")),
+            "{connect}"
+        );
+        let (sni, request) = server.await.unwrap();
+        assert_eq!(sni.as_deref(), Some("vhost.sni.test"), "{request}");
+        assert!(request.starts_with("get / http/1.1\r\n"), "{request}");
+        for expected in [
+            format!("host: vhost.sni.test:{server_port}\r\n"),
+            "user-agent: cr-ua\r\n".to_string(),
+            "x-live: 1\r\n".to_string(),
+            "accept: */*\r\n".to_string(),
+            "connection: close\r\n".to_string(),
+        ] {
+            assert!(request.contains(&expected), "{expected} missing: {request}");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_tunnel_connects_to_the_hostname_when_no_address_is_resolved() {
+        let (proxy_port, proxy) = spawn_connect_proxy(false).await;
+        let mut target = localhost_target(443);
+        target.ip_addresses.clear();
+        let mut analyzer = HeaderAnalyzer::new(target).with_sni(Some("vhost.sni.test".into()));
+        analyzer.timeout = Duration::from_millis(300);
+
+        let error = network_runtime::scope_proxy(
+            Some(format!("http://127.0.0.1:{proxy_port}")),
+            analyzer.analyze(),
+        )
+        .await
+        .expect_err("the silent proxy never answers the CONNECT");
+        assert!(
+            error
+                .to_string()
+                .contains("Failed to fetch headers: timed out"),
+            "{error}"
+        );
+        let connect = proxy.await.unwrap();
+        assert!(connect.starts_with("CONNECT localhost:443 "), "{connect}");
+    }
+
+    #[tokio::test]
+    async fn test_tunnel_reports_connect_failures_as_fetch_errors() {
+        let analyzer =
+            HeaderAnalyzer::new(localhost_target(443)).with_sni(Some("vhost.sni.test".into()));
+        let error = network_runtime::scope_proxy(
+            Some("http://127.0.0.1:1".to_string()),
+            analyzer.analyze(),
+        )
+        .await
+        .expect_err("an unavailable proxy should fail the request");
+        assert!(
+            error.to_string().contains("Failed to fetch headers"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn test_tunnel_request_headers_match_reqwest_precedence() {
+        let analyzer = HeaderAnalyzer::with_custom_headers(
+            localhost_target(443),
+            vec![
+                ("Host".into(), "custom.host".into()),
+                ("User-Agent".into(), "custom-ua".into()),
+            ],
+        );
+        let headers = analyzer.tunnel_request_headers("vhost.sni.test").unwrap();
+        assert_eq!(headers["host"], "custom.host");
+        assert_eq!(headers["user-agent"], "custom-ua");
+        assert_eq!(headers["accept"], "*/*");
+
+        let headers = HeaderAnalyzer::new(localhost_target(443))
+            .tunnel_request_headers("vhost.sni.test")
+            .unwrap();
+        assert_eq!(headers["host"], "vhost.sni.test");
+
+        let invalid_name = HeaderAnalyzer::with_custom_headers(
+            localhost_target(443),
+            vec![("bad name".into(), "x".into())],
+        );
+        let invalid_value = HeaderAnalyzer::with_custom_headers(
+            localhost_target(443),
+            vec![("X-A".into(), "a\nb".into())],
+        );
+        let invalid_agent = HeaderAnalyzer::new(localhost_target(443)).with_user_agent("\n".into());
+        for (analyzer, sni, expected) in [
+            (invalid_name, "vhost", "bad name"),
+            (invalid_value, "vhost", "X-A"),
+            (invalid_agent, "vhost", "user-agent"),
+            (
+                HeaderAnalyzer::new(localhost_target(443)),
+                "bad\nhost",
+                "host",
+            ),
+        ] {
+            let error = analyzer
+                .tunnel_request_headers(sni)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains(&format!("Invalid HTTP request header {expected}")),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_host_header_omits_only_the_default_port() {
+        assert_eq!(host_header("vhost.test", 443), "vhost.test");
+        assert_eq!(host_header("vhost.test", 8443), "vhost.test:8443");
+        assert_eq!(host_header("::1", 443), "[::1]");
+        assert_eq!(host_header("::1", 8443), "[::1]:8443");
     }
 
     #[tokio::test]
@@ -876,43 +1141,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_sni_override_is_sent_as_sni_and_host() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-        let _ = crate::utils::rustls_provider::install_default();
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
-        let cert_der = rustls_pki_types::CertificateDer::from(cert.cert.der().as_ref().to_vec());
-        let key_der = rustls_pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der());
-        let config = std::sync::Arc::new(
-            rustls::ServerConfig::builder()
-                .with_no_client_auth()
-                .with_single_cert(
-                    vec![cert_der],
-                    rustls_pki_types::PrivateKeyDer::Pkcs8(key_der),
-                )
-                .unwrap(),
-        );
-        let server = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
-            let start =
-                tokio_rustls::LazyConfigAcceptor::new(rustls::server::Acceptor::default(), stream)
-                    .await
-                    .unwrap();
-            let sni = start.client_hello().server_name().map(str::to_string);
-            let mut tls_stream = start.into_stream(config).await.unwrap();
-            let mut request = [0u8; 4096];
-            let length = tls_stream.read(&mut request).await.unwrap();
-            tls_stream
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
-                .await
-                .unwrap();
-            let _ = tls_stream.shutdown().await;
-            (
-                sni,
-                String::from_utf8_lossy(&request[..length]).to_lowercase(),
-            )
-        });
+        let (port, server) =
+            spawn_sni_recording_server(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").await;
 
         // IP-literal target: without the override no SNI would be sent and
         // `Host` would be the IP.
