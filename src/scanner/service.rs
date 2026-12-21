@@ -15,8 +15,6 @@ use parking_lot::RwLock;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::net::TcpStream;
-use tokio::time::timeout;
 
 /// Sentinel IP used as placeholder before async DNS resolution in `initialize()`.
 const PLACEHOLDER_IP: IpAddr = IpAddr::V4(Ipv4Addr::new(0, 0, 0, 0));
@@ -634,18 +632,20 @@ impl Scanner {
         let target = self.get_target_owned();
         let status = match target.socket_addrs().into_iter().next() {
             Some(socket_addr) => {
-                match timeout(timeout_duration, TcpStream::connect(socket_addr)).await {
-                    Ok(Ok(stream)) => {
+                // Proxy-aware: behind `--proxy` the probe opens the tunnel the
+                // scan would use instead of connecting to the target directly.
+                match crate::utils::network::connect_with_timeout(
+                    socket_addr,
+                    timeout_duration,
+                    None,
+                )
+                .await
+                {
+                    Ok(stream) => {
                         drop(stream);
                         ProbeStatus::success(started.elapsed())
                     }
-                    Ok(Err(error)) => {
-                        ProbeStatus::failure_string(error.to_string(), ErrorType::NetworkError)
-                    }
-                    Err(_) => ProbeStatus::failure_string(
-                        format!("Connection timeout after {:?}", timeout_duration),
-                        ErrorType::Timeout,
-                    ),
+                    Err(error) => ProbeStatus::failure(error),
                 }
             }
             None => ProbeStatus::failure_string(
@@ -1590,7 +1590,7 @@ mod tests {
             .await;
 
         assert!(!status.success);
-        assert_eq!(status.error_type, Some(ErrorType::NetworkError));
+        assert_eq!(status.error_type, Some(ErrorType::ConnectionRefused));
         let output = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
         let event = output
             .lines()
@@ -2586,5 +2586,50 @@ mod tests {
             Some(7)
         );
         assert!(!results.scan_metadata.pre_handshake_used);
+    }
+
+    /// `--probe-status` behind `--proxy` must probe through the proxy: a
+    /// direct connect bypasses the user's proxy (revealing the scanning
+    /// host's address) and reports targets only the proxy can reach as down.
+    #[tokio::test]
+    async fn connectivity_probe_goes_through_the_configured_proxy() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_port = proxy.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = proxy.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                let mut chunk = [0_u8; 512];
+                let read = socket.read(&mut chunk).await.unwrap();
+                assert_ne!(read, 0, "client closed before finishing CONNECT");
+                request.extend_from_slice(&chunk[..read]);
+            }
+            socket
+                .write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                .await
+                .unwrap();
+            String::from_utf8(request).unwrap()
+        });
+        let scanner = test_scanner();
+        // 192.0.2.0/24 (TEST-NET-1) is never routed: only the proxy reaches it.
+        scanner.set_target(
+            Target::with_ips(
+                "proxied.example.test".to_string(),
+                443,
+                vec!["192.0.2.1".parse().unwrap()],
+            )
+            .unwrap(),
+        );
+
+        let status = network_runtime::scope_proxy(Some(format!("127.0.0.1:{proxy_port}")), async {
+            Ok(scanner.probe_connectivity(Duration::from_secs(2)).await)
+        })
+        .await
+        .unwrap();
+
+        assert!(status.success, "{status:?}");
+        assert!(server.await.unwrap().starts_with("CONNECT 192.0.2.1:443 "));
     }
 }

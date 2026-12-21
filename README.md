@@ -771,7 +771,8 @@ when it does not, the scan is not started even if a later address answers
 addresses accept connections: 203.0.113.11; pin one with --ip or drop
 --first-ip-only)`), rather than running every phase against the dead address.
 The check is skipped behind `--proxy`
-(reachability is the proxy's concern) and for `--quic` requests, which run
+(reachability is the proxy's concern; the `--probe-status` connectivity probe
+opens its connection through the proxy too) and for `--quic` requests, which run
 over UDP. When a host has both IPv4 and IPv6 addresses and one family is
 entirely unreachable from the scanning host, that family is skipped with a
 warning.
