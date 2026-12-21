@@ -93,6 +93,18 @@ impl<'a> ScanExporter<'a> {
         let mut json_multi_ip = if view.has_multi_ip_export_data() {
             self.args.output.json_multi_ip.clone()
         } else {
+            if self.args.output.json_multi_ip.is_some() {
+                // Only a host resolving to several addresses produces a
+                // per-address report; say so instead of skipping silently.
+                tracing::warn!(
+                    event_name = "scan.export.skipped",
+                    operation = "build_export_plan",
+                    artifact_kind = ExportKind::MultiIpJson.as_str(),
+                    reason = "single_address_scan",
+                    outcome = "skipped",
+                    "--json-multi-ip not written: the target was scanned on a single address"
+                );
+            }
             None
         };
         let mut csv_file = self.args.output.csv.clone();
@@ -724,6 +736,50 @@ mod tests {
             .expect("json path should exist");
 
         assert_eq!(path, temp.path().join("pref-report.json"));
+    }
+
+    #[test]
+    fn single_address_scan_warns_that_multi_ip_json_is_not_written() {
+        let args = Args {
+            output: crate::cli::OutputArgs {
+                json_multi_ip: Some(PathBuf::from("multi.json")),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let results = crate::scanner::ScanResults::default();
+        let view = crate::application::ScanExportView {
+            results: &results,
+            has_any_exportable_results: true,
+            should_export_multi_ip_json: false,
+        };
+        let output = CapturedOutput(Arc::new(Mutex::new(Vec::new())));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .without_time()
+            .with_writer(output.clone())
+            .finish();
+
+        let plan = crate::test_tracing::with_subscriber(subscriber, || {
+            ScanExporter::new(&args).build_plan_from_view(view).unwrap()
+        });
+
+        assert_eq!(plan.json_multi_ip, None);
+        let logs = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
+        assert!(logs.contains("\"level\":\"WARN\""), "{logs}");
+        assert!(
+            logs.contains("\"event_name\":\"scan.export.skipped\""),
+            "{logs}"
+        );
+        assert!(
+            logs.contains("\"artifact_kind\":\"multi_ip_json\""),
+            "{logs}"
+        );
+        assert!(
+            logs.contains("\"reason\":\"single_address_scan\""),
+            "{logs}"
+        );
+        assert!(!logs.contains("multi.json"), "{logs}");
     }
 
     #[test]

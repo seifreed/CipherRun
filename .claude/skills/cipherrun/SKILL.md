@@ -178,6 +178,8 @@ alone = `certificate_unavailable`). System resolver stripping DNSSEC =
   `--color 0` / `NO_COLOR` turn colour off.
 - **Files:** `--json FILE` (`--json-pretty`), `--json-multi-ip FILE`, `--csv`,
   `--html`, `--xml`, `--sarif`, `--junit`, or `-o BASENAME` for all formats.
+  `--json-multi-ip` needs `--test-all-ips` and is only written when the host
+  resolves to several addresses (otherwise a `scan.export.skipped` warning).
 - **Ciphers and rating in files:** XML (`<ciphers>`), CSV and HTML (Cipher
   Suites + Cipher Order tables) list every accepted suite per protocol; all
   formats carry the rating warnings that explain a capped grade.
