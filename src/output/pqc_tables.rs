@@ -371,10 +371,10 @@ fn host_discovery_tables(discovery: &HostDiscoveryReport) -> Vec<ReportTable> {
             let error = source
                 .error_code
                 .as_deref()
-                .map(|code| format!(" ({code})"))
+                .map(|code| format!(": {code}"))
                 .unwrap_or_default();
             format!(
-                "{}: {} names, {outcome}{error}",
+                "{}: {} names ({outcome}{error})",
                 source.source.label(),
                 source.names_found
             )
@@ -840,7 +840,7 @@ pub(crate) mod tests {
         assert_eq!(field(summary, "Truncated"), Some("No"));
         assert_eq!(
             field(summary, "Sources"),
-            Some("ct: 2 names, ok; mx: 0 names, unavailable (dns_lookup_failed)")
+            Some("ct: 2 names (ok); mx: 0 names (unavailable: dns_lookup_failed)")
         );
         let hosts = &tables[1];
         assert_eq!(
