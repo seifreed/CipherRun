@@ -365,9 +365,9 @@ async fn proxy_failures_are_reported_without_credentials() {
     socks4.method_reply = [4, 0];
     expect_failure(socks4, None, "not a SOCKS5 proxy").await;
     expect_failure(
-        FakeProxy::replying(vec![SOCKS_VERSION, 5, 0, ATYP_IPV4, 0, 0, 0, 0, 0, 0]),
+        FakeProxy::replying(vec![SOCKS_VERSION, 4, 0, ATYP_IPV4, 0, 0, 0, 0, 0, 0]),
         None,
-        "CONNECT failed: connection refused (reply 5)",
+        "CONNECT failed: host unreachable (reply 4)",
     )
     .await;
     expect_failure(
@@ -445,4 +445,34 @@ async fn unreachable_and_silent_proxies_fail_within_the_timeout() {
     .await
     .unwrap_err();
     assert!(matches!(error, TlsError::Timeout { .. }), "{error}");
+}
+
+#[tokio::test]
+async fn a_refused_destination_is_a_connection_refusal() {
+    let refused = vec![SOCKS_VERSION, 5, 0, ATYP_IPV4, 0, 0, 0, 0, 0, 0];
+    let (port, _seen) = fake_proxy(FakeProxy::replying(refused.clone())).await;
+    let error = connect(
+        &proxy_at(port, None, false),
+        Socks5Destination::Ip("192.0.2.1:22".parse().unwrap()),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(error, TlsError::ConnectionRefused { addr } if addr.port() == 22),
+        "{error}"
+    );
+
+    let (port, _seen) = fake_proxy(FakeProxy::replying(refused)).await;
+    let error = connect(
+        &proxy_at(port, None, true),
+        Socks5Destination::Domain("example.com", 22),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        error.to_string().contains("connection refused (reply 5)"),
+        "{error}"
+    );
 }

@@ -730,3 +730,191 @@ async fn socks5_failures_and_unenforceable_options_are_refused() {
         .unwrap_err();
     assert!(!error.to_string().is_empty());
 }
+
+fn synthetic(
+    label: &str,
+    ipv6: Option<bool>,
+    kex: Option<&str>,
+    connect_failed: bool,
+) -> AddressOutcome {
+    let result = match kex {
+        Some(kex) => Ok(build_result(
+            "dual.example",
+            22,
+            label.to_string(),
+            parse_identification("SSH-2.0-OpenSSH_9.9 node-a", 0).unwrap(),
+            KexInit {
+                kex_algorithms: kex.split(',').map(str::to_string).collect(),
+                ..KexInit::default()
+            },
+        )),
+        None if connect_failed => Err(TlsError::Other("No route to host".to_string())),
+        None => Err(protocol_error("banner garbage")),
+    };
+    AddressOutcome {
+        label: label.to_string(),
+        ipv6,
+        result,
+        connect_failed,
+        duration_ms: 1,
+    }
+}
+
+#[test]
+fn an_unreachable_address_family_is_skipped_not_counted() {
+    let (logs, _guard) = capture();
+    let result = aggregate(vec![
+        synthetic(
+            "192.0.2.1:22",
+            Some(false),
+            Some("mlkem768x25519-sha256"),
+            false,
+        ),
+        synthetic("[2001:db8::1]:22", Some(true), None, true),
+        synthetic("[2001:db8::2]:22", Some(true), None, true),
+    ])
+    .unwrap();
+    assert_eq!(result.failed_addresses, 0);
+    assert!(
+        !result.has_findings(),
+        "mitigated and the dead family is skipped"
+    );
+    assert!(!result.addresses[0].family_unreachable);
+    assert!(result.addresses[1].family_unreachable);
+    assert!(result.addresses[2].family_unreachable);
+    assert!(
+        result
+            .notes
+            .iter()
+            .any(|n| n.contains("No IPv6 address accepted") && n.contains("-6"))
+    );
+    let logs = logged(&logs);
+    assert!(
+        logs.contains("pqc.ssh_kex_probe.address_family_unreachable"),
+        "{logs}"
+    );
+    assert!(logs.contains("\"dropped_address_count\":2"), "{logs}");
+    let json = serde_json::to_value(&result).unwrap();
+    assert!(json["addresses"][0].get("family_unreachable").is_none());
+    assert_eq!(json["addresses"][1]["family_unreachable"], true);
+
+    let result = aggregate(vec![
+        synthetic("192.0.2.1:22", Some(false), None, true),
+        synthetic(
+            "[2001:db8::1]:22",
+            Some(true),
+            Some("curve25519-sha256"),
+            false,
+        ),
+    ])
+    .unwrap();
+    assert!(result.addresses[0].family_unreachable);
+    assert!(
+        result
+            .notes
+            .iter()
+            .any(|n| n.contains("No IPv4 address accepted") && n.contains("-4"))
+    );
+}
+
+#[test]
+fn a_family_with_a_non_connect_failure_is_still_counted() {
+    // IPv6 connected but sent garbage: that is a real failure, not an unreachable family.
+    let result = aggregate(vec![
+        synthetic(
+            "192.0.2.1:22",
+            Some(false),
+            Some("mlkem768x25519-sha256"),
+            false,
+        ),
+        synthetic("[2001:db8::1]:22", Some(true), None, false),
+        synthetic("[2001:db8::2]:22", Some(true), None, true),
+    ])
+    .unwrap();
+    assert_eq!(result.failed_addresses, 2);
+    assert!(result.has_findings());
+    assert!(result.addresses.iter().all(|a| !a.family_unreachable));
+
+    // Same family failing everywhere with nothing else answering: plain error.
+    let error = aggregate(vec![synthetic("[2001:db8::1]:22", Some(true), None, true)]).unwrap_err();
+    assert!(error.to_string().contains("No route"), "{error}");
+
+    // Proxy-resolved endpoints have no family and are never skipped.
+    let result = aggregate(vec![synthetic(
+        "host:22",
+        None,
+        Some("curve25519-sha256"),
+        false,
+    )])
+    .unwrap();
+    assert_eq!(result.failed_addresses, 0);
+}
+
+#[test]
+fn differing_software_versions_are_flagged_but_node_comments_are_not() {
+    let mut a = synthetic(
+        "192.0.2.1:22",
+        Some(false),
+        Some("mlkem768x25519-sha256"),
+        false,
+    );
+    let mut b = synthetic(
+        "192.0.2.2:22",
+        Some(false),
+        Some("mlkem768x25519-sha256"),
+        false,
+    );
+    if let Ok(result) = &mut b.result {
+        result.banner = "SSH-2.0-OpenSSH_9.9 node-b".to_string();
+    }
+    assert!(!aggregate(vec![a, b]).unwrap().addresses_differ);
+    a = synthetic(
+        "192.0.2.1:22",
+        Some(false),
+        Some("mlkem768x25519-sha256"),
+        false,
+    );
+    b = synthetic(
+        "192.0.2.2:22",
+        Some(false),
+        Some("mlkem768x25519-sha256"),
+        false,
+    );
+    if let Ok(result) = &mut b.result {
+        result.software = "OpenSSH_9.6".to_string();
+    }
+    assert!(aggregate(vec![a, b]).unwrap().addresses_differ);
+    for mutate in [
+        (|r: &mut SshKexProbeResult| r.protocol_version = "1.99".to_string())
+            as fn(&mut SshKexProbeResult),
+        |r| r.server_host_key_algorithms = vec!["ssh-ed25519".to_string()],
+    ] {
+        let a = synthetic(
+            "192.0.2.1:22",
+            Some(false),
+            Some("mlkem768x25519-sha256"),
+            false,
+        );
+        let mut b = synthetic(
+            "192.0.2.2:22",
+            Some(false),
+            Some("mlkem768x25519-sha256"),
+            false,
+        );
+        if let Ok(result) = &mut b.result {
+            mutate(result);
+        }
+        assert!(aggregate(vec![a, b]).unwrap().addresses_differ);
+    }
+}
+
+#[test]
+fn refusals_mean_the_family_is_reachable() {
+    let refused = TlsError::ConnectionRefused {
+        addr: "[2001:db8::1]:22".parse().unwrap(),
+    };
+    assert!(!is_unreachable(&refused));
+    assert!(is_unreachable(&TlsError::Other(
+        "No route to host".to_string()
+    )));
+}

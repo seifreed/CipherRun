@@ -309,12 +309,18 @@ fn render_ssh_addresses(result: &SshKexProbeResult) {
                 entry.software.as_deref().unwrap_or("?"),
                 entry.preferred_kex.as_deref().unwrap_or("(none)")
             ),
-            (error, _) => println!(
-                "    - {}  {}  {}",
-                entry.address,
-                "not probed".red(),
-                error.as_deref().unwrap_or("unknown error")
-            ),
+            (error, _) => {
+                let status = if entry.family_unreachable {
+                    "skipped (address family unreachable)".yellow()
+                } else {
+                    "not probed".red()
+                };
+                println!(
+                    "    - {}  {status}  {}",
+                    entry.address,
+                    error.as_deref().unwrap_or("unknown error")
+                );
+            }
         }
     }
 }
@@ -399,6 +405,8 @@ mod tests {
                 address("192.0.2.2:22", Some("high"), None),
                 address("[2001:db8::1]:22", None, Some("Connection refused")),
                 address("[2001:db8::2]:22", None, None),
+                serde_json::json!({"address": "[2001:db8::3]:22", "error": "No route to host",
+                    "family_unreachable": true, "duration_ms": 0}),
             ],
             "addresses_differ": true, "failed_addresses": 2
         });

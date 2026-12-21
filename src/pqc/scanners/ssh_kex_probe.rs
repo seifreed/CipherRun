@@ -109,6 +109,10 @@ pub struct SshAddressResult {
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_code: Option<String>,
+    /// Its whole address family was unreachable from this host while the
+    /// other family answered: listed, but not counted in `failed_addresses`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub family_unreachable: bool,
     pub duration_ms: u64,
 }
 
@@ -177,10 +181,11 @@ pub struct SshKexProbeResult {
     /// The fields above describe the worst address.
     #[serde(default)]
     pub addresses: Vec<SshAddressResult>,
-    /// Addresses answered with different banners, kex or host-key lists.
+    /// Answering addresses report different software versions, kex or host-key lists.
     #[serde(default)]
     pub addresses_differ: bool,
-    /// Addresses that could not be probed (their exposure is unknown).
+    /// Addresses that could not be probed (their exposure is unknown), not
+    /// counting a skipped unreachable address family.
     #[serde(default)]
     pub failed_addresses: usize,
 }
@@ -201,6 +206,15 @@ enum Endpoint<'a> {
 }
 
 impl Endpoint<'_> {
+    fn ipv6(&self) -> Option<bool> {
+        match self {
+            Self::Direct(addr) | Self::Socks(_, Socks5Destination::Ip(addr)) => {
+                Some(addr.is_ipv6())
+            }
+            Self::Socks(_, Socks5Destination::Domain(..)) => None,
+        }
+    }
+
     fn label(&self) -> String {
         match self {
             Self::Direct(addr) | Self::Socks(_, Socks5Destination::Ip(addr)) => addr.to_string(),
@@ -350,29 +364,30 @@ impl SshKexProbe {
         for endpoint in endpoints {
             probes.push(self.probe_timed(host, port, *endpoint));
         }
-        let outcomes: Vec<(String, Result<SshKexProbeResult>, u64)> = futures::stream::iter(probes)
+        let outcomes: Vec<AddressOutcome> = futures::stream::iter(probes)
             .buffered(MAX_CONCURRENT_ADDRESS_PROBES)
             .collect()
             .await;
         aggregate(outcomes)
     }
 
-    async fn probe_timed(
-        &self,
-        host: &str,
-        port: u16,
-        endpoint: Endpoint<'_>,
-    ) -> (String, Result<SshKexProbeResult>, u64) {
+    async fn probe_timed(&self, host: &str, port: u16, endpoint: Endpoint<'_>) -> AddressOutcome {
         let started = Instant::now();
         let label = endpoint.label();
-        let outcome = self
-            .probe_endpoint(host, port, endpoint, label.clone())
+        let mut connect_failed = false;
+        let result = self
+            .probe_endpoint(host, port, endpoint, label.clone(), &mut connect_failed)
             .await;
-        if let Err(error) = &outcome {
+        if let Err(error) = &result {
             log_address_failure(error);
         }
-        let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        (label, outcome, duration_ms)
+        AddressOutcome {
+            label,
+            ipv6: endpoint.ipv6(),
+            result,
+            connect_failed,
+            duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        }
     }
 
     async fn probe_endpoint(
@@ -381,6 +396,7 @@ impl SshKexProbe {
         port: u16,
         endpoint: Endpoint<'_>,
         label: String,
+        connect_failed: &mut bool,
     ) -> Result<SshKexProbeResult> {
         let stream = match endpoint {
             Endpoint::Direct(addr) => connect_with_timeout(addr, self.connect_timeout, None).await,
@@ -388,7 +404,10 @@ impl SshKexProbe {
                 socks5::connect(proxy, destination, self.connect_timeout).await
             }
         }
-        .inspect_err(log_connect_failure)?;
+        .inspect_err(|error| {
+            *connect_failed = is_unreachable(error);
+            log_connect_failure(error);
+        })?;
         let (identification, kexinit) = tokio::time::timeout(self.io_timeout, exchange(stream))
             .await
             .map_err(|_| TlsError::Timeout {
@@ -398,16 +417,57 @@ impl SshKexProbe {
     }
 }
 
+/// A refused connection means the address family is reachable (the host
+/// answered with a reset); only other connect failures suggest it is not.
+fn is_unreachable(error: &TlsError) -> bool {
+    !matches!(error, TlsError::ConnectionRefused { .. })
+}
+
+/// What probing one endpoint produced.
+struct AddressOutcome {
+    label: String,
+    /// `None` when the proxy resolved the name.
+    ipv6: Option<bool>,
+    result: Result<SshKexProbeResult>,
+    /// The TCP (or proxy) connection failed other than by a refusal.
+    connect_failed: bool,
+    duration_ms: u64,
+}
+
+/// The address family (true = IPv6) none of whose addresses could be
+/// reached (refusals count as reached) while the other family answered: unreachable from this host, so it is
+/// skipped like the TLS scan's address-family check does.
+fn unreachable_family(outcomes: &[AddressOutcome]) -> Option<bool> {
+    let answered = |ipv6: bool| {
+        outcomes
+            .iter()
+            .any(|o| o.ipv6 == Some(ipv6) && o.result.is_ok())
+    };
+    let unreachable = |ipv6: bool| {
+        let mut family = outcomes.iter().filter(|o| o.ipv6 == Some(ipv6)).peekable();
+        family.peek().is_some() && family.all(|o| o.connect_failed)
+    };
+    [true, false]
+        .into_iter()
+        .find(|&ipv6| answered(!ipv6) && unreachable(ipv6))
+}
+
 /// Worst address wins; ties keep the first address in order.
-fn aggregate(outcomes: Vec<(String, Result<SshKexProbeResult>, u64)>) -> Result<SshKexProbeResult> {
+fn aggregate(outcomes: Vec<AddressOutcome>) -> Result<SshKexProbeResult> {
+    let skipped_family = unreachable_family(&outcomes);
     let mut addresses = Vec::with_capacity(outcomes.len());
     let mut successes: Vec<SshKexProbeResult> = Vec::new();
     let mut first_error = None;
-    for (address, outcome, duration_ms) in outcomes {
-        addresses.push(address_entry(address, &outcome, duration_ms));
-        match outcome {
+    let mut failed_addresses = 0;
+    for outcome in outcomes {
+        let skipped = skipped_family.is_some() && outcome.ipv6 == skipped_family;
+        let mut entry = address_entry(outcome.label, &outcome.result, outcome.duration_ms);
+        entry.family_unreachable = skipped;
+        addresses.push(entry);
+        match outcome.result {
             Ok(result) => successes.push(result),
             Err(error) => {
+                failed_addresses += usize::from(!skipped);
                 first_error.get_or_insert(error);
             }
         }
@@ -422,17 +482,26 @@ fn aggregate(outcomes: Vec<(String, Result<SshKexProbeResult>, u64)>) -> Result<
         return Err(first_error.unwrap_or(TlsError::Other("no address to probe".to_string())));
     }
     let worst = &successes[chosen];
+    // The banner comment often names the node; compare the software version.
     let addresses_differ = successes.iter().any(|other| {
-        other.banner != worst.banner
+        other.protocol_version != worst.protocol_version
+            || other.software != worst.software
             || other.kex_algorithms != worst.kex_algorithms
             || other.server_host_key_algorithms != worst.server_host_key_algorithms
     });
-    let failed_addresses = addresses.len() - successes.len();
     let mut result = successes.swap_remove(chosen);
     if addresses_differ {
         result.notes.push(format!(
-            "Addresses answer differently (banner, key exchange or host-key lists differ): the details above are for {}, the worst address; the overall HNDL exposure is the worst one.",
+            "Addresses answer differently (software version, key exchange or host-key lists differ): the details above are for {}, the worst address; the overall HNDL exposure is the worst one.",
             result.address
+        ));
+    }
+    if let Some(ipv6) = skipped_family {
+        let (family, flag) = if ipv6 { ("IPv6", "-6") } else { ("IPv4", "-4") };
+        let skipped = addresses.iter().filter(|a| a.family_unreachable).count();
+        log_family_unreachable(family, skipped);
+        result.notes.push(format!(
+            "No {family} address accepted a connection from this host while the other family answered: the {skipped} {family} address(es) are listed but not counted as failures (the TLS scan skips an unreachable family the same way). Probe them with {flag} from a host that has {family} connectivity."
         ));
     }
     if failed_addresses > 0 {
@@ -463,6 +532,7 @@ fn address_entry(
             hndl_exposure: Some(result.hndl_exposure),
             error: None,
             error_code: None,
+            family_unreachable: false,
             duration_ms,
         },
         Err(error) => SshAddressResult {
@@ -475,6 +545,7 @@ fn address_entry(
             hndl_exposure: None,
             error: Some(error.to_string()),
             error_code: Some(error.observability_code().to_string()),
+            family_unreachable: false,
             duration_ms,
         },
     }
@@ -681,6 +752,9 @@ fn log_probe_success(result: &SshKexProbeResult, duration_ms: u64) { tracing::in
 
 #[rustfmt::skip]
 fn log_connect_failure(error: &TlsError) { tracing::debug!(event_name = "pqc.ssh_kex_probe.connect_failed", error_code = error.observability_code(), "SSH probe address failed"); }
+
+#[rustfmt::skip]
+fn log_family_unreachable(dropped_family: &str, dropped_address_count: usize) { tracing::warn!(event_name = "pqc.ssh_kex_probe.address_family_unreachable", dropped_family, dropped_address_count, outcome = "skipped", "Address family unreachable from this host; its SSH addresses were not counted"); }
 
 #[rustfmt::skip]
 fn log_address_failure(error: &TlsError) { tracing::debug!(event_name = ADDRESS_FAILED_EVENT, error_code = error.observability_code(), "SSH probe of one address failed"); }

@@ -25,6 +25,8 @@ const CMD_CONNECT: u8 = 0x01;
 const ATYP_IPV4: u8 = 0x01;
 const ATYP_DOMAIN: u8 = 0x03;
 const ATYP_IPV6: u8 = 0x04;
+/// RFC 1928 §6: the destination refused the connection.
+const REPLY_CONNECTION_REFUSED: u8 = 0x05;
 const CONNECTED_EVENT: &str = "network.socks5.connected";
 
 /// Who resolves destination hostnames.
@@ -192,7 +194,7 @@ async fn handshake(
         }
     }
     stream.write_all(&connect_request(destination)?).await?;
-    read_connect_reply(stream).await
+    read_connect_reply(stream, destination).await
 }
 
 /// RFC 1929 username/password sub-negotiation.
@@ -247,7 +249,10 @@ fn connect_request(destination: Socks5Destination<'_>) -> Result<Vec<u8>> {
     Ok(request)
 }
 
-async fn read_connect_reply(stream: &mut TcpStream) -> Result<()> {
+async fn read_connect_reply(
+    stream: &mut TcpStream,
+    destination: Socks5Destination<'_>,
+) -> Result<()> {
     let mut header = [0u8; 4];
     stream.read_exact(&mut header).await?;
     if header[0] != SOCKS_VERSION {
@@ -255,6 +260,9 @@ async fn read_connect_reply(stream: &mut TcpStream) -> Result<()> {
             "malformed CONNECT reply (version {})",
             header[0]
         )));
+    }
+    if let (REPLY_CONNECTION_REFUSED, Socks5Destination::Ip(addr)) = (header[1], destination) {
+        return Err(TlsError::ConnectionRefused { addr });
     }
     if header[1] != 0 {
         return Err(socks_error(format!(
