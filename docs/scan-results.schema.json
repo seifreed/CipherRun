@@ -961,6 +961,44 @@
           "minimum": 0,
           "type": "integer"
         },
+        "ct_providers": {
+          "description": "Per-service status of the certificate_transparency source (crt.sh and Cert Spotter are queried together and merged)",
+          "items": {
+            "properties": {
+              "error_code": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "names_found": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "outcome": {
+                "enum": [
+                  "ok",
+                  "unavailable"
+                ],
+                "type": "string"
+              },
+              "provider": {
+                "enum": [
+                  "crtsh",
+                  "certspotter"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "provider",
+              "outcome",
+              "names_found"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
         "domain": {
           "type": "string"
         },

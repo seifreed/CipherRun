@@ -1,13 +1,15 @@
 // Sibling-host discovery with a lightweight post-quantum check per host.
 //
 // After the main scan, `--discover-hosts` collects other DNS names of the same
-// registrable domain from Certificate Transparency (crt.sh), the scanned
+// registrable domain from Certificate Transparency (crt.sh and Cert Spotter,
+// queried together and merged), the scanned
 // certificate's SANs and the domain's MX hosts, resolves them, drops names
 // that do not resolve or only resolve to private/reserved addresses (unless
 // the scan allows them), caps the list, and checks each remaining host on
 // port 443 for a post-quantum hybrid key exchange group. Full scans of the
 // siblings are deliberately not run.
 
+pub mod certspotter;
 pub mod crtsh;
 pub mod names;
 pub mod probe;
@@ -43,6 +45,7 @@ const EVENT_STARTED: &str = "pqc.host_discovery.started";
 const EVENT_SOURCE_FAILED: &str = "pqc.host_discovery.source_failed";
 const EVENT_FINISHED: &str = "pqc.host_discovery.finished";
 const EVENT_SKIPPED: &str = "pqc.host_discovery.skipped";
+const EVENT_CT_PROVIDER_FAILED: &str = "pqc.host_discovery.ct.provider_failed";
 
 /// Where a sibling name was found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -61,6 +64,33 @@ impl DiscoverySource {
             Self::CertificateSan => "san",
         }
     }
+}
+
+/// Certificate Transparency search service behind the `ct` source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CtProvider {
+    #[serde(rename = "crtsh")]
+    CrtSh,
+    #[serde(rename = "certspotter")]
+    CertSpotter,
+}
+
+impl CtProvider {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::CrtSh => "ct_crtsh",
+            Self::CertSpotter => "ct_certspotter",
+        }
+    }
+}
+
+/// Whether one CT search service answered, and the in-scope names it gave.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CtProviderReport {
+    pub provider: CtProvider,
+    pub outcome: SourceOutcome,
+    pub names_found: usize,
+    pub error_code: Option<String>,
 }
 
 /// Whether a discovery source could be queried.
@@ -141,6 +171,9 @@ pub struct HostDiscoveryReport {
     /// More candidates existed than were checked because of the limit.
     pub truncated: bool,
     pub sources: Vec<DiscoverySourceReport>,
+    /// Per-service status of the `certificate_transparency` source: it is
+    /// `ok` when at least one of these answered.
+    pub ct_providers: Vec<CtProviderReport>,
     pub hosts: Vec<SiblingHost>,
 }
 
@@ -164,7 +197,8 @@ pub trait SiblingProber: Send + Sync {
 
 /// Injected network collaborators, so the pipeline is testable offline.
 pub struct DiscoveryServices<'a> {
-    pub ct: &'a dyn NameSource,
+    pub crtsh: &'a dyn NameSource,
+    pub certspotter: &'a dyn NameSource,
     pub mx: &'a dyn NameSource,
     pub resolver: &'a dyn HostResolver,
     pub prober: &'a dyn SiblingProber,
@@ -231,7 +265,7 @@ pub async fn discover(
     let mut candidates = CandidateSet::default();
     let mut sources = Vec::with_capacity(3);
 
-    let ct = services.ct.names(&domain).await;
+    let (ct, ct_providers) = query_ct(services, &domain, &exclude).await;
     sources.push(source_report(
         DiscoverySource::CertificateTransparency,
         ct,
@@ -254,7 +288,7 @@ pub async fn discover(
     let mx = services.mx.names(&domain).await;
     sources.push(source_report(
         DiscoverySource::Mx,
-        mx,
+        mx.map_err(|error| error.observability_code()),
         &mut candidates,
         &domain,
         &exclude,
@@ -325,13 +359,74 @@ pub async fn discover(
         blocked_private,
         truncated,
         sources,
+        ct_providers,
         hosts,
     })
 }
 
+/// Query crt.sh and Cert Spotter at the same time and merge their names. The
+/// merged CT source fails only when both services fail; the error code is the
+/// first service's.
+async fn query_ct(
+    services: &DiscoveryServices<'_>,
+    domain: &str,
+    exclude: &str,
+) -> (
+    std::result::Result<Vec<String>, &'static str>,
+    Vec<CtProviderReport>,
+) {
+    let (crtsh, certspotter) = tokio::join!(
+        services.crtsh.names(domain),
+        services.certspotter.names(domain)
+    );
+    let mut merged = Vec::new();
+    let mut first_error = None;
+    let mut reports = Vec::with_capacity(2);
+    for (provider, result) in [
+        (CtProvider::CrtSh, crtsh),
+        (CtProvider::CertSpotter, certspotter),
+    ] {
+        reports.push(match result {
+            Ok(names) => {
+                let names_found = names::in_scope_names(&names, domain, exclude).len();
+                merged.extend(names);
+                CtProviderReport {
+                    provider,
+                    outcome: SourceOutcome::Ok,
+                    names_found,
+                    error_code: None,
+                }
+            }
+            Err(error) => {
+                let error_code = error.observability_code();
+                #[rustfmt::skip]
+                tracing::warn!(event_name = EVENT_CT_PROVIDER_FAILED, provider = provider.label(), error_code, outcome = "degraded", "Certificate Transparency service unavailable");
+                first_error.get_or_insert(error_code);
+                CtProviderReport {
+                    provider,
+                    outcome: SourceOutcome::Unavailable,
+                    names_found: 0,
+                    error_code: Some(error_code.to_string()),
+                }
+            }
+        });
+    }
+    let merged = match first_error {
+        Some(error_code)
+            if reports
+                .iter()
+                .all(|r| r.outcome == SourceOutcome::Unavailable) =>
+        {
+            Err(error_code)
+        }
+        _ => Ok(merged),
+    };
+    (merged, reports)
+}
+
 fn source_report(
     source: DiscoverySource,
-    names: Result<Vec<String>>,
+    names: std::result::Result<Vec<String>, &'static str>,
     candidates: &mut CandidateSet,
     domain: &str,
     exclude: &str,
@@ -343,8 +438,7 @@ fn source_report(
             names_found: candidates.add(source, &names, domain, exclude),
             error_code: None,
         },
-        Err(error) => {
-            let error_code = error.observability_code();
+        Err(error_code) => {
             #[rustfmt::skip]
             tracing::warn!(event_name = EVENT_SOURCE_FAILED, source = source.label(), error_code, outcome = "degraded", "Sibling host discovery source unavailable");
             DiscoverySourceReport {
@@ -402,7 +496,7 @@ pub async fn attach(
     results
 }
 
-/// Production wiring: crt.sh, MX lookup, the scan's resolvers and an
+/// Production wiring: crt.sh, Cert Spotter, MX lookup, the scan's resolvers and an
 /// OpenSSL group probe.
 pub async fn attach_default(
     settings: Option<DiscoverySettings>,
@@ -413,12 +507,14 @@ pub async fn attach_default(
         .as_ref()
         .map(|s| s.network.resolvers.clone())
         .unwrap_or_default();
-    let ct = crtsh::CrtShSource::default();
+    let crtsh = crtsh::CrtShSource::default();
+    let certspotter = certspotter::CertSpotterSource::default();
     let mx = probe::MxNameSource::new(resolvers.clone());
     let resolver = probe::DnsHostResolver::new(resolvers);
     let prober = probe::OpenSslSiblingProber;
     let services = DiscoveryServices {
-        ct: &ct,
+        crtsh: &crtsh,
+        certspotter: &certspotter,
         mx: &mx,
         resolver: &resolver,
         prober: &prober,

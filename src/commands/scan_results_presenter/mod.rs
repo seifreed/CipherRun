@@ -90,6 +90,7 @@ mod tests {
                 blocked_private: 0,
                 truncated: false,
                 sources: Vec::new(),
+                ct_providers: Vec::new(),
                 hosts: Vec::new(),
             }),
             ..Default::default()

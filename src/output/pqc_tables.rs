@@ -359,24 +359,46 @@ fn dnssec_table(dnssec: &DnssecAssessment) -> ReportTable {
     ReportTable::fields("DNSSEC", rows)
 }
 
+/// `ct: 2 names (ok)` / `mx: 0 names (unavailable: dns_lookup_failed)`, free
+/// of commas so the CSV report keeps one cell per value.
+fn source_status(
+    label: &str,
+    names_found: usize,
+    outcome: SourceOutcome,
+    error_code: Option<&str>,
+) -> String {
+    let outcome = match outcome {
+        SourceOutcome::Ok => "ok",
+        SourceOutcome::Unavailable => "unavailable",
+    };
+    let error = error_code
+        .map(|code| format!(": {code}"))
+        .unwrap_or_default();
+    format!("{label}: {names_found} names ({outcome}{error})")
+}
+
 fn host_discovery_tables(discovery: &HostDiscoveryReport) -> Vec<ReportTable> {
     let sources: Vec<String> = discovery
         .sources
         .iter()
         .map(|source| {
-            let outcome = match source.outcome {
-                SourceOutcome::Ok => "ok",
-                SourceOutcome::Unavailable => "unavailable",
-            };
-            let error = source
-                .error_code
-                .as_deref()
-                .map(|code| format!(": {code}"))
-                .unwrap_or_default();
-            format!(
-                "{}: {} names ({outcome}{error})",
+            source_status(
                 source.source.label(),
-                source.names_found
+                source.names_found,
+                source.outcome,
+                source.error_code.as_deref(),
+            )
+        })
+        .collect();
+    let ct_services: Vec<String> = discovery
+        .ct_providers
+        .iter()
+        .map(|provider| {
+            source_status(
+                provider.provider.label(),
+                provider.names_found,
+                provider.outcome,
+                provider.error_code.as_deref(),
             )
         })
         .collect();
@@ -390,6 +412,7 @@ fn host_discovery_tables(discovery: &HostDiscoveryReport) -> Vec<ReportTable> {
         ("Unresolved", discovery.unresolved.to_string()),
         ("Blocked Private", discovery.blocked_private.to_string()),
         ("Sources", joined_or(&sources, "None")),
+        ("CT Services", joined_or(&ct_services, "None")),
     ];
     let mut tables = vec![ReportTable::fields("Sibling Hosts", summary).top_level()];
     if !discovery.hosts.is_empty() {
@@ -426,7 +449,8 @@ pub(crate) mod tests {
     use crate::pqc::chain_size::{MlDsaCertificateProjection, MlDsaLevel, SizeThreshold};
     use crate::pqc::dnssec::{ClassicalStrength, DnssecAlgorithm, DnssecStatus, DnssecValidation};
     use crate::pqc::host_discovery::{
-        DiscoverySource, DiscoverySourceReport, SiblingHost, SiblingPqcStatus,
+        CtProvider, CtProviderReport, DiscoverySource, DiscoverySourceReport, SiblingHost,
+        SiblingPqcStatus,
     };
     use crate::pqc::{PqcLevel, PqcReadinessAssessment};
     use crate::protocols::groups::KeyExchangeGroup;
@@ -527,6 +551,20 @@ pub(crate) mod tests {
                     outcome: SourceOutcome::Unavailable,
                     names_found: 0,
                     error_code: Some("dns_lookup_failed".to_string()),
+                },
+            ],
+            ct_providers: vec![
+                CtProviderReport {
+                    provider: CtProvider::CrtSh,
+                    outcome: SourceOutcome::Unavailable,
+                    names_found: 0,
+                    error_code: Some("http_error".to_string()),
+                },
+                CtProviderReport {
+                    provider: CtProvider::CertSpotter,
+                    outcome: SourceOutcome::Ok,
+                    names_found: 2,
+                    error_code: None,
                 },
             ],
             hosts: vec![
@@ -842,6 +880,10 @@ pub(crate) mod tests {
             field(summary, "Sources"),
             Some("ct: 2 names (ok); mx: 0 names (unavailable: dns_lookup_failed)")
         );
+        assert_eq!(
+            field(summary, "CT Services"),
+            Some("ct_crtsh: 0 names (unavailable: http_error); ct_certspotter: 2 names (ok)")
+        );
         let hosts = &tables[1];
         assert_eq!(
             hosts.rows[0],
@@ -861,9 +903,11 @@ pub(crate) mod tests {
         let mut empty = discovery();
         empty.hosts.clear();
         empty.sources.clear();
+        empty.ct_providers.clear();
         let tables = host_discovery_tables(&empty);
         assert_eq!(tables.len(), 1);
         assert_eq!(field(&tables[0], "Sources"), Some("None"));
+        assert_eq!(field(&tables[0], "CT Services"), Some("None"));
     }
     #[test]
     fn merged_client_hello_result_lists_every_address() {

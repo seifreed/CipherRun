@@ -21,6 +21,8 @@ fn names(list: &[&str]) -> StaticNames {
     StaticNames(Ok(list.iter().map(|n| n.to_string()).collect()))
 }
 
+static NO_NAMES: StaticNames = StaticNames(Ok(Vec::new()));
+
 fn failing() -> StaticNames {
     StaticNames(Err(crate::TlsError::Other("down".to_string())))
 }
@@ -101,7 +103,8 @@ async fn discovers_resolves_filters_and_probes_siblings() {
     let resolver = resolver();
     let prober = FakeProber::default();
     let services = DiscoveryServices {
-        ct: &ct,
+        crtsh: &ct,
+        certspotter: &NO_NAMES,
         mx: &mx,
         resolver: &resolver,
         prober: &prober,
@@ -197,7 +200,8 @@ async fn unavailable_sources_degrade_and_limits_truncate() {
     let resolver = resolver();
     let prober = FakeProber::default();
     let services = DiscoveryServices {
-        ct: &ct,
+        crtsh: &ct,
+        certspotter: &ct,
         mx: &mx,
         resolver: &resolver,
         prober: &prober,
@@ -214,10 +218,88 @@ async fn unavailable_sources_degrade_and_limits_truncate() {
 
     assert_eq!(report.sources[0].outcome, SourceOutcome::Unavailable);
     assert_eq!(report.sources[0].error_code.as_deref(), Some("http_error"));
+    assert!(
+        report
+            .ct_providers
+            .iter()
+            .all(|p| p.outcome == SourceOutcome::Unavailable)
+    );
     assert_eq!(report.sources[2].outcome, SourceOutcome::Unavailable);
     assert_eq!(report.hosts.len(), 1);
     assert!(report.truncated);
     assert_eq!(prober.0.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn ct_services_are_merged_and_one_failure_degrades_only_that_service() {
+    let crtsh_down = failing();
+    let spotter = names(&["pq.example.com", "api.example.com", "other.org"]);
+    let crtsh = names(&["api.example.com", "mx.example.com"]);
+    let mx = names(&[]);
+    let resolver = resolver();
+    let prober = FakeProber::default();
+
+    let services = DiscoveryServices {
+        crtsh: &crtsh_down,
+        certspotter: &spotter,
+        mx: &mx,
+        resolver: &resolver,
+        prober: &prober,
+    };
+    let report = discover("example.com", &[], &settings(5), &services)
+        .await
+        .unwrap();
+    assert_eq!(report.sources[0].outcome, SourceOutcome::Ok);
+    assert_eq!(report.sources[0].names_found, 2);
+    assert_eq!(report.sources[0].error_code, None);
+    assert_eq!(
+        report
+            .ct_providers
+            .iter()
+            .map(|p| (
+                p.provider,
+                p.outcome,
+                p.names_found,
+                p.error_code.as_deref()
+            ))
+            .collect::<Vec<_>>(),
+        [
+            (
+                CtProvider::CrtSh,
+                SourceOutcome::Unavailable,
+                0,
+                Some("http_error")
+            ),
+            (CtProvider::CertSpotter, SourceOutcome::Ok, 2, None),
+        ]
+    );
+
+    let services = DiscoveryServices {
+        crtsh: &crtsh,
+        certspotter: &spotter,
+        mx: &mx,
+        resolver: &resolver,
+        prober: &prober,
+    };
+    let report = discover("example.com", &[], &settings(5), &services)
+        .await
+        .unwrap();
+    assert_eq!(report.sources[0].names_found, 3, "api is counted once");
+    assert_eq!(report.ct_providers[0].names_found, 2);
+    assert_eq!(report.ct_providers[1].names_found, 2);
+    assert_eq!(
+        report
+            .hosts
+            .iter()
+            .map(|h| h.hostname.as_str())
+            .collect::<Vec<_>>(),
+        ["api.example.com", "mx.example.com", "pq.example.com"]
+    );
+    let json = serde_json::to_value(&report).unwrap();
+    assert_eq!(json["ct_providers"][0]["provider"], "crtsh");
+    assert_eq!(json["ct_providers"][1]["provider"], "certspotter");
+    assert_eq!(CtProvider::CrtSh.label(), "ct_crtsh");
+    assert_eq!(CtProvider::CertSpotter.label(), "ct_certspotter");
 }
 
 #[tokio::test]
@@ -228,7 +310,8 @@ async fn resolution_budget_bounds_lookups_for_huge_ct_results() {
     let resolver = MapResolver(HashMap::new());
     let prober = FakeProber::default();
     let services = DiscoveryServices {
-        ct: &ct,
+        crtsh: &ct,
+        certspotter: &NO_NAMES,
         mx: &mx,
         resolver: &resolver,
         prober: &prober,
@@ -250,7 +333,8 @@ async fn ip_and_single_label_targets_have_no_siblings() {
     let resolver = MapResolver(HashMap::new());
     let prober = FakeProber::default();
     let services = DiscoveryServices {
-        ct: &ct,
+        crtsh: &ct,
+        certspotter: &NO_NAMES,
         mx: &ct,
         resolver: &resolver,
         prober: &prober,
@@ -326,7 +410,8 @@ async fn attach_stores_the_report_and_serializes_snake_case() {
     let resolver = resolver();
     let prober = FakeProber::default();
     let services = DiscoveryServices {
-        ct: &ct,
+        crtsh: &ct,
+        certspotter: &NO_NAMES,
         mx: &mx,
         resolver: &resolver,
         prober: &prober,
@@ -386,7 +471,8 @@ async fn attach_without_settings_or_dns_target_leaves_results_alone() {
     let resolver = MapResolver(HashMap::new());
     let prober = FakeProber::default();
     let services = DiscoveryServices {
-        ct: &ct,
+        crtsh: &ct,
+        certspotter: &NO_NAMES,
         mx: &ct,
         resolver: &resolver,
         prober: &prober,
@@ -445,7 +531,8 @@ async fn emits_structured_events_without_hostnames() {
     let resolver = resolver();
     let prober = FakeProber::default();
     let services = DiscoveryServices {
-        ct: &ct,
+        crtsh: &ct,
+        certspotter: &ct,
         mx: &mx,
         resolver: &resolver,
         prober: &prober,
@@ -473,6 +560,7 @@ async fn emits_structured_events_without_hostnames() {
         EVENT_SOURCE_FAILED,
         EVENT_FINISHED,
         EVENT_SKIPPED,
+        EVENT_CT_PROVIDER_FAILED,
     ] {
         assert!(output.contains(event), "missing {event}: {output}");
     }

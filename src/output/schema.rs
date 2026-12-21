@@ -449,6 +449,20 @@ impl CipherRunSchema {
                                 }
                             }
                         },
+                        "ct_providers": {
+                            "type": "array",
+                            "description": "Per-service status of the certificate_transparency source (crt.sh and Cert Spotter are queried together and merged)",
+                            "items": {
+                                "type": "object",
+                                "required": ["provider", "outcome", "names_found"],
+                                "properties": {
+                                    "provider": { "type": "string", "enum": ["crtsh", "certspotter"] },
+                                    "outcome": { "type": "string", "enum": ["ok", "unavailable"] },
+                                    "names_found": { "type": "integer", "minimum": 0 },
+                                    "error_code": { "type": ["string", "null"] }
+                                }
+                            }
+                        },
                         "hosts": {
                             "type": "array",
                             "items": {

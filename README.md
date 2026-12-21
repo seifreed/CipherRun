@@ -809,10 +809,14 @@ cipherrun --discover-hosts --discover-limit 10 --json results.json www.example.c
 ```
 
 `--discover-hosts` (single-target scans only) collects other DNS names of the
-target's registrable domain from Certificate Transparency (the public crt.sh
-JSON API: a wildcard search, falling back to an apex search when crt.sh fails),
-the SANs of the scanned leaf certificate (only when the certificate phase ran)
-and the domain's MX hosts. Names are lowercased, wildcard labels stripped,
+target's registrable domain from Certificate Transparency, the SANs of the
+scanned leaf certificate (only when the certificate phase ran) and the
+domain's MX hosts. Two CT search services are queried at the same time and
+their names merged: the public crt.sh JSON API (a wildcard search, falling
+back to an apex search when crt.sh fails) and the unauthenticated SSLMate Cert
+Spotter API (`/v1/issuances?...&include_subdomains=true&expand=dns_names`,
+at most 3 pages; one HTTP 429 is retried when `Retry-After` asks for 10 s or
+less, otherwise the service is reported unavailable). Names are lowercased, wildcard labels stripped,
 deduplicated and kept only when they equal or sit under the registrable
 domain; MX hosts run by a third party are therefore dropped. Unicode names
 are converted to punycode first. The registrable domain (eTLD+1) comes from
@@ -835,10 +839,17 @@ one at a time (first accepted wins), then X25519, P-256 and P-384 to confirm
 TLS and name a classical group. Five hosts are checked in parallel with a 15 s
 budget each. The terminal table and the JSON `host_discovery` object list
 host, IP, PQC hybrid (`yes`/`no`/`unreachable`/`unknown` when the local
-OpenSSL cannot offer the hybrid groups) and the accepted group. A crt.sh
-outage is reported as `ct unavailable` and the other sources still run; crt.sh
-often answers 502 for large domains. The crt.sh request carries only the
-domain and a generic User-Agent.
+OpenSSL cannot offer the hybrid groups) and the accepted group. Each CT
+service's status is shown next to the `ct` source (`ct 40 (ct_crtsh
+unavailable, ct_certspotter ok)`), in JSON `host_discovery.ct_providers`
+(`provider` `crtsh`/`certspotter`, `outcome` `ok`/`unavailable`, in-scope
+`names_found`, `error_code`) and as `CT Services` in the HTML/CSV reports;
+`ct` is `unavailable` only when both fail, and the other sources still run.
+crt.sh often answers 502 for large domains and Cert Spotter can time out on
+them too (504 for cloudflare.com in December 2026); its anonymous quota is
+small (about 10 requests per window), and a Cert Spotter page failure after
+the first keeps the names already read. Both requests carry only the domain
+and a generic User-Agent, use timeouts and cap the response size.
 
 ### STARTTLS Examples
 

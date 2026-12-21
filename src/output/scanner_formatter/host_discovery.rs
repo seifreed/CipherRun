@@ -1,5 +1,7 @@
 use super::super::ScannerFormatter;
-use crate::pqc::host_discovery::{HostDiscoveryReport, SiblingPqcStatus, SourceOutcome};
+use crate::pqc::host_discovery::{
+    DiscoverySource, HostDiscoveryReport, SiblingPqcStatus, SourceOutcome,
+};
 use colored::Colorize;
 
 impl<'a> ScannerFormatter<'a> {
@@ -13,9 +15,19 @@ impl<'a> ScannerFormatter<'a> {
         let sources: Vec<String> = report
             .sources
             .iter()
-            .map(|source| match source.outcome {
-                SourceOutcome::Ok => format!("{} {}", source.source.label(), source.names_found),
-                SourceOutcome::Unavailable => format!("{} unavailable", source.source.label()),
+            .map(|source| {
+                let summary = match source.outcome {
+                    SourceOutcome::Ok => {
+                        format!("{} {}", source.source.label(), source.names_found)
+                    }
+                    SourceOutcome::Unavailable => format!("{} unavailable", source.source.label()),
+                };
+                match source.source {
+                    DiscoverySource::CertificateTransparency if !report.ct_providers.is_empty() => {
+                        format!("{summary} ({})", ct_provider_summary(report))
+                    }
+                    _ => summary,
+                }
             })
             .collect();
         println!("  Sources: {}", sources.join(", "));
@@ -65,6 +77,22 @@ impl<'a> ScannerFormatter<'a> {
     }
 }
 
+/// `ct_crtsh ok, ct_certspotter unavailable`.
+fn ct_provider_summary(report: &HostDiscoveryReport) -> String {
+    report
+        .ct_providers
+        .iter()
+        .map(|provider| {
+            let outcome = match provider.outcome {
+                SourceOutcome::Ok => "ok",
+                SourceOutcome::Unavailable => "unavailable",
+            };
+            format!("{} {outcome}", provider.provider.label())
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
@@ -92,6 +120,20 @@ mod tests {
                     source: DiscoverySource::CertificateSan,
                     outcome: SourceOutcome::Ok,
                     names_found: 2,
+                    error_code: None,
+                },
+            ],
+            ct_providers: vec![
+                CtProviderReport {
+                    provider: CtProvider::CrtSh,
+                    outcome: SourceOutcome::Unavailable,
+                    names_found: 0,
+                    error_code: Some("http_error".to_string()),
+                },
+                CtProviderReport {
+                    provider: CtProvider::CertSpotter,
+                    outcome: SourceOutcome::Ok,
+                    names_found: 0,
                     error_code: None,
                 },
             ],
@@ -129,6 +171,15 @@ mod tests {
         ]));
         let mut empty = report(Vec::new());
         empty.truncated = false;
+        empty.ct_providers.clear();
         formatter.display_host_discovery(&empty);
+    }
+
+    #[test]
+    fn ct_provider_summary_lists_each_service() {
+        assert_eq!(
+            super::ct_provider_summary(&report(Vec::new())),
+            "ct_crtsh unavailable, ct_certspotter ok"
+        );
     }
 }
