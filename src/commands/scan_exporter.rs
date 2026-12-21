@@ -950,7 +950,10 @@ mod tests {
         };
         let exporter = ScanExporter::new(&args);
         let mut results = crate::scanner::ScanResults {
-            target: format!("cipherrun-export-hello-success-{}:443", std::process::id()),
+            target: format!(
+                "cipherrun-export-hello-server-only-{}:443",
+                std::process::id()
+            ),
             ..Default::default()
         };
         let path = PathBuf::from(format!(
