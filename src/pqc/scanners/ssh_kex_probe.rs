@@ -176,13 +176,11 @@ impl SshKexProbe {
         match outcome {
             Ok(mut result) => {
                 result.duration_ms = duration_ms;
-                #[rustfmt::skip]
-                tracing::info!(event_name = COMPLETED_EVENT, outcome = "success", duration_ms, pq_hybrid_offered = result.pq_hybrid_offered, kex_count = result.kex_algorithms.len(), hndl_exposure = result.hndl_exposure.as_str(), "SSH key-exchange probe completed");
+                log_probe_success(&result, duration_ms);
                 Ok(result)
             }
             Err(error) => {
-                #[rustfmt::skip]
-                tracing::warn!(event_name = COMPLETED_EVENT, outcome = "failure", duration_ms, error_code = error.observability_code(), "SSH key-exchange probe failed");
+                log_probe_failure(&error, duration_ms);
                 Err(error)
             }
         }
@@ -431,6 +429,13 @@ impl<'a> Cursor<'a> {
 }
 
 /// Encode SSH_MSG_DISCONNECT as an unencrypted binary packet.
+// ponytail: one-line helpers keep each completion event on a single measurable line.
+#[rustfmt::skip]
+fn log_probe_success(result: &SshKexProbeResult, duration_ms: u64) { tracing::info!(event_name = COMPLETED_EVENT, outcome = "success", duration_ms, pq_hybrid_offered = result.pq_hybrid_offered, kex_count = result.kex_algorithms.len(), hndl_exposure = result.hndl_exposure.as_str(), "SSH key-exchange probe completed"); }
+
+#[rustfmt::skip]
+fn log_probe_failure(error: &TlsError, duration_ms: u64) { tracing::warn!(event_name = COMPLETED_EVENT, outcome = "failure", duration_ms, error_code = error.observability_code(), "SSH key-exchange probe failed"); }
+
 fn disconnect_packet() -> Vec<u8> {
     let description = b"CipherRun PQC probe complete";
     let mut payload = vec![SSH_MSG_DISCONNECT];

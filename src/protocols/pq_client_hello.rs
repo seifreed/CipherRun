@@ -217,8 +217,7 @@ impl PqClientHelloTester {
         } else {
             decide_without_baseline(baseline)
         };
-        #[rustfmt::skip]
-        tracing::info!(event_name = EVENT_DONE, verdict = result.verdict.label(), duration_ms = started.elapsed().as_millis() as u64, "PQ ClientHello tolerance test completed");
+        log_tolerance_done(&result, started);
         result
     }
 
@@ -380,6 +379,10 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
         }
     }
 }
+
+// ponytail: a one-line helper keeps the completion event on a single measurable line.
+#[rustfmt::skip]
+fn log_tolerance_done(result: &PqClientHelloToleranceResult, started: std::time::Instant) { tracing::info!(event_name = EVENT_DONE, verdict = result.verdict.label(), duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX), "PQ ClientHello tolerance test completed"); }
 
 fn record_total_len(reply: &[u8]) -> Option<usize> {
     let header: [u8; TLS_RECORD_HEADER_SIZE] =
