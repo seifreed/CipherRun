@@ -165,8 +165,41 @@
               ]
             },
             "client_hello_tolerance": {
-              "description": "Large post-quantum ClientHello tolerance: a classical baseline, an X25519MLKEM768 ClientHello padded past one TCP segment in one TLS record, and the same message split across two records",
+              "description": "Large post-quantum ClientHello tolerance: a classical baseline, an X25519MLKEM768 ClientHello padded past one TCP segment in one TLS record, and the same message split across two records. A multi-IP scan merges every address conservatively (any intolerant address makes the result intolerant) and lists each address in `addresses`",
               "properties": {
+                "address": {
+                  "description": "Address the probes were sent to (ip:port); absent in a merged result",
+                  "type": "string"
+                },
+                "addresses": {
+                  "description": "Per-address results sorted by address, present when several addresses were probed; each has the fields of a single-address result",
+                  "items": {
+                    "properties": {
+                      "address": {
+                        "type": "string"
+                      },
+                      "details": {
+                        "type": "string"
+                      },
+                      "probes": {
+                        "items": {
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
+                      "verdict": {
+                        "enum": [
+                          "tolerant",
+                          "intolerant",
+                          "fragmentation_intolerant",
+                          "inconclusive"
+                        ]
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
                 "details": {
                   "type": "string"
                 },

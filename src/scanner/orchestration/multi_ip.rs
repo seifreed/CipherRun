@@ -160,7 +160,9 @@ fn common_advanced(results: &[&IpResult], weakest_pqc: &IpResult) -> AdvancedRes
         client_cas: common!(client_cas),
         cdn_detection: common!(cdn_detection),
         load_balancer_info: common!(load_balancer_info),
-        pqc_readiness: weakest.and_then(|a| a.pqc_readiness.clone()),
+        pqc_readiness: weakest
+            .and_then(|a| a.pqc_readiness.clone())
+            .map(|pqc| with_merged_client_hello_tolerance(pqc, results)),
     }
 }
 
@@ -173,6 +175,31 @@ fn advanced_is_empty(advanced: &AdvancedResults) -> bool {
 
 #[cfg(test)]
 mod tests {
+/// `pqc` with the large-ClientHello tolerance of every backend merged
+/// conservatively (each per-address scan probed only its own address), so
+/// one intolerant address makes the whole fleet intolerant and is named.
+fn with_merged_client_hello_tolerance(
+    mut pqc: crate::pqc::PqcReadinessAssessment,
+    results: &[&IpResult],
+) -> crate::pqc::PqcReadinessAssessment {
+    let merged = crate::protocols::pq_client_hello::PqClientHelloToleranceResult::merge(
+        results.iter().filter_map(|result| {
+            result
+                .scan_result
+                .advanced
+                .as_ref()?
+                .pqc_readiness
+                .as_ref()?
+                .client_hello_tolerance
+                .as_ref()
+        }),
+    );
+    if let Some(merged) = merged {
+        pqc.apply_client_hello_tolerance(merged);
+    }
+    pqc
+}
+
     use super::comparable;
     use serde_json::json;
 

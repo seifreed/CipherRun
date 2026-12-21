@@ -138,10 +138,23 @@ post-quantum browsers cannot connect; the PQC score drops by 20 points),
 `fragmentation_intolerant` (only the two-record form fails; a recommendation,
 no score change, because mainstream clients send one record) or `inconclusive`
 (the baseline failed or became unstable). It honours `--sni-name`, STARTTLS,
-`--proxy` and the connect/socket timeouts, and probes the first resolved
-address. A failure can come from the server or from any middlebox on the path
-from the scanning host; the probes stop at the ServerHello and do not finish
-the handshake.
+`--proxy` and the connect/socket timeouts. Every resolved address is probed:
+a multi-IP scan already runs one scan per address (up to 4 at a time, each
+probe with the connect/socket timeouts), each scan probes only its own address,
+and the results are merged conservatively, so a load balancer with one
+intolerant backend is reported `intolerant` overall. The merged verdict is the
+most severe one any address gave (`intolerant`, then
+`fragmentation_intolerant`, then `tolerant`); it is `inconclusive` only when
+no address gave a clean answer. The details name the addresses of each
+verdict, the terminal prints one line per address, and JSON lists them in
+`client_hello_tolerance.addresses` (sorted by address; a single-address result
+carries `address` instead). The 20-point penalty applies once, to the merged
+verdict. `--first-ip-only`, `--ip` and `-4`/`-6` limit the probed addresses
+like the rest of the scan; behind `--proxy` each address is reached through
+the proxy (HTTP CONNECT to the IP), so the result is the proxy's path to it. A
+failure can come from the server or from any middlebox on the path from the
+scanning host; the probes stop at the ServerHello and do not finish the
+handshake.
 
 The same section also reports the group the server negotiates with a modern
 client (`pqc_readiness.negotiated_group` in JSON). Key exchange group

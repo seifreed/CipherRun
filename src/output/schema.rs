@@ -328,10 +328,24 @@ impl CipherRunSchema {
                                 },
                                 "client_hello_tolerance": {
                                     "type": ["object", "null"],
-                                    "description": "Large post-quantum ClientHello tolerance: a classical baseline, an X25519MLKEM768 ClientHello padded past one TCP segment in one TLS record, and the same message split across two records",
+                                    "description": "Large post-quantum ClientHello tolerance: a classical baseline, an X25519MLKEM768 ClientHello padded past one TCP segment in one TLS record, and the same message split across two records. A multi-IP scan merges every address conservatively (any intolerant address makes the result intolerant) and lists each address in `addresses`",
                                     "properties": {
                                         "verdict": { "enum": ["tolerant", "intolerant", "fragmentation_intolerant", "inconclusive"] },
                                         "details": { "type": "string" },
+                                        "address": { "type": "string", "description": "Address the probes were sent to (ip:port); absent in a merged result" },
+                                        "addresses": {
+                                            "type": "array",
+                                            "description": "Per-address results sorted by address, present when several addresses were probed; each has the fields of a single-address result",
+                                            "items": {
+                                                "type": "object",
+                                                "properties": {
+                                                    "address": { "type": "string" },
+                                                    "verdict": { "enum": ["tolerant", "intolerant", "fragmentation_intolerant", "inconclusive"] },
+                                                    "details": { "type": "string" },
+                                                    "probes": { "type": "array", "items": { "type": "object" } }
+                                                }
+                                            }
+                                        },
                                         "probes": {
                                             "type": "array",
                                             "items": {

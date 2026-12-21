@@ -1015,6 +1015,8 @@ mod tests {
                             detail: None,
                         }],
                         details: "accepted".to_string(),
+                        address: Some("192.0.2.1:443".to_string()),
+                        addresses: Vec::new(),
                     }),
                     negotiated_group: None,
                 }),

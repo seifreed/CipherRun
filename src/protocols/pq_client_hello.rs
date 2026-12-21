@@ -16,6 +16,12 @@
 // Each reply is classified (ServerHello / HelloRetryRequest = accepted, alert,
 // timeout, reset, close). A failure of probe 2 or 3 only counts as intolerance
 // when the baseline handshake succeeds before and after it.
+//
+// One tester probes one address (the target's first resolved address). A
+// multi-IP scan runs one per-address scan per resolved address, each probing
+// its own address, and [`PqClientHelloToleranceResult::merge`] combines them
+// conservatively, so a load balancer with one intolerant backend is reported
+// as intolerant and the address is named.
 
 use crate::constants::{
     CONTENT_TYPE_ALERT, CONTENT_TYPE_HANDSHAKE, EXTENSION_KEY_SHARE, HANDSHAKE_TYPE_SERVER_HELLO,
@@ -48,6 +54,15 @@ const HELLO_RETRY_REQUEST_RANDOM: [u8; 32] = [
 ];
 const EVENT_PROBE: &str = "pqc.client_hello_tolerance.probe.completed";
 const EVENT_DONE: &str = "pqc.client_hello_tolerance.completed";
+const EVENT_MERGED: &str = "pqc.client_hello_tolerance.merged";
+/// Verdicts from the most to the least severe: a merge reports the first one
+/// any address got, and a duplicated address keeps its most severe result.
+const VERDICT_PRECEDENCE: [ClientHelloToleranceVerdict; 4] = [
+    ClientHelloToleranceVerdict::Intolerant,
+    ClientHelloToleranceVerdict::FragmentationIntolerant,
+    ClientHelloToleranceVerdict::Tolerant,
+    ClientHelloToleranceVerdict::Inconclusive,
+];
 
 /// How the server answered one ClientHello.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -153,9 +168,112 @@ impl ClientHelloToleranceVerdict {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PqClientHelloToleranceResult {
     pub verdict: ClientHelloToleranceVerdict,
+    /// Probes sent to [`Self::address`]; empty in a merged result.
     pub probes: Vec<HelloProbeResult>,
     pub details: String,
+    /// Address the probes were sent to (`ip:port`); `None` in a merged result
+    /// or when the target had no resolved address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
+    /// Per-address results, sorted by address, when several addresses were
+    /// probed (multi-IP scans, several MX hosts); empty for one address.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub addresses: Vec<PqClientHelloToleranceResult>,
 }
+
+impl PqClientHelloToleranceResult {
+    /// Combine the results of several addresses conservatively: any
+    /// intolerant address makes the whole set intolerant, then any
+    /// fragmentation-intolerant one, then any tolerant one; the set is
+    /// inconclusive only when no address gave a clean answer. Merged inputs
+    /// are flattened, entries are sorted by address and a duplicated address
+    /// keeps its most severe result. `None` without input; a single address
+    /// is returned unchanged.
+    pub fn merge<'a>(results: impl IntoIterator<Item = &'a Self>) -> Option<Self> {
+        let mut entries: Vec<Self> = results
+            .into_iter()
+            .flat_map(|result| {
+                if result.addresses.is_empty() {
+                    vec![result.clone()]
+                } else {
+                    result.addresses.clone()
+                }
+            })
+            .collect();
+        entries.sort_by_key(|entry| {
+            let address = entry.address.as_deref();
+            let parsed = address.and_then(|a| a.parse::<std::net::SocketAddr>().ok());
+            (
+                parsed,
+                address.map(str::to_string),
+                precedence(entry.verdict),
+            )
+        });
+        entries.dedup_by(|later, kept| later.address == kept.address);
+        if entries.len() < 2 {
+            return entries.pop();
+        }
+        let representative = VERDICT_PRECEDENCE
+            .iter()
+            .find_map(|verdict| entries.iter().find(|entry| entry.verdict == *verdict))?;
+        let verdict = representative.verdict;
+        let details = format!(
+            "{} addresses probed ({}). {}: {}",
+            entries.len(),
+            verdict_groups(&entries),
+            representative.address_label(),
+            representative.details
+        );
+        log_merged(verdict, entries.len());
+        Some(Self {
+            verdict,
+            probes: Vec::new(),
+            details,
+            address: None,
+            addresses: entries,
+        })
+    }
+
+    /// The probed address, or a placeholder when none was resolved.
+    pub fn address_label(&self) -> &str {
+        self.address.as_deref().unwrap_or("unresolved address")
+    }
+
+    /// The first failed probe, as `kind: outcome`; `None` when all succeeded.
+    pub fn first_failure(&self) -> Option<String> {
+        self.probes
+            .iter()
+            .find(|probe| !probe.outcome.accepted())
+            .map(|probe| format!("{}: {}", probe.kind.label(), probe.summary()))
+    }
+}
+
+fn precedence(verdict: ClientHelloToleranceVerdict) -> usize {
+    VERDICT_PRECEDENCE
+        .iter()
+        .position(|candidate| *candidate == verdict)
+        .unwrap_or(VERDICT_PRECEDENCE.len())
+}
+
+/// `intolerant 192.0.2.1:443; tolerant 192.0.2.2:443, ...` in precedence order.
+fn verdict_groups(entries: &[PqClientHelloToleranceResult]) -> String {
+    VERDICT_PRECEDENCE
+        .iter()
+        .filter_map(|verdict| {
+            let addresses: Vec<&str> = entries
+                .iter()
+                .filter(|entry| entry.verdict == *verdict)
+                .map(PqClientHelloToleranceResult::address_label)
+                .collect();
+            (!addresses.is_empty()).then(|| format!("{} {}", verdict.label(), addresses.join(", ")))
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+// ponytail: a one-line helper keeps the merge event on a single measurable line.
+#[rustfmt::skip]
+fn log_merged(verdict: ClientHelloToleranceVerdict, addresses: usize) { tracing::info!(event_name = EVENT_MERGED, verdict = verdict.label(), addresses, "PQ ClientHello tolerance merged across addresses"); }
 
 /// Raw-socket tester for large and fragmented post-quantum ClientHellos.
 pub struct PqClientHelloTester {
@@ -224,6 +342,10 @@ impl PqClientHelloTester {
             decide(baseline, large, fragmented, recheck)
         } else {
             decide_without_baseline(baseline)
+        };
+        let result = PqClientHelloToleranceResult {
+            address: self.target.socket_addrs().first().map(ToString::to_string),
+            ..result
         };
         log_tolerance_done(&result, started);
         result
@@ -511,6 +633,8 @@ fn decide_without_baseline(baseline: HelloProbeResult) -> PqClientHelloTolerance
             baseline.summary()
         ),
         probes: vec![baseline],
+        address: None,
+        addresses: Vec::new(),
     }
 }
 
@@ -565,6 +689,8 @@ fn decide(
         verdict,
         probes,
         details,
+        address: None,
+        addresses: Vec::new(),
     }
 }
 

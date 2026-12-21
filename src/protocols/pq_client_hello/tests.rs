@@ -578,3 +578,234 @@ fn mlkem768_share_is_a_well_formed_encapsulation_key() {
         assert!(a < 3329 && b < 3329, "coefficients must be reduced mod q");
     }
 }
+
+fn at(address: &str, verdict: ClientHelloToleranceVerdict) -> PqClientHelloToleranceResult {
+    PqClientHelloToleranceResult {
+        verdict,
+        probes: Vec::new(),
+        details: format!("{} details", verdict.label()),
+        address: Some(address.to_string()),
+        addresses: Vec::new(),
+    }
+}
+
+#[test]
+fn merge_of_nothing_or_one_address_is_unchanged() {
+    use ClientHelloToleranceVerdict as V;
+    assert!(PqClientHelloToleranceResult::merge([]).is_none());
+    let one = at("192.0.2.1:443", V::Intolerant);
+    assert_eq!(
+        PqClientHelloToleranceResult::merge([&one]),
+        Some(one.clone())
+    );
+    // The same address reported twice is one address.
+    assert_eq!(PqClientHelloToleranceResult::merge([&one, &one]), Some(one));
+}
+
+#[test]
+fn merge_reports_the_most_severe_clean_verdict_and_names_the_addresses() {
+    use ClientHelloToleranceVerdict as V;
+    let cases = [
+        (
+            vec![V::Tolerant, V::Intolerant, V::Inconclusive],
+            V::Intolerant,
+        ),
+        (
+            vec![V::FragmentationIntolerant, V::Tolerant],
+            V::FragmentationIntolerant,
+        ),
+        // An inconclusive address does not hide a clean answer from another.
+        (vec![V::Inconclusive, V::Tolerant], V::Tolerant),
+        (vec![V::Inconclusive, V::Inconclusive], V::Inconclusive),
+    ];
+    for (verdicts, expected) in cases {
+        let results: Vec<_> = verdicts
+            .iter()
+            .enumerate()
+            .map(|(index, verdict)| at(&format!("192.0.2.{}:443", index + 1), *verdict))
+            .collect();
+
+        let merged = PqClientHelloToleranceResult::merge(&results).expect("merged");
+
+        assert_eq!(merged.verdict, expected, "{verdicts:?}");
+        assert_eq!(merged.addresses.len(), verdicts.len());
+        assert!(merged.probes.is_empty() && merged.address.is_none());
+        let representative = results.iter().find(|r| r.verdict == expected).unwrap();
+        assert!(
+            merged.details.ends_with(&format!(
+                "{}: {}",
+                representative.address_label(),
+                representative.details
+            )),
+            "{}",
+            merged.details
+        );
+    }
+    let merged = PqClientHelloToleranceResult::merge(&[
+        at("192.0.2.2:443", V::Tolerant),
+        at("192.0.2.1:443", V::Intolerant),
+        at("192.0.2.3:443", V::Inconclusive),
+    ])
+    .unwrap();
+    assert!(merged.details.starts_with(
+        "3 addresses probed (intolerant 192.0.2.1:443; tolerant 192.0.2.2:443; inconclusive 192.0.2.3:443). 192.0.2.1:443: intolerant details"
+    ));
+}
+
+#[test]
+fn merge_is_sorted_by_address_flattened_and_keeps_the_worst_duplicate() {
+    use ClientHelloToleranceVerdict as V;
+    let first = PqClientHelloToleranceResult::merge(&[
+        at("10.0.0.2:443", V::Tolerant),
+        at("[2001:db8::1]:443", V::Tolerant),
+    ])
+    .unwrap();
+    let mut unresolved = at("", V::Inconclusive);
+    unresolved.address = None;
+    // A second MX host shares 10.0.0.2 and is intolerant there.
+    let second = PqClientHelloToleranceResult::merge(&[
+        at("9.0.0.1:443", V::Tolerant),
+        at("10.0.0.2:443", V::Intolerant),
+        at("not-an-address", V::Tolerant),
+        unresolved,
+    ])
+    .unwrap();
+
+    let merged = PqClientHelloToleranceResult::merge([&second, &first]).unwrap();
+
+    let order: Vec<_> = merged
+        .addresses
+        .iter()
+        .map(|entry| (entry.address_label(), entry.verdict))
+        .collect();
+    assert_eq!(
+        order,
+        [
+            ("unresolved address", V::Inconclusive),
+            ("not-an-address", V::Tolerant),
+            ("9.0.0.1:443", V::Tolerant),
+            ("10.0.0.2:443", V::Intolerant),
+            ("[2001:db8::1]:443", V::Tolerant),
+        ]
+    );
+    assert_eq!(merged.verdict, V::Intolerant);
+    assert_eq!(
+        PqClientHelloToleranceResult::merge([&first, &second]),
+        Some(merged),
+        "input order does not matter"
+    );
+}
+
+#[test]
+fn first_failure_names_the_failed_probe() {
+    let mut result = at("192.0.2.1:443", ClientHelloToleranceVerdict::Tolerant);
+    assert!(result.first_failure().is_none());
+    result.probes = vec![
+        HelloProbeResult::bare(HelloProbeKind::Baseline, HelloProbeOutcome::ServerHello),
+        HelloProbeResult::bare(HelloProbeKind::LargeFragmented, HelloProbeOutcome::Timeout),
+    ];
+    assert_eq!(
+        result.first_failure().as_deref(),
+        Some("large PQ hello (two records): no response (timeout)")
+    );
+}
+
+/// A tolerant server and one that drops large hellos, as two addresses of a
+/// load balancer: each per-address scan probes its own address and the
+/// multi-IP aggregation reports the fleet intolerant, naming the bad address,
+/// with the score penalty applied once.
+#[tokio::test]
+async fn two_backends_one_dropping_large_hellos_make_the_fleet_intolerant() {
+    let tolerant = fake_server(3, |_, _| Reply::ServerHello(X25519)).await;
+    let dropping = fake_server(4, |_, hello| {
+        if large(hello) {
+            Reply::Reset
+        } else {
+            Reply::ServerHello(X25519)
+        }
+    })
+    .await;
+    let good = tester(tolerant).test().await;
+    let bad = tester(dropping).test().await;
+    assert_eq!(good.verdict, ClientHelloToleranceVerdict::Tolerant);
+    assert_eq!(bad.verdict, ClientHelloToleranceVerdict::Intolerant);
+    assert_eq!(good.address, Some(tolerant.to_string()));
+    assert_eq!(bad.address, Some(dropping.to_string()));
+
+    let backend = |ip: &str, tolerance: PqClientHelloToleranceResult, score| {
+        let mut pqc = crate::pqc::PqcReadinessScorer::assess(None, None, &[]);
+        pqc.score = score;
+        pqc.apply_client_hello_tolerance(tolerance);
+        crate::scanner::inconsistency::SingleIpScanResult {
+            ip: ip.parse().unwrap(),
+            scan_result: crate::scanner::ScanResults {
+                advanced: Some(crate::scanner::AdvancedResults {
+                    pqc_readiness: Some(pqc),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            scan_duration_ms: 0,
+            error: None,
+        }
+    };
+    // The tolerant backend scores lower for other reasons (40 against 70 - 20),
+    // so its assessment is the one reported for the fleet.
+    let a = backend("192.0.2.1", good, 40);
+    let b = backend("192.0.2.2", bad, 70);
+
+    let advanced = crate::scanner::Scanner::conservative_advanced_results(&[&a, &b]).unwrap();
+
+    let pqc = advanced.pqc_readiness.unwrap();
+    let tolerance = pqc.client_hello_tolerance.as_ref().unwrap();
+    assert_eq!(tolerance.verdict, ClientHelloToleranceVerdict::Intolerant);
+    assert_eq!(tolerance.addresses.len(), 2);
+    assert!(
+        tolerance
+            .details
+            .contains(&format!("intolerant {dropping}"))
+    );
+    assert_eq!(
+        pqc.score,
+        40 - crate::pqc::readiness::CLIENT_HELLO_INTOLERANCE_PENALTY
+    );
+}
+
+#[test]
+fn merge_event_is_logged_with_the_verdict_and_address_count() {
+    #[derive(Clone)]
+    struct LogWriter(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for LogWriter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let logs = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let writer_logs = std::sync::Arc::clone(&logs);
+    let subscriber = tracing_subscriber::fmt()
+        .json()
+        .with_writer(move || LogWriter(std::sync::Arc::clone(&writer_logs)))
+        .finish();
+    let _guard = crate::test_tracing::set_subscriber(subscriber);
+
+    let merged = PqClientHelloToleranceResult::merge(&[
+        at("192.0.2.1:443", ClientHelloToleranceVerdict::Tolerant),
+        at(
+            "192.0.2.2:443",
+            ClientHelloToleranceVerdict::FragmentationIntolerant,
+        ),
+    ]);
+
+    assert!(merged.is_some());
+    let output = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+    assert!(output.contains(EVENT_MERGED), "{output}");
+    assert!(
+        output.contains("\"verdict\":\"fragmentation intolerant\""),
+        "{output}"
+    );
+    assert!(output.contains("\"addresses\":2"), "{output}");
+}
