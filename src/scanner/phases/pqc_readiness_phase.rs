@@ -5,6 +5,7 @@ use crate::Result;
 use crate::application::ScanRequest;
 use crate::pqc::PqcReadinessScorer;
 use crate::pqc::dnssec::{self, DnssecAssessment, DnssecRecordSource};
+use crate::pqc::dnssec_memo;
 use crate::pqc::dnssec_resolver::HickoryDnssecSource;
 use crate::protocols::pq_client_hello::{PqClientHelloTester, PqClientHelloToleranceResult};
 use async_trait::async_trait;
@@ -46,7 +47,14 @@ impl PqcReadinessPhase {
             .await
     }
 
+    /// DNSSEC belongs to the hostname's zone, so within a multi-IP scan it is
+    /// assessed once and every address reuses the result.
     async fn assess_dnssec(&self, context: &ScanContext) -> DnssecAssessment {
+        let hostname = context.target.hostname.as_str();
+        dnssec_memo::assess_once(hostname, || self.lookup_dnssec(context)).await
+    }
+
+    async fn lookup_dnssec(&self, context: &ScanContext) -> DnssecAssessment {
         let hostname = context.target.hostname.as_str();
         if let Some(source) = &self.dnssec_source {
             return dnssec::assess(source.as_ref(), hostname).await;
@@ -144,6 +152,103 @@ mod tests {
         assert_eq!(
             UnsignedZone.validate("example.com").await,
             DnssecValidation::Insecure
+        );
+    }
+
+    /// Signed zone whose DNSKEY lookup fails on every second call, like a flaky
+    /// resolver; counts the lookups it answers.
+    #[derive(Default)]
+    struct FlakyZone {
+        lookups: std::sync::atomic::AtomicUsize,
+        dnskey_lookups: std::sync::atomic::AtomicUsize,
+    }
+
+    impl FlakyZone {
+        fn count(&self) -> usize {
+            self.lookups
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    #[async_trait]
+    impl DnssecRecordSource for FlakyZone {
+        async fn is_zone_apex(&self, name: &str) -> std::result::Result<bool, String> {
+            self.count();
+            Ok(name == "example.com")
+        }
+
+        async fn ds_records(&self, _zone: &str) -> std::result::Result<Vec<DsRecordInfo>, String> {
+            self.count();
+            Ok(vec![DsRecordInfo {
+                key_tag: 2371,
+                algorithm: 13,
+                digest_type: 2,
+                digest_name: "SHA-256".to_string(),
+            }])
+        }
+
+        async fn dnskeys(&self, _zone: &str) -> std::result::Result<Vec<DnskeyInfo>, String> {
+            self.count();
+            let call = self
+                .dnskey_lookups
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if call % 2 == 1 {
+                return Err("dns_timeout".to_string());
+            }
+            Ok(vec![DnskeyInfo {
+                key_tag: Some(2371),
+                flags: 257,
+                role: "ksk".to_string(),
+                algorithm: 13,
+                key_size_bits: Some(256),
+            }])
+        }
+
+        async fn validate(&self, _zone: &str) -> DnssecValidation {
+            self.count();
+            DnssecValidation::Secure
+        }
+    }
+
+    fn context_for_ip(ip: &str) -> ScanContext {
+        let target = crate::utils::network::Target::with_ips(
+            "example.com".to_string(),
+            443,
+            vec![ip.parse().unwrap()],
+        )
+        .unwrap();
+        ScanContext::new(target, Arc::new(ScanRequest::default()), None, None)
+    }
+
+    #[tokio::test]
+    async fn test_multi_ip_scan_assesses_dnssec_once_with_identical_results() {
+        let source = Arc::new(FlakyZone::default());
+        let phase = PqcReadinessPhase::with_dnssec_source(source.clone());
+        let contexts: Vec<ScanContext> = ["192.0.2.1", "192.0.2.2", "2001:db8::1"]
+            .into_iter()
+            .map(context_for_ip)
+            .collect();
+
+        let results = dnssec_memo::scope(futures::future::join_all(
+            contexts.iter().map(|context| phase.assess_dnssec(context)),
+        ))
+        .await;
+        let single_assessment_lookups = source.lookups.load(std::sync::atomic::Ordering::SeqCst);
+
+        // One assessment: one apex probe plus DS, DNSKEY and validation lookups.
+        assert_eq!(single_assessment_lookups, 4);
+        assert_eq!(results.len(), 3);
+        assert!(results.iter().all(|result| *result == results[0]));
+        assert_eq!(results[0].zone.as_deref(), Some("example.com"));
+
+        // Without the scan scope each address looks the zone up again, and the
+        // flaky resolver then gives a different verdict (the failed DNSKEY
+        // lookup ends the assessment before validation: apex, DS, DNSKEY).
+        let unscoped = phase.assess_dnssec(&contexts[0]).await;
+        assert_ne!(unscoped.status, results[0].status);
+        assert_eq!(
+            source.lookups.load(std::sync::atomic::Ordering::SeqCst),
+            single_assessment_lookups + 3
         );
     }
 

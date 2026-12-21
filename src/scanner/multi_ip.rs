@@ -171,15 +171,20 @@ impl MultiIpScanner {
             futures.push(future);
         }
 
-        // Wait for all futures to complete
-        let mut per_ip_results = HashMap::new();
-        while let Some(result) = futures.next().await {
-            if per_ip_results.contains_key(&result.ip) {
-                #[rustfmt::skip]
-                tracing::warn!(event_name = "scan.multi_ip.duplicate_result", "Duplicate IP result received; overwriting previous result");
+        // Wait for all futures to complete. They share one DNSSEC memo, so the
+        // hostname's zone is assessed once and every IP reports the same result.
+        let per_ip_results = crate::pqc::dnssec_memo::scope(async {
+            let mut per_ip_results = HashMap::new();
+            while let Some(result) = futures.next().await {
+                if per_ip_results.contains_key(&result.ip) {
+                    #[rustfmt::skip]
+                    tracing::warn!(event_name = "scan.multi_ip.duplicate_result", "Duplicate IP result received; overwriting previous result");
+                }
+                per_ip_results.insert(result.ip, result);
             }
-            per_ip_results.insert(result.ip, result);
-        }
+            per_ip_results
+        })
+        .await;
 
         let total_duration_ms =
             u64::try_from(total_start.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -592,6 +597,71 @@ mod tests {
                 .error
                 .is_some()
         );
+    }
+
+    #[tokio::test]
+    async fn test_scan_all_ips_shares_one_dnssec_assessment_across_addresses() {
+        #[derive(Clone)]
+        struct Logs(Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Logs {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        // A listener that accepts and closes every connection keeps the
+        // reachability gate open; an IP-literal hostname has no zone, so the
+        // assessment needs no DNS.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                drop(stream);
+            }
+        });
+        let target = Target::with_ips(
+            "127.0.0.1".to_string(),
+            port,
+            vec!["127.0.0.1".parse().unwrap(), "127.0.0.1".parse().unwrap()],
+        )
+        .unwrap();
+        let mut request = ScanRequest {
+            target: Some(format!("127.0.0.1:{port}")),
+            ..ScanRequest::default()
+        };
+        request.scan.ciphers.pqc_readiness = true;
+        let logs = Logs(Arc::new(std::sync::Mutex::new(Vec::new())));
+        let writer = logs.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .without_time()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(move || writer.clone())
+            .finish();
+
+        let report = MultiIpScanner::new(target, request)
+            .scan_all_ips()
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
+            .await
+            .expect("loopback scans should be reported");
+
+        assert_eq!(report.total_ips, 2);
+        // Both addresses are the same loopback IP, so the map keeps one entry.
+        assert_eq!(report.successful_scans, 1, "{:?}", report.per_ip_results);
+        let text = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+        let reused = text
+            .lines()
+            .filter(|line| line.contains("\"pqc.dnssec.assessment.reused\""))
+            .count();
+        assert_eq!(
+            reused, 1,
+            "the second address must reuse the first assessment"
+        );
+        server.abort();
     }
 
     #[test]
