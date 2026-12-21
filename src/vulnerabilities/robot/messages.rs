@@ -72,28 +72,32 @@ pub(super) fn robot_plaintext(variant: u8, key_len: usize) -> Result<Vec<u8>> {
 
 /// Encrypt a ROBOT plaintext block with the server's RSA public key.
 ///
-/// Raw (NoPadding) RSA rejects a block numerically at or above the modulus.
-/// The paper vectors keep the first byte below 0x80, which is below the top
-/// byte of every whole-byte modulus, but a modulus whose bit length is not a
-/// multiple of eight (e.g. 1025 bits, top byte 0x01) is smaller than the
-/// wrong-header vector, so that encryption failure stays a real error.
+/// The block is encrypted as textbook RSA, `(m mod n)^e mod n`, the way
+/// robot-detect does it. The paper vectors keep the first byte below 0x80,
+/// which is below the top byte of every whole-byte modulus, but a modulus
+/// whose bit length is not a multiple of eight (e.g. 1025 bits, top byte
+/// 0x01) is smaller than the wrong-header vector. OpenSSL's raw NoPadding
+/// encryption refuses such a block, which used to drop that sample and could
+/// turn the verdict inconclusive; reducing it modulo n still yields a valid
+/// ciphertext whose decryption is not PKCS#1 conformant.
 pub(super) fn robot_ciphertext(
     variant: u8,
     rsa: &openssl::rsa::RsaRef<openssl::pkey::Public>,
 ) -> Result<Vec<u8>> {
+    use openssl::bn::{BigNum, BigNumContext};
+
     // `RsaRef::size` is a u32 byte count; it always fits the >=32-bit usize
     // of every supported target.
-    let mut ciphertext = vec![0; rsa.size() as usize];
-    let block = robot_plaintext(variant, ciphertext.len())?;
-    rsa.public_encrypt(&block, &mut ciphertext, openssl::rsa::Padding::NONE)
-        .map_err(|error| robot_encryption_error(&error))?;
-    Ok(ciphertext)
-}
-
-fn robot_encryption_error(error: &openssl::error::ErrorStack) -> crate::TlsError {
-    crate::TlsError::InvalidInput {
-        message: format!("ROBOT RSA encryption failed: {error}"),
-    }
+    let key_len = rsa.size() as usize;
+    let block = robot_plaintext(variant, key_len)?;
+    let mut ctx = BigNumContext::new()?;
+    let plaintext = BigNum::from_slice(&block)?;
+    let mut reduced = BigNum::new()?;
+    reduced.nnmod(&plaintext, rsa.n(), &mut ctx)?;
+    let mut ciphertext = BigNum::new()?;
+    ciphertext.mod_exp(&reduced, rsa.e(), rsa.n(), &mut ctx)?;
+    // The ciphertext is below n, so it always fits the modulus byte length.
+    Ok(ciphertext.to_vec_padded(rsa.n().num_bytes())?)
 }
 
 pub(super) fn client_key_exchange(ciphertext: &[u8], record_version: u16) -> Result<Vec<u8>> {
@@ -204,8 +208,9 @@ mod tests {
     #[test]
     fn robot_ciphertext_reports_vectors_above_an_odd_bit_modulus() {
         // A 1025-bit modulus is 129 bytes with top byte 0x01: the correctly
-        // framed vector (0x00 0x02 ...) still fits, but the wrong-header
-        // vector (0x41 0x17 ...) exceeds the modulus and raw RSA refuses it.
+        // framed vector (0x00 0x02 ...) fits, and the wrong-header vector
+        // (0x41 0x17 ...) exceeds the modulus. Raw RSA used to refuse it; it
+        // is now reduced modulo n, so every variant yields a valid ciphertext.
         let private = Rsa::generate(1025).unwrap();
         let public = Rsa::from_public_components(
             private.n().to_owned().unwrap(),
@@ -213,12 +218,44 @@ mod tests {
         )
         .unwrap();
         assert_eq!(public.size(), 129);
-        assert_eq!(robot_ciphertext(0, &public).unwrap().len(), 129);
-        let error = robot_ciphertext(1, &public).unwrap_err();
+        for variant in 0..5 {
+            assert_eq!(robot_ciphertext(variant, &public).unwrap().len(), 129);
+        }
         assert!(
-            error.to_string().contains("ROBOT RSA encryption failed"),
-            "{error}"
+            public
+                .public_encrypt(
+                    &robot_plaintext(1, 129).unwrap(),
+                    &mut [0; 129],
+                    Padding::NONE
+                )
+                .is_err()
         );
+    }
+
+    #[test]
+    fn robot_wrong_header_vector_is_reduced_modulo_an_odd_bit_modulus() {
+        use openssl::bn::{BigNum, BigNumContext};
+
+        let private = Rsa::generate(1025).unwrap();
+        let public = Rsa::from_public_components(
+            private.n().to_owned().unwrap(),
+            private.e().to_owned().unwrap(),
+        )
+        .unwrap();
+        let ciphertext = robot_ciphertext(1, &public).unwrap();
+        let mut decrypted = vec![0; 129];
+        let len = private
+            .private_decrypt(&ciphertext, &mut decrypted, Padding::NONE)
+            .unwrap();
+        let block = robot_plaintext(1, 129).unwrap();
+        let mut ctx = BigNumContext::new().unwrap();
+        let mut expected = BigNum::new().unwrap();
+        expected
+            .nnmod(&BigNum::from_slice(&block).unwrap(), private.n(), &mut ctx)
+            .unwrap();
+        assert_eq!(decrypted[..len], expected.to_vec_padded(129).unwrap());
+        // The reduced block is not PKCS#1 conformant, like the paper vector.
+        assert_ne!(&decrypted[..2], &[0x00, 0x02]);
     }
 
     #[test]
