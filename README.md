@@ -345,7 +345,8 @@ of crediting a perfect cipher score to missing data. Definitive `F`, `T` and
 `M` grades are kept. The default (baseline) scan enumerates every cipher suite,
 including RC4, 3DES, DES, EXPORT, NULL and MD5 suites, so the grade of a server
 limited to legacy suites reflects them instead of seeing no cipher at all.
-The grade applies the SSL Labs caps for those suites: no TLS 1.2 (nor 1.3) or
+The grade applies the SSL Labs caps for those suites: no TLS 1.2 (nor 1.3; an
+inconclusive probe, e.g. a timeout, does not count as missing) or
 RC4 with TLS 1.1+ caps it at `C`, RC4 on older protocols at `B`, and an
 RC4-only server is graded `F`. A 64-bit block cipher (3DES) caps it at `C`
 only when TLS 1.1+ would negotiate it (the server prefers it or offers nothing

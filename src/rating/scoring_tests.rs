@@ -702,6 +702,13 @@ fn graded(
         .iter()
         .map(|protocol| protocol_result(*protocol, false, 1))
         .collect();
+    graded_results(&protocol_results, suites)
+}
+
+fn graded_results(
+    protocol_results: &[ProtocolTestResult],
+    suites: &[(Protocol, crate::ciphers::CipherSuite)],
+) -> RatingResult {
     let mut ciphers: HashMap<Protocol, ProtocolCipherSummary> = HashMap::new();
     for (protocol, cipher) in suites {
         let summary = ciphers
@@ -724,7 +731,7 @@ fn graded(
             });
         summary.supported_ciphers.push(cipher.clone());
     }
-    RatingCalculator::calculate(&protocol_results, &ciphers, None, &[])
+    RatingCalculator::calculate(protocol_results, &ciphers, None, &[])
 }
 
 #[test]
@@ -795,8 +802,21 @@ fn ssl_labs_legacy_cipher_and_tls12_caps() {
     assert_eq!(tdes_only.grade, Grade::C);
 
     // No TLS 1.2 (TLS 1.0 only) caps at C.
-    let tls10 = graded(&[Protocol::TLS10], &[(Protocol::TLS10, aes)]);
+    let tls10 = graded(&[Protocol::TLS10], &[(Protocol::TLS10, aes.clone())]);
     assert_eq!(tls10.grade, Grade::C);
+
+    // A TLS 1.2 probe that timed out (inconclusive) is not proof that TLS 1.2
+    // is missing (mozilla-intermediate.badssl.com under rate limiting).
+    let mut protocol_results = vec![protocol_result(Protocol::TLS11, false, 1)];
+    let mut tls12_unknown = protocol_result(Protocol::TLS12, false, 0);
+    tls12_unknown.supported = false;
+    tls12_unknown.inconclusive = true;
+    protocol_results.push(tls12_unknown);
+    let inconclusive = graded_results(&protocol_results, &[(Protocol::TLS11, aes)]);
+    assert!(
+        !inconclusive.warnings.iter().any(|w| w.contains("TLS 1.2")),
+        "{inconclusive:?}"
+    );
     assert!(
         tls10
             .warnings

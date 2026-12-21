@@ -206,8 +206,6 @@ impl RatingCalculator {
         protocols: &[ProtocolTestResult],
         ciphers: &HashMap<Protocol, ProtocolCipherSummary>,
     ) -> Vec<(Grade, &'static str)> {
-        let supports =
-            |proto: Protocol| protocols.iter().any(|p| p.supported && p.protocol == proto);
         let modern = |protocol: &Protocol| matches!(protocol, Protocol::TLS11 | Protocol::TLS12);
         let suites = || {
             ciphers.iter().flat_map(|(protocol, summary)| {
@@ -215,10 +213,18 @@ impl RatingCalculator {
             })
         };
 
+        // An inconclusive probe (timeout, rate limiting) is not evidence that
+        // the protocol is missing, so it must not trigger the cap.
+        let maybe_supports = |proto: Protocol| {
+            protocols
+                .iter()
+                .any(|p| (p.supported || p.inconclusive) && p.protocol == proto)
+        };
+
         let mut caps = Vec::new();
         if protocols.iter().any(|p| p.supported)
-            && !supports(Protocol::TLS12)
-            && !supports(Protocol::TLS13)
+            && !maybe_supports(Protocol::TLS12)
+            && !maybe_supports(Protocol::TLS13)
         {
             caps.push((Grade::C, "TLS 1.2 not supported - grade capped at C"));
         }
