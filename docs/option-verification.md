@@ -1,0 +1,345 @@
+# CLI option verification matrix
+
+This records, flag by flag, a real invocation of the `cipherrun` CLI and every
+subcommand option, the target it ran against, what was observed, what it was
+checked against, and the verdict. It was produced on 2026-12-21 against the
+release build of `main` (after the accuracy fixes listed by
+`git log ca54fa7d..`), on macOS/arm64.
+
+Verdicts:
+
+- **verified**: the invocation ran and the documented effect was observed and checked.
+- **fixed in `<commit>`**: the invocation exposed a defect; the fix (with a regression test) is in that commit and the flag was re-run afterwards.
+- **verified (note)**: works as documented, with a limitation worth knowing.
+- **not verified here**: the reason is given; nothing in this column was claimed without running it.
+
+## Test lab
+
+All local services listened on loopback only and were scanned with `--allow-private`.
+
+| Name | Address | What it is |
+|---|---|---|
+| modern | `127.0.0.1:19443`, `[::1]:19443` | OpenSSL 3.5 `s_server -www`, TLS 1.2/1.3, leaf signed by a private test CA |
+| legacy | `127.0.0.1:19450` | OpenSSL 1.0.2 `s_server -www` (in a container) with `ALL:eNULL:EXPORT:SSLv2`, SSLv2-TLS 1.2, zlib compression, 1024-bit DH |
+| mtls | `127.0.0.1:19445` | OpenSSL 3.5 `s_server -Verify 1` requiring a client certificate from the test CA |
+| expired | `127.0.0.1:19446` | expired (2020-2021) certificate for `wrong.example` |
+| selfsigned | `127.0.0.1:19447` | self-signed certificate |
+| https-logger | `127.0.0.1:19448`, `[::1]:19448` | Python TLS server logging SNI, connections (with timestamps) and HTTP request headers; replies with HSTS etc. and gzip when asked |
+| STARTTLS mocks | `19525` SMTP, `19524` LMTP, `19143` IMAP, `19110` POP3, `19021` FTP, `19119` NNTP, `19419` ManageSieve, `19667` IRC, `19222`/`19269` XMPP, `19389` LDAP, `19432` PostgreSQL, `19306` MySQL, `19339` RDP (X.224) | protocol-faithful upgrade then TLS 1.2+; every command received is logged |
+| proxy | `127.0.0.1:19480` | HTTP CONNECT proxy that logs each tunnel |
+| webhook | `127.0.0.1:19490` | HTTP receiver logging alert bodies |
+| SQLite | `scratch/h.db` | database for `--db-config` |
+
+Public targets (sequential, lightly): `github.com`, `cloudflare.com`, `crypto.cloudflare.com`, `gmail.com` MX, public CT logs.
+Reference tools: `openssl s_client` 3.5 / 1.0.2, `sslscan` 2.2.4, the lab's own logs.
+
+## Fixes made during this run
+
+| Commit | Defect |
+|---|---|
+| e9654126, 94d0943b | Every clap rejection (unknown flag, `--fail-on extreme`, `--profile nope`, missing value) printed only `failed before logging was initialized (error_code=other)`. Now the flag name, valid values and clap's suggestion are shown, without echoing the rejected token. Missing user-named files (`--policy`, `-f`, `--api-config`, `--monitor-config`, `diff`/`remediate`/`pqc` inputs) and mTLS key errors are now explained too. |
+| 8dfde8ee | `--store` without `--db-config` exited 1 with no reason; now rejected up front with `--store requires --db-config <FILE>`. |
+| a20167b2 | Protocol table coloured an offered SSLv2/SSLv3/TLS 1.0/1.1 green and a refused one red. |
+| 95f412f8 | `--scan-all-ips` ignored `--allow-private`/`--allow-cidr` (refused `localhost` while telling the user to pass the flag already passed). |
+| afadf94f | `--ct-json` interleaved the human statistics block into the JSON-lines stdout; statistics now go to stderr in JSON mode. |
+| 360a4475 | `--compliance <unknown id>` exited 1 with no reason; now lists the supported IDs. |
+
+## Matrix: target selection and input
+
+| Flag | Invocation | Target | Observed | Reference / check | Verdict |
+|---|---|---|---|---|---|
+| `[URI]` | `cipherrun 127.0.0.1:19443 --allow-private -p` | modern | TLS 1.2/1.3 Y, others X | `sslscan` | verified |
+| `-f, --file` | `-f targets.txt --allow-private -S` | modern, expired, selfsigned | all three scanned | target list | verified; missing file now explained (94d0943b) |
+| `--mx` | `--mx gmail.com -p --connect-timeout 5` | gmail.com MX | 5 MX hosts resolved and scanned, 5 successful | DNS MX lookup | verified |
+| `--cidr` | `--cidr 127.0.0.1/32 --port 19443 --allow-private -p` | modern | 127.0.0.1 scanned |  | verified |
+| `--asn` | not run |  | expanding a real AS scans third-party hosts |  | not verified here: no AS whose hosts we may scan; RIPEstat expansion is covered by unit tests only |
+| `--port` | `127.0.0.1 --port 19443 --tls12` | modern | TLS 1.2 Y on 19443 | server port | verified |
+| `--ip` | `localhost:19443 --ip 127.0.0.1 --tls12` | modern | scanned via 127.0.0.1; `--ip 999.1.1.1` -> `Invalid IP override` |  | verified |
+| `-4` / `-6` | `localhost:19448 -4` / `-6` | https-logger | logger saw peers only 127.0.0.1 / only ::1; `-4 -6` -> clear error | lab peer log | verified |
+| `--allow-private` | `127.0.0.1:19443 --tls12` with and without | modern | refused without (`use --allow-private or an explicit --allow-cidr`), scans with |  | verified |
+| `--allow-cidr` | `--allow-cidr 127.0.0.0/8` / `10.0.0.0/8` | modern | allowed / refused with SSRF message |  | verified |
+| `--test-all-ips` | `localhost:19448 --test-all-ips --tls12` | https-logger | 6 connections to each of 127.0.0.1 and ::1 | lab peer log | verified |
+| `--first-ip-only` | `localhost:19448 --first-ip-only --tls12` | https-logger | 6 connections to ::1, 1 to 127.0.0.1 | lab peer log | verified (note): one reachability connection still reaches the second address |
+| `--scan-all-ips` | `localhost:19443 --scan-all-ips --allow-private --tls12` | modern | both 127.0.0.1 and ::1 listed, anycast NO |  | fixed in 95f412f8 |
+| `--json-multi-ip` | `localhost:19443 -p --test-all-ips --json-multi-ip mip.json` | modern | JSON written; without `--test-all-ips` -> `--json-multi-ip requires --test-all-ips` | `json.load` | verified |
+| `--resolvers` | `github.com --tls12 --resolvers 1.1.1.1` / `192.0.2.1` | github.com | resolves via 1.1.1.1; unreachable resolver -> exit 1 |  | verified (note): the DNS failure is reported only as `error_code="other"` in the log, no human message |
+| `--proxy` | `127.0.0.1:19448 --tls12 --proxy 127.0.0.1:19480` | https-logger | proxy logged 5 `CONNECT 127.0.0.1:19448` tunnels, scan succeeded | proxy log | verified |
+| `--sni-name` | `127.0.0.1:19448 --tls12 --sni-name custom.sni.test` | https-logger | every ClientHello carried SNI `custom.sni.test` | lab SNI log | verified |
+| `--random-sni` | `127.0.0.1:19448 --tls12 --random-sni` | https-logger | random SNI `1tp24e4i9g.9ktyrg7dr62.cc` | lab SNI log | verified |
+| `--reverse-ptr-sni` | `127.0.0.1:19448 --tls12 --reverse-ptr-sni` | https-logger | no SNI sent (PTR of 127.0.0.1 is `localhost`) | lab SNI log | verified (note): only a loopback PTR was available |
+| `-V, --version` | `-V` |  | `CipherRun v0.5.0` | Cargo.toml | verified |
+| `-h, --help` | `--help` and each subcommand `--help` |  | full option list |  | verified |
+
+## Matrix: STARTTLS and application protocols
+
+Each row ran `--tls12` against the mock; verdict requires `TLS 1.2 Y` and the mock's log showing the correct upgrade dialogue.
+
+| Flag | Invocation | Target | Observed | Verdict |
+|---|---|---|---|---|
+| `-t, --starttls` | `-t smtp` | SMTP 19525 | EHLO, STARTTLS, TLS 1.2 Y; `-t gopher` -> `Unsupported STARTTLS protocol specified.` | verified |
+| `--starttls-smtp` | `--starttls-smtp` | SMTP 19525 | TLS 1.2 Y | verified |
+| `--starttls-imap` |  | IMAP 19143 | tagged STARTTLS, TLS 1.2 Y | verified |
+| `--starttls-pop3` |  | POP3 19110 | STLS, TLS 1.2 Y | verified |
+| `--starttls-ftp` |  | FTP 19021 | AUTH TLS, TLS 1.2 Y | verified |
+| `--starttls-ldap` |  | LDAP 19389 | ExtendedRequest 1.3.6.1.4.1.1466.20037, TLS 1.2 Y | verified |
+| `--starttls-xmpp` | `--starttls-xmpp --xmpphost chat.example` | XMPP 19222 | stream header `to='chat.example'`, `jabber:client`, TLS 1.2 Y | verified |
+| `--xmpp-server` | `--xmpp-server --xmpphost s2s.example` | XMPP 19269 | `jabber:server`, `to='s2s.example'` | verified |
+| `--xmpphost` | (both rows above) |  | `to=` attribute matched the flag | verified |
+| `--starttls-psql` |  | PostgreSQL 19432 | SSLRequest `00000008 04d2162f`, TLS 1.2 Y | verified |
+| `--starttls-mysql` |  | MySQL 19306 | 32-byte SSL request after greeting, TLS 1.2 Y | verified |
+| `--starttls-irc` |  | IRC 19667 | `CAP LS`, `STARTTLS` -> 670, TLS 1.2 Y | verified |
+| `--nntp` |  | NNTP 19119 | STARTTLS -> 382, TLS 1.2 Y | verified |
+| `--sieve` |  | ManageSieve 19419 | STARTTLS -> OK, TLS 1.2 Y | verified |
+| `--lmtp` |  | LMTP 19524 | LHLO, STARTTLS, TLS 1.2 Y | verified |
+| `--rdp` | `--rdp` | RDP 19339 | X.224 CR with RDP_NEG_REQ, TLS 1.2 Y | verified (mock X.224 responder, not a Windows RDP server) |
+| `--starttls-only` | `-t smtp --starttls-only` | SMTP 19525 | `{"protocol":"SMTP","port":19525,"starttls_supported":true,"error":null}` | verified |
+| `--starttls-injection` | `-t smtp --starttls-injection` | SMTP 19525 | StarttlsInjection not vulnerable (mock discards pipelined plaintext) | verified |
+| conflicting STARTTLS flags | `--starttls-smtp --starttls-imap` |  | `Cannot combine multiple STARTTLS protocol options.` | verified |
+
+## Matrix: protocol and cipher selection
+
+| Flag | Invocation | Target | Observed | Reference | Verdict |
+|---|---|---|---|---|---|
+| `-p, --protocols` | `-p` | legacy | SSLv2, SSLv3, TLS 1.0, 1.1, 1.2 Y; TLS 1.3 X | `sslscan`: identical | verified |
+| `--ssl2` | `--ssl2` | legacy | only SSLv2 row, Y | sslscan | verified |
+| `--ssl3` | `--ssl3` | legacy | only SSLv3, Y | sslscan | verified |
+| `--tls10` | `--tls10` | legacy | only TLS 1.0, Y | sslscan | verified |
+| `--tls11` | `--tls11` | legacy | only TLS 1.1, Y | sslscan | verified |
+| `--tls12` | `--tls12` | legacy | only TLS 1.2, Y | sslscan | verified |
+| `--tls13` | `--tls13` | legacy / modern | X / Y | sslscan | verified |
+| `--tlsall` | `--tlsall` | legacy | TLS rows only, no SSLv2/SSLv3 |  | verified |
+| `-e, --each-cipher` | `--tls12 -e` | legacy | per-cipher list incl. `DES-CBC3-SHA`, `EXP-*`, `RC4-MD5` | openssl 1.0.2 cipher list | verified |
+| `-E, --cipher-per-proto` | `-E` | legacy | per-protocol strength distribution (SSLv3: 44 ciphers, 4 NULL, 7 EXPORT) |  | verified (note): summary only, no suite names |
+| `-s, --std` | `-s` | legacy | NULL/EXPORT categories reported |  | verified |
+| `-F, --fs` | `-F` | legacy | forward-secrecy section |  | verified |
+| `-S, --server-defaults` | `-S` | modern | per-protocol server preference section (`Client chooses cipher order`) | `s_server` default (no server preference) | verified (note): unlike testssl.sh `-S` it shows no certificate block |
+| `-P, --server-preference` | `-P` | modern | `Client chooses cipher order` | `s_server` without `-serverpref` | verified |
+| `--show-sigs` | `--show-sigs` | modern | RSA-PSS / PKCS#1 signature algorithms |  | verified |
+| `--show-groups` | `--show-groups` | modern | X25519 etc. | `openssl s_client -groups` | verified |
+| `--no-groups` | `-S --no-groups` | modern | ran, no group enumeration |  | verified |
+| `--show-client-cas` | `--show-client-cas --mtls cli-combined.pem` | mtls | `H Test CA` listed | `-CAfile ca.pem` on server | verified |
+| `--show-certificates` | `-S --show-certificates` | modern | full chain shown |  | verified |
+| `--pq-readiness` | `--pq-readiness` | modern | quantum-readiness section |  | verified |
+| `--show-ciphers` | `--show-ciphers` |  | >100 suites listed, exit 0 |  | verified |
+| `--local` | `--local` |  | local OpenSSL ciphers listed |  | verified |
+| `--no-ciphersuites` | `--no-ciphersuites` | modern | protocols reported, no cipher phase |  | verified |
+| `--no-cipher-details` | `-E --no-cipher-details` | legacy | ran, EC/DH details suppressed |  | verified |
+| `--iana-names` | `--tls12 -e --iana-names` | legacy | `TLS_RSA_WITH_3DES_EDE_CBC_SHA` instead of `DES-CBC3-SHA` | IANA registry | verified (note): no effect with `-E`, which prints no names |
+| `--show-cipher-ids` | `--tls12 -e --show-cipher-ids` | legacy | `DES-CBC3-SHA (0x000a)` | IANA 0x000A | verified |
+| `--show-times` | `-p --show-times` | modern | handshake times in ms |  | verified |
+| `-c, --client-simulation` | `-c` | modern | browser simulations listed |  | verified |
+| `--headers` | `--headers` | https-logger | HSTS, X-Frame-Options, nosniff reported | server's response headers | verified |
+| `--ocsp` | `--ocsp -S` | github.com | OCSP stapling status shown |  | verified |
+| `--quic` | `google.com:443 --quic` | google.com | `QUIC ? Inconclusive` | raw UDP probe (Python): version negotiation reply | not verified: QUIC reported Inconclusive on google.com:443 although a raw QUIC version-negotiation datagram from the same host got a reply; on cloudflare.com every protocol was Inconclusive in that run (possible rate limiting). Left open |
+| `--ech` | `crypto.cloudflare.com:443 --ech` | crypto.cloudflare.com | no ECH result shown |  | not verified: no ECH section appeared in text or JSON output for cloudflare.com/crypto.cloudflare.com in this run (same Inconclusive run as above). Left open |
+| `-9, --full` | `-9 --json` | legacy | 25 vulnerability results, all sections |  | verified |
+| `-a, --all` | default / `--all=false` | modern | default runs baseline; `--all=false` alone -> `Scan request must enable at least one effective scan phase.` |  | verified |
+| `--fast` | `--fast --json` | legacy | protocols+ciphers+cert, no vulnerability phase, faster than `-9` (102 s vs 130 s) |  | verified |
+| `--profile` | `safe` / `standard` / `aggressive` | modern | safe: protocols+cert only; standard: +ciphers/fingerprints/rating; aggressive: +25 vulnerability checks; `nope` -> possible values |  | verified; error text fixed in e9654126/94d0943b |
+| `--pre-handshake` | `--pre-handshake --tls10` | legacy | TLS 1.0 Y | sslscan | verified |
+| `--probe-status` | `--probe-status -p` | modern | `Probe Status: ✓ 127.0.0.1:19443 (connected in 0ms)` |  | verified |
+
+## Matrix: vulnerability checks (legacy server unless noted)
+
+Each flag was run alone with `--json`; the verdict column compares with the server's known configuration (OpenSSL 1.0.2k, SSLv2/v3, EXPORT, RC4, 3DES, zlib, DH 1024, TLS_FALLBACK_SCSV supported, secure renegotiation).
+
+| Flag | Result | Expected / reference | Verdict |
+|---|---|---|---|
+| `-U, --vulnerable` | 25 checks |  | verified |
+| `-H, --heartbleed` | not vulnerable | 1.0.2k is patched | verified |
+| `-I, --ccs` | not vulnerable | patched | verified |
+| `-T, --ticketbleed` | not vulnerable | not F5 | verified |
+| `--robot` | not vulnerable |  | verified |
+| `-R, --renegotiation` | not vulnerable | secure renegotiation | verified |
+| `-C, --crime` | VULNERABLE (TLS compression) | `openssl102 s_client`: `Compression: 1 (zlib compression)` | verified |
+| `-B, --breach` | not observed: compression on but no dynamic content | https-logger (gzip on request, static body); request carried `Accept-Encoding: gzip, deflate` | verified (note): the BREACH probe sends its own `User-Agent: Mozilla/5.0` and ignores `--user-agent`/`--basicauth` |
+| `-O, --poodle` | POODLE VULNERABLE (SSLv3 CBC); Zombie/Golden/Sleeping not; OpenSSL 0-length inconclusive | SSLv3 offered | verified |
+| `-Z, --tls-fallback` | not vulnerable | SCSV supported by 1.0.2k | verified |
+| `-W, --sweet32` | VULNERABLE | 3DES offered | verified |
+| `-A, --beast` | VULNERABLE | CBC in TLS 1.0 | verified |
+| `-L, --lucky13` | reported vulnerable, severity Low, text says timing cannot be confirmed remotely | CBC suites offered | verified (note): CBC-class finding, not a timing confirmation |
+| `--freak` | VULNERABLE | EXPORT RSA offered | verified |
+| `-J, --logjam` | VULNERABLE | EXPORT DHE offered | verified |
+| `-D, --drown` | VULNERABLE | SSLv2 offered | verified |
+| `--early-data` | not vulnerable | no TLS 1.3 | verified |
+| `--grease` | tolerant |  | verified |
+| `--no-fallback`, `--no-heartbleed`, `--no-renegotiation`, `--no-compression` | `-U` with all four: 21 checks instead of 25, the four are absent |  | verified |
+| `--fail-on` | `-p -W --fail-on medium` on legacy -> exit 2; `--fail-on high` on modern -> exit 0; `extreme` -> possible values |  | verified; error text fixed in e9654126 |
+
+## Matrix: certificates, trust and revocation
+
+| Flag | Invocation | Target | Observed | Verdict |
+|---|---|---|---|---|
+| `--no-check-certificate` | `--no-check-certificate --json` vs without | expired | grade A/92 vs T/0; certificate issues still listed | verified |
+| `--add-ca` | `--add-ca ca.pem --json` / `-S --add-ca ca.pem` | modern | baseline scan: grade T without, A with `--add-ca ca.pem` (the private CA becomes a trust anchor); with `-S` alone it is rejected because no certificate phase runs | verified (note): accepted only with a certificate phase, otherwise `--add-ca requires a scan that runs certificate analysis.` |
+| `--phone-out` | `--phone-out -S --json` | github.com | OCSP/CRL revocation fetched, not revoked | verified |
+| `--hardfail` | `--phone-out --hardfail -S` | github.com | succeeds; `--hardfail` alone -> `Cannot use --hardfail without --phone-out.` | verified |
+| `--disable-rating` | `--disable-rating --json` | modern | no rating object in JSON | verified |
+| `--mtls` | `--tls12 --mtls cli-combined.pem` | mtls | TLS 1.2 Y (handshake requires the client cert) | verified |
+| `--certs` + `--pk` | `--certs cli.pem --pk cli.key` | mtls | TLS 1.2 Y | verified |
+| `--pkpass` | `--pk cli-enc.key --pkpass s3cret` / `wrong` | mtls | Y / `mTLS configuration error: Failed to decrypt private key` | verified; message fixed in 94d0943b |
+
+## Matrix: HTTP request options (https-logger)
+
+| Flag | Observed in server log | Verdict |
+|---|---|---|
+| `--user-agent HTestUA/1.0` | `user-agent: HTestUA/1.0` | verified |
+| `--reqheader` (twice) | `x-htest: one`, `x-htest2: two` | verified |
+| `--basicauth hu:hp` | `authorization: Basic aHU6aHA=` | verified |
+| `--assume-http` | HTTP request sent with `--tls12` only | verified |
+| `--sneaky` | `user-agent: Mozilla/5.0 (X11; Linux x86_64; rv:94.0) ...` | verified |
+
+## Matrix: pacing, timeouts and retries
+
+Connection timestamps from the https-logger, `-e --tls12` (363 probe connections):
+
+| Flag | Observed | Verdict |
+|---|---|---|
+| (baseline) | 0.07 s |  |
+| `--sleep 100` | 3.8 s (10 concurrent workers x 100 ms) | verified |
+| `--delay 200ms` | 7.4 s; `--delay abc` -> `Invalid --delay value` | verified |
+| `--ids-friendly` | 36.2 s | verified |
+| `--max-concurrent-ciphers 1` | 0.22 s; `0` -> `must be greater than 0` | verified |
+| `--parallel`, `--max-parallel` | `-f targets.txt --parallel --max-parallel 2 -p`: 3 targets scanned; `--max-parallel 50` -> `must not exceed 20` | verified |
+| `--socket-timeout 3` | normal scan succeeds | verified |
+| `--connect-timeout` | `192.0.2.1:443 --connect-timeout 2` refused as reserved before connecting; with `--resolvers 192.0.2.1` the lookup gave up after ~5 s | verified (note): no routable black-hole target was available to time the TCP connect itself |
+| `--max-retries`, `--retry-backoff`, `--max-backoff`, `--no-retry` | against a closed port all return at once | verified (note): refused connections are permanent by design and not retried; no transient-failure target was available to time the backoff |
+
+## Matrix: fingerprints and hello export (modern)
+
+| Flag | Observed | Verdict |
+|---|---|---|
+| `--ja3` | JA3 hash printed; `--ja3=false` (with the others false) removes it | verified |
+| `--ja3s` | `JA3S Hash: f4febc55ea12b31ae17cfb7e614afda8` | verified |
+| `--jarm` | JARM printed | verified |
+| `--client-hello` | `client_hello` in JSON | verified |
+| `--server-hello` | `server_hello` in JSON | verified |
+| `--export-hello hex/base64/hexdump/binary` | `127.0.0.1_19443.{client,server}_hello.{hex,b64,hexdump.txt,bin}` written; binary ServerHello starts `03 03` (TLS 1.2 legacy_version); `foo` -> clear error | verified |
+| `--ja3-db`, `--ja3s-db`, `--jarm-db` | repo's `data/*_signatures.json` loaded; missing file -> `Invalid JA3 database: ... No such file` | verified |
+
+## Matrix: output
+
+| Flag | Observed | Check | Verdict |
+|---|---|---|---|
+| `--json` | single-line JSON | `json.load` | verified |
+| `--json-pretty` | multi-line JSON | `json.load` | verified |
+| `--csv` | CSV written | header row | verified |
+| `--append` | second scan appended to the same CSV; with `--overwrite` -> `Cannot combine --append with --overwrite` |  | verified |
+| `--overwrite` | existing file replaced; without it -> `Refusing to overwrite existing file ...` |  | verified |
+| `--html` | `<html` document |  | verified |
+| `--xml` | well-formed XML | `xml.dom.minidom` | verified |
+| `--sarif` | `version: 2.1.0` |  | verified |
+| `--junit` | well-formed `<testsuite>` |  | verified |
+| `-o, --output-all` | `all.{json,csv,html,xml,sarif,junit.xml}` |  | verified |
+| `--outprefix` | `pfx_a2.json`; a path prefix -> `--outprefix must be a filename prefix, not a path` |  | verified |
+| `--baseline` | same target: `No scan drift detected`; different target -> `Cannot compare different targets` |  | verified |
+| `-q, --quiet` | no banner; with `--compliance-format json` stdout is pure JSON |  | verified |
+| `--wide` | wider dividers |  | verified |
+| `-v, --verbose` | `-vvv`: 44 stderr lines vs 31 |  | verified |
+| `--color` | `--color 3` with `CLICOLOR_FORCE=1`: ANSI codes; `--color 0`: none |  | verified; protocol colours fixed in a20167b2 |
+| `--no-colour`, `--no-color` | no ANSI codes even with `--color 3` |  | verified |
+| `--colorblind` | section headers blue instead of cyan |  | verified (note): status colours stay red/green |
+| `--logfile` | daily file under `.cr.log.d/` with the run's events | README logging section | verified |
+| `--warnings off/batch` | accepted; `bogus` -> clear error |  | verified |
+| `--hints` | `Hint: Disable 3DES ...` under SWEET32 |  | verified |
+| `--dns` | `-f targets.txt --dns`: mass-scan summary |  | verified (note): prints the mass-scan summary rather than a bare list of names |
+| `--response-only` | `--dns --response-only` |  | verified (note): same output as `--dns` here |
+| `-x, --expired` | `-f targets.txt -x`: only 127.0.0.1:19446 (expired) |  | verified |
+| `--self-signed` | `--self-signed`: 19443, 19446, 19447 listed |  | verified (note): also matches CA-signed leaves whose chain ends in an untrusted self-signed root (19443, 19446), because the validator reports such chains as `SelfSigned`. Left open |
+| `-m, --mismatched` | `-m`: only 19446 (`wrong.example` cert) |  | verified |
+| `-r, --revoked` | `-r`: no target listed (none revoked) |  | verified |
+| `-u, --untrusted` | `-u`: all three listed (private CA, expired, self-signed are all untrusted) |  | verified |
+
+## Matrix: compliance and policy (legacy)
+
+| Flag | Observed | Verdict |
+|---|---|---|
+| `--list-compliance` | 9 frameworks with rule-pack hashes | verified |
+| `--compliance pci-dss-v4` | failures listed, exit 3 | verified; unknown ID fixed in 360a4475 |
+| `--compliance-format json/csv/html` | JSON (pure with `-q`), CSV, HTML | verified (note): without `-q` the scan progress lines precede the report on stdout |
+| `--severity critical` | filtered report | verified |
+| `--policy` | `examples/policies/base-security.yaml` evaluated, violations listed | verified; missing file explained (94d0943b) |
+| `--enforce` / `--fail-on-policy` | exit 3 on violations (exit 0 without) | verified |
+| `--policy-format json/csv` | JSON/CSV report after the progress lines | verified (note): as for compliance |
+
+## Matrix: database (SQLite)
+
+| Flag | Observed | Verdict |
+|---|---|---|
+| `--db-config-example` | example TOML written | verified |
+| `--db-init` | database created, migrations run | verified |
+| `--db-config` + `--store` | three scans stored | verified; `--store` alone fixed in 8dfde8ee |
+| `--history` | both stored scans of 127.0.0.1:19443 | verified |
+| `--history-limit 1` | one row | verified |
+| `--compare 1:3` | side-by-side comparison | verified |
+| `--changes` | change report (23 cipher changes between a `-p` and an `-e` scan) | verified (note): scans with different phase sets are compared as if ciphers changed |
+| `--trends` | trend report | verified |
+| `--dashboard` | dashboard JSON | verified |
+| `--cleanup-days 1` | `Deleted 0 old scan(s)` | verified |
+
+## Matrix: monitoring and alerts
+
+| Flag | Observed | Verdict |
+|---|---|---|
+| `--test-alert --monitor-config` | webhook received a well-formed test alert | verified |
+| `--monitor` | daemon starts, schedules, stops on SIGTERM; with no config and no domains it runs idle (logs `domains=0`) | verified (note) |
+| `--monitor-config` | channels and interval loaded | verified |
+| `--monitor-domain 127.0.0.1:19446 --allow-private` | target rejected by SSRF validation; webhook got a ScanFailure alert | verified (note): the daemon ignores `--allow-private`, so private hosts cannot be monitored |
+| `--monitor-domains` | both file entries scheduled (same SSRF note) | verified (note) |
+
+## Matrix: REST API and worker
+
+| Flag | Observed | Verdict |
+|---|---|---|
+| `--api-config-example` | TOML plus a bootstrap API key file | verified |
+| `--serve --api-config` | `/api/v1/health` 200, unauthenticated `/api/v1/stats` 401, authenticated scan of github.com completed | verified |
+| `--api-host`, `--api-port` | listening on `127.0.0.1:19801` | verified |
+| `--api-max-concurrent 2` | `scan_executor.started concurrency=2` | verified |
+| `--api-swagger` | WARN `api.swagger.unavailable reason=feature_disabled`; docs 404 | verified (note): the release build lacks the `swagger` feature, as documented |
+| `--worker` | requires `--api-config`; with a database-backed config it connects, runs migrations, drains on SIGTERM | verified |
+
+## Matrix: Certificate Transparency (public logs, ~30 s runs)
+
+| Flag | Observed | Verdict |
+|---|---|---|
+| `--ct-logs` | certificates streamed with periodic statistics | verified |
+| `--ct-json` | one JSON entry per line | fixed in afadf94f (4473 lines, all JSON; statistics on stderr) |
+| `--ct-silent` | entries only, no statistics block | verified |
+| `--ct-beginning` | entries start at index 0 | verified |
+| `--ct-batch-size` | 3/5 accepted; 5000 -> `must be between 1 and 1000` | verified |
+| `--ct-poll-interval` | 5 s accepted | verified |
+| `--ct-index` | `garbage` rejected with exit 1 | verified (note): reported only as `error_code="other"`; a valid `source=index` start was not exercised |
+| `--ct-monitor-config` | missing file now explained | verified (error path only) |
+
+## Matrix: OpenSSL integration
+
+| Flag | Observed | Verdict |
+|---|---|---|
+| `--openssl`, `--openssl-timeout`, `--ssl-native` | `--openssl .../openssl@3.5/bin/openssl --openssl-timeout 5 --ssl-native -p` -> `--ssl-native requires a scan that runs certificate analysis or --local.` | verified (note): `--ssl-native` needs a certificate phase or `--local`, and says so; `--openssl /nonexistent` gives the same validation error first |
+| `--bugs` | `--bugs -p` on legacy: TLS 1.0 Y, results unchanged | verified |
+
+## Matrix: subcommands
+
+| Command / option | Observed | Verdict |
+|---|---|---|
+| `diff <PREVIOUS> <CURRENT>` | `diff a.json b.json` (two scans of modern): drift report | verified |
+| `diff --json` | `diff --json` of scans of different targets -> `Cannot compare different targets` | verified |
+| `schema` | JSON schema on stdout | verified |
+| `schema -o` | schema file written, valid JSON | verified |
+| `remediate --format nginx/apache/haproxy/envoy/caddy` | nginx output contains `ssl_protocols`; apache, haproxy, envoy, caddy all non-empty | verified |
+| `remediate -o`, `--overwrite` | `-o ap.conf` written; second run without `--overwrite` refused; with `--overwrite` replaced | verified |
+| `pqc --ssh` | `curve25519-sha256`, `diffie-hellman-group14-sha1` flagged, exit 1 on findings | verified |
+| `pqc --vpn` | WireGuard detected, X25519 flagged | verified |
+| `pqc --code` | Java `KeyPairGenerator.getInstance("RSA")` flagged | verified (note): Python `cryptography` RSA calls are not in the pattern set |
+| `pqc` with no option | `No paths specified ...`, exit 0 | verified |
+
+## Open observations (not fixed here)
+
+- DNS resolution failures and malformed targets (`"bad host:443"`) exit 1 with only `error_code` in the log.
+- `--monitor` ignores `--allow-private`.
+- The BREACH probe does not use `--user-agent`/`--basicauth`/`--reqheader`.
+- `--colorblind` only changes header colours.
+- `--quic` and `--ech` could not be confirmed (see their rows).
+- `--self-signed` matches CA-signed leaves whose chain root is an untrusted self-signed CA.
+- Certificate filters (`-x`, `-m`, ...) are silently ignored on a single-target scan.
+- `utils::anycast::tests::resolver_logs_each_family_failure_and_continues` fails intermittently (seen 1 run in 3) and passes alone.

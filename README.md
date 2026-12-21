@@ -549,6 +549,9 @@ make lab-validate
 `make lab-validate` starts isolated weak and modern TLS fixtures, records CipherRun,
 sslscan, SSLyze, testssl.sh, TLS-Scanner, and OpenSSL results, and fails when the expected TLS 1.2/1.3
 negotiation boundary changes. See the public [validation coverage matrix](docs/validation-coverage.md).
+Every CLI flag and subcommand option has a recorded invocation, target, observed result and
+verdict in the [CLI option verification matrix](docs/option-verification.md), including the
+flags that could not be verified on the test host and why.
 
 ---
 
