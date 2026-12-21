@@ -244,8 +244,11 @@ pub fn parse_policy(body: &str) -> (MtaStsPolicy, Vec<String>) {
             "version" => policy.version = Some(value),
             "mode" => policy.mode = Some(value),
             "mx" => policy.mx.push(value),
+            // ABNF `1*10DIGIT`: no sign, no spaces.
             "max_age" => match value.parse::<u64>() {
-                Ok(age) if age <= MAX_MAX_AGE => policy.max_age = Some(age),
+                Ok(age) if age <= MAX_MAX_AGE && value.bytes().all(|b| b.is_ascii_digit()) => {
+                    policy.max_age = Some(age)
+                }
                 _ => errors.push(format!("invalid_max_age: {value}")),
             },
             _ => {}

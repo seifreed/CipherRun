@@ -107,6 +107,11 @@ fn policy_parsing_vectors() {
             "missing_mx"
         ]
     );
+    // RFC 8461 §3.2: max_age is 1*10DIGIT, so a sign is not a valid value.
+    let (p, errors) = parse_policy("version: STSv1\nmode: none\nmax_age: +86400\n");
+    assert_eq!(p.max_age, None);
+    assert_eq!(errors, ["invalid_max_age: +86400"]);
+
     let (_, errors) = parse_policy("version: STSv2\nmode: strict\n");
     assert_eq!(
         errors,
