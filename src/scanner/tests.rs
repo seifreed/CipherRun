@@ -954,6 +954,7 @@ fn multi_ip_result_keeps_advanced_http_and_fingerprints_from_the_weakest_pqc_bac
                 dnssec: None,
                 chain_size_projection: None,
                 client_hello_tolerance: None,
+                negotiated_group: None,
             }),
             ..Default::default()
         }),

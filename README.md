@@ -143,6 +143,28 @@ address. A failure can come from the server or from any middlebox on the path
 from the scanning host; the probes stop at the ServerHello and do not finish
 the handshake.
 
+The same section also reports the group the server negotiates with a modern
+client (`pqc_readiness.negotiated_group` in JSON). Key exchange group
+enumeration offers one group per handshake, so it shows which groups the server
+accepts, not which one a real client ends up with. This probe sends one TLS 1.3
+ClientHello offering OpenSSL 3.5's built-in default groups in OpenSSL's order
+(`TLS_DEFAULT_GROUP_LIST` in `ssl/t1_lib.c`: X25519MLKEM768, x25519,
+secp256r1, x448, secp384r1, secp521r1, ffdhe2048, ffdhe3072, with
+X25519MLKEM768 and x25519 key shares), which is what Postfix, Exim, curl and
+other clients linked against OpenSSL 3.5+ send unless they configure their own
+groups, and reports the group in the ServerHello key_share, or the group a
+HelloRetryRequest asks for (shown as "after HelloRetryRequest"). The profile is
+`openssl-3.5-default`. Only the groups and key shares follow OpenSSL; the cipher
+suites and other extensions are CipherRun's. A TLS 1.2 ServerHello carries no
+key_share, so the group is reported unknown (it is in the ServerKeyExchange,
+which the probe does not read). When the server accepts a post-quantum group
+but picks a classical one for this client, a recommendation says its group
+preference overrides the client's; the score does not change. The probe honours
+`--sni-name`, STARTTLS, `--proxy` and the connect/socket timeouts, and stops
+at the ServerHello. Each per-address scan probes its own address; the
+aggregated multi-IP result shows the negotiation of the address with the
+weakest PQC assessment.
+
 The same section also reports the DNSSEC posture of the scanned hostname's zone
 (`pqc_readiness.dnssec` in JSON). CipherRun walks up from the hostname with SOA
 queries to the zone apex, reads DS (from the parent) and DNSKEY through the
@@ -784,14 +806,21 @@ With `--pq-readiness`, `--show-groups` or `--full`, `--mx` adds a "Mail
 Transport PQC" table: per MX host (in priority order) whether a hybrid
 post-quantum key exchange group (X25519MLKEM768, SecP256r1MLKEM768,
 SecP384r1MLKEM1024) is accepted over SMTP STARTTLS, the accepted PQ groups,
-and whether TLS 1.3 is accepted. The `--json` MX report always carries the
-same data as `pqc_summary` (`status`, `hybrid_kex`, `pq_groups`, `tls13`,
-`tls_versions`, `pqc_level`, `pqc_score`); unknowns are `null`. A host that
+whether TLS 1.3 is accepted, and the group the server negotiates with a
+sending MTA. The `--json` MX report always carries the same data as
+`pqc_summary` (`status`, `hybrid_kex`, `pq_groups`, `negotiated_group`,
+`negotiated_pq`, `client_profile`, `tls13`, `tls_versions`, `pqc_level`,
+`pqc_score`); unknowns are `null`. A host that
 refuses or times out the TCP connection is reported `unreachable`, and when no
 MX host completes a handshake the table says so, because outbound port 25 is
 blocked on many ISP and cloud networks: such a run says nothing about the
-mail servers. Groups are probed one at a time, so the table lists what each
-server accepts, not which group a given sending MTA ends up negotiating. Mail
+mail servers. The accepted PQ groups are probed one at a time, so they list
+what each server accepts. The `Negotiated` column comes from one extra
+STARTTLS handshake per MX that offers OpenSSL 3.5's default groups in order
+(the `openssl-3.5-default` profile described under PQC readiness): the group a
+Postfix or Exim built against OpenSSL 3.5+ with default groups would get.
+Sending MTAs with other TLS libraries, older OpenSSL builds without ML-KEM or
+their own group settings offer other groups and can negotiate differently. Mail
 transport checks only run with `--mx`; a plain domain scan never connects to
 port 25. The aggregated `--mx` result keeps the groups and PQC readiness of
 the weakest MX host; JSON and XML exports render them, CSV and HTML do not.

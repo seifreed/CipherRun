@@ -1016,6 +1016,7 @@ mod tests {
                         }],
                         details: "accepted".to_string(),
                     }),
+                    negotiated_group: None,
                 }),
                 ..Default::default()
             }),

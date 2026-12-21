@@ -94,6 +94,9 @@ pub enum HelloProbeKind {
     LargeSingleRecord,
     /// The large handshake message split across two TLS records.
     LargeFragmented,
+    /// A client profile's groups and key shares in its preference order, to
+    /// see which group the server negotiates (not a tolerance probe).
+    GroupPreference,
 }
 
 impl HelloProbeKind {
@@ -102,6 +105,7 @@ impl HelloProbeKind {
             Self::Baseline => "baseline (classical, one record)",
             Self::LargeSingleRecord => "large PQ hello (one record)",
             Self::LargeFragmented => "large PQ hello (two records)",
+            Self::GroupPreference => "client group preference (one record)",
         }
     }
 }
@@ -256,6 +260,16 @@ impl PqClientHelloTester {
             .iter()
             .filter(|g| !share_groups.contains(g));
         let groups: Vec<u16> = share_groups.iter().chain(classical).copied().collect();
+        self.builder_with_groups(shares, &groups)
+    }
+
+    /// ClientHello offering `groups` (supported_groups, in preference order)
+    /// with key shares `shares`.
+    fn builder_with_groups(
+        &self,
+        shares: &[(u16, Vec<u8>)],
+        groups: &[u16],
+    ) -> crate::Result<ClientHelloBuilder> {
         let mut builder = ClientHelloBuilder::new(Protocol::TLS13);
         // TLS 1.2 suites too, so a TLS 1.2-only server still answers and its
         // size tolerance is measured rather than reported as a baseline failure.
@@ -266,7 +280,7 @@ impl PqClientHelloTester {
         ) {
             builder.add_sni(&host)?;
         }
-        builder.add_supported_groups(&groups)?;
+        builder.add_supported_groups(groups)?;
         builder.add_ec_point_formats();
         builder.add_signature_algorithms(TLS13_SIGNATURE_ALGORITHMS)?;
         builder.add_supported_versions(&[VERSION_TLS_1_3, VERSION_TLS_1_2])?;
@@ -277,8 +291,30 @@ impl PqClientHelloTester {
         Ok(builder)
     }
 
+    /// Send one ClientHello offering `groups` in preference order with key
+    /// shares `shares`; the result's `selected_group` is the group the server
+    /// chose (ServerHello key_share, or the group a HelloRetryRequest asks for).
+    pub async fn probe_group_preference(
+        &self,
+        groups: &[u16],
+        shares: &[(u16, Vec<u8>)],
+    ) -> HelloProbeResult {
+        let wire = self
+            .builder_with_groups(shares, groups)
+            .and_then(|builder| builder.build());
+        self.probe_wire(HelloProbeKind::GroupPreference, wire).await
+    }
+
     async fn probe(&self, kind: HelloProbeKind) -> HelloProbeResult {
-        let result = match self.records(kind) {
+        self.probe_wire(kind, self.records(kind)).await
+    }
+
+    async fn probe_wire(
+        &self,
+        kind: HelloProbeKind,
+        wire: crate::Result<Vec<u8>>,
+    ) -> HelloProbeResult {
+        let result = match wire {
             Ok(wire) => self.send(kind, wire).await,
             Err(error) => HelloProbeResult::not_sent(kind, error.to_string()),
         };

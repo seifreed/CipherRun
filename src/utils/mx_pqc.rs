@@ -51,8 +51,21 @@ pub struct MxPqcSummary {
     /// A hybrid post-quantum group (classical + ML-KEM) is accepted; `None`
     /// when key exchange groups were not measured.
     pub hybrid_kex: Option<bool>,
-    /// Accepted post-quantum groups (hybrid and pure ML-KEM), in probe order.
+    /// Accepted post-quantum groups (hybrid and pure ML-KEM), each probed
+    /// alone, in probe order.
     pub pq_groups: Vec<String>,
+    /// Group the server negotiates when a sending MTA offers the
+    /// [`Self::client_profile`] groups in preference order (`None` when not
+    /// probed or no TLS 1.3 key share came back).
+    pub negotiated_group: Option<String>,
+    /// The negotiated group is post-quantum.
+    pub negotiated_pq: Option<bool>,
+    /// Client profile emulated for `negotiated_group`, e.g. `openssl-3.5-default`.
+    pub client_profile: Option<String>,
+    /// Terminal text for the negotiation, e.g. `X25519MLKEM768`,
+    /// `secp384r1 (P-384) (after HelloRetryRequest)` or `no TLS 1.3 key share`.
+    #[serde(skip)]
+    pub negotiated_label: Option<String>,
     /// TLS 1.3 is accepted; `None` when it was not conclusively tested.
     pub tls13: Option<bool>,
     /// Accepted TLS versions.
@@ -89,6 +102,10 @@ fn summarize_mx(record: &MxRecord, result: &Result<ScanResults>) -> MxPqcSummary
         status: MailTransportStatus::Error,
         hybrid_kex: None,
         pq_groups: Vec::new(),
+        negotiated_group: None,
+        negotiated_pq: None,
+        client_profile: None,
+        negotiated_label: None,
         tls13: None,
         tls_versions: Vec::new(),
         pqc_level: None,
@@ -127,6 +144,12 @@ fn summarize_mx(record: &MxRecord, result: &Result<ScanResults>) -> MxPqcSummary
     if let Some(pqc) = advanced.and_then(|a| a.pqc_readiness.as_ref()) {
         summary.pqc_level = Some(pqc.level.label().to_string());
         summary.pqc_score = Some(pqc.score);
+        if let Some(negotiation) = &pqc.negotiated_group {
+            summary.negotiated_group = negotiation.negotiated_group.clone();
+            summary.negotiated_label = Some(negotiation.label());
+            summary.negotiated_pq = negotiation.post_quantum;
+            summary.client_profile = Some(negotiation.client_profile.clone());
+        }
     }
 
     summary.status = if summary.tls_versions.is_empty() && groups.is_none() {
@@ -172,7 +195,18 @@ fn yes_no(value: Option<bool>) -> colored::ColoredString {
     }
 }
 
-/// Terminal table: host, priority, hybrid PQ key exchange, PQ groups, TLS 1.3.
+/// Negotiated group, green when post-quantum and red when classical.
+fn negotiated(s: &MxPqcSummary) -> colored::ColoredString {
+    let label = s.negotiated_label.as_deref().unwrap_or("?");
+    match s.negotiated_pq {
+        Some(true) => label.green(),
+        Some(false) => label.red(),
+        None => label.yellow(),
+    }
+}
+
+/// Terminal table: host, priority, hybrid PQ key exchange, TLS 1.3, the
+/// group negotiated with a modern MTA's offer, and the accepted PQ groups.
 pub fn render_mail_transport_pqc(summaries: &[MxPqcSummary]) -> String {
     let mut out = format!(
         "\n{}\n",
@@ -187,9 +221,10 @@ pub fn render_mail_transport_pqc(summaries: &[MxPqcSummary]) -> String {
                 s.pq_groups.join(", ")
             };
             format!(
-                "Hybrid PQ: {:<3} | TLS 1.3: {:<3} | PQ groups: {}",
+                "Hybrid PQ: {:<3} | TLS 1.3: {:<3} | Negotiated: {} | Accepted PQ groups: {}",
                 yes_no(s.hybrid_kex),
                 yes_no(s.tls13),
+                negotiated(s),
                 groups
             )
         } else {
@@ -219,6 +254,9 @@ pub fn render_mail_transport_pqc(summaries: &[MxPqcSummary]) -> String {
             "{hybrid}/{} MX hosts accept a hybrid post-quantum key exchange.\n",
             summaries.len()
         ));
+        if summaries.iter().any(|s| s.client_profile.is_some()) {
+            out.push_str("Negotiated: the group chosen when the sending MTA offers OpenSSL 3.5's default groups (X25519MLKEM768, x25519, P-256, x448, P-384, P-521, ffdhe2048, ffdhe3072). Accepted PQ groups: each group offered alone.\n");
+        }
     }
     out
 }

@@ -1,4 +1,5 @@
 use super::super::ScannerFormatter;
+use crate::pqc::group_negotiation::GroupNegotiationResult;
 use crate::pqc::{MlDsaChainProjection, PqcLevel, PqcReadinessAssessment};
 use colored::Colorize;
 impl<'a> ScannerFormatter<'a> {
@@ -35,6 +36,10 @@ impl<'a> ScannerFormatter<'a> {
 
         if let Some(tolerance) = &assessment.client_hello_tolerance {
             self.display_client_hello_tolerance(tolerance);
+        }
+
+        if let Some(negotiation) = &assessment.negotiated_group {
+            println!("{}", negotiated_group_line(negotiation));
         }
 
         self.display_pqc_recommendations(assessment);
@@ -113,5 +118,58 @@ impl<'a> ScannerFormatter<'a> {
                 println!("    - {}", rec.yellow());
             }
         }
+    }
+}
+
+/// `Negotiated group (<profile>): <group>`, green when post-quantum.
+fn negotiated_group_line(negotiation: &GroupNegotiationResult) -> String {
+    let label = negotiation.label();
+    let label = match negotiation.post_quantum {
+        Some(true) => label.green(),
+        Some(false) => label.red(),
+        None => label.yellow(),
+    };
+    format!(
+        "\n  Negotiated group with {}:\n    {label}",
+        negotiation.client_profile_description
+    )
+}
+
+#[cfg_attr(coverage_nightly, coverage(off))]
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocols::pq_client_hello::HelloProbeOutcome;
+
+    #[test]
+    fn negotiated_group_is_shown_after_the_probes() {
+        colored::control::set_override(false);
+        let negotiation = |group: Option<&str>, post_quantum| GroupNegotiationResult {
+            client_profile: "openssl-3.5-default".to_string(),
+            client_profile_description: "OpenSSL 3.5+ default client groups".to_string(),
+            outcome: HelloProbeOutcome::ServerHello,
+            negotiated_group: group.map(str::to_string),
+            post_quantum,
+            hello_retry: false,
+            detail: None,
+        };
+        let line = negotiated_group_line(&negotiation(Some("X25519MLKEM768"), Some(true)));
+        assert_eq!(
+            line,
+            "\n  Negotiated group with OpenSSL 3.5+ default client groups:\n    X25519MLKEM768"
+        );
+        assert!(
+            negotiated_group_line(&negotiation(Some("x25519"), Some(false))).ends_with("x25519")
+        );
+        assert!(negotiated_group_line(&negotiation(None, None)).ends_with("no TLS 1.3 key share"));
+
+        let mut assessment: PqcReadinessAssessment = serde_json::from_value(serde_json::json!({
+            "score": 80, "level": PqcLevel::Full, "pq_safe_groups": ["X25519MLKEM768"],
+            "quantum_vulnerable_only": false, "hndl_risk": false, "recommendations": [],
+        }))
+        .expect("assessment JSON must deserialize");
+        assessment.negotiated_group = Some(negotiation(Some("X25519MLKEM768"), Some(true)));
+        let args = crate::cli::Args::default();
+        ScannerFormatter::new(&args).display_pqc_readiness_results(&assessment);
     }
 }

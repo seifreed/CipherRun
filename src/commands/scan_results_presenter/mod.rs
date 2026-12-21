@@ -242,6 +242,7 @@ mod tests {
                     dnssec: None,
                     chain_size_projection: None,
                     client_hello_tolerance: None,
+                    negotiated_group: None,
                 }),
                 ..Default::default()
             }),

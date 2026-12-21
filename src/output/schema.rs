@@ -349,6 +349,19 @@ impl CipherRunSchema {
                                         }
                                     }
                                 },
+                                "negotiated_group": {
+                                    "type": ["object", "null"],
+                                    "description": "Group the server selects when one ClientHello offers a modern client's groups in preference order (profile openssl-3.5-default: X25519MLKEM768, x25519, secp256r1, x448, secp384r1, secp521r1, ffdhe2048, ffdhe3072 with X25519MLKEM768 and x25519 key shares), unlike key_exchange_groups which offers each group alone",
+                                    "properties": {
+                                        "client_profile": { "type": "string" },
+                                        "client_profile_description": { "type": "string" },
+                                        "outcome": { "enum": ["server_hello", "hello_retry_request", "alert", "timeout", "connection_reset", "connection_closed", "unexpected_response", "not_sent"] },
+                                        "negotiated_group": { "type": ["string", "null"], "description": "Group from the TLS 1.3 ServerHello key_share or HelloRetryRequest; null for TLS 1.2 or no reply" },
+                                        "post_quantum": { "type": ["boolean", "null"] },
+                                        "hello_retry": { "type": "boolean" },
+                                        "detail": { "type": ["string", "null"] }
+                                    }
+                                },
                                 "chain_size_projection": {
                                     "type": ["object", "null"],
                                     "description": "Projected TLS authentication size if every classical key and signature in the served chain were replaced by ML-DSA (FIPS 204) at the matching NIST category",

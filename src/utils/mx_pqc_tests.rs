@@ -1,5 +1,6 @@
 use super::*;
 use crate::TlsError;
+use crate::pqc::group_negotiation::GroupNegotiationResult;
 use crate::pqc::{PqcLevel, PqcReadinessAssessment};
 use crate::protocols::ProtocolTestResult;
 use crate::protocols::groups::KeyExchangeGroup;
@@ -212,6 +213,10 @@ fn render_flags_a_network_that_reaches_no_mx_and_marks_unknowns() {
         status: MailTransportStatus::Unreachable,
         hybrid_kex: None,
         pq_groups: Vec::new(),
+        negotiated_group: None,
+        negotiated_pq: None,
+        client_profile: None,
+        negotiated_label: None,
         tls13: None,
         tls_versions: Vec::new(),
         pqc_level: None,
@@ -225,8 +230,110 @@ fn render_flags_a_network_that_reaches_no_mx_and_marks_unknowns() {
         ..blocked
     };
     let rendered = render_mail_transport_pqc(&[unknown]);
-    assert!(rendered.contains("PQ groups: -"));
-    assert!(rendered.contains('?'));
+    assert!(rendered.contains("Accepted PQ groups: -"));
+    assert!(rendered.contains("Negotiated: ?"));
+    assert!(!rendered.contains("OpenSSL 3.5's default groups"));
+}
+
+fn negotiation(
+    group: Option<&str>,
+    post_quantum: Option<bool>,
+    hello_retry: bool,
+) -> GroupNegotiationResult {
+    use crate::protocols::pq_client_hello::HelloProbeOutcome;
+    GroupNegotiationResult {
+        client_profile: "openssl-3.5-default".to_string(),
+        client_profile_description: "OpenSSL 3.5+ default client groups".to_string(),
+        outcome: if hello_retry {
+            HelloProbeOutcome::HelloRetryRequest
+        } else {
+            HelloProbeOutcome::ServerHello
+        },
+        negotiated_group: group.map(str::to_string),
+        post_quantum,
+        hello_retry,
+        detail: None,
+    }
+}
+
+#[test]
+fn negotiated_group_is_reported_next_to_the_accepted_groups() {
+    let host = |name: &str, negotiated: Option<GroupNegotiationResult>| {
+        let mut scan = scan(
+            vec![protocol(Protocol::TLS13, true, false)],
+            Some((
+                true,
+                vec![group("X25519MLKEM768", GroupType::PostQuantum, true)],
+            )),
+            Some((50, PqcLevel::Partial)),
+        );
+        if let Some(pqc) = scan
+            .advanced
+            .as_mut()
+            .and_then(|a| a.pqc_readiness.as_mut())
+        {
+            pqc.negotiated_group = negotiated;
+        }
+        (mx(10, name), Ok(scan))
+    };
+    let results = vec![
+        host(
+            "pq.example.com",
+            Some(negotiation(Some("X25519MLKEM768"), Some(true), false)),
+        ),
+        host(
+            "classic.example.com",
+            Some(negotiation(Some("x25519"), Some(false), false)),
+        ),
+        host(
+            "retry.example.com",
+            Some(negotiation(Some("secp384r1 (P-384)"), Some(false), true)),
+        ),
+        host("tls12.example.com", Some(negotiation(None, None, false))),
+        host("unprobed.example.com", None),
+    ];
+    let summaries = summarize_mail_transport_pqc(&results);
+
+    assert_eq!(
+        summaries[0].negotiated_group.as_deref(),
+        Some("X25519MLKEM768")
+    );
+    assert_eq!(summaries[0].negotiated_pq, Some(true));
+    assert_eq!(
+        summaries[0].client_profile.as_deref(),
+        Some("openssl-3.5-default")
+    );
+    assert_eq!(summaries[0].pq_groups, vec!["X25519MLKEM768"]);
+    assert_eq!(summaries[1].negotiated_pq, Some(false));
+    assert_eq!(
+        summaries[2].negotiated_group.as_deref(),
+        Some("secp384r1 (P-384)")
+    );
+    assert_eq!(
+        summaries[2].negotiated_label.as_deref(),
+        Some("secp384r1 (P-384) (after HelloRetryRequest)")
+    );
+    assert_eq!(summaries[3].negotiated_group, None);
+    assert_eq!(
+        summaries[3].negotiated_label.as_deref(),
+        Some("no TLS 1.3 key share")
+    );
+    assert_eq!(summaries[4].client_profile, None);
+
+    let json = serde_json::to_value(&summaries[2]).unwrap();
+    assert_eq!(json["negotiated_group"], "secp384r1 (P-384)");
+    assert_eq!(json["negotiated_pq"], false);
+    assert_eq!(json["client_profile"], "openssl-3.5-default");
+    assert!(json.get("negotiated_label").is_none());
+
+    colored::control::set_override(false);
+    let rendered = render_mail_transport_pqc(&summaries);
+    assert!(rendered.contains("Negotiated: X25519MLKEM768 | Accepted PQ groups: X25519MLKEM768"));
+    assert!(rendered.contains("Negotiated: x25519 |"));
+    assert!(rendered.contains("Negotiated: secp384r1 (P-384) (after HelloRetryRequest) |"));
+    assert!(rendered.contains("Negotiated: no TLS 1.3 key share |"));
+    assert!(rendered.contains("Negotiated: ? |"));
+    assert!(rendered.contains("OpenSSL 3.5's default groups"));
 }
 
 #[test]

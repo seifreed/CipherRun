@@ -61,6 +61,10 @@ pub struct PqcReadinessAssessment {
     /// the PQC readiness phase.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_hello_tolerance: Option<PqClientHelloToleranceResult>,
+    /// Group the server negotiates with a modern client's group offer
+    /// (OpenSSL 3.5 defaults); filled by the PQC readiness phase.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub negotiated_group: Option<super::group_negotiation::GroupNegotiationResult>,
 }
 
 /// Points deducted when a post-quantum-sized ClientHello is refused: browsers
@@ -220,6 +224,7 @@ impl PqcReadinessScorer {
             chain_size_projection,
             dnssec: None,
             client_hello_tolerance: None,
+            negotiated_group: None,
         }
     }
 }

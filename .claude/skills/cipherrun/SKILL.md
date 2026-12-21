@@ -108,7 +108,13 @@ upgraded connection.
 Transport PQC" table (and `pqc_summary` in the `--json` MX report): per MX
 host, hybrid PQ kex yes/no, accepted PQ groups, TLS 1.3 yes/no. `unreachable`
 = no TCP to port 25 (often blocked by ISPs/clouds) — not a server verdict.
-Groups are probed one at a time: accepted, not negotiated-by-a-given-MTA.
+Accepted groups are probed one at a time; the `Negotiated` column (JSON
+`negotiated_group`, `negotiated_pq`, `client_profile`) is one extra STARTTLS
+handshake offering OpenSSL 3.5's default groups in order (profile
+`openssl-3.5-default`: X25519MLKEM768, x25519, P-256, x448, P-384, P-521,
+ffdhe2048/3072) = what a default Postfix/Exim on OpenSSL 3.5+ would get.
+Other MTA TLS stacks can negotiate differently. Single-host scans carry the
+same probe as `pqc_readiness.negotiated_group` (HRR noted; TLS 1.2 = unknown).
 Plain domain scans never touch port 25.
 
 ## Output

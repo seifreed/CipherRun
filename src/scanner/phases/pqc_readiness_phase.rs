@@ -7,6 +7,7 @@ use crate::pqc::PqcReadinessScorer;
 use crate::pqc::dnssec::{self, DnssecAssessment, DnssecRecordSource};
 use crate::pqc::dnssec_memo;
 use crate::pqc::dnssec_resolver::HickoryDnssecSource;
+use crate::pqc::group_negotiation::{self, GroupNegotiationResult, OPENSSL_35_DEFAULT};
 use crate::protocols::pq_client_hello::{PqClientHelloTester, PqClientHelloToleranceResult};
 use async_trait::async_trait;
 use std::sync::Arc;
@@ -32,6 +33,15 @@ impl PqcReadinessPhase {
     /// Probe large and fragmented post-quantum ClientHellos with the scan's
     /// SNI, STARTTLS and timeout settings (the proxy applies via the task scope).
     async fn client_hello_tolerance(context: &ScanContext) -> PqClientHelloToleranceResult {
+        Self::raw_hello_tester(context).test().await
+    }
+
+    /// Which group the server negotiates with a modern OpenSSL client's offer.
+    async fn group_negotiation(context: &ScanContext) -> GroupNegotiationResult {
+        group_negotiation::negotiate(&Self::raw_hello_tester(context), &OPENSSL_35_DEFAULT).await
+    }
+
+    fn raw_hello_tester(context: &ScanContext) -> PqClientHelloTester {
         PqClientHelloTester::new(context.target())
             .with_sni(context.args.tls.sni_name.clone())
             .with_starttls(
@@ -43,8 +53,6 @@ impl PqcReadinessPhase {
                 context.adaptive.connect_timeout(),
                 context.adaptive.socket_timeout(),
             )
-            .test()
-            .await
     }
 
     /// DNSSEC belongs to the hostname's zone, so within a multi-IP scan it is
@@ -89,6 +97,7 @@ impl ScanPhase for PqcReadinessPhase {
             PqcReadinessScorer::assess(groups, cert_chain, &context.results.protocols);
         assessment.dnssec = Some(self.assess_dnssec(context).await);
         assessment.apply_client_hello_tolerance(Self::client_hello_tolerance(context).await);
+        assessment.apply_group_negotiation(Self::group_negotiation(context).await);
         context.results.advanced_mut().pqc_readiness = Some(assessment);
         Ok(())
     }

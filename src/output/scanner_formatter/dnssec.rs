@@ -137,6 +137,7 @@ mod tests {
             dnssec: Some(assessment(DnssecStatus::Signed)),
             chain_size_projection: None,
             client_hello_tolerance: None,
+            negotiated_group: None,
         };
         ScannerFormatter::new(&args).display_pqc_readiness_results(&readiness);
     }
