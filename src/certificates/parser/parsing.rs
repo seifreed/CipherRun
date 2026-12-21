@@ -13,6 +13,72 @@ const ED25519_OID: &str = "1.3.101.112";
 /// Algorithm OID for Ed448 signing/public keys (RFC 8410).
 const ED448_OID: &str = "1.3.101.113";
 
+/// NIST CSOR post-quantum algorithm OIDs (FIPS 203/204/205) with the names
+/// OpenSSL prints. The OID registry predates them, so without this table the
+/// certificate shows `2.16.840.1.101.3.4.3.18` instead of `ML-DSA-65`. The
+/// same OID names a key and the signatures it makes.
+const PQC_ALGORITHM_NAMES: &[(&str, &str)] = &[
+    ("2.16.840.1.101.3.4.3.17", "ML-DSA-44"),
+    ("2.16.840.1.101.3.4.3.18", "ML-DSA-65"),
+    ("2.16.840.1.101.3.4.3.19", "ML-DSA-87"),
+    ("2.16.840.1.101.3.4.3.20", "SLH-DSA-SHA2-128s"),
+    ("2.16.840.1.101.3.4.3.21", "SLH-DSA-SHA2-128f"),
+    ("2.16.840.1.101.3.4.3.22", "SLH-DSA-SHA2-192s"),
+    ("2.16.840.1.101.3.4.3.23", "SLH-DSA-SHA2-192f"),
+    ("2.16.840.1.101.3.4.3.24", "SLH-DSA-SHA2-256s"),
+    ("2.16.840.1.101.3.4.3.25", "SLH-DSA-SHA2-256f"),
+    ("2.16.840.1.101.3.4.3.26", "SLH-DSA-SHAKE-128s"),
+    ("2.16.840.1.101.3.4.3.27", "SLH-DSA-SHAKE-128f"),
+    ("2.16.840.1.101.3.4.3.28", "SLH-DSA-SHAKE-192s"),
+    ("2.16.840.1.101.3.4.3.29", "SLH-DSA-SHAKE-192f"),
+    ("2.16.840.1.101.3.4.3.30", "SLH-DSA-SHAKE-256s"),
+    ("2.16.840.1.101.3.4.3.31", "SLH-DSA-SHAKE-256f"),
+    ("2.16.840.1.101.3.4.3.32", "HASH-ML-DSA-44-WITH-SHA512"),
+    ("2.16.840.1.101.3.4.3.33", "HASH-ML-DSA-65-WITH-SHA512"),
+    ("2.16.840.1.101.3.4.3.34", "HASH-ML-DSA-87-WITH-SHA512"),
+    ("2.16.840.1.101.3.4.3.35", "SLH-DSA-SHA2-128s-WITH-SHA256"),
+    ("2.16.840.1.101.3.4.3.36", "SLH-DSA-SHA2-128f-WITH-SHA256"),
+    ("2.16.840.1.101.3.4.3.37", "SLH-DSA-SHA2-192s-WITH-SHA512"),
+    ("2.16.840.1.101.3.4.3.38", "SLH-DSA-SHA2-192f-WITH-SHA512"),
+    ("2.16.840.1.101.3.4.3.39", "SLH-DSA-SHA2-256s-WITH-SHA512"),
+    ("2.16.840.1.101.3.4.3.40", "SLH-DSA-SHA2-256f-WITH-SHA512"),
+    (
+        "2.16.840.1.101.3.4.3.41",
+        "SLH-DSA-SHAKE-128s-WITH-SHAKE128",
+    ),
+    (
+        "2.16.840.1.101.3.4.3.42",
+        "SLH-DSA-SHAKE-128f-WITH-SHAKE128",
+    ),
+    (
+        "2.16.840.1.101.3.4.3.43",
+        "SLH-DSA-SHAKE-192s-WITH-SHAKE256",
+    ),
+    (
+        "2.16.840.1.101.3.4.3.44",
+        "SLH-DSA-SHAKE-192f-WITH-SHAKE256",
+    ),
+    (
+        "2.16.840.1.101.3.4.3.45",
+        "SLH-DSA-SHAKE-256s-WITH-SHAKE256",
+    ),
+    (
+        "2.16.840.1.101.3.4.3.46",
+        "SLH-DSA-SHAKE-256f-WITH-SHAKE256",
+    ),
+    ("2.16.840.1.101.3.4.4.1", "ML-KEM-512"),
+    ("2.16.840.1.101.3.4.4.2", "ML-KEM-768"),
+    ("2.16.840.1.101.3.4.4.3", "ML-KEM-1024"),
+];
+
+/// Name of a NIST post-quantum algorithm OID, if it is one.
+fn pqc_algorithm_name(oid: &str) -> Option<&'static str> {
+    PQC_ALGORITHM_NAMES
+        .iter()
+        .find(|(known, _)| *known == oid)
+        .map(|(_, name)| *name)
+}
+
 fn require_peer_certificates<'a>(
     certificates: Option<&'a [rustls_pki_types::CertificateDer<'static>]>,
 ) -> Result<&'a [rustls_pki_types::CertificateDer<'static>]> {
@@ -42,6 +108,9 @@ fn public_key_algorithm_name(cert: &X509Certificate) -> String {
         ED448_OID => return "ed448".to_string(),
         _ => {}
     }
+    if let Some(name) = pqc_algorithm_name(&oid) {
+        return name.to_string();
+    }
 
     use x509_parser::public_key::PublicKey;
     match cert.public_key().parsed() {
@@ -57,10 +126,13 @@ fn public_key_algorithm_name(cert: &X509Certificate) -> String {
 /// x509-parser exposes the algorithm as a numeric OID (e.g.
 /// `1.2.840.10045.4.3.2`), but compliance and policy rules match against
 /// algorithm names (`ecdsa-with-SHA256`, `sha256WithRSAEncryption`, ...).
-/// Resolve the OID short name via the registry, falling back to the numeric
-/// OID for algorithms the registry does not know.
+/// Resolve post-quantum OIDs and then the OID short name via the registry,
+/// falling back to the numeric OID for algorithms neither knows.
 fn signature_algorithm_name(cert: &X509Certificate) -> String {
     let oid = &cert.signature_algorithm.algorithm;
+    if let Some(name) = pqc_algorithm_name(&oid.to_id_string()) {
+        return name.to_string();
+    }
     oid2sn(oid, oid_registry())
         .map(|sn| sn.to_string())
         .unwrap_or_else(|_| oid.to_string())
@@ -1048,6 +1120,49 @@ mod tests {
         let error = CertificateParser::parse_certificate(&der)
             .expect_err("certificate DER with trailing bytes should fail");
         assert!(error.to_string().contains("trailing bytes"));
+    }
+
+    #[test]
+    fn test_parse_certificate_names_ml_dsa_key_and_signature() {
+        let (_, cert) = crate::utils::test_support::ml_dsa_65_self_signed();
+        let der = cert.to_der().expect("DER");
+
+        let info = CertificateParser::parse_certificate(&der).expect("ML-DSA cert parses");
+
+        assert_eq!(info.signature_algorithm, "ML-DSA-65");
+        assert_eq!(info.public_key_algorithm, "ML-DSA-65");
+    }
+
+    #[test]
+    fn pqc_algorithm_names_cover_fips_203_204_205_oids() {
+        assert_eq!(
+            pqc_algorithm_name("2.16.840.1.101.3.4.3.17"),
+            Some("ML-DSA-44")
+        );
+        assert_eq!(
+            pqc_algorithm_name("2.16.840.1.101.3.4.3.19"),
+            Some("ML-DSA-87")
+        );
+        assert_eq!(
+            pqc_algorithm_name("2.16.840.1.101.3.4.3.20"),
+            Some("SLH-DSA-SHA2-128s")
+        );
+        assert_eq!(
+            pqc_algorithm_name("2.16.840.1.101.3.4.3.46"),
+            Some("SLH-DSA-SHAKE-256f-WITH-SHAKE256")
+        );
+        assert_eq!(
+            pqc_algorithm_name("2.16.840.1.101.3.4.4.3"),
+            Some("ML-KEM-1024")
+        );
+        assert_eq!(pqc_algorithm_name("2.16.840.1.101.3.4.3.16"), None);
+        // Every name keeps the PQC readiness check recognising it.
+        for (_, name) in PQC_ALGORITHM_NAMES {
+            assert!(
+                name.contains("ML-DSA") || name.contains("SLH-DSA") || name.contains("ML-KEM"),
+                "{name}"
+            );
+        }
     }
 
     #[test]

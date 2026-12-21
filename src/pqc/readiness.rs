@@ -534,6 +534,10 @@ mod tests {
         assert!(is_pqc_sig("dilithium3"));
         assert!(is_pqc_sig("Falcon-512"));
         assert!(is_pqc_sig("ML-DSA-65"));
+        // Names the certificate parser reports for FIPS 204/205 OIDs.
+        assert!(is_pqc_sig("HASH-ML-DSA-87-WITH-SHA512"));
+        assert!(is_pqc_sig("SLH-DSA-SHAKE-256f"));
+        assert!(is_pqc_sig("SLH-DSA-SHA2-128s-WITH-SHA256"));
         assert!(!is_pqc_sig("sha256WithRSAEncryption"));
         assert!(!is_pqc_sig("ecdsa-with-SHA256"));
         assert!(!is_pqc_sig("notfalcon"));
@@ -542,8 +546,8 @@ mod tests {
 
     #[test]
     fn pqc_signature_oids_count_as_pqc_certificates() {
-        // The certificate parser has no names for these OIDs and reports
-        // them numerically (an ML-DSA-65 leaf shows 2.16.840.1.101.3.4.3.18).
+        // Stored or third-party results may still carry the numeric OIDs
+        // (an ML-DSA-65 leaf as 2.16.840.1.101.3.4.3.18).
         for oid in [
             "2.16.840.1.101.3.4.3.17",
             "2.16.840.1.101.3.4.3.18",

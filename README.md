@@ -132,6 +132,15 @@ only (ServerHello, EncryptedExtensions, Finished and record/packet overhead are
 not counted) and it does not model certificate compression or SCT/OCSP
 extensions.
 
+Servers that authenticate only with an ML-DSA certificate (TLS 1.3, e.g.
+OpenSSL 3.5+ with an ML-DSA-65 key) are detected: the TLS 1.3, cipher,
+certificate, HTTP-header, JA3S and PQ ClientHello probes offer the ML-DSA
+signature schemes (0x0904-0x0906) after the classical ones. Client simulations
+keep each browser's classical schemes, so they fail against such a server, as
+the real clients would. Certificates name the NIST post-quantum algorithms
+(`ML-DSA-65`, `SLH-DSA-SHA2-128s`, `HASH-ML-DSA-87-WITH-SHA512`, `ML-KEM-768`)
+instead of their numeric OIDs.
+
 The same section also tests large post-quantum ClientHello tolerance, as
 almond.org does. Three raw handshakes are sent on fresh connections: a
 classical TLS 1.3 baseline (X25519 key share), an 1800-byte ClientHello with

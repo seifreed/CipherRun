@@ -86,11 +86,13 @@ impl MlDsaLevel {
         }
     }
 
-    fn from_oid(oid: &str) -> Option<Self> {
-        match oid {
-            ML_DSA_44_OID => Some(MlDsaLevel::MlDsa44),
-            ML_DSA_65_OID => Some(MlDsaLevel::MlDsa65),
-            ML_DSA_87_OID => Some(MlDsaLevel::MlDsa87),
+    /// Level of an ML-DSA algorithm given as its OID or as the name the
+    /// certificate parser reports (`ML-DSA-65`).
+    fn from_algorithm(algorithm: &str) -> Option<Self> {
+        match algorithm {
+            ML_DSA_44_OID | "ML-DSA-44" => Some(MlDsaLevel::MlDsa44),
+            ML_DSA_65_OID | "ML-DSA-65" => Some(MlDsaLevel::MlDsa65),
+            ML_DSA_87_OID | "ML-DSA-87" => Some(MlDsaLevel::MlDsa87),
             _ => None,
         }
     }
@@ -136,7 +138,7 @@ impl KeyClass {
             "ed448" => KeyClass::Ed448,
             "dsaEncryption" => KeyClass::Dsa,
             _ if is_composite_oid(alg) => KeyClass::Composite,
-            _ => MlDsaLevel::from_oid(alg).map_or(KeyClass::Unknown, KeyClass::MlDsa),
+            _ => MlDsaLevel::from_algorithm(alg).map_or(KeyClass::Unknown, KeyClass::MlDsa),
         }
     }
 
@@ -190,7 +192,8 @@ fn is_composite_oid(oid: &str) -> bool {
 /// True for a post-quantum signature algorithm OID: ML-DSA (FIPS 204),
 /// SLH-DSA (FIPS 205) and their pre-hash variants (NIST arcs 17 to 46; the
 /// lower arcs of `2.16.840.1.101.3.4.3` are classical DSA/ECDSA/RSA), and
-/// composite ML-DSA. The certificate parser reports these as numeric OIDs.
+/// composite ML-DSA. The parser names the NIST ones; composite keys and
+/// stored results keep the numeric OID.
 pub(crate) fn is_pqc_signature_oid(oid: &str) -> bool {
     let nist_arc = oid
         .strip_prefix(NIST_SIGNATURE_ARC)
@@ -211,7 +214,7 @@ fn ecdsa_max_signature_bytes(bits: usize) -> usize {
 /// the issuer certificate was not sent (e.g. the root).
 fn level_from_signature(signature_algorithm: &str, signature_len: usize) -> MlDsaLevel {
     let lower = signature_algorithm.to_ascii_lowercase();
-    if let Some(level) = MlDsaLevel::from_oid(signature_algorithm) {
+    if let Some(level) = MlDsaLevel::from_algorithm(signature_algorithm) {
         level
     } else if lower.contains("ecdsa") {
         MlDsaLevel::for_ec_bits(match signature_len {
@@ -729,6 +732,10 @@ mod tests {
             (info(ML_DSA_44_OID, None), "ML-DSA-44", Some(2420)),
             (info(ML_DSA_65_OID, None), "ML-DSA-65", Some(3309)),
             (info(ML_DSA_87_OID, None), "ML-DSA-87", Some(4627)),
+            // The certificate parser reports ML-DSA keys by name.
+            (info("ML-DSA-44", None), "ML-DSA-44", Some(2420)),
+            (info("ML-DSA-65", None), "ML-DSA-65", Some(3309)),
+            (info("ML-DSA-87", None), "ML-DSA-87", Some(4627)),
             (
                 info("1.3.6.1.5.5.7.6.40", None),
                 "composite ML-DSA (1.3.6.1.5.5.7.6.40)",
@@ -752,6 +759,8 @@ mod tests {
     fn signature_inference_covers_every_algorithm_family() {
         use MlDsaLevel::*;
         assert_eq!(level_from_signature(ML_DSA_87_OID, 4627), MlDsa87);
+        assert_eq!(level_from_signature("ML-DSA-44", 2420), MlDsa44);
+        assert_eq!(level_from_signature("ML-DSA-87", 4627), MlDsa87);
         assert_eq!(level_from_signature("ecdsa-with-SHA256", 71), MlDsa44);
         assert_eq!(level_from_signature("ecdsa-with-SHA384", 103), MlDsa65);
         assert_eq!(level_from_signature("ecdsa-with-SHA512", 139), MlDsa87);
