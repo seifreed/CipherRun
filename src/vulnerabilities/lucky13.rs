@@ -5,8 +5,9 @@
 // It exploits timing differences in MAC verification to recover plaintext.
 
 use crate::Result;
-use crate::constants::TLS_HANDSHAKE_TIMEOUT;
+use crate::protocols::Protocol;
 use crate::utils::network::Target;
+use crate::vulnerabilities::cipher_probe::{CipherProbeOptions, CipherProbeStatus};
 
 mod result;
 
@@ -26,12 +27,6 @@ pub(super) enum CbcCipherSupportStatus {
     Supported,
     NotSupported,
     Inconclusive,
-}
-
-fn map_blocking_task_result<T>(
-    result: std::result::Result<T, tokio::task::JoinError>,
-) -> Result<T> {
-    result.map_err(|error| crate::TlsError::Other(format!("Spawn blocking failed: {error}")))
 }
 
 impl Lucky13Tester {
@@ -67,23 +62,6 @@ impl Lucky13Tester {
         crate::utils::target_addrs::socket_addrs_for_probe(&self.target, self.test_all_ips)
     }
 
-    /// Connect, upgrading via STARTTLS first for plaintext-first services.
-    async fn starttls_connect(
-        &self,
-        addr: std::net::SocketAddr,
-        timeout: std::time::Duration,
-    ) -> Result<tokio::net::TcpStream> {
-        crate::utils::network::connect_with_starttls_target(
-            addr,
-            timeout,
-            self.starttls,
-            &self.target,
-            self.starttls_hostname.as_deref(),
-            self.starttls_server_mode,
-        )
-        .await
-    }
-
     /// Assess Lucky13 exposure.
     ///
     /// Lucky13 (CVE-2013-0169) is a timing side-channel in the MAC verification
@@ -101,76 +79,30 @@ impl Lucky13Tester {
         Ok(Lucky13TestResult::from_cbc_status(cbc_status))
     }
 
-    /// Test if CBC ciphers are supported.
+    /// Test if CBC ciphers are supported, by wire ID (see
+    /// `cipher_probe::CBC_SUITES`): an OpenSSL handshake cannot offer 3DES and
+    /// reported 3DES-only servers as having no CBC suites.
     async fn test_cbc_ciphers(&self) -> Result<CbcCipherSupportStatus> {
-        let mut inconclusive = false;
-        for addr in self.probe_addrs()? {
-            match self.test_cbc_ciphers_addr(addr).await? {
-                CbcCipherSupportStatus::Supported => return Ok(CbcCipherSupportStatus::Supported),
-                CbcCipherSupportStatus::NotSupported => {}
-                CbcCipherSupportStatus::Inconclusive => inconclusive = true,
-            }
-        }
-
-        Ok(if inconclusive {
-            CbcCipherSupportStatus::Inconclusive
-        } else {
-            CbcCipherSupportStatus::NotSupported
+        // Preserve the explicit error for targets without probe addresses.
+        self.probe_addrs()?;
+        let status = crate::vulnerabilities::cipher_probe::probe_any_suite(
+            &self.target,
+            crate::vulnerabilities::cipher_probe::CBC_SUITES,
+            &[Protocol::TLS12, Protocol::TLS11, Protocol::TLS10],
+            CipherProbeOptions {
+                starttls: self.starttls,
+                sni_override: None,
+                starttls_hostname: self.starttls_hostname.as_deref(),
+                starttls_server_mode: self.starttls_server_mode,
+                test_all_ips: self.test_all_ips,
+            },
+        )
+        .await;
+        Ok(match status {
+            CipherProbeStatus::Supported => CbcCipherSupportStatus::Supported,
+            CipherProbeStatus::NotSupported => CbcCipherSupportStatus::NotSupported,
+            CipherProbeStatus::Inconclusive => CbcCipherSupportStatus::Inconclusive,
         })
-    }
-
-    async fn test_cbc_ciphers_addr(
-        &self,
-        addr: std::net::SocketAddr,
-    ) -> Result<CbcCipherSupportStatus> {
-        use openssl::ssl::{SslConnector, SslMethod, SslVerifyMode, SslVersion};
-
-        // Test with various CBC ciphers
-        let cbc_ciphers = "AES128-SHA:AES256-SHA:AES128-SHA256:AES256-SHA256:DES-CBC3-SHA";
-
-        match self.starttls_connect(addr, TLS_HANDSHAKE_TIMEOUT).await {
-            Ok(stream) => {
-                let std_stream =
-                    crate::utils::network::into_blocking_std_stream(stream, TLS_HANDSHAKE_TIMEOUT)?;
-
-                let (hostname, use_sni) =
-                    crate::utils::network::openssl_hostname_and_sni(&self.target.hostname, None);
-                let blocking_result = crate::utils::task::spawn_blocking_with_current_span(
-                    move || -> Result<CbcCipherSupportStatus> {
-                        let mut builder = SslConnector::builder(SslMethod::tls())?;
-                        // The scanner must determine cipher support even on hosts with
-                        // expired/self-signed/untrusted certificates; certificate
-                        // validity is assessed separately.
-                        builder.set_verify(SslVerifyMode::NONE);
-                        builder.set_cipher_list(cbc_ciphers)?;
-                        // CBC ciphers are TLS <= 1.2. TLS 1.3 ignores set_cipher_list,
-                        // so keep this probe on the protocol versions it measures.
-                        builder.set_max_proto_version(Some(SslVersion::TLS1_2))?;
-
-                        let connector = builder.build();
-                        match connector
-                            .configure()?
-                            .use_server_name_indication(use_sni)
-                            .connect(&hostname, std_stream)
-                        {
-                            Ok(_) => Ok(CbcCipherSupportStatus::Supported),
-                            Err(error) => Ok(classify_cbc_handshake_error(&error.to_string())),
-                        }
-                    },
-                )
-                .await;
-                map_blocking_task_result(blocking_result)?
-            }
-            _ => Ok(CbcCipherSupportStatus::Inconclusive),
-        }
-    }
-}
-
-fn classify_cbc_handshake_error(error: &str) -> CbcCipherSupportStatus {
-    if crate::utils::network::is_transport_anomaly_error(error) {
-        CbcCipherSupportStatus::Inconclusive
-    } else {
-        CbcCipherSupportStatus::NotSupported
     }
 }
 
@@ -180,34 +112,39 @@ mod tests {
     use super::*;
     use crate::vulnerabilities::test_support::localhost_target;
 
-    #[test]
-    fn test_cbc_handshake_error_without_shared_cipher_is_not_supported() {
-        assert_eq!(
-            classify_cbc_handshake_error("ssl handshake failure: no shared cipher"),
-            CbcCipherSupportStatus::NotSupported
-        );
-    }
-
-    #[test]
-    fn test_cbc_handshake_transport_error_is_inconclusive() {
-        assert_eq!(
-            classify_cbc_handshake_error("connection reset by peer"),
-            CbcCipherSupportStatus::Inconclusive
-        );
-    }
-
     #[tokio::test]
-    async fn blocking_task_cancellation_maps_to_a_diagnostic_error() {
-        let task = tokio::spawn(std::future::pending::<()>());
-        task.abort();
-        let join_error = task
+    async fn test_lucky13_detects_triple_des_only_server_by_wire_id() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        // A 3DES-only server: the vendored OpenSSL cannot offer 3DES, so an
+        // OpenSSL handshake reported "no CBC suites". Answer the raw probe's
+        // ClientHello only if it offers TLS_RSA_WITH_3DES_EDE_CBC_SHA.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut header = [0u8; 5];
+            socket.read_exact(&mut header).await.unwrap();
+            let mut body = vec![0u8; usize::from(u16::from_be_bytes([header[3], header[4]]))];
+            socket.read_exact(&mut body).await.unwrap();
+            let offers_3des = body.windows(2).any(|pair| pair == [0x00, 0x0a]);
+            assert!(offers_3des, "the CBC probe must offer 3DES by wire ID");
+            let mut server_hello = vec![0x02, 0x00, 0x00, 0x26, 0x03, 0x03];
+            server_hello.extend_from_slice(&[0x11; 32]);
+            server_hello.extend_from_slice(&[0x00, 0x00, 0x0a, 0x00]);
+            let mut record = vec![0x16, 0x03, 0x03, 0x00, 0x2a];
+            record.extend_from_slice(&server_hello);
+            socket.write_all(&record).await.unwrap();
+        });
+
+        let result = Lucky13Tester::new(localhost_target(port))
+            .test()
             .await
-            .expect_err("cancelled tasks should produce a join error");
+            .unwrap();
+        server.await.unwrap();
 
-        let error = map_blocking_task_result::<()>(Err(join_error))
-            .expect_err("blocking task join failures should become scanner errors");
-
-        assert!(error.to_string().starts_with("Spawn blocking failed:"));
+        assert!(result.cbc_supported, "{result:?}");
+        assert!(!result.inconclusive, "{result:?}");
     }
 
     #[test]
@@ -352,7 +289,13 @@ mod tests {
                 .unwrap();
             let stream = socket.into_std().unwrap();
             stream.set_nonblocking(false).unwrap();
-            acceptor.accept(stream).unwrap();
+            // The raw probe stops after the ServerHello; accept off the
+            // runtime thread so the probe can run concurrently.
+            tokio::task::spawn_blocking(move || {
+                let _ = acceptor.accept(stream);
+            })
+            .await
+            .unwrap();
         });
 
         let result = Lucky13Tester::new(localhost_target(addr.port()))
@@ -372,17 +315,20 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut client_hello_header = [0u8; 5];
-            socket.read_exact(&mut client_hello_header).await.unwrap();
-            let client_hello_len =
-                u16::from_be_bytes([client_hello_header[3], client_hello_header[4]]) as usize;
-            let mut client_hello_body = vec![0u8; client_hello_len];
-            socket.read_exact(&mut client_hello_body).await.unwrap();
-            socket
-                .write_all(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28])
-                .await
-                .unwrap();
+            // One refused ClientHello per probed version (TLS 1.2, 1.1, 1.0).
+            for _ in 0..3 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut client_hello_header = [0u8; 5];
+                socket.read_exact(&mut client_hello_header).await.unwrap();
+                let client_hello_len =
+                    u16::from_be_bytes([client_hello_header[3], client_hello_header[4]]) as usize;
+                let mut client_hello_body = vec![0u8; client_hello_len];
+                socket.read_exact(&mut client_hello_body).await.unwrap();
+                socket
+                    .write_all(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28])
+                    .await
+                    .unwrap();
+            }
         });
 
         let result = Lucky13Tester::new(localhost_target(port))

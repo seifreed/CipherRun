@@ -39,6 +39,40 @@ const MIN_SERVER_HELLO_LEN: usize = 43;
 /// `NotSupported` only if at least one version conclusively rejected the suite
 /// and none were inconclusive; otherwise `Inconclusive` so a transport anomaly
 /// is never reported as "not vulnerable".
+/// TLS 1.0-1.2 CBC-mode suites (AES, 3DES, DES, Camellia, SEED, IDEA) with
+/// RSA, ECDHE and DHE key exchange, probed by wire ID. The vendored OpenSSL
+/// cannot offer 3DES, DES, SEED or IDEA, so an OpenSSL handshake reports a
+/// 3DES-only server as having no CBC suites.
+pub(crate) const CBC_SUITES: &[u16] = &[
+    0xc013, 0xc014, 0xc009, 0xc00a, 0xc027, 0xc028, 0xc023, 0xc024, 0x002f, 0x0035, 0x003c, 0x003d,
+    0x0033, 0x0039, 0x0067, 0x006b, 0xc012, 0xc008, 0x000a, 0x0016, 0x0013, 0x0009, 0x0015, 0x0041,
+    0x0084, 0x0045, 0x0088, 0x0096, 0x0007,
+];
+
+/// Probe whether the server accepts any of `suites` (offered together in one
+/// ClientHello per protocol version).
+pub(crate) async fn probe_any_suite(
+    target: &Target,
+    suites: &[u16],
+    protocols: &[Protocol],
+    options: CipherProbeOptions<'_>,
+) -> CipherProbeStatus {
+    let mut saw_inconclusive = false;
+    for &protocol in protocols {
+        match probe_cipher_at_protocol(target, suites, protocol, options).await {
+            CipherProbeStatus::Supported => return CipherProbeStatus::Supported,
+            CipherProbeStatus::NotSupported => {}
+            CipherProbeStatus::Inconclusive => saw_inconclusive = true,
+        }
+    }
+
+    if saw_inconclusive {
+        CipherProbeStatus::Inconclusive
+    } else {
+        CipherProbeStatus::NotSupported
+    }
+}
+
 pub(crate) async fn probe_cipher_suite(
     target: &Target,
     hexcode: u16,
@@ -47,7 +81,7 @@ pub(crate) async fn probe_cipher_suite(
 ) -> CipherProbeStatus {
     let mut saw_inconclusive = false;
     for &protocol in protocols {
-        match probe_cipher_at_protocol(target, hexcode, protocol, options).await {
+        match probe_cipher_at_protocol(target, &[hexcode], protocol, options).await {
             CipherProbeStatus::Supported => return CipherProbeStatus::Supported,
             CipherProbeStatus::NotSupported => {}
             CipherProbeStatus::Inconclusive => saw_inconclusive = true,
@@ -92,7 +126,7 @@ pub(crate) async fn probe_supported_suites(
 /// Send a single-cipher ClientHello at `protocol` and classify the response.
 async fn probe_cipher_at_protocol(
     target: &Target,
-    hexcode: u16,
+    suites: &[u16],
     protocol: Protocol,
     options: CipherProbeOptions<'_>,
 ) -> CipherProbeStatus {
@@ -107,7 +141,7 @@ async fn probe_cipher_at_protocol(
 
     let mut saw_inconclusive = false;
     for addr in addrs {
-        match probe_cipher_at_protocol_on_addr(target, addr, hexcode, protocol, options).await {
+        match probe_cipher_at_protocol_on_addr(target, addr, suites, protocol, options).await {
             CipherProbeStatus::Supported => return CipherProbeStatus::Supported,
             CipherProbeStatus::NotSupported => {}
             CipherProbeStatus::Inconclusive => saw_inconclusive = true,
@@ -124,7 +158,7 @@ async fn probe_cipher_at_protocol(
 async fn probe_cipher_at_protocol_on_addr(
     target: &Target,
     addr: std::net::SocketAddr,
-    hexcode: u16,
+    suites: &[u16],
     protocol: Protocol,
     options: CipherProbeOptions<'_>,
 ) -> CipherProbeStatus {
@@ -148,7 +182,7 @@ async fn probe_cipher_at_protocol_on_addr(
 
     let sni =
         crate::utils::network::sni_hostname_for_target(&target.hostname, options.sni_override);
-    let client_hello = match client_hello::single_cipher(protocol, hexcode, sni.as_deref()) {
+    let client_hello = match client_hello::cipher_list(protocol, suites, sni.as_deref()) {
         Ok(hello) => hello,
         Err(_) => return CipherProbeStatus::Inconclusive,
     };
@@ -371,7 +405,7 @@ mod tests {
 
         let status = probe_cipher_at_protocol(
             &target,
-            0x1301,
+            &[0x1301],
             Protocol::TLS12,
             CipherProbeOptions {
                 starttls: None,
@@ -418,7 +452,7 @@ mod tests {
         for _ in 0..2 {
             let status = probe_cipher_at_protocol(
                 &target,
-                0x1301,
+                &[0x1301],
                 Protocol::TLS12,
                 CipherProbeOptions {
                     starttls: None,
@@ -454,7 +488,7 @@ mod tests {
 
         let status = probe_cipher_at_protocol(
             &target,
-            0x1301,
+            &[0x1301],
             Protocol::TLS12,
             CipherProbeOptions {
                 starttls: None,
@@ -523,7 +557,7 @@ mod tests {
 
         let status = probe_cipher_at_protocol(
             &target,
-            0x1301,
+            &[0x1301],
             Protocol::TLS12,
             CipherProbeOptions {
                 starttls: None,
@@ -559,7 +593,7 @@ mod tests {
 
         let status = probe_cipher_at_protocol(
             &target,
-            0x1301,
+            &[0x1301],
             Protocol::TLS12,
             CipherProbeOptions {
                 starttls: None,
@@ -599,7 +633,7 @@ mod tests {
 
         let status = probe_cipher_at_protocol(
             &target,
-            0x1301,
+            &[0x1301],
             Protocol::TLS12,
             CipherProbeOptions {
                 starttls: None,
@@ -634,7 +668,7 @@ mod tests {
 
         let status = probe_cipher_at_protocol(
             &target,
-            0x1301,
+            &[0x1301],
             Protocol::TLS12,
             CipherProbeOptions {
                 starttls: None,

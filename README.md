@@ -423,6 +423,9 @@ inconclusive.
 Heartbleed reports a server that negotiates the heartbeat extension and then
 silently discards the oversized request (RFC 6520 behaviour of patched
 implementations) as not vulnerable instead of inconclusive.
+Lucky13 and the POODLE-variant CBC prerequisite check probe CBC suites by wire
+ID (AES, 3DES, DES, Camellia, SEED, IDEA) instead of an OpenSSL handshake, so a
+3DES-only server (3des.badssl.com) is no longer reported as lacking CBC.
 Padding Oracle 2016 checks report an inconclusive finding when the closed target
 cannot accept TCP connections.
 The TLS 1.2 protocol probe is also exercised against a local server with

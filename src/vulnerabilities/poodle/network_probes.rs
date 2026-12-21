@@ -211,15 +211,33 @@ pub(super) async fn supports_cbc_ciphers(
     starttls_hostname: Option<&str>,
     starttls_server_mode: bool,
 ) -> Result<Option<bool>> {
-    const CBC_CIPHERS: &str = "AES128-SHA:AES256-SHA:AES128-SHA256:AES256-SHA256:DES-CBC3-SHA";
-    test_vuln_ssl_connection_outcome(
+    use crate::vulnerabilities::cipher_probe::{
+        CBC_SUITES, CipherProbeOptions, CipherProbeStatus, probe_any_suite,
+    };
+    // Raw wire-ID probe: an OpenSSL handshake cannot offer 3DES and reported
+    // 3DES-only servers as not supporting CBC.
+    let status = probe_any_suite(
         target,
-        VulnSslConfig::with_ciphers(CBC_CIPHERS)
-            .with_starttls(starttls)
-            .with_starttls_hostname(starttls_hostname.map(str::to_owned))
-            .with_starttls_server_mode(starttls_server_mode),
+        CBC_SUITES,
+        &[
+            crate::protocols::Protocol::TLS12,
+            crate::protocols::Protocol::TLS11,
+            crate::protocols::Protocol::TLS10,
+        ],
+        CipherProbeOptions {
+            starttls,
+            sni_override: None,
+            starttls_hostname,
+            starttls_server_mode,
+            test_all_ips: false,
+        },
     )
-    .await
+    .await;
+    Ok(match status {
+        CipherProbeStatus::Supported => Some(true),
+        CipherProbeStatus::NotSupported => Some(false),
+        CipherProbeStatus::Inconclusive => None,
+    })
 }
 
 /// Send a malformed TLS record for oracle detection
