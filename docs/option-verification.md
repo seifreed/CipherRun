@@ -43,6 +43,10 @@ Reference tools: `openssl s_client` 3.5 / 1.0.2, `sslscan` 2.2.4, the lab's own 
 | 95f412f8 | `--scan-all-ips` ignored `--allow-private`/`--allow-cidr` (refused `localhost` while telling the user to pass the flag already passed). |
 | afadf94f | `--ct-json` interleaved the human statistics block into the JSON-lines stdout; statistics now go to stderr in JSON mode. |
 | 360a4475 | `--compliance <unknown id>` exited 1 with no reason; now lists the supported IDs. |
+| 5b51463e | `--quic` was always Inconclusive on real servers: the probe used version 0 in a 22-byte datagram, which servers drop. It now sends a 1200-byte Initial with a reserved unknown version. Multi-address hosts also lost the QUIC row in multi-IP aggregation. |
+| a353575c | DNS failures (`nonexistent.invalid`) and malformed targets (`"bad host:443"`, `example.com:99999`) exited 1 with no reason; the reason is now shown on stderr. |
+| c8e2f6b2 | `--monitor` ignored `--allow-private`/`--allow-cidr`, so private hosts could not be monitored. |
+| b4bdd250 | BREACH probes ignored `--user-agent`, `--reqheader` and `--basicauth`. |
 
 ## Matrix: target selection and input
 
@@ -131,7 +135,7 @@ Each row ran `--tls12` against the mock; verdict requires `TLS 1.2 Y` and the mo
 | `--headers` | `--headers` | https-logger | HSTS, X-Frame-Options, nosniff reported | server's response headers | verified |
 | `--ocsp` | `--ocsp -S` | github.com | OCSP stapling status shown |  | verified |
 | `--quic` | `google.com:443 --quic`, `cloudflare.com:443 --quic` | google.com, cloudflare.com | `QUIC Y Supported` on both (JSON `QUIC supported=true inconclusive=false`) | raw UDP probe (Python): Version Negotiation reply from both hosts to a 1200-byte Initial with reserved version 0x1a2a3a4a; no reply to version 0 or to an unpadded datagram | verified after fix: the probe used version 0 and a 22-byte datagram, which real servers drop (RFC 9000 §6.1, §14.1); it now sends a padded unknown-version Initial. Multi-address hosts (cloudflare.com) also lost the QUIC row in multi-IP aggregation and showed never-tested TLS versions as Inconclusive; aggregation now reports only tested protocols, QUIC included |
-| `--ech` | `crypto.cloudflare.com:443 --ech` | crypto.cloudflare.com | no ECH result shown |  | not verified: no ECH section appeared in text or JSON output for cloudflare.com/crypto.cloudflare.com in this run (same Inconclusive run as above). Left open |
+| `--ech` | `crypto.cloudflare.com:443 --ech`, `cloudflare.com:443 --ech` | crypto.cloudflare.com, cloudflare.com | crypto.cloudflare.com: `TLS 1.3 Y Supported`; cloudflare.com: `TLS 1.3 ? Inconclusive` | `dig TYPE65`: crypto.cloudflare.com publishes an `ech` SvcParam, cloudflare.com publishes none | verified (note): re-tested calmly, not rate limiting. `--ech` has no section of its own; it changes the TLS 1.3 probe, which offers ECH from the HTTPS record. rustls aborts the handshake when the server rejects ECH, so `Supported` means ECH was accepted; a host with no ECH config gives `Inconclusive` |
 | `-9, --full` | `-9 --json` | legacy | 25 vulnerability results, all sections |  | verified |
 | `-a, --all` | default / `--all=false` | modern | default runs baseline; `--all=false` alone -> `Scan request must enable at least one effective scan phase.` |  | verified |
 | `--fast` | `--fast --json` | legacy | protocols+ciphers+cert, no vulnerability phase, faster than `-9` (102 s vs 130 s) |  | verified |
@@ -336,7 +340,6 @@ Connection timestamps from the https-logger, `-e --tls12` (363 probe connections
 ## Open observations (not fixed here)
 
 - `--colorblind` only changes header colours.
-- `--ech` could not be confirmed (see its row).
 - `--self-signed` matches CA-signed leaves whose chain root is an untrusted self-signed CA.
 - Certificate filters (`-x`, `-m`, ...) are silently ignored on a single-target scan.
 - `utils::anycast::tests::resolver_logs_each_family_failure_and_continues` fails intermittently (seen 1 run in 3) and passes alone.
