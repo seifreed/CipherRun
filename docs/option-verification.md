@@ -49,6 +49,7 @@ Reference tools: `openssl s_client` 3.5 / 1.0.2, `sslscan` 2.2.4, the lab's own 
 | b4bdd250 | BREACH probes ignored `--user-agent`, `--reqheader` and `--basicauth`. |
 | 8555e1fe | BREACH probes ignored `--sni-name`: they sent the target hostname (or no SNI for an IP target) as SNI and `Host`. |
 | 3b6023c6 | The HTTP header phase (`--headers`) ignored `--sni-name`: it sent the target hostname (or no SNI for an IP target) as SNI and `Host`. |
+| ae282e17 | Behind `--proxy` the HTTP header phase dropped `--sni-name` (reqwest CONNECTs to the URL host) and logged `http.headers.sni_ignored`. It now tunnels to the scanned IP itself and sends the override as SNI and `Host` inside the tunnel. |
 
 ## Matrix: target selection and input
 
@@ -71,6 +72,7 @@ Reference tools: `openssl s_client` 3.5 / 1.0.2, `sslscan` 2.2.4, the lab's own 
 | `--json-multi-ip` | `localhost:19443 -p --test-all-ips --json-multi-ip mip.json` | modern | JSON written; without `--test-all-ips` -> `--json-multi-ip requires --test-all-ips` | `json.load` | verified |
 | `--resolvers` | `github.com --tls12 --resolvers 1.1.1.1` / `192.0.2.1` | github.com | resolves via 1.1.1.1; unreachable resolver -> exit 1 |  | verified (note): the DNS failure is reported only as `error_code="other"` in the log, no human message |
 | `--proxy` | `127.0.0.1:19448 --tls12 --proxy 127.0.0.1:19480` | https-logger | proxy logged 5 `CONNECT 127.0.0.1:19448` tunnels, scan succeeded | proxy log | verified |
+| `--proxy` + `--sni-name` (headers) | `--headers --proxy 127.0.0.1:18480 --sni-name www.cloudflare.com --ip 104.16.133.229 cloudflare.com` | cloudflare.com via local CONNECT proxy | proxy logged `CONNECT 104.16.133.229:443 HTTP/1.1`; header result 403, `Server: cloudflare`, same header set as the direct `--sni-name www.cloudflare.com` run (plus HTTP/1.1 `connection`); loopback test asserts SNI and `Host: vhost.sni.test:<port>` inside the tunnel | proxy log, direct-run diff, unit test | verified after fix |
 | `--sni-name` | `127.0.0.1:19448 --tls12 --sni-name custom.sni.test` | https-logger | every ClientHello carried SNI `custom.sni.test`; with `-B` the three BREACH probes also carried SNI `vhost.sni.test` and `Host: vhost.sni.test`; with `--headers --sni-name vhost.sni.test` the header request carried SNI `vhost.sni.test` and `Host: vhost.sni.test:<port>` (without the option: no SNI, `Host: 127.0.0.1:<port>`) | lab SNI log | verified (BREACH and the HTTP header phase verified after fix: both used the target hostname until then) |
 | `--random-sni` | `127.0.0.1:19448 --tls12 --random-sni` | https-logger | random SNI `1tp24e4i9g.9ktyrg7dr62.cc` | lab SNI log | verified |
 | `--reverse-ptr-sni` | `127.0.0.1:19448 --tls12 --reverse-ptr-sni` | https-logger | no SNI sent (PTR of 127.0.0.1 is `localhost`) | lab SNI log | verified (note): only a loopback PTR was available |
