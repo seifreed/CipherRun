@@ -152,7 +152,7 @@ Each flag was run alone with `--json`; the verdict column compares with the serv
 | `--robot` | not vulnerable |  | verified |
 | `-R, --renegotiation` | not vulnerable | secure renegotiation | verified |
 | `-C, --crime` | VULNERABLE (TLS compression) | `openssl102 s_client`: `Compression: 1 (zlib compression)` | verified |
-| `-B, --breach` | not observed: compression on but no dynamic content | https-logger (gzip on request, static body); request carried `Accept-Encoding: gzip, deflate` | verified (note): the BREACH probe sends its own `User-Agent: Mozilla/5.0` and ignores `--user-agent`/`--basicauth` |
+| `-B, --breach` | not observed: compression on but no dynamic content | https-logger (gzip on request, static body); all three probe requests carried `Accept-Encoding: gzip, deflate`; with `--user-agent cr-live-ua --reqheader "X-Live: 1" --basicauth u:p` each carried `User-Agent: cr-live-ua`, `X-Live: 1`, `Authorization: Basic dTpw` | verified after fix: the BREACH probes now send `--user-agent`, `--reqheader` and `--basicauth` like the HTTP header phase (default `User-Agent: Mozilla/5.0` otherwise) |
 | `-O, --poodle` | POODLE VULNERABLE (SSLv3 CBC); Zombie/Golden/Sleeping not; OpenSSL 0-length inconclusive | SSLv3 offered | verified |
 | `-Z, --tls-fallback` | not vulnerable | SCSV supported by 1.0.2k | verified |
 | `-W, --sweet32` | VULNERABLE | 3DES offered | verified |
@@ -335,7 +335,6 @@ Connection timestamps from the https-logger, `-e --tls12` (363 probe connections
 
 ## Open observations (not fixed here)
 
-- The BREACH probe does not use `--user-agent`/`--basicauth`/`--reqheader`.
 - `--colorblind` only changes header colours.
 - `--ech` could not be confirmed (see its row).
 - `--self-signed` matches CA-signed leaves whose chain root is an untrusted self-signed CA.

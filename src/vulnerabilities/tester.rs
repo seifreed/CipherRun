@@ -121,6 +121,8 @@ pub struct VulnerabilityScanner {
     starttls_server_mode: bool,
     starttls_hostname: Option<String>,
     test_all_ips: bool,
+    http_user_agent: Option<String>,
+    http_extra_headers: Vec<(String, String)>,
 }
 
 /// Cipher tester for the summary-based checks (BEAST, EXPORT, cached
@@ -152,6 +154,8 @@ impl VulnerabilityScanner {
             starttls_server_mode: false,
             starttls_hostname: None,
             test_all_ips: false,
+            http_user_agent: None,
+            http_extra_headers: Vec::new(),
         }
     }
 
@@ -197,6 +201,8 @@ impl VulnerabilityScanner {
             starttls_server_mode,
             starttls_hostname,
             test_all_ips: args.network.test_all_ips,
+            http_user_agent: args.http.user_agent.clone(),
+            http_extra_headers: args.http.extra_request_headers(),
         }
     }
 

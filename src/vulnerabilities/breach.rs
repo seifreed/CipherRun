@@ -20,14 +20,43 @@ const BREACH_HTTP_RESPONSE_LIMIT: usize = 1024 * 1024;
 pub struct BreachTester {
     target: Target,
     test_all_ips: bool,
+    /// `User-Agent` and user-requested headers (`--user-agent`,
+    /// `--reqheader`, `--basicauth`) sent with every probe request.
+    request_headers: String,
 }
+
+const DEFAULT_BREACH_USER_AGENT: &str = "Mozilla/5.0";
 
 impl BreachTester {
     pub fn new(target: Target) -> Self {
         Self {
             target,
             test_all_ips: false,
+            request_headers: format!("User-Agent: {DEFAULT_BREACH_USER_AGENT}\r\n"),
         }
+    }
+
+    /// Send the scan's HTTP options with every probe, like the HTTP header
+    /// phase does: `user_agent` replaces the default `User-Agent` and
+    /// `extra_headers` (from `--reqheader` / `--basicauth`) are appended.
+    /// Header lines containing CR or LF are dropped so a value can never
+    /// inject extra request lines.
+    pub fn with_http_request_options(
+        mut self,
+        user_agent: Option<&str>,
+        extra_headers: &[(String, String)],
+    ) -> Self {
+        let user_agent = user_agent.unwrap_or(DEFAULT_BREACH_USER_AGENT);
+        let lines = std::iter::once(("User-Agent", user_agent))
+            .chain(
+                extra_headers
+                    .iter()
+                    .map(|(name, value)| (name.as_str(), value.as_str())),
+            )
+            .filter(|(name, value)| !format!("{name}{value}").contains(['\r', '\n']))
+            .map(|(name, value)| format!("{name}: {value}\r\n"));
+        self.request_headers = lines.collect();
+        self
     }
 
     pub fn with_test_all_ips(mut self, test_all_ips: bool) -> Self {
@@ -86,6 +115,7 @@ impl BreachTester {
 
         let (hostname, use_sni) =
             crate::utils::network::openssl_hostname_and_sni(&self.target.hostname, None);
+        let request_headers = self.request_headers.clone();
         await_blocking_task(crate::utils::task::spawn_blocking_with_current_span(
             move || -> Result<Option<bool>> {
                 use openssl::ssl::{SslConnector, SslMethod, SslVerifyMode};
@@ -109,10 +139,10 @@ impl BreachTester {
                             "GET / HTTP/1.1\r\n\
                          Host: {}\r\n\
                          Accept-Encoding: gzip, deflate\r\n\
-                         User-Agent: Mozilla/5.0\r\n\
+                         {}\
                          Connection: close\r\n\
                          \r\n",
-                            hostname
+                            hostname, request_headers
                         );
 
                         ssl_stream.write_all(request.as_bytes())?;
@@ -167,6 +197,7 @@ impl BreachTester {
 
         let (hostname, use_sni) =
             crate::utils::network::openssl_hostname_and_sni(&self.target.hostname, None);
+        let request_headers = self.request_headers.clone();
         await_blocking_task(crate::utils::task::spawn_blocking_with_current_span(
             move || {
                 use openssl::ssl::{SslConnector, SslMethod, SslVerifyMode};
@@ -190,9 +221,10 @@ impl BreachTester {
                             "GET /?test={} HTTP/1.1\r\n\
                          Host: {}\r\n\
                          Accept-Encoding: gzip, deflate\r\n\
+                         {}\
                          Connection: close\r\n\
                          \r\n",
-                            marker, hostname
+                            marker, hostname, request_headers
                         );
 
                         ssl_stream.write_all(request.as_bytes())?;
@@ -251,6 +283,7 @@ impl BreachTester {
 
         let (hostname, use_sni) =
             crate::utils::network::openssl_hostname_and_sni(&self.target.hostname, None);
+        let request_headers = self.request_headers.clone();
         await_blocking_task(crate::utils::task::spawn_blocking_with_current_span(
             move || -> Result<Option<bool>> {
                 use openssl::ssl::{SslConnector, SslMethod, SslVerifyMode};
@@ -275,9 +308,10 @@ impl BreachTester {
                          Host: {}\r\n\
                          Cookie: sessionid=test123; csrftoken=abc456\r\n\
                          Accept-Encoding: gzip, deflate\r\n\
+                         {}\
                          Connection: close\r\n\
                          \r\n",
-                            hostname
+                            hostname, request_headers
                         );
 
                         ssl_stream.write_all(request.as_bytes())?;
@@ -748,6 +782,70 @@ mod tests {
         assert!(result.dynamic_content);
         assert!(result.sensitive_data_reflection);
         assert!(result.potential_exposure, "{}", result.details);
+    }
+
+    #[tokio::test]
+    async fn test_breach_probes_send_configured_http_options() {
+        let _ = crate::utils::rustls_provider::install_default();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+        let cert_der = rustls_pki_types::CertificateDer::from(cert.cert.der().as_ref().to_vec());
+        let key_der = rustls_pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der());
+        let config = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![cert_der],
+                rustls_pki_types::PrivateKeyDer::Pkcs8(key_der),
+            )
+            .unwrap();
+        let acceptor = TlsAcceptor::from(std::sync::Arc::new(config));
+        let server = tokio::spawn(async move {
+            let mut requests = Vec::new();
+            for _ in 0..3 {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut tls_stream = acceptor.accept(stream).await.unwrap();
+                let mut request = [0u8; 4096];
+                let length = tls_stream.read(&mut request).await.unwrap();
+                requests.push(String::from_utf8_lossy(&request[..length]).to_string());
+                tls_stream
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: 0\r\n\r\n",
+                    )
+                    .await
+                    .unwrap();
+                let _ = tls_stream.shutdown().await;
+            }
+            requests
+        });
+
+        let headers = vec![
+            ("X-Probe".to_string(), "one".to_string()),
+            ("Authorization".to_string(), "Basic dTpw".to_string()),
+            ("X-Injected".to_string(), "a\r\nEvil: 1".to_string()),
+        ];
+        BreachTester::new(localhost_target(port))
+            .with_http_request_options(Some("cipherrun-test"), &headers)
+            .test()
+            .await
+            .expect("loopback BREACH probes should complete");
+
+        let requests = server.await.unwrap();
+        assert_eq!(requests.len(), 3);
+        for request in requests {
+            assert!(
+                request.contains("User-Agent: cipherrun-test\r\n"),
+                "{request}"
+            );
+            assert!(!request.contains("Mozilla/5.0"), "{request}");
+            assert!(request.contains("X-Probe: one\r\n"), "{request}");
+            assert!(
+                request.contains("Authorization: Basic dTpw\r\n"),
+                "{request}"
+            );
+            assert!(!request.contains("Evil"), "{request}");
+            assert!(request.ends_with("Connection: close\r\n\r\n"), "{request}");
+        }
     }
 
     #[tokio::test]
