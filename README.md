@@ -814,8 +814,8 @@ the full kex, host-key, cipher, MAC and compression lists, whether a PQ hybrid
 kex (`mlkem768x25519-sha256`, `mlkem768nistp256-sha256`,
 `mlkem1024nistp384-sha384`, `sntrup761x25519-sha512[@openssh.com]`) is offered,
 the server's first-listed kex, and an HNDL exposure: `high` (no PQ hybrid),
-`partial` (PQ hybrid offered but classical kex still negotiable) or
-`mitigated` (PQ hybrid only). Exit code 1 means classical kex is still
+`partial` (PQ hybrid offered but classical kex still negotiable; an
+unrecognised kex name counts as classical) or `mitigated` (PQ hybrid only). Exit code 1 means classical kex is still
 negotiable. `--json` prints the whole `pqc` report (config, VPN, code and SSH
 host sections) as JSON.
 

@@ -838,14 +838,21 @@ fn build_result(
         .cloned()
         .partition(|alg| is_ssh_pqc_hostkey(alg));
     let pq_hybrid_offered = !pq_hybrid_kex.is_empty();
-    let hndl_exposure = match (pq_hybrid_offered, classical_kex.is_empty()) {
+    // An unrecognised algorithm is not known to be post-quantum, so it keeps
+    // the exposure partial like a classical one.
+    let non_pq_kex: Vec<String> = classical_kex
+        .iter()
+        .chain(&unrecognized_kex)
+        .cloned()
+        .collect();
+    let hndl_exposure = match (pq_hybrid_offered, non_pq_kex.is_empty()) {
         (false, _) => SshHndlExposure::High,
         (true, false) => SshHndlExposure::Partial,
         (true, true) => SshHndlExposure::Mitigated,
     };
     let notes = build_notes(
         hndl_exposure,
-        &classical_kex,
+        &non_pq_kex,
         preferred_kex_is_pq_hybrid,
         &quantum_vulnerable_host_keys,
     );
@@ -886,7 +893,7 @@ fn build_result(
 
 fn build_notes(
     exposure: SshHndlExposure,
-    classical_kex: &[String],
+    non_pq_kex: &[String],
     preferred_kex_is_pq_hybrid: bool,
     vulnerable_host_keys: &[String],
 ) -> Vec<String> {
@@ -896,8 +903,8 @@ fn build_notes(
             "No PQ hybrid key exchange offered: recorded SSH sessions are exposed to harvest-now-decrypt-later. Enable mlkem768x25519-sha256 (OpenSSH 9.9+) or sntrup761x25519-sha512 (OpenSSH 8.5+).".to_string(),
         ),
         SshHndlExposure::Partial => notes.push(format!(
-            "PQ hybrid key exchange is offered, but classical key exchange remains negotiable ({}): sessions with clients that lack PQ support are exposed to harvest-now-decrypt-later.",
-            classical_kex.join(", ")
+            "PQ hybrid key exchange is offered, but classical key exchange remains negotiable ({}; unrecognised algorithms count as classical): sessions with clients that lack PQ support are exposed to harvest-now-decrypt-later.",
+            non_pq_kex.join(", ")
         )),
         SshHndlExposure::Mitigated => notes.push(
             "Only PQ hybrid key exchange is offered: recorded sessions are protected against harvest-now-decrypt-later.".to_string(),

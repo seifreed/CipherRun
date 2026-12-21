@@ -235,6 +235,23 @@ async fn pq_only_server_is_mitigated_and_pq_host_keys_are_split_out() {
 }
 
 #[tokio::test]
+async fn unrecognised_kex_next_to_pq_hybrid_is_not_mitigated() {
+    let result = probe_bytes(kexinit_server(
+        "mlkem768x25519-sha256,sm2kep-sha2-nistp256,kexguess2@matt.ucc.asn.au",
+        HOST_KEYS,
+    ))
+    .await
+    .unwrap();
+
+    assert!(result.classical_kex.is_empty());
+    assert_eq!(result.unrecognized_kex, vec!["sm2kep-sha2-nistp256"]);
+    assert_eq!(result.hndl_exposure, SshHndlExposure::Partial);
+    assert!(result.has_findings());
+    assert!(result.notes[0].contains("(sm2kep-sha2-nistp256;"));
+    assert!(!result.notes.iter().any(|n| n.contains("Only PQ hybrid")));
+}
+
+#[tokio::test]
 async fn classical_first_preference_gets_an_ordering_note() {
     let result = probe_bytes(kexinit_server(
         "curve25519-sha256,mlkem768x25519-sha256",
