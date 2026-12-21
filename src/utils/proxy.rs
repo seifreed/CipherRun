@@ -12,12 +12,25 @@ use tokio::net::TcpStream;
 use tokio::time::timeout;
 
 /// Proxy configuration
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ProxyConfig {
     pub host: String,
     pub port: u16,
     pub username: Option<String>,
     pub password: Option<String>,
+}
+
+/// Debug output never contains proxy credentials.
+impl std::fmt::Debug for ProxyConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redact = |v: &Option<String>| v.as_ref().map(|_| "<redacted>");
+        f.debug_struct("ProxyConfig")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("username", &redact(&self.username))
+            .field("password", &redact(&self.password))
+            .finish()
+    }
 }
 
 impl ProxyConfig {
@@ -348,6 +361,19 @@ pub async fn test_proxy(proxy: &ProxyConfig) -> Result<bool> {
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn debug_output_redacts_credentials() {
+        let config = ProxyConfig::parse("http://alice:s3cret@proxy.example:3128").unwrap();
+        let rendered = format!("{config:?}");
+        assert!(
+            !rendered.contains("s3cret") && !rendered.contains("alice"),
+            "{rendered}"
+        );
+        assert!(rendered.contains("proxy.example") && rendered.contains("<redacted>"));
+        let anonymous = format!("{:?}", ProxyConfig::parse("proxy.example:3128").unwrap());
+        assert!(anonymous.contains("username: None"), "{anonymous}");
+    }
+
     use super::*;
 
     #[test]

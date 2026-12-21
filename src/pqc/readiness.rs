@@ -61,10 +61,6 @@ pub struct PqcReadinessAssessment {
     /// the PQC readiness phase.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_hello_tolerance: Option<PqClientHelloToleranceResult>,
-    /// Group the server negotiates with a modern client's group offer
-    /// (OpenSSL 3.5 defaults); filled by the PQC readiness phase.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub negotiated_group: Option<super::group_negotiation::GroupNegotiationResult>,
 }
 
 /// Points deducted when a post-quantum-sized ClientHello is refused: browsers
@@ -72,41 +68,21 @@ pub struct PqcReadinessAssessment {
 /// groups the server enumerates are unusable in practice.
 pub const CLIENT_HELLO_INTOLERANCE_PENALTY: u8 = 20;
 
-/// Recommendation prefixes of the two ClientHello tolerance findings.
-const INTOLERANCE_RECOMMENDATION: &str = "Large ClientHello intolerance: ";
-const FRAGMENTATION_RECOMMENDATION: &str = "ClientHello fragmentation intolerance: ";
-
 impl PqcReadinessAssessment {
     /// Record the large-ClientHello probe. A single-record intolerance costs
     /// [`CLIENT_HELLO_INTOLERANCE_PENALTY`] points (the level is recomputed);
     /// fragmentation-only intolerance adds a recommendation without a penalty,
     /// because mainstream clients send the ClientHello in one record. Tolerant
     /// and inconclusive results never change the score.
-    ///
-    /// A result recorded earlier (a multi-IP scan replaces one address's result
-    /// with the merge of all addresses) is replaced together with its
-    /// recommendation, and the penalty is applied at most once. A merge is
-    /// conservative, so it never turns an intolerant result into a better one
-    /// and the penalty is never refunded.
     pub fn apply_client_hello_tolerance(&mut self, result: PqClientHelloToleranceResult) {
-        let penalized = self
-            .client_hello_tolerance
-            .as_ref()
-            .is_some_and(|previous| previous.verdict == ClientHelloToleranceVerdict::Intolerant);
-        self.recommendations.retain(|recommendation| {
-            !recommendation.starts_with(INTOLERANCE_RECOMMENDATION)
-                && !recommendation.starts_with(FRAGMENTATION_RECOMMENDATION)
-        });
         match result.verdict {
             ClientHelloToleranceVerdict::Intolerant => {
-                if !penalized {
-                    self.score = self.score.saturating_sub(CLIENT_HELLO_INTOLERANCE_PENALTY);
-                    self.level = PqcLevel::from_score(self.score);
-                }
-                self.recommendations.push(format!("{INTOLERANCE_RECOMMENDATION}{} Fix or replace the server, load balancer or middlebox that drops ClientHellos larger than one TCP segment (see tldr.fail).", result.details));
+                self.score = self.score.saturating_sub(CLIENT_HELLO_INTOLERANCE_PENALTY);
+                self.level = PqcLevel::from_score(self.score);
+                self.recommendations.push(format!("Large ClientHello intolerance: {} Fix or replace the server, load balancer or middlebox that drops ClientHellos larger than one TCP segment (see tldr.fail).", result.details));
             }
             ClientHelloToleranceVerdict::FragmentationIntolerant => {
-                self.recommendations.push(format!("{FRAGMENTATION_RECOMMENDATION}{} Make the TLS stack reassemble handshake messages split across records.", result.details));
+                self.recommendations.push(format!("ClientHello fragmentation intolerance: {} Make the TLS stack reassemble handshake messages split across records.", result.details));
             }
             ClientHelloToleranceVerdict::Tolerant | ClientHelloToleranceVerdict::Inconclusive => {}
         }
@@ -244,7 +220,6 @@ impl PqcReadinessScorer {
             chain_size_projection,
             dnssec: None,
             client_hello_tolerance: None,
-            negotiated_group: None,
         }
     }
 }
@@ -530,8 +505,6 @@ mod tests {
             verdict,
             probes: Vec::new(),
             details: "probe details.".to_string(),
-            address: None,
-            addresses: Vec::new(),
         }
     }
 
@@ -578,32 +551,6 @@ mod tests {
             );
             assert!(assessment.client_hello_tolerance.is_some());
         }
-    }
-
-    #[test]
-    fn replacing_the_client_hello_result_penalizes_once_and_swaps_the_recommendation() {
-        use crate::protocols::pq_client_hello::ClientHelloToleranceVerdict as V;
-        let groups = groups(vec![kx_group("X25519MLKEM768", false, true)]);
-        let mut assessment = PqcReadinessScorer::assess(Some(&groups), None, &[]);
-        let fragmentation = |r: &String| r.starts_with(FRAGMENTATION_RECOMMENDATION);
-        let intolerance = |r: &String| r.starts_with(INTOLERANCE_RECOMMENDATION);
-
-        assessment.apply_client_hello_tolerance(tolerance(V::FragmentationIntolerant));
-        assert_eq!(assessment.score, 50);
-        assessment.apply_client_hello_tolerance(tolerance(V::Intolerant));
-        assert_eq!(assessment.score, 50 - CLIENT_HELLO_INTOLERANCE_PENALTY);
-        assessment.apply_client_hello_tolerance(tolerance(V::Intolerant));
-
-        assert_eq!(assessment.score, 50 - CLIENT_HELLO_INTOLERANCE_PENALTY);
-        assert!(!assessment.recommendations.iter().any(fragmentation));
-        assert_eq!(
-            assessment
-                .recommendations
-                .iter()
-                .filter(|r| intolerance(r))
-                .count(),
-            1
-        );
     }
 
     #[test]
