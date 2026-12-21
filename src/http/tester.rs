@@ -100,18 +100,16 @@ pub struct HeaderAnalyzer {
 /// split SNI from it, so behind `--proxy` the override is dropped rather than
 /// routing the request to the wrong host.
 fn request_host<'a>(behind_proxy: bool, sni: Option<&'a str>, target_host: &'a str) -> &'a str {
-    match (behind_proxy, sni) {
-        (false, Some(sni)) => sni,
-        (true, Some(_)) => {
-            tracing::warn!(
-                event = "http_headers.sni_override_ignored",
-                reason = "proxy",
-                "--sni-name is not applied to the HTTP header request behind --proxy"
-            );
-            target_host
-        }
-        (_, None) => target_host,
+    if behind_proxy && sni.is_some() {
+        tracing::warn!(
+            event_name = "http.headers.sni_ignored",
+            reason = "proxy",
+            outcome = "target_host_used",
+            "--sni-name is not applied to the HTTP header request behind --proxy"
+        );
+        return target_host;
     }
+    sni.unwrap_or(target_host)
 }
 
 impl HeaderAnalyzer {
@@ -834,7 +832,7 @@ mod tests {
         .await;
         std::io::Write::flush(&mut LogWriter(std::sync::Arc::clone(&logs))).unwrap();
         let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
-        assert!(logs.contains("http_headers.sni_override_ignored"), "{logs}");
+        assert!(logs.contains("http.headers.sni_ignored"), "{logs}");
 
         assert!(result.is_err(), "the fake proxy closes without answering");
         let connect = accept.await.unwrap();
