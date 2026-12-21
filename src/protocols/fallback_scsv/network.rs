@@ -64,6 +64,10 @@ impl FallbackScsvTester<'_> {
                     return Ok(ScsvSupport::inconclusive());
                 }
 
+                // Close the baseline connection first: a server that handles
+                // one connection at a time would otherwise never answer the
+                // SCSV probe and the result would turn inconclusive.
+                drop(stream);
                 let stream = self.starttls_connect(addr, Duration::from_secs(5)).await;
                 let Ok(mut stream) = stream else {
                     #[rustfmt::skip]
@@ -363,6 +367,56 @@ mod tests {
             event["fields"]["event_name"] == "tls_fallback_scsv.ip.completed"
                 && event["fields"]["outcome"] == "inconclusive"
         }));
+    }
+
+    #[tokio::test]
+    async fn test_scsv_closes_the_baseline_before_probing_a_serial_server() {
+        use tokio::io::AsyncReadExt;
+
+        // Serves one connection at a time, like `openssl s_server`: the SCSV
+        // probe is only accepted once the baseline connection is closed.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let addr = listener.local_addr().expect("local addr should exist");
+        let server = tokio::spawn(async move {
+            let (mut baseline, _) = listener.accept().await.expect("baseline accept");
+            FallbackScsvTester::read_tls_record(&mut baseline)
+                .await
+                .expect("baseline ClientHello should be read")
+                .expect("baseline ClientHello should be complete");
+            baseline
+                .write_all(&[0x16, 0x03, 0x02, 0x00, 0x01, 0x02])
+                .await
+                .expect("baseline response should be sent");
+            let mut rest = Vec::new();
+            let _ = baseline.read_to_end(&mut rest).await;
+            let (mut probe, _) = listener.accept().await.expect("SCSV accept");
+            FallbackScsvTester::read_tls_record(&mut probe)
+                .await
+                .expect("SCSV ClientHello should be read")
+                .expect("SCSV ClientHello should be complete");
+            probe
+                .write_all(&[0x15, 0x03, 0x02, 0x00, 0x02, 0x02, 0x56])
+                .await
+                .expect("inappropriate_fallback alert should be sent");
+        });
+        let target = crate::utils::network::Target::with_ips(
+            "example.com".to_string(),
+            addr.port(),
+            vec![addr.ip()],
+        )
+        .expect("test target should be valid");
+
+        let result = FallbackScsvTester::new(&target)
+            .test_scsv_on_ip(0x0302, addr)
+            .await
+            .expect("the serial server should answer both probes");
+        server.await.expect("mock server should finish");
+
+        assert!(result.supported);
+        assert!(!result.inconclusive);
+        assert!(!result.vulnerable);
     }
 
     #[tokio::test]
