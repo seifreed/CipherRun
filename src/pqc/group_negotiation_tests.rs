@@ -300,6 +300,12 @@ fn classical_pick_despite_an_accepted_hybrid_group_is_recommended_against() {
     following.apply_group_negotiation(negotiated("X25519MLKEM768"));
     assert!(following.recommendations.is_empty());
 
+    // A server accepting only post-quantum groups the client did not offer
+    // has nothing to prefer over x25519 here.
+    let mut other_pq_only = assessment(&["SecP256r1MLKEM768", "X25519Kyber768Draft00"]);
+    other_pq_only.apply_group_negotiation(negotiated("x25519"));
+    assert!(other_pq_only.recommendations.is_empty());
+
     let mut classical_only = assessment(&[]);
     classical_only.apply_group_negotiation(negotiated("x25519"));
     assert!(classical_only.recommendations.is_empty());

@@ -25,6 +25,8 @@ const X25519: u16 = 0x001d;
 const EVENT_DONE: &str = "pqc.group_negotiation.completed";
 const EVENT_MERGED: &str = "pqc.group_negotiation.merged";
 const GROUP_PREFERENCE_RECOMMENDATION: &str = "Group preference: ";
+/// The post-quantum group of the OpenSSL 3.5 default offer.
+const OFFERED_PQ_GROUP: &str = "X25519MLKEM768";
 
 /// Key shares as (group code point, key exchange bytes).
 type KeyShares = Vec<(u16, Vec<u8>)>;
@@ -370,7 +372,11 @@ impl super::PqcReadinessAssessment {
     pub fn apply_group_negotiation(&mut self, result: GroupNegotiationResult) {
         self.recommendations
             .retain(|recommendation| !recommendation.starts_with(GROUP_PREFERENCE_RECOMMENDATION));
-        if result.post_quantum == Some(false) && !self.pq_safe_groups.is_empty() {
+        // Only a group the client offered (X25519MLKEM768) shows the server
+        // overriding the client; one that accepts just another post-quantum
+        // group (SecP256r1MLKEM768, the Kyber draft) cannot pick it here.
+        let accepts_offered = self.pq_safe_groups.iter().any(|g| g == OFFERED_PQ_GROUP);
+        if result.post_quantum == Some(false) && accepts_offered {
             let addresses = if result.classical_addresses.is_empty() {
                 String::new()
             } else {
