@@ -772,11 +772,9 @@ fn sqlite_db_init_does_not_depend_on_the_working_directory() {
 
 #[test]
 fn pqc_ssh_probe_failures_print_a_safe_explanation() {
-    let closed_port = std::net::TcpListener::bind("127.0.0.1:0")
-        .expect("bind local port")
-        .local_addr()
-        .expect("local address")
-        .port();
+    // Port 1 on loopback refuses deterministically; a freed ephemeral port
+    // can be reused by a parallel test before the probe connects.
+    let closed_port = 1;
     // A SOCKS5 proxy that asks for credentials and rejects them.
     let proxy = std::net::TcpListener::bind("127.0.0.1:0").expect("bind proxy");
     let proxy_port = proxy.local_addr().expect("proxy address").port();
