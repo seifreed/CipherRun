@@ -1481,6 +1481,7 @@ fn test_pqc_sections_render_without_panic() {
             dnssec: None,
             chain_size_projection: None,
             client_hello_tolerance: None,
+            negotiated_group: None,
         },
         PqcReadinessAssessment {
             score: 90,
@@ -1492,6 +1493,7 @@ fn test_pqc_sections_render_without_panic() {
             dnssec: None,
             chain_size_projection: None,
             client_hello_tolerance: None,
+            negotiated_group: None,
         },
         PqcReadinessAssessment {
             score: 30,
@@ -1506,6 +1508,7 @@ fn test_pqc_sections_render_without_panic() {
             dnssec: None,
             chain_size_projection: None,
             client_hello_tolerance: None,
+            negotiated_group: None,
         },
         PqcReadinessAssessment {
             score: 60,
@@ -1517,6 +1520,7 @@ fn test_pqc_sections_render_without_panic() {
             dnssec: None,
             chain_size_projection: None,
             client_hello_tolerance: None,
+            negotiated_group: None,
         },
     ] {
         formatter.display_pqc_readiness_results(&assessment);
@@ -1546,6 +1550,7 @@ fn test_pqc_chain_projection_renders_without_panic() {
             recommendations: vec![],
             dnssec: None,
             client_hello_tolerance: None,
+            negotiated_group: None,
             chain_size_projection: Some(crate::pqc::MlDsaChainProjection {
                 certificates: vec![MlDsaCertificateProjection {
                     subject: "CN=leaf".to_string(),
