@@ -1359,6 +1359,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn socks5_destination_rejects_a_name_with_no_cached_addresses() {
+        let proxy = crate::utils::socks5::tests::proxy_at(1080, None, false);
+        let hostname = format!("socks5-empty-{}.example.com", std::process::id());
+        crate::utils::dns_cache::global_cache()
+            .insert(hostname.clone(), Vec::new())
+            .await;
+        let error = match socks5_destination(&proxy, None, &hostname, 443).await {
+            Ok(_) => panic!("an empty address list must not yield a destination"),
+            Err(error) => error,
+        };
+        assert!(
+            matches!(&error, TlsError::Other(message) if message.contains("No IP addresses found")),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
     async fn connect_via_a_socks5_proxy_sends_the_scanned_name_for_socks5h() {
         use crate::utils::socks5::tests::{FakeProxy, fake_proxy};
         use tokio::io::AsyncReadExt;

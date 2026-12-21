@@ -202,6 +202,12 @@ impl PqClientHelloToleranceResult {
     /// keeps its most severe result. `None` without input; a single address
     /// is returned unchanged.
     pub fn merge<'a>(results: impl IntoIterator<Item = &'a Self>) -> Option<Self> {
+        Self::merge_results(results.into_iter().collect())
+    }
+
+    /// Non-generic body of [`Self::merge`], so every caller shares one
+    /// instantiation.
+    fn merge_results(results: Vec<&Self>) -> Option<Self> {
         let mut entries: Vec<Self> = results
             .into_iter()
             .flat_map(|result| {

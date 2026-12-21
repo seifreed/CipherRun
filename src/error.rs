@@ -449,6 +449,11 @@ mod tests {
                 target: "192.0.2.1:443".to_string(),
                 reason: "connection timed out".to_string(),
             },
+            TlsError::ProbeFailed {
+                probe: "pq_client_hello",
+                target: "192.0.2.1:443".to_string(),
+                reason: "handshake did not complete".to_string(),
+            },
             TlsError::DnsResolutionFailed {
                 hostname: "example.invalid".to_string(),
                 source: io::Error::other("not found"),
@@ -519,6 +524,7 @@ mod tests {
             "connection_timeout",
             "connection_refused",
             "target_unreachable",
+            "probe_failed",
             "dns_resolution_failed",
             "protocol_not_supported",
             "invalid_handshake",
