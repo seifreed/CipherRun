@@ -57,6 +57,7 @@ Reference tools: `openssl s_client` 3.5 / 1.0.2, `sslscan` 2.2.4, the lab's own 
 | `[URI]` | `cipherrun 127.0.0.1:19443 --allow-private -p` | modern | TLS 1.2/1.3 Y, others X | `sslscan` | verified |
 | `-f, --file` | `-f targets.txt --allow-private -S` | modern, expired, selfsigned | all three scanned | target list | verified; missing file now explained (94d0943b) |
 | `--mx` | `--mx gmail.com -p --connect-timeout 5` | gmail.com MX | 5 MX hosts resolved and scanned, 5 successful | DNS MX lookup | verified |
+| `--mx` + `--pq-readiness --show-groups` | `--mx gmail.com --pq-readiness --show-groups --json f` (also outlook.com, protonmail.ch) | gmail/outlook/protonmail MX, port 25 reachable from here | Mail Transport PQC table + `pqc_summary`: gmail 5/5 hybrid (X25519MLKEM768, MLKEM1024), TLS 1.3; outlook 0/1 hybrid, TLS 1.3; protonmail 2/2 hybrid (X25519MLKEM768) | per-MX `advanced.key_exchange_groups` in the same JSON | verified; `unreachable` path (port 25 blocked) covered by unit tests only, outbound 25 was open here |
 | `--cidr` | `--cidr 127.0.0.1/32 --port 19443 --allow-private -p` | modern | 127.0.0.1 scanned |  | verified |
 | `--asn` | not run |  | expanding a real AS scans third-party hosts |  | not verified here: no AS whose hosts we may scan; RIPEstat expansion is covered by unit tests only |
 | `--port` | `127.0.0.1 --port 19443 --tls12` | modern | TLS 1.2 Y on 19443 | server port | verified |
