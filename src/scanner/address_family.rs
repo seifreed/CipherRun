@@ -64,18 +64,59 @@ async fn tcp_connect(addr: SocketAddr, connect_timeout: Duration) -> TcpOutcome 
     }
 }
 
-/// No resolved address accepted a TCP connection.
+/// What the reachability probe must establish before a scan starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReachabilityGate {
+    /// Only drop an unreachable address family; never refuse the target.
+    Off,
+    /// Refuse the target when no resolved address accepts a connection.
+    AnyAddress,
+    /// The scan uses only the first resolved address (`--first-ip-only`):
+    /// refuse the target when that address does not accept a connection,
+    /// even if a later one does.
+    FirstAddress,
+}
+
+impl ReachabilityGate {
+    fn requires_probe(self) -> bool {
+        self != Self::Off
+    }
+}
+
+/// No address the scan would use accepted a TCP connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Unreachable {
     hostname: String,
     port: u16,
     outcomes: Vec<(IpAddr, TcpOutcome)>,
+    /// Other resolved addresses that did accept a connection; non-empty only
+    /// when the scan was restricted to the first address.
+    reachable_elsewhere: Vec<IpAddr>,
 }
 
 impl Unreachable {
     /// The user-facing error: names only the target the user asked to scan,
     /// its resolved addresses and the connect failure kind.
     pub(crate) fn to_error(&self) -> TlsError {
+        if let ([(ip, outcome)], false) = (
+            self.outcomes.as_slice(),
+            self.reachable_elsewhere.is_empty(),
+        ) {
+            let alternatives = self
+                .reachable_elsewhere
+                .iter()
+                .map(IpAddr::to_string)
+                .collect::<Vec<_>>()
+                .join(", ");
+            return TlsError::TargetUnreachable {
+                target: SocketAddr::new(*ip, self.port).to_string(),
+                reason: format!(
+                    "{}; --first-ip-only scans only the first resolved address of {}, other addresses accept connections: {alternatives}; pin one with --ip or drop --first-ip-only",
+                    outcome.describe(),
+                    self.hostname
+                ),
+            };
+        }
         let single_literal = matches!(
             self.outcomes.as_slice(),
             [(ip, _)] if self.hostname.parse::<IpAddr>().ok() == Some(*ip)
@@ -116,56 +157,92 @@ impl Unreachable {
 ///
 /// Drops an address family that is entirely unreachable while the other one
 /// answers, returning the removed addresses (empty when nothing was removed).
-/// With `require_reachable`, every target is probed and `Err` is returned
-/// when no address accepts a connection; without it only targets that mix
-/// IPv4 and IPv6 addresses are probed.
+/// With a gate other than [`ReachabilityGate::Off`], every target is probed
+/// and `Err` is returned when the addresses the scan would use accept no
+/// connection; with `Off` only targets that mix IPv4 and IPv6 are probed.
 pub(crate) async fn assess_tcp_reachability(
     target: &mut Target,
     connect_timeout: Duration,
-    require_reachable: bool,
+    gate: ReachabilityGate,
 ) -> Result<Vec<IpAddr>, Unreachable> {
     let has_v4 = target.ip_addresses.iter().any(IpAddr::is_ipv4);
     let has_v6 = target.ip_addresses.iter().any(IpAddr::is_ipv6);
     let mixed_families = has_v4 && has_v6;
-    if !mixed_families && !require_reachable {
+    if !mixed_families && !gate.requires_probe() {
         return Ok(Vec::new());
     }
 
     let started = Instant::now();
     let port = target.port;
-    let reachability = futures::future::join_all(
-        target
-            .ip_addresses
-            .iter()
-            .map(|ip| tcp_connect(SocketAddr::new(*ip, port), connect_timeout)),
-    )
+    let probed = futures::future::join_all(target.ip_addresses.iter().map(|ip| async move {
+        (
+            *ip,
+            tcp_connect(SocketAddr::new(*ip, port), connect_timeout).await,
+        )
+    }))
     .await;
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
 
-    if require_reachable && !reachability.contains(&TcpOutcome::Connected) {
+    if gate.requires_probe() && !probed.iter().any(|(_, o)| *o == TcpOutcome::Connected) {
         let unreachable = Unreachable {
             hostname: target.hostname.clone(),
             port,
-            outcomes: target
-                .ip_addresses
-                .iter()
-                .copied()
-                .zip(reachability)
-                .collect(),
+            outcomes: probed,
+            reachable_elsewhere: Vec::new(),
         };
         #[rustfmt::skip]
         tracing::warn!(event_name = "scan.target.unreachable", operation = "tcp_reachability", address_count = unreachable.outcomes.len(), error_type = ?unreachable.error_type(), duration_ms, outcome = "unreachable", "No resolved address accepted a TCP connection; scan not started");
         return Err(unreachable);
     }
-    if !mixed_families {
-        return Ok(Vec::new());
+    let dropped = if mixed_families {
+        drop_unreachable_family(target, &probed, duration_ms)
+    } else {
+        Vec::new()
+    };
+    if gate == ReachabilityGate::FirstAddress {
+        check_first_address(target, &probed, duration_ms)?;
     }
+    Ok(dropped)
+}
 
-    let family_reachable = |ipv6: bool| {
-        target
-            .ip_addresses
+/// `--first-ip-only` scans `target.ip_addresses[0]` (after any family drop):
+/// another address answering the gate does not make that one reachable, so
+/// the scan is refused rather than run against timeouts on the first one.
+fn check_first_address(
+    target: &Target,
+    probed: &[(IpAddr, TcpOutcome)],
+    duration_ms: u64,
+) -> Result<(), Unreachable> {
+    let first_failure = probed
+        .iter()
+        .find(|(ip, _)| target.ip_addresses.first() == Some(ip))
+        .filter(|(_, outcome)| *outcome != TcpOutcome::Connected);
+    let Some(&(first, outcome)) = first_failure else {
+        return Ok(());
+    };
+    let unreachable = Unreachable {
+        hostname: target.hostname.clone(),
+        port: target.port,
+        outcomes: vec![(first, outcome)],
+        reachable_elsewhere: probed
             .iter()
-            .zip(&reachability)
+            .filter(|(_, outcome)| *outcome == TcpOutcome::Connected)
+            .map(|(ip, _)| *ip)
+            .collect(),
+    };
+    #[rustfmt::skip]
+    tracing::warn!(event_name = "scan.target.first_address_unreachable", operation = "tcp_reachability", reachable_address_count = unreachable.reachable_elsewhere.len(), error_type = ?unreachable.error_type(), duration_ms, outcome = "unreachable", "First resolved address accepted no TCP connection; --first-ip-only scan not started");
+    Err(unreachable)
+}
+
+fn drop_unreachable_family(
+    target: &mut Target,
+    probed: &[(IpAddr, TcpOutcome)],
+    duration_ms: u64,
+) -> Vec<IpAddr> {
+    let family_reachable = |ipv6: bool| {
+        probed
+            .iter()
             .any(|(ip, outcome)| ip.is_ipv6() == ipv6 && *outcome == TcpOutcome::Connected)
     };
     let (v4_reachable, v6_reachable) = (family_reachable(false), family_reachable(true));
@@ -173,7 +250,7 @@ pub(crate) async fn assess_tcp_reachability(
     let dropped_ipv6 = match (v4_reachable, v6_reachable) {
         (true, false) => true,
         (false, true) => false,
-        _ => return Ok(Vec::new()),
+        _ => return Vec::new(),
     };
     let (dropped, kept): (Vec<IpAddr>, Vec<IpAddr>) = target
         .ip_addresses
@@ -184,7 +261,7 @@ pub(crate) async fn assess_tcp_reachability(
     let dropped_family = if dropped_ipv6 { "ipv6" } else { "ipv4" };
     #[rustfmt::skip]
     tracing::warn!(event_name = "scan.address_family.unreachable", operation = "address_family_reachability", dropped_family, dropped_address_count = dropped.len(), remaining_address_count = target.ip_addresses.len(), duration_ms, outcome = "dropped", "Address family unreachable from this host; scanning remaining addresses");
-    Ok(dropped)
+    dropped
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -205,9 +282,13 @@ mod tests {
     #[tokio::test]
     async fn single_family_targets_are_not_probed() {
         let mut only_v4 = target(9, &["127.0.0.1", "127.0.0.2"]);
-        let dropped = assess_tcp_reachability(&mut only_v4, Duration::from_millis(50), false)
-            .await
-            .unwrap();
+        let dropped = assess_tcp_reachability(
+            &mut only_v4,
+            Duration::from_millis(50),
+            ReachabilityGate::Off,
+        )
+        .await
+        .unwrap();
         assert!(dropped.is_empty());
         assert_eq!(only_v4.ip_addresses.len(), 2);
     }
@@ -219,9 +300,10 @@ mod tests {
         // 100::/64 is the IPv6 discard-only prefix (RFC 6666): never reachable.
         let mut dual = target(port, &["100::1", "127.0.0.1"]);
 
-        let dropped = assess_tcp_reachability(&mut dual, Duration::from_millis(200), false)
-            .await
-            .unwrap();
+        let dropped =
+            assess_tcp_reachability(&mut dual, Duration::from_millis(200), ReachabilityGate::Off)
+                .await
+                .unwrap();
 
         assert_eq!(dropped, vec!["100::1".parse::<IpAddr>().unwrap()]);
         assert_eq!(
@@ -239,9 +321,10 @@ mod tests {
         // 192.0.2.0/24 (TEST-NET-1) is never routed.
         let mut dual = target(port, &["192.0.2.1", "::1"]);
 
-        let dropped = assess_tcp_reachability(&mut dual, Duration::from_millis(200), false)
-            .await
-            .unwrap();
+        let dropped =
+            assess_tcp_reachability(&mut dual, Duration::from_millis(200), ReachabilityGate::Off)
+                .await
+                .unwrap();
 
         assert_eq!(dropped, vec!["192.0.2.1".parse::<IpAddr>().unwrap()]);
         assert_eq!(dual.ip_addresses, vec!["::1".parse::<IpAddr>().unwrap()]);
@@ -251,9 +334,13 @@ mod tests {
     async fn both_families_kept_when_neither_or_both_answer() {
         // Neither family reachable: keep everything so the scan reports the outage.
         let mut neither = target(9, &["100::1", "192.0.2.1"]);
-        let dropped = assess_tcp_reachability(&mut neither, Duration::from_millis(100), false)
-            .await
-            .unwrap();
+        let dropped = assess_tcp_reachability(
+            &mut neither,
+            Duration::from_millis(100),
+            ReachabilityGate::Off,
+        )
+        .await
+        .unwrap();
         assert!(dropped.is_empty());
         assert_eq!(neither.ip_addresses.len(), 2);
 
@@ -263,9 +350,10 @@ mod tests {
         let port = v6.local_addr().unwrap().port();
         let _v4 = TcpListener::bind(("127.0.0.1", port)).unwrap();
         let mut both = target(port, &["127.0.0.1", "::1"]);
-        let dropped = assess_tcp_reachability(&mut both, Duration::from_millis(200), false)
-            .await
-            .unwrap();
+        let dropped =
+            assess_tcp_reachability(&mut both, Duration::from_millis(200), ReachabilityGate::Off)
+                .await
+                .unwrap();
         assert!(dropped.is_empty());
         assert_eq!(both.ip_addresses.len(), 2);
     }
@@ -284,10 +372,13 @@ mod tests {
         )
         .unwrap();
 
-        let unreachable =
-            assess_tcp_reachability(&mut unroutable, Duration::from_millis(100), true)
-                .await
-                .unwrap_err();
+        let unreachable = assess_tcp_reachability(
+            &mut unroutable,
+            Duration::from_millis(100),
+            ReachabilityGate::AnyAddress,
+        )
+        .await
+        .unwrap_err();
 
         assert_eq!(unreachable.error_type(), ErrorType::Timeout);
         let error = unreachable.to_error();
@@ -302,9 +393,13 @@ mod tests {
     async fn gate_rejects_a_hostname_whose_addresses_all_fail() {
         let port = closed_port();
         let mut refused = target(port, &["127.0.0.1"]);
-        let unreachable = assess_tcp_reachability(&mut refused, Duration::from_millis(500), true)
-            .await
-            .unwrap_err();
+        let unreachable = assess_tcp_reachability(
+            &mut refused,
+            Duration::from_millis(500),
+            ReachabilityGate::AnyAddress,
+        )
+        .await
+        .unwrap_err();
         assert_eq!(unreachable.error_type(), ErrorType::ConnectionRefused);
         assert_eq!(
             unreachable.to_error().to_string(),
@@ -312,9 +407,13 @@ mod tests {
         );
 
         let mut mixed = target(port, &["127.0.0.1", "192.0.2.1"]);
-        let unreachable = assess_tcp_reachability(&mut mixed, Duration::from_millis(100), true)
-            .await
-            .unwrap_err();
+        let unreachable = assess_tcp_reachability(
+            &mut mixed,
+            Duration::from_millis(100),
+            ReachabilityGate::AnyAddress,
+        )
+        .await
+        .unwrap_err();
         assert_eq!(unreachable.error_type(), ErrorType::NetworkError);
         assert_eq!(
             unreachable.to_error().to_string(),
@@ -330,13 +429,93 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let mut one_alive = target(port, &["127.0.0.1", "192.0.2.1"]);
 
-        let dropped = assess_tcp_reachability(&mut one_alive, Duration::from_millis(100), true)
-            .await
-            .unwrap();
+        let dropped = assess_tcp_reachability(
+            &mut one_alive,
+            Duration::from_millis(100),
+            ReachabilityGate::AnyAddress,
+        )
+        .await
+        .unwrap();
 
         // Same family: a partial outage is left to the per-address scans.
         assert!(dropped.is_empty());
         assert_eq!(one_alive.ip_addresses.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn first_address_gate_refuses_a_dead_first_address() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        // 127.0.0.2 has no listener: refused on Linux, unrouted (timeout) on macOS.
+        let mut dead_first = target(port, &["127.0.0.2", "127.0.0.1"]);
+
+        // Any-address gate: the live second address lets the scan start.
+        let mut any = dead_first.clone();
+        assess_tcp_reachability(
+            &mut any,
+            Duration::from_millis(200),
+            ReachabilityGate::AnyAddress,
+        )
+        .await
+        .unwrap();
+
+        let unreachable = assess_tcp_reachability(
+            &mut dead_first,
+            Duration::from_millis(200),
+            ReachabilityGate::FirstAddress,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(unreachable.outcomes.len(), 1);
+        assert_eq!(
+            unreachable.outcomes[0].0,
+            "127.0.0.2".parse::<IpAddr>().unwrap()
+        );
+        assert_eq!(
+            unreachable.reachable_elsewhere,
+            vec!["127.0.0.1".parse::<IpAddr>().unwrap()]
+        );
+        let message = unreachable.to_error().to_string();
+        assert!(message.starts_with(&format!("cannot connect to 127.0.0.2:{port} (")));
+        assert!(message.contains(
+            "--first-ip-only scans only the first resolved address of dual.example, other addresses accept connections: 127.0.0.1; pin one with --ip or drop --first-ip-only)"
+        ));
+        assert_eq!(
+            unreachable.to_error().observability_code(),
+            "target_unreachable"
+        );
+    }
+
+    #[tokio::test]
+    async fn first_address_gate_passes_a_live_first_address() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut live_first = target(port, &["127.0.0.1", "127.0.0.2"]);
+        let dropped = assess_tcp_reachability(
+            &mut live_first,
+            Duration::from_millis(200),
+            ReachabilityGate::FirstAddress,
+        )
+        .await
+        .unwrap();
+        assert!(dropped.is_empty());
+        assert_eq!(live_first.ip_addresses.len(), 2);
+
+        // The first address of an unreachable family is dropped first, so the
+        // scan uses the first address of the family that answers.
+        let mut v6_first = target(port, &["100::1", "127.0.0.1"]);
+        let dropped = assess_tcp_reachability(
+            &mut v6_first,
+            Duration::from_millis(200),
+            ReachabilityGate::FirstAddress,
+        )
+        .await
+        .unwrap();
+        assert_eq!(dropped, vec!["100::1".parse::<IpAddr>().unwrap()]);
+        assert_eq!(
+            v6_first.ip_addresses,
+            vec!["127.0.0.1".parse::<IpAddr>().unwrap()]
+        );
     }
 
     #[test]

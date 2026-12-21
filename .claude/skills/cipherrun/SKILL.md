@@ -173,7 +173,9 @@ database history (`--db-config`, `--store`, `--history`, ...). See `--help`.
   `--connect-timeout` (default 10 s). If none accepts, the scan is not started:
   `Error: cannot connect to 192.0.2.1:443 (connection timed out)`, exit 1 (with
   `--probe-status`, the failed probe is reported instead, exit 0). Mass/`--mx`
-  scans record it as that target's failure and continue. Skipped behind
+  scans record it as that target's failure and continue. With `--first-ip-only`
+  the first resolved address itself must accept (a later live address does not
+  count; the error lists the live ones to pin with `--ip`). Skipped behind
   `--proxy` and for `--quic`.
 
 ## Developing (quick reference)

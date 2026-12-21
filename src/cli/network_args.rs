@@ -48,6 +48,8 @@ pub struct NetworkArgs {
     /// Scan only the first resolved IP address (faster, single IP mode)
     /// Use this flag to explicitly scan only the first IP when you want faster results,
     /// especially for hosts with multiple load balancer IPs. By default, all IPs are scanned.
+    /// If that first address accepts no TCP connection the scan is not started, even when
+    /// a later address answers; the error names the reachable ones (pin one with --ip).
     #[arg(long = "first-ip-only")]
     pub first_ip_only: bool,
 

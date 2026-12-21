@@ -1,3 +1,4 @@
+use super::address_family::ReachabilityGate;
 use super::{RatingResults, ScanMetadata, ScanResults, SniMethod, builders, phases};
 use crate::Result;
 use crate::application::ScanRequest;
@@ -199,7 +200,7 @@ impl Scanner {
         // Without the gate the probe only drops an unreachable family; it
         // never reports the target unreachable.
         let _dropped = self
-            .assess_tcp_reachability(false)
+            .assess_tcp_reachability(ReachabilityGate::Off)
             .await
             .unwrap_or_default();
         Ok(self.get_target_owned())
@@ -246,7 +247,7 @@ impl Scanner {
             return Err(error);
         }
 
-        let unreachable_ips = match self.assess_tcp_reachability(true).await {
+        let unreachable_ips = match self.assess_tcp_reachability(self.reachability_gate()).await {
             Ok(dropped) => dropped,
             Err(unreachable) if self.request.scan.prefs.probe_status => {
                 return Ok(self.build_probe_only_results(
@@ -274,14 +275,29 @@ impl Scanner {
         Ok(results)
     }
 
+    /// The scan-start gate: `--first-ip-only` scans only the first resolved
+    /// address, so that address itself must accept a connection; every other
+    /// scan needs at least one reachable address (multi-IP scans gate each
+    /// address again in its own per-address scan). QUIC requests are not
+    /// gated because QUIC runs over UDP.
+    fn reachability_gate(&self) -> ReachabilityGate {
+        if self.request.scan.proto.quic {
+            ReachabilityGate::Off
+        } else if self.request.network.first_ip_only {
+            ReachabilityGate::FirstAddress
+        } else {
+            ReachabilityGate::AnyAddress
+        }
+    }
+
     /// One TCP connect per resolved address (see [`super::address_family`]):
-    /// removes an address family this host cannot reach at all and, with
-    /// `gate`, refuses to scan a target none of whose addresses accepts a
-    /// connection. Skipped behind a proxy, where reachability is the proxy's
-    /// concern; QUIC requests are not gated because QUIC runs over UDP.
+    /// removes an address family this host cannot reach at all and, unless
+    /// `gate` is off, refuses to scan a target whose addresses the scan would
+    /// use accept no connection. Skipped behind a proxy, where reachability
+    /// is the proxy's concern.
     async fn assess_tcp_reachability(
         &self,
-        gate: bool,
+        gate: ReachabilityGate,
     ) -> std::result::Result<Vec<IpAddr>, super::address_family::Unreachable> {
         if self.request.network.proxy.is_some() {
             return Ok(Vec::new());
@@ -290,7 +306,7 @@ impl Scanner {
         let dropped = super::address_family::assess_tcp_reachability(
             &mut target,
             self.preflight_timeout(),
-            gate && !self.request.scan.proto.quic,
+            gate,
         )
         .await?;
         if !dropped.is_empty() {
@@ -1150,7 +1166,7 @@ mod tests {
         scanner.set_target(dual_stack);
         assert!(
             scanner
-                .assess_tcp_reachability(true)
+                .assess_tcp_reachability(ReachabilityGate::AnyAddress)
                 .await
                 .expect("proxied scans are never gated")
                 .is_empty()
@@ -1224,11 +1240,107 @@ mod tests {
         scanner.initialize().await.expect("IP literal resolves");
         assert!(
             scanner
-                .assess_tcp_reachability(true)
+                .assess_tcp_reachability(scanner.reachability_gate())
                 .await
                 .expect("QUIC requests are not gated on TCP")
                 .is_empty()
         );
+    }
+
+    #[tokio::test]
+    async fn first_ip_only_refuses_a_dead_first_address_while_a_later_one_answers() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let port = listener.local_addr().expect("address should exist").port();
+        // 127.0.0.2 has no listener: refused on Linux, unrouted (timeout) on macOS.
+        let dead_first = Target::with_ips(
+            "first-ip.example.test".to_string(),
+            port,
+            vec![
+                "127.0.0.2".parse().expect("valid IP"),
+                "127.0.0.1".parse().expect("valid IP"),
+            ],
+        )
+        .expect("target should build");
+        let request = ScanRequest {
+            target: Some(format!("first-ip.example.test:{port}")),
+            connection: crate::application::scan_request::ScanRequestConnection {
+                connect_timeout: Some(1),
+                no_retry: true,
+                ..Default::default()
+            },
+            network: crate::application::scan_request::ScanRequestNetwork {
+                allow_private: true,
+                first_ip_only: true,
+                ..Default::default()
+            },
+            scan: ScanRequestScan {
+                proto: crate::application::scan_request::ScanRequestProto {
+                    tls12: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let scanner = Scanner::new(request.clone()).expect("scanner should build");
+        scanner.set_target(dead_first.clone());
+        let output = CapturedOutput(Arc::new(Mutex::new(Vec::new())));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .without_time()
+            .with_ansi(false)
+            .with_writer(output.clone())
+            .finish();
+        let error = scanner
+            .run_with_phases()
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
+            .await
+            .expect_err("--first-ip-only must not scan a first address that accepts nothing");
+        assert_eq!(error.observability_code(), "target_unreachable");
+        assert!(
+            error
+                .to_string()
+                .starts_with(&format!("cannot connect to 127.0.0.2:{port} ("))
+        );
+        assert!(
+            error
+                .to_string()
+                .contains("other addresses accept connections: 127.0.0.1")
+        );
+        let output = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
+        let event = output
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .find(|event| event["fields"]["event_name"] == "scan.target.first_address_unreachable")
+            .expect("first-address gate event should be emitted");
+        assert_eq!(event["level"], "WARN");
+        assert_eq!(event["fields"]["outcome"], "unreachable");
+        assert_eq!(event["fields"]["reachable_address_count"], 1);
+        assert!(event["fields"]["duration_ms"].is_number());
+        assert!(!output.contains("127.0.0.2"));
+
+        // --probe-status reports the same failure as its probe-only result.
+        let mut probe_only = request;
+        probe_only.scan.prefs.probe_status = true;
+        let scanner = Scanner::new(probe_only).expect("scanner should build");
+        scanner.set_target(dead_first);
+        let result = scanner
+            .run_with_phases()
+            .await
+            .expect("probe-status reports the failure instead of erroring");
+        let status = &result.scan_metadata.probe_status;
+        assert!(!status.success);
+        assert!(
+            status
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("--first-ip-only scans only the first resolved address")
+        );
+        assert!(result.protocols.is_empty());
     }
 
     #[tokio::test]
