@@ -1211,7 +1211,8 @@
                       "enum": [
                         "no_match",
                         "chain_not_verified",
-                        "name_mismatch"
+                        "name_mismatch",
+                        "anchor_not_presented"
                       ],
                       "type": "string"
                     },
@@ -1268,7 +1269,8 @@
                   "dns_error",
                   "mx_insecure",
                   "mx_bogus",
-                  "mx_indeterminate"
+                  "mx_indeterminate",
+                  "anchor_not_presented"
                 ],
                 "type": "string"
               },

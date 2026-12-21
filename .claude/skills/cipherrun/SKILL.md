@@ -140,8 +140,11 @@ SSRF-checked, 64 KiB, 15 s), `mode`/`mx`/`max_age`, MX coverage (`*.` = one
 label; enforce = errors, testing = warnings) and port-25 cert validity;
 TLS-RPT `rua`; per-MX DANE: TLSA `_25._tcp.<mx>`, RRset + address DNSSEC,
 DANE-EE(3) match vs leaf (names/dates ignored); DANE-TA(2) needs the anchor
-in the chain + verified signatures up to it + leaf naming the MX (`failure`:
-no_match/chain_not_verified/name_mismatch); PKIX 0/1 = unusable. `mx_dnssec`:
+in the chain (or a full `2 0 0`/`2 1 0` anchor that signed the top cert sent),
+verified signatures up to it and a leaf naming the MX (`failure`:
+no_match/chain_not_verified/name_mismatch/anchor_not_presented); status
+`anchor_not_presented` = digest of an unsent anchor, UNVERIFIED not a
+mismatch; PKIX 0/1 = unusable. `mx_dnssec`:
 MX RRset not secure => `mx_insecure`/`mx_bogus`/`mx_indeterminate` (DANE n/a).
 CSV/HTML/XML MX exports include MTA-STS/TLS-RPT/DANE tables.
 Matching needs the cert phase (default scan or `--show-certificates`; `-p`

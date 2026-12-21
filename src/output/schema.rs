@@ -605,7 +605,7 @@ impl CipherRunSchema {
                         "properties": {
                             "hostname": { "type": "string" },
                             "tlsa_name": { "type": "string" },
-                            "status": { "type": "string", "enum": ["not_published", "valid", "mismatch", "no_usable_records", "insecure", "bogus", "indeterminate", "certificate_unavailable", "dns_error", "mx_insecure", "mx_bogus", "mx_indeterminate"] },
+                            "status": { "type": "string", "enum": ["not_published", "valid", "mismatch", "no_usable_records", "insecure", "bogus", "indeterminate", "certificate_unavailable", "dns_error", "mx_insecure", "mx_bogus", "mx_indeterminate", "anchor_not_presented"] },
                             "tlsa_dnssec": dnssec,
                             "address_dnssec": dnssec,
                             "error_code": { "type": ["string", "null"] },
@@ -622,7 +622,7 @@ impl CipherRunSchema {
                                         "data": { "type": "string", "description": "Certificate association data, lowercase hex" },
                                         "usable": { "type": "boolean" },
                                         "matched": { "type": ["boolean", "null"] },
-                                        "failure": { "type": "string", "enum": ["no_match", "chain_not_verified", "name_mismatch"] }
+                                        "failure": { "type": "string", "enum": ["no_match", "chain_not_verified", "name_mismatch", "anchor_not_presented"] }
                                     }
                                 }
                             }
@@ -923,6 +923,7 @@ mod tests {
             DaneStatus::MxInsecure,
             DaneStatus::MxBogus,
             DaneStatus::MxIndeterminate,
+            DaneStatus::AnchorNotPresented,
         ] {
             assert!(dane_enum.contains(&serde_json::to_value(status).expect("status")));
         }

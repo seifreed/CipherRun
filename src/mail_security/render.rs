@@ -100,7 +100,8 @@ fn dane_status(status: DaneStatus) -> String {
         | DaneStatus::Insecure
         | DaneStatus::Indeterminate
         | DaneStatus::MxInsecure
-        | DaneStatus::MxIndeterminate => status.label().yellow().to_string(),
+        | DaneStatus::MxIndeterminate
+        | DaneStatus::AnchorNotPresented => status.label().yellow().to_string(),
         _ => status.label().red().to_string(),
     }
 }
@@ -128,6 +129,9 @@ fn render_dane(out: &mut String, report: &DaneMxReport) {
                 Some("chain_not_verified") => " anchor found, chain does not verify to it".red(),
                 Some("name_mismatch") => {
                     " anchor found, certificate does not name the MX host".red()
+                }
+                Some("anchor_not_presented") => {
+                    " anchor not sent by the server, digest cannot be checked".yellow()
                 }
                 _ => " no match".red(),
             }
@@ -309,6 +313,7 @@ mod tests {
                 failed("chain_not_verified"),
                 failed("name_mismatch"),
                 failed("no_match"),
+                failed("anchor_not_presented"),
             ],
             error_code: None,
         };
@@ -317,5 +322,6 @@ mod tests {
         assert!(out.contains("chain does not verify to it"));
         assert!(out.contains("does not name the MX host"));
         assert!(out.contains(" no match"));
+        assert!(out.contains("anchor not sent by the server"));
     }
 }

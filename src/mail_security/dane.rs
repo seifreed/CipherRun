@@ -41,6 +41,10 @@ pub enum DaneStatus {
     MxBogus,
     /// The MX RRset's DNSSEC status could not be determined from here.
     MxIndeterminate,
+    /// No record matched, but a DANE-TA record names a trust anchor the
+    /// server did not send and only carries its digest, so the chain
+    /// cannot be checked against it (RFC 7671 §5.2.2).
+    AnchorNotPresented,
 }
 
 impl DaneStatus {
@@ -58,6 +62,9 @@ impl DaneStatus {
             Self::MxInsecure => "MX records not DNSSEC-signed (DANE does not apply)",
             Self::MxBogus => "DNSSEC BOGUS (MX records failed validation)",
             Self::MxIndeterminate => "indeterminate (MX DNSSEC status unknown)",
+            Self::AnchorNotPresented => {
+                "unverified (DANE-TA anchor not sent by the server, TLSA holds only its digest)"
+            }
         }
     }
 
@@ -75,6 +82,7 @@ impl DaneStatus {
             Self::MxInsecure => "mx_insecure",
             Self::MxBogus => "mx_bogus",
             Self::MxIndeterminate => "mx_indeterminate",
+            Self::AnchorNotPresented => "anchor_not_presented",
         }
     }
 }
@@ -94,8 +102,10 @@ pub struct TlsaRecordInfo {
     /// Whether it matches the presented chain; `None` when not checked.
     pub matched: Option<bool>,
     /// Why a usable record did not match: `no_match`, `chain_not_verified`
-    /// (DANE-TA chain does not verify up to the anchor) or `name_mismatch`
-    /// (DANE-TA leaf does not name the MX host).
+    /// (DANE-TA chain does not verify up to the anchor), `name_mismatch`
+    /// (DANE-TA leaf does not name the MX host) or `anchor_not_presented`
+    /// (DANE-TA anchor absent from the chain and the record holds only a
+    /// digest, so it cannot be checked).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failure: Option<String>,
 }
@@ -172,6 +182,9 @@ pub enum MatchFailure {
     ChainNotVerified,
     /// DANE-TA: the leaf does not name the MX host (RFC 7672 §3.2.2).
     NameMismatch,
+    /// DANE-TA: the server omitted the anchor and the record carries only
+    /// its digest (`2 x 1`/`2 x 2`), so the chain cannot be verified.
+    AnchorNotPresented,
 }
 
 impl MatchFailure {
@@ -180,6 +193,7 @@ impl MatchFailure {
             Self::NoMatch => "no_match",
             Self::ChainNotVerified => "chain_not_verified",
             Self::NameMismatch => "name_mismatch",
+            Self::AnchorNotPresented => "anchor_not_presented",
         }
     }
 }
@@ -197,6 +211,45 @@ fn issued_by(child: &[u8], issuer: &[u8]) -> bool {
             .unwrap_or(false)
 }
 
+/// `child` is signed by the key in `spki` (DER SubjectPublicKeyInfo).
+fn signed_by_spki(child: &[u8], spki: &[u8]) -> bool {
+    let (Ok(cert), Ok(key)) = (
+        openssl::x509::X509::from_der(child),
+        openssl::pkey::PKey::public_key_from_der(spki),
+    ) else {
+        return false;
+    };
+    cert.verify(&key).unwrap_or(false)
+}
+
+/// A root the server sent: the certificate names itself as issuer and its
+/// own key verifies its signature.
+fn is_self_signed(der: &[u8]) -> bool {
+    x509_parser::parse_x509_certificate(der)
+        .is_ok_and(|(_, cert)| cert.subject().as_raw() == cert.issuer().as_raw())
+        && crate::certificates::signature_verify::verify_cert_signature(der, der).unwrap_or(false)
+}
+
+/// DANE-TA with the anchor absent from `chain` (RFC 7671 §5.2.2): a record
+/// that carries the full anchor (`2 0 0` certificate, `2 1 0` public key)
+/// must have signed the topmost certificate sent; a digest cannot be
+/// checked. A chain that ends in a self-signed root is complete, so the
+/// record simply does not match it.
+fn check_absent_anchor(record: &TlsaRecord, chain: &[Vec<u8>]) -> Result<(), MatchFailure> {
+    let top = chain.last().ok_or(MatchFailure::NoMatch)?;
+    let signed = match (record.selector, record.matching_type) {
+        (0, 0) => issued_by(top, &record.data),
+        (1, 0) => signed_by_spki(top, &record.data),
+        _ if chain.len() > 1 && is_self_signed(top) => return Err(MatchFailure::NoMatch),
+        _ => return Err(MatchFailure::AnchorNotPresented),
+    };
+    if signed {
+        Ok(())
+    } else {
+        Err(MatchFailure::NoMatch)
+    }
+}
+
 /// The leaf names `mx_host` (SAN dNSName, CN only without SANs; one-label
 /// left-most wildcards per RFC 6125), the reference identifier of
 /// RFC 7672 §3.2.2.
@@ -212,8 +265,10 @@ fn leaf_names_host(leaf: &[u8], mx_host: &str) -> bool {
 /// Check a usable record against `chain` (leaf first, DER) for `mx_host`.
 /// DANE-EE matches the leaf only and ignores names and dates (RFC 7672
 /// §3.1.1). DANE-TA matches an issuer certificate the server sent
-/// (§3.1.2), and then the chain from the leaf up to that anchor must verify
-/// (RFC 7671 §5.2) and the leaf must name the MX host (§3.2.2).
+/// (§3.1.2), or an anchor the server omitted whose full certificate or
+/// public key the record carries (RFC 7671 §5.2.2); the chain from the leaf
+/// up to the anchor must verify (RFC 7671 §5.2) and the leaf must name the
+/// MX host (§3.2.2).
 pub fn check_record(
     record: &TlsaRecord,
     chain: &[Vec<u8>],
@@ -225,9 +280,13 @@ pub fn check_record(
             _ => Err(MatchFailure::NoMatch),
         };
     }
-    let anchor = (1..chain.len())
-        .find(|&i| cert_matches(record, &chain[i]))
-        .ok_or(MatchFailure::NoMatch)?;
+    let anchor = match (1..chain.len()).find(|&i| cert_matches(record, &chain[i])) {
+        Some(anchor) => anchor,
+        None => {
+            check_absent_anchor(record, chain)?;
+            chain.len() - 1
+        }
+    };
     if !chain[..=anchor]
         .windows(2)
         .all(|pair| issued_by(&pair[0], &pair[1]))
@@ -302,6 +361,7 @@ pub fn apply_mx_dnssec(report: &mut DaneMxReport, mx: DnssecValidation) {
             | DaneStatus::Mismatch
             | DaneStatus::NoUsableRecords
             | DaneStatus::CertificateUnavailable
+            | DaneStatus::AnchorNotPresented
     );
     report.status = match mx {
         _ if !applies => report.status,
@@ -343,6 +403,13 @@ fn status_for(dnssec: DnssecValidation, records: &[TlsaRecordInfo], has_chain: b
         DnssecValidation::Secure if !has_chain => DaneStatus::CertificateUnavailable,
         DnssecValidation::Secure if records.iter().any(|r| r.matched == Some(true)) => {
             DaneStatus::Valid
+        }
+        DnssecValidation::Secure
+            if records
+                .iter()
+                .any(|r| r.failure.as_deref() == Some(MatchFailure::AnchorNotPresented.code())) =>
+        {
+            DaneStatus::AnchorNotPresented
         }
         DnssecValidation::Secure => DaneStatus::Mismatch,
     }
@@ -429,9 +496,15 @@ mod tests {
             check_record(&ta_non_ca, &[leaf2, non_ca], H),
             Err(MatchFailure::ChainNotVerified)
         );
-        // Anchor missing from the chain, or unparseable issuer.
+        // Anchor missing from the chain: a digest cannot be checked.
         assert_eq!(
             check_record(&ta_root, &full[..2], H),
+            Err(MatchFailure::AnchorNotPresented)
+        );
+        // A complete chain ending in a self-issued root simply does not match.
+        let ta_other = record(2, 0, 1, sha256(&_other_ca));
+        assert_eq!(
+            check_record(&ta_other, &full, H),
             Err(MatchFailure::NoMatch)
         );
         assert_eq!(
@@ -439,6 +512,69 @@ mod tests {
             Err(MatchFailure::ChainNotVerified)
         );
         assert!(!issued_by(&leaf, &[1]));
+    }
+
+    #[test]
+    fn dane_ta_full_anchor_absent_from_the_chain_signs_the_top_certificate() {
+        let (root, root_id) = issue(&[], true, None);
+        let (int, int_id) = issue(&[], true, Some(&root_id));
+        let (leaf, _) = issue(&[H], false, Some(&int_id));
+        let sent = vec![leaf.clone(), int.clone()];
+        // 2 1 0 / 2 0 0 carry the omitted root: it must sign the top cert.
+        let spki_root = record(2, 1, 0, spki(&root));
+        let cert_root = record(2, 0, 0, root.clone());
+        assert_eq!(check_record(&spki_root, &sent, H), Ok(()));
+        assert_eq!(check_record(&cert_root, &sent, H), Ok(()));
+        // Leaf sent alone, signed directly by the anchor key.
+        let (direct_leaf, _) = issue(&[H], false, Some(&root_id));
+        assert_eq!(
+            check_record(&spki_root, std::slice::from_ref(&direct_leaf), H),
+            Ok(())
+        );
+        // The chain below the omitted anchor must still verify and name the host.
+        let (stray_leaf, _) = issue(&[H], false, Some(&root_id));
+        assert_eq!(
+            check_record(&spki_root, &[stray_leaf, int.clone()], H),
+            Err(MatchFailure::ChainNotVerified)
+        );
+        let (wrong_leaf, _) = issue(&["other.example.test"], false, Some(&int_id));
+        assert_eq!(
+            check_record(&spki_root, &[wrong_leaf, int.clone()], H),
+            Err(MatchFailure::NameMismatch)
+        );
+        // A key that did not sign the top certificate, or garbage data.
+        let (other, _) = issue(&[], true, None);
+        assert_eq!(
+            check_record(&record(2, 1, 0, spki(&other)), &sent, H),
+            Err(MatchFailure::NoMatch)
+        );
+        assert_eq!(
+            check_record(&record(2, 1, 0, vec![1, 2]), &sent, H),
+            Err(MatchFailure::NoMatch)
+        );
+        assert_eq!(
+            check_record(&record(2, 0, 0, other), &sent, H),
+            Err(MatchFailure::NoMatch)
+        );
+        // Digests of an omitted anchor cannot be verified.
+        for matching_type in [1, 2] {
+            let digest = record(
+                2,
+                1,
+                matching_type,
+                association(&spki(&root), matching_type),
+            );
+            assert_eq!(
+                check_record(&digest, &sent, H),
+                Err(MatchFailure::AnchorNotPresented)
+            );
+        }
+        assert_eq!(
+            check_absent_anchor(&spki_root, &[]),
+            Err(MatchFailure::NoMatch)
+        );
+        assert!(!signed_by_spki(&[1], &spki(&root)));
+        assert!(!is_self_signed(&[1]));
     }
 
     #[test]
@@ -481,6 +617,10 @@ mod tests {
         .map(MatchFailure::code)
         .collect();
         assert_eq!(codes, ["no_match", "chain_not_verified", "name_mismatch"]);
+        assert_eq!(
+            MatchFailure::AnchorNotPresented.code(),
+            "anchor_not_presented"
+        );
     }
 
     fn spki(der: &[u8]) -> Vec<u8> {
@@ -592,6 +732,7 @@ mod tests {
             DaneStatus::MxInsecure,
             DaneStatus::MxBogus,
             DaneStatus::MxIndeterminate,
+            DaneStatus::AnchorNotPresented,
         ] {
             assert!(!status.label().is_empty());
             let json = serde_json::to_value(status).unwrap();
@@ -660,6 +801,13 @@ mod tests {
 
         let mismatch = assess_with(vec![bad.clone()], Secure, Some(&full)).await;
         assert_eq!(mismatch.status, DaneStatus::Mismatch);
+        // The CA the DANE-TA digest names was not sent: unverifiable.
+        let ta_digest = record(2, 0, 1, sha256(&c.ca));
+        let leaf_only = vec![c.leaf.clone()];
+        let absent = assess_with(vec![bad.clone(), ta_digest], Secure, Some(&leaf_only)).await;
+        assert_eq!(absent.status, DaneStatus::AnchorNotPresented);
+        assert_eq!(absent.status.code(), "anchor_not_presented");
+        assert!(absent.status.label().starts_with("unverified"));
         let unusable = assess_with(vec![pkix], Secure, Some(&full)).await;
         assert_eq!(unusable.status, DaneStatus::NoUsableRecords);
         let no_chain = assess_with(vec![good.clone()], Secure, None).await;
