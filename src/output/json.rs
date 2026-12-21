@@ -15,25 +15,27 @@ fn serialize_json<T: serde::Serialize + ?Sized>(value: &T, pretty: bool) -> Resu
 /// Generate JSON output from scan results
 pub fn generate_json(results: &ScanResults, pretty: bool) -> Result<String> {
     let mut value = serde_json::to_value(results)?;
-    if let Some((ip, port, sni)) = single_ip_context(results) {
-        enrich_finding_endpoints(&mut value, ip, port, &sni);
-    }
+    let (ip, port, sni) = endpoint_context(results);
+    enrich_finding_endpoints(&mut value, ip, port, &sni);
     serialize_json(&value, pretty)
 }
 
-fn single_ip_context(results: &ScanResults) -> Option<(std::net::IpAddr, u16, String)> {
+/// The endpoint every finding of `results` was observed on: the port and SNI
+/// always, the address only when it is unambiguous (one scanned address, or
+/// an IP-literal target). Findings aggregated across several addresses keep
+/// `affected_ip` null; `--json-multi-ip` attributes them per address.
+fn endpoint_context(results: &ScanResults) -> (Option<std::net::IpAddr>, u16, String) {
     let (host, embedded_port) = crate::utils::network::split_target_host_port(&results.target)
         .ok()
         .unwrap_or_else(|| (results.target.clone(), None));
-    let ip = results
-        .scan_metadata
-        .scanned_ips
-        .first()
-        .map(|entry| entry.ip)
-        .or_else(|| host.parse().ok())?;
+    let ip = match results.scan_metadata.scanned_ips.as_slice() {
+        [] => host.parse().ok(),
+        [only] => Some(only.ip),
+        _ => None,
+    };
     let port = embedded_port.unwrap_or(443);
     let sni = results.scan_metadata.sni_used.clone().unwrap_or(host);
-    Some((ip, port, sni))
+    (ip, port, sni)
 }
 
 /// Generate JSON output from multi-IP scan report
@@ -61,14 +63,14 @@ fn enrich_multi_ip_results(value: &mut serde_json::Value, report: &MultiIpScanRe
                 .sni_used
                 .as_deref()
                 .unwrap_or(&report.target.hostname);
-            enrich_finding_endpoints(scan_result, *ip, report.target.port, sni);
+            enrich_finding_endpoints(scan_result, Some(*ip), report.target.port, sni);
         }
     }
 }
 
 fn enrich_finding_endpoints(
     scan_result: &mut serde_json::Value,
-    ip: std::net::IpAddr,
+    ip: Option<std::net::IpAddr>,
     port: u16,
     sni: &str,
 ) {
@@ -85,7 +87,9 @@ fn enrich_finding_endpoints(
         else {
             continue;
         };
-        evidence.insert("affected_ip".to_string(), ip.to_string().into());
+        if let Some(ip) = ip {
+            evidence.insert("affected_ip".to_string(), ip.to_string().into());
+        }
         evidence.insert("port".to_string(), port.into());
         evidence.insert("sni".to_string(), sni.into());
     }
@@ -394,12 +398,12 @@ mod tests {
         results.scan_metadata.sni_used = Some("service.example.com".to_string());
 
         assert_eq!(
-            single_ip_context(&results),
-            Some((
-                IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+            endpoint_context(&results),
+            (
+                Some(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)),
                 443,
                 "service.example.com".to_string()
-            ))
+            )
         );
     }
 
@@ -420,15 +424,58 @@ mod tests {
             });
 
         assert_eq!(
-            single_ip_context(&results),
-            Some((ip, 8443, "example.com".to_string()))
+            endpoint_context(&results),
+            (Some(ip), 8443, "example.com".to_string())
+        );
+
+        // Aggregated over several addresses: no single affected IP.
+        results
+            .scan_metadata
+            .scanned_ips
+            .push(crate::utils::anycast::IpScanResult {
+                ip: IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 2)),
+                results: ScanResults::default(),
+                error: None,
+            });
+        assert_eq!(
+            endpoint_context(&results),
+            (None, 8443, "example.com".to_string())
         );
 
         let invalid_target = ScanResults {
             target: "not a valid target:port".to_string(),
             ..Default::default()
         };
-        assert_eq!(single_ip_context(&invalid_target), None);
+        assert_eq!(
+            endpoint_context(&invalid_target),
+            (None, 443, "not a valid target:port".to_string())
+        );
+    }
+
+    #[test]
+    fn hostname_json_fills_port_and_sni_but_not_an_unknown_address() {
+        let mut results = ScanResults {
+            target: "example.com:443".to_string(),
+            ..Default::default()
+        };
+        results
+            .vulnerabilities
+            .push(crate::vulnerabilities::VulnerabilityResult {
+                vuln_type: crate::vulnerabilities::VulnerabilityType::SWEET32,
+                vulnerable: true,
+                inconclusive: false,
+                details: "3DES".to_string(),
+                cve: None,
+                cwe: None,
+                severity: Severity::Medium,
+            });
+
+        let value: serde_json::Value =
+            serde_json::from_str(&generate_json(&results, false).unwrap()).unwrap();
+        let evidence = &value["vulnerabilities"][0]["evidence"];
+        assert_eq!(evidence["affected_ip"], serde_json::Value::Null);
+        assert_eq!(evidence["port"], 443);
+        assert_eq!(evidence["sni"], "example.com");
     }
 
     #[test]
@@ -440,7 +487,7 @@ mod tests {
             serde_json::json!({ "vulnerabilities": [{ "evidence": [] }] }),
         ] {
             let original = value.clone();
-            enrich_finding_endpoints(&mut value, ip, 443, "example.com");
+            enrich_finding_endpoints(&mut value, Some(ip), 443, "example.com");
             assert_eq!(value, original);
         }
     }

@@ -151,7 +151,9 @@ impl<'a> ScanExporter<'a> {
         let has_multi_ip_json_target = plan.has_multi_ip_json_target();
         let mut exported = false;
         if let Some(json_file) = plan.json_file {
-            let json = plan.results.to_json(plan.json_pretty)?;
+            // generate_json, not ScanResults::to_json: it attaches the
+            // endpoint (address, port, SNI) to every finding's evidence.
+            let json = crate::output::json::generate_json(plan.results, plan.json_pretty)?;
             self.write_artifact(&json_file, json.as_bytes(), ExportKind::Json)?;
             self.print_export_notice("Results exported to JSON", &json_file);
             exported = true;
