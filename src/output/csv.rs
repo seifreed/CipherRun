@@ -1,5 +1,6 @@
 // CSV Output Module
 
+use super::pqc_tables::{ReportTable, pqc_tables};
 use crate::Result;
 use crate::scanner::ScanResults;
 use csv::Writer;
@@ -345,6 +346,11 @@ pub fn generate_csv(results: &ScanResults) -> Result<String> {
         output.push('\n');
     }
 
+    // Key exchange groups, PQC readiness and sibling hosts, when measured.
+    for table in pqc_tables(results) {
+        write_report_table(&mut output, &table);
+    }
+
     if let Some(cdn) = results.cdn_detection() {
         let indicators = if cdn.indicators.is_empty() {
             "N/A".to_string()
@@ -405,6 +411,20 @@ pub fn generate_csv(results: &ScanResults) -> Result<String> {
     }
 
     Ok(output)
+}
+
+/// Append one PQC table as a `=== TITLE ===` section: a header row, then one
+/// row per entry, every cell escaped with [`csv_cell`].
+fn write_report_table(output: &mut String, table: &ReportTable) {
+    output.push_str(&format!("=== {} ===\n", table.title.to_uppercase()));
+    output.push_str(&table.headers.join(","));
+    output.push('\n');
+    for row in &table.rows {
+        let cells: Vec<String> = row.iter().map(|cell| csv_cell(cell)).collect();
+        output.push_str(&cells.join(","));
+        output.push('\n');
+    }
+    output.push('\n');
 }
 
 /// Write CSV to file
@@ -1217,5 +1237,48 @@ mod tests {
         let results = ScanResults::default();
         let csv = generate_vulnerabilities_csv(&results).expect("test assertion should succeed");
         assert!(csv.contains("Type,Severity,Status,CVE,Details"));
+    }
+    #[test]
+    fn test_csv_includes_pqc_sections_with_escaped_cells() {
+        use crate::output::pqc_tables::tests::full_pqc_results;
+        let csv = generate_csv(&full_pqc_results()).expect("pqc csv should render");
+        assert!(csv.contains(
+        "=== KEY EXCHANGE GROUPS ===\nGroup,Type,Post-Quantum,Supported\nX25519MLKEM768,Post-quantum,Yes,Yes\nx25519,Elliptic curve,No,Yes\n"
+    ));
+        assert!(csv.contains("=== POST-QUANTUM READINESS ===\nField,Value\nScore,70/100\nLevel,Hybrid\nHNDL Risk,Yes\n"));
+        assert!(csv.contains("PQ-Safe Groups,X25519MLKEM768\n"));
+        assert!(csv.contains("ClientHello Tolerance,tolerant (accepted)\n"));
+        assert!(csv.contains("=== CLIENTHELLO TOLERANCE PROBES ===\n"));
+        assert!(csv.contains("Certificate Chain,2400 B -> 11000 B (+358.3%)\n"));
+        assert!(csv.contains("=== ML-DSA SIZE THRESHOLDS ===\n"));
+        assert!(csv.contains("=== DNSSEC ===\nField,Value\nZone,example.com\nStatus,signed\n"));
+        assert!(csv.contains("=== SIBLING HOST PQC CHECK ===\nHost,IP,PQ Hybrid,Negotiated Group,Sources\nwww.example.com,192.0.2.1,yes,X25519MLKEM768,ct; san\n"));
+        // Hostile server text: formula prefix neutralized, separators replaced,
+        // so the row keeps its column count.
+        assert!(
+            csv.contains("\n'=cmd|' /C calc'!A0;<script>alert(1)</script>,Finite field,No,No\n")
+        );
+        assert!(csv.contains("\n'=cmd|' /C calc'!A0;<script>alert(1)</script>\nDisable x25519\n"));
+        for line in csv
+            .lines()
+            .filter(|line| line.starts_with("192.0.2.1:443,"))
+        {
+            assert_eq!(line.split(',').count(), 8, "{line}");
+        }
+        assert!(!csv.contains("\n=cmd"));
+        // Fixed order, identical across runs.
+        let groups = csv.find("=== KEY EXCHANGE GROUPS ===").unwrap();
+        let readiness = csv.find("=== POST-QUANTUM READINESS ===").unwrap();
+        let siblings = csv.find("=== SIBLING HOSTS ===").unwrap();
+        assert!(groups < readiness && readiness < siblings);
+        assert_eq!(csv, generate_csv(&full_pqc_results()).unwrap());
+    }
+
+    #[test]
+    fn test_csv_omits_pqc_sections_when_not_measured() {
+        let csv = generate_csv(&ScanResults::default()).expect("csv should render");
+        assert!(!csv.contains("KEY EXCHANGE GROUPS"));
+        assert!(!csv.contains("POST-QUANTUM READINESS"));
+        assert!(!csv.contains("SIBLING HOSTS"));
     }
 }

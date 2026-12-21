@@ -16,6 +16,7 @@ pub mod html;
 pub mod json;
 pub mod junit;
 pub mod multi_ip_terminal;
+mod pqc_tables;
 pub mod probe_status;
 pub mod sarif;
 pub mod scanner_formatter;

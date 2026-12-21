@@ -1,5 +1,6 @@
 // HTML Report Generator
 
+use super::pqc_tables::{ReportTable, pqc_tables};
 use crate::Result;
 use crate::scanner::ScanResults;
 use handlebars::Handlebars;
@@ -17,6 +18,7 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
         .container { max-width: 1200px; margin: 0 auto; background: white; padding: 30px; border-radius: 8px; box-shadow: 0 2px 10px rgba(0,0,0,0.1); }
         h1 { color: #2c3e50; margin-bottom: 10px; font-size: 2.5em; }
         h2 { color: #34495e; margin-top: 30px; margin-bottom: 15px; padding-bottom: 10px; border-bottom: 2px solid #3498db; }
+        section > h3 { color: #34495e; margin-top: 20px; }
         .header { background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); color: white; padding: 40px; border-radius: 8px; margin-bottom: 30px; }
         .header h1 { color: white; }
         .grade-box { display: inline-block; padding: 20px 40px; font-size: 3em; font-weight: bold; border-radius: 8px; margin: 20px 0; }
@@ -163,6 +165,28 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
             </table>
         </section>
         {{/if}}
+
+        {{#each pqc_tables}}
+        <section>
+            {{#if subsection}}<h3>{{title}}</h3>{{else}}<h2>{{title}}</h2>{{/if}}
+            <table>
+                {{#if key_value}}
+                <tbody>
+                {{#each fields}}
+                    <tr><th>{{field}}</th><td>{{value}}</td></tr>
+                {{/each}}
+                </tbody>
+                {{else}}
+                <thead><tr>{{#each headers}}<th>{{this}}</th>{{/each}}</tr></thead>
+                <tbody>
+                {{#each rows}}
+                    <tr>{{#each this}}<td>{{this}}</td>{{/each}}</tr>
+                {{/each}}
+                </tbody>
+                {{/if}}
+            </table>
+        </section>
+        {{/each}}
 
         {{#if cdn_detection}}
         <section>
@@ -338,6 +362,7 @@ pub fn generate_html_report(results: &ScanResults) -> Result<String> {
                 cdn.indicators.join("; ")
             },
         })),
+        "pqc_tables": pqc_tables(results).iter().map(table_json).collect::<Vec<_>>(),
         "load_balancer_info": results.load_balancer_info().map(|load_balancer| json!({
             "detected": load_balancer.detected,
             "lb_type": load_balancer.lb_type.as_deref().unwrap_or("N/A"),
@@ -352,6 +377,28 @@ pub fn generate_html_report(results: &ScanResults) -> Result<String> {
 
     let html = handlebars.render_template(HTML_TEMPLATE, &data)?;
     Ok(html)
+}
+
+/// Template data for one PQC table. Every value is plain text: the template
+/// renders it with `{{...}}`, so Handlebars HTML-escapes server-controlled
+/// names, details and recommendations.
+fn table_json(table: &ReportTable) -> serde_json::Value {
+    json!({
+        "title": table.title,
+        "subsection": table.subsection,
+        "key_value": table.key_value,
+        "headers": table.headers,
+        "rows": table.rows,
+        "fields": if table.key_value {
+            table
+                .rows
+                .iter()
+                .map(|row| json!({ "field": row[0], "value": row[1] }))
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        },
+    })
 }
 
 fn render_optional_protocol_status(
@@ -801,5 +848,44 @@ mod tests {
         let html = generate_html_report(&results).expect("test assertion should succeed");
         assert!(html.contains("<head>"));
         assert!(html.contains("<body>"));
+    }
+    #[test]
+    fn test_html_includes_pqc_sections_and_escapes_server_text() {
+        use crate::output::pqc_tables::tests::{HOSTILE, full_pqc_results};
+        let html = generate_html_report(&full_pqc_results()).expect("pqc report should render");
+        assert!(html.contains("<h2>Key Exchange Groups</h2>"));
+        assert!(
+            html.contains("<th>Group</th><th>Type</th><th>Post-Quantum</th><th>Supported</th>")
+        );
+        assert!(html.contains(
+            "<tr><td>X25519MLKEM768</td><td>Post-quantum</td><td>Yes</td><td>Yes</td></tr>"
+        ));
+        assert!(html.contains("<h2>Post-Quantum Readiness</h2>"));
+        assert!(html.contains("<tr><th>Score</th><td>70/100</td></tr>"));
+        assert!(html.contains("<tr><th>HNDL Risk</th><td>Yes</td></tr>"));
+        assert!(html.contains("<h3>ClientHello Tolerance Probes</h3>"));
+        assert!(html.contains("<h3>ML-DSA Size Thresholds</h3>"));
+        assert!(html.contains("<h3>DNSSEC</h3>"));
+        assert!(html.contains("<h2>Sibling Hosts</h2>"));
+        assert!(html.contains("<td>www.example.com</td>"));
+        // B -> must be escaped too: the arrow's '>' is plain text.
+        assert!(html.contains("2400 B -&gt; 11000 B (+358.3%)"));
+        // Server-controlled text never reaches the page as markup.
+        assert!(!html.contains("<script>"));
+        assert!(!html.contains(HOSTILE));
+        assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+        // Report order is fixed.
+        let groups = html.find("<h2>Key Exchange Groups</h2>").unwrap();
+        let readiness = html.find("<h2>Post-Quantum Readiness</h2>").unwrap();
+        let siblings = html.find("<h2>Sibling Hosts</h2>").unwrap();
+        assert!(groups < readiness && readiness < siblings);
+    }
+
+    #[test]
+    fn test_html_omits_pqc_sections_when_not_measured() {
+        let html = generate_html_report(&scan_results()).expect("report should render");
+        assert!(!html.contains("Key Exchange Groups"));
+        assert!(!html.contains("Post-Quantum Readiness"));
+        assert!(!html.contains("Sibling Hosts"));
     }
 }

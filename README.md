@@ -1156,8 +1156,16 @@ The XML report carries protocols, vulnerabilities, certificate, rating,
 CDN/load-balancer detection and, when measured (`--show-groups`,
 `--pq-readiness`, `--full`), `<key_exchange_groups>` and `<pqc_readiness>`
 sections whose element names and values mirror the JSON fields (unknown values
-are omitted). The CSV and HTML reports do not include key-exchange groups or
-PQC readiness.
+are omitted). The HTML and CSV reports carry the same data as tables when it
+was measured: a Key Exchange Groups table (group, type, post-quantum,
+supported), a Post-Quantum Readiness table (score, level, HNDL risk, PQ-safe
+groups, negotiated group, ClientHello tolerance verdict) followed by the
+recommendations, the ClientHello probes per address, the ML-DSA chain
+projection (current -> projected bytes, per certificate, size thresholds) and
+DNSSEC, plus the sibling hosts from `--discover-hosts`. In CSV each table is a
+`=== TITLE ===` section; cells are escaped like the rest of the CSV
+(separators replaced, formula prefixes neutralised). Sections that were not
+measured are left out.
 
 Exit codes are stable for automation: `0` success, `1` operational/partial-scan
 failure, `2` confirmed finding at the `--fail-on` threshold, and `3` failed

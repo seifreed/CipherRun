@@ -127,8 +127,10 @@ Plain domain scans never touch port 25.
 - **Files:** `--json FILE` (`--json-pretty`), `--json-multi-ip FILE`, `--csv`,
   `--html`, `--xml`, `--sarif`, `--junit`, or `-o BASENAME` for all formats.
 - **PQC data in files:** key-exchange groups and PQC readiness are in JSON and
-  XML (`<key_exchange_groups>`, `<pqc_readiness>`, same field names as JSON);
-  CSV and HTML omit them.
+  XML (`<key_exchange_groups>`, `<pqc_readiness>`, same field names as JSON).
+  HTML and CSV show them as tables (groups, readiness, recommendations,
+  ClientHello probes, ML-DSA projection, DNSSEC, sibling hosts); CSV uses one
+  `=== TITLE ===` section per table. Unmeasured sections are omitted.
 - **JSON schema:** `cipherrun schema` prints it (`docs/scan-results.schema.json`).
 - **Diagnostics:** logs go to stderr and are kept apart from the report on stdout.
   Use `-v` for more detail.
