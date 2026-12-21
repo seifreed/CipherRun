@@ -19,7 +19,6 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::TcpStream;
 use tokio::time::timeout;
 
 pub use super::jarm_probes::{JarmProbe, JarmProbeOptions, get_probes};
@@ -234,26 +233,19 @@ impl JarmFingerprinter {
     ) -> Result<String> {
         let hostname = self.starttls_hostname.as_deref().unwrap_or(hostname);
 
-        // Connect with timeout, optionally upgrading with STARTTLS first.
-        let stream = if let Some(starttls) = self.starttls {
-            match crate::utils::network::connect_with_starttls(
-                addr,
-                self.timeout,
-                Some(starttls),
-                hostname,
-                self.starttls_server_mode,
-            )
-            .await
-            {
-                Ok(stream) => stream,
-                Err(_) => return Ok("|||".to_string()),
-            }
-        } else {
-            match timeout(self.timeout, TcpStream::connect(addr)).await {
-                Ok(Ok(s)) => s,
-                Ok(Err(_e)) => return Ok("|||".to_string()),
-                Err(_) => return Ok("|||".to_string()),
-            }
+        // Connect with timeout (through `--proxy` when one is configured),
+        // optionally upgrading with STARTTLS first.
+        let stream = match crate::utils::network::connect_with_starttls(
+            addr,
+            self.timeout,
+            self.starttls,
+            hostname,
+            self.starttls_server_mode,
+        )
+        .await
+        {
+            Ok(stream) => stream,
+            Err(_) => return Ok("|||".to_string()),
         };
 
         Self::send_probe_on_stream(stream, probe, self.timeout).await
@@ -1150,7 +1142,9 @@ mod tests {
             let _ = socket.write_all(&response[split..]).await;
         });
 
-        let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
         stream.write_all(&probe.build()).await.unwrap();
 
         let mut buffer = vec![0u8; 1484];
@@ -1524,5 +1518,53 @@ mod production_coverage_tests {
         server.await.expect("local SMTP server should finish");
 
         assert_eq!(response, "|||");
+    }
+
+    /// Behind `--proxy` every JARM probe must use the proxy, like the STARTTLS
+    /// branch already did; a direct connect bypasses the user's proxy.
+    #[tokio::test]
+    async fn jarm_probes_tunnel_through_the_configured_proxy() {
+        let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_port = proxy.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let mut connects = Vec::new();
+            for _ in 0..10 {
+                let (mut socket, _) = proxy.accept().await.unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    let mut chunk = [0_u8; 512];
+                    let read = socket.read(&mut chunk).await.unwrap();
+                    assert_ne!(read, 0, "client closed before finishing CONNECT");
+                    request.extend_from_slice(&chunk[..read]);
+                }
+                socket
+                    .write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                    .await
+                    .unwrap();
+                connects.push(String::from_utf8(request).unwrap());
+            }
+            connects
+        });
+        let fingerprinter =
+            JarmFingerprinter::with_database(Duration::from_secs(2), JarmDatabase::new());
+        let target: std::net::SocketAddr = "192.0.2.1:443".parse().unwrap();
+
+        let fingerprint = crate::utils::network_runtime::scope_proxy(
+            Some(format!("127.0.0.1:{proxy_port}")),
+            fingerprinter.fingerprint(target, "proxied.example.test"),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(fingerprint.raw_responses.len(), 10);
+        let connects = tokio::time::timeout(Duration::from_secs(5), server)
+            .await
+            .expect("every JARM probe must reach the proxy")
+            .unwrap();
+        assert!(
+            connects
+                .iter()
+                .all(|c| c.starts_with("CONNECT 192.0.2.1:443 "))
+        );
     }
 }
