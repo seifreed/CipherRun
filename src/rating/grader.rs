@@ -82,8 +82,7 @@ impl Grade {
     /// `Grade::B.max_score()` forces an otherwise-higher grade down to B.
     pub fn max_score(self) -> u8 {
         match self {
-            Grade::APlus => 100,
-            Grade::A => 94,
+            Grade::APlus | Grade::A => 100,
             Grade::AMinus => 84,
             Grade::B => 79,
             Grade::C => 64,
@@ -94,11 +93,14 @@ impl Grade {
         }
     }
 
-    /// Convert score to grade
+    /// Convert score to grade.
+    ///
+    /// The best grade a score alone earns is A: as in SSL Labs, the "+" is
+    /// not a score band but a bonus for HTTP Strict Transport Security (see
+    /// [`crate::rating::RatingCalculator::apply_hsts_bonus`]).
     pub fn from_score(score: u8) -> Self {
         match score {
-            95..=100 => Grade::APlus,
-            85..=94 => Grade::A,
+            85..=100 => Grade::A,
             80..=84 => Grade::AMinus,
             65..=79 => Grade::B,
             50..=64 => Grade::C,
@@ -154,8 +156,11 @@ mod tests_extra {
 
     #[test]
     fn test_grade_from_score_boundaries() {
-        assert_eq!(Grade::from_score(95), Grade::APlus);
+        // A score alone never earns the "+" (SSL Labs awards it for HSTS).
+        assert_eq!(Grade::from_score(100), Grade::A);
+        assert_eq!(Grade::from_score(95), Grade::A);
         assert_eq!(Grade::from_score(85), Grade::A);
+        assert_eq!(Grade::from_score(84), Grade::AMinus);
         assert_eq!(Grade::from_score(80), Grade::AMinus);
         assert_eq!(Grade::from_score(65), Grade::B);
         assert_eq!(Grade::from_score(50), Grade::C);
@@ -175,7 +180,14 @@ mod tests_extra {
                 "Excellent - Best practice security",
                 100,
             ),
-            (Grade::A, "A", 8, "green", "Excellent - Strong security", 94),
+            (
+                Grade::A,
+                "A",
+                8,
+                "green",
+                "Excellent - Strong security",
+                100,
+            ),
             (
                 Grade::AMinus,
                 "A-",
@@ -255,7 +267,7 @@ mod tests {
 
     #[test]
     fn test_from_score() {
-        assert_eq!(Grade::from_score(100), Grade::APlus);
+        assert_eq!(Grade::from_score(100), Grade::A);
         assert_eq!(Grade::from_score(90), Grade::A);
         assert_eq!(Grade::from_score(82), Grade::AMinus);
         assert_eq!(Grade::from_score(70), Grade::B);
@@ -312,9 +324,10 @@ mod tests {
         // Conservative rank (worst, tied with T) and warning color (unknown, not failure).
         assert_eq!(Grade::Unverified.rank(), 0);
         assert_eq!(Grade::Unverified.color(), "yellow");
-        // from_score never yields Unverified — it is only set explicitly upstream.
+        // from_score never yields Unverified or A+ — both are set explicitly upstream.
         for score in 0u8..=100 {
             assert_ne!(Grade::from_score(score), Grade::Unverified);
+            assert_ne!(Grade::from_score(score), Grade::APlus);
         }
     }
 

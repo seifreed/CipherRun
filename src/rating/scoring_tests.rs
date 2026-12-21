@@ -157,7 +157,7 @@ fn test_sslv2_forces_grade_f_in_calculate() {
 
 #[test]
 fn test_grade_conversion_with_tls13_cap() {
-    for (score, grade) in [(84, Grade::AMinus), (85, Grade::A), (100, Grade::APlus)] {
+    for (score, grade) in [(84, Grade::AMinus), (85, Grade::A), (100, Grade::A)] {
         assert_eq!(Grade::from_score(score), grade, "Score {score}");
     }
 }
@@ -165,7 +165,7 @@ fn test_grade_conversion_with_tls13_cap() {
 #[test]
 fn test_user_reported_issue_fix() {
     // User reported: Protocol 100%, Key Exchange 95%, Cipher 95%
-    // Expected: A+ (96) with TLS 1.3, A- (84) without TLS 1.3
+    // Expected: A (96) with TLS 1.3, A- (84) without TLS 1.3
     // Was getting: B (76) due to incorrect weights and TLS_FALLBACK penalty
 
     // With TLS 1.3 supported
@@ -192,7 +192,7 @@ fn test_user_reported_issue_fix() {
 
     // With new calculation: (100*30 + 95*30 + 95*40) / 100 = 96
     // TLS_FALLBACK_SCSV should NOT reduce the score
-    // Expected grade: A+ (96 is in 95-100 range)
+    // Expected grade: A (a score alone never earns the HSTS "+")
     assert!(
         result.score >= 95,
         "Score should be 96 or close (got {})",
@@ -200,9 +200,65 @@ fn test_user_reported_issue_fix() {
     );
     assert_eq!(
         result.grade,
-        Grade::APlus,
-        "Grade should be A+ with TLS 1.3 and score 96"
+        Grade::A,
+        "Grade should be A with TLS 1.3 and score 96"
     );
+}
+
+fn rating_with(grade: Grade, warnings: &[&str]) -> RatingResult {
+    RatingResult {
+        grade,
+        score: 96,
+        certificate_score: 100,
+        protocol_score: 100,
+        key_exchange_score: 100,
+        cipher_strength_score: 90,
+        warnings: warnings.iter().map(|w| w.to_string()).collect(),
+    }
+}
+
+#[test]
+fn hsts_bonus_raises_a_without_warnings_to_a_plus() {
+    for max_age in [APLUS_MIN_HSTS_MAX_AGE, 31_536_000] {
+        let mut rating = rating_with(Grade::A, &[]);
+        RatingCalculator::apply_hsts_bonus(&mut rating, Some(max_age));
+        assert_eq!(rating.grade, Grade::APlus, "max-age {max_age}");
+        assert_eq!(rating.score, 96, "the bonus leaves the score alone");
+    }
+}
+
+#[test]
+fn hsts_bonus_needs_a_long_max_age() {
+    for max_age in [
+        None,
+        Some(0),
+        Some(APLUS_MIN_HSTS_MAX_AGE - 1),
+        Some(86_400),
+    ] {
+        let mut rating = rating_with(Grade::A, &[]);
+        RatingCalculator::apply_hsts_bonus(&mut rating, max_age);
+        assert_eq!(rating.grade, Grade::A, "max-age {max_age:?}");
+    }
+}
+
+#[test]
+fn hsts_bonus_is_denied_with_warnings_or_other_grades() {
+    let mut warned = rating_with(Grade::A, &["Low severity vulnerability: X"]);
+    RatingCalculator::apply_hsts_bonus(&mut warned, Some(31_536_000));
+    assert_eq!(warned.grade, Grade::A);
+
+    for grade in [
+        Grade::AMinus,
+        Grade::B,
+        Grade::F,
+        Grade::T,
+        Grade::M,
+        Grade::Unverified,
+    ] {
+        let mut rating = rating_with(grade, &[]);
+        RatingCalculator::apply_hsts_bonus(&mut rating, Some(31_536_000));
+        assert_eq!(rating.grade, grade);
+    }
 }
 
 #[test]

@@ -12,8 +12,7 @@
 // - A- score range is 80-84, so we cap at 84
 //
 // ### Score Ranges
-// - A+: 95-100 (excellent - best practice security)
-// - A:  85-94  (excellent - strong security) **REQUIRES TLS 1.3**
+// - A:  85-100 (excellent - strong security) **REQUIRES TLS 1.3**
 // - A-: 80-84  (excellent - minor issues)
 // - B:  65-79  (good - adequate security)
 // - C:  50-64  (fair - mediocre security)
@@ -22,6 +21,11 @@
 // - F:  0-19   (failing - critical security issues)
 // - T:  Certificate not trusted
 // - M:  Certificate name mismatch
+//
+// ### A+ (HSTS bonus)
+// - No score earns A+ on its own. As in SSL Labs, an A with no warnings is
+//   raised to A+ when the server sends HTTP Strict Transport Security with a
+//   max-age of at least 180 days (15552000 s). See `apply_hsts_bonus`.
 //
 // ### Component Weights (SSL Labs Official)
 // - Protocol:      30%
@@ -67,10 +71,27 @@ pub struct RatingResult {
     pub warnings: Vec<String>,
 }
 
+/// Shortest HSTS max-age (180 days, in seconds) that SSL Labs accepts for A+.
+pub const APLUS_MIN_HSTS_MAX_AGE: u64 = 15_552_000;
+
 /// SSL Labs rating calculator
 pub struct RatingCalculator;
 
 impl RatingCalculator {
+    /// Raise an A with no warnings to A+ when the server sends HSTS with a
+    /// max-age of at least [`APLUS_MIN_HSTS_MAX_AGE`], following SSL Labs.
+    ///
+    /// `hsts_max_age` is the max-age of the HSTS header served for the
+    /// scanned host, or `None` when the header is missing or the HTTP headers
+    /// were not collected; then no "+" is awarded. Any other grade (A-, a
+    /// capped grade, T, M, Unverified) or any warning keeps the grade as is.
+    pub fn apply_hsts_bonus(rating: &mut RatingResult, hsts_max_age: Option<u64>) {
+        let long_hsts = hsts_max_age.is_some_and(|max_age| max_age >= APLUS_MIN_HSTS_MAX_AGE);
+        if rating.grade == Grade::A && rating.warnings.is_empty() && long_hsts {
+            rating.grade = Grade::APlus;
+        }
+    }
+
     /// Calculate overall rating
     pub fn calculate(
         protocols: &[ProtocolTestResult],

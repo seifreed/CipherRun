@@ -69,7 +69,16 @@ impl Scanner {
             // full scan -> Grade T" override is applied identically; computing
             // the rating inline here previously skipped that override, letting a
             // multi-IP full scan with no certificate report a normal letter grade.
-            let ssl_rating = self.calculate_rating(&aggregated);
+            // The HTTP section survives aggregation only when every backend
+            // reports it identically, but the A+ HSTS bonus needs just the
+            // HSTS policy: take the shortest max-age, and none if any backend
+            // sent no HSTS (or its headers were not collected).
+            let hsts_max_age = successful
+                .iter()
+                .map(|result| super::super::service::served_hsts_max_age(&result.scan_result))
+                .collect::<Option<Vec<_>>>()
+                .and_then(|ages| ages.into_iter().min());
+            let ssl_rating = self.calculate_rating_with_hsts(&aggregated, hsts_max_age);
             aggregated.rating = Some(RatingResults {
                 ssl_rating: Some(ssl_rating),
             });

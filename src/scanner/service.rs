@@ -54,6 +54,18 @@ fn target_input_error(error: crate::error::TlsError) -> crate::error::TlsError {
     }
 }
 
+const RATING_EVENT: &str = "scanner.rating.calculated";
+
+/// Max-age of the HSTS header the HTTP headers phase saw, if any.
+pub(in crate::scanner) fn served_hsts_max_age(results: &ScanResults) -> Option<u64> {
+    results
+        .http_headers()?
+        .hsts_analysis
+        .as_ref()
+        .filter(|hsts| hsts.enabled)?
+        .max_age
+}
+
 impl Scanner {
     fn effective_port(request: &ScanRequest, embedded_port: Option<u16>) -> u16 {
         request
@@ -449,7 +461,19 @@ impl Scanner {
         Ok(target)
     }
 
+    /// Rating of one scanned endpoint; the A+ HSTS bonus uses the HSTS header
+    /// its HTTP headers phase saw (none when that phase did not run).
     pub(in crate::scanner) fn calculate_rating(&self, results: &ScanResults) -> RatingResult {
+        self.calculate_rating_with_hsts(results, served_hsts_max_age(results))
+    }
+
+    /// Rating with an explicit HSTS max-age for the A+ bonus (`None`: no HSTS
+    /// header seen, or HTTP headers not collected, so no "+").
+    pub(in crate::scanner) fn calculate_rating_with_hsts(
+        &self,
+        results: &ScanResults,
+        hsts_max_age: Option<u64>,
+    ) -> RatingResult {
         let cert_validation = results.certificate_chain.as_ref().map(|c| &c.validation);
         // --no-check-certificate grades as if the certificate were trusted
         // (SSL Labs' "trust ignored" grade); the report keeps the real facts.
@@ -534,6 +558,10 @@ impl Scanner {
                     .to_string(),
             );
         }
+
+        // Last, so the "+" sees the final grade and every warning.
+        RatingCalculator::apply_hsts_bonus(&mut rating, hsts_max_age);
+        tracing::debug!(event_name = RATING_EVENT, operation = "calculate_rating", grade = %rating.grade, hsts_max_age, warnings = rating.warnings.len(), "Rating calculated");
 
         rating
     }

@@ -1699,3 +1699,172 @@ fn test_scanner_new_requires_target() {
             .contains("A target is required for scan execution")
     );
 }
+
+/// One backend of a strong TLS 1.2/1.3 server with a valid certificate whose
+/// HTTP headers carry `hsts_max_age` (no HSTS header when `None`).
+fn hsts_backend(hsts_max_age: Option<u64>, header_score: u8) -> (ScanResults, CertificateInfo) {
+    let leaf = CertificateInfo {
+        fingerprint_sha256: Some("AA".to_string()),
+        ..Default::default()
+    };
+    let chain = CertificateAnalysisResult {
+        chain: CertificateChain {
+            certificates: vec![leaf.clone()],
+            chain_length: 1,
+            chain_size_bytes: 0,
+        },
+        validation: ValidationResult {
+            valid: true,
+            issues: Vec::new(),
+            trust_chain_valid: true,
+            hostname_match: true,
+            not_expired: true,
+            signature_valid: true,
+            trusted_ca: None,
+            platform_trust: None,
+        },
+        revocation: None,
+    };
+    let mut headers = HashMap::new();
+    if let Some(max_age) = hsts_max_age {
+        headers.insert(
+            "strict-transport-security".to_string(),
+            format!("max-age={max_age}"),
+        );
+    }
+    let mut results = ScanResults {
+        certificate_chain: Some(chain),
+        ..Default::default()
+    };
+    results.http_mut().http_headers = Some(HeaderAnalysisResult {
+        hsts_analysis: Some(crate::http::headers_advanced::parse_hsts(&headers)),
+        headers,
+        issues: vec![],
+        score: header_score,
+        grade: SecurityGrade::A,
+        hpkp_analysis: None,
+        cookie_analysis: None,
+        datetime_check: None,
+        banner_detection: None,
+        reverse_proxy_detection: None,
+        http_status_code: Some(200),
+        redirect_location: None,
+        redirect_chain: vec![],
+        server_hostname: None,
+    });
+    (results, leaf)
+}
+
+fn strong_tls_ciphers() -> HashMap<Protocol, crate::ciphers::tester::ProtocolCipherSummary> {
+    HashMap::from([(
+        Protocol::TLS13,
+        crate::ciphers::tester::ProtocolCipherSummary {
+            protocol: Protocol::TLS13,
+            supported_ciphers: Vec::new(),
+            server_ordered: true,
+            server_preference: Vec::new(),
+            preferred_cipher: None,
+            counts: crate::ciphers::tester::CipherCounts {
+                total: 3,
+                high_strength: 3,
+                forward_secrecy: 3,
+                aead: 3,
+                ..Default::default()
+            },
+            avg_handshake_time_ms: None,
+        },
+    )])
+}
+
+fn full_scan_scanner() -> Scanner {
+    let args = Args {
+        target: Some("example.com".to_string()),
+        scan: crate::cli::ScanArgs {
+            all: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    Scanner::new(args.to_scan_request().expect("scan request should build"))
+        .expect("scanner should build")
+}
+
+#[test]
+fn single_ip_rating_awards_a_plus_only_for_long_hsts() {
+    use crate::rating::grader::Grade;
+    let scanner = full_scan_scanner();
+    let grade_for = |hsts_max_age| {
+        let (mut results, _) = hsts_backend(hsts_max_age, 100);
+        results.protocols = vec![
+            successful_protocol_result(Protocol::TLS12, 5),
+            successful_protocol_result(Protocol::TLS13, 5),
+        ];
+        results.ciphers = strong_tls_ciphers();
+        scanner.calculate_rating(&results).grade
+    };
+    assert_eq!(grade_for(Some(31_536_000)), Grade::APlus);
+    assert_eq!(grade_for(Some(15_552_000)), Grade::APlus);
+    assert_eq!(grade_for(Some(86_400)), Grade::A);
+    assert_eq!(grade_for(None), Grade::A);
+
+    // No HTTP headers collected at all: no "+".
+    let (mut results, _) = hsts_backend(Some(31_536_000), 100);
+    results.http = None;
+    results.protocols = vec![successful_protocol_result(Protocol::TLS13, 5)];
+    results.ciphers = strong_tls_ciphers();
+    assert_eq!(scanner.calculate_rating(&results).grade, Grade::A);
+}
+
+#[test]
+fn multi_ip_rating_awards_a_plus_only_when_every_backend_sends_long_hsts() {
+    use crate::rating::grader::Grade;
+    let scanner = full_scan_scanner();
+    let grade_for = |ages: [Option<u64>; 2]| {
+        let first: std::net::IpAddr = "192.0.2.1".parse().unwrap();
+        let second: std::net::IpAddr = "192.0.2.2".parse().unwrap();
+        let mut per_ip_results = HashMap::new();
+        let mut leaf = None;
+        // Different header scores keep the HTTP section from surviving
+        // aggregation, so the bonus must come from the HSTS policies alone.
+        for (ip, (max_age, score)) in [first, second]
+            .into_iter()
+            .zip(ages.into_iter().zip([90, 80]))
+        {
+            let (results, cert) = hsts_backend(max_age, score);
+            leaf = Some(cert);
+            per_ip_results.insert(ip, successful_ip_scan(ip, results, 10));
+        }
+        let mut aggregated = empty_aggregated_result();
+        aggregated.protocols = vec![
+            successful_protocol_result(Protocol::TLS12, 5),
+            successful_protocol_result(Protocol::TLS13, 5),
+        ];
+        aggregated.ciphers = strong_tls_ciphers();
+        aggregated.certificate_info = leaf;
+        let report = crate::scanner::multi_ip::MultiIpScanReport {
+            target: example_target(vec![first, second]),
+            per_ip_results,
+            total_ips: 2,
+            successful_scans: 2,
+            failed_scans: 0,
+            total_duration_ms: 10,
+            inconsistencies: Vec::new(),
+            aggregated,
+        };
+        let result = scanner
+            .build_conservative_multi_ip_result(&report)
+            .expect("aggregation should succeed");
+        assert!(result.http.is_none(), "differing HTTP sections are dropped");
+        result
+            .rating
+            .and_then(|rating| rating.ssl_rating)
+            .expect("full scan should produce a rating")
+            .grade
+    };
+    assert_eq!(
+        grade_for([Some(31_536_000), Some(15_552_000)]),
+        Grade::APlus
+    );
+    assert_eq!(grade_for([Some(31_536_000), Some(86_400)]), Grade::A);
+    assert_eq!(grade_for([Some(31_536_000), None]), Grade::A);
+}
