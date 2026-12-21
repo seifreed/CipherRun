@@ -233,7 +233,7 @@ Connection timestamps from the https-logger, `-e --tls12` (363 probe connections
 | `--append` | second scan appended to the same CSV; with `--overwrite` -> `Cannot combine --append with --overwrite` |  | verified |
 | `--overwrite` | existing file replaced; without it -> `Refusing to overwrite existing file ...` |  | verified |
 | `--html` | `<html` document |  | verified |
-| `--xml` | well-formed XML | `xml.dom.minidom` | verified |
+| `--xml` | well-formed XML; `github.com -p --xml` lists SSLv2/SSLv3/TLS 1.0/TLS 1.1 as not supported with no feature fields, TLS 1.2/1.3 with renegotiation/resumption/heartbeat statuses | `xml.dom.minidom`; HTML `-` cells for the same rows | verified after fix: refused protocols carried `<heartbeat_enabled_status>inconclusive</...>` (and renegotiation/resumption) although those features are only probed on offered protocols; XML now omits them, matching HTML and the terminal |
 | `--sarif` | `version: 2.1.0` |  | verified |
 | `--junit` | well-formed `<testsuite>` |  | verified |
 | `-o, --output-all` | `all.{json,csv,html,xml,sarif,junit.xml}` |  | verified |

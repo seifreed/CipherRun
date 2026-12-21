@@ -298,7 +298,10 @@ fn write_protocols_block(xml: &mut String, protocols: &[crate::protocols::Protoc
             "      <inconclusive>{}</inconclusive>\n",
             protocol.inconclusive
         ));
-        if protocol.protocol.has_tls_extension_features() {
+        // Features are only probed on an offered TLS protocol; on a refused or
+        // untested one they were never measured, so omit them rather than
+        // report "inconclusive".
+        if protocol.supported && protocol.protocol.has_tls_extension_features() {
             write_protocol_feature_fields(xml, protocol);
         }
         xml.push_str("    </protocol>\n");
@@ -557,6 +560,48 @@ mod tests {
         assert!(xml.contains("<status>Inconclusive</status>"));
         assert!(xml.contains("<inconclusive>true</inconclusive>"));
         assert!(xml.contains("<supported>false</supported>"));
+    }
+
+    #[test]
+    fn test_xml_unsupported_protocol_omits_feature_fields() {
+        let feature_less = |protocol, supported, inconclusive| ProtocolTestResult {
+            protocol,
+            supported,
+            inconclusive,
+            preferred: false,
+            ciphers_count: 0,
+            handshake_time_ms: None,
+            heartbeat_enabled: None,
+            session_resumption_caching: None,
+            session_resumption_tickets: None,
+            secure_renegotiation: None,
+        };
+        let results = ScanResults {
+            target: "example.com:443".to_string(),
+            protocols: vec![
+                feature_less(Protocol::TLS10, false, false),
+                feature_less(Protocol::TLS11, false, true),
+            ],
+            ..Default::default()
+        };
+
+        let xml = generate_xml_report(&results).expect("test assertion should succeed");
+        assert!(xml.contains("<name>TLS 1.0</name>"));
+        assert!(xml.contains("<name>TLS 1.1</name>"));
+        assert!(!xml.contains("heartbeat_enabled"));
+        assert!(!xml.contains("secure_renegotiation"));
+        assert!(!xml.contains("session_resumption"));
+
+        let mut offered = feature_less(Protocol::TLS12, true, false);
+        offered.secure_renegotiation = Some(true);
+        let xml = generate_xml_report(&ScanResults {
+            target: "example.com:443".to_string(),
+            protocols: vec![offered],
+            ..Default::default()
+        })
+        .expect("test assertion should succeed");
+        assert!(xml.contains("<secure_renegotiation>true</secure_renegotiation>"));
+        assert!(xml.contains("<heartbeat_enabled_status>inconclusive</heartbeat_enabled_status>"));
     }
 
     #[test]
