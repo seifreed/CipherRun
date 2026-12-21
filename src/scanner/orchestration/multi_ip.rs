@@ -177,6 +177,11 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn no_successful_backend_has_no_advanced_results() {
+        assert!(crate::scanner::Scanner::conservative_advanced_results(&[]).is_none());
+    }
+
+    #[test]
     fn comparison_ignores_timings_and_raw_headers_but_not_the_analysis() {
         let a = json!({"http_headers": {"headers": {"cf-ray": "1"}, "score": 90},
                        "sims": [{"handshake_time_ms": 5, "ok": true}]});

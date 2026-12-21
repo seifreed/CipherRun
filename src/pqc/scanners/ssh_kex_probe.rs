@@ -238,7 +238,7 @@ impl SshKexProbe {
 /// Run the identification + KEXINIT exchange on an established stream.
 async fn exchange<S>(stream: S) -> Result<(ServerIdentification, KexInit)>
 where
-    S: tokio::io::AsyncRead + AsyncWrite + Unpin,
+    S: tokio::io::AsyncRead + AsyncWrite + Unpin + Send,
 {
     let mut stream = tokio::io::BufReader::new(stream);
     stream.get_mut().write_all(CLIENT_IDENTIFICATION).await?;
@@ -251,7 +251,7 @@ where
 
 async fn read_identification<R>(reader: &mut R) -> Result<ServerIdentification>
 where
-    R: AsyncBufRead + Unpin,
+    R: AsyncBufRead + Unpin + Send,
 {
     for pre_banner_lines in 0..=MAX_PRE_BANNER_LINES {
         let line = read_line(reader, MAX_PRE_BANNER_LINE).await?;
@@ -268,10 +268,11 @@ where
 }
 
 /// Read one line terminated by LF (CR stripped), bounded by `limit` bytes.
-async fn read_line<R>(reader: &mut R, limit: usize) -> Result<Vec<u8>>
-where
-    R: AsyncBufRead + Unpin,
-{
+// ponytail: `dyn` keeps one instantiation, so every branch is measured together.
+async fn read_line(
+    reader: &mut (dyn AsyncBufRead + Unpin + Send),
+    limit: usize,
+) -> Result<Vec<u8>> {
     let mut line = Vec::new();
     loop {
         let byte = match reader.read_u8().await {
@@ -338,7 +339,7 @@ fn sanitize(bytes: &[u8]) -> String {
 
 async fn read_kexinit_payload<R>(reader: &mut R) -> Result<Vec<u8>>
 where
-    R: AsyncBufRead + Unpin,
+    R: AsyncBufRead + Unpin + Send,
 {
     for _ in 0..MAX_PACKETS_BEFORE_KEXINIT {
         let payload = read_packet(reader).await?;
@@ -359,7 +360,7 @@ where
 /// Read one unencrypted binary packet (RFC 4253 §6) and return its payload.
 async fn read_packet<R>(reader: &mut R) -> Result<Vec<u8>>
 where
-    R: AsyncBufRead + Unpin,
+    R: AsyncBufRead + Unpin + Send,
 {
     let length = reader.read_u32().await?;
     if !(5..=MAX_PACKET_LENGTH).contains(&length) {
@@ -454,10 +455,7 @@ fn disconnect_packet() -> Vec<u8> {
 }
 
 /// Best-effort polite disconnect: the result is already in hand.
-async fn send_disconnect<W>(writer: &mut W)
-where
-    W: AsyncWrite + Unpin,
-{
+async fn send_disconnect(writer: &mut (dyn AsyncWrite + Unpin + Send)) {
     let outcome = async {
         writer.write_all(&disconnect_packet()).await?;
         writer.shutdown().await

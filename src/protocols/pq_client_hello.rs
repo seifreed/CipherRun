@@ -29,6 +29,10 @@ use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
+/// A connected byte stream (TCP, STARTTLS-upgraded, or a test double).
+trait Duplex: AsyncRead + AsyncWrite + Unpin {}
+impl<T: AsyncRead + AsyncWrite + Unpin> Duplex for T {}
+
 const X25519: u16 = 0x001d;
 /// Classical groups offered by every probe (x25519, P-256, P-384).
 const CLASSICAL_GROUPS: &[u16] = &[X25519, 0x0017, 0x0018];
@@ -354,8 +358,9 @@ enum ReadEnd {
 /// Write the probe and read the first reply record. A write failure (the
 /// peer reset while the hello was still being sent) is itself a rejection of
 /// that hello and is reported as a reset.
-async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
-    stream: &mut S,
+// ponytail: `dyn` keeps one instantiation, so every branch is measured together.
+async fn exchange(
+    stream: &mut (dyn Duplex + Send),
     wire: &[u8],
     read_timeout: Duration,
 ) -> (Vec<u8>, ReadEnd) {
