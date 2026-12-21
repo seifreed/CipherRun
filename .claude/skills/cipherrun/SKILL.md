@@ -67,7 +67,9 @@ cipherrun pqc --ssh-host github.com [--ssh-port 22] [--json]           # live SS
   decides what is negotiated.
 - It probes every resolved address (max 4 at once, IPv4 then IPv6); the
   summary is the worst address, JSON `addresses[]` has each one,
-  `addresses_differ` flags disagreement, `failed_addresses > 0` also exits 1.
+  `addresses_differ` flags disagreement, `failed_addresses > 0` also exits 1;
+  a family that is wholly unreachable (no route/timeout, not refused) while
+  the other answers is listed as `family_unreachable` and not counted.
 - `--proxy socks5://[user:pass@]host[:1080]` works for this probe only (local
   DNS, every address via the proxy); `socks5h://` lets the proxy resolve the
   name (one address, `-4`/`-6` refused). TLS scans reject SOCKS proxies.
@@ -137,11 +139,14 @@ Every `--mx` run also prints "Mail Transport Security (MTA-STS / DANE)" (JSON
 SSRF-checked, 64 KiB, 15 s), `mode`/`mx`/`max_age`, MX coverage (`*.` = one
 label; enforce = errors, testing = warnings) and port-25 cert validity;
 TLS-RPT `rua`; per-MX DANE: TLSA `_25._tcp.<mx>`, RRset + address DNSSEC,
-DANE-EE(3)/DANE-TA(2) match vs the presented chain (PKIX 0/1 = unusable).
+DANE-EE(3) match vs leaf (names/dates ignored); DANE-TA(2) needs the anchor
+in the chain + verified signatures up to it + leaf naming the MX (`failure`:
+no_match/chain_not_verified/name_mismatch); PKIX 0/1 = unusable. `mx_dnssec`:
+MX RRset not secure => `mx_insecure`/`mx_bogus`/`mx_indeterminate` (DANE n/a).
+CSV/HTML/XML MX exports include MTA-STS/TLS-RPT/DANE tables.
 Matching needs the cert phase (default scan or `--show-certificates`; `-p`
 alone = `certificate_unavailable`). System resolver stripping DNSSEC =
-`indeterminate`: use `--resolvers 1.1.1.1`. Not checked: MX RRset DNSSEC,
-DANE-TA chain signatures.
+`indeterminate`: use `--resolvers 1.1.1.1`.
 
 ## Output
 
