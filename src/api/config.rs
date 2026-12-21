@@ -840,7 +840,7 @@ mod tests {
             .with_writer(CapturedOutput(output.clone()))
             .finish();
 
-        tracing::subscriber::with_default(subscriber, || {
+        crate::test_tracing::with_subscriber(subscriber, || {
             remove_example_file(directory.path(), "bootstrap_token");
         });
         CapturedWriter(output.clone())
@@ -885,7 +885,7 @@ mod tests {
             .with_max_level(tracing::Level::WARN)
             .with_writer(CapturedOutput(output.clone()))
             .finish();
-        let config = tracing::subscriber::with_default(subscriber, ApiConfig::default);
+        let config = crate::test_tracing::with_subscriber(subscriber, ApiConfig::default);
         assert!(!config.api_keys.is_empty());
 
         let (key, permission) = config.api_keys.iter().next().unwrap();

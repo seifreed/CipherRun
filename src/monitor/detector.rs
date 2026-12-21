@@ -315,7 +315,7 @@ mod tests {
             .with_writer(Buffer(output.clone()))
             .finish();
 
-        tracing::subscriber::with_default(subscriber, || {
+        crate::test_tracing::with_subscriber(subscriber, || {
             ChangeDetector::new().detect_changes(&previous, &current);
         });
 

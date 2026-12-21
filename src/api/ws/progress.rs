@@ -425,7 +425,7 @@ mod tests {
     use super::*;
     use crate::api::models::response::ProgressMessage;
     use axum::{Router, extract::Path, routing::get};
-    use std::io::{self, Write};
+    use std::io;
     use std::sync::{Arc, Mutex, OnceLock};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
@@ -466,7 +466,6 @@ mod tests {
         }
     }
 
-    static TEST_SUBSCRIBER: OnceLock<()> = OnceLock::new();
     static TEST_LOGS: OnceLock<Arc<Mutex<Vec<u8>>>> = OnceLock::new();
     static SERVER_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -566,33 +565,6 @@ mod tests {
         let _ = shutdown.send(());
     }
 
-    #[derive(Clone)]
-    struct TestLogWriter(Arc<Mutex<Vec<u8>>>);
-
-    struct TestLogWriterGuard(Arc<Mutex<Vec<u8>>>);
-
-    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for TestLogWriter {
-        type Writer = TestLogWriterGuard;
-
-        fn make_writer(&'a self) -> Self::Writer {
-            TestLogWriterGuard(Arc::clone(&self.0))
-        }
-    }
-
-    impl Write for TestLogWriterGuard {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            self.0
-                .lock()
-                .map_err(|_| io::Error::other("test log buffer lock poisoned"))?
-                .extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
     async fn scan_websocket_route(
         ws: WebSocketUpgrade,
         Path(scan_id): Path<String>,
@@ -616,19 +588,7 @@ mod tests {
             .expect("listener should bind");
         let addr = listener.local_addr().expect("address should resolve");
         let (shutdown_tx, shutdown_rx) = oneshot::channel();
-        TEST_SUBSCRIBER.get_or_init(|| {
-            let logs = Arc::new(Mutex::new(Vec::new()));
-            let subscriber = tracing_subscriber::fmt()
-                .json()
-                .with_max_level(tracing::Level::TRACE)
-                .with_writer(TestLogWriter(Arc::clone(&logs)))
-                .finish();
-            tracing::subscriber::set_global_default(subscriber)
-                .expect("test subscriber should install once");
-            TEST_LOGS
-                .set(logs)
-                .expect("test log output should install once");
-        });
+        TEST_LOGS.get_or_init(|| Arc::clone(crate::test_tracing::global_logs()));
         let server = async move {
             let _server_test_guard = server_test_guard;
             let _ = axum::serve(listener, app)

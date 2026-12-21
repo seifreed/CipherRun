@@ -429,7 +429,7 @@ mod tests {
             (RevocationStatus::NotChecked, 37, "not_checked", "DEBUG"),
         ];
 
-        tracing::subscriber::with_default(subscriber, || {
+        crate::test_tracing::with_subscriber(subscriber, || {
             for (status, duration_ms, _, _) in cases {
                 log_crl_completed(status, duration_ms);
             }

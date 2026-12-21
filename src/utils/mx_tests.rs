@@ -92,7 +92,7 @@ fn mx_scan_failure_events_include_outcome_and_redact_host_and_error() {
     let result = Err(TlsError::Other("password=must-not-appear".into()));
     let success = Ok(ScanResults::default());
 
-    tracing::subscriber::with_default(subscriber, || {
+    crate::test_tracing::with_subscriber(subscriber, || {
         log_mx_server_scan(1, 3, 5, std::time::Duration::from_millis(8), &success);
         log_mx_server_scan(2, 3, 10, std::time::Duration::from_millis(12), &result);
         log_mx_scan_summary(3, 2, 123);
@@ -284,7 +284,7 @@ async fn custom_mx_resolver_sorts_local_dns_answers_by_priority() {
         .finish();
     let result = tester
         .query_mx_records()
-        .with_subscriber(tracing::Dispatch::new(subscriber))
+        .with_subscriber(crate::test_tracing::dispatch(subscriber))
         .await;
     server
         .await
@@ -345,7 +345,7 @@ async fn custom_mx_resolver_without_records_emits_terminal_failure() {
         .finish();
     let error = tester
         .query_mx_records()
-        .with_subscriber(tracing::Dispatch::new(subscriber))
+        .with_subscriber(crate::test_tracing::dispatch(subscriber))
         .await
         .expect_err("empty MX answers should fail");
     server
@@ -439,7 +439,7 @@ async fn serial_and_parallel_mx_scans_keep_host_failures_and_log_partial_outcome
         .with_max_level(tracing::Level::INFO)
         .with_writer(CapturedLog(output.clone()))
         .finish();
-    let dispatch = tracing::Dispatch::new(subscriber);
+    let dispatch = crate::test_tracing::dispatch(subscriber);
     let mut scan_results = Vec::new();
     for parallel in [false, true] {
         scan_results.push(
@@ -826,7 +826,7 @@ async fn test_query_mx_records_rejects_invalid_domain_before_lookup() {
 
     let err = tester
         .query_mx_records()
-        .with_subscriber(tracing::Dispatch::new(subscriber))
+        .with_subscriber(crate::test_tracing::dispatch(subscriber))
         .await
         .expect_err("invalid MX domain should fail before lookup");
     assert!(err.to_string().contains("Invalid MX domain"));

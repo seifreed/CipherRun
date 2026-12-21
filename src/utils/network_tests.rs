@@ -227,7 +227,7 @@ async fn dns_cache_hit_diagnostics_are_trace_only_and_redacted() {
         .with_writer(output.clone())
         .finish();
     resolve_hostname(&hostname)
-        .with_subscriber(tracing::Dispatch::new(subscriber))
+        .with_subscriber(crate::test_tracing::dispatch(subscriber))
         .await
         .expect("cached public address should resolve");
 

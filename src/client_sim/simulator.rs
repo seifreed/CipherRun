@@ -964,7 +964,7 @@ mod tests {
             .finish();
 
         assert_eq!(
-            tracing::subscriber::with_default(subscriber, || {
+            crate::test_tracing::with_subscriber(subscriber, || {
                 ClientSimulator::extract_certificate_info(&cert_der)
             })
             .as_deref(),

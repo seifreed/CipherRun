@@ -484,7 +484,7 @@ protocols:
             tenant_id: Some("sensitive-tenant-id".to_string()),
         };
 
-        tracing::subscriber::with_default(subscriber, || {
+        crate::test_tracing::with_subscriber(subscriber, || {
             audit_policy_transition("security.policy.created", &auth, true);
             audit_policy_transition("security.policy.updated", &auth, false);
         });

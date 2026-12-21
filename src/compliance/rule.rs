@@ -330,7 +330,7 @@ mod tests {
             .with_writer(Buffer(output.clone()))
             .finish();
 
-        tracing::subscriber::with_default(subscriber, || {
+        crate::test_tracing::with_subscriber(subscriber, || {
             assert!(!rule.matches_allowed_pattern("TLS_AES_128_GCM_SHA256"));
             assert!(rule.matches_denied_pattern("TLS_AES_128_GCM_SHA256"));
             assert!(!rule.matches_preferred_pattern("TLS_AES_128_GCM_SHA256"));

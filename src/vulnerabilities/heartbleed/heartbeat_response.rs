@@ -165,7 +165,7 @@ mod tests {
             .with_max_level(tracing::Level::DEBUG)
             .with_writer(output.clone())
             .finish();
-        tracing::subscriber::with_default(subscriber, || {
+        crate::test_tracing::with_subscriber(subscriber, || {
             for response in [
                 &[][..],
                 &[0x18, 0x03, 0x03, 0x00, 0x06, 0x02, 0x00][..],

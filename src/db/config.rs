@@ -349,7 +349,7 @@ mod tests {
             password.to_string(),
         );
 
-        let connection_string = tracing::subscriber::with_default(subscriber, || {
+        let connection_string = crate::test_tracing::with_subscriber(subscriber, || {
             config
                 .connection_string()
                 .expect("connection string should build")
@@ -398,7 +398,7 @@ mod tests {
             String::new(),
         );
 
-        tracing::subscriber::with_default(subscriber, || {
+        crate::test_tracing::with_subscriber(subscriber, || {
             config
                 .connection_string()
                 .expect("empty password should still build a connection string")

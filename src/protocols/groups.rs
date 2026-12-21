@@ -570,7 +570,7 @@ mod tests {
         .await;
 
         let (successful_outcome, setup_error_outcome, cancelled_outcome, panicked_outcome) =
-            tracing::subscriber::with_default(subscriber, || {
+            crate::test_tracing::with_subscriber(subscriber, || {
                 (
                     group_probe_task_outcome(Ok(Ok(GroupProbeOutcome::Supported)), "P-521"),
                     group_probe_task_outcome(Ok(Err(GroupProbeOutcome::Inconclusive)), "P-384"),

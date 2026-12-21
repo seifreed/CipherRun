@@ -443,7 +443,7 @@ mod tests {
             .with_writer(CapturedLog(output.clone()))
             .finish();
 
-        tracing::subscriber::with_default(subscriber, || {
+        crate::test_tracing::with_subscriber(subscriber, || {
             log_anycast_scan_summary(2, 1, false, 123);
         });
 
@@ -468,7 +468,7 @@ mod tests {
             .with_writer(CapturedLog(output.clone()))
             .finish();
 
-        tracing::subscriber::with_default(subscriber, || {
+        crate::test_tracing::with_subscriber(subscriber, || {
             log_anycast_scan_summary(2, 2, true, 123);
         });
 
@@ -490,7 +490,7 @@ mod tests {
             .with_writer(CapturedLog(output.clone()))
             .finish();
 
-        tracing::subscriber::with_default(subscriber, || {
+        crate::test_tracing::with_subscriber(subscriber, || {
             log_anycast_dns_resolution_failed(23, "no_addresses");
             log_anycast_ip_scan_completed(2, 3, 456);
         });
@@ -532,7 +532,7 @@ mod tests {
         let success_ip = "192.0.2.1".parse().unwrap();
         let failed_ip = "192.0.2.2".parse().unwrap();
 
-        let (success, failure) = tracing::subscriber::with_default(subscriber, || {
+        let (success, failure) = crate::test_tracing::with_subscriber(subscriber, || {
             (
                 ip_scan_result(success_ip, 1, 2, 12, Ok(ScanResults::default())),
                 ip_scan_result(
@@ -802,7 +802,9 @@ mod tests {
         let address = socket
             .local_addr()
             .expect("test DNS socket should have an address");
-        drop(socket);
+        // Keep the socket bound but silent: every lookup times out, and no other
+        // parallel test can bind this port and answer the queries.
+        let _silent_nameserver = socket;
 
         let mut udp = ConnectionConfig::udp();
         udp.port = address.port();
@@ -834,7 +836,7 @@ mod tests {
 
         use tracing::instrument::WithSubscriber;
         let addresses = async { scanner.resolve_all_ips_with_resolver(&resolver).await }
-            .with_subscriber(subscriber)
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
             .await
             .expect("family lookup failures should remain recoverable");
 

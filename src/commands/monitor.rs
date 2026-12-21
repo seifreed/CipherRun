@@ -221,7 +221,7 @@ mod tests {
 
         let error = MonitorCommand::new(Args::default())
             .handle_monitor_start(config)
-            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
             .await
             .expect_err("invalid monitor configuration must stop startup");
 

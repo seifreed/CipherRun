@@ -306,7 +306,7 @@ mod tests {
             .with_writer(output.clone())
             .finish();
 
-        tracing::subscriber::with_default(subscriber, || {
+        crate::test_tracing::with_subscriber(subscriber, || {
             log_cleanup_completed(30, 12, 27);
             log_history_query_completed(443, 10, 3, 8);
         });

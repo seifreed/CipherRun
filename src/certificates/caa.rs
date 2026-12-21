@@ -412,7 +412,7 @@ mod tests {
             .with_writer(output.clone())
             .finish();
         let checker = CaaChecker::new("example.com".to_string());
-        tracing::subscriber::with_default(subscriber, || {
+        crate::test_tracing::with_subscriber(subscriber, || {
             let error = checker
                 .check_with(|| {
                     Err(TlsError::HttpError {
@@ -449,7 +449,7 @@ mod tests {
             .finish();
         let checker = CaaChecker::new("example.com".to_string());
 
-        tracing::subscriber::with_default(subscriber, || {
+        crate::test_tracing::with_subscriber(subscriber, || {
             let result = checker
                 .check_with(|| Ok(Vec::new()))
                 .expect("an empty successful lookup should complete");

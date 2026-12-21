@@ -665,7 +665,7 @@ mod tests {
         let config = RetryConfig::new(1, Duration::from_millis(1), Duration::from_millis(1));
         let attempts = std::sync::atomic::AtomicUsize::new(0);
 
-        let dispatch = tracing::Dispatch::new(subscriber);
+        let dispatch = crate::test_tracing::dispatch(subscriber);
         let result = retry_with_backoff(&config, || async {
             if attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
                 Err(TlsError::Other(

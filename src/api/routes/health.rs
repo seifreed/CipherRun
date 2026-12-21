@@ -273,7 +273,7 @@ mod tests {
             .with_max_level(tracing::Level::TRACE)
             .with_writer(output.clone())
             .finish();
-        let dispatch = tracing::Dispatch::new(subscriber);
+        let dispatch = crate::test_tracing::dispatch(subscriber);
         let Json(response) = async { health_check(State(state)).await }
             .with_subscriber(dispatch)
             .await;
@@ -316,7 +316,7 @@ mod tests {
                 .with_writer(output.clone())
                 .finish();
             let Json(response) = async { health_check(State(state)).await }
-                .with_subscriber(tracing::Dispatch::new(subscriber))
+                .with_subscriber(crate::test_tracing::dispatch(subscriber))
                 .await;
 
             assert_eq!(response.status, "degraded");

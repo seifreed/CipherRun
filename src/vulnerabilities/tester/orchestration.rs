@@ -849,7 +849,7 @@ mod logging_tests {
             },
         ];
 
-        tracing::subscriber::with_default(subscriber, || {
+        crate::test_tracing::with_subscriber(subscriber, || {
             for result in &results {
                 log_vulnerability_test_completed("probe", result);
             }

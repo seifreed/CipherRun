@@ -998,40 +998,41 @@ mod tests {
             .with_max_level(tracing::Level::INFO)
             .with_writer(CapturedOutput(output.clone()))
             .finish();
-        let (result, successful_shutdown) = tracing::subscriber::with_default(subscriber, || {
-            let result = runtime.block_on(background_tasks.shutdown());
-            let successful_shutdown = ApiBackgroundTasks {
-                shutdown: watch::channel(false).0,
-                executor: Arc::new(ScanExecutor::new(state.job_queue.clone(), 1)),
-                tasks: Vec::new(),
-                stopped: false,
-            };
-            let successful_shutdown = runtime.block_on(successful_shutdown.shutdown());
-            runtime.block_on(async {
+        let (result, successful_shutdown) =
+            crate::test_tracing::with_subscriber(subscriber, || {
+                let result = runtime.block_on(background_tasks.shutdown());
+                let successful_shutdown = ApiBackgroundTasks {
+                    shutdown: watch::channel(false).0,
+                    executor: Arc::new(ScanExecutor::new(state.job_queue.clone(), 1)),
+                    tasks: Vec::new(),
+                    stopped: false,
+                };
+                let successful_shutdown = runtime.block_on(successful_shutdown.shutdown());
+                runtime.block_on(async {
+                    drop(ApiBackgroundTasks {
+                        shutdown: watch::channel(false).0,
+                        executor: Arc::new(ScanExecutor::new(state.job_queue.clone(), 1)),
+                        tasks: Vec::new(),
+                        stopped: false,
+                    });
+                    let (shutdown, receiver) = watch::channel(false);
+                    drop(receiver);
+                    drop(ApiBackgroundTasks {
+                        shutdown,
+                        executor: Arc::new(ScanExecutor::new(state.job_queue.clone(), 1)),
+                        tasks: Vec::new(),
+                        stopped: false,
+                    });
+                    tokio::task::yield_now().await;
+                });
                 drop(ApiBackgroundTasks {
                     shutdown: watch::channel(false).0,
                     executor: Arc::new(ScanExecutor::new(state.job_queue.clone(), 1)),
                     tasks: Vec::new(),
                     stopped: false,
                 });
-                let (shutdown, receiver) = watch::channel(false);
-                drop(receiver);
-                drop(ApiBackgroundTasks {
-                    shutdown,
-                    executor: Arc::new(ScanExecutor::new(state.job_queue.clone(), 1)),
-                    tasks: Vec::new(),
-                    stopped: false,
-                });
-                tokio::task::yield_now().await;
+                (result, successful_shutdown)
             });
-            drop(ApiBackgroundTasks {
-                shutdown: watch::channel(false).0,
-                executor: Arc::new(ScanExecutor::new(state.job_queue.clone(), 1)),
-                tasks: Vec::new(),
-                stopped: false,
-            });
-            (result, successful_shutdown)
-        });
 
         assert!(result.is_err());
         assert!(successful_shutdown.is_ok());
@@ -1878,7 +1879,7 @@ mod coverage_tests {
             .with_writer(CapturedOutput(output.clone()))
             .finish();
 
-        tracing::subscriber::with_default(subscriber, || {
+        crate::test_tracing::with_subscriber(subscriber, || {
             log_executor_start_result(Err(crate::TlsError::Other(
                 "private executor start detail".into(),
             )));
@@ -1972,7 +1973,7 @@ mod coverage_tests {
             .finish();
         let task = tokio::spawn(
             run_job_retention_cleanup(queue_trait, shutdown_rx, Duration::from_millis(1))
-                .with_subscriber(tracing::Dispatch::new(subscriber)),
+                .with_subscriber(crate::test_tracing::dispatch(subscriber)),
         );
 
         tokio::time::timeout(Duration::from_secs(1), async {

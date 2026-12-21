@@ -1014,7 +1014,7 @@ mod tests {
 
         executor
             .start()
-            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
             .await
             .expect("shutdown before startup should stop cleanly");
 
@@ -1059,7 +1059,7 @@ mod tests {
             .finish();
         let worker = Arc::clone(&executor)
             .start()
-            .with_subscriber(tracing::Dispatch::new(subscriber));
+            .with_subscriber(crate::test_tracing::dispatch(subscriber));
         let worker = tokio::spawn(worker);
 
         tokio::time::timeout(Duration::from_secs(1), async {
@@ -1111,7 +1111,7 @@ mod tests {
         let worker = tokio::spawn(
             Arc::clone(&executor)
                 .start()
-                .with_subscriber(tracing::Dispatch::new(subscriber)),
+                .with_subscriber(crate::test_tracing::dispatch(subscriber)),
         );
 
         tokio::time::timeout(Duration::from_secs(2), async {
@@ -1156,7 +1156,7 @@ mod tests {
         let subscriber = tracing_subscriber::registry()
             .with(tracing_opentelemetry::layer().with_tracer(provider.tracer("test")));
 
-        tracing::subscriber::with_default(subscriber, || {
+        crate::test_tracing::with_subscriber(subscriber, || {
             let request_span = info_span!("http.request");
             request_span.in_scope(|| {
                 let expected_trace_id = request_span.context().span().span_context().trace_id();
@@ -1185,7 +1185,7 @@ mod tests {
             .with_writer(CapturedOutput(output.clone()))
             .finish();
 
-        tracing::subscriber::with_default(subscriber, || {
+        crate::test_tracing::with_subscriber(subscriber, || {
             let job_span = info_span!("scan.job");
             ScanExecutor::apply_scan_job_trace_parent(
                 &job_span,
@@ -1289,7 +1289,7 @@ mod tests {
         let worker = tokio::spawn(
             Arc::clone(&executor)
                 .start()
-                .with_subscriber(tracing::Dispatch::new(subscriber)),
+                .with_subscriber(crate::test_tracing::dispatch(subscriber)),
         );
 
         tokio::time::timeout(Duration::from_secs(1), async {
@@ -1346,7 +1346,7 @@ mod tests {
             .await
             .expect_err("aborted task should be cancelled");
 
-        tracing::subscriber::with_default(subscriber, || {
+        crate::test_tracing::with_subscriber(subscriber, || {
             log_scan_job_task_join_failed(&panic);
             log_scan_job_task_join_failed(&cancelled);
         });
@@ -1400,7 +1400,7 @@ mod tests {
             .build()
             .unwrap();
 
-        tracing::subscriber::with_default(subscriber, || {
+        crate::test_tracing::with_subscriber(subscriber, || {
             assert!(
                 runtime
                     .block_on(get_job_for_status_check(
@@ -1495,7 +1495,7 @@ mod tests {
                 .execute_scan_with_factory(queue, job, factory)
                 .await;
         };
-        let worker = tokio::spawn(scan.with_subscriber(tracing::Dispatch::new(subscriber)));
+        let worker = tokio::spawn(scan.with_subscriber(crate::test_tracing::dispatch(subscriber)));
 
         tokio::time::timeout(Duration::from_secs(1), started_rx)
             .await
@@ -1606,7 +1606,7 @@ mod tests {
             .build()
             .unwrap();
 
-        tracing::subscriber::with_default(subscriber, || {
+        crate::test_tracing::with_subscriber(subscriber, || {
             runtime.block_on(executor.execute_scan(queue, job.clone()));
         });
 
@@ -1909,7 +1909,7 @@ mod tests {
                 job.clone(),
                 Arc::new(PanickingRunScanSessionFactory),
             )
-            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
             .await;
 
         assert!(
@@ -1945,7 +1945,7 @@ mod tests {
                 Err(join_error),
                 &queue_port,
             )
-            .with_subscriber(tracing::Dispatch::new(cancellation_subscriber))
+            .with_subscriber(crate::test_tracing::dispatch(cancellation_subscriber))
             .await;
         assert!(
             std::iter::from_fn(|| progress.try_recv().ok())
@@ -2015,7 +2015,7 @@ mod tests {
         let worker = tokio::spawn(async move {
             executor
                 .execute_scan_with_factory(queue, job, factory)
-                .with_subscriber(tracing::Dispatch::new(subscriber))
+                .with_subscriber(crate::test_tracing::dispatch(subscriber))
                 .await;
         });
 
@@ -2096,7 +2096,7 @@ mod tests {
         let worker = tokio::spawn(async move {
             executor
                 .execute_scan_with_factory(queue, job, factory)
-                .with_subscriber(tracing::Dispatch::new(subscriber))
+                .with_subscriber(crate::test_tracing::dispatch(subscriber))
                 .await;
         });
 
@@ -2174,7 +2174,7 @@ mod tests {
         let worker = tokio::spawn(async move {
             executor
                 .execute_scan_with_factory(queue, job, factory)
-                .with_subscriber(tracing::Dispatch::new(subscriber))
+                .with_subscriber(crate::test_tracing::dispatch(subscriber))
                 .await;
         });
 
@@ -2387,7 +2387,7 @@ mod tests {
                 Ok(Ok(success_results)),
                 &queue_port,
             )
-            .with_subscriber(tracing::Dispatch::new(success_subscriber))
+            .with_subscriber(crate::test_tracing::dispatch(success_subscriber))
             .await;
 
         let failure_subscriber = tracing_subscriber::fmt()
@@ -2402,7 +2402,7 @@ mod tests {
                 Ok(Err(TlsError::Other("scan failed".to_string()))),
                 &queue_port,
             )
-            .with_subscriber(tracing::Dispatch::new(failure_subscriber))
+            .with_subscriber(crate::test_tracing::dispatch(failure_subscriber))
             .await;
 
         let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
@@ -2824,7 +2824,7 @@ mod tests {
 
         executor
             .finalize_scan(queue, job, Ok(results))
-            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
             .await;
 
         assert_eq!(
@@ -2924,7 +2924,7 @@ mod tests {
 
         executor
             .finalize_scan(queue, job, Ok(results))
-            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
             .await;
 
         assert!(progress.try_recv().is_err());
@@ -2985,7 +2985,7 @@ mod tests {
 
         executor
             .finalize_scan(queue, job, Ok(results))
-            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
             .await;
 
         let message = progress
@@ -3036,7 +3036,7 @@ mod tests {
 
         ScanExecutor::new(queue.clone(), 1)
             .execute_scan(queue, job)
-            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
             .await;
 
         let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
@@ -3127,7 +3127,7 @@ mod tests {
         let handle = tokio::spawn(
             Arc::clone(&executor)
                 .start()
-                .with_subscriber(tracing::Dispatch::new(subscriber)),
+                .with_subscriber(crate::test_tracing::dispatch(subscriber)),
         );
 
         tokio::time::timeout(Duration::from_secs(1), async {
@@ -3186,7 +3186,7 @@ mod tests {
         let worker = tokio::spawn(
             Arc::clone(&executor)
                 .start()
-                .with_subscriber(tracing::Dispatch::new(subscriber)),
+                .with_subscriber(crate::test_tracing::dispatch(subscriber)),
         );
 
         tokio::time::timeout(Duration::from_secs(1), entered_rx)
@@ -3292,7 +3292,7 @@ mod tests {
 
         executor
             .execute_scan(queue, job)
-            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
             .await;
 
         let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
@@ -3329,7 +3329,7 @@ mod tests {
 
         executor
             .execute_scan(queue, job)
-            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
             .await;
 
         let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
@@ -3366,7 +3366,7 @@ mod tests {
 
         executor
             .execute_scan(queue, job)
-            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
             .await;
 
         let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
@@ -3402,7 +3402,7 @@ mod tests {
 
             let should_continue = executor
                 .send_progress(queue, &mut job, 25, "diagnostic test")
-                .with_subscriber(tracing::Dispatch::new(subscriber))
+                .with_subscriber(crate::test_tracing::dispatch(subscriber))
                 .await;
 
             assert_eq!(should_continue, expected_continue);
@@ -3457,7 +3457,7 @@ mod tests {
 
         executor
             .execute_scan(queue, job)
-            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
             .await;
 
         assert!(
@@ -3510,7 +3510,7 @@ mod tests {
 
         executor
             .execute_scan(queue, job)
-            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
             .await;
 
         assert!(
@@ -3570,7 +3570,7 @@ mod tests {
 
         executor
             .execute_scan(queue, job.clone())
-            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
             .await;
 
         let message = loop {
@@ -3638,7 +3638,7 @@ mod tests {
         let (progress_tx, mut progress_rx) = broadcast::channel(1);
 
         ScanExecutor::report_running_progress(&job, &queue, &progress_tx, 42, "test stage")
-            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
             .await;
 
         let progress = progress_rx.try_recv().unwrap();
@@ -3947,8 +3947,8 @@ mod tests {
             .build()
             .unwrap();
 
-        let dispatch = tracing::Dispatch::new(subscriber);
-        let _default_subscriber = tracing::dispatcher::set_default(&dispatch);
+        let dispatch = crate::test_tracing::dispatch(subscriber);
+        let _default_subscriber = crate::test_tracing::set_dispatch(&dispatch);
         runtime.block_on(
             async {
                 let mut start = Box::pin(
@@ -4079,7 +4079,7 @@ mod tests {
         executor
             .clone()
             .start()
-            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
             .await
             .expect("closed semaphore should stop the executor cleanly");
 
@@ -4108,7 +4108,7 @@ mod tests {
         executor
             .clone()
             .start()
-            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
             .await
             .expect("closed semaphore should stop the executor cleanly");
 
@@ -4319,7 +4319,7 @@ mod tests {
             dequeue_calls: AtomicUsize::new(0),
         });
         let executor = Arc::new(ScanExecutor::new(queue.clone(), 1));
-        let dispatch = tracing::Dispatch::new(subscriber);
+        let dispatch = crate::test_tracing::dispatch(subscriber);
         let handle = tokio::spawn(Arc::clone(&executor).start().with_subscriber(dispatch));
 
         tokio::time::sleep(Duration::from_millis(2100)).await;
@@ -4408,7 +4408,7 @@ mod tests {
         job.mark_completed(ScanResults::default());
 
         ScanExecutor::send_webhook(&format!("http://{address}/hook"), &job, &state.secret)
-            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
             .await
             .unwrap();
 
@@ -4530,7 +4530,7 @@ mod tests {
 
         executor
             .finalize_scan(queue.clone(), running_job, Ok(ScanResults::default()))
-            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
             .await;
 
         assert_eq!(
@@ -4604,7 +4604,7 @@ mod tests {
             2,
             Duration::from_millis(1),
         )
-        .with_subscriber(tracing::Dispatch::new(subscriber))
+        .with_subscriber(crate::test_tracing::dispatch(subscriber))
         .await;
 
         assert!(result.is_err());
@@ -4630,7 +4630,7 @@ mod tests {
             details: "https://private.example/hook?api_key=secret-value".to_string(),
         };
 
-        tracing::subscriber::with_default(subscriber, || {
+        crate::test_tracing::with_subscriber(subscriber, || {
             log_scan_job_webhook_failed("job-123", &error, Duration::from_millis(12));
         });
 

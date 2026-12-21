@@ -574,7 +574,7 @@ mod tests {
             ..tenant_auth.clone()
         };
 
-        tracing::subscriber::with_default(subscriber, || {
+        crate::test_tracing::with_subscriber(subscriber, || {
             log_rate_limit_result(
                 quota_scope_type(&tenant_auth),
                 &RateLimitResult::Allowed {
@@ -618,7 +618,7 @@ mod tests {
             .build()
             .expect("runtime should build");
 
-        let response = tracing::subscriber::with_default(subscriber, || {
+        let response = crate::test_tracing::with_subscriber(subscriber, || {
             runtime.block_on(async {
                 let state = Arc::new(AppState::new(ApiConfig::default()).unwrap());
                 let app = Router::new()
@@ -786,7 +786,7 @@ mod tests {
             .with_max_level(tracing::Level::TRACE)
             .with_writer(output.clone())
             .finish();
-        tracing::subscriber::with_default(subscriber, || {
+        crate::test_tracing::with_subscriber(subscriber, || {
             limiter.cleanup();
             limiter.cleanup();
         });

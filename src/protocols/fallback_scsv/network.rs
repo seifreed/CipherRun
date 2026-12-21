@@ -314,7 +314,9 @@ mod tests {
         let output = Output(Arc::new(Mutex::new(Vec::new())));
         let result = FallbackScsvTester::new(&target)
             .test_scsv_all_ips(0x0301)
-            .with_subscriber(tracing::Dispatch::new(test_subscriber(output.clone())))
+            .with_subscriber(crate::test_tracing::dispatch(test_subscriber(
+                output.clone(),
+            )))
             .await
             .expect("an empty address list should produce an inconclusive result");
 
@@ -355,7 +357,9 @@ mod tests {
 
         let result = FallbackScsvTester::new(&target)
             .test_scsv_all_ips(0x0301)
-            .with_subscriber(tracing::Dispatch::new(test_subscriber(output.clone())))
+            .with_subscriber(crate::test_tracing::dispatch(test_subscriber(
+                output.clone(),
+            )))
             .await
             .expect("a failed reconnect should yield an inconclusive aggregate");
         server.await.expect("mock server should finish");
@@ -466,7 +470,9 @@ mod tests {
 
         let result = FallbackScsvTester::new(&target)
             .test_scsv_on_ip(0x0301, addr)
-            .with_subscriber(tracing::Dispatch::new(test_subscriber(output.clone())))
+            .with_subscriber(crate::test_tracing::dispatch(test_subscriber(
+                output.clone(),
+            )))
             .await
             .expect("missing baseline response should not fail the probe");
         server.await.expect("mock server should finish");
@@ -560,7 +566,9 @@ mod tests {
 
         let result = FallbackScsvTester::new(&target)
             .test_scsv_all_ips(0x0301)
-            .with_subscriber(tracing::Dispatch::new(test_subscriber(output.clone())))
+            .with_subscriber(crate::test_tracing::dispatch(test_subscriber(
+                output.clone(),
+            )))
             .await
             .expect("accepted downgrade should return a vulnerability result");
         server.await.expect("fixture task should complete");
@@ -606,7 +614,9 @@ mod tests {
 
         let result = FallbackScsvTester::new(&target)
             .test_scsv_all_ips(0x0301)
-            .with_subscriber(tracing::Dispatch::new(test_subscriber(output.clone())))
+            .with_subscriber(crate::test_tracing::dispatch(test_subscriber(
+                output.clone(),
+            )))
             .await
             .expect("non-alert response should return a not-supported result");
         server.await.expect("fixture task should complete");
@@ -651,7 +661,9 @@ mod tests {
 
         let result = FallbackScsvTester::new(&target)
             .test_scsv_on_ip(0x0301, addr)
-            .with_subscriber(tracing::Dispatch::new(test_subscriber(output.clone())))
+            .with_subscriber(crate::test_tracing::dispatch(test_subscriber(
+                output.clone(),
+            )))
             .await
             .expect("empty probe response should produce an inconclusive result");
         server.await.expect("mock server should finish");
@@ -741,7 +753,9 @@ mod tests {
 
         let result = FallbackScsvTester::new(&target)
             .test_scsv_on_ip(0x0301, addr)
-            .with_subscriber(tracing::Dispatch::new(test_subscriber(output.clone())))
+            .with_subscriber(crate::test_tracing::dispatch(test_subscriber(
+                output.clone(),
+            )))
             .await
             .expect("a probe timeout should produce an inconclusive result");
         server.abort();
@@ -1076,7 +1090,9 @@ mod tests {
 
         let result = tester
             .test_scsv_all_ips(0x0301)
-            .with_subscriber(tracing::Dispatch::new(test_subscriber(output.clone())))
+            .with_subscriber(crate::test_tracing::dispatch(test_subscriber(
+                output.clone(),
+            )))
             .await
             .expect("probe should return a result");
         server.await.expect("mock server should finish");
@@ -1130,7 +1146,9 @@ mod tests {
         let output = Output(Arc::new(Mutex::new(Vec::new())));
         let result = FallbackScsvTester::new(&target)
             .test_scsv_all_ips(0x0301)
-            .with_subscriber(tracing::Dispatch::new(test_subscriber(output.clone())))
+            .with_subscriber(crate::test_tracing::dispatch(test_subscriber(
+                output.clone(),
+            )))
             .await
             .expect("all-address probe should return an aggregate result");
         server.await.expect("mock server should finish");

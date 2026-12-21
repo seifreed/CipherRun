@@ -1194,7 +1194,7 @@ mod tests {
             "example.com".to_string(),
             format!("Failed while parsing {sensitive}"),
         );
-        let dispatch = tracing::Dispatch::new(subscriber);
+        let dispatch = crate::test_tracing::dispatch(subscriber);
 
         async {
             manager.send_alert(&alert).await?;

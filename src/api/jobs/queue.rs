@@ -931,7 +931,7 @@ mod tests {
             .with_max_level(tracing::Level::WARN)
             .with_writer(Buffer(output.clone()))
             .finish();
-        tracing::subscriber::with_default(subscriber, || {
+        crate::test_tracing::with_subscriber(subscriber, || {
             queue.prune_terminal_jobs(&mut jobs);
             queue.prune_terminal_jobs(&mut retention_only);
         });
@@ -1354,7 +1354,7 @@ mod tests {
             .with_writer(CapturedOutput(output.clone()))
             .finish();
 
-        tracing::subscriber::with_default(subscriber, || {
+        crate::test_tracing::with_subscriber(subscriber, || {
             let mut out_of_range =
                 ScanJob::new("example.com:443".to_string(), ScanOptions::default(), None);
             out_of_range.update_progress(101, "invalid".to_string());
@@ -1404,7 +1404,7 @@ mod tests {
             .with_writer(CapturedOutput(output.clone()))
             .finish();
 
-        tracing::subscriber::with_default(subscriber, || {
+        crate::test_tracing::with_subscriber(subscriber, || {
             for elapsed in [u64::MAX, (i64::MAX as u64 / 99) + 1, 100_000_000_000_000] {
                 let mut job =
                     ScanJob::new("example.com:443".to_string(), ScanOptions::default(), None);
@@ -1565,7 +1565,7 @@ mod tests {
             .with_max_level(tracing::Level::INFO)
             .with_writer(CapturedOutput(output.clone()))
             .finish();
-        let recovered = tracing::subscriber::with_default(subscriber, || {
+        let recovered = crate::test_tracing::with_subscriber(subscriber, || {
             InMemoryJobQueue::with_options(
                 10,
                 Some(storage.clone()),
@@ -1741,7 +1741,7 @@ mod tests {
             .with_ansi(false)
             .with_writer(CapturedOutput(output.clone()))
             .finish();
-        let queue = tracing::subscriber::with_default(subscriber, || {
+        let queue = crate::test_tracing::with_subscriber(subscriber, || {
             InMemoryJobQueue::with_options(2, None, None)
         })
         .expect("an in-memory-only queue should initialize");

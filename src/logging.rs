@@ -682,7 +682,7 @@ mod tests {
             .with_writer(output.clone())
             .finish();
 
-        tracing::subscriber::with_default(subscriber, || report_panic(42, true));
+        crate::test_tracing::with_subscriber(subscriber, || report_panic(42, true));
 
         let serialized = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
         let event: serde_json::Value = serde_json::from_str(serialized.trim()).unwrap();
@@ -702,7 +702,7 @@ mod tests {
             .with_writer(output.clone())
             .finish();
 
-        tracing::subscriber::with_default(subscriber, || {
+        crate::test_tracing::with_subscriber(subscriber, || {
             report_subscriber_reused(true);
             report_subscriber_initialized(true, true, false);
         });
@@ -740,7 +740,8 @@ mod tests {
             std::panic::resume_unwind(Box::new("private monitor panic payload"))
         });
 
-        let reported = tracing::subscriber::with_default(subscriber, || join_drop_monitor(monitor));
+        let reported =
+            crate::test_tracing::with_subscriber(subscriber, || join_drop_monitor(monitor));
 
         assert_eq!(reported, 0);
         let serialized = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
@@ -1073,7 +1074,7 @@ mod tests {
             .with_writer(output.clone())
             .finish();
 
-        tracing::subscriber::with_default(subscriber, || {
+        crate::test_tracing::with_subscriber(subscriber, || {
             tracing::trace!(
                 target: "hyper_util::client::legacy::pool",
                 message = "checkout waiting for idle connection: (https, private.example:443)"
@@ -1135,7 +1136,7 @@ mod tests {
             .finish();
         let untrusted = "value\nlevel=ERROR\r\u{001b}[2J\n";
 
-        tracing::subscriber::with_default(subscriber, || {
+        crate::test_tracing::with_subscriber(subscriber, || {
             tracing::info!(input = %untrusted, "test event {untrusted}");
         });
 
@@ -1156,7 +1157,7 @@ mod tests {
         );
         let subscriber = tracing_subscriber::registry().with(layer);
 
-        tracing::subscriber::with_default(subscriber, || {
+        crate::test_tracing::with_subscriber(subscriber, || {
             let span = tracing::info_span!("cli.command", operation = "ApiServerCommand");
             let _entered = span.enter();
             tracing::info!(event_name = "test.span_fields", "span event");
@@ -1183,7 +1184,7 @@ mod tests {
             .finish();
         let untrusted = "value\nlevel=ERROR\r\u{001b}[2J";
 
-        tracing::subscriber::with_default(subscriber, || {
+        crate::test_tracing::with_subscriber(subscriber, || {
             tracing::info!(input = %untrusted, "test event {untrusted}");
         });
 
@@ -1277,7 +1278,7 @@ mod tests {
             }));
         let subscriber = tracing_subscriber::registry().with(fmt_layer);
 
-        tracing::subscriber::with_default(subscriber, || {
+        crate::test_tracing::with_subscriber(subscriber, || {
             let span = tracing::info_span!("db.operation", request_id = "sql-redaction-test");
             span.in_scope(|| {
                 tracing::event!(
@@ -1310,7 +1311,7 @@ mod tests {
             }));
         let subscriber = tracing_subscriber::registry().with(fmt_layer);
 
-        tracing::subscriber::with_default(subscriber, || {
+        crate::test_tracing::with_subscriber(subscriber, || {
             tracing::event!(
                 target: "sqlx::query",
                 tracing::Level::DEBUG,
@@ -1418,7 +1419,8 @@ mod tests {
             .finish();
         let monitor = std::thread::spawn(|| panic!("simulated monitor panic"));
 
-        let reported = tracing::subscriber::with_default(subscriber, || join_drop_monitor(monitor));
+        let reported =
+            crate::test_tracing::with_subscriber(subscriber, || join_drop_monitor(monitor));
 
         assert_eq!(reported, 0);
         let output = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
@@ -1439,7 +1441,7 @@ mod tests {
             .with_writer(output.clone())
             .finish();
 
-        tracing::subscriber::with_default(subscriber, report_drop_monitor_start_failure);
+        crate::test_tracing::with_subscriber(subscriber, report_drop_monitor_start_failure);
 
         let output = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
         let event: serde_json::Value = serde_json::from_str(output.trim()).unwrap();
@@ -1470,7 +1472,7 @@ mod tests {
         let dropped_lines = writer.error_counter();
         let subscriber = tracing_subscriber::fmt().with_writer(writer).finish();
 
-        tracing::subscriber::with_default(subscriber, || {
+        crate::test_tracing::with_subscriber(subscriber, || {
             tracing::info!(event_name = "logging.queue.first", "first event");
             started_rx.recv_timeout(Duration::from_secs(1)).unwrap();
             tracing::info!(event_name = "logging.queue.second", "second event");
@@ -1501,13 +1503,13 @@ mod tests {
             .event_format(SafeTextFormat::default())
             .with_writer(writer)
             .finish();
-        let dispatch = tracing::Dispatch::new(subscriber);
+        let dispatch = crate::test_tracing::dispatch(subscriber);
         let untrusted = "value\nlevel=ERROR\r\u{001b}[2J";
         let producers = (0..PRODUCERS)
             .map(|producer| {
                 let dispatch = dispatch.clone();
                 std::thread::spawn(move || {
-                    tracing::dispatcher::with_default(&dispatch, || {
+                    crate::test_tracing::with_dispatch(&dispatch, || {
                         for event in 0..EVENTS_PER_PRODUCER {
                             tracing::info!(
                                 event_name = "logging.load_test",
@@ -1559,7 +1561,7 @@ mod tests {
             .event_format(SafeTextFormat::default())
             .with_writer(writer)
             .finish();
-        let dispatch = tracing::Dispatch::new(subscriber);
+        let dispatch = crate::test_tracing::dispatch(subscriber);
         let start_gate = Arc::new(Barrier::new(PRODUCERS));
         let started = Instant::now();
         let producers = (0..PRODUCERS)
@@ -1567,7 +1569,7 @@ mod tests {
                 let dispatch = dispatch.clone();
                 let start_gate = start_gate.clone();
                 std::thread::spawn(move || {
-                    tracing::dispatcher::with_default(&dispatch, || {
+                    crate::test_tracing::with_dispatch(&dispatch, || {
                         start_gate.wait();
                         let began = Instant::now();
                         let mut latencies = Vec::with_capacity(EVENTS_PER_PRODUCER);
@@ -1649,7 +1651,7 @@ mod tests {
             )
         });
         let subscriber = tracing_subscriber::fmt().with_writer(writer).finish();
-        let dispatch = tracing::Dispatch::new(subscriber);
+        let dispatch = crate::test_tracing::dispatch(subscriber);
         let attempted = Arc::new(AtomicUsize::new(0));
         let started = Instant::now();
         let deadline = started + SOAK;
@@ -1658,7 +1660,7 @@ mod tests {
                 let dispatch = dispatch.clone();
                 let attempted = attempted.clone();
                 std::thread::spawn(move || {
-                    tracing::dispatcher::with_default(&dispatch, || {
+                    crate::test_tracing::with_dispatch(&dispatch, || {
                         let mut event = 0_u64;
                         while Instant::now() < deadline {
                             tracing::info!(
@@ -1760,7 +1762,7 @@ mod tests {
             tracer_provider: None,
         };
 
-        tracing::subscriber::with_default(subscriber, || drop(guard));
+        crate::test_tracing::with_subscriber(subscriber, || drop(guard));
 
         let output = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
         assert!(output.contains("logging.subscriber.shutdown"), "{output}");
@@ -1967,7 +1969,7 @@ mod production_coverage_tests {
             .with_max_level(tracing::Level::WARN)
             .with_test_writer()
             .finish();
-        tracing::subscriber::with_default(subscriber, || {
+        crate::test_tracing::with_subscriber(subscriber, || {
             super::report_telemetry_shutdown(Err("simulated provider shutdown failure"));
         });
     }
@@ -1982,7 +1984,7 @@ mod production_coverage_tests {
             .with_ansi(false)
             .with_writer(move || Sink(writer.clone()))
             .finish();
-        tracing::subscriber::with_default(subscriber, || {
+        crate::test_tracing::with_subscriber(subscriber, || {
             super::report_telemetry_shutdown(Ok::<(), opentelemetry_sdk::error::OTelSdkError>(()));
             super::report_telemetry_shutdown(Err(
                 opentelemetry_sdk::error::OTelSdkError::AlreadyShutdown,

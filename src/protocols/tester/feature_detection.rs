@@ -1083,7 +1083,7 @@ mod tests {
             .with_max_level(tracing::Level::DEBUG)
             .with_writer(std::io::sink)
             .finish();
-        let _default_subscriber = tracing::subscriber::set_default(subscriber);
+        let _default_subscriber = crate::test_tracing::set_subscriber(subscriber);
 
         let (alert_addr, alert_server) = local_server(tls_record(21, &[2, 40])).await;
         let alert_target = crate::utils::network::Target::with_ips(

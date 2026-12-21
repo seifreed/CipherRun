@@ -754,7 +754,7 @@ mod tests {
             .without_time()
             .with_max_level(tracing::Level::WARN)
             .finish();
-        let status = tracing::subscriber::with_default(subscriber, || {
+        let status = crate::test_tracing::with_subscriber(subscriber, || {
             classify_ocsp_cert_status(openssl::ocsp::OcspCertStatus::from_raw(99))
         });
         assert_eq!(status, RevocationStatus::Error);
@@ -887,7 +887,7 @@ mod tests {
             .with_max_level(tracing::Level::WARN)
             .finish();
 
-        let result = tracing::subscriber::with_default(subscriber, || {
+        let result = crate::test_tracing::with_subscriber(subscriber, || {
             checker.parse_ocsp_response(response, &unlisted_cert, Some(&issuer))
         });
         assert_eq!(

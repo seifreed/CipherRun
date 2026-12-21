@@ -580,7 +580,7 @@ mod tests {
             .finish();
         let report = MultiIpScanner::new(target, ScanRequest::default())
             .scan_all_ips()
-            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
             .await
             .expect("scanner creation failures should be returned as per-IP results");
 

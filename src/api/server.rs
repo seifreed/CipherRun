@@ -705,7 +705,7 @@ mod tests {
                 }
             }
         })
-        .with_subscriber(tracing::Dispatch::new(subscriber));
+        .with_subscriber(crate::test_tracing::dispatch(subscriber));
 
         let (accepted, client) = tokio::join!(accept, TcpStream::connect(address));
         let (stream, peer) = accepted;
@@ -769,7 +769,7 @@ mod tests {
         let mut tls_listener = TlsListener { listener, acceptor };
         let accept_task = tokio::spawn(
             async move { tls_listener.accept().await }
-                .with_subscriber(tracing::Dispatch::new(subscriber)),
+                .with_subscriber(crate::test_tracing::dispatch(subscriber)),
         );
 
         drop(
@@ -872,7 +872,7 @@ mod tests {
             .without_time()
             .with_writer(output.clone())
             .finish();
-        tracing::subscriber::with_default(subscriber, || {
+        crate::test_tracing::with_subscriber(subscriber, || {
             log_listener_accept_failure(Duration::from_millis(400));
         });
 
@@ -909,7 +909,7 @@ mod tests {
             .with_writer(TlsListenerOutput(output.clone()))
             .finish();
 
-        tracing::subscriber::with_default(subscriber, || {
+        crate::test_tracing::with_subscriber(subscriber, || {
             let _routes = server.swagger_routes();
         });
 
@@ -942,7 +942,7 @@ mod tests {
             .with_ansi(false)
             .with_writer(TlsListenerOutput(output.clone()))
             .finish();
-        tracing::subscriber::with_default(subscriber, || {
+        crate::test_tracing::with_subscriber(subscriber, || {
             log_shutdown_signal_result(Ok("SIGTERM"));
             log_shutdown_signal_result(Err(std::io::Error::other("private signal detail")));
         });
@@ -1030,7 +1030,8 @@ mod tests {
             .with_ansi(false)
             .with_writer(TlsListenerOutput(output.clone()))
             .finish();
-        let server_task = tokio::spawn(run.with_subscriber(tracing::Dispatch::new(subscriber)));
+        let server_task =
+            tokio::spawn(run.with_subscriber(crate::test_tracing::dispatch(subscriber)));
 
         let mut connection = tokio::time::timeout(Duration::from_secs(2), async {
             loop {
@@ -1100,7 +1101,7 @@ mod tests {
 
         server
             .run_with_shutdown_signal(async { Err(std::io::Error::other("private signal detail")) })
-            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
             .await
             .expect("server should shut down after the signal result is logged");
 

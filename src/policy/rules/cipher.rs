@@ -451,7 +451,7 @@ mod tests {
             .with_writer(Buffer(output.clone()))
             .finish();
 
-        tracing::subscriber::with_default(subscriber, || {
+        crate::test_tracing::with_subscriber(subscriber, || {
             for (pattern_kind, policy) in &policies {
                 assert_eq!(violations(policy, &results).len(), 1, "{pattern_kind}");
             }

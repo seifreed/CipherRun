@@ -884,7 +884,7 @@ mod tests {
                 .expect("queued scan should be cancelled");
             assert_eq!(response["message"], "Scan cancelled successfully");
         }
-        .with_subscriber(tracing::Dispatch::new(subscriber))
+        .with_subscriber(crate::test_tracing::dispatch(subscriber))
         .await;
 
         let logs = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
@@ -1061,7 +1061,7 @@ mod tests {
             .instrument(tracing::info_span!("http.request"))
             .await
         }
-        .with_subscriber(tracing::Dispatch::new(subscriber))
+        .with_subscriber(crate::test_tracing::dispatch(subscriber))
         .await
         .expect("valid scan should be queued");
         let job = state
@@ -1100,7 +1100,7 @@ mod tests {
                 .await
                 .expect("valid scan should be queued")
         }
-        .with_subscriber(tracing::Dispatch::new(subscriber))
+        .with_subscriber(crate::test_tracing::dispatch(subscriber))
         .await;
 
         assert_eq!(response.status, ScanStatus::Queued);

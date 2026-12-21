@@ -289,7 +289,7 @@ mod tests {
         let config = DatabaseConfig::sqlite(db_path.clone());
 
         let db = CipherRunDatabase::new(&config)
-            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
             .await
             .expect("database should initialize");
 
@@ -334,7 +334,7 @@ mod tests {
             .finish();
 
         db.close()
-            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
             .await;
 
         let logs = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
@@ -375,7 +375,7 @@ mod tests {
 
         let scan_id = db
             .store_scan(&results)
-            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
             .await
             .expect("test assertion should succeed");
         assert!(scan_id >= 0);
@@ -546,7 +546,7 @@ mod tests {
 
         let error = db
             .store_scan(&results)
-            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
             .await
             .expect_err("child insert failure should be returned");
         assert!(error.to_string().contains("Failed to insert vulnerability"));

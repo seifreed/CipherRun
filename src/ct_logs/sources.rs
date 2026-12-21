@@ -401,7 +401,7 @@ mod tests {
     }
 
     fn captured_dispatch(output: Arc<Mutex<Vec<u8>>>) -> tracing::Dispatch {
-        tracing::Dispatch::new(
+        crate::test_tracing::dispatch(
             tracing_subscriber::fmt()
                 .json()
                 .without_time()
@@ -428,7 +428,7 @@ mod tests {
             .with_writer(CapturedLogs(output.clone()))
             .finish();
 
-        let client = tracing::subscriber::with_default(subscriber, || {
+        let client = crate::test_tracing::with_subscriber(subscriber, || {
             build_http_client(reqwest::Client::builder().user_agent("\n"))
         });
 
@@ -962,7 +962,7 @@ mod tests {
 
         let output = Arc::new(Mutex::new(Vec::new()));
         let dispatch = captured_dispatch(output.clone());
-        tracing::dispatcher::with_default(&dispatch, || {
+        crate::test_tracing::with_dispatch(&dispatch, || {
             manager.mark_source_failed("log1", "oops".to_string());
         });
         let source = manager.get_source("log1").unwrap();

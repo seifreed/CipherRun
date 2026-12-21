@@ -636,9 +636,9 @@ mod tests {
             .with_span_events(tracing_subscriber::fmt::format::FmtSpan::CLOSE)
             .with_writer(CapturedOutput(output.clone()))
             .finish();
-        let dispatch = tracing::Dispatch::new(subscriber);
-        let _default_subscriber = tracing::dispatcher::set_default(&dispatch);
-        let parent = tracing::dispatcher::with_default(&dispatch, || tracing::info_span!("test"));
+        let dispatch = crate::test_tracing::dispatch(subscriber);
+        let _default_subscriber = crate::test_tracing::set_dispatch(&dispatch);
+        let parent = crate::test_tracing::with_dispatch(&dispatch, || tracing::info_span!("test"));
         let orchestrator = PhaseOrchestrator::new().add_phase(Box::new(ErrorPhase {
             error: crate::TlsError::Other("probe failed target=private.example".to_string()),
         }));

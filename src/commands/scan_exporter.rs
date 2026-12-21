@@ -644,7 +644,7 @@ mod tests {
             .with_writer(output.clone())
             .finish();
 
-        tracing::subscriber::with_default(subscriber, || {
+        crate::test_tracing::with_subscriber(subscriber, || {
             exporter
                 .write_text_file(&path, "content-secret-sentinel", "JSON", ExportKind::Json)
                 .expect("first export should succeed");

@@ -232,7 +232,7 @@ mod tests {
             .build()
             .unwrap();
 
-        tracing::subscriber::with_default(subscriber, || {
+        crate::test_tracing::with_subscriber(subscriber, || {
             assert!(
                 runtime
                     .block_on(command.execute())

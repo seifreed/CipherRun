@@ -331,7 +331,7 @@ KHvHJKYnrKyB
             })
             .finish();
 
-        tracing::subscriber::with_default(subscriber, || {
+        crate::test_tracing::with_subscriber(subscriber, || {
             assert!(
                 parse_keys(pem.as_bytes(), None)
                     .expect("certificate PEM should be skipped when parsing keys")

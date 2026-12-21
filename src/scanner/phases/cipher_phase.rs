@@ -473,7 +473,7 @@ mod tests {
             .build()
             .expect("test runtime should build");
 
-        tracing::subscriber::with_default(subscriber, || {
+        crate::test_tracing::with_subscriber(subscriber, || {
             runtime.block_on(async {
                 let results = CipherPhase::test_supported_protocols_using(&protocols, |protocol| {
                     attempted.push(protocol);

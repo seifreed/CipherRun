@@ -672,7 +672,7 @@ mod tests {
             JarmFingerprinter::with_database(Duration::from_secs(1), JarmDatabase::new());
         let fingerprint = fingerprinter
             .fingerprint(addr, "private.example.test")
-            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
             .await
             .expect("closed local connections still produce a JARM fingerprint");
         server.await.expect("local probe server should finish");
@@ -764,7 +764,7 @@ mod tests {
             JarmFingerprinter::with_database(Duration::from_secs(1), JarmDatabase::new());
         let fingerprint = fingerprinter
             .fingerprint(addr, "partial.example.test")
-            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
             .await
             .expect("partially responding local server should produce a fingerprint");
         server.await.expect("local probe server should finish");

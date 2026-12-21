@@ -986,7 +986,7 @@ webhook_url = "https://user:pass@outlook.office.com/webhook/TEST"
             .with_max_level(tracing::Level::WARN)
             .finish();
 
-        let error = tracing::subscriber::with_default(subscriber, || {
+        let error = crate::test_tracing::with_subscriber(subscriber, || {
             MonitorConfig::from_file(&path)
                 .expect_err("non-UTF-8 configuration should fail while being read")
         });

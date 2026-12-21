@@ -352,7 +352,7 @@ mod tests {
             .with_writer(CapturedLog(output.clone()))
             .finish();
 
-        tracing::subscriber::with_default(subscriber, || {
+        crate::test_tracing::with_subscriber(subscriber, || {
             log_mass_scan_summary("file", true, 4, 3, 456);
         });
 
@@ -378,7 +378,7 @@ mod tests {
             .with_writer(CapturedLog(output.clone()))
             .finish();
 
-        tracing::subscriber::with_default(subscriber, || {
+        crate::test_tracing::with_subscriber(subscriber, || {
             log_mass_scan_summary("cidr", false, 2, 2, 123);
         });
 

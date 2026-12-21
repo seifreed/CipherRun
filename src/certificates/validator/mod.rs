@@ -563,7 +563,7 @@ mod tests {
             .with_max_level(tracing::Level::DEBUG)
             .with_writer(std::io::sink)
             .finish();
-        let directory_entries = tracing::subscriber::with_default(subscriber, || {
+        let directory_entries = crate::test_tracing::with_subscriber(subscriber, || {
             CertificateValidator::load_additional_ca_entries(temp_dir.path())
         })
         .expect("directory should load its valid CA files");

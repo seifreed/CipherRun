@@ -728,7 +728,7 @@ mod tests {
         let result = runtime.block_on(
             scanner
                 .initialize()
-                .with_subscriber(tracing::Dispatch::new(subscriber)),
+                .with_subscriber(crate::test_tracing::dispatch(subscriber)),
         );
         let output = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
         (result, output)
@@ -1251,7 +1251,7 @@ mod tests {
             .finish();
         let results = scanner
             .run_with_phases()
-            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
             .await
             .expect("probe-only scan should complete");
 
@@ -1308,7 +1308,7 @@ mod tests {
 
         let status = scanner
             .probe_connectivity(Duration::from_secs(1))
-            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
             .await;
         server.await.expect("probe server should finish");
 
@@ -1362,7 +1362,7 @@ mod tests {
             .finish();
         let capture = scanner
             .collect_preflight_capture()
-            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
             .await
             .expect("preflight failure should remain recoverable");
 

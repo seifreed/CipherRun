@@ -577,7 +577,7 @@ mod tests {
                 &main_pb,
                 1,
             )
-            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
             .await;
 
         assert!(results[0].1.is_err());
@@ -620,7 +620,7 @@ mod tests {
                 &ProgressBar::hidden(),
                 1,
             )
-            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
             .await;
 
         assert!(results[0].1.is_err());

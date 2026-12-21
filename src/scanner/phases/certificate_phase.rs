@@ -890,8 +890,8 @@ mod tests {
             .with_max_level(tracing::Level::DEBUG)
             .with_writer(output.clone())
             .finish();
-        let dispatch = tracing::Dispatch::new(subscriber);
-        let span = tracing::dispatcher::with_default(&dispatch, || {
+        let dispatch = crate::test_tracing::dispatch(subscriber);
+        let span = crate::test_tracing::with_dispatch(&dispatch, || {
             tracing::info_span!("scan.phase", phase = "certificate")
         });
 

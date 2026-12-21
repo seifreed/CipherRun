@@ -182,7 +182,7 @@ mod tests {
         let subscriber = tracing_subscriber::registry()
             .with(tracing_opentelemetry::layer().with_tracer(provider.tracer("test")));
 
-        tracing::subscriber::with_default(subscriber, || {
+        crate::test_tracing::with_subscriber(subscriber, || {
             let request_span = tracing::info_span!("http.request");
             request_span.in_scope(|| {
                 let traceparent = current_traceparent().expect("active request trace");

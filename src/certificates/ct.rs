@@ -822,7 +822,7 @@ mod tests {
             .with_writer(Output(output.clone()))
             .finish();
 
-        tracing::subscriber::with_default(subscriber, || {
+        crate::test_tracing::with_subscriber(subscriber, || {
             runtime.block_on(async {
                 let verifier = CtVerifier::new(true);
                 let certificate = rcgen::generate_simple_self_signed(["example.com".to_string()])

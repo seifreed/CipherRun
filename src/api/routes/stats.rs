@@ -326,8 +326,8 @@ mod tests {
             .without_time()
             .with_writer(output.clone())
             .finish();
-        let dispatch = tracing::Dispatch::new(subscriber);
-        let span = tracing::dispatcher::with_default(&dispatch, || {
+        let dispatch = crate::test_tracing::dispatch(subscriber);
+        let span = crate::test_tracing::with_dispatch(&dispatch, || {
             tracing::info_span!(
                 "http.request",
                 request_id = "stats-db-failure",

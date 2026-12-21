@@ -479,7 +479,7 @@ mod tests {
             .with_writer(CapturedOutput(output.clone()))
             .finish();
 
-        tracing::subscriber::with_default(subscriber, || {
+        crate::test_tracing::with_subscriber(subscriber, || {
             for target in ["2001:::private-target", "2001:::1:80"] {
                 assert!(validate_target(target, true).is_err());
             }

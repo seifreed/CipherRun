@@ -867,7 +867,7 @@ mod tests {
                     "simulated signal setup error".into(),
                 ))
             })
-            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
             .await
             .expect_err("signal registration failure should abort startup");
 
@@ -910,7 +910,7 @@ mod tests {
             .with_writer(CapturedOutput(output.clone()))
             .finish();
 
-        tracing::subscriber::with_default(subscriber, || {
+        crate::test_tracing::with_subscriber(subscriber, || {
             MonitorDaemon::log_scan_cycle_result(Err(crate::TlsError::Other(
                 "private diagnostic detail".to_string(),
             )));
@@ -944,7 +944,7 @@ mod tests {
             .with_writer(CapturedOutput(output.clone()))
             .finish();
 
-        tracing::subscriber::with_default(subscriber, || {
+        crate::test_tracing::with_subscriber(subscriber, || {
             MonitorDaemon::log_scan_task_result(Ok(Ok(())));
             MonitorDaemon::log_scan_task_result(Ok(Err(crate::TlsError::Other(
                 "private scan detail".to_string(),
@@ -1371,7 +1371,7 @@ mod tests {
             .finish();
 
         let err = match MonitorDaemon::new(config)
-            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
             .await
         {
             Ok(_) => panic!("invalid direct config should fail"),
@@ -1403,7 +1403,7 @@ mod tests {
         config.monitor.deduplication.window_hours = u64::MAX;
 
         let result = MonitorDaemon::new(config)
-            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
             .await;
 
         assert!(result.is_err());
@@ -1471,7 +1471,7 @@ mod tests {
             .with_writer(Buffer(output.clone(), log_changed.clone()))
             .finish();
         let start_daemon = Arc::clone(&daemon);
-        let dispatch = tracing::Dispatch::new(subscriber);
+        let dispatch = crate::test_tracing::dispatch(subscriber);
         let start_task =
             tokio::spawn(async move { start_daemon.start().with_subscriber(dispatch).await });
 
@@ -1563,7 +1563,7 @@ mod tests {
         let domain = MonitoredDomain::new("example.com".to_string(), 443);
         daemon
             .add_domain(domain)
-            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
             .await
             .expect("test assertion should succeed");
 
@@ -1621,7 +1621,7 @@ mod tests {
             .with_max_level(tracing::Level::INFO)
             .with_writer(Buffer(output.clone()))
             .finish();
-        let dispatch = tracing::Dispatch::new(subscriber);
+        let dispatch = crate::test_tracing::dispatch(subscriber);
 
         assert_eq!(
             daemon
@@ -1710,7 +1710,7 @@ mod tests {
             .finish();
         daemon
             .load_domains(temp_file.path())
-            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
             .await?;
 
         let output = String::from_utf8(output.lock().unwrap().clone())?;
@@ -1788,7 +1788,7 @@ mod tests {
             .with_ansi(false)
             .with_writer(CapturedOutput(output.clone()))
             .finish();
-        let dispatch = tracing::Dispatch::new(subscriber);
+        let dispatch = crate::test_tracing::dispatch(subscriber);
         daemon
             .run_scan_cycle()
             .with_subscriber(dispatch.clone())
@@ -1843,7 +1843,7 @@ mod tests {
             .finish();
         daemon
             .run_scan_cycle()
-            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
             .await
             .expect("a domain validation failure should not abort the scan cycle");
 
@@ -1909,7 +1909,7 @@ mod tests {
             .build()
             .expect("runtime should build");
 
-        tracing::subscriber::with_default(subscriber, || {
+        crate::test_tracing::with_subscriber(subscriber, || {
             runtime
                 .block_on(MonitorDaemon::scan_domain_static(
                     &domain,

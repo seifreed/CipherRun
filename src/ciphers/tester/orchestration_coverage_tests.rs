@@ -9,7 +9,7 @@ fn recovered_network_errors_emit_an_info_event() {
         .with_writer(std::io::sink)
         .finish();
 
-    tracing::subscriber::with_default(subscriber, || {
+    crate::test_tracing::with_subscriber(subscriber, || {
         CipherTester::log_recovered_network_errors(2);
     });
 }

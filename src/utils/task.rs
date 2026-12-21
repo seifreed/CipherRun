@@ -79,7 +79,7 @@ mod tests {
             .build()
             .unwrap();
 
-        tracing::subscriber::with_default(subscriber, || {
+        crate::test_tracing::with_subscriber(subscriber, || {
             let span = tracing::info_span!("http.request", request_id = "request-123");
             runtime.block_on(async move {
                 span.in_scope(|| {
@@ -113,7 +113,7 @@ mod tests {
             .build()
             .unwrap();
 
-        tracing::subscriber::with_default(subscriber, || {
+        crate::test_tracing::with_subscriber(subscriber, || {
             runtime.block_on(async {
                 let span = tracing::info_span!("worker.task", task_id = "task-42");
                 span.in_scope(|| {
@@ -146,7 +146,7 @@ mod tests {
             .build()
             .unwrap();
 
-        tracing::subscriber::with_default(subscriber, || {
+        crate::test_tracing::with_subscriber(subscriber, || {
             let span = tracing::info_span!("scan.phase", phase = "blocking_probe");
             runtime.block_on(async move {
                 span.in_scope(|| {

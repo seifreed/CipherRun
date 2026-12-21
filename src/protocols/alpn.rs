@@ -1233,7 +1233,7 @@ mod tests {
 
         let result = tester
             .test_alpn()
-            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
             .await
             .expect("ALPN probe should return a result");
 

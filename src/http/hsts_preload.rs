@@ -788,7 +788,7 @@ mod tests {
             .with_max_level(tracing::Level::DEBUG)
             .with_writer(CapturedOutput(output.clone()))
             .finish();
-        let dispatch = tracing::Dispatch::new(subscriber);
+        let dispatch = crate::test_tracing::dispatch(subscriber);
 
         let (api, server) =
             serve_api_response(StatusCode::OK, r#"{"status":"preloaded"}"#.to_string()).await;

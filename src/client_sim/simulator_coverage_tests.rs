@@ -133,7 +133,7 @@ fn certificate_key_parser_reports_and_logs_unknown_ec_curve_size() {
         .with_writer(std::io::sink)
         .finish();
 
-    let result = tracing::subscriber::with_default(subscriber, || {
+    let result = crate::test_tracing::with_subscriber(subscriber, || {
         ClientSimulator::extract_certificate_info(&cert_der)
     });
 

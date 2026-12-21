@@ -155,7 +155,7 @@ mod tests {
             .with_max_level(tracing::Level::DEBUG)
             .with_writer(output.clone())
             .finish();
-        let result = tracing::subscriber::with_default(subscriber, || analyze_response(data));
+        let result = crate::test_tracing::with_subscriber(subscriber, || analyze_response(data));
         (result, output.0)
     }
 

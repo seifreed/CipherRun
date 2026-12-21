@@ -321,7 +321,7 @@ mod tests {
             .with_ansi(false)
             .with_writer(output.clone())
             .finish();
-        let _guard = tracing::subscriber::set_default(subscriber);
+        let _guard = crate::test_tracing::set_subscriber(subscriber);
 
         let directory = tempfile::tempdir().expect("test directory should be created");
         let api_path = directory.path().join("api.toml");
@@ -495,7 +495,7 @@ mod tests {
             .without_time()
             .with_writer(output.clone())
             .finish();
-        tracing::subscriber::with_default(subscriber, || log_worker_started(27, 4));
+        crate::test_tracing::with_subscriber(subscriber, || log_worker_started(27, 4));
 
         let logs: serde_json::Value =
             serde_json::from_slice(&output.0.lock().unwrap()).expect("event should be JSON");

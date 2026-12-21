@@ -358,7 +358,7 @@ mod tests {
             .finish();
         let error = crate::error::TlsError::Other("fixture error".to_string());
 
-        tracing::subscriber::with_default(subscriber, || log_crl_failed(&error, 12));
+        crate::test_tracing::with_subscriber(subscriber, || log_crl_failed(&error, 12));
 
         let logs = String::from_utf8(output.lock().unwrap().clone()).unwrap();
         let event: serde_json::Value = serde_json::from_str(logs.trim()).unwrap();
@@ -431,7 +431,7 @@ mod tests {
             details: "private.example/api-key-like-value".to_string(),
         };
 
-        tracing::subscriber::with_default(subscriber, || log_crl_failed(&error, 29));
+        crate::test_tracing::with_subscriber(subscriber, || log_crl_failed(&error, 29));
 
         let output = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
         let event: serde_json::Value = serde_json::from_str(output.trim()).unwrap();
@@ -649,7 +649,7 @@ mod tests {
             .build()
             .expect("test runtime should initialize");
 
-        let result = tracing::subscriber::with_default(subscriber, || {
+        let result = crate::test_tracing::with_subscriber(subscriber, || {
             runtime.block_on(checker.check_revocation_status_with(&cert, None, &methods))
         })
         .expect("method failures should produce a diagnostic result");

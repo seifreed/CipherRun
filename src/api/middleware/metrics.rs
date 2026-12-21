@@ -242,7 +242,7 @@ mod tests {
                     .body(Body::empty())
                     .unwrap(),
             )
-            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
             .await
             .unwrap();
 
@@ -405,7 +405,7 @@ mod tests {
                     .body(Body::empty())
                     .unwrap(),
             )
-            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
             .await
             .unwrap();
 
@@ -467,7 +467,7 @@ mod tests {
                     .body(Body::empty())
                     .unwrap(),
             )
-            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
             .await
             .unwrap();
 

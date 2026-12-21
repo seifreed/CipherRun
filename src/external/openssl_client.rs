@@ -1152,7 +1152,7 @@ SSL-Session:
             host: "example.com".to_string(),
             ..Default::default()
         };
-        let result = tracing::subscriber::with_default(subscriber, || client.run(&options))
+        let result = crate::test_tracing::with_subscriber(subscriber, || client.run(&options))
             .expect("subprocess execution should return its result");
         assert_ne!(result.exit_code, 0);
 
@@ -1203,7 +1203,7 @@ SSL-Session:
             .with_max_level(tracing::Level::WARN)
             .with_writer(Buffer(output.clone()))
             .finish();
-        tracing::subscriber::with_default(subscriber, report_openssl_kill_failure);
+        crate::test_tracing::with_subscriber(subscriber, report_openssl_kill_failure);
 
         let log = String::from_utf8(output.lock().unwrap().clone()).expect("valid JSON log");
         let event: serde_json::Value = serde_json::from_str(log.trim()).expect("structured event");
@@ -1267,7 +1267,7 @@ SSL-Session:
             .with_writer(Buffer(output.clone()))
             .finish();
         let started = std::time::Instant::now();
-        let result = tracing::subscriber::with_default(subscriber, || {
+        let result = crate::test_tracing::with_subscriber(subscriber, || {
             OpenSslClient::with_path(&script).run(&OpenSslClientOptions {
                 host: "example.com".to_string(),
                 timeout: Some(Duration::from_millis(50)),

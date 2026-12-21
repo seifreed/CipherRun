@@ -332,7 +332,7 @@ mod tests {
             .with_writer(CapturedOutput(output.clone()))
             .finish();
 
-        let panic = tracing::subscriber::with_default(subscriber, || {
+        let panic = crate::test_tracing::with_subscriber(subscriber, || {
             std::panic::catch_unwind(|| {
                 let _ =
                     ca_stores_from_load_result(Err(crate::TlsError::Other("broken store".into())));

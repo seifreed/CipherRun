@@ -432,7 +432,7 @@ mod tests {
             .with_writer(Output(output.clone()))
             .finish();
 
-        let parsed = tracing::subscriber::with_default(subscriber, || {
+        let parsed = crate::test_tracing::with_subscriber(subscriber, || {
             scanner.parse_handshake_response(
                 &[non_handshake_record.as_slice(), &unknown_handshake].concat(),
             )

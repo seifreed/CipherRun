@@ -355,7 +355,7 @@ mod tests {
             .with_writer(std::io::sink)
             .finish();
 
-        tracing::subscriber::with_default(subscriber, || {
+        crate::test_tracing::with_subscriber(subscriber, || {
             assert!(
                 !analyzer(Some(1), Some(2), None, &[1, 2], &[2, 1], None).is_server_preference()
             );

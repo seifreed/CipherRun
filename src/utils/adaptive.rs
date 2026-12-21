@@ -455,7 +455,7 @@ mod tests {
             .with_ansi(false)
             .with_writer(CapturedOutput(output.clone()))
             .finish();
-        let recovered = tracing::subscriber::with_default(subscriber, || *lock_mutex(&mutex));
+        let recovered = crate::test_tracing::with_subscriber(subscriber, || *lock_mutex(&mutex));
 
         assert_eq!(recovered, 42);
         let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();

@@ -738,9 +738,10 @@ mod tests {
             .without_time()
             .with_writer(output.clone())
             .finish();
-        let result = tracing::dispatcher::with_default(&tracing::Dispatch::new(subscriber), || {
-            serialize_entry(&FailingSerialization, "fixture-source", 42)
-        });
+        let result =
+            crate::test_tracing::with_dispatch(&crate::test_tracing::dispatch(subscriber), || {
+                serialize_entry(&FailingSerialization, "fixture-source", 42)
+            });
 
         assert!(result.is_err());
         let logs = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
@@ -772,7 +773,7 @@ mod tests {
             .without_time()
             .with_writer(output.clone())
             .finish();
-        tracing::dispatcher::with_default(&tracing::Dispatch::new(subscriber), || {
+        crate::test_tracing::with_dispatch(&crate::test_tracing::dispatch(subscriber), || {
             record_stream_task_result("fixture-source", Err(stream_error));
             record_stats_task_result(Err(stats_error));
             record_shutdown_task_result(Err(shutdown_error));
@@ -929,7 +930,7 @@ mod tests {
             .without_time()
             .with_writer(output.clone())
             .finish();
-        let dispatch = tracing::Dispatch::new(subscriber);
+        let dispatch = crate::test_tracing::dispatch(subscriber);
 
         let panic_error = tokio::spawn(async { panic!("private task panic detail") })
             .await
@@ -943,7 +944,7 @@ mod tests {
             .await
             .expect_err("stats task should panic");
 
-        tracing::dispatcher::with_default(&dispatch, || {
+        crate::test_tracing::with_dispatch(&dispatch, || {
             log_stream_task_failure("fixture-source", panic_error);
             log_stream_task_failure("fixture-source", cancelled_error);
             log_stats_task_failure(stats_error);
@@ -989,7 +990,7 @@ mod tests {
 
         let result = streamer
             .start()
-            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
             .await;
         assert!(result.is_err());
 
@@ -1040,7 +1041,7 @@ mod tests {
             let shutdown = Arc::new(AtomicBool::new(false));
 
             CtStreamer::handle_shutdown_signal(Arc::clone(&shutdown), std::future::ready(result))
-                .with_subscriber(tracing::Dispatch::new(subscriber))
+                .with_subscriber(crate::test_tracing::dispatch(subscriber))
                 .await;
 
             assert!(shutdown.load(Ordering::Acquire));
@@ -1077,7 +1078,7 @@ mod tests {
             CtStreamer::new_with_source_list_url(CtConfig::default(), &source_list, |_| {
                 std::future::ready(Ok(true))
             })
-            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
             .await
             .expect("a usable loopback-provided CT log should initialize the streamer");
 
@@ -1243,7 +1244,7 @@ mod tests {
                 ..CtConfig::default()
             },
         )
-        .with_subscriber(tracing::Dispatch::new(subscriber))
+        .with_subscriber(crate::test_tracing::dispatch(subscriber))
         .await;
 
         let output = output.0.lock().unwrap();
@@ -1281,7 +1282,7 @@ mod tests {
             CtConfig::default(),
         );
         future
-            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
             .await;
 
         let output = output.0.lock().unwrap();
@@ -1369,7 +1370,7 @@ mod tests {
                 ..CtConfig::default()
             },
         )
-        .with_subscriber(tracing::Dispatch::new(subscriber))
+        .with_subscriber(crate::test_tracing::dispatch(subscriber))
         .await;
 
         assert_eq!(state.tree_size_requests.load(Ordering::SeqCst), 1);
@@ -1418,7 +1419,7 @@ mod tests {
                 ..CtConfig::default()
             },
         )
-        .with_subscriber(tracing::Dispatch::new(subscriber))
+        .with_subscriber(crate::test_tracing::dispatch(subscriber))
         .await;
 
         assert_eq!(state.tree_size_requests.load(Ordering::SeqCst), 1);
@@ -1472,7 +1473,7 @@ mod tests {
                 ..CtConfig::default()
             },
         )
-        .with_subscriber(tracing::Dispatch::new(subscriber))
+        .with_subscriber(crate::test_tracing::dispatch(subscriber))
         .await;
 
         assert!(state.tree_size_requests.load(Ordering::SeqCst) >= 1);
@@ -1520,7 +1521,7 @@ mod tests {
                 ..CtConfig::default()
             },
         )
-        .with_subscriber(tracing::Dispatch::new(subscriber))
+        .with_subscriber(crate::test_tracing::dispatch(subscriber))
         .await;
 
         assert_eq!(state.tree_size_requests.load(Ordering::SeqCst), 1);
@@ -1560,7 +1561,7 @@ mod tests {
                 ..CtConfig::default()
             },
         )
-        .with_subscriber(tracing::Dispatch::new(subscriber))
+        .with_subscriber(crate::test_tracing::dispatch(subscriber))
         .await;
 
         let entry = rx
@@ -1614,7 +1615,7 @@ mod tests {
                 ..CtConfig::default()
             },
         )
-        .with_subscriber(tracing::Dispatch::new(subscriber))
+        .with_subscriber(crate::test_tracing::dispatch(subscriber))
         .await;
 
         assert_eq!(state.entries_requests.load(Ordering::SeqCst), 1);
@@ -1722,7 +1723,7 @@ mod tests {
 
         streamer
             .start_with_sink(Some(sink.clone()))
-            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
             .await
             .expect("streaming should stop after the local log signals shutdown");
 
@@ -1789,7 +1790,7 @@ mod tests {
 
         streamer
             .start_with_sink_and_signal(None, std::future::ready(Ok("test shutdown")))
-            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
             .await
             .expect("an injected shutdown signal should stop streaming cleanly");
 
@@ -1827,7 +1828,7 @@ mod tests {
 
         streamer
             .start_with_sink(Some(Arc::new(PanickingSink)))
-            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
             .await
             .expect("a sink panic should be contained by its output task");
 

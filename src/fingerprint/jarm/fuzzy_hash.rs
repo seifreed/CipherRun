@@ -208,7 +208,7 @@ mod tests {
             .with_max_level(tracing::Level::WARN)
             .with_writer(Buffer(output.clone()))
             .finish();
-        tracing::subscriber::with_default(subscriber, || {
+        crate::test_tracing::with_subscriber(subscriber, || {
             assert_eq!(raw_hash_to_fuzzy_hash("not-ten-probes"), ZERO_HASH);
         });
         Buffer(output.clone())

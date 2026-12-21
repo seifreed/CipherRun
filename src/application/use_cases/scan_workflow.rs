@@ -521,7 +521,7 @@ mod tests {
 
         assert!(
             ScanWorkflow::execute(default_input(), &services)
-                .with_subscriber(tracing::Dispatch::new(subscriber))
+                .with_subscriber(crate::test_tracing::dispatch(subscriber))
                 .await
                 .is_err()
         );

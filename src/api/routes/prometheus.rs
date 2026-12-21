@@ -276,7 +276,7 @@ mod tests {
             .with_writer(CapturedOutput(output.clone()))
             .finish();
         let response = async { metrics(State(Arc::new(state))).await.into_response() }
-            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
             .await;
         let body = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await

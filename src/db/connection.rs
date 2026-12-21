@@ -1395,7 +1395,7 @@ mod tests {
             .with_writer(output.clone())
             .finish();
         let pool = DatabasePool::new(&config)
-            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
             .await
             .expect("configured PostgreSQL should initialize a pool");
 

@@ -245,7 +245,7 @@ mod tests {
             .with_writer(std::io::sink)
             .finish();
         let status =
-            tracing::subscriber::with_default(subscriber, || tls_compression_status(&enabled));
+            crate::test_tracing::with_subscriber(subscriber, || tls_compression_status(&enabled));
         assert_eq!(status, CompressionProbeStatus::Enabled);
     }
 

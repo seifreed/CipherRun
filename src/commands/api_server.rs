@@ -223,7 +223,7 @@ active = true
             .build()
             .expect("test runtime should be created");
 
-        let pool = tracing::subscriber::with_default(subscriber, || {
+        let pool = crate::test_tracing::with_subscriber(subscriber, || {
             runtime.block_on(command.load_db_pool())
         })
         .expect("SQLite database should initialize and migrate")

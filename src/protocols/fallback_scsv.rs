@@ -354,8 +354,8 @@ mod tests {
             .with_max_level(tracing::Level::DEBUG)
             .with_writer(std::io::sink)
             .finish();
-        let dispatch = tracing::Dispatch::new(subscriber);
-        let _guard = tracing::dispatcher::set_default(&dispatch);
+        let dispatch = crate::test_tracing::dispatch(subscriber);
+        let _guard = crate::test_tracing::set_dispatch(&dispatch);
 
         let missing_max = tester
             .build_scsv_result(&[Protocol::TLS12])

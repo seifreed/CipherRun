@@ -289,7 +289,7 @@ mod tests {
             active: true,
         };
 
-        tracing::subscriber::with_default(subscriber, || {
+        crate::test_tracing::with_subscriber(subscriber, || {
             for event_name in [
                 "security.credential.created",
                 "security.credential.rotated",

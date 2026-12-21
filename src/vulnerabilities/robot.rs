@@ -1001,7 +1001,7 @@ mod production_coverage_tests {
             .with_writer(output.clone())
             .finish();
 
-        let result = tracing::subscriber::with_default(subscriber, || {
+        let result = crate::test_tracing::with_subscriber(subscriber, || {
             record_probe_result(Err(crate::TlsError::Timeout { duration: None }), 2)
         });
         assert_eq!(result, None);

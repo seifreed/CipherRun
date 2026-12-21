@@ -405,7 +405,7 @@ mod tests {
                     Protocol::TLS12,
                     &[cipher("c02f"), cipher("c030"), cipher("c031")],
                 )
-                .with_subscriber(tracing::Dispatch::new(subscriber)),
+                .with_subscriber(crate::test_tracing::dispatch(subscriber)),
         )
         .await
         .expect("preference probes should finish")

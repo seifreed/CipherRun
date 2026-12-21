@@ -491,7 +491,7 @@ mod tests {
             .with_ansi(false)
             .with_writer(CapturedOutput(output.clone()))
             .finish();
-        let dispatch = tracing::Dispatch::new(subscriber);
+        let dispatch = crate::test_tracing::dispatch(subscriber);
         let (api, server) = serve_ripestat_response(
             StatusCode::OK,
             r#"{"data":{"prefixes":[{"prefix":"192.0.2.0/24"}]}}"#,

@@ -450,7 +450,7 @@ mod tests {
             .with_writer(CapturedOutput(Arc::clone(&output.0)))
             .finish();
 
-        let bits = tracing::subscriber::with_default(subscriber, || {
+        let bits = crate::test_tracing::with_subscriber(subscriber, || {
             CipherDatabase::extract_bits("unrecognized")
         });
         let output = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();

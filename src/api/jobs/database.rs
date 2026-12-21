@@ -983,8 +983,8 @@ mod tests {
                 move || CapturedWriter(output.clone())
             })
             .finish();
-        let dispatch = tracing::Dispatch::new(subscriber);
-        let _guard = tracing::dispatcher::set_default(&dispatch);
+        let dispatch = crate::test_tracing::dispatch(subscriber);
+        let _guard = crate::test_tracing::set_dispatch(&dispatch);
         let recovered_job = recovered.get_job(&id).await.unwrap().unwrap();
         assert_eq!(recovered_job.status, ScanStatus::Queued);
         assert!(recovered_job.started_at.is_none());

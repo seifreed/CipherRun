@@ -418,7 +418,7 @@ mod tests {
             .without_time()
             .with_writer(output.clone())
             .finish();
-        let responses = tracing::subscriber::with_default(subscriber, || {
+        let responses = crate::test_tracing::with_subscriber(subscriber, || {
             errors
                 .into_iter()
                 .chain([ApiError::BadRequest("invalid input".to_string())])

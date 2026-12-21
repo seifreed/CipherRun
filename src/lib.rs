@@ -40,6 +40,8 @@ pub mod security;
 pub mod starttls;
 #[cfg(feature = "otel")]
 pub mod telemetry;
+#[cfg(test)]
+pub(crate) mod test_tracing;
 pub mod utils;
 pub mod vulnerabilities;
 

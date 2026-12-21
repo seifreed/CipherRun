@@ -188,7 +188,7 @@ mod tests {
             .with_max_level(tracing::Level::DEBUG)
             .with_writer(output.clone())
             .finish();
-        tracing::subscriber::with_default(subscriber, || {
+        crate::test_tracing::with_subscriber(subscriber, || {
             progress.on_target_complete(&TargetScanProgress {
                 target: "failed.example.com",
                 index: 2,

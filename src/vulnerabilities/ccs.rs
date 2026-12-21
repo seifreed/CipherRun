@@ -604,7 +604,7 @@ mod tests {
 
         let result = CcsInjectionTester::new(localhost_target(addr.port()))
             .test()
-            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
             .await
             .expect("a ServerHello timeout should become a test result");
         server.abort();
@@ -781,7 +781,7 @@ mod tests {
 
         let result = CcsInjectionTester::new(localhost_target(addr.port()))
             .test()
-            .with_subscriber(tracing::Dispatch::new(subscriber))
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
             .await
             .expect("iteration-limited probe should return a test result");
         server.await.unwrap();
