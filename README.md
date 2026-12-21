@@ -343,6 +343,9 @@ cipher suite could be enumerated (for example every probe timed out under
 rate limiting), the grade is `Unverified` with score 0 and a warning, instead
 of crediting a perfect cipher score to missing data. Definitive `F`, `T` and
 `M` grades are kept.
+`--no-check-certificate` grades as if the certificate were trusted (SSL Labs'
+"trust ignored" grade) but the report keeps the real expiry, hostname and
+trust status, so an expired or untrusted certificate is never shown as valid.
 `--ocsp` detects stapling with a dedicated TLS 1.2 ClientHello that requests
 `status_request` (`certificate.ocsp_stapling.probe`); servers that only offer
 TLS 1.3 fall back to the pre-handshake capture, where a stapled response is

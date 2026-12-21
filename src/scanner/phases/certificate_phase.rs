@@ -363,22 +363,9 @@ impl CertificatePhase {
         context: &ScanContext,
         chain: &CertificateChain,
     ) -> Result<ValidationResult> {
-        // When --no-check-certificate is set, skip all validation and return a
-        // permissive result. skip_warnings=true only suppresses minor advisories
-        // (e.g. expiring-soon), not critical failures like expired or untrusted certs.
-        if context.args.scan.certs.no_check_certificate {
-            return Ok(ValidationResult {
-                valid: true,
-                not_expired: true,
-                hostname_match: true,
-                trust_chain_valid: true,
-                signature_valid: true,
-                trusted_ca: None,
-                platform_trust: None,
-                issues: vec![],
-            });
-        }
-
+        // --no-check-certificate only makes the *grade* ignore trust (see
+        // Scanner::calculate_rating); the report keeps the real validation
+        // facts so an expired or untrusted certificate is never shown as valid.
         let hostname = Self::tls_hostname(context);
 
         let validator = if let Some(additional_ca) = context.args.tls.add_ca.as_deref() {
@@ -1482,7 +1469,10 @@ mod tests {
             .certificate_chain
             .expect("certificate analysis should be stored in scan results");
         assert_eq!(analysis.chain.chain_length, 1);
-        assert!(analysis.validation.valid);
+        // The report keeps the real status: a self-signed certificate is not
+        // shown as trusted even though the grade will ignore trust.
+        assert!(!analysis.validation.valid);
+        assert!(!analysis.validation.trust_chain_valid);
         assert!(analysis.revocation.is_none());
     }
 
@@ -1539,7 +1529,8 @@ mod tests {
                 .san
                 .contains(&"example.com".to_string())
         );
-        assert!(analysis.validation.valid);
+        // Self-signed: reported as untrusted even with --no-check-certificate.
+        assert!(!analysis.validation.trust_chain_valid);
         assert!(analysis.revocation.is_none());
     }
 

@@ -391,11 +391,26 @@ impl Scanner {
 
     pub(in crate::scanner) fn calculate_rating(&self, results: &ScanResults) -> RatingResult {
         let cert_validation = results.certificate_chain.as_ref().map(|c| &c.validation);
+        // --no-check-certificate grades as if the certificate were trusted
+        // (SSL Labs' "trust ignored" grade); the report keeps the real facts.
+        let trust_ignored = cert_validation
+            .filter(|_| self.request.scan.certs.no_check_certificate)
+            .map(
+                |validation| crate::certificates::validator::ValidationResult {
+                    valid: true,
+                    not_expired: true,
+                    hostname_match: true,
+                    trust_chain_valid: true,
+                    signature_valid: true,
+                    issues: Vec::new(),
+                    ..validation.clone()
+                },
+            );
 
         let mut rating = RatingCalculator::calculate(
             &results.protocols,
             &results.ciphers,
-            cert_validation,
+            trust_ignored.as_ref().or(cert_validation),
             &results.vulnerabilities,
         );
 
@@ -1475,6 +1490,71 @@ mod tests {
                 .warnings
                 .iter()
                 .any(|warning| warning.contains("No cipher suites could be enumerated"))
+        );
+    }
+
+    #[test]
+    fn no_check_certificate_ignores_trust_only_in_the_grade() {
+        let scanner_with = |no_check_certificate| {
+            let mut request = ScanRequest {
+                target: Some("example.com:443".to_string()),
+                ..Default::default()
+            };
+            request.scan.ciphers.each_cipher = true;
+            request.scan.certs.no_check_certificate = no_check_certificate;
+            Scanner::new(request).expect("scanner should build")
+        };
+        let protocol = |protocol| ProtocolTestResult {
+            protocol,
+            supported: true,
+            inconclusive: false,
+            preferred: false,
+            ciphers_count: 2,
+            handshake_time_ms: None,
+            heartbeat_enabled: None,
+            session_resumption_caching: None,
+            session_resumption_tickets: None,
+            secure_renegotiation: None,
+        };
+        let expired = crate::certificates::validator::ValidationResult {
+            valid: false,
+            not_expired: false,
+            hostname_match: true,
+            trust_chain_valid: true,
+            signature_valid: true,
+            trusted_ca: None,
+            platform_trust: None,
+            issues: Vec::new(),
+        };
+        let results = ScanResults {
+            protocols: vec![protocol(Protocol::TLS12), protocol(Protocol::TLS13)],
+            ciphers: strong_tls12_ciphers(),
+            certificate_chain: Some(crate::scanner::CertificateAnalysisResult {
+                chain: crate::certificates::parser::CertificateChain {
+                    certificates: Vec::new(),
+                    chain_length: 0,
+                    chain_size_bytes: 0,
+                },
+                validation: expired,
+                revocation: None,
+            }),
+            ..Default::default()
+        };
+
+        assert_eq!(
+            scanner_with(false).calculate_rating(&results).grade,
+            Grade::T
+        );
+        let ignored = scanner_with(true).calculate_rating(&results);
+        assert!(ignored.grade > Grade::F, "{:?}", ignored.grade);
+        // The stored facts are untouched.
+        assert!(
+            !results
+                .certificate_chain
+                .as_ref()
+                .expect("certificate analysis")
+                .validation
+                .not_expired
         );
     }
 

@@ -230,7 +230,8 @@ pub struct ScanArgs {
     #[arg(long = "no-renegotiation")]
     pub no_renegotiation: bool,
 
-    /// Skip certificate validation warnings
+    /// Ignore certificate trust, expiry and hostname problems in the grade
+    /// (the report still shows the real certificate status)
     #[arg(long = "no-check-certificate")]
     pub no_check_certificate: bool,
 
