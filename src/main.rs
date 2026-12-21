@@ -74,6 +74,17 @@ fn user_facing_message(error: &cipherrun::TlsError) -> Option<String> {
     }
 }
 
+/// A rejected command line (unknown flag, invalid or missing value) is the
+/// user's own input, so clap's explanation must reach stderr.
+fn clap_parse_error(error: &clap::Error) -> cipherrun::TlsError {
+    let rendered = error.to_string();
+    let message = rendered.trim_end();
+    let message = message.strip_prefix("error: ").unwrap_or(message);
+    cipherrun::TlsError::InvalidInput {
+        message: message.to_string(),
+    }
+}
+
 /// CLI flag validation describes the user's own arguments.
 fn as_user_input_error(error: cipherrun::TlsError) -> cipherrun::TlsError {
     match error {
@@ -95,7 +106,7 @@ async fn run_cli() -> cipherrun::Result<CommandExit> {
             print!("{error}");
             return Ok(CommandExit::success());
         }
-        Err(error) => return Err(cipherrun::TlsError::Other(error.to_string())),
+        Err(error) => return Err(clap_parse_error(&error)),
     };
 
     if raw_arg_count == 1 {
@@ -402,8 +413,8 @@ fn install_rustls_provider<E>(
 #[cfg(test)]
 mod tests {
     use super::{
-        as_user_input_error, color_override, install_rustls_provider, process_exit_code,
-        report_cli_failure, run_starttls_only, user_facing_message,
+        as_user_input_error, clap_parse_error, color_override, install_rustls_provider,
+        process_exit_code, report_cli_failure, run_starttls_only, user_facing_message,
     };
     use cipherrun::Args;
     use cipherrun::commands::CommandExit;
@@ -588,6 +599,20 @@ mod tests {
         report_cli_failure(&invalid, false, false);
         // JSON logs keep stderr machine-readable.
         report_cli_failure(&invalid, true, true);
+    }
+
+    #[test]
+    fn clap_parse_errors_are_explained_to_the_user() {
+        let error = cipherrun::Args::parse_with_sources_from(["cipherrun", "--fail-on", "extreme"])
+            .expect_err("invalid --fail-on value must be rejected");
+        let converted = clap_parse_error(&error);
+        let message = user_facing_message(&converted).expect("parse errors are user input");
+        assert!(
+            message.starts_with("invalid value 'extreme' for '--fail-on"),
+            "{message}"
+        );
+        assert!(message.contains("possible values"), "{message}");
+        assert!(!message.ends_with('\n'));
     }
 
     #[test]
