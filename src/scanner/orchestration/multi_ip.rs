@@ -105,12 +105,15 @@ impl Scanner {
 
 /// PQC readiness score of one backend; a backend without an assessment sorts last.
 fn pqc_score(result: &IpResult) -> u8 {
+    readiness(&result).map_or(u8::MAX, |pqc| pqc.score)
+}
+
+fn readiness<'a>(result: &&'a IpResult) -> Option<&'a crate::pqc::PqcReadinessAssessment> {
     result
         .scan_result
         .advanced
         .as_ref()
         .and_then(|advanced| advanced.pqc_readiness.as_ref())
-        .map_or(u8::MAX, |pqc| pqc.score)
 }
 
 type IpResult = crate::scanner::inconsistency::SingleIpScanResult;
@@ -184,16 +187,10 @@ fn with_merged_client_hello_tolerance(
     results: &[&IpResult],
 ) -> crate::pqc::PqcReadinessAssessment {
     let merged = crate::protocols::pq_client_hello::PqClientHelloToleranceResult::merge(
-        results.iter().filter_map(|result| {
-            result
-                .scan_result
-                .advanced
-                .as_ref()?
-                .pqc_readiness
-                .as_ref()?
-                .client_hello_tolerance
-                .as_ref()
-        }),
+        results
+            .iter()
+            .filter_map(readiness)
+            .filter_map(|pqc| pqc.client_hello_tolerance.as_ref()),
     );
     if let Some(merged) = merged {
         pqc.apply_client_hello_tolerance(merged);
@@ -201,16 +198,10 @@ fn with_merged_client_hello_tolerance(
     // Likewise the group each backend negotiates with the client profile:
     // per address, and classical overall if any address is classical.
     let negotiated = crate::pqc::group_negotiation::GroupNegotiationResult::merge(
-        results.iter().filter_map(|result| {
-            result
-                .scan_result
-                .advanced
-                .as_ref()?
-                .pqc_readiness
-                .as_ref()?
-                .negotiated_group
-                .as_ref()
-        }),
+        results
+            .iter()
+            .filter_map(readiness)
+            .filter_map(|pqc| pqc.negotiated_group.as_ref()),
     );
     if let Some(negotiated) = negotiated {
         pqc.apply_group_negotiation(negotiated);
