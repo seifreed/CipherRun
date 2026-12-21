@@ -25,6 +25,8 @@ pub struct CrimeTester<'a> {
     starttls: Option<crate::starttls::StarttlsProtocol>,
     starttls_server_mode: bool,
     starttls_hostname: Option<String>,
+    /// SNI override (`--sni-name`); `None` derives it from the target hostname.
+    sni_hostname: Option<String>,
     test_all_ips: bool,
 }
 
@@ -35,6 +37,7 @@ impl<'a> CrimeTester<'a> {
             starttls: None,
             starttls_server_mode: false,
             starttls_hostname: None,
+            sni_hostname: None,
             test_all_ips: false,
         }
     }
@@ -52,6 +55,12 @@ impl<'a> CrimeTester<'a> {
         self
     }
 
+    /// Send `sni` (from `--sni-name`) instead of the target hostname as SNI.
+    pub fn with_sni(mut self, sni: Option<String>) -> Self {
+        self.sni_hostname = sni;
+        self
+    }
+
     pub fn with_test_all_ips(mut self, test_all_ips: bool) -> Self {
         self.test_all_ips = test_all_ips;
         self
@@ -62,7 +71,10 @@ impl<'a> CrimeTester<'a> {
     }
 
     fn sni(&self) -> Option<String> {
-        crate::utils::network::sni_hostname_for_target(&self.target.hostname, None)
+        crate::utils::network::sni_hostname_for_target(
+            &self.target.hostname,
+            self.sni_hostname.as_deref(),
+        )
     }
 
     /// Connect, upgrading via STARTTLS first for plaintext-first services.
@@ -535,5 +547,26 @@ mod tests {
             "inactive target must not be reported as a clean CRIME pass: {}",
             result.details
         );
+    }
+
+    #[tokio::test]
+    async fn crime_probe_sends_sni_override_instead_of_target_hostname() {
+        use crate::vulnerabilities::test_support::{sni_capture_target, spawn_sni_capture};
+
+        let (addr, captured) = spawn_sni_capture().await;
+        let target = sni_capture_target(addr);
+        let result = CrimeTester::new(&target)
+            .with_sni(Some("vhost.example.test".to_string()))
+            .test()
+            .await
+            .expect("CRIME should complete");
+        assert_eq!(
+            captured
+                .await
+                .expect("capture task should finish")
+                .as_deref(),
+            Some("vhost.example.test")
+        );
+        assert!(result.inconclusive, "a closed probe must stay inconclusive");
     }
 }

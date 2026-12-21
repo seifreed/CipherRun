@@ -1011,3 +1011,42 @@ fn grease_details_include_observed_diagnostics_and_empty_fallback() {
         "detail; issue"
     );
 }
+
+/// Scanner aimed at a fresh SNI-capture listener with `--sni-name` set.
+async fn sni_override_scanner() -> (
+    super::VulnerabilityScanner,
+    tokio::task::JoinHandle<Option<String>>,
+) {
+    use crate::vulnerabilities::test_support::{sni_capture_target, spawn_sni_capture};
+
+    let (addr, captured) = spawn_sni_capture().await;
+    let mut scanner = super::VulnerabilityScanner::new(sni_capture_target(addr));
+    scanner.sni_hostname = Some("vhost.example.test".to_string());
+    (scanner, captured)
+}
+
+async fn assert_sni_override_sent(captured: tokio::task::JoinHandle<Option<String>>) {
+    assert_eq!(
+        captured
+            .await
+            .expect("capture task should finish")
+            .as_deref(),
+        Some("vhost.example.test")
+    );
+}
+
+#[tokio::test]
+async fn robot_and_crime_checks_forward_sni_override() {
+    let (scanner, captured) = sni_override_scanner().await;
+    let robot = scanner.test_robot().await.expect("ROBOT should complete");
+    assert_sni_override_sent(captured).await;
+    assert!(robot.inconclusive, "unprobed ROBOT must be inconclusive");
+
+    let (scanner, captured) = sni_override_scanner().await;
+    let crime = scanner
+        .test_compression()
+        .await
+        .expect("CRIME should complete");
+    assert_sni_override_sent(captured).await;
+    assert!(crime.inconclusive, "unprobed CRIME must be inconclusive");
+}

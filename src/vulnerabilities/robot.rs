@@ -57,6 +57,8 @@ pub struct RobotTester {
     starttls: Option<crate::starttls::StarttlsProtocol>,
     starttls_server_mode: bool,
     starttls_hostname: Option<String>,
+    /// SNI override (`--sni-name`); `None` derives it from the target hostname.
+    sni_hostname: Option<String>,
     test_all_ips: bool,
     /// Probes whose ClientHello the server answered with a TLS alert, i.e. it
     /// refused every offered RSA key-exchange suite.
@@ -70,6 +72,7 @@ impl RobotTester {
             starttls: None,
             starttls_server_mode: false,
             starttls_hostname: None,
+            sni_hostname: None,
             test_all_ips: false,
             rsa_refusals: AtomicUsize::new(0),
         }
@@ -85,6 +88,12 @@ impl RobotTester {
         self.starttls = protocol;
         self.starttls_hostname = hostname;
         self.starttls_server_mode = server_mode;
+        self
+    }
+
+    /// Send `sni` (from `--sni-name`) instead of the target hostname as SNI.
+    pub fn with_sni(mut self, sni: Option<String>) -> Self {
+        self.sni_hostname = sni;
         self
     }
 
@@ -212,7 +221,10 @@ impl RobotTester {
         };
 
         // Send ClientHello
-        let sni = crate::utils::network::sni_hostname_for_target(&self.target.hostname, None);
+        let sni = crate::utils::network::sni_hostname_for_target(
+            &self.target.hostname,
+            self.sni_hostname.as_deref(),
+        );
         let client_hello = client_hello::tls12_rsa(sni.as_deref())?;
         stream.write_all(&client_hello).await?;
 
@@ -1021,5 +1033,35 @@ mod production_coverage_tests {
         Writer(captured_output)
             .flush()
             .expect("captured event writer should flush");
+    }
+
+    #[tokio::test]
+    async fn robot_probe_sends_sni_override_instead_of_target_hostname() {
+        use crate::vulnerabilities::test_support::{sni_capture_target, spawn_sni_capture};
+
+        let (addr, captured) = spawn_sni_capture().await;
+        let tester = RobotTester::new(sni_capture_target(addr))
+            .with_sni(Some("vhost.example.test".to_string()));
+        tester.test().await.expect("ROBOT should complete");
+        assert_eq!(
+            captured
+                .await
+                .expect("capture task should finish")
+                .as_deref(),
+            Some("vhost.example.test")
+        );
+
+        let (addr, captured) = spawn_sni_capture().await;
+        RobotTester::new(sni_capture_target(addr))
+            .test()
+            .await
+            .expect("ROBOT should complete");
+        assert_eq!(
+            captured
+                .await
+                .expect("capture task should finish")
+                .as_deref(),
+            Some("localhost")
+        );
     }
 }

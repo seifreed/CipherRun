@@ -283,6 +283,7 @@ impl VulnerabilityScanner {
         use crate::vulnerabilities::crime::CrimeTester;
 
         let tester = CrimeTester::new(&self.target)
+            .with_sni(self.sni_hostname.clone())
             .with_test_all_ips(self.test_all_ips)
             .with_starttls(
                 self.starttls,
@@ -377,6 +378,7 @@ impl VulnerabilityScanner {
         use crate::vulnerabilities::robot::{RobotStatus, RobotTester};
 
         let tester = RobotTester::new(self.target.clone())
+            .with_sni(self.sni_hostname.clone())
             .with_test_all_ips(self.test_all_ips)
             .with_starttls(
                 self.starttls,

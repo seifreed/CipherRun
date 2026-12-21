@@ -99,3 +99,53 @@ pub(crate) fn offered_extensions(hello: &[u8]) -> Vec<(u16, Vec<u8>)> {
     }
     extensions
 }
+
+/// SNI `host_name` carried by a serialized single-record ClientHello, if any.
+pub(crate) fn client_hello_sni(hello: &[u8]) -> Option<String> {
+    offered_extensions(hello)
+        .into_iter()
+        .find(|(extension_type, _)| *extension_type == 0x0000)
+        .map(|(_, body)| {
+            // server_name_list length (2) | name_type (1) | host_name length (2) | host_name
+            let len = usize::from(u16::from_be_bytes([body[3], body[4]]));
+            String::from_utf8(body[5..5 + len].to_vec()).expect("SNI should be ASCII")
+        })
+}
+
+/// Listen on loopback, accept one connection, and report the SNI its first
+/// TLS record (the ClientHello) carried. The connection is then closed, so the
+/// prober sees a transport failure and any later connection is refused.
+pub(crate) async fn spawn_sni_capture() -> (
+    std::net::SocketAddr,
+    tokio::task::JoinHandle<Option<String>>,
+) {
+    use tokio::io::AsyncReadExt;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("SNI capture listener should bind");
+    let addr = listener.local_addr().expect("listener should have addr");
+    let handle = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.expect("prober should connect");
+        let mut header = [0u8; 5];
+        socket
+            .read_exact(&mut header)
+            .await
+            .expect("prober should send a TLS record header");
+        let len = usize::from(u16::from_be_bytes([header[3], header[4]]));
+        let mut record = header.to_vec();
+        record.resize(5 + len, 0);
+        socket
+            .read_exact(&mut record[5..])
+            .await
+            .expect("prober should send a full ClientHello record");
+        client_hello_sni(&record)
+    });
+    (addr, handle)
+}
+
+/// A `localhost` target for a capture listener: the SNI a prober sends to it
+/// is `localhost` unless an override is threaded through.
+pub(crate) fn sni_capture_target(addr: std::net::SocketAddr) -> Target {
+    Target::with_ips("localhost".to_string(), addr.port(), vec![addr.ip()]).unwrap()
+}
