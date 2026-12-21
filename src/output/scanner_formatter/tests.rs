@@ -1479,6 +1479,7 @@ fn test_pqc_sections_render_without_panic() {
             hndl_risk: true,
             recommendations: vec!["Deploy X25519MLKEM768.".to_string()],
             chain_size_projection: None,
+            client_hello_tolerance: None,
         },
         PqcReadinessAssessment {
             score: 90,
@@ -1488,6 +1489,7 @@ fn test_pqc_sections_render_without_panic() {
             hndl_risk: false,
             recommendations: vec![],
             chain_size_projection: None,
+            client_hello_tolerance: None,
         },
         PqcReadinessAssessment {
             score: 30,
@@ -1500,6 +1502,7 @@ fn test_pqc_sections_render_without_panic() {
                 "Deploy X25519MLKEM768.".to_string(),
             ],
             chain_size_projection: None,
+            client_hello_tolerance: None,
         },
         PqcReadinessAssessment {
             score: 60,
@@ -1509,6 +1512,7 @@ fn test_pqc_sections_render_without_panic() {
             hndl_risk: false,
             recommendations: vec![],
             chain_size_projection: None,
+            client_hello_tolerance: None,
         },
     ] {
         formatter.display_pqc_readiness_results(&assessment);
@@ -1536,6 +1540,7 @@ fn test_pqc_chain_projection_renders_without_panic() {
             quantum_vulnerable_only: false,
             hndl_risk: false,
             recommendations: vec![],
+            client_hello_tolerance: None,
             chain_size_projection: Some(crate::pqc::MlDsaChainProjection {
                 certificates: vec![MlDsaCertificateProjection {
                     subject: "CN=leaf".to_string(),

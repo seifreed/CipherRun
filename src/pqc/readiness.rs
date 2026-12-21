@@ -3,6 +3,7 @@
 use super::chain_size::MlDsaChainProjection;
 use crate::certificates::parser::CertificateChain;
 use crate::protocols::groups::GroupEnumerationResult;
+use crate::protocols::pq_client_hello::{ClientHelloToleranceVerdict, PqClientHelloToleranceResult};
 use crate::protocols::{Protocol, ProtocolTestResult};
 use serde::{Deserialize, Serialize};
 
@@ -15,6 +16,15 @@ pub enum PqcLevel {
 }
 
 impl PqcLevel {
+    pub fn from_score(score: u8) -> Self {
+        match score {
+            0..=24 => PqcLevel::None,
+            25..=59 => PqcLevel::Partial,
+            60..=79 => PqcLevel::Hybrid,
+            _ => PqcLevel::Full,
+        }
+    }
+
     pub fn label(&self) -> &'static str {
         match self {
             PqcLevel::None => "None",
@@ -42,6 +52,37 @@ pub struct PqcReadinessAssessment {
     /// signature if every classical key/signature were replaced by ML-DSA.
     #[serde(default)]
     pub chain_size_projection: Option<MlDsaChainProjection>,
+    /// Large post-quantum ClientHello size/fragmentation tolerance; filled by
+    /// the PQC readiness phase.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_hello_tolerance: Option<PqClientHelloToleranceResult>,
+}
+
+/// Points deducted when a post-quantum-sized ClientHello is refused: browsers
+/// that send X25519MLKEM768 by default cannot connect at all, so whatever PQC
+/// groups the server enumerates are unusable in practice.
+pub const CLIENT_HELLO_INTOLERANCE_PENALTY: u8 = 20;
+
+impl PqcReadinessAssessment {
+    /// Record the large-ClientHello probe. A single-record intolerance costs
+    /// [`CLIENT_HELLO_INTOLERANCE_PENALTY`] points (the level is recomputed);
+    /// fragmentation-only intolerance adds a recommendation without a penalty,
+    /// because mainstream clients send the ClientHello in one record. Tolerant
+    /// and inconclusive results never change the score.
+    pub fn apply_client_hello_tolerance(&mut self, result: PqClientHelloToleranceResult) {
+        match result.verdict {
+            ClientHelloToleranceVerdict::Intolerant => {
+                self.score = self.score.saturating_sub(CLIENT_HELLO_INTOLERANCE_PENALTY);
+                self.level = PqcLevel::from_score(self.score);
+                self.recommendations.push(format!("Large ClientHello intolerance: {} Fix or replace the server, load balancer or middlebox that drops ClientHellos larger than one TCP segment (see tldr.fail).", result.details));
+            }
+            ClientHelloToleranceVerdict::FragmentationIntolerant => {
+                self.recommendations.push(format!("ClientHello fragmentation intolerance: {} Make the TLS stack reassemble handshake messages split across records.", result.details));
+            }
+            ClientHelloToleranceVerdict::Tolerant | ClientHelloToleranceVerdict::Inconclusive => {}
+        }
+        self.client_hello_tolerance = Some(result);
+    }
 }
 
 pub struct PqcReadinessScorer;
@@ -162,12 +203,7 @@ impl PqcReadinessScorer {
         if let (Some(projection), Some(chain)) = (&chain_size_projection, cert_chain) {
             recommendations.extend(projection.recommendations(chain));
         }
-        let level = match score {
-            0..=24 => PqcLevel::None,
-            25..=59 => PqcLevel::Partial,
-            60..=79 => PqcLevel::Hybrid,
-            _ => PqcLevel::Full,
-        };
+        let level = PqcLevel::from_score(score);
 
         PqcReadinessAssessment {
             score,
@@ -177,6 +213,7 @@ impl PqcReadinessScorer {
             hndl_risk,
             recommendations,
             chain_size_projection,
+            client_hello_tolerance: None,
         }
     }
 }
@@ -453,5 +490,68 @@ mod tests {
         assert!(!is_pqc_sig("ecdsa-with-SHA256"));
         assert!(!is_pqc_sig("notfalcon"));
         assert!(!is_pqc_sig("predilithium3"));
+    }
+
+    fn tolerance(
+        verdict: crate::protocols::pq_client_hello::ClientHelloToleranceVerdict,
+    ) -> PqClientHelloToleranceResult {
+        PqClientHelloToleranceResult {
+            verdict,
+            probes: Vec::new(),
+            details: "probe details.".to_string(),
+        }
+    }
+
+    #[test]
+    fn client_hello_intolerance_costs_points_and_recomputes_level() {
+        use crate::protocols::pq_client_hello::ClientHelloToleranceVerdict as V;
+        let groups = groups(vec![kx_group("X25519MLKEM768", false, true)]);
+        let mut assessment = PqcReadinessScorer::assess(Some(&groups), None, &[]);
+        assert_eq!(assessment.score, 50);
+
+        assessment.apply_client_hello_tolerance(tolerance(V::Intolerant));
+
+        assert_eq!(assessment.score, 50 - CLIENT_HELLO_INTOLERANCE_PENALTY);
+        assert_eq!(assessment.level, PqcLevel::Partial);
+        assert!(
+            assessment
+                .recommendations
+                .iter()
+                .any(|r| r.starts_with("Large ClientHello intolerance: probe details."))
+        );
+        assert_eq!(
+            assessment.client_hello_tolerance.map(|t| t.verdict),
+            Some(V::Intolerant)
+        );
+    }
+
+    #[test]
+    fn other_client_hello_verdicts_keep_the_score() {
+        use crate::protocols::pq_client_hello::ClientHelloToleranceVerdict as V;
+        for (verdict, recommends) in [
+            (V::FragmentationIntolerant, true),
+            (V::Tolerant, false),
+            (V::Inconclusive, false),
+        ] {
+            let mut assessment = PqcReadinessScorer::assess(None, None, &[]);
+            let (score, recommendations) = (assessment.score, assessment.recommendations.len());
+
+            assessment.apply_client_hello_tolerance(tolerance(verdict));
+
+            assert_eq!(assessment.score, score);
+            assert_eq!(
+                assessment.recommendations.len(),
+                recommendations + usize::from(recommends)
+            );
+            assert!(assessment.client_hello_tolerance.is_some());
+        }
+    }
+
+    #[test]
+    fn level_thresholds_follow_the_score() {
+        assert_eq!(PqcLevel::from_score(24), PqcLevel::None);
+        assert_eq!(PqcLevel::from_score(25), PqcLevel::Partial);
+        assert_eq!(PqcLevel::from_score(60), PqcLevel::Hybrid);
+        assert_eq!(PqcLevel::from_score(80), PqcLevel::Full);
     }
 }

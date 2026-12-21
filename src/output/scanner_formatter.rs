@@ -19,6 +19,7 @@ mod header;
 mod helpers;
 mod http_headers;
 mod host_discovery;
+mod pq_client_hello;
 mod pqc_readiness;
 mod protocols;
 mod rating;

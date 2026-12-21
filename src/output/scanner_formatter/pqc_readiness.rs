@@ -29,6 +29,10 @@ impl<'a> ScannerFormatter<'a> {
             self.display_ml_dsa_chain_projection(projection);
         }
 
+        if let Some(tolerance) = &assessment.client_hello_tolerance {
+            self.display_client_hello_tolerance(tolerance);
+        }
+
         self.display_pqc_recommendations(assessment);
     }
 

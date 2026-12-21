@@ -81,6 +81,10 @@ cipherrun pqc --ssh-host github.com [--ssh-port 22] [--json]           # live SS
 - `chain_size_projection`: offline ML-DSA (FIPS 204) projection of the served
   chain + CertificateVerify, compared with TCP initcwnd (14,600 B) and the QUIC
   anti-amplification limit (3,600 B); an estimate of auth bytes only.
+- `client_hello_tolerance`: baseline vs 1800 B X25519MLKEM768 ClientHello in one
+  record vs split across two records. `intolerant` = PQ browsers can't connect
+  (score -20); `fragmentation_intolerant` = advisory only; `inconclusive` when
+  the baseline fails. Middleboxes on the scanner's path can also cause failures.
 
 ## STARTTLS and other transports
 

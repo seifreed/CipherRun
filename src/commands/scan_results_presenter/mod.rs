@@ -240,6 +240,7 @@ mod tests {
                     hndl_risk: true,
                     recommendations: Vec::new(),
                     chain_size_projection: None,
+                    client_hello_tolerance: None,
                 }),
                 ..Default::default()
             }),

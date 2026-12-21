@@ -126,6 +126,23 @@ only (ServerHello, EncryptedExtensions, Finished and record/packet overhead are
 not counted) and it does not model certificate compression or SCT/OCSP
 extensions.
 
+The same section also tests large post-quantum ClientHello tolerance, as
+almond.org does. Three raw handshakes are sent on fresh connections: a
+classical TLS 1.3 baseline (X25519 key share), an 1800-byte ClientHello with
+X25519MLKEM768 + X25519 key shares (past a 1460-byte TCP MSS) in one TLS
+record, and the same handshake message split across two TLS records (RFC 8446
+§5.1). Each reply is classified as ServerHello/HelloRetryRequest, alert,
+timeout, reset or close. The verdict is `tolerant`, `intolerant` (the large
+single-record hello fails while the baseline succeeds before and after it:
+post-quantum browsers cannot connect; the PQC score drops by 20 points),
+`fragmentation_intolerant` (only the two-record form fails; a recommendation,
+no score change, because mainstream clients send one record) or `inconclusive`
+(the baseline failed or became unstable). It honours `--sni-name`, STARTTLS,
+`--proxy` and the connect/socket timeouts, and probes the first resolved
+address. A failure can come from the server or from any middlebox on the path
+from the scanning host; the probes stop at the ServerHello and do not finish
+the handshake.
+
 The reduced feature matrix is checked in CI with `--no-default-features`,
 `monitoring`, `ct,pqc`, both database backends, and `--all-features` builds.
 Linux CI also runs PostgreSQL repository and coverage tests against the latest

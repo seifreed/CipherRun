@@ -4,6 +4,7 @@ use super::{ScanContext, ScanPhase};
 use crate::Result;
 use crate::application::ScanRequest;
 use crate::pqc::PqcReadinessScorer;
+use crate::protocols::pq_client_hello::{PqClientHelloTester, PqClientHelloToleranceResult};
 use async_trait::async_trait;
 
 #[derive(Default)]
@@ -12,6 +13,24 @@ pub struct PqcReadinessPhase;
 impl PqcReadinessPhase {
     pub fn new() -> Self {
         Self
+    }
+
+    /// Probe large and fragmented post-quantum ClientHellos with the scan's
+    /// SNI, STARTTLS and timeout settings (the proxy applies via the task scope).
+    async fn client_hello_tolerance(context: &ScanContext) -> PqClientHelloToleranceResult {
+        PqClientHelloTester::new(context.target())
+            .with_sni(context.args.tls.sni_name.clone())
+            .with_starttls(
+                context.args.starttls_protocol(),
+                context.args.starttls.xmpphost.clone(),
+            )
+            .with_starttls_server_mode(context.args.starttls_server_mode())
+            .with_timeouts(
+                context.adaptive.connect_timeout(),
+                context.adaptive.socket_timeout(),
+            )
+            .test()
+            .await
     }
 }
 
@@ -34,7 +53,9 @@ impl ScanPhase for PqcReadinessPhase {
 
         let cert_chain = context.results.certificate_chain.as_ref().map(|c| &c.chain);
 
-        let assessment = PqcReadinessScorer::assess(groups, cert_chain, &context.results.protocols);
+        let mut assessment =
+            PqcReadinessScorer::assess(groups, cert_chain, &context.results.protocols);
+        assessment.apply_client_hello_tolerance(Self::client_hello_tolerance(context).await);
         context.results.advanced_mut().pqc_readiness = Some(assessment);
         Ok(())
     }
@@ -125,5 +146,26 @@ mod tests {
         let phase = PqcReadinessPhase::new();
         let args = ScanRequest::default();
         assert!(!phase.should_run(&args));
+    }
+
+    #[tokio::test]
+    async fn test_execute_attaches_client_hello_tolerance() {
+        // The test target (127.0.0.1:443) refuses connections, so the baseline
+        // fails and the verdict must stay inconclusive without a score change.
+        let mut context = super::super::test_scan_context(ScanRequest::default());
+
+        PqcReadinessPhase::new()
+            .execute(&mut context)
+            .await
+            .expect("assessment should succeed");
+
+        let assessment = context.results.advanced.unwrap().pqc_readiness.unwrap();
+        let tolerance = assessment
+            .client_hello_tolerance
+            .expect("ClientHello tolerance is attached");
+        assert_eq!(
+            tolerance.verdict,
+            crate::protocols::pq_client_hello::ClientHelloToleranceVerdict::Inconclusive
+        );
     }
 }
