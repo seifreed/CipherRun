@@ -628,12 +628,23 @@ impl ProtocolTester {
     }
 }
 
-fn quic_version_probe() -> [u8; 22] {
-    // Long header (0xc0), version 0, 8-byte destination and source IDs.
-    [
-        0xc0, 0x00, 0x00, 0x00, 0x00, 8, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 8, 0x99,
+/// Size every QUIC client datagram that can open a connection must reach
+/// (RFC 9000 §14.1); servers drop smaller ones without answering.
+const QUIC_MIN_INITIAL_DATAGRAM: usize = 1200;
+
+fn quic_version_probe() -> [u8; QUIC_MIN_INITIAL_DATAGRAM] {
+    // Long header (0xc0) carrying the reserved, never-supported version
+    // 0x1a2a3a4a (RFC 9000 §15) with 8-byte destination and source IDs.
+    // Version 0 is the Version Negotiation marker itself, so real servers
+    // ignore it; an unknown version padded to the minimum Initial size is
+    // what makes a server answer with Version Negotiation (RFC 9000 §6.1).
+    const HEADER: [u8; 22] = [
+        0xc0, 0x1a, 0x2a, 0x3a, 0x4a, 8, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 8, 0x99,
         0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff,
-    ]
+    ];
+    let mut packet = [0u8; QUIC_MIN_INITIAL_DATAGRAM];
+    packet[..HEADER.len()].copy_from_slice(&HEADER);
+    packet
 }
 
 #[allow(unknown_lints, clippy::chunks_exact_to_as_chunks)]
@@ -1013,6 +1024,18 @@ mod legacy_probe_tests {
         assert_eq!(results[0].handshake_time_ms, None);
     }
 
+    #[test]
+    fn test_quic_probe_is_padded_unknown_version_initial() {
+        // Real QUIC servers (google.com, cloudflare.com) ignore version-0
+        // and sub-1200-byte datagrams; the probe must be neither.
+        let packet = quic_version_probe();
+        assert_eq!(packet.len(), 1200);
+        assert_eq!(packet[0] & 0xc0, 0xc0);
+        let version = u32::from_be_bytes([packet[1], packet[2], packet[3], packet[4]]);
+        assert_eq!(version, 0x1a2a_3a4a);
+        assert_eq!(version & 0x0f0f_0f0f, 0x0a0a_0a0a);
+    }
+
     #[tokio::test]
     async fn test_quic_probe_classifies_loopback_version_negotiation() {
         let responder = UdpSocket::bind("127.0.0.1:0")
@@ -1022,7 +1045,7 @@ mod legacy_probe_tests {
             .local_addr()
             .expect("QUIC test responder should have an address");
         let server = tokio::spawn(async move {
-            let mut probe = [0u8; 64];
+            let mut probe = [0u8; 2048];
             let (length, peer) = responder
                 .recv_from(&mut probe)
                 .await
@@ -1062,7 +1085,7 @@ mod legacy_probe_tests {
             .local_addr()
             .expect("IPv6 QUIC responder should have an address");
         let server = tokio::spawn(async move {
-            let mut probe = [0u8; 64];
+            let mut probe = [0u8; 2048];
             let (length, peer) = responder
                 .recv_from(&mut probe)
                 .await
@@ -1270,7 +1293,7 @@ mod legacy_probe_tests {
             .local_addr()
             .expect("test UDP socket should have an address");
         let server = tokio::spawn(async move {
-            let mut request = [0; 64];
+            let mut request = [0; 2048];
             let (length, peer) = socket
                 .recv_from(&mut request)
                 .await

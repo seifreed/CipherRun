@@ -130,7 +130,7 @@ Each row ran `--tls12` against the mock; verdict requires `TLS 1.2 Y` and the mo
 | `-c, --client-simulation` | `-c` | modern | browser simulations listed |  | verified |
 | `--headers` | `--headers` | https-logger | HSTS, X-Frame-Options, nosniff reported | server's response headers | verified |
 | `--ocsp` | `--ocsp -S` | github.com | OCSP stapling status shown |  | verified |
-| `--quic` | `google.com:443 --quic` | google.com | `QUIC ? Inconclusive` | raw UDP probe (Python): version negotiation reply | not verified: QUIC reported Inconclusive on google.com:443 although a raw QUIC version-negotiation datagram from the same host got a reply; on cloudflare.com every protocol was Inconclusive in that run (possible rate limiting). Left open |
+| `--quic` | `google.com:443 --quic`, `cloudflare.com:443 --quic` | google.com, cloudflare.com | `QUIC Y Supported` on both (JSON `QUIC supported=true inconclusive=false`) | raw UDP probe (Python): Version Negotiation reply from both hosts to a 1200-byte Initial with reserved version 0x1a2a3a4a; no reply to version 0 or to an unpadded datagram | verified after fix: the probe used version 0 and a 22-byte datagram, which real servers drop (RFC 9000 §6.1, §14.1); it now sends a padded unknown-version Initial. Multi-address hosts (cloudflare.com) also lost the QUIC row in multi-IP aggregation and showed never-tested TLS versions as Inconclusive; aggregation now reports only tested protocols, QUIC included |
 | `--ech` | `crypto.cloudflare.com:443 --ech` | crypto.cloudflare.com | no ECH result shown |  | not verified: no ECH section appeared in text or JSON output for cloudflare.com/crypto.cloudflare.com in this run (same Inconclusive run as above). Left open |
 | `-9, --full` | `-9 --json` | legacy | 25 vulnerability results, all sections |  | verified |
 | `-a, --all` | default / `--all=false` | modern | default runs baseline; `--all=false` alone -> `Scan request must enable at least one effective scan phase.` |  | verified |
@@ -339,7 +339,7 @@ Connection timestamps from the https-logger, `-e --tls12` (363 probe connections
 - `--monitor` ignores `--allow-private`.
 - The BREACH probe does not use `--user-agent`/`--basicauth`/`--reqheader`.
 - `--colorblind` only changes header colours.
-- `--quic` and `--ech` could not be confirmed (see their rows).
+- `--ech` could not be confirmed (see its row).
 - `--self-signed` matches CA-signed leaves whose chain root is an untrusted self-signed CA.
 - Certificate filters (`-x`, `-m`, ...) are silently ignored on a single-target scan.
 - `utils::anycast::tests::resolver_logs_each_family_failure_and_continues` fails intermittently (seen 1 run in 3) and passes alone.

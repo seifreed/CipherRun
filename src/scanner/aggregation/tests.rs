@@ -507,6 +507,34 @@ fn test_conservative_aggregation_merges_results() {
 }
 
 #[test]
+fn test_quic_only_multi_ip_scan_reports_quic_and_no_untested_tls() {
+    // `--quic` on a host with several addresses probes only QUIC per IP; the
+    // aggregate must keep the QUIC verdict and not invent Inconclusive rows
+    // for TLS versions that were never requested.
+    let ip1: IpAddr = Ipv4Addr::new(127, 0, 0, 1).into();
+    let ip2: IpAddr = Ipv4Addr::new(127, 0, 0, 2).into();
+    let mut results = HashMap::new();
+    for ip in [ip1, ip2] {
+        let scan = make_scan_result(
+            vec![protocol_result(Protocol::QUIC, true, false, 0)],
+            HashMap::new(),
+            "fp1",
+            Grade::A,
+            90,
+            Vec::new(),
+        );
+        results.insert(ip, successful_scan(ip, scan, 10));
+    }
+
+    let aggregated = ConservativeAggregator::new(results, vec![]).aggregate();
+
+    assert_eq!(aggregated.protocols.len(), 1);
+    assert_eq!(aggregated.protocols[0].protocol, Protocol::QUIC);
+    assert!(aggregated.protocols[0].supported);
+    assert!(!aggregated.protocols[0].inconclusive);
+}
+
+#[test]
 fn test_aggregate_ciphers_conservative_is_stable_and_conservative() {
     let ip1: IpAddr = Ipv4Addr::new(127, 0, 0, 1).into();
     let ip2: IpAddr = Ipv4Addr::new(127, 0, 0, 2).into();

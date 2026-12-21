@@ -24,8 +24,23 @@ impl ConservativeAggregator {
             return aggregated;
         }
 
-        // For each protocol, check if ALL IPs support it
-        for protocol in Protocol::all() {
+        // For each protocol any IP was tested for (QUIC included; a protocol
+        // the scan never requested, such as TLS under `--quic` alone, is not
+        // reported), check if ALL IPs support it
+        let tested = Protocol::all()
+            .into_iter()
+            .chain(std::iter::once(Protocol::QUIC))
+            .filter(|protocol| {
+                successful_results.iter().any(|(_, result)| {
+                    result
+                        .scan_result
+                        .protocols
+                        .iter()
+                        .any(|p| p.protocol == *protocol)
+                })
+            })
+            .collect::<Vec<_>>();
+        for protocol in tested {
             let protocol_results: Vec<_> = successful_results
                 .iter()
                 .filter_map(|(_, result)| {
