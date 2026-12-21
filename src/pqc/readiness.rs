@@ -224,7 +224,7 @@ impl PqcReadinessScorer {
         let groups_assessed = groups.is_some();
         let quantum_vulnerable_only = groups_assessed && pq_safe_groups.is_empty();
         // HNDL risk exists whenever any classical group is still negotiable — even in
-        // hybrid deployments, an active attacker can force-select the classical path.
+        // hybrid deployments, clients without PQ support still negotiate a classical group.
         let hndl_risk = groups_assessed && (quantum_vulnerable_only || vulnerable_supported > 0);
         if quantum_vulnerable_only {
             recommendations.push(
@@ -232,9 +232,11 @@ impl PqcReadinessScorer {
             );
         } else if hndl_risk {
             // A PQC-safe group is already offered, but classical groups remain
-            // negotiable, so an active attacker can still force the classical path.
+            // negotiable, so clients without PQ support still use a classical one.
+            // (TLS 1.3 binds the ClientHello into the handshake signature, so an
+            // attacker cannot strip the hybrid share from a PQ-capable client.)
             recommendations.push(
-                "HNDL risk: a post-quantum group is offered but classical groups remain negotiable, so an active attacker can force the classical path. Prefer the post-quantum hybrid group and remove the classical-only downgrade path.".to_string(),
+                "HNDL risk: a post-quantum group is offered but classical groups remain negotiable, so clients without post-quantum support (and any client the server steers to a classical group) still use quantum-vulnerable key exchange. Prefer the post-quantum hybrid group in the server's group order.".to_string(),
             );
         }
         let chain_size_projection = cert_chain.and_then(MlDsaChainProjection::from_chain);
@@ -390,8 +392,8 @@ mod tests {
 
     #[test]
     fn test_hndl_risk_true_in_hybrid_config() {
-        // Server offers BOTH a classical group AND a PQC-safe group. A downgrade
-        // attacker can still force the classical path, so HNDL risk remains.
+        // Server offers BOTH a classical group AND a PQC-safe group:
+        // non-PQ clients still negotiate a classical group, so HNDL risk remains.
         let g = groups(vec![
             kx_group("X25519", true, true),
             kx_group("X25519MLKEM768", false, true),
@@ -400,15 +402,15 @@ mod tests {
         assert!(!assessment.quantum_vulnerable_only);
         assert!(
             assessment.hndl_risk,
-            "hybrid deployment must still be flagged HNDL-at-risk due to downgrade path"
+            "hybrid deployment must still be flagged HNDL-at-risk for non-PQ clients"
         );
         // The PQC group is already offered, so the advice must NOT tell the
-        // operator to deploy it; it must address the classical downgrade path.
+        // operator to deploy it; it must address the remaining classical path.
         assert!(
             assessment.recommendations.iter().any(|r| r.contains("HNDL")
-                && r.contains("downgrade path")
+                && r.contains("clients without post-quantum support")
                 && !r.contains("Deploy X25519MLKEM768 immediately")),
-            "hybrid config must recommend closing the downgrade path, not deploying an already-offered group"
+            "hybrid config must address non-PQ clients, not recommend deploying an already-offered group"
         );
     }
 
