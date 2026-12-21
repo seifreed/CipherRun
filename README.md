@@ -1031,7 +1031,10 @@ table and a per-MX DANE table, and `--xml` a `<mail_security>` section:
   did not send cannot be checked; a chain that ends in a self-signed root is
   complete, so a digest that matches none of it is `no_match`). Selector
   0/1 (full certificate/SPKI), matching 0/1/2 (exact/SHA-256/SHA-512).
-  PKIX-TA/PKIX-EE (0/1) records are listed as unusable for SMTP. The domain's
+  PKIX-TA/PKIX-EE (0/1) records, unknown usage/selector/matching values and
+  digests of the wrong length (SHA-256 not 32 bytes, SHA-512 not 64, empty
+  exact data) are listed as unusable for SMTP and ignored (RFC 7672 §3.1); a
+  set with no usable record is `no_usable_records`, never `mismatch`. The domain's
   MX RRset is validated too (`mx_dnssec`): DANE only applies when the MX
   lookup is DNSSEC-secure (RFC 7672 §2.2.1). `status` is `not_published`,
   `valid`, `mismatch`, `no_usable_records`, `insecure` (TLSA not signed: DANE

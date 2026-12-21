@@ -140,9 +140,18 @@ fn usage_name(usage: u8) -> String {
     }
 }
 
-/// Usable for SMTP: DANE-TA(2)/DANE-EE(3), Cert(0)/SPKI(1), Full(0)/SHA-256(1)/SHA-512(2).
+/// Usable for SMTP: DANE-TA(2)/DANE-EE(3), Cert(0)/SPKI(1), Full(0)/SHA-256(1)/SHA-512(2),
+/// with association data of the length the matching type implies (32 bytes
+/// for SHA-256, 64 for SHA-512, non-empty for Full). Anything else is
+/// "unusable" and ignored (RFC 6698 §2.1, RFC 7671 §4, RFC 7672 §3.1).
 fn is_usable(record: &TlsaRecord) -> bool {
-    matches!(record.usage, 2 | 3) && record.selector <= 1 && record.matching_type <= 2
+    let length_ok = match record.matching_type {
+        0 => !record.data.is_empty(),
+        1 => record.data.len() == 32,
+        2 => record.data.len() == 64,
+        _ => false,
+    };
+    matches!(record.usage, 2 | 3) && record.selector <= 1 && length_ok
 }
 
 /// The selected part of a DER certificate: the full certificate or its
@@ -705,6 +714,17 @@ mod tests {
         ));
         assert!(!record_matches(&record(3, 2, 1, vec![]), &full, &[H]));
         assert!(!record_matches(&record(3, 1, 3, vec![]), &full, &[H]));
+        // A truncated SHA-256 digest or a SHA-512 one of SHA-256 length is
+        // unusable even when it is a prefix of the right value.
+        let digest = sha256(&spki(&c.leaf));
+        assert!(!record_matches(
+            &record(3, 1, 1, digest[..31].to_vec()),
+            &full,
+            &[H]
+        ));
+        assert!(!record_matches(&record(3, 1, 2, digest), &full, &[H]));
+        assert!(!is_usable(&record(3, 1, 0, Vec::new())));
+        assert!(is_usable(&record(3, 1, 2, vec![0; 64])));
         // Unparseable certificates never match an SPKI selector.
         assert!(!record_matches(&record(3, 1, 0, vec![1]), &[vec![1]], &[H]));
         assert!(!record_matches(
@@ -838,6 +858,21 @@ mod tests {
         assert!(absent.status.label().starts_with("unverified"));
         let unusable = assess_with(vec![pkix], Secure, Some(&full)).await;
         assert_eq!(unusable.status, DaneStatus::NoUsableRecords);
+        // Digests of the wrong length are unusable, not mismatches: a set of
+        // only malformed records means DANE-authenticated TLS is not required.
+        let malformed = vec![
+            record(3, 1, 1, vec![0; 31]),
+            record(3, 1, 2, vec![0; 32]),
+            record(3, 1, 0, Vec::new()),
+        ];
+        let malformed_only = assess_with(malformed.clone(), Secure, Some(&full)).await;
+        assert_eq!(malformed_only.status, DaneStatus::NoUsableRecords);
+        assert!(malformed_only.records.iter().all(|r| !r.usable));
+        // A malformed record next to a matching one is ignored.
+        let mut with_good = malformed;
+        with_good.push(good.clone());
+        let ignored = assess_with(with_good, Secure, Some(&full)).await;
+        assert_eq!(ignored.status, DaneStatus::Valid);
         let no_chain = assess_with(vec![good.clone()], Secure, None).await;
         assert_eq!(no_chain.status, DaneStatus::CertificateUnavailable);
         assert_eq!(no_chain.records[0].matched, None);

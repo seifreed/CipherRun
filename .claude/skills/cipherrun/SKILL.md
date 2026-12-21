@@ -164,7 +164,8 @@ in the chain (or a full `2 0 0`/`2 1 0` anchor that signed the top cert sent),
 verified signatures up to it and a leaf naming the MX or the domain (`failure`:
 no_match/chain_not_verified/name_mismatch/anchor_not_presented); status
 `anchor_not_presented` = digest of an unsent anchor, UNVERIFIED not a
-mismatch; PKIX 0/1 = unusable. `mx_dnssec`:
+mismatch; PKIX 0/1, unknown params or wrong digest length (SHA-256 != 32 B,
+SHA-512 != 64 B) = unusable/ignored (all unusable => `no_usable_records`). `mx_dnssec`:
 MX RRset not secure => `mx_insecure`/`mx_bogus`/`mx_indeterminate` (DANE n/a).
 CSV/HTML/XML MX exports include MTA-STS/TLS-RPT/DANE tables.
 Matching needs the cert phase (default scan or `--show-certificates`; `-p`
