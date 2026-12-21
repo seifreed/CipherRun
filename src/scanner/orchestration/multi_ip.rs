@@ -166,15 +166,6 @@ fn common_advanced(results: &[&IpResult], weakest_pqc: &IpResult) -> AdvancedRes
     }
 }
 
-fn advanced_is_empty(advanced: &AdvancedResults) -> bool {
-    serde_json::to_value(advanced)
-        .ok()
-        .and_then(|value| value.as_object().cloned())
-        .is_none_or(|fields| fields.values().all(serde_json::Value::is_null))
-}
-
-#[cfg(test)]
-mod tests {
 /// `pqc` with the large-ClientHello tolerance of every backend merged
 /// conservatively (each per-address scan probed only its own address), so
 /// one intolerant address makes the whole fleet intolerant and is named.
@@ -200,6 +191,15 @@ fn with_merged_client_hello_tolerance(
     pqc
 }
 
+fn advanced_is_empty(advanced: &AdvancedResults) -> bool {
+    serde_json::to_value(advanced)
+        .ok()
+        .and_then(|value| value.as_object().cloned())
+        .is_none_or(|fields| fields.values().all(serde_json::Value::is_null))
+}
+
+#[cfg(test)]
+mod tests {
     use super::comparable;
     use serde_json::json;
 
