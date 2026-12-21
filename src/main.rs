@@ -67,22 +67,56 @@ fn report_cli_failure(error: &cipherrun::TlsError, logging_initialized: bool, js
 }
 
 /// The explanation for errors caused by the user's own input, if any.
+///
+/// Besides rejected arguments this covers files the user named on the command
+/// line (missing policy, target list, config, certificate or key files): those
+/// messages carry only the path and the OS error, never file contents or
+/// passwords, and without them the user cannot tell which file was wrong.
 fn user_facing_message(error: &cipherrun::TlsError) -> Option<String> {
     match error {
         cipherrun::TlsError::InvalidInput { message } => Some(message.clone()),
+        cipherrun::TlsError::IoError { .. }
+        | cipherrun::TlsError::FileSystemError { .. }
+        | cipherrun::TlsError::MtlsError { .. } => Some(error.to_string()),
         _ => None,
     }
 }
 
 /// A rejected command line (unknown flag, invalid or missing value) is the
-/// user's own input, so clap's explanation must reach stderr.
+/// user's own input, so explain it on stderr. The raw rejected token is never
+/// echoed: a mistyped flag or a value given to the wrong flag can be a secret.
+/// Only names of defined flags, their valid values and clap's suggestion of a
+/// defined flag are shown.
 fn clap_parse_error(error: &clap::Error) -> cipherrun::TlsError {
-    let rendered = error.to_string();
-    let message = rendered.trim_end();
-    let message = message.strip_prefix("error: ").unwrap_or(message);
-    cipherrun::TlsError::InvalidInput {
-        message: message.to_string(),
+    use clap::error::{ContextKind, ContextValue, ErrorKind};
+
+    let strings = |kind: ContextKind| -> Vec<String> {
+        match error.get(kind) {
+            Some(ContextValue::String(value)) => vec![value.clone()],
+            Some(ContextValue::Strings(values)) => values.clone(),
+            _ => Vec::new(),
+        }
+    };
+    let mut message = match error.kind() {
+        ErrorKind::InvalidValue => "invalid value".to_string(),
+        ErrorKind::UnknownArgument => "unexpected argument".to_string(),
+        other => other.to_string(),
+    };
+    if error.kind() != ErrorKind::UnknownArgument
+        && let Some(argument) = strings(ContextKind::InvalidArg).first()
+    {
+        message.push_str(&format!(" for '{argument}'"));
     }
+    let valid = strings(ContextKind::ValidValue);
+    if !valid.is_empty() {
+        message.push_str(&format!(" (possible values: {})", valid.join(", ")));
+    }
+    let suggested = strings(ContextKind::SuggestedArg);
+    if !suggested.is_empty() {
+        message.push_str(&format!("; did you mean {}?", suggested.join(", ")));
+    }
+    message.push_str("; see 'cipherrun --help'");
+    cipherrun::TlsError::InvalidInput { message }
 }
 
 /// CLI flag validation describes the user's own arguments.
@@ -602,17 +636,53 @@ mod tests {
     }
 
     #[test]
+    fn user_supplied_file_errors_are_explained_to_the_user() {
+        let missing = || std::io::Error::new(std::io::ErrorKind::NotFound, "No such file");
+        let io = cipherrun::TlsError::IoError { source: missing() };
+        assert_eq!(
+            user_facing_message(&io).as_deref(),
+            Some("I/O error: No such file")
+        );
+        let fs = cipherrun::TlsError::FileSystemError {
+            path: "/nx.toml".to_string(),
+            source: missing(),
+        };
+        assert!(user_facing_message(&fs).unwrap().contains("/nx.toml"));
+        let mtls = cipherrun::TlsError::MtlsError {
+            message: "Encrypted private key requires --pkpass".to_string(),
+        };
+        assert!(user_facing_message(&mtls).unwrap().contains("--pkpass"));
+        let database = cipherrun::TlsError::DatabaseError("postgres://u:secret@h".to_string());
+        assert_eq!(user_facing_message(&database), None);
+    }
+
+    #[test]
     fn clap_parse_errors_are_explained_to_the_user() {
-        let error = cipherrun::Args::parse_with_sources_from(["cipherrun", "--fail-on", "extreme"])
-            .expect_err("invalid --fail-on value must be rejected");
-        let converted = clap_parse_error(&error);
-        let message = user_facing_message(&converted).expect("parse errors are user input");
+        let explain = |argv: &[&str]| {
+            let error = cipherrun::Args::parse_with_sources_from(argv.iter().copied())
+                .expect_err("command line must be rejected");
+            user_facing_message(&clap_parse_error(&error)).expect("parse errors are user input")
+        };
+
+        let message = explain(&["cipherrun", "--fail-on", "s3cret-value"]);
         assert!(
-            message.starts_with("invalid value 'extreme' for '--fail-on"),
+            message.starts_with("invalid value for '--fail-on <SEVERITY>'"),
             "{message}"
         );
-        assert!(message.contains("possible values"), "{message}");
-        assert!(!message.ends_with('\n'));
+        assert!(message.contains("possible values: info, low, medium, high, critical"));
+        assert!(!message.contains("s3cret-value"), "{message}");
+
+        let message = explain(&["cipherrun", "--bugz=s3cret"]);
+        assert!(message.starts_with("unexpected argument"), "{message}");
+        assert!(message.contains("did you mean --bugs?"), "{message}");
+        assert!(!message.contains("s3cret"), "{message}");
+
+        let message = explain(&["cipherrun", "--api-port"]);
+        assert!(message.contains("'--api-port <PORT>'"), "{message}");
+
+        let message = explain(&["cipherrun", "--history-limit", "s3cret"]);
+        assert!(message.contains("'--history-limit <COUNT>'"), "{message}");
+        assert!(!message.contains("s3cret"), "{message}");
     }
 
     #[test]

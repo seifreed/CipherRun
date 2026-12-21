@@ -62,7 +62,7 @@ fn test_main_without_arguments_prints_help() {
 }
 
 #[test]
-fn test_main_parse_failure_uses_safe_pre_logger_diagnostic() {
+fn test_main_parse_failure_is_explained_without_echoing_the_argument() {
     let output = Command::new(env!("CARGO_BIN_EXE_cipherrun"))
         .arg("--unknown-sensitive-option")
         .output()
@@ -70,7 +70,7 @@ fn test_main_parse_failure_uses_safe_pre_logger_diagnostic() {
 
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("failed before logging was initialized"));
+    assert!(stderr.contains("Error: unexpected argument"), "{stderr}");
     assert!(!stderr.contains("unknown-sensitive-option"));
 }
 
