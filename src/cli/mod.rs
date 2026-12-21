@@ -270,6 +270,10 @@ impl Args {
             crate::tls_bail!("--json-multi-ip requires --test-all-ips");
         }
 
+        if self.database.store_results && self.database.config.is_none() {
+            crate::tls_bail!("--store requires --db-config <FILE>");
+        }
+
         if self.output.baseline.is_some()
             && (self.input_file.is_some()
                 || self.asn.is_some()
@@ -880,6 +884,17 @@ mod coverage_tests {
                 ..Default::default()
             },
             "--json-multi-ip requires --test-all-ips",
+        );
+        rejects(
+            Args {
+                target: Some("example.com".into()),
+                database: DatabaseArgs {
+                    store_results: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            "--store requires --db-config",
         );
         rejects(
             Args {
