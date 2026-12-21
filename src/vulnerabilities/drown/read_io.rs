@@ -82,7 +82,29 @@ mod tests {
     use tokio::io::ReadBuf;
     use tokio::net::TcpListener;
 
-    struct ScriptedReader(VecDeque<io::Result<Vec<u8>>>);
+    /// Scripted reader driving every branch through one `AsyncRead`
+    /// instantiation: chunks and errors are replayed in order, then the
+    /// reader either reports EOF or stays pending forever (an idle peer).
+    struct ScriptedReader {
+        steps: VecDeque<io::Result<Vec<u8>>>,
+        pending_when_drained: bool,
+    }
+
+    impl ScriptedReader {
+        fn new(steps: VecDeque<io::Result<Vec<u8>>>) -> Self {
+            Self {
+                steps,
+                pending_when_drained: false,
+            }
+        }
+
+        fn pending_after(steps: VecDeque<io::Result<Vec<u8>>>) -> Self {
+            Self {
+                steps,
+                pending_when_drained: true,
+            }
+        }
+    }
 
     impl AsyncRead for ScriptedReader {
         fn poll_read(
@@ -90,43 +112,14 @@ mod tests {
             _cx: &mut Context<'_>,
             buffer: &mut ReadBuf<'_>,
         ) -> Poll<io::Result<()>> {
-            match self.0.pop_front() {
+            match self.steps.pop_front() {
                 Some(Ok(bytes)) => {
                     buffer.put_slice(&bytes);
                     Poll::Ready(Ok(()))
                 }
                 Some(Err(error)) => Poll::Ready(Err(error)),
+                None if self.pending_when_drained => Poll::Pending,
                 None => Poll::Ready(Ok(())),
-            }
-        }
-    }
-
-    struct PendingReader;
-
-    impl AsyncRead for PendingReader {
-        fn poll_read(
-            self: Pin<&mut Self>,
-            _cx: &mut Context<'_>,
-            _buffer: &mut ReadBuf<'_>,
-        ) -> Poll<io::Result<()>> {
-            Poll::Pending
-        }
-    }
-
-    struct PendingAfterPrefix(bool);
-
-    impl AsyncRead for PendingAfterPrefix {
-        fn poll_read(
-            mut self: Pin<&mut Self>,
-            _cx: &mut Context<'_>,
-            buffer: &mut ReadBuf<'_>,
-        ) -> Poll<io::Result<()>> {
-            if self.0 {
-                Poll::Pending
-            } else {
-                self.0 = true;
-                buffer.put_slice(&[0x80]);
-                Poll::Ready(Ok(()))
             }
         }
     }
@@ -159,14 +152,14 @@ mod tests {
 
     #[tokio::test]
     async fn empty_buffer_returns_without_reading() {
-        let mut reader = ScriptedReader(VecDeque::from([Ok(vec![0x16])]));
+        let mut reader = ScriptedReader::new(VecDeque::from([Ok(vec![0x16])]));
         assert_eq!(
             read_complete_sslv2_record(&mut reader, &mut [])
                 .await
                 .unwrap(),
             0
         );
-        assert_eq!(reader.0.len(), 1);
+        assert_eq!(reader.steps.len(), 1);
     }
 
     async fn read_response(response: &'static [u8]) -> (usize, Vec<u8>) {
@@ -214,7 +207,7 @@ mod tests {
 
     #[tokio::test]
     async fn complete_record_in_one_read_stops_without_waiting_for_more_data() {
-        let mut reader = ScriptedReader(VecDeque::from([Ok(vec![0x80, 0x01, 0x04])]));
+        let mut reader = ScriptedReader::new(VecDeque::from([Ok(vec![0x80, 0x01, 0x04])]));
         let mut buffer = [0; 8];
 
         assert_eq!(
@@ -226,9 +219,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn scripted_tls_reply_is_kept_and_oversized_sslv2_record_is_rejected() {
+        // A TLS record header has no SSLv2 shape: keep reading until EOF.
+        let mut tls = ScriptedReader::new(VecDeque::from([Ok(vec![0x16, 0x03]), Ok(vec![0x01])]));
+        let mut buffer = [0; 8];
+        assert_eq!(
+            read_complete_sslv2_record(&mut tls, &mut buffer)
+                .await
+                .unwrap(),
+            3
+        );
+        assert_eq!(&buffer[..3], &[0x16, 0x03, 0x01]);
+
+        let mut oversized = ScriptedReader::new(VecDeque::from([Ok(vec![0x80, 0x02])]));
+        let error = read_complete_sslv2_record(&mut oversized, &mut [0; 3])
+            .await
+            .expect_err("record larger than the supplied buffer must be rejected");
+        assert_eq!(error.kind(), ErrorKind::InvalidData);
+    }
+
+    #[tokio::test]
     async fn complete_read_waits_for_the_rest_of_a_split_sslv2_record() {
         let chunks = VecDeque::from([Ok(vec![0x80, 0x04]), Ok(vec![1, 2, 3, 4])]);
-        let mut reader = ScriptedReader(chunks);
+        let mut reader = ScriptedReader::new(chunks);
         let mut buffer = [0; 8];
 
         assert_eq!(
@@ -242,7 +255,7 @@ mod tests {
 
     #[tokio::test]
     async fn incomplete_record_returns_partial_bytes_after_peer_eof() {
-        let mut reader = ScriptedReader(VecDeque::from([Ok(vec![0x80, 0x03])]));
+        let mut reader = ScriptedReader::new(VecDeque::from([Ok(vec![0x80, 0x03])]));
         let mut buffer = [0; 8];
 
         assert_eq!(
@@ -256,7 +269,7 @@ mod tests {
     #[tokio::test]
     async fn read_timeout_errors_return_empty_or_partial_data() {
         for kind in [ErrorKind::TimedOut, ErrorKind::WouldBlock] {
-            let mut reader = ScriptedReader(VecDeque::from([Err(io::Error::from(kind))]));
+            let mut reader = ScriptedReader::new(VecDeque::from([Err(io::Error::from(kind))]));
             let mut buffer = [0; 8];
             assert_eq!(
                 read_complete_sslv2_record(&mut reader, &mut buffer)
@@ -267,7 +280,7 @@ mod tests {
             );
         }
 
-        let mut reader = ScriptedReader(VecDeque::from([
+        let mut reader = ScriptedReader::new(VecDeque::from([
             Ok(vec![0x80]),
             Err(io::Error::from(ErrorKind::ConnectionReset)),
         ]));
@@ -282,7 +295,7 @@ mod tests {
 
     #[tokio::test]
     async fn non_timeout_read_errors_are_propagated() {
-        let mut reader = ScriptedReader(VecDeque::from([Err(io::Error::from(
+        let mut reader = ScriptedReader::new(VecDeque::from([Err(io::Error::from(
             ErrorKind::InvalidData,
         ))]));
         let error = read_complete_sslv2_record(&mut reader, &mut [0; 8])
@@ -294,7 +307,7 @@ mod tests {
 
     #[tokio::test]
     async fn nonrecoverable_errors_after_a_partial_read_are_propagated() {
-        let mut reader = ScriptedReader(VecDeque::from([
+        let mut reader = ScriptedReader::new(VecDeque::from([
             Ok(vec![0x80]),
             Err(io::Error::from(ErrorKind::InvalidData)),
         ]));
@@ -307,7 +320,7 @@ mod tests {
 
     #[tokio::test]
     async fn incomplete_long_header_returns_when_buffer_fills() {
-        let mut reader = ScriptedReader(VecDeque::from([Ok(vec![0x00, 0x03])]));
+        let mut reader = ScriptedReader::new(VecDeque::from([Ok(vec![0x00, 0x03])]));
         let mut buffer = [0; 2];
 
         assert_eq!(
@@ -320,7 +333,7 @@ mod tests {
 
     #[tokio::test]
     async fn incomplete_three_byte_header_returns_available_prefix_after_eof() {
-        let mut reader = ScriptedReader(VecDeque::from([Ok(vec![0x00, 0x04])]));
+        let mut reader = ScriptedReader::new(VecDeque::from([Ok(vec![0x00, 0x04])]));
         let mut buffer = [0; 8];
 
         assert_eq!(
@@ -387,7 +400,11 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn idle_read_timeout_is_reported_without_waiting_for_real_time() {
         let read = tokio::spawn(async {
-            read_complete_sslv2_record(&mut PendingReader, &mut [0; 8]).await
+            read_complete_sslv2_record(
+                &mut ScriptedReader::pending_after(VecDeque::new()),
+                &mut [0; 8],
+            )
+            .await
         });
 
         tokio::time::advance(Duration::from_secs(3)).await;
@@ -398,7 +415,11 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn partial_read_timeout_returns_received_bytes_without_waiting_for_real_time() {
         let read = tokio::spawn(async {
-            read_complete_sslv2_record(&mut PendingAfterPrefix(false), &mut [0; 8]).await
+            read_complete_sslv2_record(
+                &mut ScriptedReader::pending_after(VecDeque::from([Ok(vec![0x80])])),
+                &mut [0; 8],
+            )
+            .await
         });
         tokio::task::yield_now().await;
         tokio::time::advance(Duration::from_secs(3)).await;
@@ -408,7 +429,7 @@ mod tests {
 
     #[tokio::test]
     async fn read_errors_are_classified_by_whether_data_was_received() {
-        let mut eof = ScriptedReader(VecDeque::new());
+        let mut eof = ScriptedReader::new(VecDeque::new());
         assert_eq!(
             read_complete_sslv2_record(&mut eof, &mut [0; 8])
                 .await
@@ -417,7 +438,8 @@ mod tests {
         );
 
         for kind in [ErrorKind::TimedOut, ErrorKind::WouldBlock] {
-            let mut empty_timeout = ScriptedReader(VecDeque::from([Err(io::Error::from(kind))]));
+            let mut empty_timeout =
+                ScriptedReader::new(VecDeque::from([Err(io::Error::from(kind))]));
             assert_eq!(
                 read_complete_sslv2_record(&mut empty_timeout, &mut [0; 8])
                     .await
@@ -428,7 +450,7 @@ mod tests {
             );
         }
 
-        let mut partial_eof = ScriptedReader(VecDeque::from([
+        let mut partial_eof = ScriptedReader::new(VecDeque::from([
             Ok(vec![0x80]),
             Err(io::Error::from(ErrorKind::UnexpectedEof)),
         ]));
@@ -439,7 +461,7 @@ mod tests {
             1
         );
 
-        let mut unexpected_error = ScriptedReader(VecDeque::from([Err(io::Error::from(
+        let mut unexpected_error = ScriptedReader::new(VecDeque::from([Err(io::Error::from(
             ErrorKind::PermissionDenied,
         ))]));
         assert_eq!(
@@ -460,7 +482,7 @@ mod tests {
             ErrorKind::ConnectionReset,
         ] {
             let mut reader =
-                ScriptedReader(VecDeque::from([Ok(vec![0x80]), Err(io::Error::from(kind))]));
+                ScriptedReader::new(VecDeque::from([Ok(vec![0x80]), Err(io::Error::from(kind))]));
 
             assert_eq!(
                 read_complete_sslv2_record(&mut reader, &mut [0; 8])

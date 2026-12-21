@@ -746,6 +746,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cbc_support_probe_maps_alerts_to_unsupported_and_closed_port_to_unknown() {
+        // A server that rejects every CBC ClientHello (one per protocol) with a
+        // handshake_failure alert does not support CBC.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for _ in 0..3 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut header = [0; 5];
+                socket.read_exact(&mut header).await.unwrap();
+                let mut client_hello =
+                    vec![0; usize::from(u16::from_be_bytes([header[3], header[4]]))];
+                socket.read_exact(&mut client_hello).await.unwrap();
+                socket
+                    .write_all(&[CONTENT_TYPE_ALERT, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28])
+                    .await
+                    .unwrap();
+            }
+        });
+        let target =
+            Target::with_ips("localhost".to_string(), address.port(), vec![address.ip()]).unwrap();
+        assert_eq!(
+            supports_cbc_ciphers(&target, None, None, false)
+                .await
+                .unwrap(),
+            Some(false)
+        );
+        server.await.unwrap();
+
+        // No listener: the probe cannot tell, so CBC support stays unknown.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let closed = Target::with_ips(
+            "localhost".to_string(),
+            port,
+            vec!["127.0.0.1".parse().unwrap()],
+        )
+        .unwrap();
+        assert_eq!(
+            supports_cbc_ciphers(&closed, None, None, false)
+                .await
+                .unwrap(),
+            None
+        );
+    }
+
+    #[tokio::test]
     async fn malformed_record_probe_reports_closed_port_without_a_tls_connection() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();

@@ -477,6 +477,29 @@ fn test_grease_partial_inconclusive_does_not_report_tolerant() {
 }
 
 #[test]
+fn grease_rejection_is_recorded_as_an_rfc_8701_issue_and_finalized_as_intolerant() {
+    let tester = loopback_tester();
+    let mut result = grease_result(false, false, false, &[], &[], &[]);
+
+    tester.record_grease_test(
+        &mut result,
+        "GREASE cipher suites",
+        Ok(GreaseTestOutcome::Rejected),
+    );
+
+    assert!(result.direct_grease_test_performed);
+    assert_eq!(result.tests_performed, ["GREASE cipher suites"]);
+    assert_eq!(
+        result.issues,
+        ["Server rejected grease cipher suites (violates RFC 8701)"]
+    );
+    assert!(result.details.is_empty());
+    GreaseTester::finalize_grease_result(&mut result);
+    assert!(!result.tolerates_grease);
+    assert!(!result.inconclusive);
+}
+
+#[test]
 fn grease_connection_errors_are_recorded_and_finalized_as_inconclusive() {
     let tester = loopback_tester();
     let mut result = grease_result(false, false, false, &[], &[], &[]);

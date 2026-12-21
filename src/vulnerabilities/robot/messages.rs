@@ -71,34 +71,41 @@ pub(super) fn robot_plaintext(variant: u8, key_len: usize) -> Result<Vec<u8>> {
 }
 
 /// Encrypt a ROBOT plaintext block with the server's RSA public key.
+///
+/// Raw (NoPadding) RSA rejects a block numerically at or above the modulus.
+/// The paper vectors keep the first byte below 0x80, which is below the top
+/// byte of every whole-byte modulus, but a modulus whose bit length is not a
+/// multiple of eight (e.g. 1025 bits, top byte 0x01) is smaller than the
+/// wrong-header vector, so that encryption failure stays a real error.
 pub(super) fn robot_ciphertext(
     variant: u8,
     rsa: &openssl::rsa::RsaRef<openssl::pkey::Public>,
 ) -> Result<Vec<u8>> {
-    let key_len = usize::try_from(rsa.size()).map_err(|_| crate::TlsError::InvalidInput {
-        message: "ROBOT RSA modulus length does not fit in usize".to_string(),
-    })?;
-    let block = robot_plaintext(variant, key_len)?;
-    let mut ciphertext = vec![0; key_len];
+    // `RsaRef::size` is a u32 byte count; it always fits the >=32-bit usize
+    // of every supported target.
+    let mut ciphertext = vec![0; rsa.size() as usize];
+    let block = robot_plaintext(variant, ciphertext.len())?;
     rsa.public_encrypt(&block, &mut ciphertext, openssl::rsa::Padding::NONE)
-        .map_err(|error| crate::TlsError::InvalidInput {
-            message: format!("ROBOT RSA encryption failed: {error}"),
-        })?;
+        .map_err(|error| robot_encryption_error(&error))?;
     Ok(ciphertext)
 }
 
+fn robot_encryption_error(error: &openssl::error::ErrorStack) -> crate::TlsError {
+    crate::TlsError::InvalidInput {
+        message: format!("ROBOT RSA encryption failed: {error}"),
+    }
+}
+
 pub(super) fn client_key_exchange(ciphertext: &[u8], record_version: u16) -> Result<Vec<u8>> {
-    let key_len = ciphertext.len();
-    let record_body_len = key_len
-        .checked_add(6)
-        .ok_or_else(|| crate::TlsError::InvalidInput {
-            message: "ROBOT ClientKeyExchange record length exceeds maximum".to_string(),
-        })?;
-    // The preceding +6 check also guarantees this smaller +2 cannot overflow.
-    let handshake_body_len = key_len + 2;
-    let record_body_len = u16_len(record_body_len, "ROBOT ClientKeyExchange record")?;
-    let handshake_body_len = u24_len(handshake_body_len, "ROBOT ClientKeyExchange handshake")?;
-    let key_len = u16_len(key_len, "ROBOT RSA ciphertext")?;
+    // The 2-byte RSA length prefix bounds the ciphertext to u16 first, so the
+    // +2 (handshake body) and +6 (record body) sums below cannot overflow
+    // usize; the record-length conversion still rejects sums above u16::MAX.
+    let key_len = u16_len(ciphertext.len(), "ROBOT RSA ciphertext")?;
+    let record_body_len = u16_len(
+        ciphertext.len() + 6,
+        "ROBOT ClientKeyExchange record length",
+    )?;
+    let handshake_body_len = u24_len(ciphertext.len() + 2, "ROBOT ClientKeyExchange handshake")?;
 
     let mut msg = Vec::new();
     msg.push(CONTENT_TYPE_HANDSHAKE);
@@ -195,6 +202,26 @@ mod tests {
     }
 
     #[test]
+    fn robot_ciphertext_reports_vectors_above_an_odd_bit_modulus() {
+        // A 1025-bit modulus is 129 bytes with top byte 0x01: the correctly
+        // framed vector (0x00 0x02 ...) still fits, but the wrong-header
+        // vector (0x41 0x17 ...) exceeds the modulus and raw RSA refuses it.
+        let private = Rsa::generate(1025).unwrap();
+        let public = Rsa::from_public_components(
+            private.n().to_owned().unwrap(),
+            private.e().to_owned().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(public.size(), 129);
+        assert_eq!(robot_ciphertext(0, &public).unwrap().len(), 129);
+        let error = robot_ciphertext(1, &public).unwrap_err();
+        assert!(
+            error.to_string().contains("ROBOT RSA encryption failed"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn client_key_exchange_wraps_the_ciphertext() {
         let message = client_key_exchange(&[1, 2, 3, 4], VERSION_TLS_1_2).unwrap();
         assert_eq!(&message[1..3], &[3, 3]);
@@ -203,6 +230,7 @@ mod tests {
         assert_eq!(&message[9..11], &[0, 4]);
         assert_eq!(&message[11..], &[1, 2, 3, 4]);
         assert!(client_key_exchange(&vec![0; 65_530], VERSION_TLS_1_2).is_err());
+        assert!(client_key_exchange(&vec![0; 65_536], VERSION_TLS_1_2).is_err());
     }
 
     #[test]
