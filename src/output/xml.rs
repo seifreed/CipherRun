@@ -260,6 +260,24 @@ fn write_optional_bool_field(xml: &mut String, tag: &str, value: Option<bool>) {
     }
 }
 
+fn write_protocol_feature_fields(
+    xml: &mut String,
+    protocol: &crate::protocols::ProtocolTestResult,
+) {
+    write_optional_bool_field(xml, "secure_renegotiation", protocol.secure_renegotiation);
+    write_optional_bool_field(
+        xml,
+        "session_resumption_caching",
+        protocol.session_resumption_caching,
+    );
+    write_optional_bool_field(
+        xml,
+        "session_resumption_tickets",
+        protocol.session_resumption_tickets,
+    );
+    write_optional_bool_field(xml, "heartbeat_enabled", protocol.heartbeat_enabled);
+}
+
 fn write_protocols_block(xml: &mut String, protocols: &[crate::protocols::ProtocolTestResult]) {
     xml.push_str("  <protocols>\n");
     for protocol in protocols {
@@ -280,18 +298,9 @@ fn write_protocols_block(xml: &mut String, protocols: &[crate::protocols::Protoc
             "      <inconclusive>{}</inconclusive>\n",
             protocol.inconclusive
         ));
-        write_optional_bool_field(xml, "secure_renegotiation", protocol.secure_renegotiation);
-        write_optional_bool_field(
-            xml,
-            "session_resumption_caching",
-            protocol.session_resumption_caching,
-        );
-        write_optional_bool_field(
-            xml,
-            "session_resumption_tickets",
-            protocol.session_resumption_tickets,
-        );
-        write_optional_bool_field(xml, "heartbeat_enabled", protocol.heartbeat_enabled);
+        if protocol.protocol.has_tls_extension_features() {
+            write_protocol_feature_fields(xml, protocol);
+        }
         xml.push_str("    </protocol>\n");
     }
     xml.push_str("  </protocols>\n");
@@ -548,6 +557,32 @@ mod tests {
         assert!(xml.contains("<status>Inconclusive</status>"));
         assert!(xml.contains("<inconclusive>true</inconclusive>"));
         assert!(xml.contains("<supported>false</supported>"));
+    }
+
+    #[test]
+    fn test_xml_quic_protocol_omits_tls_extension_feature_fields() {
+        let results = ScanResults {
+            target: "example.com:443".to_string(),
+            protocols: vec![ProtocolTestResult {
+                protocol: Protocol::QUIC,
+                supported: true,
+                inconclusive: false,
+                preferred: false,
+                ciphers_count: 0,
+                handshake_time_ms: None,
+                heartbeat_enabled: None,
+                session_resumption_caching: None,
+                session_resumption_tickets: None,
+                secure_renegotiation: None,
+            }],
+            ..Default::default()
+        };
+
+        let xml = generate_xml_report(&results).expect("test assertion should succeed");
+        assert!(xml.contains("<name>QUIC</name>"));
+        assert!(!xml.contains("heartbeat_enabled"));
+        assert!(!xml.contains("secure_renegotiation"));
+        assert!(!xml.contains("session_resumption"));
     }
 
     #[test]

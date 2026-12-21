@@ -32,29 +32,35 @@ impl<'a> ScannerFormatter<'a> {
         );
     }
 
-    /// Display protocol features (heartbeat extension)
+    /// Display protocol features (heartbeat extension). Protocols without TLS
+    /// extensions (SSLv2, QUIC) get no row: the feature does not apply there.
     fn display_protocol_features(&self, results: &[ProtocolTestResult]) {
-        let supported_protocols = results.iter().filter(|r| r.supported).count();
+        let feature_rows: Vec<&ProtocolTestResult> = feature_rows(results).collect();
 
-        if supported_protocols > 0 {
+        if !feature_rows.is_empty() {
             println!("\n{}", self.section_header("Protocol Features:"));
             println!("{}", "-".repeat(self.expand_width(50)));
 
-            for result in results {
-                if result.supported {
-                    let heartbeat_status = match result.heartbeat_enabled {
-                        Some(true) => "Yes".yellow(),
-                        Some(false) => "No".normal(),
-                        None => "Inconclusive".yellow(),
-                    };
-                    println!(
-                        "  {:<15} Heartbeat Extension: {}",
-                        result.protocol, heartbeat_status
-                    );
-                }
+            for result in feature_rows {
+                let heartbeat_status = match result.heartbeat_enabled {
+                    Some(true) => "Yes".yellow(),
+                    Some(false) => "No".normal(),
+                    None => "Inconclusive".yellow(),
+                };
+                println!(
+                    "  {:<15} Heartbeat Extension: {}",
+                    result.protocol, heartbeat_status
+                );
             }
         }
     }
+}
+
+/// Supported protocols for which per-protocol TLS extension features apply.
+fn feature_rows(results: &[ProtocolTestResult]) -> impl Iterator<Item = &ProtocolTestResult> {
+    results
+        .iter()
+        .filter(|r| r.supported && r.protocol.has_tls_extension_features())
 }
 
 /// Indicator and status for one protocol row, coloured by what the result
@@ -84,7 +90,38 @@ fn protocol_status_parts(
 
 #[cfg(test)]
 mod protocol_status_tests {
-    use super::protocol_status_parts;
+    use super::{feature_rows, protocol_status_parts};
+    use crate::protocols::{Protocol, ProtocolTestResult};
+
+    fn supported(protocol: Protocol) -> ProtocolTestResult {
+        ProtocolTestResult {
+            protocol,
+            supported: true,
+            inconclusive: false,
+            preferred: false,
+            ciphers_count: 0,
+            handshake_time_ms: None,
+            heartbeat_enabled: None,
+            session_resumption_caching: None,
+            session_resumption_tickets: None,
+            secure_renegotiation: None,
+        }
+    }
+
+    #[test]
+    fn heartbeat_rows_skip_quic_and_sslv2() {
+        let mut unsupported = supported(Protocol::TLS11);
+        unsupported.supported = false;
+        let results = [
+            supported(Protocol::SSLv2),
+            unsupported,
+            supported(Protocol::TLS12),
+            supported(Protocol::TLS13),
+            supported(Protocol::QUIC),
+        ];
+        let rows: Vec<Protocol> = feature_rows(&results).map(|r| r.protocol).collect();
+        assert_eq!(rows, vec![Protocol::TLS12, Protocol::TLS13]);
+    }
     use colored::Color;
 
     #[test]

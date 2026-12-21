@@ -140,26 +140,24 @@ impl ProtocolTester {
             None
         };
 
-        let heartbeat_enabled =
-            if supported && !matches!(protocol, Protocol::SSLv2 | Protocol::QUIC) {
-                self.detect_heartbeat_extension(protocol).await?
-            } else {
-                None
-            };
+        let heartbeat_enabled = if supported && protocol.has_tls_extension_features() {
+            self.detect_heartbeat_extension(protocol).await?
+        } else {
+            None
+        };
 
         let (session_resumption_caching, session_resumption_tickets) =
-            if supported && !matches!(protocol, Protocol::SSLv2 | Protocol::QUIC) {
+            if supported && protocol.has_tls_extension_features() {
                 self.detect_session_resumption(protocol).await
             } else {
                 (None, None)
             };
 
-        let secure_renegotiation =
-            if supported && !matches!(protocol, Protocol::SSLv2 | Protocol::QUIC) {
-                self.detect_secure_renegotiation(protocol).await?
-            } else {
-                None
-            };
+        let secure_renegotiation = if supported && protocol.has_tls_extension_features() {
+            self.detect_secure_renegotiation(protocol).await?
+        } else {
+            None
+        };
 
         Ok(ProtocolTestResult {
             protocol,

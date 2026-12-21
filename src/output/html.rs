@@ -231,18 +231,21 @@ pub fn generate_html_report(results: &ScanResults) -> Result<String> {
             "supported": p.supported,
             "inconclusive": p.inconclusive,
             "secure_renegotiation_html": render_optional_protocol_status(
+                p.protocol,
                 p.supported,
                 p.secure_renegotiation,
                 "Supported",
                 "Not supported",
             ),
             "session_resumption_caching_html": render_optional_protocol_status(
+                p.protocol,
                 p.supported,
                 p.session_resumption_caching,
                 "Yes",
                 "No (IDs empty)",
             ),
             "session_resumption_tickets_html": render_optional_protocol_status(
+                p.protocol,
                 p.supported,
                 p.session_resumption_tickets,
                 "Yes",
@@ -348,6 +351,7 @@ pub fn generate_html_report(results: &ScanResults) -> Result<String> {
 }
 
 fn render_optional_protocol_status(
+    protocol: crate::protocols::Protocol,
     protocol_supported: bool,
     value: Option<bool>,
     true_label: &str,
@@ -356,7 +360,9 @@ fn render_optional_protocol_status(
     match value {
         Some(true) => format!("<span class=\"status-success\">{}</span>", true_label),
         Some(false) => format!("<span class=\"status-fail\">{}</span>", false_label),
-        None if protocol_supported => "<span class=\"status-warn\">Inconclusive</span>".to_string(),
+        None if protocol.has_tls_extension_features() && protocol_supported => {
+            "<span class=\"status-warn\">Inconclusive</span>".to_string()
+        }
         None => "-".to_string(),
     }
 }
@@ -382,6 +388,19 @@ mod tests {
     use crate::rating::{Grade, RatingResult};
     use crate::scanner::{AdvancedResults, RatingResults};
     use crate::vulnerabilities::{Severity, VulnerabilityResult, VulnerabilityType};
+
+    #[test]
+    fn quic_feature_cells_are_not_applicable_not_inconclusive() {
+        use crate::protocols::Protocol;
+        assert_eq!(
+            render_optional_protocol_status(Protocol::QUIC, true, None, "Yes", "No"),
+            "-"
+        );
+        assert!(
+            render_optional_protocol_status(Protocol::TLS12, true, None, "Yes", "No")
+                .contains("Inconclusive")
+        );
+    }
 
     fn scan_results() -> ScanResults {
         ScanResults {
