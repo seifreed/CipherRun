@@ -183,8 +183,9 @@ database history (`--db-config`, `--store`, `--history`, ...). See `--help`.
 - **Grades.** The grade follows SSL Labs' published rules and caps: 3DES with
   TLS 1.1+ gives C, RC4-only gives F, NULL/EXPORT gives F. BEAST and SWEET32 do not
   deduct points. "Unverified" means the certificate or cipher suites could not be
-  retrieved. CipherRun gives A where SSL Labs gives A+, because it does not award
-  the HSTS "+".
+  retrieved. A+ is an A with no warnings plus HSTS with `max-age` >= 180 days,
+  as in SSL Labs; targets without an HTTP response (STARTTLS, RDP, `--mx`, or a
+  failed header fetch) top out at A.
 - **`--proxy` with `--sni-name`.** The TLS probes CONNECT to the scanned IP;
   the HTTP header request does too and sends the override as SNI and `Host`
   inside the tunnel (HTTP/1.1, response head only), so HSTS/A+ is read from the

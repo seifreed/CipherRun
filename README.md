@@ -440,6 +440,12 @@ RC4-only server is graded `F`. A 64-bit block cipher (3DES) caps it at `C`
 only when TLS 1.1+ would negotiate it (the server prefers it or offers nothing
 else), matching SSL Labs, which leaves google.com's last-resort 3DES at `B`;
 each cap is listed in the rating warnings.
+As in SSL Labs, no score earns `A+` on its own: an `A` with no rating warnings
+becomes `A+` when the server sends HTTP Strict Transport Security with a
+`max-age` of at least 180 days (15552000 s). With several addresses every one
+must send it (the shortest `max-age` counts). When no HSTS header was seen,
+because the HTTP request failed or the target does not speak HTTP (STARTTLS,
+RDP, `--mx`), no `+` is awarded.
 `--no-check-certificate` grades as if the certificate were trusted (SSL Labs'
 "trust ignored" grade) but the report keeps the real expiry, hostname and
 trust status, so an expired or untrusted certificate is never shown as valid.

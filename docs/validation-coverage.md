@@ -52,10 +52,13 @@ SSL Labs API v3 grades, collected the same day as the CipherRun scans:
 
 | Host | SSL Labs | CipherRun | Notes |
 |---|---|---|---|
-| github.com | A+ | A (94) | CipherRun does not award the HSTS "+" |
-| microsoft.com | A+ | A (94) | Same as above |
-| cloudflare.com | B | B (79) | Match |
-| google.com | B | B | Match |
+| github.com | A+ | A+ (94) | Match: HSTS max-age 31536000 on the base host |
+| microsoft.com | A+ | A+ (94) | Match: HSTS max-age 31536000 on the base host's 301 |
+| cloudflare.com | B | B (79) | Match (HSTS is sent, but the "+" only applies to an A) |
+| google.com | B | B (79) | Match (no HSTS on google.com) |
+
+The "+" follows SSL Labs: an A with no rating warnings plus HSTS with a
+`max-age` of at least 180 days (15552000 s). No score earns it on its own.
 
 SSL Labs answers "Unable to connect to the server" for every badssl.com host,
 so badssl has no SSL Labs reference grade. CipherRun's badssl grades follow the
