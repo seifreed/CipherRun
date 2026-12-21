@@ -264,7 +264,9 @@ fn write_protocol_feature_fields(
     xml: &mut String,
     protocol: &crate::protocols::ProtocolTestResult,
 ) {
-    write_optional_bool_field(xml, "secure_renegotiation", protocol.secure_renegotiation);
+    if protocol.protocol.has_renegotiation() {
+        write_optional_bool_field(xml, "secure_renegotiation", protocol.secure_renegotiation);
+    }
     write_optional_bool_field(
         xml,
         "session_resumption_caching",
@@ -601,6 +603,29 @@ mod tests {
         })
         .expect("test assertion should succeed");
         assert!(xml.contains("<secure_renegotiation>true</secure_renegotiation>"));
+        assert!(xml.contains("<heartbeat_enabled_status>inconclusive</heartbeat_enabled_status>"));
+    }
+
+    #[test]
+    fn test_xml_tls13_omits_secure_renegotiation() {
+        let xml = generate_xml_report(&ScanResults {
+            target: "example.com:443".to_string(),
+            protocols: vec![ProtocolTestResult {
+                protocol: Protocol::TLS13,
+                supported: true,
+                inconclusive: false,
+                preferred: false,
+                ciphers_count: 0,
+                handshake_time_ms: None,
+                heartbeat_enabled: None,
+                session_resumption_caching: None,
+                session_resumption_tickets: None,
+                secure_renegotiation: None,
+            }],
+            ..Default::default()
+        })
+        .expect("test assertion should succeed");
+        assert!(!xml.contains("secure_renegotiation"));
         assert!(xml.contains("<heartbeat_enabled_status>inconclusive</heartbeat_enabled_status>"));
     }
 

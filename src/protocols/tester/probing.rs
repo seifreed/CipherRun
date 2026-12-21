@@ -153,7 +153,7 @@ impl ProtocolTester {
                 (None, None)
             };
 
-        let secure_renegotiation = if supported && protocol.has_tls_extension_features() {
+        let secure_renegotiation = if supported && protocol.has_renegotiation() {
             self.detect_secure_renegotiation(protocol).await?
         } else {
             None

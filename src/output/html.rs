@@ -230,13 +230,17 @@ pub fn generate_html_report(results: &ScanResults) -> Result<String> {
             "protocol": format!("{}", p.protocol),
             "supported": p.supported,
             "inconclusive": p.inconclusive,
-            "secure_renegotiation_html": render_optional_protocol_status(
-                p.protocol,
-                p.supported,
-                p.secure_renegotiation,
-                "Supported",
-                "Not supported",
-            ),
+            "secure_renegotiation_html": if p.protocol.has_renegotiation() {
+                render_optional_protocol_status(
+                    p.protocol,
+                    p.supported,
+                    p.secure_renegotiation,
+                    "Supported",
+                    "Not supported",
+                )
+            } else {
+                "-".to_string()
+            },
             "session_resumption_caching_html": render_optional_protocol_status(
                 p.protocol,
                 p.supported,
@@ -400,6 +404,29 @@ mod tests {
             render_optional_protocol_status(Protocol::TLS12, true, None, "Yes", "No")
                 .contains("Inconclusive")
         );
+    }
+
+    #[test]
+    fn tls13_secure_renegotiation_cell_is_not_applicable() {
+        use crate::protocols::{Protocol, ProtocolTestResult};
+        let results = ScanResults {
+            protocols: vec![ProtocolTestResult {
+                protocol: Protocol::TLS13,
+                supported: true,
+                inconclusive: false,
+                preferred: false,
+                ciphers_count: 0,
+                handshake_time_ms: None,
+                heartbeat_enabled: Some(false),
+                session_resumption_caching: Some(false),
+                session_resumption_tickets: Some(false),
+                secure_renegotiation: None,
+            }],
+            ..scan_results()
+        };
+        let html = generate_html_report(&results).expect("test assertion should succeed");
+        assert!(html.contains("TLS 1.3"));
+        assert!(!html.contains("Inconclusive"), "{html}");
     }
 
     fn scan_results() -> ScanResults {

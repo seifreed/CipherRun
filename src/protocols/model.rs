@@ -59,6 +59,12 @@ impl Protocol {
         !matches!(self, Protocol::SSLv2 | Protocol::QUIC)
     }
 
+    /// Whether RFC 5746 secure renegotiation applies. TLS 1.3 removed
+    /// renegotiation (RFC 8446 §4.1.2), so it is not applicable there.
+    pub fn has_renegotiation(&self) -> bool {
+        self.has_tls_extension_features() && *self != Protocol::TLS13
+    }
+
     /// Get all protocols that this scanner can actively probe over TCP/TLS.
     pub fn all() -> Vec<Protocol> {
         vec![
@@ -198,6 +204,13 @@ mod tests {
         {
             assert!(protocol.has_tls_extension_features(), "{protocol}");
         }
+    }
+
+    #[test]
+    fn renegotiation_does_not_apply_to_tls13() {
+        assert!(!Protocol::TLS13.has_renegotiation());
+        assert!(!Protocol::QUIC.has_renegotiation());
+        assert!(Protocol::TLS12.has_renegotiation());
     }
 
     #[test]
