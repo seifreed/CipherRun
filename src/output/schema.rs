@@ -490,6 +490,7 @@ impl CipherRunSchema {
                         }
                     }
                 },
+                "mail_security": Self::get_mail_security_schema(),
                 "vulnerabilities": {
                     "type": "array",
                     "description": "Detected vulnerabilities",
@@ -532,6 +533,98 @@ impl CipherRunSchema {
                                 "csp": { "type": "object" },
                                 "x_frame_options": { "type": "object" },
                                 "x_content_type_options": { "type": "object" }
+                            }
+                        }
+                    }
+                }
+            }
+        })
+    }
+
+    /// Schema of `mail_security` (MTA-STS, TLS-RPT and per-MX DANE of an
+    /// `--mx` domain; aggregated MX results only).
+    pub fn get_mail_security_schema() -> Value {
+        let strings = json!({ "type": "array", "items": { "type": "string" } });
+        let dnssec = json!({ "type": ["string", "null"], "description": "DNSSEC status label (e.g. secure, insecure, bogus, indeterminate)" });
+        json!({
+            "type": ["object", "null"],
+            "description": "MTA-STS, TLS-RPT and per-MX DANE of an --mx domain (aggregated MX results only)",
+            "required": ["domain", "mta_sts", "tls_rpt", "mx_dnssec", "dane"],
+            "properties": {
+                "domain": { "type": "string" },
+                "mx_dnssec": { "type": "string", "description": "DNSSEC status of the MX RRset; DANE applies only when secure" },
+                "mta_sts": {
+                    "type": "object",
+                    "required": ["status", "policy_url", "mx_coverage", "errors", "warnings"],
+                    "properties": {
+                        "status": { "type": "string", "enum": ["not_published", "valid", "invalid", "policy_unavailable", "dns_error"] },
+                        "txt_record": { "type": ["string", "null"] },
+                        "id": { "type": ["string", "null"] },
+                        "policy_url": { "type": "string" },
+                        "policy": {
+                            "type": ["object", "null"],
+                            "properties": {
+                                "version": { "type": ["string", "null"] },
+                                "mode": { "type": ["string", "null"] },
+                                "mx": strings,
+                                "max_age": { "type": ["integer", "null"], "minimum": 0 }
+                            }
+                        },
+                        "mx_coverage": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "required": ["hostname"],
+                                "properties": {
+                                    "hostname": { "type": "string" },
+                                    "matched_pattern": { "type": ["string", "null"] },
+                                    "certificate_valid": { "type": ["boolean", "null"] }
+                                }
+                            }
+                        },
+                        "errors": strings,
+                        "warnings": strings
+                    }
+                },
+                "tls_rpt": {
+                    "type": "object",
+                    "required": ["published", "rua", "errors"],
+                    "properties": {
+                        "published": { "type": "boolean" },
+                        "record": { "type": ["string", "null"] },
+                        "rua": strings,
+                        "errors": strings
+                    }
+                },
+                "dane": {
+                    "type": "array",
+                    "description": "One entry per MX host, in MX priority order",
+                    "items": {
+                        "type": "object",
+                        "required": ["hostname", "tlsa_name", "status", "records"],
+                        "properties": {
+                            "hostname": { "type": "string" },
+                            "tlsa_name": { "type": "string" },
+                            "status": { "type": "string", "enum": ["not_published", "valid", "mismatch", "no_usable_records", "insecure", "bogus", "indeterminate", "certificate_unavailable", "dns_error", "mx_insecure", "mx_bogus", "mx_indeterminate"] },
+                            "tlsa_dnssec": dnssec,
+                            "address_dnssec": dnssec,
+                            "error_code": { "type": ["string", "null"] },
+                            "records": {
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "required": ["usage", "selector", "matching_type", "usage_name", "data", "usable"],
+                                    "properties": {
+                                        "usage": { "type": "integer", "minimum": 0, "maximum": 255 },
+                                        "selector": { "type": "integer", "minimum": 0, "maximum": 255 },
+                                        "matching_type": { "type": "integer", "minimum": 0, "maximum": 255 },
+                                        "usage_name": { "type": "string" },
+                                        "data": { "type": "string", "description": "Certificate association data, lowercase hex" },
+                                        "usable": { "type": "boolean" },
+                                        "matched": { "type": ["boolean", "null"] },
+                                        "failure": { "type": "string", "enum": ["no_match", "chain_not_verified", "name_mismatch"] }
+                                    }
+                                }
                             }
                         }
                     }
@@ -772,6 +865,79 @@ mod tests {
         assert!(required_values.contains(&"detection_method"));
         assert!(required_values.contains(&"confidence"));
         assert!(required_values.contains(&"evidence"));
+    }
+
+    #[test]
+    fn test_mail_security_schema_matches_serialized_report() {
+        use crate::mail_security::dane::DaneStatus;
+        use crate::mail_security::mta_sts::MtaStsStatus;
+        let schema = CipherRunSchema::get_schema();
+        let mail = &schema["properties"]["mail_security"];
+        let report =
+            serde_json::to_value(crate::output::mail_security_tables::tests::mail_report())
+                .expect("report serializes");
+        let props = mail["properties"].as_object().expect("properties");
+        for key in report.as_object().expect("object").keys() {
+            assert!(props.contains_key(key), "schema lacks mail_security.{key}");
+        }
+        for (section, value) in [
+            ("mta_sts", &report["mta_sts"]),
+            ("tls_rpt", &report["tls_rpt"]),
+        ] {
+            for key in value.as_object().expect("object").keys() {
+                assert!(
+                    mail["properties"][section]["properties"].get(key).is_some(),
+                    "{section}.{key}"
+                );
+            }
+        }
+        let dane_item = &mail["properties"]["dane"]["items"];
+        for key in report["dane"][0].as_object().expect("object").keys() {
+            assert!(dane_item["properties"].get(key).is_some(), "dane.{key}");
+        }
+        for key in report["dane"][0]["records"][0]
+            .as_object()
+            .expect("object")
+            .keys()
+        {
+            assert!(
+                dane_item["properties"]["records"]["items"]["properties"]
+                    .get(key)
+                    .is_some(),
+                "record.{key}"
+            );
+        }
+        let dane_enum = dane_item["properties"]["status"]["enum"]
+            .as_array()
+            .expect("enum");
+        for status in [
+            DaneStatus::NotPublished,
+            DaneStatus::Valid,
+            DaneStatus::Mismatch,
+            DaneStatus::NoUsableRecords,
+            DaneStatus::Insecure,
+            DaneStatus::Bogus,
+            DaneStatus::Indeterminate,
+            DaneStatus::CertificateUnavailable,
+            DaneStatus::DnsError,
+            DaneStatus::MxInsecure,
+            DaneStatus::MxBogus,
+            DaneStatus::MxIndeterminate,
+        ] {
+            assert!(dane_enum.contains(&serde_json::to_value(status).expect("status")));
+        }
+        let sts_enum = mail["properties"]["mta_sts"]["properties"]["status"]["enum"]
+            .as_array()
+            .expect("enum");
+        for status in [
+            MtaStsStatus::NotPublished,
+            MtaStsStatus::Valid,
+            MtaStsStatus::Invalid,
+            MtaStsStatus::PolicyUnavailable,
+            MtaStsStatus::DnsError,
+        ] {
+            assert!(sts_enum.contains(&serde_json::to_value(status).expect("status")));
+        }
     }
 
     #[test]

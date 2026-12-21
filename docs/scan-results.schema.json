@@ -1177,6 +1177,281 @@
         "null"
       ]
     },
+    "mail_security": {
+      "description": "MTA-STS, TLS-RPT and per-MX DANE of an --mx domain (aggregated MX results only)",
+      "properties": {
+        "dane": {
+          "description": "One entry per MX host, in MX priority order",
+          "items": {
+            "properties": {
+              "address_dnssec": {
+                "description": "DNSSEC status label (e.g. secure, insecure, bogus, indeterminate)",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "error_code": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "hostname": {
+                "type": "string"
+              },
+              "records": {
+                "items": {
+                  "properties": {
+                    "data": {
+                      "description": "Certificate association data, lowercase hex",
+                      "type": "string"
+                    },
+                    "failure": {
+                      "enum": [
+                        "no_match",
+                        "chain_not_verified",
+                        "name_mismatch"
+                      ],
+                      "type": "string"
+                    },
+                    "matched": {
+                      "type": [
+                        "boolean",
+                        "null"
+                      ]
+                    },
+                    "matching_type": {
+                      "maximum": 255,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "selector": {
+                      "maximum": 255,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "usable": {
+                      "type": "boolean"
+                    },
+                    "usage": {
+                      "maximum": 255,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "usage_name": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "usage",
+                    "selector",
+                    "matching_type",
+                    "usage_name",
+                    "data",
+                    "usable"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "status": {
+                "enum": [
+                  "not_published",
+                  "valid",
+                  "mismatch",
+                  "no_usable_records",
+                  "insecure",
+                  "bogus",
+                  "indeterminate",
+                  "certificate_unavailable",
+                  "dns_error",
+                  "mx_insecure",
+                  "mx_bogus",
+                  "mx_indeterminate"
+                ],
+                "type": "string"
+              },
+              "tlsa_dnssec": {
+                "description": "DNSSEC status label (e.g. secure, insecure, bogus, indeterminate)",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "tlsa_name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "hostname",
+              "tlsa_name",
+              "status",
+              "records"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "domain": {
+          "type": "string"
+        },
+        "mta_sts": {
+          "properties": {
+            "errors": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "mx_coverage": {
+              "items": {
+                "properties": {
+                  "certificate_valid": {
+                    "type": [
+                      "boolean",
+                      "null"
+                    ]
+                  },
+                  "hostname": {
+                    "type": "string"
+                  },
+                  "matched_pattern": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "hostname"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "policy": {
+              "properties": {
+                "max_age": {
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "mode": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "mx": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "version": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "policy_url": {
+              "type": "string"
+            },
+            "status": {
+              "enum": [
+                "not_published",
+                "valid",
+                "invalid",
+                "policy_unavailable",
+                "dns_error"
+              ],
+              "type": "string"
+            },
+            "txt_record": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "warnings": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "status",
+            "policy_url",
+            "mx_coverage",
+            "errors",
+            "warnings"
+          ],
+          "type": "object"
+        },
+        "mx_dnssec": {
+          "description": "DNSSEC status of the MX RRset; DANE applies only when secure",
+          "type": "string"
+        },
+        "tls_rpt": {
+          "properties": {
+            "errors": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "published": {
+              "type": "boolean"
+            },
+            "record": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "rua": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "published",
+            "rua",
+            "errors"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "domain",
+        "mta_sts",
+        "tls_rpt",
+        "mx_dnssec",
+        "dane"
+      ],
+      "type": [
+        "object",
+        "null"
+      ]
+    },
     "protocols": {
       "description": "Supported TLS/SSL protocols",
       "items": {
