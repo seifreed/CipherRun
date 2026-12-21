@@ -443,6 +443,14 @@ fn check_coverage(
     }
 }
 
+/// RFC 8460 §3: report destinations are `mailto:` or `https:` URIs.
+fn supported_rua(uri: &str) -> bool {
+    let lower = uri.to_ascii_lowercase();
+    ["mailto:", "https://"]
+        .iter()
+        .any(|scheme| lower.len() > scheme.len() && lower.starts_with(scheme))
+}
+
 /// Look up the TLS-RPT record at `_smtp._tls.<domain>`.
 pub async fn assess_tls_rpt(dns: &dyn MailDnsSource, domain: &str) -> TlsRptReport {
     let mut report = TlsRptReport {
@@ -471,6 +479,9 @@ pub async fn assess_tls_rpt(dns: &dyn MailDnsSource, domain: &str) -> TlsRptRepo
                 .unwrap_or_default();
             if report.rua.is_empty() {
                 report.errors.push("missing_rua".to_string());
+            }
+            for uri in report.rua.iter().filter(|uri| !supported_rua(uri)) {
+                report.errors.push(format!("unsupported_rua_uri: {uri}"));
             }
         }
         _ => report.errors.push("multiple_tlsrpt_records".to_string()),

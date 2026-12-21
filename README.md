@@ -991,7 +991,8 @@ table and a per-MX DANE table, and `--xml` a `<mail_security>` section:
   `valid`, `invalid`, `policy_unavailable` or `dns_error`, with the reasons
   in `errors`/`warnings` as stable codes.
 - **TLS-RPT** (RFC 8460): whether `_smtp._tls.<domain>` publishes a
-  `v=TLSRPTv1` record and its `rua` destinations.
+  `v=TLSRPTv1` record and its `rua` destinations; a destination that is not
+  a `mailto:` or `https:` URI is reported as `unsupported_rua_uri`.
 - **DANE for SMTP** (RFC 7672): per MX host, the `_25._tcp.<mx>` TLSA records
   (usage, selector, matching type, data), whether the RRset validates under
   DNSSEC (through a validating resolver over the same `--resolvers`), the

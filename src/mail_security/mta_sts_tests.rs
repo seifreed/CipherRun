@@ -344,6 +344,25 @@ async fn tls_rpt_record_vectors() {
     let report = assess_tls_rpt(&dns, "example.com").await;
     assert_eq!(report.errors, ["missing_rua"]);
 
+    // RFC 8460 §3: only mailto: and https: destinations receive reports.
+    dns.txt.insert(
+        "_smtp._tls.example.com".into(),
+        Ok(vec![
+            "v=TLSRPTv1; rua=MAILTO:ok@x,http://r.example.com/v1,tls@example.com,,https:".into(),
+        ]),
+    );
+    let report = assess_tls_rpt(&dns, "example.com").await;
+    assert!(report.published);
+    assert_eq!(
+        report.errors,
+        [
+            "unsupported_rua_uri: http://r.example.com/v1",
+            "unsupported_rua_uri: tls@example.com",
+            "unsupported_rua_uri: ",
+            "unsupported_rua_uri: https:"
+        ]
+    );
+
     dns.txt.insert(
         "_smtp._tls.example.com".into(),
         Ok(vec![
