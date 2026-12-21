@@ -769,3 +769,59 @@ fn sqlite_db_init_does_not_depend_on_the_working_directory() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("event_name=\"database.migrations.completed\""));
 }
+
+#[test]
+fn pqc_ssh_probe_failures_print_a_safe_explanation() {
+    let closed_port = std::net::TcpListener::bind("127.0.0.1:0")
+        .expect("bind local port")
+        .local_addr()
+        .expect("local address")
+        .port();
+    // A SOCKS5 proxy that asks for credentials and rejects them.
+    let proxy = std::net::TcpListener::bind("127.0.0.1:0").expect("bind proxy");
+    let proxy_port = proxy.local_addr().expect("proxy address").port();
+    let proxy_thread = std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        let (mut client, _) = proxy.accept().expect("proxy accept");
+        let mut greeting = [0u8; 4];
+        client.read_exact(&mut greeting).expect("greeting");
+        client.write_all(&[5, 2]).expect("method");
+        let mut auth = [0u8; 64];
+        let _ = client.read(&mut auth);
+        client.write_all(&[1, 1]).expect("auth status");
+    });
+    let socks = format!("socks5://scanuser:hunter2secret@127.0.0.1:{proxy_port}");
+    let cases = [
+        (
+            vec![
+                "pqc".to_string(),
+                "--ssh-host".to_string(),
+                format!("127.0.0.1:{closed_port}"),
+            ],
+            format!("Error: SSH probe of 127.0.0.1:{closed_port} failed: connection refused"),
+        ),
+        (
+            vec![
+                "--proxy".to_string(),
+                socks,
+                "pqc".to_string(),
+                "--ssh-host".to_string(),
+                "192.0.2.1".to_string(),
+            ],
+            "Error: SSH probe of 192.0.2.1 failed: SOCKS5 proxy: proxy rejected the username/password"
+                .to_string(),
+        ),
+    ];
+    for (args, expected) in cases {
+        let output = Command::new(env!("CARGO_BIN_EXE_cipherrun"))
+            .args(["--allow-private", "--connect-timeout", "2"])
+            .args(&args)
+            .output()
+            .expect("CLI should execute");
+        assert!(!output.status.success());
+        let stderr = String::from_utf8(output.stderr).expect("diagnostics should be UTF-8");
+        assert!(stderr.lines().any(|line| line == expected), "{stderr}");
+        assert!(!stderr.contains("hunter2secret"), "{stderr}");
+    }
+    proxy_thread.join().expect("proxy thread");
+}

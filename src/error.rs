@@ -26,6 +26,15 @@ pub enum TlsError {
     #[error("cannot connect to {target} ({reason})")]
     TargetUnreachable { target: String, reason: String },
 
+    /// A network probe reached the target but could not complete; `reason` is
+    /// a fixed description that never carries raw server data or secrets
+    #[error("{probe} of {target} failed: {reason}")]
+    ProbeFailed {
+        probe: &'static str,
+        target: String,
+        reason: String,
+    },
+
     /// DNS resolution failed for the hostname
     #[error("DNS resolution failed for {hostname}: {source}")]
     DnsResolutionFailed {
@@ -155,6 +164,7 @@ impl TlsError {
             Self::ConnectionTimeout { .. } => "connection_timeout",
             Self::ConnectionRefused { .. } => "connection_refused",
             Self::TargetUnreachable { .. } => "target_unreachable",
+            Self::ProbeFailed { .. } => "probe_failed",
             Self::DnsResolutionFailed { .. } => "dns_resolution_failed",
             Self::ProtocolNotSupported { .. } => "protocol_not_supported",
             Self::InvalidHandshake { .. } => "invalid_handshake",

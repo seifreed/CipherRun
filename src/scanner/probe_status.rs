@@ -21,7 +21,9 @@ impl ErrorType {
         match error {
             TlsError::ConnectionTimeout { .. } => ErrorType::Timeout,
             TlsError::ConnectionRefused { .. } => ErrorType::ConnectionRefused,
-            TlsError::TargetUnreachable { .. } => ErrorType::NetworkError,
+            TlsError::TargetUnreachable { .. } | TlsError::ProbeFailed { .. } => {
+                ErrorType::NetworkError
+            }
             TlsError::DnsResolutionFailed { .. } => ErrorType::DnsFailure,
             TlsError::InvalidHandshake { .. } => ErrorType::TlsHandshakeFailed,
             TlsError::CertificateError(_) => ErrorType::CertificateError,

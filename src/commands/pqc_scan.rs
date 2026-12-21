@@ -1,5 +1,4 @@
 use super::command::{Command, CommandExit};
-use crate::Result;
 use crate::application::scan_request::ScanRequestNetwork;
 use crate::cli::CipherRunSubcommand;
 use crate::pqc::scanners::ssh_kex_probe::{DEFAULT_SSH_CONNECT_TIMEOUT, DEFAULT_SSH_IO_TIMEOUT};
@@ -7,6 +6,7 @@ use crate::pqc::scanners::{
     CodeScanResult, CodeScanner, SshHndlExposure, SshKexProbe, SshKexProbeResult, SshScanResult,
     SshScanner, VpnScanResult, VpnScanner,
 };
+use crate::{Result, TlsError};
 use async_trait::async_trait;
 use colored::Colorize;
 use serde::Serialize;
@@ -119,9 +119,48 @@ impl PqcScanCommand {
             report.source_code = Some(result);
         }
         if let Some(probe) = &self.ssh_probe {
-            report.ssh_host = Some(probe.run().await?);
+            report.ssh_host = Some(
+                probe
+                    .run()
+                    .await
+                    .map_err(|error| ssh_probe_failure(probe.target_label(), error))?,
+            );
         }
         Ok(report)
+    }
+}
+
+/// Turn an SSH probe failure into an error whose message is safe to show:
+/// fixed reasons, the target the user named, and SOCKS5 failure texts (built
+/// from fixed strings and numeric reply codes). Raw server or proxy replies and
+/// OS error texts are never included; the original error code is logged.
+fn ssh_probe_failure(target: String, error: TlsError) -> TlsError {
+    let reason = match &error {
+        TlsError::ConnectionRefused { .. } => "connection refused".to_string(),
+        TlsError::ConnectionTimeout { .. } | TlsError::Timeout { .. } => "timed out".to_string(),
+        TlsError::ConnectionClosed { .. } => {
+            "the server closed the connection before the SSH key exchange".to_string()
+        }
+        TlsError::ProtocolNotSupported { .. } => "the server does not speak SSH 2.0".to_string(),
+        TlsError::UnexpectedResponse { details } if details.starts_with("SOCKS5 proxy:") => {
+            details.clone()
+        }
+        TlsError::UnexpectedResponse { .. } => {
+            "the server did not complete a valid SSH key exchange".to_string()
+        }
+        TlsError::Other(message) if message.contains("SOCKS5 proxy") => {
+            "cannot connect to the SOCKS5 proxy".to_string()
+        }
+        TlsError::Other(message) if message.starts_with("Proxy connection failed") => {
+            "cannot connect through the proxy".to_string()
+        }
+        TlsError::IoError { .. } => "network error".to_string(),
+        _ => return error,
+    };
+    TlsError::ProbeFailed {
+        probe: "SSH probe",
+        target,
+        reason,
     }
 }
 
@@ -379,6 +418,84 @@ impl Command for PqcScanCommand {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ssh_probe_failures_get_safe_fixed_reasons() {
+        let explain = |error: TlsError| ssh_probe_failure("host.test:22".into(), error).to_string();
+        let addr = "192.0.2.1:22".parse().unwrap();
+        let cases = [
+            (TlsError::ConnectionRefused { addr }, "connection refused"),
+            (
+                TlsError::ConnectionTimeout {
+                    duration: std::time::Duration::from_secs(1),
+                    addr,
+                },
+                "timed out",
+            ),
+            (TlsError::Timeout { duration: None }, "timed out"),
+            (
+                TlsError::ConnectionClosed {
+                    details: "raw".into(),
+                },
+                "closed the connection before the SSH key exchange",
+            ),
+            (
+                TlsError::ProtocolNotSupported {
+                    protocol: "SSH-<script>".into(),
+                },
+                "does not speak SSH 2.0",
+            ),
+            (
+                TlsError::UnexpectedResponse {
+                    details: "SOCKS5 proxy: proxy rejected the username/password".into(),
+                },
+                "SOCKS5 proxy: proxy rejected the username/password",
+            ),
+            (
+                TlsError::UnexpectedResponse {
+                    details: "Proxy CONNECT response: HTTP/1.1 407 secret-realm".into(),
+                },
+                "did not complete a valid SSH key exchange",
+            ),
+            (
+                TlsError::Other("Failed to connect to SOCKS5 proxy: os detail".into()),
+                "cannot connect to the SOCKS5 proxy",
+            ),
+            (
+                TlsError::Other("Proxy connection failed: os detail".into()),
+                "cannot connect through the proxy",
+            ),
+            (std::io::Error::other("os detail").into(), "network error"),
+        ];
+        for (error, reason) in cases {
+            let message = explain(error);
+            assert!(
+                message.starts_with("SSH probe of host.test:22 failed: "),
+                "{message}"
+            );
+            assert!(message.ends_with(reason), "{message}");
+            for leaked in ["raw", "<script>", "secret-realm", "os detail"] {
+                assert!(!message.contains(leaked), "{message}");
+            }
+        }
+        let invalid = TlsError::InvalidInput {
+            message: "bad".into(),
+        };
+        assert!(matches!(
+            ssh_probe_failure("h".into(), invalid),
+            TlsError::InvalidInput { .. }
+        ));
+        let other = ssh_probe_failure("h".into(), TlsError::Other("internal".into()));
+        assert!(matches!(other, TlsError::Other(_)));
+        let args = crate::Args::default();
+        let label = |port| {
+            build_ssh_probe(&args, "h.test", port)
+                .unwrap()
+                .target_label()
+        };
+        assert_eq!(label(Some(2222)), "h.test:2222");
+        assert_eq!(label(None), "h.test");
+    }
 
     #[test]
     fn multi_address_results_render_every_address() {

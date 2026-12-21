@@ -246,6 +246,14 @@ impl SshKexProbe {
         }
     }
 
+    /// The target as the user named it (`host` or `host:port`), for messages.
+    pub fn target_label(&self) -> String {
+        match self.port {
+            Some(port) => crate::utils::network::canonical_target(&self.target, port),
+            None => self.target.clone(),
+        }
+    }
+
     pub fn with_timeouts(mut self, connect_timeout: Duration, io_timeout: Duration) -> Self {
         self.connect_timeout = connect_timeout;
         self.io_timeout = io_timeout;

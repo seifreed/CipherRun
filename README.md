@@ -830,6 +830,12 @@ which address a remote-resolved name reaches is the proxy's decision.
 Proxy credentials are never logged. TLS scans accept the same SOCKS5 proxies
 (see the proxy notes above).
 
+When the probe fails it prints a short reason, e.g. `Error: SSH probe of
+host:22 failed: connection refused`, `... timed out`, `... the server
+closed the connection before the SSH key exchange`, `... the server does not
+speak SSH 2.0` or `... SOCKS5 proxy: proxy rejected the username/password`;
+raw server or proxy replies and credentials are never printed.
+
 Limits: the first-listed server kex is the server's preference; the algorithm
 a session actually uses is the client's first mutually supported choice.
 Host-key algorithms are always classical today and are reported as an

@@ -81,7 +81,9 @@ fn user_facing_message(error: &cipherrun::TlsError) -> Option<String> {
         // Names only the hostname the user asked to scan.
         | cipherrun::TlsError::DnsResolutionFailed { .. }
         // Names only the target, its resolved addresses and the connect failure kind.
-        | cipherrun::TlsError::TargetUnreachable { .. } => Some(error.to_string()),
+        | cipherrun::TlsError::TargetUnreachable { .. }
+        // Fixed reasons only, built without raw server data or secrets.
+        | cipherrun::TlsError::ProbeFailed { .. } => Some(error.to_string()),
         _ => None,
     }
 }
@@ -658,6 +660,20 @@ mod tests {
         assert!(user_facing_message(&mtls).unwrap().contains("--pkpass"));
         let database = cipherrun::TlsError::DatabaseError("postgres://u:secret@h".to_string());
         assert_eq!(user_facing_message(&database), None);
+    }
+
+    #[test]
+    fn probe_failures_are_explained_to_the_user() {
+        let failed = cipherrun::TlsError::ProbeFailed {
+            probe: "SSH probe",
+            target: "host.test:22".to_string(),
+            reason: "connection refused".to_string(),
+        };
+        assert_eq!(
+            user_facing_message(&failed).as_deref(),
+            Some("SSH probe of host.test:22 failed: connection refused")
+        );
+        assert_eq!(failed.observability_code(), "probe_failed");
     }
 
     #[test]
