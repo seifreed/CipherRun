@@ -231,9 +231,11 @@ impl PqClientHelloToleranceResult {
         if entries.len() < 2 {
             return entries.pop();
         }
-        let representative = VERDICT_PRECEDENCE
+        // At least two entries here, so the fallback is never the answer.
+        let representative = entries
             .iter()
-            .find_map(|verdict| entries.iter().find(|entry| entry.verdict == *verdict))?;
+            .min_by_key(|entry| precedence(entry.verdict))
+            .unwrap_or(&entries[0]);
         let verdict = representative.verdict;
         let details = format!(
             "{} addresses probed ({}). {}: {}",
