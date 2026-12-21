@@ -331,8 +331,16 @@ impl CertificateValidator {
         let (trust_chain_valid, trusted_ca) = self.validate_trust_chain(chain, &mut issues);
         valid &= trust_chain_valid;
 
-        // 6. Check chain completeness
-        if !chain.is_complete() {
+        // 6. Check chain completeness. Omitting the self-signed root is correct
+        //    server practice (RFC 8446 §4.4.2): a chain that already links to a
+        //    trust-store anchor is complete. Only a chain that neither carries a
+        //    root nor reaches a trusted issuer may be missing intermediates; a
+        //    chain ending in a self-issued certificate has no issuer to omit.
+        let ends_self_issued = chain
+            .certificates
+            .last()
+            .is_some_and(|cert| cert.subject == cert.issuer);
+        if !chain.is_complete() && !trust_chain_valid && !ends_self_issued {
             issues.push(ValidationIssue {
                 severity: IssueSeverity::Medium,
                 issue_type: IssueType::ChainIncomplete,
@@ -614,6 +622,86 @@ mod tests {
                 .iter()
                 .any(|issue| issue.description.contains("chain may be incomplete"))
         );
+    }
+
+    #[test]
+    fn chain_without_root_is_incomplete_only_when_it_reaches_no_trusted_issuer() {
+        use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
+
+        let mut ca_params = CertificateParams::new(Vec::<String>::new()).expect("CA params");
+        ca_params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, "Completeness Test CA");
+        ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let ca_key = KeyPair::generate().expect("CA key");
+        let ca_der = ca_params.self_signed(&ca_key).expect("CA").der().to_vec();
+        let leaf_key = KeyPair::generate().expect("leaf key");
+        let leaf_der = CertificateParams::new(vec!["example.com".to_string()])
+            .expect("leaf params")
+            .signed_by(&leaf_key, &Issuer::from_params(&ca_params, &ca_key))
+            .expect("leaf")
+            .der()
+            .to_vec();
+        let chain = CertificateChain {
+            certificates: vec![
+                crate::certificates::parser::CertificateParser::parse_certificate(&leaf_der)
+                    .expect("leaf should parse"),
+            ],
+            chain_length: 1,
+            chain_size_bytes: 0,
+        };
+        let reports_incomplete = |result: &ValidationResult| {
+            result
+                .issues
+                .iter()
+                .any(|issue| issue.issue_type == IssueType::ChainIncomplete)
+        };
+
+        // The root is omitted (correct server practice) but the issuer is trusted.
+        let mut validator = CertificateValidator::new("example.com".to_string());
+        validator.additional_ca_entries.push(AdditionalCaEntry {
+            source: "test".to_string(),
+            subject: crate::certificates::parser::CertificateParser::parse_certificate(&ca_der)
+                .expect("CA should parse")
+                .subject,
+            der: ca_der,
+        });
+        let trusted = validator.validate_chain(&chain).expect("validation");
+        assert!(trusted.trust_chain_valid);
+        assert!(!reports_incomplete(&trusted));
+
+        // The same chain with an unknown issuer may be missing intermediates.
+        let untrusted = CertificateValidator::new("example.com".to_string())
+            .validate_chain(&chain)
+            .expect("validation");
+        assert!(!untrusted.trust_chain_valid);
+        assert!(reports_incomplete(&untrusted));
+
+        // A self-signed end-entity certificate is untrusted, not incomplete.
+        let self_signed_key = KeyPair::generate().expect("self-signed key");
+        let mut self_signed_params =
+            CertificateParams::new(vec!["example.com".to_string()]).expect("params");
+        self_signed_params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, "example.com");
+        let self_signed_der = self_signed_params
+            .self_signed(&self_signed_key)
+            .expect("self-signed")
+            .der()
+            .to_vec();
+        let self_signed_chain = CertificateChain {
+            certificates: vec![
+                crate::certificates::parser::CertificateParser::parse_certificate(&self_signed_der)
+                    .expect("self-signed should parse"),
+            ],
+            chain_length: 1,
+            chain_size_bytes: 0,
+        };
+        let self_signed = CertificateValidator::new("example.com".to_string())
+            .validate_chain(&self_signed_chain)
+            .expect("validation");
+        assert!(!self_signed.trust_chain_valid);
+        assert!(!reports_incomplete(&self_signed));
     }
 
     #[test]
