@@ -375,12 +375,17 @@ async fn run_starttls_only(args: &Args) -> cipherrun::Result<CommandExit> {
     })
 }
 
-fn color_output_enabled(mode: u8) -> bool {
-    mode != 0
+/// `--color 0`/`--no-color` force colour off. Other modes leave the choice to
+/// `colored`, which disables colour when stdout is not a terminal or
+/// `NO_COLOR` is set, and honours `CLICOLOR_FORCE=1`.
+fn color_override(mode: u8) -> Option<bool> {
+    (mode == 0).then_some(false)
 }
 
 fn apply_output_preferences(args: &Args) {
-    control::set_override(color_output_enabled(args.output.color));
+    if let Some(enabled) = color_override(args.output.color) {
+        control::set_override(enabled);
+    }
 }
 
 fn install_rustls_provider<E>(
@@ -397,7 +402,7 @@ fn install_rustls_provider<E>(
 #[cfg(test)]
 mod tests {
     use super::{
-        as_user_input_error, color_output_enabled, install_rustls_provider, process_exit_code,
+        as_user_input_error, color_override, install_rustls_provider, process_exit_code,
         report_cli_failure, run_starttls_only, user_facing_message,
     };
     use cipherrun::Args;
@@ -405,11 +410,11 @@ mod tests {
     use std::net::TcpListener;
 
     #[test]
-    fn test_color_output_enabled() {
-        assert!(!color_output_enabled(0));
-        assert!(color_output_enabled(1));
-        assert!(color_output_enabled(2));
-        assert!(color_output_enabled(3));
+    fn only_color_mode_zero_overrides_terminal_detection() {
+        assert_eq!(color_override(0), Some(false));
+        for mode in 1..=3 {
+            assert_eq!(color_override(mode), None, "mode {mode}");
+        }
     }
 
     #[test]

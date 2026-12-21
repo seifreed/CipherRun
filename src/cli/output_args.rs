@@ -100,7 +100,8 @@ pub struct OutputArgs {
     #[arg(short = 'v', long = "verbose", action = clap::ArgAction::Count)]
     pub verbose: u8,
 
-    /// Color output mode (0-3)
+    /// Color output mode (0-3); colour is off when stdout is not a terminal
+    /// or NO_COLOR is set (CLICOLOR_FORCE=1 forces it)
     #[arg(long = "color", value_name = "MODE", default_value = "2")]
     pub color: u8,
 
