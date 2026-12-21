@@ -5,6 +5,20 @@ use super::{
     truncate_with_ellipsis,
 };
 use colored::Colorize;
+
+/// Servers normally omit the root; a chain that validates to a stored root is
+/// complete for clients, so only a chain that reaches no trusted root is
+/// flagged.
+fn chain_completeness(chain: &CertificateChain, validation: &ValidationResult) -> ColoredString {
+    if chain.is_complete() {
+        "Y Yes".green()
+    } else if validation.trust_chain_valid {
+        "Y Yes (root from trust store)".green()
+    } else {
+        "! No root CA".yellow()
+    }
+}
+
 impl<'a> ScannerFormatter<'a> {
     /// Display certificate analysis results
     pub fn display_certificate_results(&self, result: &CertificateAnalysisResult) {
@@ -14,8 +28,11 @@ impl<'a> ScannerFormatter<'a> {
             self.display_certificate_info(cert);
         }
 
-        self.display_chain_summary(&result.chain);
-        self.display_validation_status(&result.validation);
+        self.display_chain_summary(&result.chain, &result.validation);
+        let revoked = result.revocation.as_ref().is_some_and(|revocation| {
+            revocation.status == crate::certificates::revocation::RevocationStatus::Revoked
+        });
+        self.display_validation_status(&result.validation, revoked);
 
         if let Some(revocation) = &result.revocation {
             self.display_revocation_status(revocation);
@@ -113,18 +130,11 @@ impl<'a> ScannerFormatter<'a> {
     }
 
     /// Display certificate chain summary and optional full chain details
-    fn display_chain_summary(&self, chain: &CertificateChain) {
+    fn display_chain_summary(&self, chain: &CertificateChain, validation: &ValidationResult) {
         println!("\n{}", self.section_header("Certificate Chain:"));
         println!("  Chain Length: {} certificates", chain.chain_length);
         println!("  Chain Size:   {} bytes", chain.chain_size_bytes);
-        println!(
-            "  Complete:     {}",
-            if chain.is_complete() {
-                "Y Yes".green()
-            } else {
-                "! No root CA".yellow()
-            }
-        );
+        println!("  Complete:     {}", chain_completeness(chain, validation));
 
         if self.args.scan.show_certificates && chain.certificates.len() > 1 {
             self.display_full_certificate_chain(chain);
@@ -155,9 +165,11 @@ impl<'a> ScannerFormatter<'a> {
     }
 
     /// Display certificate validation status and issues
-    fn display_validation_status(&self, validation: &ValidationResult) {
+    fn display_validation_status(&self, validation: &ValidationResult, revoked: bool) {
         println!("\n{}", self.section_header("Validation:"));
-        let validation_status = if validation.valid {
+        let validation_status = if revoked {
+            "X Revoked".red().bold()
+        } else if validation.valid {
             "Y Valid".green().bold()
         } else {
             "X Invalid".red().bold()
@@ -436,4 +448,56 @@ pub(crate) fn certificate_key_info_lines(cert: &CertificateInfo) -> Vec<String> 
     }
 
     lines
+}
+
+#[cfg_attr(coverage_nightly, coverage(off))]
+#[cfg(test)]
+mod tests {
+    use super::{CertificateChain, CertificateInfo, ValidationResult, chain_completeness};
+
+    fn validation(trust_chain_valid: bool) -> ValidationResult {
+        ValidationResult {
+            valid: trust_chain_valid,
+            issues: Vec::new(),
+            trust_chain_valid,
+            hostname_match: true,
+            not_expired: true,
+            signature_valid: true,
+            trusted_ca: None,
+            platform_trust: None,
+        }
+    }
+
+    #[test]
+    fn a_chain_that_validates_to_a_stored_root_is_complete() {
+        let root = CertificateInfo {
+            subject: "CN=Root".to_string(),
+            issuer: "CN=Root".to_string(),
+            is_ca: true,
+            ..Default::default()
+        };
+        let with_root = CertificateChain {
+            certificates: vec![root],
+            chain_length: 1,
+            chain_size_bytes: 0,
+        };
+        let without_root = CertificateChain {
+            certificates: Vec::new(),
+            chain_length: 0,
+            chain_size_bytes: 0,
+        };
+
+        let complete = chain_completeness(&with_root, &validation(false)).to_string();
+        assert!(complete.contains("Yes") && !complete.contains("trust store"));
+        assert!(
+            chain_completeness(&without_root, &validation(true))
+                .to_string()
+                .contains("Yes (root from trust store)")
+        );
+        assert!(
+            chain_completeness(&without_root, &validation(false))
+                .to_string()
+                .contains("No root CA")
+        );
+    }
 }
