@@ -335,7 +335,6 @@ Connection timestamps from the https-logger, `-e --tls12` (363 probe connections
 
 ## Open observations (not fixed here)
 
-- DNS resolution failures and malformed targets (`"bad host:443"`) exit 1 with only `error_code` in the log.
 - `--monitor` ignores `--allow-private`.
 - The BREACH probe does not use `--user-agent`/`--basicauth`/`--reqheader`.
 - `--colorblind` only changes header colours.

@@ -40,6 +40,19 @@ struct PreflightCapture {
     pre_handshake: Option<PreHandshakeScanResult>,
 }
 
+/// A target string that cannot be parsed (bad hostname characters, invalid
+/// port, unsupported URL form) is the user's own input, so report it as
+/// `InvalidInput` and let the CLI explain it.
+fn target_input_error(error: crate::error::TlsError) -> crate::error::TlsError {
+    match error {
+        crate::error::TlsError::Other(message) => crate::error::TlsError::InvalidInput { message },
+        crate::error::TlsError::UrlParseError(error) => crate::error::TlsError::InvalidInput {
+            message: format!("Invalid target URL: {error}"),
+        },
+        other => other,
+    }
+}
+
 impl Scanner {
     fn effective_port(request: &ScanRequest, embedded_port: Option<u16>) -> u16 {
         request
@@ -93,13 +106,15 @@ impl Scanner {
 
         // Use a placeholder target with sentinel IP (0.0.0.0) since DNS resolution requires async.
         // The actual IPs are resolved in initialize() which is called by run() before any scanning.
-        let (hostname, embedded_port) = split_target_host_port(target_str)?;
+        let (hostname, embedded_port) =
+            split_target_host_port(target_str).map_err(target_input_error)?;
         let placeholder_ip = PLACEHOLDER_IP;
         let target = Target::with_ips(
             hostname,
             Self::effective_port(&request, embedded_port),
             vec![placeholder_ip],
-        )?;
+        )
+        .map_err(target_input_error)?;
 
         let mtls_config = if let (Some(key_path), Some(cert_path)) =
             (&request.tls.client_key, &request.tls.client_certs)
@@ -717,6 +732,35 @@ mod tests {
         );
         let output = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
         (result, output)
+    }
+
+    #[test]
+    fn malformed_targets_are_reported_as_user_input() {
+        for target in [
+            "bad host:443",
+            "example.com:99999",
+            "ftp://example.com",
+            "https://[::1",
+        ] {
+            let error = match Scanner::new(ScanRequest {
+                target: Some(target.to_string()),
+                ..Default::default()
+            }) {
+                Ok(_) => panic!("{target} should be rejected"),
+                Err(error) => error,
+            };
+            assert!(
+                matches!(error, crate::error::TlsError::InvalidInput { .. }),
+                "{target}: {error:?}"
+            );
+        }
+        let other = crate::error::TlsError::ConfigError {
+            message: "kept".to_string(),
+        };
+        assert!(matches!(
+            target_input_error(other),
+            crate::error::TlsError::ConfigError { .. }
+        ));
     }
 
     fn test_scanner() -> Scanner {

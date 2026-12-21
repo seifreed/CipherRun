@@ -77,7 +77,9 @@ fn user_facing_message(error: &cipherrun::TlsError) -> Option<String> {
         cipherrun::TlsError::InvalidInput { message } => Some(message.clone()),
         cipherrun::TlsError::IoError { .. }
         | cipherrun::TlsError::FileSystemError { .. }
-        | cipherrun::TlsError::MtlsError { .. } => Some(error.to_string()),
+        | cipherrun::TlsError::MtlsError { .. }
+        // Names only the hostname the user asked to scan.
+        | cipherrun::TlsError::DnsResolutionFailed { .. } => Some(error.to_string()),
         _ => None,
     }
 }
@@ -654,6 +656,18 @@ mod tests {
         assert!(user_facing_message(&mtls).unwrap().contains("--pkpass"));
         let database = cipherrun::TlsError::DatabaseError("postgres://u:secret@h".to_string());
         assert_eq!(user_facing_message(&database), None);
+    }
+
+    #[test]
+    fn dns_failures_for_the_target_are_explained_to_the_user() {
+        let dns = cipherrun::TlsError::DnsResolutionFailed {
+            hostname: "nonexistent.invalid".to_string(),
+            source: std::io::Error::new(std::io::ErrorKind::NotFound, "no record found"),
+        };
+        assert_eq!(
+            user_facing_message(&dns).as_deref(),
+            Some("DNS resolution failed for nonexistent.invalid: no record found")
+        );
     }
 
     #[test]
