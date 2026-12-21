@@ -247,7 +247,11 @@ async fn unrecognised_kex_next_to_pq_hybrid_is_not_mitigated() {
     assert_eq!(result.unrecognized_kex, vec!["sm2kep-sha2-nistp256"]);
     assert_eq!(result.hndl_exposure, SshHndlExposure::Partial);
     assert!(result.has_findings());
-    assert!(result.notes[0].contains("(sm2kep-sha2-nistp256;"));
+    assert!(
+        result.notes[0].contains("(unrecognised, counted as classical: sm2kep-sha2-nistp256)"),
+        "{}",
+        result.notes[0]
+    );
     assert!(!result.notes.iter().any(|n| n.contains("Only PQ hybrid")));
 }
 
