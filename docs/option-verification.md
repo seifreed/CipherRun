@@ -126,6 +126,8 @@ Each row ran `--tls12` against the mock; verdict requires `TLS 1.2 Y` and the mo
 | `--show-client-cas` | `--show-client-cas --mtls cli-combined.pem` | mtls | `H Test CA` listed | `-CAfile ca.pem` on server | verified |
 | `--show-certificates` | `-S --show-certificates` | modern | full chain shown |  | verified |
 | `--pq-readiness` | `--pq-readiness` | modern | quantum-readiness section, incl. `Large ClientHello (PQ key share) tolerance` (baseline / 1800 B one record / two records); live: crypto.cloudflare.com, google.com, github.com `tolerant` |  | verified |
+| `--discover-hosts` | `--discover-hosts --discover-limit 6 github.com` | live | sibling table: f.cloud.github.com yes X25519MLKEM768, gist/www/pkg/garage no x25519, smtp unreachable; crt.sh 502 on cloudflare.com reported as `ct unavailable` | `openssl s_client -groups X25519MLKEM768` (f.cloud negotiates it, gist alert 40) | verified |
+| `--discover-limit` | `--discover-hosts --discover-limit 6` | live | 6 hosts checked, `(truncated by limit)`; 0 and use without `--discover-hosts` rejected |  | verified |
 | `--show-ciphers` | `--show-ciphers` |  | >100 suites listed, exit 0 |  | verified |
 | `--local` | `--local` |  | local OpenSSL ciphers listed |  | verified |
 | `--no-ciphersuites` | `--no-ciphersuites` | modern | protocols reported, no cipher phase |  | verified |

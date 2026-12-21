@@ -868,6 +868,134 @@
         "null"
       ]
     },
+    "host_discovery": {
+      "description": "Sibling hosts of the target's registrable domain with a quick post-quantum key exchange check (--discover-hosts); omitted when not requested",
+      "properties": {
+        "blocked_private": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "candidates": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "domain": {
+          "type": "string"
+        },
+        "hosts": {
+          "items": {
+            "properties": {
+              "hostname": {
+                "type": "string"
+              },
+              "ip": {
+                "type": "string"
+              },
+              "negotiated_group": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "pqc": {
+                "enum": [
+                  "hybrid",
+                  "classical",
+                  "unreachable",
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              "sources": {
+                "items": {
+                  "enum": [
+                    "certificate_transparency",
+                    "mx",
+                    "certificate_san"
+                  ],
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "hostname",
+              "ip",
+              "sources",
+              "pqc"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "limit": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "port": {
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "sources": {
+          "items": {
+            "properties": {
+              "error_code": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "names_found": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "outcome": {
+                "enum": [
+                  "ok",
+                  "unavailable"
+                ],
+                "type": "string"
+              },
+              "source": {
+                "enum": [
+                  "certificate_transparency",
+                  "mx",
+                  "certificate_san"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "source",
+              "outcome",
+              "names_found"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "unresolved": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "domain",
+        "limit",
+        "port",
+        "candidates",
+        "unresolved",
+        "blocked_private",
+        "truncated",
+        "sources",
+        "hosts"
+      ],
+      "type": "object"
+    },
     "http": {
       "description": "HTTP analysis",
       "properties": {

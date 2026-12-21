@@ -1262,6 +1262,13 @@ fn validate_reports_each_rule_against_an_otherwise_valid_request() {
             }),
         ),
         (
+            "--discover-hosts is only supported for a single-target scan",
+            Box::new(|args| {
+                args.scan.discover_hosts = true;
+                args.network.scan_all_ips = true;
+            }),
+        ),
+        (
             "--history-limit must be positive",
             Box::new(|args| {
                 args.database.history = Some("example.com:443".to_string());
@@ -1355,5 +1362,43 @@ fn quiet_silences_scan_progress_without_changing_machine_modes() {
     assert_eq!(
         args.to_scan_request().unwrap().presentation_mode,
         OutputPresentationMode::DnsOnly
+    );
+}
+
+#[test]
+fn discover_hosts_flags_map_to_the_scan_request() {
+    let args = Args::parse_with_sources_from([
+        "cipherrun",
+        "--discover-hosts",
+        "--discover-limit",
+        "7",
+        "example.com",
+    ])
+    .expect("parse should succeed");
+    args.validate().expect("single-target discovery is valid");
+    let request = args.to_scan_request().unwrap();
+    assert!(request.scan.scope.discover_hosts);
+    assert_eq!(request.scan.scope.discover_limit, 7);
+
+    let default_limit =
+        Args::parse_with_sources_from(["cipherrun", "--discover-hosts", "example.com"])
+            .unwrap()
+            .to_scan_request()
+            .unwrap();
+    assert_eq!(default_limit.scan.scope.discover_limit, 0);
+
+    assert!(
+        Args::parse_with_sources_from(["cipherrun", "--discover-limit", "5", "example.com"])
+            .is_err()
+    );
+    assert!(
+        Args::parse_with_sources_from([
+            "cipherrun",
+            "--discover-hosts",
+            "--discover-limit",
+            "0",
+            "example.com"
+        ])
+        .is_err()
     );
 }

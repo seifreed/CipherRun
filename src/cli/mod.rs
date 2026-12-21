@@ -284,6 +284,16 @@ impl Args {
             crate::tls_bail!("--baseline is only supported for a single-target scan");
         }
 
+        if self.scan.discover_hosts
+            && (self.input_file.is_some()
+                || self.asn.is_some()
+                || self.cidr.is_some()
+                || self.mx_domain.is_some()
+                || self.network.scan_all_ips)
+        {
+            crate::tls_bail!("--discover-hosts is only supported for a single-target scan");
+        }
+
         if self.network.max_parallel == 0 {
             crate::tls_bail!("--max-parallel must be greater than 0");
         }
@@ -481,6 +491,8 @@ impl Args {
                         || aggressive_profile
                         || self.compliance.framework.is_some()
                         || self.compliance.policy.is_some(),
+                    discover_hosts: self.scan.discover_hosts,
+                    discover_limit: self.scan.discover_limit.map_or(0, usize::from),
                 },
                 proto: crate::application::scan_request::ScanRequestProto {
                     enabled: self.scan.protocols || self.scan.quic || self.scan.ech || safe_profile,

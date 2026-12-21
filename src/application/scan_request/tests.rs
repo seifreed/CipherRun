@@ -129,6 +129,7 @@ fn maps_full_scan_options_into_internal_request() {
             scope: ScanRequestScope {
                 all: true,
                 full: true,
+                ..Default::default()
             },
             ..Default::default()
         },

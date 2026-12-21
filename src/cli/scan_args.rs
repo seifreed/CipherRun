@@ -190,6 +190,16 @@ pub struct ScanArgs {
     #[arg(long = "pq-readiness")]
     pub pqc_readiness: bool,
 
+    /// After the scan, discover other hosts of the target's domain (Certificate
+    /// Transparency via crt.sh, certificate SANs, MX) and check each one on
+    /// port 443 for a post-quantum hybrid key exchange group
+    #[arg(long = "discover-hosts")]
+    pub discover_hosts: bool,
+
+    /// Maximum sibling hosts checked by --discover-hosts (default 25, max 500)
+    #[arg(long = "discover-limit", value_name = "N", requires = "discover_hosts", value_parser = clap::value_parser!(u16).range(1..=500))]
+    pub discover_limit: Option<u16>,
+
     /// List all ciphers supported by CipherRun and exit
     #[arg(long = "show-ciphers")]
     pub show_ciphers: bool,

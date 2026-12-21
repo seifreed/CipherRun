@@ -33,6 +33,10 @@ impl<'a> ScanResultsPresenter<'a> {
             self.render_tls_sections(&formatter, cli_view);
         }
 
+        if let Some(discovery) = &results.host_discovery {
+            formatter.display_host_discovery(discovery);
+        }
+
         if cli_view.should_render_results_summary() && !summary_only {
             formatter.display_results_summary(results);
         }
@@ -73,6 +77,28 @@ mod tests {
     use crate::protocols::{Protocol, ProtocolTestResult};
     use crate::rating::{Grade, RatingResult};
     use crate::scanner::{AdvancedResults, RatingResults};
+
+    #[test]
+    fn render_includes_sibling_host_discovery() {
+        let results = ScanResults {
+            host_discovery: Some(crate::pqc::host_discovery::HostDiscoveryReport {
+                domain: "example.com".to_string(),
+                limit: 25,
+                port: 443,
+                candidates: 0,
+                unresolved: 0,
+                blocked_private: 0,
+                truncated: false,
+                sources: Vec::new(),
+                hosts: Vec::new(),
+            }),
+            ..Default::default()
+        };
+        let report = ScanExecutionReport::new(results, None, None, None);
+        let cli_view = report.cli_view(false);
+
+        ScanResultsPresenter::new(&Args::default()).render(&cli_view);
+    }
 
     #[test]
     fn render_routes_summary_only_and_dns_only_modes() {

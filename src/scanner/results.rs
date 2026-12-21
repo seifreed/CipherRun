@@ -179,6 +179,10 @@ pub struct ScanResults {
     // Advanced/Optional results
     pub advanced: Option<AdvancedResults>,
 
+    /// Sibling hosts of the same domain with a quick PQC check (`--discover-hosts`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_discovery: Option<crate::pqc::host_discovery::HostDiscoveryReport>,
+
     // Scan metadata (multi-IP, SNI, probe status)
     #[serde(flatten)]
     pub scan_metadata: ScanMetadata,

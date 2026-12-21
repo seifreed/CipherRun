@@ -5,6 +5,7 @@
 // and PQC algorithm benchmarking.
 
 pub mod chain_size;
+pub mod host_discovery;
 pub mod readiness;
 #[cfg(feature = "pqc")]
 pub mod roadmap;

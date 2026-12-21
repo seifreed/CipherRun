@@ -397,6 +397,50 @@ impl CipherRunSchema {
                         }
                     }
                 },
+                "host_discovery": {
+                    "type": "object",
+                    "description": "Sibling hosts of the target's registrable domain with a quick post-quantum key exchange check (--discover-hosts); omitted when not requested",
+                    "required": ["domain", "limit", "port", "candidates", "unresolved", "blocked_private", "truncated", "sources", "hosts"],
+                    "properties": {
+                        "domain": { "type": "string" },
+                        "limit": { "type": "integer", "minimum": 1 },
+                        "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+                        "candidates": { "type": "integer", "minimum": 0 },
+                        "unresolved": { "type": "integer", "minimum": 0 },
+                        "blocked_private": { "type": "integer", "minimum": 0 },
+                        "truncated": { "type": "boolean" },
+                        "sources": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "required": ["source", "outcome", "names_found"],
+                                "properties": {
+                                    "source": { "type": "string", "enum": ["certificate_transparency", "mx", "certificate_san"] },
+                                    "outcome": { "type": "string", "enum": ["ok", "unavailable"] },
+                                    "names_found": { "type": "integer", "minimum": 0 },
+                                    "error_code": { "type": ["string", "null"] }
+                                }
+                            }
+                        },
+                        "hosts": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "required": ["hostname", "ip", "sources", "pqc"],
+                                "properties": {
+                                    "hostname": { "type": "string" },
+                                    "ip": { "type": "string" },
+                                    "sources": {
+                                        "type": "array",
+                                        "items": { "type": "string", "enum": ["certificate_transparency", "mx", "certificate_san"] }
+                                    },
+                                    "pqc": { "type": "string", "enum": ["hybrid", "classical", "unreachable", "unknown"] },
+                                    "negotiated_group": { "type": ["string", "null"] }
+                                }
+                            }
+                        }
+                    }
+                },
                 "vulnerabilities": {
                     "type": "array",
                     "description": "Detected vulnerabilities",

@@ -73,6 +73,11 @@ cipherrun pqc --ssh-host github.com [--ssh-port 22] [--json]           # live SS
 - "Partial" plus an HNDL warning means a PQ hybrid group is offered but classical
   groups can still be negotiated.
 - On multi-IP hosts, groups and PQC come from the weakest address.
+- `--discover-hosts [--discover-limit N]` (single target): after the scan, sibling
+  names from crt.sh + leaf SANs + in-domain MX, resolved (private skipped), up to
+  N (25) checked on :443 for X25519MLKEM768/SecP256r1MLKEM768/SecP384r1MLKEM1024.
+  JSON `host_discovery`; `pqc` = hybrid/classical/unreachable/unknown. crt.sh
+  often 502s (`ct unavailable`); SANs need the certificate phase (not `-p`).
 - `chain_size_projection`: offline ML-DSA (FIPS 204) projection of the served
   chain + CertificateVerify, compared with TCP initcwnd (14,600 B) and the QUIC
   anti-amplification limit (3,600 B); an estimate of auth bytes only.

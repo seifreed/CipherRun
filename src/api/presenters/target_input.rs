@@ -88,6 +88,7 @@ pub fn scan_request_from_target_and_options(
             scope: crate::application::scan_request::ScanRequestScope {
                 all: options.full_scan,
                 full: options.full_scan,
+                ..Default::default()
             },
             proto: crate::application::scan_request::ScanRequestProto {
                 enabled: options.test_protocols || options.full_scan || starttls_protocol.is_some(),

@@ -238,7 +238,7 @@ ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:\
 DHE-RSA-AES256-GCM-SHA384:DHE-RSA-AES128-GCM-SHA256:DHE-RSA-CHACHA20-POLY1305";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum GroupProbeOutcome {
+pub(crate) enum GroupProbeOutcome {
     /// Server completed a handshake using only this group.
     Supported,
     /// Server rejected a handshake offering only this group.
@@ -402,7 +402,7 @@ impl GroupTester {
 
     /// Probe whether the server supports a single key exchange group by offering
     /// only that group (and group-using ciphers) in a handshake.
-    async fn probe_group(&self, openssl_name: &str) -> GroupProbeOutcome {
+    pub(crate) async fn probe_group(&self, openssl_name: &str) -> GroupProbeOutcome {
         self.probe_group_with_stream_converter(
             openssl_name,
             crate::utils::network::into_blocking_std_stream,

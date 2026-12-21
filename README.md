@@ -649,6 +649,41 @@ over UDP. When a host has both IPv4 and IPv6 addresses and one family is
 entirely unreachable from the scanning host, that family is skipped with a
 warning.
 
+### Sibling host discovery (PQC)
+
+```bash
+# After the scan, find other hosts of the domain and check each for a PQ hybrid group
+cipherrun --discover-hosts example.com
+cipherrun --discover-hosts --discover-limit 10 --json results.json www.example.com
+```
+
+`--discover-hosts` (single-target scans only) collects other DNS names of the
+target's registrable domain from Certificate Transparency (the public crt.sh
+JSON API: a wildcard search, falling back to an apex search when crt.sh fails),
+the SANs of the scanned leaf certificate (only when the certificate phase ran)
+and the domain's MX hosts. Names are lowercased, wildcard labels stripped,
+deduplicated and kept only when they equal or sit under the registrable
+domain; MX hosts run by a third party are therefore dropped. The registrable
+domain is derived without a public-suffix list (last two labels, or three for
+a short built-in list such as `co.uk` and `com.au`), so private suffixes like
+`github.io` are treated as ordinary domains. Names that do not resolve, or
+that only resolve to private/reserved addresses (unless `--allow-private` /
+`--allow-cidr`), are skipped; `-4`/`-6` and `--resolvers` apply, and IPv4 is
+preferred. At most `--discover-limit` hosts (default 25, max 500) are
+checked, at most 4x that many names are resolved, and the report says when
+the list was truncated.
+
+Each sibling gets a quick check on port 443, not a full scan: the hybrid
+groups X25519MLKEM768, SecP256r1MLKEM768 and SecP384r1MLKEM1024 are offered
+one at a time (first accepted wins), then X25519, P-256 and P-384 to confirm
+TLS and name a classical group. Five hosts are checked in parallel with a 15 s
+budget each. The terminal table and the JSON `host_discovery` object list
+host, IP, PQC hybrid (`yes`/`no`/`unreachable`/`unknown` when the local
+OpenSSL cannot offer the hybrid groups) and the accepted group. A crt.sh
+outage is reported as `ct unavailable` and the other sources still run; crt.sh
+often answers 502 for large domains. The crt.sh request carries only the
+domain and a generic User-Agent.
+
 ### STARTTLS Examples
 
 ```bash
