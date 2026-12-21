@@ -3,7 +3,9 @@
 use super::chain_size::MlDsaChainProjection;
 use crate::certificates::parser::CertificateChain;
 use crate::protocols::groups::GroupEnumerationResult;
-use crate::protocols::pq_client_hello::{ClientHelloToleranceVerdict, PqClientHelloToleranceResult};
+use crate::protocols::pq_client_hello::{
+    ClientHelloToleranceVerdict, PqClientHelloToleranceResult,
+};
 use crate::protocols::{Protocol, ProtocolTestResult};
 use serde::{Deserialize, Serialize};
 
