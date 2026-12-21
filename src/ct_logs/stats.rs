@@ -200,29 +200,45 @@ impl StatsTracker {
 
     /// Print statistics to stdout
     pub fn print_stats(&self) {
+        print!("{}", self.render_stats());
+    }
+
+    /// Print statistics to stderr, keeping stdout a pure JSON-lines stream
+    /// when `--ct-json` is active.
+    pub fn eprint_stats(&self) {
+        eprint!("{}", self.render_stats());
+    }
+
+    /// Render the statistics block shown by the CT streaming modes.
+    pub fn render_stats(&self) -> String {
+        use std::fmt::Write as _;
+        let mut out = String::new();
         let snapshot = self.get_snapshot();
         let rate = self.get_processing_rate();
 
-        println!("\n=== CT Logs Streaming Statistics ===");
-        println!("Total Processed:      {}", snapshot.total_processed);
-        println!("Processing Rate:      {:.2} certs/sec", rate);
-        println!("Retry Attempts:       {}", snapshot.retry_attempts);
-        println!(
+        let _ = writeln!(out, "\n=== CT Logs Streaming Statistics ===");
+        let _ = writeln!(out, "Total Processed:      {}", snapshot.total_processed);
+        let _ = writeln!(out, "Processing Rate:      {:.2} certs/sec", rate);
+        let _ = writeln!(out, "Retry Attempts:       {}", snapshot.retry_attempts);
+        let _ = writeln!(
+            out,
             "Processing Time:      {} seconds",
             snapshot.processing_time_secs
         );
 
         if !snapshot.per_source.is_empty() {
-            println!("\n=== Per-Source Statistics ===");
+            let _ = writeln!(out, "\n=== Per-Source Statistics ===");
             for (source_id, source_stats) in &snapshot.per_source {
-                println!("\nSource: {}", source_id);
-                println!(
+                let _ = writeln!(out, "\nSource: {}", source_id);
+                let _ = writeln!(
+                    out,
                     "  Processed:        {}",
                     source_stats.certificates_processed
                 );
-                println!("  Current Index:    {}", source_stats.current_index);
-                println!("  Tree Size:        {}", source_stats.tree_size);
-                println!(
+                let _ = writeln!(out, "  Current Index:    {}", source_stats.current_index);
+                let _ = writeln!(out, "  Tree Size:        {}", source_stats.tree_size);
+                let _ = writeln!(
+                    out,
                     "  Progress:         {:.2}%",
                     if source_stats.tree_size > 0 {
                         (source_stats.current_index as f64 / source_stats.tree_size as f64) * 100.0
@@ -230,13 +246,22 @@ impl StatsTracker {
                         0.0
                     }
                 );
-                println!("  Successful Fetches: {}", source_stats.successful_fetches);
-                println!("  Failed Fetches:   {}", source_stats.failed_fetches);
-                println!("  Avg Fetch Time:   {} ms", source_stats.avg_fetch_time_ms);
+                let _ = writeln!(
+                    out,
+                    "  Successful Fetches: {}",
+                    source_stats.successful_fetches
+                );
+                let _ = writeln!(out, "  Failed Fetches:   {}", source_stats.failed_fetches);
+                let _ = writeln!(
+                    out,
+                    "  Avg Fetch Time:   {} ms",
+                    source_stats.avg_fetch_time_ms
+                );
             }
         }
 
-        println!("\n=====================================\n");
+        let _ = writeln!(out, "\n=====================================\n");
+        out
     }
 }
 
@@ -475,6 +500,12 @@ mod tests {
         assert_eq!(snapshot.per_source["without-tree"].tree_size, 0);
 
         tracker.print_stats();
+        tracker.eprint_stats();
+        let rendered = tracker.render_stats();
+        assert!(rendered.starts_with("\n=== CT Logs Streaming Statistics ==="));
+        assert!(rendered.contains("Source: with-tree"));
+        assert!(rendered.contains("  Progress:         25.00%"));
+        assert!(!empty.render_stats().contains("Per-Source"));
     }
 
     #[test]

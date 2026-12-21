@@ -339,8 +339,9 @@ impl CtStreamer {
         let stats_handle = if !self.config.silent {
             let stats = self.stats.clone();
             let shutdown = Arc::clone(&self.shutdown);
+            let json_output = self.config.json_output;
             let handle = crate::utils::task::spawn_with_current_span(async move {
-                Self::stats_reporter(stats, shutdown).await;
+                Self::stats_reporter(stats, shutdown, json_output).await;
             });
             spawned_tasks.track(&handle);
             Some(handle)
@@ -374,7 +375,7 @@ impl CtStreamer {
 
         // Print final statistics
         if !self.config.silent {
-            self.stats.print_stats();
+            Self::report_stats(&self.stats, self.config.json_output);
         }
 
         #[rustfmt::skip]
@@ -521,11 +522,21 @@ impl CtStreamer {
     }
 
     /// Stats reporter task
-    async fn stats_reporter(stats: StatsTracker, shutdown: Arc<AtomicBool>) {
+    async fn stats_reporter(stats: StatsTracker, shutdown: Arc<AtomicBool>, json_output: bool) {
         let mut interval = tokio::time::interval(Duration::from_secs(30));
 
         while !shutdown.load(Ordering::Acquire) {
             interval.tick().await;
+            Self::report_stats(&stats, json_output);
+        }
+    }
+
+    /// With `--ct-json` stdout carries one JSON entry per line, so the
+    /// human-readable statistics go to stderr instead of corrupting it.
+    fn report_stats(stats: &StatsTracker, json_output: bool) {
+        if json_output {
+            stats.eprint_stats();
+        } else {
             stats.print_stats();
         }
     }
@@ -1905,7 +1916,22 @@ mod tests {
     async fn test_stats_reporter_exits_when_shutdown() {
         let stats = StatsTracker::new();
         let shutdown = Arc::new(AtomicBool::new(true));
-        CtStreamer::stats_reporter(stats, shutdown).await;
+        CtStreamer::stats_reporter(stats, shutdown, false).await;
+    }
+
+    #[tokio::test]
+    async fn test_stats_reporter_prints_once_before_noticing_shutdown() {
+        let stats = StatsTracker::new();
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let stop = Arc::clone(&shutdown);
+        let reporter = tokio::spawn(CtStreamer::stats_reporter(stats.clone(), shutdown, true));
+        stop.store(true, Ordering::Release);
+        tokio::time::timeout(Duration::from_secs(60), reporter)
+            .await
+            .expect("reporter stops after shutdown")
+            .expect("reporter task completes");
+        CtStreamer::report_stats(&stats, false);
+        CtStreamer::report_stats(&stats, true);
     }
 
     #[test]
