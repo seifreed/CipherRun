@@ -12,23 +12,23 @@ use clap::Args;
 /// identifying specific certificate issues in mass scanning scenarios.
 #[derive(Args, Debug, Clone, Default)]
 pub struct CertificateFilterArgs {
-    /// Filter: Show only expired certificates
+    /// Filter mass-scan results (-f/--cidr/--asn): show only expired certificates
     #[arg(long = "expired", short = 'x')]
     pub filter_expired: bool,
 
-    /// Filter: Show only self-signed certificates
+    /// Filter mass-scan results (-f/--cidr/--asn): show only self-signed certificates
     #[arg(long = "self-signed")]
     pub filter_self_signed: bool,
 
-    /// Filter: Show only hostname mismatched certificates
+    /// Filter mass-scan results (-f/--cidr/--asn): show only hostname mismatched certificates
     #[arg(long = "mismatched", short = 'm')]
     pub filter_mismatched: bool,
 
-    /// Filter: Show only revoked certificates
+    /// Filter mass-scan results (-f/--cidr/--asn): show only revoked certificates
     #[arg(long = "revoked", short = 'r')]
     pub filter_revoked: bool,
 
-    /// Filter: Show only untrusted certificates
+    /// Filter mass-scan results (-f/--cidr/--asn): show only untrusted certificates
     #[arg(long = "untrusted", short = 'u')]
     pub filter_untrusted: bool,
 
