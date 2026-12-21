@@ -42,6 +42,15 @@ impl CipherSuite {
         self.encryption.to_ascii_uppercase().starts_with("RC4")
     }
 
+    /// Whether this suite uses a 64-bit block cipher (3DES, DES, IDEA, RC2),
+    /// the SWEET32 class.
+    pub fn uses_64_bit_block(&self) -> bool {
+        let encryption = self.encryption.to_ascii_uppercase();
+        ["3DES", "DES", "IDEA", "RC2"]
+            .iter()
+            .any(|prefix| encryption.starts_with(prefix))
+    }
+
     pub fn strength(&self) -> CipherStrength {
         if self.is_null_encryption() {
             CipherStrength::NULL

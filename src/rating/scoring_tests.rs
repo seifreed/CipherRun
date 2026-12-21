@@ -678,3 +678,113 @@ fn test_percentage_handles_empty_and_saturated_inputs() {
     assert_eq!(percentage(1, 0), None);
     assert_eq!(percentage(usize::MAX, usize::MAX), Some(100));
 }
+
+fn suite(openssl_name: &str, encryption: &str) -> crate::ciphers::CipherSuite {
+    crate::ciphers::CipherSuite {
+        hexcode: "0000".to_string(),
+        openssl_name: openssl_name.to_string(),
+        iana_name: openssl_name.to_string(),
+        protocol: "TLSv1.2".to_string(),
+        key_exchange: "RSA".to_string(),
+        authentication: "RSA".to_string(),
+        encryption: encryption.to_string(),
+        mac: "SHA1".to_string(),
+        bits: 128,
+        export: false,
+    }
+}
+
+fn graded(
+    protocols: &[Protocol],
+    suites: &[(Protocol, crate::ciphers::CipherSuite)],
+) -> RatingResult {
+    let protocol_results: Vec<_> = protocols
+        .iter()
+        .map(|protocol| protocol_result(*protocol, false, 1))
+        .collect();
+    let mut ciphers: HashMap<Protocol, ProtocolCipherSummary> = HashMap::new();
+    for (protocol, cipher) in suites {
+        let summary = ciphers
+            .entry(*protocol)
+            .or_insert_with(|| ProtocolCipherSummary {
+                protocol: *protocol,
+                supported_ciphers: Vec::new(),
+                server_ordered: false,
+                server_preference: Vec::new(),
+                preferred_cipher: None,
+                counts: CipherCounts {
+                    total: 1,
+                    high_strength: 1,
+                    forward_secrecy: 1,
+                    aead: 1,
+                    ..Default::default()
+                },
+                avg_handshake_time_ms: None,
+            });
+        summary.supported_ciphers.push(cipher.clone());
+    }
+    RatingCalculator::calculate(&protocol_results, &ciphers, None, &[])
+}
+
+#[test]
+fn ssl_labs_legacy_cipher_and_tls12_caps() {
+    let aes = suite("AES128-GCM-SHA256", "AESGCM(128)");
+    let rc4 = suite("RC4-SHA", "RC4(128)");
+    let tdes = suite("DES-CBC3-SHA", "3DES(168)");
+
+    // Baseline: TLS 1.2 + 1.3 with AES only is not capped by these rules.
+    let clean = graded(
+        &[Protocol::TLS12, Protocol::TLS13],
+        &[(Protocol::TLS12, aes.clone())],
+    );
+    assert!(clean.grade > Grade::B, "{clean:?}");
+    assert!(clean.warnings.is_empty(), "{clean:?}");
+
+    // RC4-only server fails.
+    let rc4_only = graded(&[Protocol::TLS12], &[(Protocol::TLS12, rc4.clone())]);
+    assert_eq!(rc4_only.grade, Grade::F);
+
+    // RC4 with TLS 1.1+ caps at C.
+    let rc4_modern = graded(
+        &[Protocol::TLS12],
+        &[
+            (Protocol::TLS12, aes.clone()),
+            (Protocol::TLS12, rc4.clone()),
+        ],
+    );
+    assert_eq!(rc4_modern.grade, Grade::C);
+
+    // RC4 only on TLS 1.0 (with TLS 1.2 AES) caps at B.
+    let rc4_legacy = graded(
+        &[Protocol::TLS10, Protocol::TLS12, Protocol::TLS13],
+        &[(Protocol::TLS12, aes.clone()), (Protocol::TLS10, rc4)],
+    );
+    assert_eq!(rc4_legacy.grade, Grade::B);
+    assert!(
+        rc4_legacy
+            .warnings
+            .iter()
+            .any(|w| w.contains("RC4 supported"))
+    );
+
+    // 3DES with TLS 1.1+ caps at C.
+    let sweet32 = graded(
+        &[Protocol::TLS12, Protocol::TLS13],
+        &[
+            (Protocol::TLS12, aes.clone()),
+            (Protocol::TLS12, tdes.clone()),
+        ],
+    );
+    assert_eq!(sweet32.grade, Grade::C);
+
+    // No TLS 1.2 (TLS 1.0 only) caps at C.
+    let tls10 = graded(&[Protocol::TLS10], &[(Protocol::TLS10, aes)]);
+    assert_eq!(tls10.grade, Grade::C);
+    assert!(
+        tls10
+            .warnings
+            .iter()
+            .any(|w| w.contains("TLS 1.2 not supported"))
+    );
+    assert!(tdes.uses_64_bit_block());
+}

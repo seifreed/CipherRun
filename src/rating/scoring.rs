@@ -148,9 +148,19 @@ impl RatingCalculator {
             score = score.min(Grade::B.max_score());
         }
 
+        let cipher_caps = Self::legacy_cipher_caps(protocols, ciphers);
+        for (cap, _) in &cipher_caps {
+            score = score.min(cap.max_score());
+        }
+
         // Apply vulnerability penalties (excludes TLS_FALLBACK_SCSV as of 2025)
-        let (score_after_vulns, warnings) =
+        let (score_after_vulns, mut warnings) =
             Self::apply_vulnerability_penalties(score, vulnerabilities);
+        warnings.extend(
+            cipher_caps
+                .into_iter()
+                .map(|(_, reason)| reason.to_string()),
+        );
         let mut score = score_after_vulns;
 
         // Determine grade
@@ -186,6 +196,49 @@ impl RatingCalculator {
             cipher_strength_score,
             warnings,
         }
+    }
+
+    /// SSL Labs caps for missing TLS 1.2 and legacy ciphers (rating guide
+    /// 2009i-2009n): no TLS 1.2 (nor 1.3) caps at C, RC4 at B, RC4 or a 64-bit
+    /// block cipher (3DES, DES, IDEA, RC2) with TLS 1.1+ at C, and RC4-only
+    /// servers fail.
+    fn legacy_cipher_caps(
+        protocols: &[ProtocolTestResult],
+        ciphers: &HashMap<Protocol, ProtocolCipherSummary>,
+    ) -> Vec<(Grade, &'static str)> {
+        let supports =
+            |proto: Protocol| protocols.iter().any(|p| p.supported && p.protocol == proto);
+        let modern = |protocol: &Protocol| matches!(protocol, Protocol::TLS11 | Protocol::TLS12);
+        let suites = || {
+            ciphers.iter().flat_map(|(protocol, summary)| {
+                summary.supported_ciphers.iter().map(move |c| (protocol, c))
+            })
+        };
+
+        let mut caps = Vec::new();
+        if protocols.iter().any(|p| p.supported)
+            && !supports(Protocol::TLS12)
+            && !supports(Protocol::TLS13)
+        {
+            caps.push((Grade::C, "TLS 1.2 not supported - grade capped at C"));
+        }
+        if suites().next().is_some() && suites().all(|(_, cipher)| cipher.is_rc4()) {
+            caps.push((Grade::F, "Only RC4 cipher suites supported - grade F"));
+        } else if suites().any(|(protocol, cipher)| modern(protocol) && cipher.is_rc4()) {
+            caps.push((
+                Grade::C,
+                "RC4 used with TLS 1.1 or newer - grade capped at C",
+            ));
+        } else if suites().any(|(_, cipher)| cipher.is_rc4()) {
+            caps.push((Grade::B, "RC4 supported - grade capped at B"));
+        }
+        if suites().any(|(protocol, cipher)| modern(protocol) && cipher.uses_64_bit_block()) {
+            caps.push((
+                Grade::C,
+                "64-bit block cipher (3DES) used with TLS 1.1 or newer - grade capped at C",
+            ));
+        }
+        caps
     }
 
     /// Calculate certificate score (0-100)
