@@ -175,9 +175,10 @@ fn common_advanced(results: &[&IpResult], weakest_pqc: &IpResult) -> AdvancedRes
     }
 }
 
-/// `pqc` with the large-ClientHello tolerance of every backend merged
-/// conservatively (each per-address scan probed only its own address), so
-/// one intolerant address makes the whole fleet intolerant and is named.
+/// `pqc` with the large-ClientHello tolerance and the negotiated group of
+/// every backend merged conservatively (each per-address scan probed only its
+/// own address), so one intolerant or classical address is reflected in the
+/// whole fleet's result and is named.
 fn with_merged_client_hello_tolerance(
     mut pqc: crate::pqc::PqcReadinessAssessment,
     results: &[&IpResult],
@@ -196,6 +197,23 @@ fn with_merged_client_hello_tolerance(
     );
     if let Some(merged) = merged {
         pqc.apply_client_hello_tolerance(merged);
+    }
+    // Likewise the group each backend negotiates with the client profile:
+    // per address, and classical overall if any address is classical.
+    let negotiated = crate::pqc::group_negotiation::GroupNegotiationResult::merge(
+        results.iter().filter_map(|result| {
+            result
+                .scan_result
+                .advanced
+                .as_ref()?
+                .pqc_readiness
+                .as_ref()?
+                .negotiated_group
+                .as_ref()
+        }),
+    );
+    if let Some(negotiated) = negotiated {
+        pqc.apply_group_negotiation(negotiated);
     }
     pqc
 }

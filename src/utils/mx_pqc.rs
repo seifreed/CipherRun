@@ -56,14 +56,21 @@ pub struct MxPqcSummary {
     pub pq_groups: Vec<String>,
     /// Group the server negotiates when a sending MTA offers the
     /// [`Self::client_profile`] groups in preference order (`None` when not
-    /// probed or no TLS 1.3 key share came back).
+    /// probed or no group could be read; TLS 1.2 groups come from the
+    /// ServerKeyExchange). For a host with several addresses, the group of
+    /// the least post-quantum address.
     pub negotiated_group: Option<String>,
-    /// The negotiated group is post-quantum.
+    /// The negotiated group is post-quantum (`false` when any address of
+    /// the host negotiates a classical group).
     pub negotiated_pq: Option<bool>,
+    /// Addresses of a host with several addresses that negotiate a
+    /// classical group.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub negotiated_classical_addresses: Vec<String>,
     /// Client profile emulated for `negotiated_group`, e.g. `openssl-3.5-default`.
     pub client_profile: Option<String>,
     /// Terminal text for the negotiation, e.g. `X25519MLKEM768`,
-    /// `secp384r1 (P-384) (after HelloRetryRequest)` or `no TLS 1.3 key share`.
+    /// `secp384r1 (P-384) (after HelloRetryRequest)`, `x25519 (1 of 2 addresses)` or `no ephemeral group`.
     #[serde(skip)]
     pub negotiated_label: Option<String>,
     /// TLS 1.3 is accepted; `None` when it was not conclusively tested.
@@ -104,6 +111,7 @@ fn summarize_mx(record: &MxRecord, result: &Result<ScanResults>) -> MxPqcSummary
         pq_groups: Vec::new(),
         negotiated_group: None,
         negotiated_pq: None,
+        negotiated_classical_addresses: Vec::new(),
         client_profile: None,
         negotiated_label: None,
         tls13: None,
@@ -148,6 +156,7 @@ fn summarize_mx(record: &MxRecord, result: &Result<ScanResults>) -> MxPqcSummary
             summary.negotiated_group = negotiation.negotiated_group.clone();
             summary.negotiated_label = Some(negotiation.label());
             summary.negotiated_pq = negotiation.post_quantum;
+            summary.negotiated_classical_addresses = negotiation.classical_addresses.clone();
             summary.client_profile = Some(negotiation.client_profile.clone());
         }
     }

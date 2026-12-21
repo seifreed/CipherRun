@@ -215,6 +215,7 @@ fn render_flags_a_network_that_reaches_no_mx_and_marks_unknowns() {
         pq_groups: Vec::new(),
         negotiated_group: None,
         negotiated_pq: None,
+        negotiated_classical_addresses: Vec::new(),
         client_profile: None,
         negotiated_label: None,
         tls13: None,
@@ -253,6 +254,7 @@ fn negotiation(
         post_quantum,
         hello_retry,
         detail: None,
+        ..Default::default()
     }
 }
 
@@ -291,6 +293,19 @@ fn negotiated_group_is_reported_next_to_the_accepted_groups() {
         ),
         host("tls12.example.com", Some(negotiation(None, None, false))),
         host("unprobed.example.com", None),
+        host(
+            "multi.example.com",
+            GroupNegotiationResult::merge(&[
+                GroupNegotiationResult {
+                    address: Some("192.0.2.1:25".to_string()),
+                    ..negotiation(Some("X25519MLKEM768"), Some(true), false)
+                },
+                GroupNegotiationResult {
+                    address: Some("192.0.2.2:25".to_string()),
+                    ..negotiation(Some("x25519"), Some(false), false)
+                },
+            ]),
+        ),
     ];
     let summaries = summarize_mail_transport_pqc(&results);
 
@@ -316,9 +331,26 @@ fn negotiated_group_is_reported_next_to_the_accepted_groups() {
     assert_eq!(summaries[3].negotiated_group, None);
     assert_eq!(
         summaries[3].negotiated_label.as_deref(),
-        Some("no TLS 1.3 key share")
+        Some("no ephemeral group")
     );
     assert_eq!(summaries[4].client_profile, None);
+    // Several addresses: classical if any address is, and that one is named.
+    assert_eq!(summaries[5].negotiated_group.as_deref(), Some("x25519"));
+    assert_eq!(summaries[5].negotiated_pq, Some(false));
+    assert_eq!(
+        summaries[5].negotiated_classical_addresses,
+        vec!["192.0.2.2:25"]
+    );
+    assert_eq!(
+        summaries[5].negotiated_label.as_deref(),
+        Some("x25519 (1 of 2 addresses)")
+    );
+    assert!(
+        serde_json::to_value(&summaries[0])
+            .unwrap()
+            .get("negotiated_classical_addresses")
+            .is_none()
+    );
 
     let json = serde_json::to_value(&summaries[2]).unwrap();
     assert_eq!(json["negotiated_group"], "secp384r1 (P-384)");
@@ -331,7 +363,7 @@ fn negotiated_group_is_reported_next_to_the_accepted_groups() {
     assert!(rendered.contains("Negotiated: X25519MLKEM768 | Accepted PQ groups: X25519MLKEM768"));
     assert!(rendered.contains("Negotiated: x25519 |"));
     assert!(rendered.contains("Negotiated: secp384r1 (P-384) (after HelloRetryRequest) |"));
-    assert!(rendered.contains("Negotiated: no TLS 1.3 key share |"));
+    assert!(rendered.contains("Negotiated: no ephemeral group |"));
     assert!(rendered.contains("Negotiated: ? |"));
     assert!(rendered.contains("OpenSSL 3.5's default groups"));
 }

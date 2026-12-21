@@ -129,10 +129,18 @@ fn negotiated_group_line(negotiation: &GroupNegotiationResult) -> String {
         Some(false) => label.red(),
         None => label.yellow(),
     };
-    format!(
+    let mut text = format!(
         "\n  Negotiated group with {}:\n    {label}",
         negotiation.client_profile_description
-    )
+    );
+    for entry in &negotiation.addresses {
+        text.push_str(&format!(
+            "\n      {}: {}",
+            entry.address_label(),
+            entry.label()
+        ));
+    }
+    text
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -152,6 +160,7 @@ mod tests {
             post_quantum,
             hello_retry: false,
             detail: None,
+            ..Default::default()
         };
         let line = negotiated_group_line(&negotiation(Some("X25519MLKEM768"), Some(true)));
         assert_eq!(
@@ -161,7 +170,21 @@ mod tests {
         assert!(
             negotiated_group_line(&negotiation(Some("x25519"), Some(false))).ends_with("x25519")
         );
-        assert!(negotiated_group_line(&negotiation(None, None)).ends_with("no TLS 1.3 key share"));
+        assert!(negotiated_group_line(&negotiation(None, None)).ends_with("no ephemeral group"));
+        let merged = GroupNegotiationResult::merge(&[
+            GroupNegotiationResult {
+                address: Some("192.0.2.1:443".to_string()),
+                ..negotiation(Some("x25519"), Some(false))
+            },
+            GroupNegotiationResult {
+                address: Some("192.0.2.2:443".to_string()),
+                ..negotiation(Some("X25519MLKEM768"), Some(true))
+            },
+        ])
+        .unwrap();
+        assert!(negotiated_group_line(&merged).ends_with(
+            "x25519 (1 of 2 addresses)\n      192.0.2.1:443: x25519\n      192.0.2.2:443: X25519MLKEM768"
+        ));
 
         let mut assessment: PqcReadinessAssessment = serde_json::from_value(serde_json::json!({
             "score": 80, "level": PqcLevel::Full, "pq_safe_groups": ["X25519MLKEM768"],

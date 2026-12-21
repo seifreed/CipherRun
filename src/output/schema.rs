@@ -370,10 +370,18 @@ impl CipherRunSchema {
                                         "client_profile": { "type": "string" },
                                         "client_profile_description": { "type": "string" },
                                         "outcome": { "enum": ["server_hello", "hello_retry_request", "alert", "timeout", "connection_reset", "connection_closed", "unexpected_response", "not_sent"] },
-                                        "negotiated_group": { "type": ["string", "null"], "description": "Group from the TLS 1.3 ServerHello key_share or HelloRetryRequest; null for TLS 1.2 or no reply" },
-                                        "post_quantum": { "type": ["boolean", "null"] },
+                                        "negotiated_group": { "type": ["string", "null"], "description": "Group from the TLS 1.3 ServerHello key_share or HelloRetryRequest, or for TLS 1.2 from the ServerKeyExchange (ECDHE named curve, ffdheN for an RFC 7919 prime, else 'DHE p=N bits'); null for RSA key transport or no reply. In a merged multi-IP result, the group of the least post-quantum address" },
+                                        "post_quantum": { "type": ["boolean", "null"], "description": "Always false for TLS 1.2; in a merged result false when any address negotiates a classical group" },
                                         "hello_retry": { "type": "boolean" },
-                                        "detail": { "type": ["string", "null"] }
+                                        "detail": { "type": ["string", "null"] },
+                                        "via": { "enum": ["key_share", "hello_retry_request", "server_key_exchange", null], "description": "Message the group was read from" },
+                                        "address": { "type": "string", "description": "Address probed (ip:port); absent in a merged result" },
+                                        "addresses": {
+                                            "type": "array",
+                                            "description": "Per-address results sorted by address, present when several addresses were probed; each has the fields of a single-address result",
+                                            "items": { "type": "object" }
+                                        },
+                                        "classical_addresses": { "type": "array", "items": { "type": "string" }, "description": "Addresses of a merged result that negotiate a classical group" }
                                     }
                                 },
                                 "chain_size_projection": {

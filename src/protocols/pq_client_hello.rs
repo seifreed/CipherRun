@@ -30,6 +30,8 @@ use crate::constants::{
 use crate::protocols::Protocol;
 use crate::protocols::groups::{X25519_MLKEM768, group_name, mlkem768_encapsulation_key};
 use crate::protocols::handshake::{ClientHelloBuilder, TLS13_SIGNATURE_ALGORITHMS};
+pub use crate::protocols::signatures::server_flight::KeyExchangeFlight;
+use crate::protocols::signatures::server_flight::read_key_exchange;
 use crate::utils::network::Target;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -65,7 +67,7 @@ const VERDICT_PRECEDENCE: [ClientHelloToleranceVerdict; 4] = [
 ];
 
 /// How the server answered one ClientHello.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HelloProbeOutcome {
     ServerHello,
@@ -76,6 +78,7 @@ pub enum HelloProbeOutcome {
     ConnectionClosed,
     UnexpectedResponse,
     /// The probe could not be sent (no address, connect or STARTTLS failure).
+    #[default]
     NotSent,
 }
 
@@ -123,6 +126,15 @@ impl HelloProbeKind {
             Self::GroupPreference => "client group preference (one record)",
         }
     }
+}
+
+/// A [`HelloProbeKind::GroupPreference`] probe.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupPreferenceProbe {
+    pub hello: HelloProbeResult,
+    /// The rest of the server's flight when it answered with a TLS 1.2
+    /// ServerHello; `None` for TLS 1.3 or no ServerHello.
+    pub tls12_key_exchange: Option<KeyExchangeFlight>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -416,37 +428,58 @@ impl PqClientHelloTester {
     /// Send one ClientHello offering `groups` in preference order with key
     /// shares `shares`; the result's `selected_group` is the group the server
     /// chose (ServerHello key_share, or the group a HelloRetryRequest asks for).
+    ///
+    /// When the server answers with a TLS 1.2 ServerHello (no key_share), the
+    /// flight is read on to the ServerKeyExchange, which names the ECDHE curve
+    /// or carries the DHE prime.
     pub async fn probe_group_preference(
         &self,
         groups: &[u16],
         shares: &[(u16, Vec<u8>)],
-    ) -> HelloProbeResult {
+    ) -> GroupPreferenceProbe {
         let wire = self
             .builder_with_groups(shares, groups)
             .and_then(|builder| builder.build());
-        self.probe_wire(HelloProbeKind::GroupPreference, wire).await
+        let (hello, tls12_key_exchange) =
+            self.probe_wire(HelloProbeKind::GroupPreference, wire).await;
+        GroupPreferenceProbe {
+            hello,
+            tls12_key_exchange,
+        }
+    }
+
+    /// First resolved address as `ip:port`.
+    pub fn address(&self) -> Option<String> {
+        self.target.socket_addrs().first().map(ToString::to_string)
     }
 
     async fn probe(&self, kind: HelloProbeKind) -> HelloProbeResult {
-        self.probe_wire(kind, self.records(kind)).await
+        self.probe_wire(kind, self.records(kind)).await.0
     }
 
     async fn probe_wire(
         &self,
         kind: HelloProbeKind,
         wire: crate::Result<Vec<u8>>,
-    ) -> HelloProbeResult {
-        let result = match wire {
+    ) -> (HelloProbeResult, Option<KeyExchangeFlight>) {
+        let (result, key_exchange) = match wire {
             Ok(wire) => self.send(kind, wire).await,
-            Err(error) => HelloProbeResult::not_sent(kind, error.to_string()),
+            Err(error) => (HelloProbeResult::not_sent(kind, error.to_string()), None),
         };
         tracing::debug!(event_name = EVENT_PROBE, probe = ?kind, outcome = ?result.outcome, client_hello_bytes = result.client_hello_bytes, records = result.records, "PQ ClientHello probe completed");
-        result
+        (result, key_exchange)
     }
 
-    async fn send(&self, kind: HelloProbeKind, wire: Vec<u8>) -> HelloProbeResult {
+    async fn send(
+        &self,
+        kind: HelloProbeKind,
+        wire: Vec<u8>,
+    ) -> (HelloProbeResult, Option<KeyExchangeFlight>) {
         let Some(addr) = self.target.socket_addrs().first().copied() else {
-            return HelloProbeResult::not_sent(kind, "no resolved address".to_string());
+            return (
+                HelloProbeResult::not_sent(kind, "no resolved address".to_string()),
+                None,
+            );
         };
         let mut stream = match crate::utils::network::connect_with_starttls_target(
             addr,
@@ -459,18 +492,33 @@ impl PqClientHelloTester {
         .await
         {
             Ok(stream) => stream,
-            Err(error) => return HelloProbeResult::not_sent(kind, error.to_string()),
+            Err(error) => return (HelloProbeResult::not_sent(kind, error.to_string()), None),
         };
         let records = if kind == HelloProbeKind::LargeFragmented {
             2
         } else {
             1
         };
-        let (reply, end) = exchange(&mut stream, &wire, self.read_timeout).await;
+        let (reply, end, tail) = exchange(&mut stream, &wire, self.read_timeout).await;
         let mut result = classify_reply(kind, &reply, end);
         result.client_hello_bytes = wire.len();
         result.records = records;
-        result
+        let tls12 = kind == HelloProbeKind::GroupPreference
+            && result.outcome == HelloProbeOutcome::ServerHello
+            && result.selected_group.is_none();
+        let key_exchange = if tls12 {
+            let buffered = [reply, tail].concat();
+            let mut flight = buffered.as_slice().chain(&mut stream);
+            let read = read_key_exchange(&mut flight);
+            Some(
+                tokio::time::timeout(self.read_timeout, read)
+                    .await
+                    .unwrap_or(KeyExchangeFlight::Undetermined),
+            )
+        } else {
+            None
+        };
+        (result, key_exchange)
     }
 }
 
@@ -515,31 +563,36 @@ enum ReadEnd {
 
 /// Write the probe and read the first reply record. A write failure (the
 /// peer reset while the hello was still being sent) is itself a rejection of
-/// that hello and is reported as a reset.
+/// that hello and is reported as a reset. Bytes read past the first record
+/// are returned as the third element.
 // ponytail: `dyn` keeps one instantiation, so every branch is measured together.
 async fn exchange(
     stream: &mut (dyn Duplex + Send),
     wire: &[u8],
     read_timeout: Duration,
-) -> (Vec<u8>, ReadEnd) {
+) -> (Vec<u8>, ReadEnd, Vec<u8>) {
     let mut reply = Vec::new();
     if stream.write_all(wire).await.is_err() {
-        return (reply, ReadEnd::Reset);
+        return (reply, ReadEnd::Reset, Vec::new());
     }
     let mut chunk = [0u8; 4096];
     loop {
         if let Some(total) = record_total_len(&reply)
             && reply.len() >= total
         {
-            reply.truncate(total);
-            return (reply, ReadEnd::Complete);
+            let tail = reply.split_off(total);
+            return (reply, ReadEnd::Complete, tail);
         }
-        match tokio::time::timeout(read_timeout, stream.read(&mut chunk)).await {
-            Err(_) => return (reply, ReadEnd::Timeout),
-            Ok(Ok(0)) => return (reply, ReadEnd::Closed),
-            Ok(Ok(n)) => reply.extend_from_slice(&chunk[..n]),
-            Ok(Err(_)) => return (reply, ReadEnd::Reset),
-        }
+        let end = match tokio::time::timeout(read_timeout, stream.read(&mut chunk)).await {
+            Err(_) => ReadEnd::Timeout,
+            Ok(Ok(0)) => ReadEnd::Closed,
+            Ok(Ok(n)) => {
+                reply.extend_from_slice(&chunk[..n]);
+                continue;
+            }
+            Ok(Err(_)) => ReadEnd::Reset,
+        };
+        return (reply, end, Vec::new());
     }
 }
 

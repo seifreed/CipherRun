@@ -15,12 +15,16 @@
 // X25519MLKEM768 and X25519. Only the groups and key shares follow OpenSSL;
 // cipher suites and other extensions are CipherRun's raw ClientHello.
 
-use crate::protocols::groups::{X25519_MLKEM768, mlkem768_encapsulation_key};
-use crate::protocols::pq_client_hello::{HelloProbeOutcome, HelloProbeResult, PqClientHelloTester};
+use crate::protocols::groups::{X25519_MLKEM768, group_name, mlkem768_encapsulation_key};
+use crate::protocols::pq_client_hello::{
+    GroupPreferenceProbe, HelloProbeOutcome, KeyExchangeFlight, PqClientHelloTester,
+};
 use serde::{Deserialize, Serialize};
 
 const X25519: u16 = 0x001d;
 const EVENT_DONE: &str = "pqc.group_negotiation.completed";
+const EVENT_MERGED: &str = "pqc.group_negotiation.merged";
+const GROUP_PREFERENCE_RECOMMENDATION: &str = "Group preference: ";
 
 /// Key shares as (group code point, key exchange bytes).
 type KeyShares = Vec<(u16, Vec<u8>)>;
@@ -51,22 +55,51 @@ pub const OPENSSL_35_DEFAULT: ClientGroupProfile = ClientGroupProfile {
     ],
 };
 
+/// Where the negotiated group was read from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GroupSource {
+    /// TLS 1.3 ServerHello key_share.
+    KeyShare,
+    /// TLS 1.3 HelloRetryRequest key_share (the group the server asks for).
+    HelloRetryRequest,
+    /// TLS 1.2 ServerKeyExchange: ECDHE named curve (RFC 8422 §5.4) or DHE
+    /// prime (RFC 5246 §7.4.3; named `ffdheN` when it is an RFC 7919 prime).
+    ServerKeyExchange,
+}
+
 /// The group a server negotiated with a client profile.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GroupNegotiationResult {
     /// Client profile identifier, e.g. `openssl-3.5-default`.
     pub client_profile: String,
     pub client_profile_description: String,
     pub outcome: HelloProbeOutcome,
-    /// Group the server selected; `None` when no TLS 1.3 key_share came back
-    /// (TLS 1.2 ServerHello, alert, no reply).
+    /// Group the server selected; `None` when none could be read (RSA key
+    /// transport, alert, no reply). In a merged result, the group of the
+    /// least post-quantum address.
     pub negotiated_group: Option<String>,
-    /// The selected group is post-quantum (hybrid or pure ML-KEM).
+    /// The selected group is post-quantum (hybrid or pure ML-KEM); always
+    /// `false` for TLS 1.2. In a merged result, `false` when any address
+    /// negotiates a classical group.
     pub post_quantum: Option<bool>,
     /// The server answered with a HelloRetryRequest: it wants a group the
     /// client offered without a key share, costing an extra round trip.
     pub hello_retry: bool,
     pub detail: Option<String>,
+    /// Message the group was read from.
+    #[serde(default)]
+    pub via: Option<GroupSource>,
+    /// Address probed (`ip:port`); `None` in a merged result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
+    /// Per-address results, sorted by address, when several addresses were
+    /// probed; empty for one address.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub addresses: Vec<GroupNegotiationResult>,
+    /// Addresses of a merged result that negotiate a classical group.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub classical_addresses: Vec<String>,
 }
 
 /// Run the negotiation probe for `profile` with `tester`'s target settings.
@@ -90,6 +123,10 @@ async fn negotiate_with_shares(
             tester.probe_group_preference(profile.groups, &shares).await,
         ),
         Err(error) => not_sent(profile, error.to_string()),
+    };
+    let result = GroupNegotiationResult {
+        address: tester.address(),
+        ..result
     };
     log_done(&result);
     result
@@ -117,28 +154,82 @@ fn base(profile: &ClientGroupProfile, outcome: HelloProbeOutcome) -> GroupNegoti
         client_profile: profile.id.to_string(),
         client_profile_description: profile.description.to_string(),
         outcome,
-        negotiated_group: None,
-        post_quantum: None,
         hello_retry: outcome == HelloProbeOutcome::HelloRetryRequest,
-        detail: None,
+        ..GroupNegotiationResult::default()
     }
 }
 
-fn from_probe(profile: &ClientGroupProfile, probe: HelloProbeResult) -> GroupNegotiationResult {
-    let detail = match (&probe.selected_group, probe.outcome.accepted()) {
-        (Some(_), _) => probe.detail,
-        (None, true) => Some(
-            "ServerHello without key_share (TLS 1.2): the group is in the ServerKeyExchange, which is not read"
-                .to_string(),
+/// Group, source and detail of one probe.
+type ReadGroup = (Option<String>, Option<GroupSource>, Option<String>);
+
+fn from_probe(profile: &ClientGroupProfile, probe: GroupPreferenceProbe) -> GroupNegotiationResult {
+    let hello = probe.hello;
+    let (group, via, detail) = match (hello.selected_group, probe.tls12_key_exchange) {
+        (Some(group), _) => {
+            let via = if hello.outcome == HelloProbeOutcome::HelloRetryRequest {
+                GroupSource::HelloRetryRequest
+            } else {
+                GroupSource::KeyShare
+            };
+            (Some(group), Some(via), hello.detail)
+        }
+        (None, Some(flight)) => tls12_group(flight),
+        (None, None) => (
+            None,
+            None,
+            hello
+                .detail
+                .or(hello.alert.map(|alert| format!("alert: {alert}"))),
         ),
-        (None, false) => probe.detail.or(probe.alert.map(|alert| format!("alert: {alert}"))),
     };
     GroupNegotiationResult {
-        post_quantum: probe.selected_group.as_deref().map(is_post_quantum),
-        negotiated_group: probe.selected_group,
+        post_quantum: match via {
+            Some(GroupSource::ServerKeyExchange) => Some(false),
+            _ => group.as_deref().map(is_post_quantum),
+        },
+        negotiated_group: group,
+        via,
         detail,
-        ..base(profile, probe.outcome)
+        ..base(profile, hello.outcome)
     }
+}
+
+/// The group of a TLS 1.2 flight read after the ServerHello.
+fn tls12_group(flight: KeyExchangeFlight) -> ReadGroup {
+    use crate::protocols::signatures::server_flight::{
+        Tls12KeyExchangeGroup as G, key_exchange_group,
+    };
+    let parsed = match flight {
+        KeyExchangeFlight::KeyExchange { ecdhe, body } => key_exchange_group(&body, ecdhe),
+        KeyExchangeFlight::NoKeyExchange => {
+            return (None, None, Some("TLS 1.2 RSA key transport: no ephemeral key exchange group (no forward secrecy)".to_string()));
+        }
+        KeyExchangeFlight::Alert | KeyExchangeFlight::Undetermined => {
+            return (None, None, Some("TLS 1.2 ServerHello, but the flight ended before a ServerKeyExchange could be read".to_string()));
+        }
+    };
+    let group = match parsed {
+        Some(G::NamedCurve(curve)) => {
+            group_name(curve).map_or_else(|| format!("0x{curve:04x}"), str::to_string)
+        }
+        Some(G::ExplicitCurve) => "explicit ECDHE curve parameters".to_string(),
+        Some(G::FiniteField {
+            bits,
+            rfc7919: true,
+        }) => format!("ffdhe{bits}"),
+        Some(G::FiniteField {
+            bits,
+            rfc7919: false,
+        }) => format!("DHE p={bits} bits"),
+        None => {
+            return (
+                None,
+                None,
+                Some("TLS 1.2 ServerKeyExchange is truncated".to_string()),
+            );
+        }
+    };
+    (Some(group), Some(GroupSource::ServerKeyExchange), Some("TLS 1.2: group read from the ServerKeyExchange; TLS 1.2 has no post-quantum key exchange".to_string()))
 }
 
 /// Hybrid (X25519MLKEM768, SecP256r1MLKEM768, X25519Kyber768Draft00...) and
@@ -148,15 +239,97 @@ fn is_post_quantum(name: &str) -> bool {
     name.contains("mlkem") || name.contains("kyber")
 }
 
+/// Merge order: classical first, then unknown, then post-quantum.
+fn rank(result: &GroupNegotiationResult) -> u8 {
+    match result.post_quantum {
+        Some(false) => 0,
+        None => 1,
+        Some(true) => 2,
+    }
+}
+
 impl GroupNegotiationResult {
-    /// Short label such as `X25519MLKEM768` or `no TLS 1.3 key share`.
+    /// Short label such as `X25519MLKEM768`, `secp256r1 (P-256) (TLS 1.2
+    /// ServerKeyExchange)` or `no ephemeral group`; a merged result adds how
+    /// many addresses share the group, e.g. `x25519 (1 of 2 addresses)`.
     pub fn label(&self) -> String {
-        match (&self.negotiated_group, self.outcome.accepted()) {
+        let own = match (&self.negotiated_group, self.outcome.accepted()) {
             (Some(group), _) if self.hello_retry => format!("{group} (after HelloRetryRequest)"),
+            (Some(group), _) if self.via == Some(GroupSource::ServerKeyExchange) => {
+                format!("{group} (TLS 1.2 ServerKeyExchange)")
+            }
             (Some(group), _) => group.clone(),
-            (None, true) => "no TLS 1.3 key share".to_string(),
+            (None, true) => "no ephemeral group".to_string(),
             (None, false) => self.outcome.label().to_string(),
+        };
+        if self.addresses.is_empty() {
+            return own;
         }
+        let same = self
+            .addresses
+            .iter()
+            .filter(|entry| entry.negotiated_group == self.negotiated_group)
+            .count();
+        format!("{own} ({same} of {} addresses)", self.addresses.len())
+    }
+
+    /// The probed address, or a placeholder when none was resolved.
+    pub fn address_label(&self) -> &str {
+        self.address.as_deref().unwrap_or("unresolved address")
+    }
+
+    /// Combine per-address results conservatively: the merged group is that
+    /// of the first address (in address order) that negotiates a classical
+    /// group, else one whose group is unknown, else a post-quantum one, and
+    /// every classical address is listed. Merged inputs are flattened and a
+    /// duplicated address is kept once. `None` without input; a single
+    /// address is returned unchanged.
+    pub fn merge<'a>(results: impl IntoIterator<Item = &'a Self>) -> Option<Self> {
+        let mut entries: Vec<Self> = results
+            .into_iter()
+            .flat_map(|result| {
+                if result.addresses.is_empty() {
+                    vec![result.clone()]
+                } else {
+                    result.addresses.clone()
+                }
+            })
+            .collect();
+        entries.sort_by_key(|entry| {
+            let address = entry.address.as_deref();
+            let parsed = address.and_then(|a| a.parse::<std::net::SocketAddr>().ok());
+            (parsed, address.map(str::to_string), rank(entry))
+        });
+        entries.dedup_by(|later, kept| later.address == kept.address);
+        if entries.len() < 2 {
+            return entries.pop();
+        }
+        let representative = entries.iter().min_by_key(|entry| rank(entry))?.clone();
+        let per_address: Vec<String> = entries
+            .iter()
+            .map(|entry| format!("{} {}", entry.address_label(), entry.label()))
+            .collect();
+        let mut detail = format!(
+            "{} addresses probed: {}",
+            entries.len(),
+            per_address.join("; ")
+        );
+        if let Some(own) = &representative.detail {
+            detail.push_str(&format!(". {}: {own}", representative.address_label()));
+        }
+        let classical_addresses: Vec<String> = entries
+            .iter()
+            .filter(|entry| entry.post_quantum == Some(false))
+            .map(|entry| entry.address_label().to_string())
+            .collect();
+        log_merged(&representative, entries.len(), classical_addresses.len());
+        Some(Self {
+            detail: Some(detail),
+            address: None,
+            addresses: entries,
+            classical_addresses,
+            ..representative
+        })
     }
 }
 
@@ -164,11 +337,19 @@ impl super::PqcReadinessAssessment {
     /// Record the negotiation probe. When the server accepts a post-quantum
     /// group on its own but picks a classical one for a client that offers
     /// X25519MLKEM768 first, its group preference overrides the client's and
-    /// a recommendation is added; the score is not changed.
+    /// a recommendation is added; the score is not changed. Recording a new
+    /// result (e.g. the multi-IP merge) replaces the earlier recommendation.
     pub fn apply_group_negotiation(&mut self, result: GroupNegotiationResult) {
+        self.recommendations
+            .retain(|recommendation| !recommendation.starts_with(GROUP_PREFERENCE_RECOMMENDATION));
         if result.post_quantum == Some(false) && !self.pq_safe_groups.is_empty() {
+            let addresses = if result.classical_addresses.is_empty() {
+                String::new()
+            } else {
+                format!(" on {}", result.classical_addresses.join(", "))
+            };
             self.recommendations.push(format!(
-                "Group preference: the server accepts {} but negotiates {} with a client that offers X25519MLKEM768 first ({}). Put the post-quantum hybrid group first in the server's group preference.",
+                "{GROUP_PREFERENCE_RECOMMENDATION}the server accepts {} but negotiates {}{addresses} with a client that offers X25519MLKEM768 first ({}). Put the post-quantum hybrid group first in the server's group preference.",
                 self.pq_safe_groups.join(", "),
                 result.label(),
                 result.client_profile_description
@@ -178,9 +359,13 @@ impl super::PqcReadinessAssessment {
     }
 }
 
+// ponytail: a one-line helper keeps the merge event on a single measurable line.
+#[rustfmt::skip]
+fn log_merged(result: &GroupNegotiationResult, addresses: usize, classical: usize) { tracing::info!(event_name = EVENT_MERGED, negotiated_group = result.negotiated_group.as_deref().unwrap_or("none"), post_quantum = ?result.post_quantum, addresses, classical_addresses = classical, "Client profile group negotiation merged across addresses"); }
+
 // ponytail: a one-line helper keeps the completion event on a single measurable line.
 #[rustfmt::skip]
-fn log_done(result: &GroupNegotiationResult) { tracing::info!(event_name = EVENT_DONE, client_profile = %result.client_profile, outcome = ?result.outcome, negotiated_group = result.negotiated_group.as_deref().unwrap_or("none"), post_quantum = ?result.post_quantum, "Client profile group negotiation probe completed"); }
+fn log_done(result: &GroupNegotiationResult) { tracing::info!(event_name = EVENT_DONE, client_profile = %result.client_profile, outcome = ?result.outcome, via = ?result.via, negotiated_group = result.negotiated_group.as_deref().unwrap_or("none"), post_quantum = ?result.post_quantum, "Client profile group negotiation probe completed"); }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]

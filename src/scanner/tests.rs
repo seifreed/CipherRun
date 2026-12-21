@@ -954,7 +954,12 @@ fn multi_ip_result_keeps_advanced_http_and_fingerprints_from_the_weakest_pqc_bac
                 dnssec: None,
                 chain_size_projection: None,
                 client_hello_tolerance: None,
-                negotiated_group: None,
+                negotiated_group: Some(crate::pqc::group_negotiation::GroupNegotiationResult {
+                    negotiated_group: Some(server.to_string()),
+                    post_quantum: Some(server == "weak"),
+                    address: Some(format!("192.0.2.{}:443", if score == 90 { 1 } else { 2 })),
+                    ..Default::default()
+                }),
             }),
             ..Default::default()
         }),
@@ -1006,6 +1011,21 @@ fn multi_ip_result_keeps_advanced_http_and_fingerprints_from_the_weakest_pqc_bac
         .expect("advanced results must survive multi-IP aggregation");
     assert_eq!(pqc.score, 40);
     assert_eq!(pqc.pq_safe_groups, vec!["weak".to_string()]);
+    // The negotiated group is merged per address: the weakest-PQC backend
+    // negotiates post-quantum, but 192.0.2.1 is classical, so the fleet is.
+    let negotiated = pqc.negotiated_group.as_ref().expect("merged negotiation");
+    assert_eq!(negotiated.post_quantum, Some(false));
+    assert_eq!(negotiated.negotiated_group.as_deref(), Some("strong"));
+    assert_eq!(
+        negotiated.classical_addresses,
+        vec!["192.0.2.1:443".to_string()]
+    );
+    assert_eq!(negotiated.addresses.len(), 2);
+    assert!(
+        pqc.recommendations
+            .iter()
+            .any(|r| r.contains("on 192.0.2.1:443"))
+    );
     assert!(result.http.is_some());
     assert!(result.fingerprints.is_some());
 

@@ -1,6 +1,6 @@
 use super::*;
 use crate::pqc::{PqcLevel, PqcReadinessAssessment};
-use crate::protocols::pq_client_hello::HelloProbeKind;
+use crate::protocols::pq_client_hello::{HelloProbeKind, HelloProbeResult};
 use crate::utils::network::Target;
 use std::io::{BufRead, BufReader, Write};
 use std::net::SocketAddr;
@@ -34,8 +34,47 @@ fn openssl_server(groups: &str, smtp: bool) -> Option<SocketAddr> {
         .set_min_proto_version(Some(SslVersion::TLS1_3))
         .unwrap();
     acceptor.set_groups_list(groups).ok()?;
-    let acceptor = acceptor.build();
+    Some(serve(acceptor.build(), smtp))
+}
 
+/// Local OpenSSL TLS 1.2-only server with an RSA certificate offering only
+/// `cipher` (OpenSSL cipher-list syntax); `dh` installs 2048-bit RFC 5114
+/// DHE parameters.
+fn tls12_server(cipher: &str, dh: bool) -> SocketAddr {
+    use openssl::ssl::{SslAcceptor, SslMethod, SslVersion};
+
+    let key = openssl::pkey::PKey::from_rsa(openssl::rsa::Rsa::generate(2048).unwrap()).unwrap();
+    let mut name = openssl::x509::X509NameBuilder::new().unwrap();
+    name.append_entry_by_text("CN", "tls12.example.test")
+        .unwrap();
+    let name = name.build();
+    let mut cert = openssl::x509::X509::builder().unwrap();
+    cert.set_subject_name(&name).unwrap();
+    cert.set_issuer_name(&name).unwrap();
+    cert.set_pubkey(&key).unwrap();
+    cert.set_not_before(&openssl::asn1::Asn1Time::days_from_now(0).unwrap())
+        .unwrap();
+    cert.set_not_after(&openssl::asn1::Asn1Time::days_from_now(1).unwrap())
+        .unwrap();
+    cert.sign(&key, openssl::hash::MessageDigest::sha256())
+        .unwrap();
+    let mut acceptor = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls()).unwrap();
+    acceptor.set_private_key(&key).unwrap();
+    acceptor.set_certificate(&cert.build()).unwrap();
+    acceptor
+        .set_max_proto_version(Some(SslVersion::TLS1_2))
+        .unwrap();
+    acceptor.set_cipher_list(cipher).unwrap();
+    acceptor.set_groups_list("P-256").unwrap();
+    if dh {
+        acceptor
+            .set_tmp_dh(&openssl::dh::Dh::get_2048_256().unwrap())
+            .unwrap();
+    }
+    serve(acceptor.build(), false)
+}
+
+fn serve(acceptor: openssl::ssl::SslAcceptor, smtp: bool) -> SocketAddr {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener should bind");
     let addr = listener.local_addr().expect("address should exist");
     std::thread::spawn(move || {
@@ -64,7 +103,7 @@ fn openssl_server(groups: &str, smtp: bool) -> Option<SocketAddr> {
         // The probe stops at the ServerHello, so the handshake never completes.
         let _ = acceptor.accept(stream);
     });
-    Some(addr)
+    addr
 }
 
 fn tester(addr: SocketAddr, smtp: bool) -> PqClientHelloTester {
@@ -144,7 +183,14 @@ async fn failed_key_generation_and_missing_address_are_not_sent() {
     assert_eq!(unreachable.post_quantum, None);
 }
 
-fn probe(outcome: HelloProbeOutcome) -> HelloProbeResult {
+fn probe(outcome: HelloProbeOutcome) -> GroupPreferenceProbe {
+    GroupPreferenceProbe {
+        hello: hello(outcome),
+        tls12_key_exchange: None,
+    }
+}
+
+fn hello(outcome: HelloProbeOutcome) -> HelloProbeResult {
     HelloProbeResult {
         kind: HelloProbeKind::GroupPreference,
         outcome,
@@ -162,15 +208,22 @@ fn tls12_and_alert_replies_explain_the_missing_group() {
         HelloProbeKind::GroupPreference.label(),
         "client group preference (one record)"
     );
-    let tls12 = from_probe(&OPENSSL_35_DEFAULT, probe(HelloProbeOutcome::ServerHello));
-    assert_eq!(tls12.label(), "no TLS 1.3 key share");
-    assert!(tls12.detail.as_deref().unwrap().contains("TLS 1.2"));
+    // A HelloRetryRequest without key_share (cookie only) names no group.
+    let cookie = from_probe(
+        &OPENSSL_35_DEFAULT,
+        probe(HelloProbeOutcome::HelloRetryRequest),
+    );
+    assert_eq!(cookie.label(), "no ephemeral group");
+    assert_eq!(cookie.via, None);
 
     let alert = from_probe(
         &OPENSSL_35_DEFAULT,
-        HelloProbeResult {
-            alert: Some("handshake_failure".to_string()),
-            ..probe(HelloProbeOutcome::Alert)
+        GroupPreferenceProbe {
+            hello: HelloProbeResult {
+                alert: Some("handshake_failure".to_string()),
+                ..hello(HelloProbeOutcome::Alert)
+            },
+            tls12_key_exchange: None,
         },
     );
     assert_eq!(alert.detail.as_deref(), Some("alert: handshake_failure"));
@@ -209,9 +262,12 @@ fn profile_mirrors_the_openssl_default_group_order() {
 fn negotiated(group: &str) -> GroupNegotiationResult {
     from_probe(
         &OPENSSL_35_DEFAULT,
-        HelloProbeResult {
-            selected_group: Some(group.to_string()),
-            ..probe(HelloProbeOutcome::ServerHello)
+        GroupPreferenceProbe {
+            hello: HelloProbeResult {
+                selected_group: Some(group.to_string()),
+                ..hello(HelloProbeOutcome::ServerHello)
+            },
+            tls12_key_exchange: None,
         },
     )
 }
@@ -297,5 +353,204 @@ fn completion_event_carries_profile_and_group() {
     assert!(
         output.contains("\"client_profile\":\"openssl-3.5-default\""),
         "{output}"
+    );
+}
+
+#[tokio::test]
+async fn tls12_ecdhe_server_reports_the_curve_from_the_server_key_exchange() {
+    let addr = tls12_server("ECDHE-RSA-AES128-GCM-SHA256", false);
+    let result = negotiate(&tester(addr, false), &OPENSSL_35_DEFAULT).await;
+
+    assert_eq!(result.outcome, HelloProbeOutcome::ServerHello, "{result:?}");
+    assert_eq!(
+        result.negotiated_group.as_deref(),
+        Some("secp256r1 (P-256)")
+    );
+    assert_eq!(result.via, Some(GroupSource::ServerKeyExchange));
+    assert_eq!(result.post_quantum, Some(false));
+    assert_eq!(
+        result.label(),
+        "secp256r1 (P-256) (TLS 1.2 ServerKeyExchange)"
+    );
+    assert_eq!(result.address, Some(addr.to_string()));
+    let json = serde_json::to_value(&result).unwrap();
+    assert_eq!(json["via"], "server_key_exchange");
+    assert!(json.get("addresses").is_none());
+}
+
+#[tokio::test]
+async fn tls12_dhe_server_reports_the_prime_size() {
+    let addr = tls12_server("DHE-RSA-AES128-GCM-SHA256", true);
+    let result = negotiate(&tester(addr, false), &OPENSSL_35_DEFAULT).await;
+
+    assert_eq!(
+        result.negotiated_group.as_deref(),
+        Some("DHE p=2048 bits"),
+        "{result:?}"
+    );
+    assert_eq!(result.post_quantum, Some(false));
+}
+
+#[tokio::test]
+async fn tls12_rsa_key_transport_has_no_ephemeral_group() {
+    let addr = tls12_server("AES128-GCM-SHA256", false);
+    let result = negotiate(&tester(addr, false), &OPENSSL_35_DEFAULT).await;
+
+    assert_eq!(result.negotiated_group, None, "{result:?}");
+    assert_eq!(result.label(), "no ephemeral group");
+    assert!(
+        result
+            .detail
+            .as_deref()
+            .unwrap()
+            .contains("RSA key transport")
+    );
+}
+
+fn tls12(flight: KeyExchangeFlight) -> GroupNegotiationResult {
+    from_probe(
+        &OPENSSL_35_DEFAULT,
+        GroupPreferenceProbe {
+            hello: hello(HelloProbeOutcome::ServerHello),
+            tls12_key_exchange: Some(flight),
+        },
+    )
+}
+
+#[test]
+fn tls12_key_exchange_parameters_are_named() {
+    let ske = |ecdhe, body: Vec<u8>| tls12(KeyExchangeFlight::KeyExchange { ecdhe, body });
+    assert_eq!(
+        ske(true, vec![3, 0x00, 0x1d, 1, 9])
+            .negotiated_group
+            .as_deref(),
+        Some("x25519")
+    );
+    assert_eq!(
+        ske(true, vec![3, 0xfe, 0x01]).negotiated_group.as_deref(),
+        Some("0xfe01")
+    );
+    assert_eq!(
+        ske(true, vec![1, 0, 0]).negotiated_group.as_deref(),
+        Some("explicit ECDHE curve parameters")
+    );
+    // An RFC 7919 ffdhe2048 prime: ones, the base-e prefix, ..., ones.
+    let mut ffdhe = vec![0xffu8; 8];
+    ffdhe.extend_from_slice(&[0xad, 0xf8, 0x54, 0x58, 0xa2, 0xbb, 0x4a, 0x9a]);
+    ffdhe.resize(248, 0x5a);
+    ffdhe.extend_from_slice(&[0xff; 8]);
+    let dh = |prime: &[u8]| {
+        let mut body = (prime.len() as u16).to_be_bytes().to_vec();
+        body.extend_from_slice(prime);
+        body.extend_from_slice(&[0, 1, 2]);
+        ske(false, body)
+    };
+    let named = dh(&ffdhe);
+    assert_eq!(named.negotiated_group.as_deref(), Some("ffdhe2048"));
+    assert_eq!(named.post_quantum, Some(false));
+    // A leading zero byte and a non-ffdhe prime of 1023 bits.
+    let mut odd = vec![0u8, 0x7f];
+    odd.extend_from_slice(&[0x11; 127]);
+    assert_eq!(
+        dh(&odd).negotiated_group.as_deref(),
+        Some("DHE p=1023 bits")
+    );
+
+    for truncated in [
+        ske(true, Vec::new()),
+        ske(false, vec![0, 9, 1]),
+        dh(&[0, 0]),
+    ] {
+        assert_eq!(truncated.negotiated_group, None);
+        assert!(truncated.detail.as_deref().unwrap().contains("truncated"));
+    }
+    let cut = tls12(KeyExchangeFlight::Undetermined);
+    assert!(cut.detail.as_deref().unwrap().contains("flight ended"));
+    assert_eq!(tls12(KeyExchangeFlight::Alert).detail, cut.detail);
+}
+
+fn at(address: &str, group: Option<&str>, post_quantum: Option<bool>) -> GroupNegotiationResult {
+    GroupNegotiationResult {
+        negotiated_group: group.map(str::to_string),
+        post_quantum,
+        address: Some(address.to_string()),
+        outcome: HelloProbeOutcome::ServerHello,
+        ..GroupNegotiationResult::default()
+    }
+}
+
+#[test]
+fn merge_is_conservative_per_address_and_order_independent() {
+    assert_eq!(GroupNegotiationResult::merge(&[]), None);
+    let pq = at("192.0.2.10:443", Some("X25519MLKEM768"), Some(true));
+    assert_eq!(
+        GroupNegotiationResult::merge(std::slice::from_ref(&pq)),
+        Some(pq.clone())
+    );
+
+    let classical = GroupNegotiationResult {
+        detail: Some("TLS 1.2: group read".to_string()),
+        ..at("192.0.2.9:443", Some("x25519"), Some(false))
+    };
+    let unknown = at("192.0.2.11:443", None, None);
+    let forward =
+        GroupNegotiationResult::merge(&[pq.clone(), classical.clone(), unknown.clone()]).unwrap();
+    let backward = GroupNegotiationResult::merge(&[
+        unknown.clone(),
+        pq.clone(),
+        classical.clone(),
+        pq.clone(),
+    ])
+    .unwrap();
+    assert_eq!(forward, backward);
+    assert_eq!(forward.negotiated_group.as_deref(), Some("x25519"));
+    assert_eq!(forward.post_quantum, Some(false));
+    assert_eq!(forward.address, None);
+    assert_eq!(forward.classical_addresses, vec!["192.0.2.9:443"]);
+    let order: Vec<&str> = forward
+        .addresses
+        .iter()
+        .map(GroupNegotiationResult::address_label)
+        .collect();
+    assert_eq!(order, ["192.0.2.9:443", "192.0.2.10:443", "192.0.2.11:443"]);
+    assert_eq!(forward.label(), "x25519 (1 of 3 addresses)");
+    assert_eq!(
+        forward.detail.as_deref(),
+        Some(
+            "3 addresses probed: 192.0.2.9:443 x25519; 192.0.2.10:443 X25519MLKEM768; 192.0.2.11:443 no ephemeral group. 192.0.2.9:443: TLS 1.2: group read"
+        )
+    );
+
+    // An already merged input is flattened; unknown beats post-quantum.
+    let nested = GroupNegotiationResult::merge(&[pq.clone(), unknown.clone()]).unwrap();
+    assert_eq!(nested.post_quantum, None);
+    assert!(nested.classical_addresses.is_empty());
+    let unresolved = GroupNegotiationResult {
+        address: None,
+        ..pq.clone()
+    };
+    let flattened = GroupNegotiationResult::merge(&[nested, unresolved]).unwrap();
+    assert_eq!(flattened.addresses.len(), 3);
+    assert_eq!(flattened.addresses[0].address_label(), "unresolved address");
+    let json = serde_json::to_value(&flattened).unwrap();
+    assert_eq!(json["addresses"].as_array().unwrap().len(), 3);
+}
+
+#[test]
+fn a_merged_negotiation_replaces_the_earlier_recommendation() {
+    let mut fleet = assessment(&["X25519MLKEM768"]);
+    fleet.apply_group_negotiation(at("192.0.2.1:443", Some("x25519"), Some(false)));
+    let merged = GroupNegotiationResult::merge(&[
+        at("192.0.2.1:443", Some("x25519"), Some(false)),
+        at("192.0.2.2:443", Some("X25519MLKEM768"), Some(true)),
+    ])
+    .unwrap();
+    fleet.apply_group_negotiation(merged);
+    assert_eq!(fleet.recommendations.len(), 1);
+    assert!(
+        fleet.recommendations[0]
+            .contains("negotiates x25519 (1 of 2 addresses) on 192.0.2.1:443 with"),
+        "{}",
+        fleet.recommendations[0]
     );
 }

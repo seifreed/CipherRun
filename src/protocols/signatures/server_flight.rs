@@ -1,6 +1,7 @@
 //! Reading the server's TLS 1.2 handshake flight up to the ServerKeyExchange
 //! so the signature scheme the server actually used can be compared with the
-//! single scheme a probe offered.
+//! single scheme a probe offered, and the (EC)DHE group it selected can be
+//! reported (RFC 8422 §5.4 ServerECDHParams, RFC 5246 §7.4.3 ServerDHParams).
 
 use crate::constants::TLS_RECORD_HEADER_SIZE;
 use tokio::io::{AsyncRead, AsyncReadExt};
@@ -26,8 +27,51 @@ pub(super) enum ServerFlight {
     Undetermined,
 }
 
+/// The ServerKeyExchange of a TLS 1.2 flight, or why there is none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyExchangeFlight {
+    /// ServerKeyExchange body after a ServerHello that selected an ECDHE
+    /// (`ecdhe`) or DHE suite.
+    KeyExchange { ecdhe: bool, body: Vec<u8> },
+    /// ServerHelloDone arrived without a ServerKeyExchange (RSA key transport).
+    NoKeyExchange,
+    /// The server refused the ClientHello with an alert.
+    Alert,
+    /// The flight ended, or could not be parsed, first.
+    Undetermined,
+}
+
+/// The ephemeral group a TLS 1.2 ServerKeyExchange carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tls12KeyExchangeGroup {
+    /// ECDHE named curve (ECCurveType named_curve = 3).
+    NamedCurve(u16),
+    /// ECDHE explicit prime or char2 curve parameters (deprecated).
+    ExplicitCurve,
+    /// Finite-field DHE: prime size in bits, and whether the prime is one of
+    /// the RFC 7919 ffdhe primes.
+    FiniteField { bits: usize, rfc7919: bool },
+}
+
 /// Read TLS records until the ServerKeyExchange signature scheme is known.
 pub(super) async fn read_server_flight<S>(stream: &mut S) -> ServerFlight
+where
+    S: AsyncRead + Unpin,
+{
+    match read_key_exchange(stream).await {
+        KeyExchangeFlight::KeyExchange { ecdhe, body } => ske_signature_scheme(&body, ecdhe)
+            .map_or(ServerFlight::Undetermined, ServerFlight::Signed),
+        KeyExchangeFlight::Alert => ServerFlight::Alert,
+        KeyExchangeFlight::NoKeyExchange | KeyExchangeFlight::Undetermined => {
+            ServerFlight::Undetermined
+        }
+    }
+}
+
+/// Read TLS records (starting at the ServerHello record) until the
+/// ServerKeyExchange is complete. Records split across reads and several
+/// handshake messages per record are handled; at most 128 KiB is read.
+pub(crate) async fn read_key_exchange<S>(stream: &mut S) -> KeyExchangeFlight
 where
     S: AsyncRead + Unpin,
 {
@@ -37,18 +81,18 @@ where
     while handshake.len() <= MAX_FLIGHT_BYTES {
         let mut header = [0u8; TLS_RECORD_HEADER_SIZE];
         if stream.read_exact(&mut header).await.is_err() {
-            return ServerFlight::Undetermined;
+            return KeyExchangeFlight::Undetermined;
         }
         let Some(total_len) = crate::protocols::tls_record::total_len(&header) else {
-            return ServerFlight::Undetermined;
+            return KeyExchangeFlight::Undetermined;
         };
         let mut body = vec![0u8; total_len - TLS_RECORD_HEADER_SIZE];
         if stream.read_exact(&mut body).await.is_err() {
-            return ServerFlight::Undetermined;
+            return KeyExchangeFlight::Undetermined;
         }
 
         match header[0] {
-            CONTENT_TYPE_ALERT if !seen_handshake_record => return ServerFlight::Alert,
+            CONTENT_TYPE_ALERT if !seen_handshake_record => return KeyExchangeFlight::Alert,
             CONTENT_TYPE_HANDSHAKE => {
                 seen_handshake_record = true;
                 handshake.extend_from_slice(&body);
@@ -56,16 +100,16 @@ where
                     return flight;
                 }
             }
-            _ => return ServerFlight::Undetermined,
+            _ => return KeyExchangeFlight::Undetermined,
         }
     }
 
-    ServerFlight::Undetermined
+    KeyExchangeFlight::Undetermined
 }
 
 /// Walk the complete handshake messages buffered so far. Returns `None` when
 /// more records are needed.
-fn scan_handshake_messages(handshake: &[u8]) -> Option<ServerFlight> {
+fn scan_handshake_messages(handshake: &[u8]) -> Option<KeyExchangeFlight> {
     let mut offset = 0;
     let mut ecdhe = None;
 
@@ -77,16 +121,20 @@ fn scan_handshake_messages(handshake: &[u8]) -> Option<ServerFlight> {
         match header[0] {
             HANDSHAKE_SERVER_HELLO => match server_hello_uses_ecdhe(body) {
                 Some(uses_ecdhe) => ecdhe = Some(uses_ecdhe),
-                None => return Some(ServerFlight::Undetermined),
+                None => return Some(KeyExchangeFlight::Undetermined),
             },
             HANDSHAKE_SERVER_KEY_EXCHANGE => {
-                return Some(
-                    ecdhe
-                        .and_then(|ecdhe| ske_signature_scheme(body, ecdhe))
-                        .map_or(ServerFlight::Undetermined, ServerFlight::Signed),
-                );
+                return Some(ecdhe.map_or(KeyExchangeFlight::Undetermined, |ecdhe| {
+                    KeyExchangeFlight::KeyExchange {
+                        ecdhe,
+                        body: body.to_vec(),
+                    }
+                }));
             }
-            HANDSHAKE_SERVER_HELLO_DONE => return Some(ServerFlight::Undetermined),
+            HANDSHAKE_SERVER_HELLO_DONE if ecdhe.is_some() => {
+                return Some(KeyExchangeFlight::NoKeyExchange);
+            }
+            HANDSHAKE_SERVER_HELLO_DONE => return Some(KeyExchangeFlight::Undetermined),
             _ => {}
         }
         offset += 4 + length;
@@ -119,6 +167,35 @@ fn ske_signature_scheme(body: &[u8], ecdhe: bool) -> Option<u16> {
     };
     let scheme = body.get(params_len..params_len + 2)?;
     Some(u16::from_be_bytes([scheme[0], scheme[1]]))
+}
+
+/// Leading bytes shared by every RFC 7919 ffdhe prime: 64 one bits, then
+/// the start of the base-e digits (RFC 3526 MODP primes use pi instead).
+const FFDHE_PREFIX: [u8; 16] = [
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xad, 0xf8, 0x54, 0x58, 0xa2, 0xbb, 0x4a, 0x9a,
+];
+const FFDHE_SIZES: [usize; 5] = [2048, 3072, 4096, 6144, 8192];
+
+/// The group in a ServerKeyExchange body; `None` when it is truncated.
+pub(crate) fn key_exchange_group(body: &[u8], ecdhe: bool) -> Option<Tls12KeyExchangeGroup> {
+    if ecdhe {
+        return match *body.first()? {
+            3 => Some(Tls12KeyExchangeGroup::NamedCurve(u16::from_be_bytes([
+                *body.get(1)?,
+                *body.get(2)?,
+            ]))),
+            _ => Some(Tls12KeyExchangeGroup::ExplicitCurve),
+        };
+    }
+    let len = usize::from(u16::from_be_bytes([*body.first()?, *body.get(1)?]));
+    let prime = body.get(2..2 + len)?;
+    let significant = prime.iter().position(|byte| *byte != 0)?;
+    let prime = &prime[significant..];
+    let bits = prime.len() * 8 - prime[0].leading_zeros() as usize;
+    let rfc7919 = prime.starts_with(&FFDHE_PREFIX)
+        && prime.ends_with(&[0xff; 8])
+        && FFDHE_SIZES.contains(&bits);
+    Some(Tls12KeyExchangeGroup::FiniteField { bits, rfc7919 })
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -255,6 +332,37 @@ pub(super) mod tests {
             read(record(0x17, &[0; 4])).await,
             ServerFlight::Undetermined
         );
+    }
+
+    #[tokio::test]
+    async fn key_exchange_reader_distinguishes_rsa_key_transport() {
+        let mut rsa = server_hello(0x009c);
+        rsa.extend_from_slice(&handshake_message(HANDSHAKE_SERVER_HELLO_DONE, &[]));
+        let rsa = record(CONTENT_TYPE_HANDSHAKE, &rsa);
+        assert_eq!(
+            read_key_exchange(&mut rsa.as_slice()).await,
+            KeyExchangeFlight::NoKeyExchange
+        );
+        let done_first = record(
+            CONTENT_TYPE_HANDSHAKE,
+            &handshake_message(HANDSHAKE_SERVER_HELLO_DONE, &[]),
+        );
+        assert_eq!(
+            read_key_exchange(&mut done_first.as_slice()).await,
+            KeyExchangeFlight::Undetermined
+        );
+        let flight = ecdhe_flight(0x0401);
+        let KeyExchangeFlight::KeyExchange { ecdhe, body } =
+            read_key_exchange(&mut flight.as_slice()).await
+        else {
+            panic!("ServerKeyExchange expected");
+        };
+        assert!(ecdhe);
+        assert_eq!(
+            key_exchange_group(&body, ecdhe),
+            Some(Tls12KeyExchangeGroup::NamedCurve(0x0017))
+        );
+        assert_eq!(key_exchange_group(&[0, 2, 0, 0], false), None);
     }
 
     #[tokio::test]

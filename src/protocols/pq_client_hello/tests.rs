@@ -382,7 +382,7 @@ async fn write_failure_is_reported_as_reset() {
     let (mut client, server) = tokio::io::duplex(16);
     drop(server);
 
-    let (reply, end) = exchange(&mut client, &[0u8; 64], Duration::from_millis(100)).await;
+    let (reply, end, _) = exchange(&mut client, &[0u8; 64], Duration::from_millis(100)).await;
 
     assert!(reply.is_empty());
     assert_eq!(end, ReadEnd::Reset);

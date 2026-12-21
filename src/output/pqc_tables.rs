@@ -620,6 +620,7 @@ pub(crate) mod tests {
                         post_quantum: Some(true),
                         hello_retry: false,
                         detail: None,
+                        ..Default::default()
                     }),
                     client_hello_tolerance: Some(PqClientHelloToleranceResult {
                         verdict: ClientHelloToleranceVerdict::Tolerant,
@@ -953,6 +954,7 @@ pub(crate) mod tests {
             post_quantum: None,
             hello_retry: true,
             detail: Some("read timed out".to_string()),
+            ..Default::default()
         };
         assert_eq!(
             negotiation_summary(&negotiation),

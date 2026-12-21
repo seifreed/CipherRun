@@ -1,6 +1,6 @@
 // Signature Algorithm Enumeration
 
-mod server_flight;
+pub(crate) mod server_flight;
 
 use crate::Result;
 use crate::utils::network::Target;
