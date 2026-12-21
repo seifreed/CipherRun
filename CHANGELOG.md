@@ -13,11 +13,14 @@ All notable changes to CipherRun are documented here. The format follows
 - Update container builder and runtime bases to Rust 1.100 and Debian 13.
 - Serialize date/time values from Python SDK model `to_json()` methods safely.
 - Replace the unmaintained `serde_yaml` parser with safe-Rust `serde-saphyr`.
-- Replace the unmaintained `serde_yaml` parser with safe-Rust `serde-saphyr`.
 - Change `Rule.custom_params` from `serde_yaml::Value` to `serde_json::Value`.
 - Upgrade Python SDK packaging to version 0.5.0 and remediate its Dependabot alerts.
 - Continue W3C trace context from HTTP requests into persisted scan jobs.
 - Return generic database and queue health states instead of exposing backend error details.
+
+### Fixed
+
+- Resolve the API client address from the rightmost `X-Forwarded-For` entry that is not a trusted proxy, so a client behind a trusted proxy can no longer set the address recorded in request logs and metrics.
 
 ## [0.4.0] - 2026-08-25
 
