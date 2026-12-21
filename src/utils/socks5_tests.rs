@@ -427,7 +427,9 @@ async fn unreachable_and_silent_proxies_fail_within_the_timeout() {
         "{error}"
     );
 
-    let error = connect_proxy(&[], 1).await.unwrap_err();
+    let error = connect_proxy(&[], 1, Duration::from_secs(1))
+        .await
+        .unwrap_err();
     assert!(error.to_string().contains("No IP addresses"), "{error}");
 
     let silent = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -473,6 +475,35 @@ async fn a_refused_destination_is_a_connection_refusal() {
     .unwrap_err();
     assert!(
         error.to_string().contains("connection refused (reply 5)"),
+        "{error}"
+    );
+}
+
+/// A proxy address that never answers (blackholed route) must not consume
+/// the whole budget: the next address of the proxy is tried, like the HTTP
+/// CONNECT path does.
+#[tokio::test]
+async fn an_unreachable_proxy_address_falls_back_to_the_next_one() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let accept = tokio::spawn(async move { listener.accept().await.is_ok() });
+    // 192.0.2.0/24 (TEST-NET-1) is never routed.
+    let blackholed: IpAddr = "192.0.2.1".parse().unwrap();
+    let loopback: IpAddr = "127.0.0.1".parse().unwrap();
+    let started = std::time::Instant::now();
+    let stream = connect_proxy(&[blackholed, loopback], port, Duration::from_millis(300))
+        .await
+        .expect("the reachable proxy address must be used");
+    drop(stream);
+    assert!(accept.await.unwrap());
+    assert!(started.elapsed() < Duration::from_secs(5));
+
+    let error = connect_proxy(&[blackholed], port, Duration::from_millis(100))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, TlsError::Timeout { .. })
+            || error.to_string().contains("Failed to connect"),
         "{error}"
     );
 }

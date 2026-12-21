@@ -115,24 +115,31 @@ impl Socks5Proxy {
     }
 }
 
-/// Open a TCP connection to `destination` through `proxy`. The whole exchange
-/// (proxy connect + SOCKS handshake) is bounded by `connect_timeout`.
+/// Open a TCP connection to `destination` through `proxy`. Resolving the
+/// proxy, each connect attempt to one of its addresses and the SOCKS
+/// handshake are each bounded by `connect_timeout`, so an unreachable proxy
+/// address (e.g. a blackholed IPv6 route) falls back to the next one, as the
+/// HTTP CONNECT path does.
 pub async fn connect(
     proxy: &Socks5Proxy,
     destination: Socks5Destination<'_>,
     connect_timeout: Duration,
 ) -> Result<TcpStream> {
     let started = std::time::Instant::now();
-    let outcome = tokio::time::timeout(connect_timeout, async {
-        let ips = resolve_hostname_unsafe(&proxy.host).await?;
-        let mut stream = connect_proxy(&ips, proxy.port).await?;
-        handshake(&mut stream, proxy, destination).await?;
-        Ok(stream)
-    })
-    .await
-    .unwrap_or(Err(TlsError::Timeout {
+    let timed_out = |_| TlsError::Timeout {
         duration: Some(connect_timeout),
-    }));
+    };
+    let outcome = async {
+        let ips = tokio::time::timeout(connect_timeout, resolve_hostname_unsafe(&proxy.host))
+            .await
+            .map_err(timed_out)??;
+        let mut stream = connect_proxy(&ips, proxy.port, connect_timeout).await?;
+        tokio::time::timeout(connect_timeout, handshake(&mut stream, proxy, destination))
+            .await
+            .map_err(timed_out)??;
+        Ok(stream)
+    }
+    .await;
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     match &outcome {
         Ok(_) => log_connected(duration_ms, proxy),
@@ -147,13 +154,23 @@ fn log_connected(duration_ms: u64, proxy: &Socks5Proxy) { tracing::debug!(event_
 #[rustfmt::skip]
 fn log_failed(duration_ms: u64, error: &TlsError) { tracing::debug!(event_name = CONNECTED_EVENT, outcome = "failure", duration_ms, error_code = error.observability_code(), "SOCKS5 tunnel failed"); }
 
-async fn connect_proxy(ips: &[IpAddr], port: u16) -> Result<TcpStream> {
+async fn connect_proxy(ips: &[IpAddr], port: u16, attempt_timeout: Duration) -> Result<TcpStream> {
     let mut last_error = TlsError::Other("No IP addresses found for SOCKS5 proxy".to_string());
     for ip in ips {
-        match TcpStream::connect(SocketAddr::new(*ip, port)).await {
-            Ok(stream) => return Ok(stream),
-            Err(error) => {
+        match tokio::time::timeout(
+            attempt_timeout,
+            TcpStream::connect(SocketAddr::new(*ip, port)),
+        )
+        .await
+        {
+            Ok(Ok(stream)) => return Ok(stream),
+            Ok(Err(error)) => {
                 last_error = TlsError::Other(format!("Failed to connect to SOCKS5 proxy: {error}"))
+            }
+            Err(_) => {
+                last_error = TlsError::Timeout {
+                    duration: Some(attempt_timeout),
+                }
             }
         }
     }
