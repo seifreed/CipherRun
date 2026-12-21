@@ -919,7 +919,7 @@ Sending MTAs with other TLS libraries, older OpenSSL builds without ML-KEM or
 their own group settings offer other groups and can negotiate differently. Mail
 transport checks only run with `--mx`; a plain domain scan never connects to
 port 25. The aggregated `--mx` result keeps the groups and PQC readiness of
-the weakest MX host; JSON and XML exports render them, CSV and HTML do not.
+the weakest MX host; the JSON, XML, CSV and HTML exports all render them.
 
 Every `--mx` scan also checks mail transport security for the domain, in a
 "Mail Transport Security (MTA-STS / DANE)" section and a `mail_security`

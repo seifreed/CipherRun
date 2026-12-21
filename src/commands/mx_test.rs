@@ -834,6 +834,30 @@ mod tests {
     }
 
     #[test]
+    fn aggregate_csv_and_html_exports_carry_groups_and_pqc_readiness() {
+        let directory = tempfile::tempdir().expect("temporary directory should be created");
+        let path = |name: &str| directory.path().join(name);
+        let mut args = Args::default();
+        args.output.csv = Some(path("mx.csv"));
+        args.output.html = Some(path("mx.html"));
+        let command = MxTestCommand::new(args);
+        let results = crate::output::pqc_tables::tests::full_pqc_results();
+        let report = ScanExecutionReport::new(results, None, None, None);
+        assert!(
+            command
+                .export_aggregated_artifacts(&report)
+                .unwrap()
+                .exported()
+        );
+        let read = |name: &str| std::fs::read_to_string(path(name)).unwrap();
+        let (csv, html) = (read("mx.csv"), read("mx.html"));
+        for title in ["Key Exchange Groups", "Post-Quantum Readiness"] {
+            assert!(html.contains(title), "html {title}");
+            assert!(csv.contains(&title.to_uppercase()), "csv {title}");
+        }
+    }
+
+    #[test]
     fn aggregate_exports_carry_escaped_mail_security() {
         use crate::output::mail_security_tables::tests::{HOSTILE, mail_results};
         let directory = tempfile::tempdir().expect("temporary directory should be created");
