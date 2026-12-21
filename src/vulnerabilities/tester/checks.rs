@@ -239,6 +239,7 @@ impl VulnerabilityScanner {
         use crate::protocols::renegotiation::RenegotiationTester;
 
         let tester = RenegotiationTester::new(&self.target)
+            .with_sni(self.sni_hostname.clone())
             .with_starttls(
                 self.starttls,
                 self.starttls_hostname.clone(),
@@ -547,6 +548,7 @@ impl VulnerabilityScanner {
         use crate::vulnerabilities::padding_oracle_2016::PaddingOracle2016Tester;
 
         let tester = PaddingOracle2016Tester::new(&self.target)
+            .with_sni(self.sni_hostname.clone())
             .with_starttls(
                 self.starttls,
                 self.starttls_hostname.clone(),

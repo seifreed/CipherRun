@@ -111,6 +111,8 @@ pub struct PaddingOracle2016Tester<'a> {
     starttls: Option<crate::starttls::StarttlsProtocol>,
     starttls_server_mode: bool,
     starttls_hostname: Option<String>,
+    /// SNI override (`--sni-name`); `None` derives it from the target hostname.
+    sni_hostname: Option<String>,
     test_all_ips: bool,
 }
 
@@ -123,6 +125,7 @@ impl<'a> PaddingOracle2016Tester<'a> {
             starttls: None,
             starttls_server_mode: false,
             starttls_hostname: None,
+            sni_hostname: None,
             test_all_ips: false,
         }
     }
@@ -137,6 +140,12 @@ impl<'a> PaddingOracle2016Tester<'a> {
         self.starttls = protocol;
         self.starttls_hostname = hostname;
         self.starttls_server_mode = server_mode;
+        self
+    }
+
+    /// Send `sni` (from `--sni-name`) instead of the target hostname as SNI.
+    pub fn with_sni(mut self, sni: Option<String>) -> Self {
+        self.sni_hostname = sni;
         self
     }
 
@@ -216,8 +225,10 @@ impl<'a> PaddingOracle2016Tester<'a> {
         let std_stream =
             crate::utils::network::into_blocking_std_stream(stream, self.connect_timeout)?;
 
-        let (hostname, use_sni) =
-            crate::utils::network::openssl_hostname_and_sni(&self.target.hostname, None);
+        let (hostname, use_sni) = crate::utils::network::openssl_hostname_and_sni(
+            &self.target.hostname,
+            self.sni_hostname.as_deref(),
+        );
         let result = crate::utils::task::spawn_blocking_with_current_span(
             move || -> Result<CbcSupportStatus> {
                 let mut builder = SslConnector::builder(SslMethod::tls())?;

@@ -6,15 +6,24 @@ use crate::constants::{
 };
 use crate::protocols::handshake::{BROAD_PROBE_CIPHERS, RAW_PROBE_COMPATIBILITY_EXTENSIONS};
 
-pub(super) fn with_renegotiation_info() -> Vec<u8> {
-    build(true)
+/// Longest SNI host_name accepted: DNS names are at most 253 bytes, and the
+/// bound keeps the fixed template's length fields in range.
+const MAX_SNI_LEN: usize = 255;
+
+pub(super) fn with_renegotiation_info(sni: Option<&str>) -> crate::Result<Vec<u8>> {
+    build(true, sni)
 }
 
-pub(super) fn without_renegotiation_info() -> Vec<u8> {
-    build(false)
+pub(super) fn without_renegotiation_info(sni: Option<&str>) -> crate::Result<Vec<u8>> {
+    build(false, sni)
 }
 
-fn build(include_renegotiation_info: bool) -> Vec<u8> {
+fn build(include_renegotiation_info: bool, sni: Option<&str>) -> crate::Result<Vec<u8>> {
+    if sni.is_some_and(|host| host.len() > MAX_SNI_LEN) {
+        return Err(crate::TlsError::InvalidInput {
+            message: format!("SNI hostname exceeds {MAX_SNI_LEN} bytes"),
+        });
+    }
     let mut hello = Vec::new();
 
     hello.push(CONTENT_TYPE_HANDSHAKE);
@@ -50,6 +59,16 @@ fn build(include_renegotiation_info: bool) -> Vec<u8> {
 
     let ext_pos = hello.len();
     hello.extend_from_slice(&[0x00, 0x00]);
+    if let Some(host) = sni {
+        // server_name: type 0, server_name_list(host_name(0), host).
+        let host_len = host.len() as u16;
+        hello.extend_from_slice(&[0x00, 0x00]);
+        hello.extend_from_slice(&(host_len + 5).to_be_bytes());
+        hello.extend_from_slice(&(host_len + 3).to_be_bytes());
+        hello.push(0x00);
+        hello.extend_from_slice(&host_len.to_be_bytes());
+        hello.extend_from_slice(host.as_bytes());
+    }
     hello.extend_from_slice(RAW_PROBE_COMPATIBILITY_EXTENSIONS);
     if include_renegotiation_info {
         hello.extend_from_slice(&EXTENSION_RENEGOTIATION_INFO.to_be_bytes());
@@ -70,7 +89,7 @@ fn build(include_renegotiation_info: bool) -> Vec<u8> {
     let rec_len = hello.len() - len_pos - 2;
     hello[len_pos..len_pos + 2].copy_from_slice(&(rec_len as u16).to_be_bytes());
 
-    hello
+    Ok(hello)
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -80,7 +99,7 @@ mod tests {
 
     #[test]
     fn record_length_matches_payload() {
-        let hello = with_renegotiation_info();
+        let hello = with_renegotiation_info(None).unwrap();
         let rec_len = bytes::read_u16_at(&hello, 3, "ClientHello record length").unwrap() as usize;
         let hs_len = bytes::read_u24_at(&hello, 6, "ClientHello handshake length").unwrap();
 
@@ -102,7 +121,10 @@ mod tests {
 
     #[test]
     fn probes_reach_ecdsa_and_ecdhe_only_servers() {
-        for hello in [with_renegotiation_info(), without_renegotiation_info()] {
+        for hello in [
+            with_renegotiation_info(None).unwrap(),
+            without_renegotiation_info(None).unwrap(),
+        ] {
             let ciphers = crate::vulnerabilities::test_support::offered_cipher_suites(&hello);
             assert!(ciphers.contains(&0xc02b), "ECDHE-ECDSA suite missing");
             let extensions = crate::vulnerabilities::test_support::offered_extension_types(&hello);
@@ -114,10 +136,34 @@ mod tests {
 
     #[test]
     fn renegotiation_info_extension_is_optional() {
-        let with_ext = with_renegotiation_info();
-        let without_ext = without_renegotiation_info();
+        let with_ext = with_renegotiation_info(None).unwrap();
+        let without_ext = without_renegotiation_info(None).unwrap();
 
         assert!(with_ext.windows(2).any(|w| w == [0xff, 0x01]));
         assert!(!without_ext.windows(2).any(|w| w == [0xff, 0x01]));
+    }
+
+    #[test]
+    fn probes_carry_the_requested_sni_and_reject_oversized_names() {
+        use crate::vulnerabilities::test_support::client_hello_sni;
+
+        for hello in [
+            with_renegotiation_info(Some("vhost.example.test")).unwrap(),
+            without_renegotiation_info(Some("vhost.example.test")).unwrap(),
+        ] {
+            assert_eq!(
+                client_hello_sni(&hello).as_deref(),
+                Some("vhost.example.test")
+            );
+            let rec_len = bytes::read_u16_at(&hello, 3, "record length").unwrap() as usize;
+            assert_eq!(rec_len, hello.len() - 5);
+        }
+        assert_eq!(
+            client_hello_sni(&with_renegotiation_info(None).unwrap()),
+            None
+        );
+
+        let oversized = "a".repeat(MAX_SNI_LEN + 1);
+        assert!(with_renegotiation_info(Some(&oversized)).is_err());
     }
 }

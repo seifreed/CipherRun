@@ -1064,3 +1064,28 @@ async fn lucky13_check_forwards_sni_override() {
         "unprobed Lucky13 must be inconclusive"
     );
 }
+
+#[tokio::test]
+async fn renegotiation_and_padding_oracle_checks_forward_sni_override() {
+    let (scanner, captured) = sni_override_scanner().await;
+    let renegotiation = scanner
+        .test_renegotiation()
+        .await
+        .expect("renegotiation should complete");
+    assert_sni_override_sent(captured).await;
+    assert!(
+        renegotiation.inconclusive,
+        "unprobed renegotiation must be inconclusive"
+    );
+
+    let (scanner, captured) = sni_override_scanner().await;
+    let padding_oracle = scanner
+        .test_padding_oracle_2016()
+        .await
+        .expect("padding oracle should complete");
+    assert_sni_override_sent(captured).await;
+    assert!(
+        padding_oracle.inconclusive,
+        "unprobed padding oracle must be inconclusive"
+    );
+}
