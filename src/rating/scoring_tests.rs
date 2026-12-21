@@ -711,7 +711,8 @@ fn graded(
                 supported_ciphers: Vec::new(),
                 server_ordered: false,
                 server_preference: Vec::new(),
-                preferred_cipher: None,
+                // The first suite listed for a protocol is the server's choice.
+                preferred_cipher: Some(cipher.clone()),
                 counts: CipherCounts {
                     total: 1,
                     high_strength: 1,
@@ -767,15 +768,31 @@ fn ssl_labs_legacy_cipher_and_tls12_caps() {
             .any(|w| w.contains("RC4 supported"))
     );
 
-    // 3DES with TLS 1.1+ caps at C.
-    let sweet32 = graded(
+    // 3DES accepted only as a last resort on TLS 1.2 (google.com) is not
+    // negotiated by modern clients, so SSL Labs does not cap it.
+    let tdes_last_resort = graded(
         &[Protocol::TLS12, Protocol::TLS13],
         &[
             (Protocol::TLS12, aes.clone()),
             (Protocol::TLS12, tdes.clone()),
         ],
     );
+    assert!(tdes_last_resort.grade > Grade::C, "{tdes_last_resort:?}");
+    assert!(tdes_last_resort.warnings.is_empty(), "{tdes_last_resort:?}");
+
+    // 3DES preferred by the server on TLS 1.1+ caps at C.
+    let sweet32 = graded(
+        &[Protocol::TLS12, Protocol::TLS13],
+        &[
+            (Protocol::TLS12, tdes.clone()),
+            (Protocol::TLS12, aes.clone()),
+        ],
+    );
     assert_eq!(sweet32.grade, Grade::C);
+
+    // A 3DES-only TLS 1.2 server caps at C even without a known preference.
+    let tdes_only = graded(&[Protocol::TLS12], &[(Protocol::TLS12, tdes.clone())]);
+    assert_eq!(tdes_only.grade, Grade::C);
 
     // No TLS 1.2 (TLS 1.0 only) caps at C.
     let tls10 = graded(&[Protocol::TLS10], &[(Protocol::TLS10, aes)]);

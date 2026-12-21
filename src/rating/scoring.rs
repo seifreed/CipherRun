@@ -200,8 +200,8 @@ impl RatingCalculator {
 
     /// SSL Labs caps for missing TLS 1.2 and legacy ciphers (rating guide
     /// 2009i-2009n): no TLS 1.2 (nor 1.3) caps at C, RC4 at B, RC4 or a 64-bit
-    /// block cipher (3DES, DES, IDEA, RC2) with TLS 1.1+ at C, and RC4-only
-    /// servers fail.
+    /// block cipher (3DES, DES, IDEA, RC2) negotiated with TLS 1.1+ at C, and
+    /// RC4-only servers fail.
     fn legacy_cipher_caps(
         protocols: &[ProtocolTestResult],
         ciphers: &HashMap<Protocol, ProtocolCipherSummary>,
@@ -232,10 +232,28 @@ impl RatingCalculator {
         } else if suites().any(|(_, cipher)| cipher.is_rc4()) {
             caps.push((Grade::B, "RC4 supported - grade capped at B"));
         }
-        if suites().any(|(protocol, cipher)| modern(protocol) && cipher.uses_64_bit_block()) {
+        // SSL Labs only caps when a modern client would actually negotiate the
+        // 64-bit block cipher: it is the server's preferred suite, or the only
+        // kind offered, on TLS 1.1+. Merely accepting 3DES as a last resort
+        // (google.com) does not cap the grade.
+        let negotiates_64_bit = |summary: &ProtocolCipherSummary| {
+            summary
+                .preferred_cipher
+                .as_ref()
+                .is_some_and(|cipher| cipher.uses_64_bit_block())
+                || (!summary.supported_ciphers.is_empty()
+                    && summary
+                        .supported_ciphers
+                        .iter()
+                        .all(|cipher| cipher.uses_64_bit_block()))
+        };
+        if ciphers
+            .iter()
+            .any(|(protocol, summary)| modern(protocol) && negotiates_64_bit(summary))
+        {
             caps.push((
                 Grade::C,
-                "64-bit block cipher (3DES) used with TLS 1.1 or newer - grade capped at C",
+                "64-bit block cipher (3DES) negotiated with TLS 1.1 or newer - grade capped at C",
             ));
         }
         caps
