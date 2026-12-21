@@ -82,8 +82,12 @@ impl LdapNegotiator {
             });
         }
 
-        let (seq_len, seq_len_bytes) = Self::read_ber_length(bytes, 1, "LDAP sequence length")?
-            .expect("the minimum-length check guarantees a sequence length byte");
+        // A long-form length whose bytes have not all arrived yet is incomplete.
+        let Some((seq_len, seq_len_bytes)) =
+            Self::read_ber_length(bytes, 1, "LDAP sequence length")?
+        else {
+            return Ok(None);
+        };
         let content_start = 1 + seq_len_bytes;
         let seq_end = content_start.checked_add(seq_len).ok_or_else(|| {
             crate::error::TlsError::ParseError {
@@ -477,6 +481,9 @@ mod tests {
     #[test]
     fn test_ldap_parser_returns_incomplete_for_truncated_ber_boundaries() {
         let cases: &[&[u8]] = &[
+            // Long-form sequence length split across reads (server-controlled).
+            &[0x30, 0x82],
+            &[0x30, 0x82, 0x00],
             &[0x30, 0x01, 0x02],
             &[0x30, 0x02, 0x02, 0x01],
             &[0x30, 0x04, 0x02, 0x01, 0x01, 0x78],
