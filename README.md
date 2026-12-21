@@ -169,14 +169,22 @@ groups, and reports the group in the ServerHello key_share, or the group a
 HelloRetryRequest asks for (shown as "after HelloRetryRequest"). The profile is
 `openssl-3.5-default`. Only the groups and key shares follow OpenSSL; the cipher
 suites and other extensions are CipherRun's. A TLS 1.2 ServerHello carries no
-key_share, so the group is reported unknown (it is in the ServerKeyExchange,
-which the probe does not read). When the server accepts a post-quantum group
+key_share, so the probe reads on through the Certificate to the
+ServerKeyExchange and reports the ECDHE named curve (RFC 8422), `ffdheN` for an
+RFC 7919 prime or `DHE p=N bits` for any other prime, marked "TLS 1.2
+ServerKeyExchange" (`via: server_key_exchange`, `post_quantum: false`: TLS 1.2
+has no post-quantum key exchange); RSA key transport is shown as "no ephemeral
+group". When the server accepts a post-quantum group
 but picks a classical one for this client, a recommendation says its group
 preference overrides the client's; the score does not change. The probe honours
 `--sni-name`, STARTTLS, `--proxy` and the connect/socket timeouts, and stops
-at the ServerHello. Each per-address scan probes its own address; the
-aggregated multi-IP result shows the negotiation of the address with the
-weakest PQC assessment.
+at the ServerHello (TLS 1.3) or the ServerKeyExchange (TLS 1.2). Each
+per-address scan probes its own address; the aggregated multi-IP result keeps
+every address's group in `addresses` (sorted by address, one terminal line
+each) and is conservative overall: it shows the group of an address that
+negotiates a classical group if any does (listed in `classical_addresses` and
+in the recommendation), else of one whose group is unknown, labelled with how
+many addresses share it, e.g. `x25519 (1 of 2 addresses)`.
 
 The same section also reports the DNSSEC posture of the scanned hostname's zone
 (`pqc_readiness.dnssec` in JSON). CipherRun walks up from the hostname with SOA
@@ -768,18 +776,10 @@ fields and the HNDL exposure describe the worst address (`high` beats
 JSON (and an `Addresses probed` block in the terminal when there is more than
 one) gives each address's banner, software, kex list, PQ hybrids, preferred
 kex and exposure, or its error. `addresses_differ` is `true` when answering
-addresses disagree on SSH version, software version, kex or host-key lists
-(banner comments, which often name the node, are ignored), and
-`failed_addresses` counts addresses that could not be probed: if any failed,
-the run exits 1 even when every answering address is `mitigated`, since the
-others are unknown. Like the TLS scan, an address family none of whose
-addresses can be reached while the other family answers (typically IPv6 from
-an IPv4-only host: no route, timeout) is skipped, except that a refused
-connection counts as reached, so an SSH service missing on one family is
-still a failure. A skipped family's addresses are listed with
-`family_unreachable: true`, are not counted in `failed_addresses`, a note
-names the family, and a `pqc.ssh_kex_probe.address_family_unreachable`
-warning is logged. The probe fails only when no address answers.
+addresses disagree on banner, kex or host-key lists, and `failed_addresses`
+counts addresses that could not be probed: if any failed, the run exits 1
+even when every answering address is `mitigated`, since the others are
+unknown. The probe fails only when no address answers.
 
 `--proxy` can be an HTTP CONNECT proxy (`host:port`, `http://...`) or, for
 this probe only, a SOCKS5 proxy (RFC 1928, no authentication or RFC 1929
@@ -895,7 +895,10 @@ whether TLS 1.3 is accepted, and the group the server negotiates with a
 sending MTA. The `--json` MX report always carries the same data as
 `pqc_summary` (`status`, `hybrid_kex`, `pq_groups`, `negotiated_group`,
 `negotiated_pq`, `client_profile`, `tls13`, `tls_versions`, `pqc_level`,
-`pqc_score`); unknowns are `null`. A host that
+`pqc_score`, and `negotiated_classical_addresses` when an MX host has several
+addresses and some negotiate a classical group); unknowns are `null`. An MX
+host with several addresses is negotiated per address and reported
+conservatively, as for multi-IP scans. A host that
 refuses or times out the TCP connection is reported `unreachable`, and when no
 MX host completes a handshake the table says so, because outbound port 25 is
 blocked on many ISP and cloud networks: such a run says nothing about the
@@ -912,9 +915,7 @@ the weakest MX host; JSON and XML exports render them, CSV and HTML do not.
 
 Every `--mx` scan also checks mail transport security for the domain, in a
 "Mail Transport Security (MTA-STS / DANE)" section and a `mail_security`
-object in the `--json` MX report; the `--csv` and `--html` MX reports add a
-summary table (MTA-STS, policy, TLS-RPT, MX DNSSEC), the MTA-STS MX coverage
-table and a per-MX DANE table, and `--xml` a `<mail_security>` section:
+object in the `--json` MX report:
 
 - **MTA-STS** (RFC 8461): the `_mta-sts.<domain>` TXT record (`v=STSv1`, a
   valid `id`; several records = no policy), then
@@ -937,25 +938,15 @@ table and a per-MX DANE table, and `--xml` a `<mail_security>` section:
   DNSSEC (through a validating resolver over the same `--resolvers`), the
   DNSSEC status of the MX host's address records, and whether a record
   matches the certificate chain the MX host presented over STARTTLS: DANE-EE
-  (3) against the leaf (names and dates ignored, RFC 7672 §3.1.1), DANE-TA
-  (2) against a certificate the server sent after the leaf (RFC 7672 requires
-  the trust anchor in the chain); for DANE-TA the chain from the leaf up to
-  that anchor must also verify (each certificate signed by the next, issuers
-  CA:TRUE with keyCertSign when keyUsage is present, RFC 7671 §5.2) and the
-  leaf must name the MX host (SAN dNSName, CN only without SANs, one-label
-  `*.` wildcards; RFC 7672 §3.2.2). A record that does not match says why in
-  `failure`: `no_match`, `chain_not_verified` or `name_mismatch`. Selector
+  (3) against the leaf, DANE-TA (2) against a certificate the server sent
+  after the leaf (RFC 7672 requires the trust anchor in the chain), selector
   0/1 (full certificate/SPKI), matching 0/1/2 (exact/SHA-256/SHA-512).
-  PKIX-TA/PKIX-EE (0/1) records are listed as unusable for SMTP. The domain's
-  MX RRset is validated too (`mx_dnssec`): DANE only applies when the MX
-  lookup is DNSSEC-secure (RFC 7672 §2.2.1). `status` is `not_published`,
-  `valid`, `mismatch`, `no_usable_records`, `insecure` (TLSA not signed: DANE
-  does not apply), `bogus`, `indeterminate`, `certificate_unavailable`,
-  `dns_error`, or, when the TLSA verdict assumed DANE applied but the MX
-  RRset is not secure, `mx_insecure` (DANE does not apply), `mx_bogus` or
-  `mx_indeterminate`. A resolver that strips DNSSEC (the root zone does not
-  validate either) gives `indeterminate`, not `insecure`; try
-  `--resolvers 1.1.1.1`.
+  PKIX-TA/PKIX-EE (0/1) records are listed as unusable for SMTP. `status` is
+  `not_published`, `valid`, `mismatch`, `no_usable_records`, `insecure`
+  (TLSA not signed: DANE does not apply), `bogus`, `indeterminate`,
+  `certificate_unavailable` or `dns_error`. A resolver that strips DNSSEC
+  (the root zone does not validate either) gives `indeterminate`, not
+  `insecure`; try `--resolvers 1.1.1.1`.
 
 DANE matching and the MTA-STS certificate check use the certificate chain the
 MX scan retrieved, so they need the certificate phase (the default scan,
@@ -966,10 +957,11 @@ TLS-RPT without DANE; posteo.de publishes MTA-STS and DANE-EE 3 1 1 records
 that are DNSSEC-secure through `--resolvers 1.1.1.1` and match each MX
 certificate.
 
-Limits: a DANE-TA anchor must be among the certificates the server sent (a
-2 1 0 record naming a key the server omits is not matched), and the
-certificate used is the one the scan retrieved from one address of each MX
-host. The policy is
+Limits: DANE-TA matching checks that the trust anchor is in the presented
+chain; it does not re-verify the chain signatures up to it or the leaf name
+(the separate certificate validation does that against the public roots).
+The MX RRset's own DNSSEC status is not checked, and the certificate used is
+the one the scan retrieved from one address of each MX host. The policy is
 fetched once per run and is not cached between runs.
 
 A STARTTLS mode only selects the transport: the default baseline (ciphers,
