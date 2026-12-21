@@ -439,6 +439,27 @@ impl Scanner {
             rating.warnings.push(warning.to_string());
         }
 
+        // If cipher enumeration was requested and a TLS protocol is
+        // supported but no cipher suite could be enumerated (e.g. every probe
+        // timed out under rate limiting), the cipher posture is unknown. Rating
+        // it would credit a perfect cipher score to missing data.
+        let tls_supported = results.protocols.iter().any(|protocol| {
+            protocol.supported && protocol.protocol != crate::protocols::Protocol::QUIC
+        });
+        // Definitive verdicts (F, T, M, Unverified certificate) are kept.
+        if results.ciphers.is_empty()
+            && tls_supported
+            && self.request.should_run_cipher_phase()
+            && rating.grade > Grade::F
+        {
+            rating.grade = Grade::Unverified;
+            rating.score = 0;
+            rating.warnings.push(
+                "No cipher suites could be enumerated for the supported protocols - rating not assessed"
+                    .to_string(),
+            );
+        }
+
         rating
     }
 
@@ -1364,6 +1385,99 @@ mod tests {
         );
     }
 
+    fn strong_tls12_ciphers()
+    -> std::collections::HashMap<Protocol, crate::ciphers::tester::ProtocolCipherSummary> {
+        std::collections::HashMap::from([(
+            Protocol::TLS12,
+            crate::ciphers::tester::ProtocolCipherSummary {
+                protocol: Protocol::TLS12,
+                supported_ciphers: Vec::new(),
+                server_ordered: true,
+                server_preference: Vec::new(),
+                preferred_cipher: None,
+                counts: crate::ciphers::tester::CipherCounts {
+                    total: 2,
+                    high_strength: 2,
+                    forward_secrecy: 2,
+                    aead: 2,
+                    ..Default::default()
+                },
+                avg_handshake_time_ms: None,
+            },
+        )])
+    }
+
+    #[test]
+    fn missing_cipher_enumeration_leaves_the_rating_unverified() {
+        // `-e`: cipher enumeration without the certificate phase, so only the
+        // cipher rule can make the rating Unverified.
+        let scanner = Scanner::new(ScanRequest {
+            target: Some("example.com:443".to_string()),
+            scan: crate::application::scan_request::ScanRequestScan {
+                ciphers: crate::application::scan_request::ScanRequestCiphers {
+                    each_cipher: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .expect("scanner should build");
+        assert!(scanner.request.should_run_cipher_phase());
+        assert!(!scanner.request.should_run_certificate_phase());
+        let protocol = |protocol| ProtocolTestResult {
+            protocol,
+            supported: true,
+            inconclusive: false,
+            preferred: false,
+            ciphers_count: 0,
+            handshake_time_ms: None,
+            heartbeat_enabled: None,
+            session_resumption_caching: None,
+            session_resumption_tickets: None,
+            secure_renegotiation: None,
+        };
+        let mut results = ScanResults {
+            protocols: vec![protocol(Protocol::TLS12), protocol(Protocol::TLS13)],
+            ..Default::default()
+        };
+
+        // Supported protocols but no enumerated cipher: posture unknown.
+        let rating = scanner.calculate_rating(&results);
+        assert_eq!(rating.grade, Grade::Unverified);
+        assert_eq!(rating.score, 0);
+        assert!(
+            rating
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("No cipher suites could be enumerated"))
+        );
+
+        // With cipher data the scan is graded normally.
+        results.ciphers = strong_tls12_ciphers();
+        let rating = scanner.calculate_rating(&results);
+        assert!(
+            !rating
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("No cipher suites could be enumerated"))
+        );
+
+        // Nothing supported (or only QUIC): nothing to enumerate, rule not applied.
+        results.ciphers.clear();
+        results.protocols = vec![ProtocolTestResult {
+            supported: false,
+            ..protocol(Protocol::TLS12)
+        }];
+        let rating = scanner.calculate_rating(&results);
+        assert!(
+            !rating
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("No cipher suites could be enumerated"))
+        );
+    }
+
     #[test]
     fn revoked_certificate_caps_the_rating_at_f() {
         use crate::certificates::revocation::{
@@ -1407,6 +1521,7 @@ mod tests {
         };
         let results_with = |status, trusted| ScanResults {
             protocols: vec![protocol(Protocol::TLS12), protocol(Protocol::TLS13)],
+            ciphers: strong_tls12_ciphers(),
             certificate_chain: Some(crate::scanner::CertificateAnalysisResult {
                 chain: crate::certificates::parser::CertificateChain {
                     certificates: Vec::new(),

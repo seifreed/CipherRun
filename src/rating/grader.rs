@@ -70,7 +70,9 @@ impl Grade {
             Grade::F => "Failing - Critical security issues",
             Grade::T => "Certificate not trusted",
             Grade::M => "Certificate name mismatch",
-            Grade::Unverified => "Certificate could not be retrieved - trust not assessed",
+            Grade::Unverified => {
+                "Certificate or cipher suites could not be retrieved - not assessed"
+            }
         }
     }
 
@@ -201,7 +203,7 @@ mod tests_extra {
                 "Unverified",
                 0,
                 "yellow",
-                "Certificate could not be retrieved - trust not assessed",
+                "Certificate or cipher suites could not be retrieved - not assessed",
                 0,
             ),
         ] {

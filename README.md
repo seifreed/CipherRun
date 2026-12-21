@@ -338,6 +338,11 @@ limited to legacy suites), the certificate phase retries with a permissive
 OpenSSL handshake and then reads the clear-text TLS 1.2 Certificate message
 from a raw ClientHello, so such servers are graded instead of `Unverified`;
 `certificate.fetch.legacy_fallback` records the method, duration, and outcome.
+Likewise, when cipher enumeration runs and a TLS protocol is supported but no
+cipher suite could be enumerated (for example every probe timed out under
+rate limiting), the grade is `Unverified` with score 0 and a warning, instead
+of crediting a perfect cipher score to missing data. Definitive `F`, `T` and
+`M` grades are kept.
 `--ocsp` detects stapling with a dedicated TLS 1.2 ClientHello that requests
 `status_request` (`certificate.ocsp_stapling.probe`); servers that only offer
 TLS 1.3 fall back to the pre-handshake capture, where a stapled response is
