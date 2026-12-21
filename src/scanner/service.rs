@@ -379,11 +379,16 @@ impl Scanner {
         });
 
         if target.ip_addresses.is_empty() {
+            // The user's own -4/-6 choice excludes every address of the target,
+            // so explain it instead of failing with only an error code.
             let family = if ipv4_only { "IPv4" } else { "IPv6" };
-            return Err(crate::TlsError::Other(format!(
-                "No {family} addresses resolved for {}",
-                target.hostname
-            )));
+            return Err(crate::TlsError::InvalidInput {
+                message: format!(
+                    "No {family} addresses resolved for {} (drop -{} or pick another target)",
+                    target.hostname,
+                    if ipv4_only { 4 } else { 6 }
+                ),
+            });
         }
 
         Ok(target)
@@ -1678,7 +1683,32 @@ mod tests {
             vec!["1.2.3.4".parse().expect("v4")],
         )
         .expect("target");
-        assert!(scanner.apply_address_family_filter(only_v4).is_err());
+        let error = scanner
+            .apply_address_family_filter(only_v4)
+            .expect_err("-6 must reject an IPv4-only target");
+        assert!(
+            matches!(error, crate::TlsError::InvalidInput { ref message }
+                if message.contains("No IPv6 addresses resolved for example.com")
+                    && message.contains("-6")),
+            "{error:?}"
+        );
+
+        let ipv4_only = scanner_with_family(true, false);
+        let only_v6 = Target::with_ips(
+            "example.com".to_string(),
+            443,
+            vec!["2001:db8::1".parse().expect("v6")],
+        )
+        .expect("target");
+        let error = ipv4_only
+            .apply_address_family_filter(only_v6)
+            .expect_err("-4 must reject an IPv6-only target");
+        assert!(
+            matches!(error, crate::TlsError::InvalidInput { ref message }
+                if message.contains("No IPv4 addresses resolved for example.com")
+                    && message.contains("-4")),
+            "{error:?}"
+        );
     }
 
     #[test]
