@@ -153,7 +153,7 @@ impl<'a> ScanExporter<'a> {
         if let Some(json_file) = plan.json_file {
             let json = plan.results.to_json(plan.json_pretty)?;
             self.write_artifact(&json_file, json.as_bytes(), ExportKind::Json)?;
-            println!("✓ Results exported to JSON: {}", json_file.display());
+            self.print_export_notice("Results exported to JSON", &json_file);
             exported = true;
         }
 
@@ -164,10 +164,7 @@ impl<'a> ScanExporter<'a> {
             use crate::output::json::generate_multi_ip_json;
             let json = generate_multi_ip_json(report, plan.json_pretty)?;
             self.write_artifact(&json_path, json.as_bytes(), ExportKind::MultiIpJson)?;
-            println!(
-                "✓ Multi-IP report exported to JSON: {}",
-                json_path.display()
-            );
+            self.print_export_notice("Multi-IP report exported to JSON", &json_path);
             exported = true;
         }
 
@@ -175,7 +172,7 @@ impl<'a> ScanExporter<'a> {
             use crate::output::csv;
             let csv = csv::generate_csv(plan.results)?;
             self.write_artifact(&csv_file, csv.as_bytes(), ExportKind::Csv)?;
-            println!("✓ Results exported to CSV: {}", csv_file.display());
+            self.print_export_notice("Results exported to CSV", &csv_file);
             exported = true;
         }
 
@@ -183,7 +180,7 @@ impl<'a> ScanExporter<'a> {
             use crate::output::html;
             let html_content = html::generate_html_report(plan.results)?;
             self.write_artifact(&html_file, html_content.as_bytes(), ExportKind::Html)?;
-            println!("✓ Results exported to HTML: {}", html_file.display());
+            self.print_export_notice("Results exported to HTML", &html_file);
             exported = true;
         }
 
@@ -191,21 +188,21 @@ impl<'a> ScanExporter<'a> {
             use crate::output::xml;
             let xml_content = xml::generate_xml_report(plan.results)?;
             self.write_artifact(&xml_file, xml_content.as_bytes(), ExportKind::Xml)?;
-            println!("✓ Results exported to XML: {}", xml_file.display());
+            self.print_export_notice("Results exported to XML", &xml_file);
             exported = true;
         }
 
         if let Some(sarif_file) = plan.sarif_file {
             let sarif = crate::output::sarif::generate_sarif_report(plan.results)?;
             self.write_artifact(&sarif_file, sarif.as_bytes(), ExportKind::Sarif)?;
-            println!("✓ Results exported to SARIF: {}", sarif_file.display());
+            self.print_export_notice("Results exported to SARIF", &sarif_file);
             exported = true;
         }
 
         if let Some(junit_file) = plan.junit_file {
             let junit = crate::output::junit::generate_junit_report(plan.results);
             self.write_artifact(&junit_file, junit.as_bytes(), ExportKind::Junit)?;
-            println!("✓ Results exported to JUnit: {}", junit_file.display());
+            self.print_export_notice("Results exported to JUnit", &junit_file);
             exported = true;
         }
 
@@ -263,10 +260,20 @@ impl<'a> ScanExporter<'a> {
         export_kind: ExportKind,
     ) -> Result<()> {
         self.write_artifact(path, content.as_bytes(), export_kind)?;
-        if !self.args.output.quiet {
-            println!("✓ Results exported to {}: {}", kind, path.display());
-        }
+        self.print_export_notice(&format!("Results exported to {kind}"), path);
         Ok(())
+    }
+
+    /// The "exported" confirmation line, or `None` under `-q`, which prints
+    /// only the requested reports and no decorations.
+    fn export_notice(&self, label: &str, path: &Path) -> Option<String> {
+        (!self.args.output.quiet).then(|| format!("✓ {label}: {}", path.display()))
+    }
+
+    fn print_export_notice(&self, label: &str, path: &Path) {
+        if let Some(line) = self.export_notice(label, path) {
+            println!("{line}");
+        }
     }
 
     #[cfg_attr(coverage_nightly, inline(never))]
@@ -1099,6 +1106,28 @@ mod tests {
         );
         fs::remove_file(client_path).expect("client artifact should be removed");
         fs::remove_file(server_path).expect("server artifact should be removed");
+    }
+
+    #[test]
+    fn quiet_suppresses_export_notices() {
+        let path = Path::new("report.json");
+        let loud = Args::default();
+        assert_eq!(
+            ScanExporter::new(&loud).export_notice("Results exported to JSON", path),
+            Some("✓ Results exported to JSON: report.json".to_string())
+        );
+
+        let quiet = Args {
+            output: crate::cli::OutputArgs {
+                quiet: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert_eq!(
+            ScanExporter::new(&quiet).export_notice("Results exported to JSON", path),
+            None
+        );
     }
 
     #[test]
