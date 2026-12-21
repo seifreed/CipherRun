@@ -626,8 +626,8 @@ cipherrun --mx example.com
 ```
 
 A STARTTLS mode only selects the transport: the default baseline (ciphers,
-certificate, rating, client simulation, ...) still runs over the upgraded
-connection. `--starttls-only` resolves the target like a scan (`--ip`,
+certificate, rating, client simulation, TLS intolerance probes, ...) still runs
+over the upgraded connection. `--starttls-only` resolves the target like a scan (`--ip`,
 `--resolvers`, `-4`/`-6`) and honours `--xmpphost`, `--connect-timeout` and
 `--proxy`.
 

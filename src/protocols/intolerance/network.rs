@@ -12,6 +12,23 @@ fn map_dh_extraction_result<T>(
 }
 
 impl IntoleranceTester {
+    /// Open a probe connection positioned at the start of the TLS handshake,
+    /// negotiating STARTTLS first when the target is a plaintext-first service.
+    async fn connect_probe_stream(
+        &self,
+        addr: std::net::SocketAddr,
+    ) -> Result<tokio::net::TcpStream> {
+        crate::utils::network::connect_with_starttls_target(
+            addr,
+            self.connect_timeout,
+            self.starttls,
+            &self.target,
+            self.starttls_hostname.as_deref(),
+            self.starttls_server_mode,
+        )
+        .await
+    }
+
     pub(super) async fn send_client_hello(&self, client_hello: &[u8]) -> Result<Vec<u8>> {
         use crate::TlsError;
 
@@ -22,8 +39,7 @@ impl IntoleranceTester {
             .copied()
             .ok_or(crate::TlsError::NoSocketAddresses)?;
 
-        let stream =
-            crate::utils::network::connect_with_timeout(addr, self.connect_timeout, None).await?;
+        let stream = self.connect_probe_stream(addr).await?;
 
         let (mut reader, mut writer) = tokio::io::split(stream);
         writer.write_all(client_hello).await?;
@@ -127,8 +143,7 @@ impl IntoleranceTester {
             .copied()
             .ok_or(crate::TlsError::NoSocketAddresses)?;
 
-        let stream =
-            crate::utils::network::connect_with_timeout(addr, self.connect_timeout, None).await?;
+        let stream = self.connect_probe_stream(addr).await?;
 
         let std_stream =
             crate::utils::network::into_blocking_std_stream(stream, self.read_timeout)?;
@@ -390,6 +405,50 @@ mod tests {
             .expect("partial response should be returned on EOF");
         server.await.expect("server task should complete");
         assert_eq!(response, [0x16, 0x03, 0x03]);
+    }
+
+    #[tokio::test]
+    async fn send_client_hello_negotiates_starttls_before_the_client_hello() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let addr = listener.local_addr().expect("local address should exist");
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("client should connect");
+            let mut ssl_request = [0; 8];
+            tokio::io::AsyncReadExt::read_exact(&mut socket, &mut ssl_request)
+                .await
+                .expect("PostgreSQL SSLRequest should arrive");
+            assert_eq!(ssl_request, [0, 0, 0, 8, 0x04, 0xd2, 0x16, 0x2f]);
+            socket
+                .write_all(b"S")
+                .await
+                .expect("SSL acceptance should be sent");
+            let mut hello = [0; 1];
+            tokio::io::AsyncReadExt::read_exact(&mut socket, &mut hello)
+                .await
+                .expect("client hello should follow the STARTTLS upgrade");
+            assert_eq!(hello, [0x16]);
+            socket
+                .write_all(&[0x15, 0x03, 0x03])
+                .await
+                .expect("TLS response should be sent");
+            socket
+                .shutdown()
+                .await
+                .expect("server write side should close");
+        });
+
+        let target = Target::with_ips("example.test".to_string(), addr.port(), vec![addr.ip()])
+            .expect("target should build");
+        let response = IntoleranceTester::new(target)
+            .with_starttls(Some(crate::starttls::StarttlsProtocol::POSTGRES), None)
+            .with_starttls_server_mode(false)
+            .send_client_hello(&[0x16, 0x03, 0x01])
+            .await
+            .expect("TLS response should follow the STARTTLS upgrade");
+        server.await.expect("server task should complete");
+        assert_eq!(response, [0x15, 0x03, 0x03]);
     }
 
     #[tokio::test]

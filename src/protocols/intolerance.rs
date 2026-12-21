@@ -34,6 +34,9 @@ pub struct IntoleranceTestResult {
 pub struct IntoleranceTester {
     pub(super) target: Target,
     pub(super) sni_hostname: Option<String>,
+    pub(super) starttls: Option<crate::starttls::StarttlsProtocol>,
+    pub(super) starttls_hostname: Option<String>,
+    pub(super) starttls_server_mode: bool,
     pub(super) connect_timeout: Duration,
     pub(super) read_timeout: Duration,
 }
@@ -44,6 +47,9 @@ impl IntoleranceTester {
         Self {
             target,
             sni_hostname: None,
+            starttls: None,
+            starttls_hostname: None,
+            starttls_server_mode: false,
             connect_timeout: crate::constants::DEFAULT_CONNECT_TIMEOUT,
             read_timeout: crate::constants::DEFAULT_READ_TIMEOUT,
         }
@@ -51,6 +57,24 @@ impl IntoleranceTester {
 
     pub fn with_sni(mut self, sni: Option<String>) -> Self {
         self.sni_hostname = sni;
+        self
+    }
+
+    /// Upgrade every probe connection via STARTTLS before the ClientHello, so
+    /// plaintext-first services are probed at their TLS layer instead of having
+    /// their application greeting compared as if it were a TLS response.
+    pub fn with_starttls(
+        mut self,
+        starttls: Option<crate::starttls::StarttlsProtocol>,
+        hostname: Option<String>,
+    ) -> Self {
+        self.starttls = starttls;
+        self.starttls_hostname = hostname;
+        self
+    }
+
+    pub fn with_starttls_server_mode(mut self, server_mode: bool) -> Self {
+        self.starttls_server_mode = server_mode;
         self
     }
 }

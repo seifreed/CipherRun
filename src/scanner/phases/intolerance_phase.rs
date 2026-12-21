@@ -62,8 +62,13 @@ impl ScanPhase for IntolerancePhase {
 
     async fn execute(&self, context: &mut ScanContext) -> Result<()> {
         // Create intolerance tester with target
-        let tester =
-            IntoleranceTester::new(context.target()).with_sni(context.args.tls.sni_name.clone());
+        let tester = IntoleranceTester::new(context.target())
+            .with_sni(context.args.tls.sni_name.clone())
+            .with_starttls(
+                context.args.starttls_protocol(),
+                context.args.starttls.xmpphost.clone(),
+            )
+            .with_starttls_server_mode(context.args.starttls_server_mode());
 
         // Test all intolerance scenarios
         // This tests:
