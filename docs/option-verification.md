@@ -208,7 +208,7 @@ Connection timestamps from the https-logger, `-e --tls12` (363 probe connections
 | `--max-concurrent-ciphers 1` | 0.22 s; `0` -> `must be greater than 0` | verified |
 | `--parallel`, `--max-parallel` | `-f targets.txt --parallel --max-parallel 2 -p`: 3 targets scanned; `--max-parallel 50` -> `must not exceed 20` | verified |
 | `--socket-timeout 3` | normal scan succeeds | verified |
-| `--connect-timeout` | `192.0.2.1:443 --connect-timeout 2` refused as reserved before connecting; with `--resolvers 192.0.2.1` the lookup gave up after ~5 s | verified (note): no routable black-hole target was available to time the TCP connect itself |
+| `--connect-timeout` | `192.0.2.1:443 --connect-timeout 2` refused as reserved before connecting; with `--allow-private` it bounds the single TCP reachability connect and the scan stops with `Error: cannot connect to 192.0.2.1:443 (connection timed out)`, exit 1; with `--resolvers 192.0.2.1` the lookup gave up after ~5 s | verified |
 | `--max-retries`, `--retry-backoff`, `--max-backoff`, `--no-retry` | against a closed port all return at once | verified (note): refused connections are permanent by design and not retried; no transient-failure target was available to time the backoff |
 
 ## Matrix: fingerprints and hello export (modern)

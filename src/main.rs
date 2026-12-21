@@ -79,7 +79,9 @@ fn user_facing_message(error: &cipherrun::TlsError) -> Option<String> {
         | cipherrun::TlsError::FileSystemError { .. }
         | cipherrun::TlsError::MtlsError { .. }
         // Names only the hostname the user asked to scan.
-        | cipherrun::TlsError::DnsResolutionFailed { .. } => Some(error.to_string()),
+        | cipherrun::TlsError::DnsResolutionFailed { .. }
+        // Names only the target, its resolved addresses and the connect failure kind.
+        | cipherrun::TlsError::TargetUnreachable { .. } => Some(error.to_string()),
         _ => None,
     }
 }

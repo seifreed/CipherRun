@@ -31,9 +31,15 @@ mod tests {
 
     #[tokio::test]
     async fn runs_a_scan_for_a_local_target() {
+        // Accept and immediately close connections: the target is reachable
+        // but speaks no TLS, so the scan runs and finds nothing.
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        drop(listener);
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                drop(stream);
+            }
+        });
         let mut request = ScanRequest {
             target: Some("127.0.0.1".to_string()),
             port: Some(port),

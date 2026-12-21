@@ -196,7 +196,12 @@ impl Scanner {
     /// skipped) and return it.
     pub async fn resolve_target(&self) -> Result<Target> {
         self.initialize().await?;
-        self.drop_unreachable_address_family().await;
+        // Without the gate the probe only drops an unreachable family; it
+        // never reports the target unreachable.
+        let _dropped = self
+            .assess_tcp_reachability(false)
+            .await
+            .unwrap_or_default();
         Ok(self.get_target_owned())
     }
 
@@ -241,7 +246,20 @@ impl Scanner {
             return Err(error);
         }
 
-        let unreachable_ips = self.drop_unreachable_address_family().await;
+        let unreachable_ips = match self.assess_tcp_reachability(true).await {
+            Ok(dropped) => dropped,
+            Err(unreachable) if self.request.scan.prefs.probe_status => {
+                return Ok(self.build_probe_only_results(
+                    ProbeStatus::failure_string(
+                        unreachable.to_error().to_string(),
+                        unreachable.error_type(),
+                    ),
+                    u64::try_from(start_time.elapsed().as_millis()).unwrap_or(u64::MAX),
+                    false,
+                ));
+            }
+            Err(unreachable) => return Err(unreachable.to_error()),
+        };
         let mut results = self.run_resolved_scan(start_time).await?;
         if !unreachable_ips.is_empty() {
             let addresses = unreachable_ips
@@ -256,23 +274,29 @@ impl Scanner {
         Ok(results)
     }
 
-    /// Remove an address family this host cannot reach at all (see
-    /// [`super::address_family`]). Skipped behind a proxy, where reachability
-    /// is the proxy's concern.
-    async fn drop_unreachable_address_family(&self) -> Vec<IpAddr> {
+    /// One TCP connect per resolved address (see [`super::address_family`]):
+    /// removes an address family this host cannot reach at all and, with
+    /// `gate`, refuses to scan a target none of whose addresses accepts a
+    /// connection. Skipped behind a proxy, where reachability is the proxy's
+    /// concern; QUIC requests are not gated because QUIC runs over UDP.
+    async fn assess_tcp_reachability(
+        &self,
+        gate: bool,
+    ) -> std::result::Result<Vec<IpAddr>, super::address_family::Unreachable> {
         if self.request.network.proxy.is_some() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let mut target = self.get_target_owned();
-        let dropped = super::address_family::drop_unreachable_address_family(
+        let dropped = super::address_family::assess_tcp_reachability(
             &mut target,
             self.preflight_timeout(),
+            gate && !self.request.scan.proto.quic,
         )
-        .await;
+        .await?;
         if !dropped.is_empty() {
             self.set_target(target);
         }
-        dropped
+        Ok(dropped)
     }
 
     async fn run_resolved_scan(&self, start_time: Instant) -> Result<ScanResults> {
@@ -1124,8 +1148,127 @@ mod tests {
         proxied.network.proxy = Some("127.0.0.1:9".to_string());
         let scanner = Scanner::new(proxied).expect("scanner should build");
         scanner.set_target(dual_stack);
-        assert!(scanner.drop_unreachable_address_family().await.is_empty());
+        assert!(
+            scanner
+                .assess_tcp_reachability(true)
+                .await
+                .expect("proxied scans are never gated")
+                .is_empty()
+        );
         assert_eq!(scanner.get_target_owned().ip_addresses.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn target_accepting_no_tcp_connection_is_not_scanned() {
+        let closed_port = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind")
+            .local_addr()
+            .expect("address should exist")
+            .port();
+        let request = ScanRequest {
+            target: Some(format!("127.0.0.1:{closed_port}")),
+            connection: crate::application::scan_request::ScanRequestConnection {
+                connect_timeout: Some(1),
+                no_retry: true,
+                ..Default::default()
+            },
+            network: crate::application::scan_request::ScanRequestNetwork {
+                allow_private: true,
+                ..Default::default()
+            },
+            scan: ScanRequestScan {
+                proto: crate::application::scan_request::ScanRequestProto {
+                    tls12: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let error = Scanner::new(request.clone())
+            .expect("scanner should build")
+            .run_with_phases()
+            .await
+            .expect_err("a target refusing every connection must not be scanned");
+        assert_eq!(
+            error.to_string(),
+            format!("cannot connect to 127.0.0.1:{closed_port} (connection refused)")
+        );
+
+        // --probe-status keeps returning its probe-only report.
+        let mut probe_only = request.clone();
+        probe_only.scan.prefs.probe_status = true;
+        let result = Scanner::new(probe_only)
+            .expect("scanner should build")
+            .run_with_phases()
+            .await
+            .expect("probe-status reports the failure instead of erroring");
+        let status = &result.scan_metadata.probe_status;
+        assert!(!status.success);
+        assert_eq!(status.error_type, Some(ErrorType::ConnectionRefused));
+        assert!(
+            status
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("connection refused")
+        );
+        assert!(result.protocols.is_empty());
+
+        // QUIC runs over UDP: a closed TCP port does not block the request.
+        let mut quic = request;
+        quic.scan.proto.quic = true;
+        let scanner = Scanner::new(quic).expect("scanner should build");
+        scanner.initialize().await.expect("IP literal resolves");
+        assert!(
+            scanner
+                .assess_tcp_reachability(true)
+                .await
+                .expect("QUIC requests are not gated on TCP")
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn connectivity_probe_reports_a_connect_timeout() {
+        let scanner = test_scanner();
+        // 192.0.2.0/24 (TEST-NET-1) is never routed.
+        scanner.set_target(
+            Target::with_ips(
+                "timeout.example.test".to_string(),
+                443,
+                vec!["192.0.2.1".parse().expect("valid IP")],
+            )
+            .expect("target should build"),
+        );
+
+        let status = scanner.probe_connectivity(Duration::from_millis(100)).await;
+        assert!(!status.success);
+        assert_eq!(status.error_type, Some(ErrorType::Timeout));
+    }
+
+    #[tokio::test]
+    async fn resolve_target_does_not_gate_on_reachability() {
+        let closed_port = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind")
+            .local_addr()
+            .expect("address should exist")
+            .port();
+        let mut request = ScanRequest {
+            target: Some(format!("127.0.0.1:{closed_port}")),
+            ..Default::default()
+        };
+        request.network.allow_private = true;
+        request.scan.proto.tls12 = true;
+        let target = Scanner::new(request)
+            .expect("scanner should build")
+            .resolve_target()
+            .await
+            .expect("resolution alone does not require a reachable port");
+        assert_eq!(target.port, closed_port);
     }
 
     #[tokio::test]
@@ -1255,13 +1398,15 @@ mod tests {
             .with_ansi(false)
             .with_writer(output.clone())
             .finish();
-        let results = scanner
-            .run_with_phases()
+        // A refused connect, as for an address that is down while another
+        // address of the same target answers the reachability gate.
+        let status = scanner
+            .probe_connectivity(Duration::from_secs(1))
             .with_subscriber(crate::test_tracing::dispatch(subscriber))
-            .await
-            .expect("probe-only scan should complete");
+            .await;
 
-        assert!(!results.scan_metadata.probe_status.success);
+        assert!(!status.success);
+        assert_eq!(status.error_type, Some(ErrorType::NetworkError));
         let output = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
         let event = output
             .lines()

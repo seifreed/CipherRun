@@ -21,6 +21,7 @@ impl ErrorType {
         match error {
             TlsError::ConnectionTimeout { .. } => ErrorType::Timeout,
             TlsError::ConnectionRefused { .. } => ErrorType::ConnectionRefused,
+            TlsError::TargetUnreachable { .. } => ErrorType::NetworkError,
             TlsError::DnsResolutionFailed { .. } => ErrorType::DnsFailure,
             TlsError::InvalidHandshake { .. } => ErrorType::TlsHandshakeFailed,
             TlsError::CertificateError(_) => ErrorType::CertificateError,
@@ -77,6 +78,13 @@ mod tests {
                 ErrorType::ProtocolNotSupported,
             ),
             (TlsError::Timeout { duration: None }, ErrorType::Timeout),
+            (
+                TlsError::TargetUnreachable {
+                    target: "192.0.2.1:443".into(),
+                    reason: "connection timed out".into(),
+                },
+                ErrorType::NetworkError,
+            ),
             (
                 TlsError::IoError {
                     source: io::Error::other("network error"),

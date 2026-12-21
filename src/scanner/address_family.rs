@@ -2,7 +2,7 @@
 // Copyright (C) 2025 Marc Rivero López
 // Licensed under GPL-3.0
 
-//! Drop an address family the scanning host cannot reach at all.
+//! TCP reachability preflight for the resolved target addresses.
 //!
 //! A hostname with both A and AAAA records is scanned on every address by
 //! default. When the scanning host has no working IPv6 (or IPv4) route, every
@@ -14,31 +14,121 @@
 //! plain TCP connect while the other family has at least one reachable
 //! address, the unreachable family is removed before scanning. A partial
 //! outage inside a reachable family is left untouched.
+//!
+//! When the caller asks for it, the same single connect per address also
+//! gates the scan: if no address accepts a TCP connection at all there is
+//! nothing to scan, and running every phase against timeouts would only
+//! produce a report made of missing data.
 
+use crate::error::TlsError;
+use crate::scanner::probe_status::ErrorType;
 use crate::utils::network::Target;
+use std::io::ErrorKind;
 use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
 use tokio::net::TcpStream;
 
-async fn tcp_reachable(addr: SocketAddr, connect_timeout: Duration) -> bool {
-    matches!(
-        tokio::time::timeout(connect_timeout, TcpStream::connect(addr)).await,
-        Ok(Ok(_))
-    )
+/// Result of one plain TCP connect attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TcpOutcome {
+    Connected,
+    TimedOut,
+    Refused,
+    Failed(ErrorKind),
 }
 
-/// Remove the address family that is entirely unreachable from this host.
+impl TcpOutcome {
+    fn from_error_kind(kind: ErrorKind) -> Self {
+        match kind {
+            ErrorKind::ConnectionRefused => Self::Refused,
+            ErrorKind::TimedOut => Self::TimedOut,
+            other => Self::Failed(other),
+        }
+    }
+
+    fn describe(self) -> String {
+        match self {
+            Self::Connected => "connected".to_string(),
+            Self::TimedOut => "connection timed out".to_string(),
+            Self::Refused => "connection refused".to_string(),
+            Self::Failed(kind) => format!("connection failed: {kind}"),
+        }
+    }
+}
+
+async fn tcp_connect(addr: SocketAddr, connect_timeout: Duration) -> TcpOutcome {
+    match tokio::time::timeout(connect_timeout, TcpStream::connect(addr)).await {
+        Ok(Ok(_)) => TcpOutcome::Connected,
+        Ok(Err(error)) => TcpOutcome::from_error_kind(error.kind()),
+        Err(_) => TcpOutcome::TimedOut,
+    }
+}
+
+/// No resolved address accepted a TCP connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Unreachable {
+    hostname: String,
+    port: u16,
+    outcomes: Vec<(IpAddr, TcpOutcome)>,
+}
+
+impl Unreachable {
+    /// The user-facing error: names only the target the user asked to scan,
+    /// its resolved addresses and the connect failure kind.
+    pub(crate) fn to_error(&self) -> TlsError {
+        let single_literal = matches!(
+            self.outcomes.as_slice(),
+            [(ip, _)] if self.hostname.parse::<IpAddr>().ok() == Some(*ip)
+        );
+        let (target, reason) = if single_literal {
+            let (ip, outcome) = self.outcomes[0];
+            (
+                SocketAddr::new(ip, self.port).to_string(),
+                outcome.describe(),
+            )
+        } else {
+            let reasons = self
+                .outcomes
+                .iter()
+                .map(|(ip, outcome)| format!("{ip}: {}", outcome.describe()))
+                .collect::<Vec<_>>()
+                .join("; ");
+            (format!("{}:{}", self.hostname, self.port), reasons)
+        };
+        TlsError::TargetUnreachable { target, reason }
+    }
+
+    /// Probe-status classification: a single failure kind shared by every
+    /// address keeps its specific type, a mix is a generic network error.
+    pub(crate) fn error_type(&self) -> ErrorType {
+        let all = |wanted: TcpOutcome| self.outcomes.iter().all(|(_, o)| *o == wanted);
+        if all(TcpOutcome::TimedOut) {
+            ErrorType::Timeout
+        } else if all(TcpOutcome::Refused) {
+            ErrorType::ConnectionRefused
+        } else {
+            ErrorType::NetworkError
+        }
+    }
+}
+
+/// Probe the target's addresses with one TCP connect each.
 ///
-/// Returns the removed addresses (empty when nothing was removed). Only
-/// targets that mix IPv4 and IPv6 addresses are probed.
-pub(crate) async fn drop_unreachable_address_family(
+/// Drops an address family that is entirely unreachable while the other one
+/// answers, returning the removed addresses (empty when nothing was removed).
+/// With `require_reachable`, every target is probed and `Err` is returned
+/// when no address accepts a connection; without it only targets that mix
+/// IPv4 and IPv6 addresses are probed.
+pub(crate) async fn assess_tcp_reachability(
     target: &mut Target,
     connect_timeout: Duration,
-) -> Vec<IpAddr> {
+    require_reachable: bool,
+) -> Result<Vec<IpAddr>, Unreachable> {
     let has_v4 = target.ip_addresses.iter().any(IpAddr::is_ipv4);
     let has_v6 = target.ip_addresses.iter().any(IpAddr::is_ipv6);
-    if !(has_v4 && has_v6) {
-        return Vec::new();
+    let mixed_families = has_v4 && has_v6;
+    if !mixed_families && !require_reachable {
+        return Ok(Vec::new());
     }
 
     let started = Instant::now();
@@ -47,22 +137,43 @@ pub(crate) async fn drop_unreachable_address_family(
         target
             .ip_addresses
             .iter()
-            .map(|ip| tcp_reachable(SocketAddr::new(*ip, port), connect_timeout)),
+            .map(|ip| tcp_connect(SocketAddr::new(*ip, port), connect_timeout)),
     )
     .await;
+    let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+
+    if require_reachable && !reachability.contains(&TcpOutcome::Connected) {
+        let unreachable = Unreachable {
+            hostname: target.hostname.clone(),
+            port,
+            outcomes: target
+                .ip_addresses
+                .iter()
+                .copied()
+                .zip(reachability)
+                .collect(),
+        };
+        #[rustfmt::skip]
+        tracing::warn!(event_name = "scan.target.unreachable", operation = "tcp_reachability", address_count = unreachable.outcomes.len(), error_type = ?unreachable.error_type(), duration_ms, outcome = "unreachable", "No resolved address accepted a TCP connection; scan not started");
+        return Err(unreachable);
+    }
+    if !mixed_families {
+        return Ok(Vec::new());
+    }
+
     let family_reachable = |ipv6: bool| {
         target
             .ip_addresses
             .iter()
             .zip(&reachability)
-            .any(|(ip, reachable)| ip.is_ipv6() == ipv6 && *reachable)
+            .any(|(ip, outcome)| ip.is_ipv6() == ipv6 && *outcome == TcpOutcome::Connected)
     };
     let (v4_reachable, v6_reachable) = (family_reachable(false), family_reachable(true));
 
     let dropped_ipv6 = match (v4_reachable, v6_reachable) {
         (true, false) => true,
         (false, true) => false,
-        _ => return Vec::new(),
+        _ => return Ok(Vec::new()),
     };
     let (dropped, kept): (Vec<IpAddr>, Vec<IpAddr>) = target
         .ip_addresses
@@ -72,8 +183,8 @@ pub(crate) async fn drop_unreachable_address_family(
 
     let dropped_family = if dropped_ipv6 { "ipv6" } else { "ipv4" };
     #[rustfmt::skip]
-    tracing::warn!(event_name = "scan.address_family.unreachable", operation = "address_family_reachability", dropped_family, dropped_address_count = dropped.len(), remaining_address_count = target.ip_addresses.len(), duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX), outcome = "dropped", "Address family unreachable from this host; scanning remaining addresses");
-    dropped
+    tracing::warn!(event_name = "scan.address_family.unreachable", operation = "address_family_reachability", dropped_family, dropped_address_count = dropped.len(), remaining_address_count = target.ip_addresses.len(), duration_ms, outcome = "dropped", "Address family unreachable from this host; scanning remaining addresses");
+    Ok(dropped)
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -94,8 +205,9 @@ mod tests {
     #[tokio::test]
     async fn single_family_targets_are_not_probed() {
         let mut only_v4 = target(9, &["127.0.0.1", "127.0.0.2"]);
-        let dropped =
-            drop_unreachable_address_family(&mut only_v4, Duration::from_millis(50)).await;
+        let dropped = assess_tcp_reachability(&mut only_v4, Duration::from_millis(50), false)
+            .await
+            .unwrap();
         assert!(dropped.is_empty());
         assert_eq!(only_v4.ip_addresses.len(), 2);
     }
@@ -107,7 +219,9 @@ mod tests {
         // 100::/64 is the IPv6 discard-only prefix (RFC 6666): never reachable.
         let mut dual = target(port, &["100::1", "127.0.0.1"]);
 
-        let dropped = drop_unreachable_address_family(&mut dual, Duration::from_millis(200)).await;
+        let dropped = assess_tcp_reachability(&mut dual, Duration::from_millis(200), false)
+            .await
+            .unwrap();
 
         assert_eq!(dropped, vec!["100::1".parse::<IpAddr>().unwrap()]);
         assert_eq!(
@@ -125,7 +239,9 @@ mod tests {
         // 192.0.2.0/24 (TEST-NET-1) is never routed.
         let mut dual = target(port, &["192.0.2.1", "::1"]);
 
-        let dropped = drop_unreachable_address_family(&mut dual, Duration::from_millis(200)).await;
+        let dropped = assess_tcp_reachability(&mut dual, Duration::from_millis(200), false)
+            .await
+            .unwrap();
 
         assert_eq!(dropped, vec!["192.0.2.1".parse::<IpAddr>().unwrap()]);
         assert_eq!(dual.ip_addresses, vec!["::1".parse::<IpAddr>().unwrap()]);
@@ -135,8 +251,9 @@ mod tests {
     async fn both_families_kept_when_neither_or_both_answer() {
         // Neither family reachable: keep everything so the scan reports the outage.
         let mut neither = target(9, &["100::1", "192.0.2.1"]);
-        let dropped =
-            drop_unreachable_address_family(&mut neither, Duration::from_millis(100)).await;
+        let dropped = assess_tcp_reachability(&mut neither, Duration::from_millis(100), false)
+            .await
+            .unwrap();
         assert!(dropped.is_empty());
         assert_eq!(neither.ip_addresses.len(), 2);
 
@@ -146,8 +263,96 @@ mod tests {
         let port = v6.local_addr().unwrap().port();
         let _v4 = TcpListener::bind(("127.0.0.1", port)).unwrap();
         let mut both = target(port, &["127.0.0.1", "::1"]);
-        let dropped = drop_unreachable_address_family(&mut both, Duration::from_millis(200)).await;
+        let dropped = assess_tcp_reachability(&mut both, Duration::from_millis(200), false)
+            .await
+            .unwrap();
         assert!(dropped.is_empty());
         assert_eq!(both.ip_addresses.len(), 2);
+    }
+    fn closed_port() -> u16 {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        listener.local_addr().unwrap().port()
+    }
+
+    #[tokio::test]
+    async fn gate_rejects_a_single_literal_address_that_times_out() {
+        // 192.0.2.0/24 (TEST-NET-1) is never routed, so the connect times out.
+        let mut unroutable = Target::with_ips(
+            "192.0.2.1".to_string(),
+            443,
+            vec!["192.0.2.1".parse().unwrap()],
+        )
+        .unwrap();
+
+        let unreachable =
+            assess_tcp_reachability(&mut unroutable, Duration::from_millis(100), true)
+                .await
+                .unwrap_err();
+
+        assert_eq!(unreachable.error_type(), ErrorType::Timeout);
+        let error = unreachable.to_error();
+        assert_eq!(error.observability_code(), "target_unreachable");
+        assert_eq!(
+            error.to_string(),
+            "cannot connect to 192.0.2.1:443 (connection timed out)"
+        );
+    }
+
+    #[tokio::test]
+    async fn gate_rejects_a_hostname_whose_addresses_all_fail() {
+        let port = closed_port();
+        let mut refused = target(port, &["127.0.0.1"]);
+        let unreachable = assess_tcp_reachability(&mut refused, Duration::from_millis(500), true)
+            .await
+            .unwrap_err();
+        assert_eq!(unreachable.error_type(), ErrorType::ConnectionRefused);
+        assert_eq!(
+            unreachable.to_error().to_string(),
+            format!("cannot connect to dual.example:{port} (127.0.0.1: connection refused)")
+        );
+
+        let mut mixed = target(port, &["127.0.0.1", "192.0.2.1"]);
+        let unreachable = assess_tcp_reachability(&mut mixed, Duration::from_millis(100), true)
+            .await
+            .unwrap_err();
+        assert_eq!(unreachable.error_type(), ErrorType::NetworkError);
+        assert_eq!(
+            unreachable.to_error().to_string(),
+            format!(
+                "cannot connect to dual.example:{port} (127.0.0.1: connection refused; 192.0.2.1: connection timed out)"
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn gate_passes_when_one_address_accepts() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut one_alive = target(port, &["127.0.0.1", "192.0.2.1"]);
+
+        let dropped = assess_tcp_reachability(&mut one_alive, Duration::from_millis(100), true)
+            .await
+            .unwrap();
+
+        // Same family: a partial outage is left to the per-address scans.
+        assert!(dropped.is_empty());
+        assert_eq!(one_alive.ip_addresses.len(), 2);
+    }
+
+    #[test]
+    fn describes_other_connect_failures_by_kind() {
+        assert_eq!(
+            TcpOutcome::from_error_kind(ErrorKind::TimedOut),
+            TcpOutcome::TimedOut
+        );
+        assert_eq!(
+            TcpOutcome::from_error_kind(ErrorKind::NetworkUnreachable),
+            TcpOutcome::Failed(ErrorKind::NetworkUnreachable)
+        );
+        assert_eq!(TcpOutcome::Connected.describe(), "connected");
+        assert_eq!(
+            TcpOutcome::Failed(ErrorKind::NetworkUnreachable).describe(),
+            "connection failed: network unreachable"
+        );
     }
 }

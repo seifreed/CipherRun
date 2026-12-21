@@ -619,6 +619,20 @@ cipherrun --profile standard example.com
 cipherrun --profile aggressive example.com
 ```
 
+Before scanning, CipherRun makes one TCP connect to each resolved address,
+bounded by `--connect-timeout` (or `--socket-timeout`, default 10 s). If no
+address accepts a connection the scan is not started: the CLI prints, for
+example, `Error: cannot connect to 192.0.2.1:443 (connection timed out)` and
+exits non-zero instead of reporting results made only of timeouts. With
+`--probe-status` the failed probe is reported in the result instead. In mass
+and `--mx` scans the unreachable host is recorded as that target's failure and
+the batch continues; in multi-IP scans an address that refuses connections is
+listed as a failed address. The check is skipped behind `--proxy`
+(reachability is the proxy's concern) and for `--quic` requests, which run
+over UDP. When a host has both IPv4 and IPv6 addresses and one family is
+entirely unreachable from the scanning host, that family is skipped with a
+warning.
+
 ### STARTTLS Examples
 
 ```bash

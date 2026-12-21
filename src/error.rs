@@ -22,6 +22,10 @@ pub enum TlsError {
     #[error("Connection refused by {addr}")]
     ConnectionRefused { addr: SocketAddr },
 
+    /// No resolved address of the scan target accepted a TCP connection
+    #[error("cannot connect to {target} ({reason})")]
+    TargetUnreachable { target: String, reason: String },
+
     /// DNS resolution failed for the hostname
     #[error("DNS resolution failed for {hostname}: {source}")]
     DnsResolutionFailed {
@@ -150,6 +154,7 @@ impl TlsError {
         match self {
             Self::ConnectionTimeout { .. } => "connection_timeout",
             Self::ConnectionRefused { .. } => "connection_refused",
+            Self::TargetUnreachable { .. } => "target_unreachable",
             Self::DnsResolutionFailed { .. } => "dns_resolution_failed",
             Self::ProtocolNotSupported { .. } => "protocol_not_supported",
             Self::InvalidHandshake { .. } => "invalid_handshake",
@@ -430,6 +435,10 @@ mod tests {
             TlsError::ConnectionRefused {
                 addr: "127.0.0.1:443".parse().unwrap(),
             },
+            TlsError::TargetUnreachable {
+                target: "192.0.2.1:443".to_string(),
+                reason: "connection timed out".to_string(),
+            },
             TlsError::DnsResolutionFailed {
                 hostname: "example.invalid".to_string(),
                 source: io::Error::other("not found"),
@@ -499,6 +508,7 @@ mod tests {
         let expected = [
             "connection_timeout",
             "connection_refused",
+            "target_unreachable",
             "dns_resolution_failed",
             "protocol_not_supported",
             "invalid_handshake",

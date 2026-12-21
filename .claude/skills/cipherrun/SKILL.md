@@ -132,9 +132,12 @@ database history (`--db-config`, `--store`, `--history`, ...). See `--help`.
   (`-f`, `--cidr`, `--asn`).
 - **Rate limits.** badssl.com and other shared hosts limit bursts: scan them one
   at a time and allow 300 s or more.
-- **Unreachable targets.** If no resolved address accepts TCP, the scan fails fast
-  with an error and a non-zero exit (with `--probe-status`, the failed probe is
-  reported instead).
+- **Unreachable targets.** One TCP connect per resolved address, bounded by
+  `--connect-timeout` (default 10 s). If none accepts, the scan is not started:
+  `Error: cannot connect to 192.0.2.1:443 (connection timed out)`, exit 1 (with
+  `--probe-status`, the failed probe is reported instead, exit 0). Mass/`--mx`
+  scans record it as that target's failure and continue. Skipped behind
+  `--proxy` and for `--quic`.
 
 ## Developing (quick reference)
 

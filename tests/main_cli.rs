@@ -516,6 +516,46 @@ fn private_target_refusal_tells_the_user_how_to_opt_in() {
 }
 
 #[test]
+fn target_accepting_no_tcp_connection_fails_fast_with_an_explanation() {
+    let closed_port = std::net::TcpListener::bind("127.0.0.1:0")
+        .expect("bind local port")
+        .local_addr()
+        .expect("local address")
+        .port();
+    let cases = [
+        (
+            format!("127.0.0.1:{closed_port}"),
+            format!("Error: cannot connect to 127.0.0.1:{closed_port} (connection refused)"),
+        ),
+        // TEST-NET-1 is never routed: the single connect times out.
+        (
+            "192.0.2.1:443".to_string(),
+            "Error: cannot connect to 192.0.2.1:443 (connection timed out)".to_string(),
+        ),
+    ];
+    for (target, expected) in cases {
+        let started = std::time::Instant::now();
+        let output = Command::new(env!("CARGO_BIN_EXE_cipherrun"))
+            .args([target.as_str(), "--allow-private", "--connect-timeout", "1"])
+            .output()
+            .expect("CLI should execute");
+
+        assert!(!output.status.success(), "{target}: {:?}", output.status);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(30),
+            "{target}"
+        );
+        let stderr = String::from_utf8(output.stderr).expect("diagnostics should be UTF-8");
+        assert!(stderr.lines().any(|line| line == expected), "{stderr}");
+        let stdout = String::from_utf8(output.stdout).expect("output should be UTF-8");
+        assert!(
+            !stdout.contains("Grade"),
+            "no report for an unreachable target: {stdout}"
+        );
+    }
+}
+
+#[test]
 fn closed_stdout_reader_does_not_crash_the_cli() {
     use std::process::Stdio;
 
