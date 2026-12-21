@@ -113,7 +113,9 @@ impl HttpHeadersPhase {
             analyzer = analyzer.with_user_agent(sneaky_config.user_agent().to_string());
         }
 
-        analyzer.with_client_identity(context.mtls_config.as_ref())
+        analyzer
+            .with_client_identity(context.mtls_config.as_ref())
+            .with_sni(context.args.tls.sni_name.clone())
     }
 }
 
@@ -328,6 +330,15 @@ mod tests {
         let phase = HttpHeadersPhase::new();
         let analyzer = phase.configure_analyzer(&mut context);
         assert_eq!(analyzer.user_agent_for_test(), "CustomAgent/1.0");
+    }
+
+    #[test]
+    fn test_configure_analyzer_threads_sni_override() {
+        let mut args = ScanRequest::default();
+        args.tls.sni_name = Some("vhost.sni.test".to_string());
+        let mut context = test_scan_context(args);
+        let analyzer = HttpHeadersPhase::new().configure_analyzer(&mut context);
+        assert_eq!(analyzer.sni_hostname_for_test(), Some("vhost.sni.test"));
     }
 
     #[test]

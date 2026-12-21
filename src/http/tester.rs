@@ -89,6 +89,10 @@ pub struct HeaderAnalyzer {
     custom_headers: Vec<(String, String)>,
     user_agent: String,
     client_identity_pem: Option<Vec<u8>>,
+    /// `--sni-name` override. When set it is sent as the TLS SNI and used as
+    /// the HTTP `Host` header, so the request reaches the same virtual host
+    /// the TLS phases scanned.
+    sni_hostname: Option<String>,
 }
 
 impl HeaderAnalyzer {
@@ -100,6 +104,7 @@ impl HeaderAnalyzer {
             custom_headers: Vec::new(),
             user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36".to_string(),
             client_identity_pem: None,
+            sni_hostname: None,
         }
     }
 
@@ -111,6 +116,7 @@ impl HeaderAnalyzer {
             custom_headers,
             user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36".to_string(),
             client_identity_pem: None,
+            sni_hostname: None,
         }
     }
 
@@ -118,6 +124,14 @@ impl HeaderAnalyzer {
     /// analysis works on servers that require client authentication.
     pub fn with_client_identity(mut self, mtls: Option<&crate::utils::mtls::MtlsConfig>) -> Self {
         self.client_identity_pem = mtls.map(crate::utils::mtls::MtlsConfig::identity_pem);
+        self
+    }
+
+    /// Send `sni_hostname` (from `--sni-name`) as the TLS SNI and HTTP `Host`
+    /// instead of the target hostname. The connection still goes to the
+    /// target's resolved address.
+    pub fn with_sni(mut self, sni_hostname: Option<String>) -> Self {
+        self.sni_hostname = sni_hostname;
         self
     }
 
@@ -132,6 +146,13 @@ impl HeaderAnalyzer {
     #[cfg(test)]
     pub(crate) fn user_agent_for_test(&self) -> &str {
         &self.user_agent
+    }
+
+    /// Configured `--sni-name` override (test introspection only).
+    #[cfg_attr(coverage_nightly, coverage(off))]
+    #[cfg(test)]
+    pub(crate) fn sni_hostname_for_test(&self) -> Option<&str> {
+        self.sni_hostname.as_deref()
     }
 
     /// Configured custom headers (test introspection only).
@@ -200,7 +221,11 @@ impl HeaderAnalyzer {
 
     /// Fetch HTTP headers from target
     async fn fetch_headers(&self) -> Result<ResponseMetadata> {
-        let url = target_url(&self.target);
+        let request_host = self
+            .sni_hostname
+            .as_deref()
+            .unwrap_or(&self.target.hostname);
+        let url = request_url(request_host, self.target.port);
 
         let mut client_builder = reqwest::Client::builder()
             .timeout(self.timeout)
@@ -208,8 +233,8 @@ impl HeaderAnalyzer {
             .user_agent(&self.user_agent)
             .redirect(reqwest::redirect::Policy::none()); // Do not follow redirects
 
-        if let Some(connect_addr) = resolved_connect_addr(&self.target)? {
-            client_builder = client_builder.resolve(self.target.hostname.as_str(), connect_addr);
+        if let Some(connect_addr) = resolved_connect_addr(&self.target, request_host)? {
+            client_builder = client_builder.resolve(request_host, connect_addr);
         }
 
         if let Some(proxy) = network_runtime::current_proxy() {
@@ -323,15 +348,16 @@ impl HeaderAnalyzer {
     }
 }
 
-fn target_url(target: &Target) -> String {
-    format!(
-        "https://{}/",
-        canonical_target(&target.hostname, target.port)
-    )
+/// URL whose host reqwest sends as both the TLS SNI and the HTTP `Host`.
+fn request_url(request_host: &str, port: u16) -> String {
+    format!("https://{}/", canonical_target(request_host, port))
 }
 
-fn resolved_connect_addr(target: &Target) -> Result<Option<SocketAddr>> {
-    if target.hostname.parse::<IpAddr>().is_ok() {
+/// Address to pin `request_host` to, so the request reaches the scanned
+/// target even when `request_host` is an `--sni-name` override. An IP-literal
+/// host needs no pin.
+fn resolved_connect_addr(target: &Target, request_host: &str) -> Result<Option<SocketAddr>> {
+    if request_host.parse::<IpAddr>().is_ok() {
         Ok(None)
     } else {
         target
@@ -774,6 +800,83 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn test_sni_override_is_sent_as_sni_and_host() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let _ = crate::utils::rustls_provider::install_default();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+        let cert_der = rustls_pki_types::CertificateDer::from(cert.cert.der().as_ref().to_vec());
+        let key_der = rustls_pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der());
+        let config = std::sync::Arc::new(
+            rustls::ServerConfig::builder()
+                .with_no_client_auth()
+                .with_single_cert(
+                    vec![cert_der],
+                    rustls_pki_types::PrivateKeyDer::Pkcs8(key_der),
+                )
+                .unwrap(),
+        );
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let start =
+                tokio_rustls::LazyConfigAcceptor::new(rustls::server::Acceptor::default(), stream)
+                    .await
+                    .unwrap();
+            let sni = start.client_hello().server_name().map(str::to_string);
+            let mut tls_stream = start.into_stream(config).await.unwrap();
+            let mut request = [0u8; 4096];
+            let length = tls_stream.read(&mut request).await.unwrap();
+            tls_stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                .await
+                .unwrap();
+            let _ = tls_stream.shutdown().await;
+            (
+                sni,
+                String::from_utf8_lossy(&request[..length]).to_lowercase(),
+            )
+        });
+
+        // IP-literal target: without the override no SNI would be sent and
+        // `Host` would be the IP.
+        let target = Target::with_ips(
+            "127.0.0.1".to_string(),
+            port,
+            vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+        )
+        .unwrap();
+        HeaderAnalyzer::new(target)
+            .with_sni(Some("vhost.sni.test".to_string()))
+            .analyze()
+            .await
+            .expect("loopback header analysis should succeed");
+
+        let (sni, request) = server.await.unwrap();
+        assert_eq!(sni.as_deref(), Some("vhost.sni.test"), "{request}");
+        assert!(
+            request.contains(&format!("host: vhost.sni.test:{port}\r\n")),
+            "{request}"
+        );
+    }
+
+    #[test]
+    fn test_resolved_connect_addr_pins_sni_override_for_ip_targets() {
+        let target = Target::with_ips(
+            "127.0.0.1".to_string(),
+            8443,
+            vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+        )
+        .unwrap();
+
+        assert_eq!(
+            resolved_connect_addr(&target, "vhost.sni.test").unwrap(),
+            Some(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8443))
+        );
+    }
+
     #[test]
     fn test_target_url_brackets_ipv6() {
         let target = Target::with_ips(
@@ -783,7 +886,10 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(target_url(&target), "https://[2001:db8::1]:443/");
+        assert_eq!(
+            request_url(&target.hostname, target.port),
+            "https://[2001:db8::1]:443/"
+        );
     }
 
     #[test]
@@ -796,7 +902,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            resolved_connect_addr(&target).unwrap(),
+            resolved_connect_addr(&target, &target.hostname).unwrap(),
             Some(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 443))
         );
     }
@@ -810,7 +916,10 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(resolved_connect_addr(&target).unwrap(), None);
+        assert_eq!(
+            resolved_connect_addr(&target, &target.hostname).unwrap(),
+            None
+        );
     }
 
     #[test]
@@ -822,7 +931,7 @@ mod tests {
         };
 
         assert!(matches!(
-            resolved_connect_addr(&target),
+            resolved_connect_addr(&target, &target.hostname),
             Err(crate::TlsError::Other(message))
                 if message == "No resolved IP address available for target"
         ));
