@@ -460,10 +460,16 @@ impl RatingCalculator {
         let mut warnings = Vec::new();
 
         for vuln in vulnerabilities {
-            // Skip TLS_FALLBACK_SCSV - no longer impacts grading as of SSL Labs 2025
+            // Not graded here, matching SSL Labs: TLS_FALLBACK_SCSV no longer
+            // impacts grading (2025); BEAST has not affected the grade since it
+            // was mitigated client-side; SWEET32 (3DES) is already graded by the
+            // 3DES cipher cap ("C with TLS 1.1 or newer"), so deducting again
+            // here double-counted it (cloudflare.com: B 79 -> C 59 with --full).
             if matches!(
                 vuln.vuln_type,
                 crate::vulnerabilities::VulnerabilityType::TLSFallback
+                    | crate::vulnerabilities::VulnerabilityType::BEAST
+                    | crate::vulnerabilities::VulnerabilityType::SWEET32
             ) {
                 continue;
             }

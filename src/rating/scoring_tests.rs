@@ -674,6 +674,28 @@ fn test_confirmed_vulnerability_penalties_cover_all_severities() {
 }
 
 #[test]
+fn beast_and_sweet32_do_not_deduct_points_like_ssl_labs() {
+    use crate::vulnerabilities::{Severity, VulnerabilityType};
+
+    let vulnerabilities = [VulnerabilityType::BEAST, VulnerabilityType::SWEET32]
+        .into_iter()
+        .map(|vuln_type| VulnerabilityResult {
+            vuln_type,
+            vulnerable: true,
+            inconclusive: false,
+            details: "confirmed fixture".to_string(),
+            cve: None,
+            cwe: None,
+            severity: Severity::Medium,
+        })
+        .collect::<Vec<_>>();
+
+    let (score, warnings) = RatingCalculator::apply_vulnerability_penalties(79, &vulnerabilities);
+    assert_eq!(score, 79);
+    assert!(warnings.is_empty());
+}
+
+#[test]
 fn test_percentage_handles_empty_and_saturated_inputs() {
     assert_eq!(percentage(1, 0), None);
     assert_eq!(percentage(usize::MAX, usize::MAX), Some(100));
