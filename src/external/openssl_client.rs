@@ -84,6 +84,9 @@ pub struct ConnectionInfo {
     pub session_details: String,
 }
 
+/// Environment variable carrying the `--proxy` password to `s_client -proxy_pass`.
+const PROXY_PASSWORD_ENV: &str = "CIPHERRUN_PROXY_PASS";
+
 /// OpenSSL s_client wrapper
 pub struct OpenSslClient {
     openssl_path: OsString,
@@ -253,6 +256,15 @@ impl OpenSslClient {
             }
             cmd.arg("-proxy");
             cmd.arg(proxy.authority());
+            if let Some(user) = &proxy.username {
+                // The password goes through the child's environment, never its
+                // arguments (visible to every local user in the process list).
+                cmd.arg("-proxy_user");
+                cmd.arg(user);
+                cmd.arg("-proxy_pass");
+                cmd.arg(format!("env:{PROXY_PASSWORD_ENV}"));
+                cmd.env(PROXY_PASSWORD_ENV, proxy.password.as_deref().unwrap_or(""));
+            }
         }
 
         // Add ALPN
@@ -1361,5 +1373,60 @@ SSL-Session:
     fn test_connect_authority_brackets_ipv6() {
         assert_eq!(connect_authority("2001:db8::1", 443), "[2001:db8::1]:443");
         assert_eq!(connect_authority("[2001:db8::1]", 443), "[2001:db8::1]:443");
+    }
+
+    /// `--ssl-native` behind an authenticated HTTP proxy must pass the proxy
+    /// credentials to s_client (`-proxy_user`, password via the environment
+    /// so it never appears in the process arguments); without them the proxy
+    /// answers `407` and the native handshake fails.
+    #[cfg(unix)]
+    #[test]
+    fn test_run_passes_proxy_credentials_without_exposing_the_password() {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+        use tempfile::tempdir;
+
+        let dir = tempdir().expect("tempdir should be created");
+        let script = dir.path().join("openssl");
+        fs::write(
+            &script,
+            "#!/bin/sh\nprintf 'arg=%s\\n' \"$@\"\nprintf 'env=%s\\n' \"$CIPHERRUN_PROXY_PASS\"\n",
+        )
+        .expect("script should be written");
+        let mut perms = fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&script, perms).unwrap();
+        let client = OpenSslClient::with_path(&script);
+
+        let result = client
+            .run(&OpenSslClientOptions {
+                host: "example.com".to_string(),
+                proxy: Some("http://al%20ice:s3%3Acret@proxy.example.com:8080".to_string()),
+                ..Default::default()
+            })
+            .expect("fixture OpenSSL command should succeed");
+        assert!(
+            result
+                .stdout
+                .contains("arg=-proxy\narg=proxy.example.com:8080")
+        );
+        assert!(result.stdout.contains("arg=-proxy_user\narg=al ice"));
+        assert!(
+            result
+                .stdout
+                .contains("arg=-proxy_pass\narg=env:CIPHERRUN_PROXY_PASS")
+        );
+        assert!(result.stdout.contains("env=s3:cret"));
+        assert!(!result.stdout.contains("arg=pass:"));
+
+        let anonymous = client
+            .run(&OpenSslClientOptions {
+                host: "example.com".to_string(),
+                proxy: Some("proxy.example.com:8080".to_string()),
+                ..Default::default()
+            })
+            .expect("fixture OpenSSL command should succeed");
+        assert!(!anonymous.stdout.contains("-proxy_user"));
+        assert!(!anonymous.stdout.contains("-proxy_pass"));
     }
 }

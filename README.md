@@ -801,7 +801,10 @@ always uses the tunnel described above behind a SOCKS5 proxy, with the target
 hostname (or `--sni-name`) as SNI and `Host`. `--ssl-native` shells out to
 `openssl s_client`, which speaks only HTTP CONNECT: behind a SOCKS5 proxy
 that certificate fetch fails with an explicit "skipped under a SOCKS5 proxy"
-error instead of bypassing the proxy. UDP probes (`--quic`) never use the
+error instead of bypassing the proxy. Behind an authenticated HTTP proxy it
+passes `-proxy_user` and reads the password from the child's environment
+(`-proxy_pass env:...`, needs OpenSSL 3.0 or later), so the password never
+appears in the process list. UDP probes (`--quic`) never use the
 proxy. Proxy credentials are never logged.
 
 ### Live SSH key-exchange PQC probe
