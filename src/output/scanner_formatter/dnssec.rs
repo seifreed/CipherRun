@@ -138,6 +138,7 @@ mod tests {
             chain_size_projection: None,
             client_hello_tolerance: None,
             negotiated_group: None,
+            server_group_preference: None,
         };
         ScannerFormatter::new(&args).display_pqc_readiness_results(&readiness);
     }

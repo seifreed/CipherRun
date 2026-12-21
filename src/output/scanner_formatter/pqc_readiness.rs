@@ -1,5 +1,6 @@
 use super::super::ScannerFormatter;
 use crate::pqc::group_negotiation::GroupNegotiationResult;
+use crate::pqc::server_group_preference::{ServerGroupPreference, ServerGroupPreferenceVerdict};
 use crate::pqc::{MlDsaChainProjection, PqcLevel, PqcReadinessAssessment};
 use colored::Colorize;
 impl<'a> ScannerFormatter<'a> {
@@ -40,6 +41,10 @@ impl<'a> ScannerFormatter<'a> {
 
         if let Some(negotiation) = &assessment.negotiated_group {
             println!("{}", negotiated_group_line(negotiation));
+        }
+
+        if let Some(preference) = &assessment.server_group_preference {
+            println!("{}", server_group_preference_line(preference));
         }
 
         self.display_pqc_recommendations(assessment);
@@ -143,6 +148,31 @@ fn negotiated_group_line(negotiation: &GroupNegotiationResult) -> String {
     text
 }
 
+/// `Server group preference (client lists x25519 first): <verdict>`, green
+/// when the server insists on PQ, with the detail and per-address verdicts.
+fn server_group_preference_line(preference: &ServerGroupPreference) -> String {
+    let label = preference.verdict.label();
+    let label = match preference.verdict {
+        ServerGroupPreferenceVerdict::InsistsOnPq => label.green(),
+        ServerGroupPreferenceVerdict::FollowsClient
+        | ServerGroupPreferenceVerdict::ClassicalOnly => label.red(),
+        ServerGroupPreferenceVerdict::NotApplicable
+        | ServerGroupPreferenceVerdict::Inconclusive => label.yellow(),
+    };
+    let mut text = format!(
+        "\n  Server group preference (client lists x25519 first, x25519 key share only):\n    {label}: {}",
+        preference.detail
+    );
+    for entry in &preference.addresses {
+        text.push_str(&format!(
+            "\n      {}: {}",
+            entry.address_label(),
+            entry.verdict.label()
+        ));
+    }
+    text
+}
+
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
@@ -192,7 +222,39 @@ mod tests {
         }))
         .expect("assessment JSON must deserialize");
         assessment.negotiated_group = Some(negotiation(Some("X25519MLKEM768"), Some(true)));
+        assessment.apply_server_group_preference(negotiation(Some("x25519"), Some(false)));
         let args = crate::cli::Args::default();
         ScannerFormatter::new(&args).display_pqc_readiness_results(&assessment);
+    }
+
+    #[test]
+    fn server_group_preference_lists_verdict_detail_and_addresses() {
+        colored::control::set_override(false);
+        let probe = |address: &str, group: &str, post_quantum| GroupNegotiationResult {
+            outcome: HelloProbeOutcome::ServerHello,
+            negotiated_group: Some(group.to_string()),
+            post_quantum: Some(post_quantum),
+            address: Some(address.to_string()),
+            ..Default::default()
+        };
+        let insists =
+            ServerGroupPreference::classify(probe("192.0.2.1:443", "X25519MLKEM768", true), None);
+        assert_eq!(
+            server_group_preference_line(&insists),
+            "\n  Server group preference (client lists x25519 first, x25519 key share only):\n    Server insists on PQ: the server chose X25519MLKEM768 although the client listed x25519 first and sent an x25519 key share only"
+        );
+        let follows =
+            ServerGroupPreference::classify(probe("192.0.2.2:443", "x25519", false), Some(true));
+        let classical =
+            ServerGroupPreference::classify(probe("192.0.2.3:443", "x25519", false), Some(false));
+        let unknown =
+            ServerGroupPreference::classify(probe("192.0.2.4:443", "x25519", false), None);
+        let merged = ServerGroupPreference::merge(&[insists, follows, classical, unknown]).unwrap();
+        let line = server_group_preference_line(&merged);
+        assert!(
+            line.contains("    Classical only: 4 addresses probed"),
+            "{line}"
+        );
+        assert!(line.ends_with("\n      192.0.2.1:443: Server insists on PQ\n      192.0.2.2:443: Follows the client\n      192.0.2.3:443: Classical only\n      192.0.2.4:443: Inconclusive"), "{line}");
     }
 }

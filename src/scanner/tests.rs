@@ -960,6 +960,22 @@ fn multi_ip_result_keeps_advanced_http_and_fingerprints_from_the_weakest_pqc_bac
                     address: Some(format!("192.0.2.{}:443", if score == 90 { 1 } else { 2 })),
                     ..Default::default()
                 }),
+                // The weakest-PQC backend insists on the hybrid group, the
+                // other follows a client that lists x25519 first.
+                server_group_preference: Some(
+                    crate::pqc::server_group_preference::ServerGroupPreference::classify(
+                        crate::pqc::group_negotiation::GroupNegotiationResult {
+                            negotiated_group: Some(server.to_string()),
+                            post_quantum: Some(server == "weak"),
+                            address: Some(format!(
+                                "192.0.2.{}:443",
+                                if score == 90 { 1 } else { 2 }
+                            )),
+                            ..Default::default()
+                        },
+                        Some(true),
+                    ),
+                ),
             }),
             ..Default::default()
         }),
@@ -1025,6 +1041,23 @@ fn multi_ip_result_keeps_advanced_http_and_fingerprints_from_the_weakest_pqc_bac
         pqc.recommendations
             .iter()
             .any(|r| r.contains("on 192.0.2.1:443"))
+    );
+    let preference = pqc
+        .server_group_preference
+        .as_ref()
+        .expect("merged server group preference");
+    assert_eq!(
+        preference.verdict,
+        crate::pqc::server_group_preference::ServerGroupPreferenceVerdict::FollowsClient
+    );
+    assert_eq!(
+        preference.follows_client_addresses,
+        vec!["192.0.2.1:443".to_string()]
+    );
+    assert!(
+        pqc.recommendations
+            .iter()
+            .any(|r| r.starts_with("Server group preference: ") && r.contains("on 192.0.2.1:443"))
     );
     assert!(result.http.is_some());
     assert!(result.fingerprints.is_some());

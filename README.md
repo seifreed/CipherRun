@@ -192,6 +192,24 @@ negotiates a classical group if any does (listed in `classical_addresses` and
 in the recommendation), else of one whose group is unknown, labelled with how
 many addresses share it, e.g. `x25519 (1 of 2 addresses)`.
 
+A second probe answers whether the server insists on post-quantum key exchange
+(`pqc_readiness.server_group_preference` in JSON, "Server group preference" in
+the terminal and the HTML/CSV PQC table). It sends a TLS 1.3 ClientHello that
+lists x25519 before X25519MLKEM768 and carries only an x25519 key share
+(profile `classical-first`). Verdicts: `insists_on_pq` (the server asks for
+X25519MLKEM768 with a HelloRetryRequest anyway), `follows_client` (the server
+answers x25519 although it accepts X25519MLKEM768, from group enumeration or
+the negotiation probe above), `classical_only` (classical in both probes),
+`not_applicable` (TLS 1.2 reply) and `inconclusive` (alert, no reply, or
+X25519MLKEM768 support unknown). Only `follows_client` adds a recommendation
+(prefer X25519MLKEM768 on the server even when the client lists a classical
+group first); the score does not change. A multi-IP result keeps every
+address's verdict in `addresses` and shows the least post-quantum one
+overall (`follows_client` beats `insists_on_pq`), naming the addresses that
+follow the client in `follows_client_addresses`. This is the same question as
+almond.org's "Server insists on PQ" / "Follows the client"; it describes the
+server's choice for this one client offer, not for every client.
+
 The same section also reports the DNSSEC posture of the scanned hostname's zone
 (`pqc_readiness.dnssec` in JSON). CipherRun walks up from the hostname with SOA
 queries to the zone apex, reads DS (from the parent) and DNSKEY through the

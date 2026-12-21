@@ -7,7 +7,9 @@ use crate::pqc::PqcReadinessScorer;
 use crate::pqc::dnssec::{self, DnssecAssessment, DnssecRecordSource};
 use crate::pqc::dnssec_memo;
 use crate::pqc::dnssec_resolver::HickoryDnssecSource;
-use crate::pqc::group_negotiation::{self, GroupNegotiationResult, OPENSSL_35_DEFAULT};
+use crate::pqc::group_negotiation::{
+    self, CLASSICAL_FIRST, ClientGroupProfile, GroupNegotiationResult, OPENSSL_35_DEFAULT,
+};
 use crate::protocols::pq_client_hello::{PqClientHelloTester, PqClientHelloToleranceResult};
 use async_trait::async_trait;
 use std::sync::Arc;
@@ -36,9 +38,12 @@ impl PqcReadinessPhase {
         Self::raw_hello_tester(context).test().await
     }
 
-    /// Which group the server negotiates with a modern OpenSSL client's offer.
-    async fn group_negotiation(context: &ScanContext) -> GroupNegotiationResult {
-        group_negotiation::negotiate(&Self::raw_hello_tester(context), &OPENSSL_35_DEFAULT).await
+    /// Which group the server negotiates with `profile`'s group offer.
+    async fn group_negotiation(
+        context: &ScanContext,
+        profile: &ClientGroupProfile,
+    ) -> GroupNegotiationResult {
+        group_negotiation::negotiate(&Self::raw_hello_tester(context), profile).await
     }
 
     fn raw_hello_tester(context: &ScanContext) -> PqClientHelloTester {
@@ -97,7 +102,12 @@ impl ScanPhase for PqcReadinessPhase {
             PqcReadinessScorer::assess(groups, cert_chain, &context.results.protocols);
         assessment.dnssec = Some(self.assess_dnssec(context).await);
         assessment.apply_client_hello_tolerance(Self::client_hello_tolerance(context).await);
-        assessment.apply_group_negotiation(Self::group_negotiation(context).await);
+        assessment
+            .apply_group_negotiation(Self::group_negotiation(context, &OPENSSL_35_DEFAULT).await);
+        // After the negotiation probe: the verdict uses its result.
+        assessment.apply_server_group_preference(
+            Self::group_negotiation(context, &CLASSICAL_FIRST).await,
+        );
         context.results.advanced_mut().pqc_readiness = Some(assessment);
         Ok(())
     }
@@ -354,6 +364,15 @@ mod tests {
             .expect("assessment should succeed");
 
         let assessment = context.results.advanced.unwrap().pqc_readiness.unwrap();
+        let preference = assessment
+            .server_group_preference
+            .as_ref()
+            .expect("server group preference is attached");
+        assert_eq!(
+            preference.verdict,
+            crate::pqc::server_group_preference::ServerGroupPreferenceVerdict::Inconclusive
+        );
+        assert_eq!(preference.probe.client_profile, "classical-first");
         let tolerance = assessment
             .client_hello_tolerance
             .expect("ClientHello tolerance is attached");

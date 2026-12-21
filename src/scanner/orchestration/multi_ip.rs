@@ -206,6 +206,17 @@ fn with_merged_client_hello_tolerance(
     if let Some(negotiated) = negotiated {
         pqc.apply_group_negotiation(negotiated);
     }
+    // And whether each backend insists on the hybrid group for a client that
+    // lists x25519 first: one that follows the client decides the fleet.
+    let preference = crate::pqc::server_group_preference::ServerGroupPreference::merge(
+        results
+            .iter()
+            .filter_map(readiness)
+            .filter_map(|pqc| pqc.server_group_preference.as_ref()),
+    );
+    if let Some(preference) = preference {
+        pqc.record_server_group_preference(preference);
+    }
     pqc
 }
 

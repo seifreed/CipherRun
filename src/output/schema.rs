@@ -384,6 +384,17 @@ impl CipherRunSchema {
                                         "classical_addresses": { "type": "array", "items": { "type": "string" }, "description": "Addresses of a merged result that negotiate a classical group" }
                                     }
                                 },
+                                "server_group_preference": {
+                                    "type": ["object", "null"],
+                                    "description": "Whether the server still selects X25519MLKEM768 for a client that lists x25519 first and sends only an x25519 key share (profile classical-first). insists_on_pq: HelloRetryRequest asking for the hybrid group; follows_client: x25519 although the server accepts X25519MLKEM768; classical_only: classical in both probes; not_applicable: TLS 1.2 reply; inconclusive: no group read or hybrid support unknown. In a merged multi-IP result the least post-quantum verdict wins",
+                                    "properties": {
+                                        "verdict": { "enum": ["insists_on_pq", "follows_client", "classical_only", "not_applicable", "inconclusive"] },
+                                        "detail": { "type": "string" },
+                                        "probe": { "type": "object", "description": "The classical-first probe, with the fields of negotiated_group" },
+                                        "addresses": { "type": "array", "description": "Per-address results sorted by address when several addresses were probed", "items": { "type": "object" } },
+                                        "follows_client_addresses": { "type": "array", "items": { "type": "string" }, "description": "Addresses of a merged result that follow the client" }
+                                    }
+                                },
                                 "chain_size_projection": {
                                     "type": ["object", "null"],
                                     "description": "Projected TLS authentication size if every classical key and signature in the served chain were replaced by ML-DSA (FIPS 204) at the matching NIST category",

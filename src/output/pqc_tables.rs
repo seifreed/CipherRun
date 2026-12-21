@@ -144,6 +144,12 @@ fn readiness_tables(readiness: &PqcReadinessAssessment) -> Vec<ReportTable> {
     if let Some(negotiation) = &readiness.negotiated_group {
         summary.push(("Negotiated Group", negotiation_summary(negotiation)));
     }
+    if let Some(preference) = &readiness.server_group_preference {
+        summary.push((
+            "Server Group Preference",
+            format!("{} ({})", preference.verdict.label(), preference.detail),
+        ));
+    }
     if let Some(tolerance) = &readiness.client_hello_tolerance {
         summary.push((
             "ClientHello Tolerance",
@@ -622,6 +628,17 @@ pub(crate) mod tests {
                         detail: None,
                         ..Default::default()
                     }),
+                    server_group_preference: Some(
+                        crate::pqc::server_group_preference::ServerGroupPreference::classify(
+                            GroupNegotiationResult {
+                                outcome: HelloProbeOutcome::ServerHello,
+                                negotiated_group: Some("x25519".to_string()),
+                                post_quantum: Some(false),
+                                ..Default::default()
+                            },
+                            Some(true),
+                        ),
+                    ),
                     client_hello_tolerance: Some(PqClientHelloToleranceResult {
                         verdict: ClientHelloToleranceVerdict::Tolerant,
                         probes: vec![
@@ -765,6 +782,12 @@ pub(crate) mod tests {
                 "X25519MLKEM768 (post-quantum: Yes, HelloRetryRequest: No; ServerHello to openssl-3.5-default)"
             )
         );
+        assert_eq!(
+            field(summary, "Server Group Preference"),
+            Some(
+                "Follows the client (the server accepts X25519MLKEM768 but negotiated x25519 for a client listing x25519 first)"
+            )
+        );
 
         let probes = &tables[3];
         assert_eq!(probes.headers[0], "Address");
@@ -820,6 +843,7 @@ pub(crate) mod tests {
         readiness.client_hello_tolerance = None;
         readiness.dnssec = None;
         readiness.negotiated_group = None;
+        readiness.server_group_preference = None;
         let tables = pqc_tables(&results);
         assert_eq!(titles(&tables), vec!["Post-Quantum Readiness"]);
         assert_eq!(field(&tables[0], "PQ-Safe Groups"), Some("None"));

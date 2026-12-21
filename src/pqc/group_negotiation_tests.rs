@@ -554,3 +554,39 @@ fn a_merged_negotiation_replaces_the_earlier_recommendation() {
         fleet.recommendations[0]
     );
 }
+
+#[tokio::test]
+async fn classical_first_client_reveals_whether_the_server_insists_on_the_hybrid() {
+    use crate::pqc::server_group_preference::{
+        ServerGroupPreference, ServerGroupPreferenceVerdict as V,
+    };
+    // OpenSSL 3.5 tuple syntax: the first tuple is preferred over the client's
+    // key share, so the server asks for X25519MLKEM768 with a HelloRetryRequest.
+    let Some(insisting) = openssl_server("X25519MLKEM768 / X25519", false) else {
+        return;
+    };
+    let probe = negotiate(&tester(insisting, false), &CLASSICAL_FIRST).await;
+    assert_eq!(
+        probe.outcome,
+        HelloProbeOutcome::HelloRetryRequest,
+        "{probe:?}"
+    );
+    assert_eq!(probe.negotiated_group.as_deref(), Some("X25519MLKEM768"));
+    assert_eq!(probe.client_profile, "classical-first");
+    assert_eq!(
+        ServerGroupPreference::classify(probe, None).verdict,
+        V::InsistsOnPq
+    );
+
+    // One tuple: the client's x25519 key share is used without a retry.
+    let Some(following) = openssl_server("X25519:X25519MLKEM768", false) else {
+        return;
+    };
+    let probe = negotiate(&tester(following, false), &CLASSICAL_FIRST).await;
+    assert_eq!(probe.outcome, HelloProbeOutcome::ServerHello, "{probe:?}");
+    assert_eq!(probe.negotiated_group.as_deref(), Some("x25519"));
+    assert_eq!(
+        ServerGroupPreference::classify(probe, Some(true)).verdict,
+        V::FollowsClient
+    );
+}

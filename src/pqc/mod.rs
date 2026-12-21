@@ -15,6 +15,7 @@ pub mod readiness;
 pub mod roadmap;
 #[cfg(feature = "pqc")]
 pub mod scanners;
+pub mod server_group_preference;
 
 pub use chain_size::{MlDsaChainProjection, MlDsaLevel};
 pub use readiness::{PqcLevel, PqcReadinessAssessment, PqcReadinessScorer};

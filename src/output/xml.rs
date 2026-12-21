@@ -1022,6 +1022,7 @@ mod tests {
                         addresses: Vec::new(),
                     }),
                     negotiated_group: None,
+                    server_group_preference: None,
                 }),
                 ..Default::default()
             }),

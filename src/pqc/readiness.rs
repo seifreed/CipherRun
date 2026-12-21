@@ -70,6 +70,10 @@ pub struct PqcReadinessAssessment {
     /// (OpenSSL 3.5 defaults); filled by the PQC readiness phase.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub negotiated_group: Option<super::group_negotiation::GroupNegotiationResult>,
+    /// Whether the server still selects X25519MLKEM768 for a client that
+    /// lists x25519 first; filled by the PQC readiness phase.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_group_preference: Option<super::server_group_preference::ServerGroupPreference>,
 }
 
 /// Points deducted when a post-quantum-sized ClientHello is refused: browsers
@@ -256,6 +260,7 @@ impl PqcReadinessScorer {
             dnssec: None,
             client_hello_tolerance: None,
             negotiated_group: None,
+            server_group_preference: None,
         }
     }
 }

@@ -36,6 +36,8 @@ pub struct ClientGroupProfile {
     pub description: &'static str,
     /// supported_groups, in the client's preference order.
     pub groups: &'static [u16],
+    /// Key shares sent in the ClientHello.
+    pub shares: fn() -> crate::Result<KeyShares>,
 }
 
 /// OpenSSL 3.5+ default client groups (see the module header).
@@ -53,6 +55,18 @@ pub const OPENSSL_35_DEFAULT: ClientGroupProfile = ClientGroupProfile {
         0x0100,
         0x0101,
     ],
+    shares: key_shares,
+};
+
+/// A client that lists x25519 before X25519MLKEM768 and sends only an x25519
+/// key share. A server that still selects the hybrid group (with a
+/// HelloRetryRequest) insists on post-quantum key exchange; one that answers
+/// with x25519 follows the client's order.
+pub const CLASSICAL_FIRST: ClientGroupProfile = ClientGroupProfile {
+    id: "classical-first",
+    description: "client listing x25519 before X25519MLKEM768 with an x25519 key share only",
+    groups: &[X25519, X25519_MLKEM768],
+    shares: x25519_share,
 };
 
 /// Where the negotiated group was read from.
@@ -107,7 +121,7 @@ pub async fn negotiate(
     tester: &PqClientHelloTester,
     profile: &ClientGroupProfile,
 ) -> GroupNegotiationResult {
-    negotiate_with_shares(tester, profile, key_shares).await
+    negotiate_with_shares(tester, profile, profile.shares).await
 }
 
 /// `shares` is a plain function pointer so tests can make key generation fail
@@ -140,6 +154,14 @@ fn key_shares() -> crate::Result<KeyShares> {
         (X25519_MLKEM768, hybrid),
         (X25519, crate::protocols::handshake::x25519_public_key()?),
     ])
+}
+
+/// A single X25519 share.
+fn x25519_share() -> crate::Result<KeyShares> {
+    Ok(vec![(
+        X25519,
+        crate::protocols::handshake::x25519_public_key()?,
+    )])
 }
 
 fn not_sent(profile: &ClientGroupProfile, detail: String) -> GroupNegotiationResult {
