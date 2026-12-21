@@ -3,13 +3,16 @@ mod defaults;
 #[path = "client_hello/encoding.rs"]
 mod encoding;
 
-pub(crate) use defaults::{BROAD_PROBE_CIPHERS, RAW_PROBE_COMPATIBILITY_EXTENSIONS};
+pub(crate) use defaults::{
+    BROAD_PROBE_CIPHERS, RAW_PROBE_COMPATIBILITY_EXTENSIONS, TLS13_SIGNATURE_ALGORITHMS,
+};
 
 use crate::constants::{
     COMPRESSION_DEFLATE, COMPRESSION_NULL, EXTENSION_ALPN, EXTENSION_EC_POINT_FORMATS,
     EXTENSION_ENCRYPT_THEN_MAC, EXTENSION_EXTENDED_MASTER_SECRET, EXTENSION_KEY_SHARE,
-    EXTENSION_RENEGOTIATION_INFO, EXTENSION_SERVER_NAME, EXTENSION_SESSION_TICKET,
-    EXTENSION_SIGNATURE_ALGORITHMS, EXTENSION_SUPPORTED_GROUPS, EXTENSION_SUPPORTED_VERSIONS,
+    EXTENSION_PADDING, EXTENSION_RENEGOTIATION_INFO, EXTENSION_SERVER_NAME,
+    EXTENSION_SESSION_TICKET, EXTENSION_SIGNATURE_ALGORITHMS, EXTENSION_SUPPORTED_GROUPS,
+    EXTENSION_SUPPORTED_VERSIONS,
 };
 use crate::protocols::{Extension, Protocol, tls_vector};
 use crate::{Result, TlsError};
@@ -27,6 +30,25 @@ fn map_x25519_failure<T>(
     message: &'static str,
 ) -> Result<T> {
     result.map_err(|_| TlsError::Other(message.to_string()))
+}
+
+/// Generate an ephemeral X25519 public key. The private half is dropped:
+/// raw probes only classify the server's reply and never finish the handshake.
+pub(crate) fn x25519_public_key() -> Result<Vec<u8>> {
+    // Use ring for X25519 key generation to avoid rand_core version conflicts
+    use ring::agreement;
+    use ring::rand::SystemRandom;
+    let rng = SystemRandom::new();
+    let private_key = map_x25519_failure(
+        agreement::EphemeralPrivateKey::generate(&agreement::X25519, &rng),
+        "X25519 key generation failed",
+    )?;
+    Ok(map_x25519_failure(
+        private_key.compute_public_key(),
+        "X25519 public key derivation failed",
+    )?
+    .as_ref()
+    .to_vec())
 }
 
 /// ClientHello message builder
@@ -201,22 +223,8 @@ impl ClientHelloBuilder {
     }
 
     pub fn add_key_share(&mut self, group: u16) -> crate::Result<&mut Self> {
-        let mut data = BytesMut::new();
         let public_key = if group == 0x001d {
-            // Use ring for X25519 key generation to avoid rand_core version conflicts
-            use ring::agreement;
-            use ring::rand::SystemRandom;
-            let rng = SystemRandom::new();
-            let private_key = map_x25519_failure(
-                agreement::EphemeralPrivateKey::generate(&agreement::X25519, &rng),
-                "X25519 key generation failed",
-            )?;
-            map_x25519_failure(
-                private_key.compute_public_key(),
-                "X25519 public key derivation failed",
-            )?
-            .as_ref()
-            .to_vec()
+            x25519_public_key()?
         } else if group == 0x0017 {
             use rand::Rng;
             let mut key = vec![0u8; 65];
@@ -228,18 +236,35 @@ impl ClientHelloBuilder {
             rand::rng().fill_bytes(&mut key);
             key
         };
+        self.add_key_shares(&[(group, public_key)])
+    }
 
-        // A Vec cannot have a length large enough to overflow when adding this header.
-        let share_len = public_key.len() + 4;
-        data.put_u16(tls_vector::u16_len(share_len, "key share")?);
-        data.put_u16(group);
-        data.put_u16(tls_vector::u16_len(
-            public_key.len(),
-            "key share public key",
-        )?);
-        data.put_slice(&public_key);
+    /// Offer several key shares, in client preference order, in one
+    /// key_share extension (RFC 8446 §4.2.8), as browsers do when they send
+    /// a post-quantum hybrid share next to a classical one.
+    pub fn add_key_shares(&mut self, shares: &[(u16, Vec<u8>)]) -> crate::Result<&mut Self> {
+        let mut entries = BytesMut::new();
+        for (group, public_key) in shares {
+            entries.put_u16(*group);
+            entries.put_u16(tls_vector::u16_len(
+                public_key.len(),
+                "key share public key",
+            )?);
+            entries.put_slice(public_key);
+        }
+        let mut data = BytesMut::new();
+        data.put_u16(tls_vector::u16_len(entries.len(), "key share")?);
+        data.put_slice(&entries);
         self.extensions
             .push(Extension::new(EXTENSION_KEY_SHARE, data.to_vec()));
+        Ok(self)
+    }
+
+    /// RFC 7685 padding extension carrying `len` zero bytes.
+    pub fn add_padding(&mut self, len: usize) -> crate::Result<&mut Self> {
+        tls_vector::u16_len(len, "padding extension")?;
+        self.extensions
+            .push(Extension::new(EXTENSION_PADDING, vec![0u8; len]));
         Ok(self)
     }
 

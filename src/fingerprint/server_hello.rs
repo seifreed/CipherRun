@@ -308,7 +308,7 @@ impl ServerHelloCapture {
     }
 
     /// Get human-readable TLS alert description
-    fn get_alert_description(alert_code: u8) -> &'static str {
+    pub(crate) fn get_alert_description(alert_code: u8) -> &'static str {
         match alert_code {
             0 => "close_notify",
             10 => "unexpected_message",

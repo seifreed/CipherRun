@@ -306,6 +306,13 @@ pub const EXTENSION_ENCRYPT_THEN_MAC: u16 = 0x0016;
 /// Reference: RFC 7627
 pub const EXTENSION_EXTENDED_MASTER_SECRET: u16 = 0x0017;
 
+/// Extension: Padding (0x0015)
+///
+/// Zero bytes that grow a ClientHello to a chosen size.
+///
+/// Reference: RFC 7685
+pub const EXTENSION_PADDING: u16 = 0x0015;
+
 /// Extension: Session Ticket (0x0023)
 ///
 /// Enables stateless session resumption.

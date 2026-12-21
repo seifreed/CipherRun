@@ -42,6 +42,45 @@ struct GroupSpec {
     quantum_vulnerable: bool,
 }
 
+/// IANA code point of the X25519MLKEM768 hybrid group (draft-ietf-tls-ecdhe-mlkem).
+pub(crate) const X25519_MLKEM768: u16 = 0x11EC;
+
+/// ML-KEM-768 (FIPS 203) encapsulation key size: k=3 polynomials of 256
+/// 12-bit coefficients (1152 bytes) plus the 32-byte matrix seed rho.
+pub(crate) const MLKEM768_ENCAPSULATION_KEY_LEN: usize = 1184;
+
+const MLKEM_Q: u16 = 3329;
+
+/// Display name of a probed group's IANA code point, if CipherRun knows it.
+pub(crate) fn group_name(iana_value: u16) -> Option<&'static str> {
+    GROUP_SPECS
+        .iter()
+        .find(|spec| spec.iana_value == iana_value)
+        .map(|spec| spec.name)
+}
+
+/// A well-formed ML-KEM-768 encapsulation key: every coefficient is reduced
+/// modulo q, so it passes the FIPS 203 §7.2 input check a server runs before
+/// encapsulating. The matching decapsulation key is never needed because the
+/// probes stop at the ServerHello.
+pub(crate) fn mlkem768_encapsulation_key() -> Vec<u8> {
+    use rand::{Rng, RngExt};
+    let mut rng = rand::rng();
+    let mut key = Vec::with_capacity(MLKEM768_ENCAPSULATION_KEY_LEN);
+    // ByteEncode12 packs two coefficients into three bytes.
+    for _ in 0..(3 * 256 / 2) {
+        let a = rng.random_range(0..MLKEM_Q);
+        let b = rng.random_range(0..MLKEM_Q);
+        key.push(a as u8);
+        key.push(((a >> 8) | ((b & 0x0f) << 4)) as u8);
+        key.push((b >> 4) as u8);
+    }
+    let mut rho = [0u8; 32];
+    rng.fill_bytes(&mut rho);
+    key.extend_from_slice(&rho);
+    key
+}
+
 /// Key exchange groups probed during enumeration, in offer order.
 const GROUP_SPECS: &[GroupSpec] = &[
     // Elliptic curves — quantum-vulnerable (Shor's algorithm).
@@ -138,7 +177,7 @@ const GROUP_SPECS: &[GroupSpec] = &[
     GroupSpec {
         name: "X25519MLKEM768",
         openssl_name: "X25519MLKEM768",
-        iana_value: 0x11EC,
+        iana_value: X25519_MLKEM768,
         group_type: GroupType::PostQuantum,
         bits: 768,
         quantum_vulnerable: false,
