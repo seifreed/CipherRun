@@ -124,6 +124,10 @@ cipherrun --nntp / --sieve / --lmtp ...
 
 A STARTTLS mode only selects the transport; the same baseline runs over the
 upgraded connection.
+Every vulnerability probe (GREASE included) negotiates it first and sends
+`--sni-name` (or the hostname) as SNI. `--starttls-injection` probes the
+`-t smtp|imap|pop3` protocol on any port; without `-t` it guesses from the
+port (25/587/143/110) and calls other ports not applicable.
 
 `cipherrun --mx example.com --pq-readiness --show-groups` adds a "Mail
 Transport PQC" table (and `pqc_summary` in the `--json` MX report): per MX
