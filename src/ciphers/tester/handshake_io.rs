@@ -152,7 +152,7 @@ impl CipherTester {
             if received.first() == Some(&CONTENT_TYPE_HANDSHAKE)
                 && received.get(5) == Some(&HANDSHAKE_TYPE_SERVER_HELLO)
             {
-                return Ok(true);
+                return Self::server_hello_accepts(&received, protocol, cipher_hexcode);
             }
 
             if received.first() == Some(&0x15) {
@@ -170,6 +170,30 @@ impl CipherTester {
                 duration: Some(self.read_timeout),
             }),
         }
+    }
+
+    /// A ServerHello only proves support for the offered suite in the probed
+    /// protocol when the server picked that suite and that version: a server
+    /// answering a TLS 1.1 offer with a TLS 1.0 ServerHello (or with another
+    /// suite) does not accept it in TLS 1.1. TLS 1.3 carries its version in an
+    /// extension, so only the suite is checked there.
+    fn server_hello_accepts(received: &[u8], protocol: Protocol, cipher: u16) -> Result<bool> {
+        let chosen =
+            Self::parse_server_hello_cipher(received, received.len())?.ok_or_else(|| {
+                crate::TlsError::UnexpectedResponse {
+                    details: "cipher probe received a truncated ServerHello".to_string(),
+                }
+            })?;
+        let version = received
+            .get(9..11)
+            .map(|bytes| u16::from_be_bytes([bytes[0], bytes[1]]));
+        let version_matches = protocol == Protocol::TLS13 || version == Some(protocol.as_hex());
+        let accepted = chosen == cipher && version_matches;
+        if !accepted {
+            #[rustfmt::skip]
+            tracing::debug!(event_name = "cipher.probe.server_hello_mismatch", protocol = %protocol, offered_cipher = cipher, chosen_cipher = chosen, server_version = version.unwrap_or_default(), outcome = "not_supported", "ServerHello did not accept the offered suite in the probed protocol");
+        }
+        Ok(accepted)
     }
 
     #[cfg_attr(coverage_nightly, inline(never))]
@@ -505,9 +529,48 @@ mod tests {
         }
     }
 
+    /// A complete TLS 1.2 ServerHello choosing 0xc02f with an empty session id.
+    const SERVER_HELLO_TLS12_C02F: &[u8] = &[
+        0x16, 0x03, 0x03, 0x00, 0x2a, 0x02, 0x00, 0x00, 0x26, 0x03, 0x03, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x00, 0xc0, 0x2f,
+        0x00,
+    ];
+
+    #[tokio::test]
+    async fn server_hello_must_choose_the_offered_suite_and_version() {
+        let mut other_suite = SERVER_HELLO_TLS12_C02F.to_vec();
+        other_suite[45] = 0x30;
+        let mut tls10 = SERVER_HELLO_TLS12_C02F.to_vec();
+        tls10[10] = 0x01;
+        assert!(
+            CipherTester::server_hello_accepts(SERVER_HELLO_TLS12_C02F, Protocol::TLS12, 0xc02f)
+                .unwrap()
+        );
+        // Another suite, or a downgrade to TLS 1.0 for a TLS 1.2 offer, is no
+        // proof of support for the offered suite in TLS 1.2.
+        assert!(
+            !CipherTester::server_hello_accepts(&other_suite, Protocol::TLS12, 0xc02f).unwrap()
+        );
+        assert!(!CipherTester::server_hello_accepts(&tls10, Protocol::TLS12, 0xc02f).unwrap());
+        // TLS 1.3 negotiates its version in an extension; the suite decides.
+        assert!(
+            CipherTester::server_hello_accepts(SERVER_HELLO_TLS12_C02F, Protocol::TLS13, 0xc02f)
+                .unwrap()
+        );
+        // A ServerHello too short to carry a suite is not proof of support.
+        assert!(
+            CipherTester::server_hello_accepts(
+                &SERVER_HELLO_TLS12_C02F[..45],
+                Protocol::TLS12,
+                0xc02f
+            )
+            .is_err()
+        );
+    }
+
     #[tokio::test]
     async fn all_ip_cipher_probe_succeeds_when_any_address_supports_the_cipher() {
-        let addr = spawn_probe_response(&[0x16, 0x03, 0x03, 0x00, 0x01, 0x02]).await;
+        let addr = spawn_probe_response(SERVER_HELLO_TLS12_C02F).await;
         let target = crate::utils::network::Target::with_ips(
             "localhost".to_string(),
             addr.port(),
@@ -594,7 +657,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_test_single_cipher_reports_server_hello_support() {
-        let addr = spawn_probe_response(&[0x16, 0x03, 0x03, 0x00, 0x01, 0x02]).await;
+        let addr = spawn_probe_response(SERVER_HELLO_TLS12_C02F).await;
         let target = crate::utils::network::Target::with_ips(
             "localhost".to_string(),
             addr.port(),

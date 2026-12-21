@@ -260,7 +260,10 @@ impl CipherTester {
     ///
     /// Returns `None` if the response is not a valid ServerHello or lacks
     /// enough bytes to extract the cipher suite.
-    fn parse_server_hello_cipher(response: &[u8], bytes_read: usize) -> Result<Option<u16>> {
+    pub(super) fn parse_server_hello_cipher(
+        response: &[u8],
+        bytes_read: usize,
+    ) -> Result<Option<u16>> {
         if bytes_read < SERVER_HELLO_MIN_SIZE {
             return Ok(None);
         }

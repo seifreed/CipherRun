@@ -246,6 +246,14 @@ mod tests {
         record
     }
 
+    /// The suite of a ClientHello that offers exactly one.
+    fn client_hello_single_suite(client_hello: &[u8]) -> Option<u16> {
+        let suites_at = 44 + usize::from(*client_hello.get(43)?);
+        let list = client_hello.get(suites_at..suites_at + 4)?;
+        (u16::from_be_bytes([list[0], list[1]]) == 2)
+            .then(|| u16::from_be_bytes([list[2], list[3]]))
+    }
+
     async fn spawn_fake_tls_server(
         cipher: u16,
         session_id_len: usize,
@@ -257,12 +265,17 @@ mod tests {
         let addr = listener.local_addr().expect("local addr should exist");
 
         tokio::spawn(async move {
-            let response = build_fake_server_hello(cipher, session_id_len);
             let mut remaining = accepts;
             while remaining > 0 {
                 if let Ok((mut socket, _)) = listener.accept().await {
                     let mut buf = [0u8; 1024];
                     let _ = socket.read(&mut buf).await;
+                    // Answer in the version the client offered and, for a
+                    // single-suite probe, accept the offered suite, as an
+                    // accept-everything server would.
+                    let offered = client_hello_single_suite(&buf).unwrap_or(cipher);
+                    let mut response = build_fake_server_hello(offered, session_id_len);
+                    response[9..11].copy_from_slice(&buf[9..11]);
                     let _ = socket.write_all(&response).await;
                     let _ = socket.flush().await;
                 }
@@ -742,7 +755,7 @@ mod tests {
             assert!(bytes_read > 0);
             assert_eq!(client_hello[0], CONTENT_TYPE_HANDSHAKE);
             stream
-                .write_all(&[0x16, 0x03, 0x03, 0, 1, HANDSHAKE_TYPE_SERVER_HELLO])
+                .write_all(&build_fake_server_hello(0xc02f, 0))
                 .await
                 .expect("ServerHello should be sent");
         });
