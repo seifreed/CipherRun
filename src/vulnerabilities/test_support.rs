@@ -149,3 +149,42 @@ pub(crate) async fn spawn_sni_capture() -> (
 pub(crate) fn sni_capture_target(addr: std::net::SocketAddr) -> Target {
     Target::with_ips("localhost".to_string(), addr.port(), vec![addr.ip()]).unwrap()
 }
+
+/// Like [`spawn_sni_capture`], but speak SMTP first: the ClientHello is only
+/// captured if the prober negotiated STARTTLS (EHLO, STARTTLS) before it.
+/// Yields `None` when the prober skipped STARTTLS and sent TLS bytes directly.
+pub(crate) async fn spawn_smtp_starttls_sni_capture() -> (
+    std::net::SocketAddr,
+    tokio::task::JoinHandle<Option<String>>,
+) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("SMTP capture listener should bind");
+    let addr = listener.local_addr().expect("listener should have addr");
+    let handle = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.expect("prober should connect");
+        socket.write_all(b"220 ready\r\n").await.unwrap();
+        let mut line = [0u8; 512];
+        let n = socket.read(&mut line).await.unwrap();
+        if !line[..n].starts_with(b"EHLO") {
+            return None;
+        }
+        socket
+            .write_all(b"250-localhost\r\n250 STARTTLS\r\n")
+            .await
+            .unwrap();
+        let n = socket.read(&mut line).await.unwrap();
+        assert!(line[..n].starts_with(b"STARTTLS"), "expected STARTTLS");
+        socket.write_all(b"220 go ahead\r\n").await.unwrap();
+        let mut header = [0u8; 5];
+        socket.read_exact(&mut header).await.unwrap();
+        let len = usize::from(u16::from_be_bytes([header[3], header[4]]));
+        let mut record = header.to_vec();
+        record.resize(5 + len, 0);
+        socket.read_exact(&mut record[5..]).await.unwrap();
+        client_hello_sni(&record)
+    });
+    (addr, handle)
+}

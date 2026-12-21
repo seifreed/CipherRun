@@ -72,9 +72,7 @@ impl GreaseTester {
     ) -> Result<GreaseTestOutcome> {
         use crate::error::TlsError;
 
-        let mut stream =
-            crate::utils::network::connect_with_timeout(addr, Duration::from_secs(10), None)
-                .await?;
+        let mut stream = self.starttls_connect(addr, Duration::from_secs(10)).await?;
 
         Self::write_client_hello(
             &mut stream,

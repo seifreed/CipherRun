@@ -73,6 +73,9 @@ impl GreaseTestOutcome {
 pub struct GreaseTester {
     target: Target,
     sni_hostname: Option<String>,
+    starttls: Option<crate::starttls::StarttlsProtocol>,
+    starttls_hostname: Option<String>,
+    starttls_server_mode: bool,
     test_all_ips: bool,
 }
 
@@ -81,6 +84,9 @@ impl GreaseTester {
         Self {
             target,
             sni_hostname: None,
+            starttls: None,
+            starttls_hostname: None,
+            starttls_server_mode: false,
             test_all_ips: false,
         }
     }
@@ -88,6 +94,36 @@ impl GreaseTester {
     pub fn with_sni(mut self, sni: Option<String>) -> Self {
         self.sni_hostname = sni;
         self
+    }
+
+    /// Configure STARTTLS negotiation before each GREASE probe.
+    pub fn with_starttls(
+        mut self,
+        protocol: Option<crate::starttls::StarttlsProtocol>,
+        hostname: Option<String>,
+        server_mode: bool,
+    ) -> Self {
+        self.starttls = protocol;
+        self.starttls_hostname = hostname;
+        self.starttls_server_mode = server_mode;
+        self
+    }
+
+    /// Connect, upgrading via STARTTLS first for plaintext-first services.
+    pub(super) async fn starttls_connect(
+        &self,
+        addr: std::net::SocketAddr,
+        connect_timeout: Duration,
+    ) -> Result<tokio::net::TcpStream> {
+        crate::utils::network::connect_with_starttls_target(
+            addr,
+            connect_timeout,
+            self.starttls,
+            &self.target,
+            self.starttls_hostname.as_deref(),
+            self.starttls_server_mode,
+        )
+        .await
     }
 
     pub fn with_test_all_ips(mut self, test_all_ips: bool) -> Self {
@@ -264,8 +300,7 @@ impl GreaseTester {
     }
 
     async fn test_baseline_connection_addr(&self, addr: std::net::SocketAddr) -> Result<()> {
-        let stream =
-            crate::utils::network::connect_with_timeout(addr, TLS_HANDSHAKE_TIMEOUT, None).await?;
+        let stream = self.starttls_connect(addr, TLS_HANDSHAKE_TIMEOUT).await?;
 
         crate::utils::insecure_tls::ensure_ring_provider();
         let config = rustls::ClientConfig::builder()

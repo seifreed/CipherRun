@@ -558,6 +558,10 @@ Heartbleed, CRIME, renegotiation, TLS_FALLBACK_SCSV and combined-GREASE probes
 offer AEAD and ECDSA suites plus supported_groups/signature_algorithms, so
 ECDSA-only or GCM-only TLS 1.2 servers (for example github.com and
 microsoft.com) receive a conclusive verdict instead of an inconclusive one.
+Every vulnerability probe sends the target hostname, or the `--sni-name`
+override, as TLS SNI (ROBOT, CRIME, CCS injection, Ticketbleed, Lucky13, the
+POODLE variants, CVE-2016-2107, renegotiation, Opossum and 0-RTT included), and
+GREASE negotiates STARTTLS first like the other detectors.
 ROBOT offers TLS 1.2 with RSA key exchange (previously TLS 1.0 only), sends the
 five PKCS#1 test vectors from the ROBOT paper encrypted with the server's public
 key (raw byte patterns such as all-0xff exceed the modulus and created false

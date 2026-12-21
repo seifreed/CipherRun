@@ -1133,3 +1133,27 @@ async fn ccs_and_ticketbleed_checks_forward_sni_override() {
         "unprobed Ticketbleed must be inconclusive"
     );
 }
+
+#[tokio::test]
+async fn grease_check_negotiates_starttls_before_its_probes() {
+    use crate::vulnerabilities::test_support::{
+        sni_capture_target, spawn_smtp_starttls_sni_capture,
+    };
+
+    let (addr, captured) = spawn_smtp_starttls_sni_capture().await;
+    let mut scanner = super::VulnerabilityScanner::new(sni_capture_target(addr));
+    scanner.starttls = Some(crate::starttls::StarttlsProtocol::SMTP);
+    let grease = scanner.test_grease().await.expect("GREASE should complete");
+    assert_eq!(
+        captured
+            .await
+            .expect("capture task should finish")
+            .as_deref(),
+        Some("localhost"),
+        "GREASE must send its ClientHello after SMTP STARTTLS"
+    );
+    assert!(
+        grease.inconclusive,
+        "an unfinished GREASE probe is inconclusive"
+    );
+}
