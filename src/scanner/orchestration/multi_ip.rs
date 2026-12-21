@@ -33,15 +33,12 @@ impl Scanner {
             .values()
             .filter(|result| result.is_successful())
             .collect();
-        // Key exchange groups and PQC readiness come from the backend with the
-        // weakest PQC readiness, so a mixed fleet is never reported as more
-        // PQC-ready than its weakest address; ties go to the lowest IP.
-        let weakest_pqc = successful
-            .iter()
-            .min_by_key(|result| (pqc_score(result), result.ip))
-            .ok_or_else(|| {
-                crate::TlsError::Other(format!("All {} IP address scans failed", report.total_ips))
-            })?;
+        if successful.is_empty() {
+            return Err(crate::TlsError::Other(format!(
+                "All {} IP address scans failed",
+                report.total_ips
+            )));
+        }
 
         let certificate_chain = Scanner::select_common_certificate_chain(
             &report.per_ip_results,
@@ -57,8 +54,7 @@ impl Scanner {
             vulnerabilities: Scanner::aggregate_vulnerabilities(&report.per_ip_results),
             fingerprints: common_section(&successful, |r| r.fingerprints.as_ref()),
             http: common_section(&successful, |r| r.http.as_ref()),
-            advanced: Some(common_advanced(&successful, weakest_pqc))
-                .filter(|advanced| !advanced_is_empty(advanced)),
+            advanced: Scanner::conservative_advanced_results(&successful),
             scan_metadata: ScanMetadata {
                 pre_handshake_used: Scanner::aggregate_pre_handshake_used(&report.per_ip_results),
                 probe_status: Scanner::aggregate_probe_status(report),
@@ -80,6 +76,21 @@ impl Scanner {
         }
 
         Ok(aggregated)
+    }
+
+    /// Advanced sections of several successful backends (IPs or MX hosts):
+    /// sections every backend reports identically, plus key exchange groups
+    /// and PQC readiness from the backend with the weakest PQC readiness, so
+    /// a mixed fleet is never reported as more PQC-ready than its weakest
+    /// member; ties go to the lowest IP. `None` when nothing survives.
+    pub(crate) fn conservative_advanced_results(
+        successful: &[&IpResult],
+    ) -> Option<AdvancedResults> {
+        let weakest_pqc = successful
+            .iter()
+            .min_by_key(|result| (pqc_score(result), result.ip))?;
+        Some(common_advanced(successful, weakest_pqc))
+            .filter(|advanced| !advanced_is_empty(advanced))
     }
 }
 

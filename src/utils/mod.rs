@@ -12,6 +12,7 @@ pub mod insecure_tls;
 pub(crate) mod invalid_input_length;
 pub mod mtls;
 pub mod mx;
+pub mod mx_pqc;
 pub mod network;
 pub mod network_runtime;
 pub mod nmap;

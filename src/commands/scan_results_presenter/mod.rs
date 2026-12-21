@@ -213,6 +213,7 @@ mod tests {
                     quantum_vulnerable_only: true,
                     hndl_risk: true,
                     recommendations: Vec::new(),
+                    chain_size_projection: None,
                 }),
                 ..Default::default()
             }),

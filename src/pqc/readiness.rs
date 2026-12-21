@@ -1,5 +1,6 @@
 // PQC Readiness Assessment and Scoring
 
+use super::chain_size::MlDsaChainProjection;
 use crate::certificates::parser::CertificateChain;
 use crate::protocols::groups::GroupEnumerationResult;
 use crate::protocols::{Protocol, ProtocolTestResult};
@@ -37,6 +38,10 @@ pub struct PqcReadinessAssessment {
     /// (downgrade attacks).
     pub hndl_risk: bool,
     pub recommendations: Vec<String>,
+    /// Projected size of the served certificate chain and CertificateVerify
+    /// signature if every classical key/signature were replaced by ML-DSA.
+    #[serde(default)]
+    pub chain_size_projection: Option<MlDsaChainProjection>,
 }
 
 pub struct PqcReadinessScorer;
@@ -153,6 +158,10 @@ impl PqcReadinessScorer {
                 "HNDL risk: a post-quantum group is offered but classical groups remain negotiable, so an active attacker can force the classical path. Prefer the post-quantum hybrid group and remove the classical-only downgrade path.".to_string(),
             );
         }
+        let chain_size_projection = cert_chain.and_then(MlDsaChainProjection::from_chain);
+        if let (Some(projection), Some(chain)) = (&chain_size_projection, cert_chain) {
+            recommendations.extend(projection.recommendations(chain));
+        }
         let level = match score {
             0..=24 => PqcLevel::None,
             25..=59 => PqcLevel::Partial,
@@ -167,6 +176,7 @@ impl PqcReadinessScorer {
             quantum_vulnerable_only,
             hndl_risk,
             recommendations,
+            chain_size_projection,
         }
     }
 }

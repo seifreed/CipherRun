@@ -460,6 +460,10 @@ impl MxTester {
             );
         }
 
+        // Groups and PQC readiness come from the weakest MX host, so a domain
+        // is never reported as more PQC-ready than its weakest mail server.
+        let backends: Vec<&SingleIpScanResult> = per_backend_results.values().collect();
+        let advanced = Scanner::conservative_advanced_results(&backends);
         let aggregated = ConservativeAggregator::new(per_backend_results, Vec::new()).aggregate();
         let certificate_chain = select_common_certificate_chain(&successful_results);
         let vulnerabilities = aggregate_vulnerabilities(results);
@@ -475,6 +479,7 @@ impl MxTester {
             ciphers: aggregated.ciphers,
             certificate_chain,
             vulnerabilities,
+            advanced,
             ..Default::default()
         };
 

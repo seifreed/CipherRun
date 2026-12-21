@@ -951,6 +951,7 @@ fn multi_ip_result_keeps_advanced_http_and_fingerprints_from_the_weakest_pqc_bac
                 quantum_vulnerable_only: false,
                 hndl_risk: false,
                 recommendations: Vec::new(),
+                chain_size_projection: None,
             }),
             ..Default::default()
         }),

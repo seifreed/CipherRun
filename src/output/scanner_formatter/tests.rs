@@ -1478,6 +1478,7 @@ fn test_pqc_sections_render_without_panic() {
             quantum_vulnerable_only: true,
             hndl_risk: true,
             recommendations: vec!["Deploy X25519MLKEM768.".to_string()],
+            chain_size_projection: None,
         },
         PqcReadinessAssessment {
             score: 90,
@@ -1486,6 +1487,7 @@ fn test_pqc_sections_render_without_panic() {
             quantum_vulnerable_only: false,
             hndl_risk: false,
             recommendations: vec![],
+            chain_size_projection: None,
         },
         PqcReadinessAssessment {
             score: 30,
@@ -1497,6 +1499,7 @@ fn test_pqc_sections_render_without_panic() {
                 "Enable TLS 1.3.".to_string(),
                 "Deploy X25519MLKEM768.".to_string(),
             ],
+            chain_size_projection: None,
         },
         PqcReadinessAssessment {
             score: 60,
@@ -1505,8 +1508,61 @@ fn test_pqc_sections_render_without_panic() {
             quantum_vulnerable_only: false,
             hndl_risk: false,
             recommendations: vec![],
+            chain_size_projection: None,
         },
     ] {
+        formatter.display_pqc_readiness_results(&assessment);
+    }
+}
+
+#[test]
+fn test_pqc_chain_projection_renders_without_panic() {
+    use crate::pqc::MlDsaLevel;
+    use crate::pqc::chain_size::{MlDsaCertificateProjection, SizeThreshold};
+    let args = Args::default();
+    let formatter = ScannerFormatter::new(&args);
+    let threshold = |current_exceeds, projected_exceeds| SizeThreshold {
+        name: "limit".to_string(),
+        limit_bytes: 3600,
+        reference: "RFC".to_string(),
+        current_exceeds,
+        projected_exceeds,
+    };
+    for (leaf_already_pqc, cv) in [(false, Some(256)), (true, None)] {
+        let assessment = PqcReadinessAssessment {
+            score: 0,
+            level: PqcLevel::None,
+            pq_safe_groups: vec![],
+            quantum_vulnerable_only: false,
+            hndl_risk: false,
+            recommendations: vec![],
+            chain_size_projection: Some(crate::pqc::MlDsaChainProjection {
+                certificates: vec![MlDsaCertificateProjection {
+                    subject: "CN=leaf".to_string(),
+                    current_key: "RSA-2048".to_string(),
+                    projected_key: MlDsaLevel::MlDsa44,
+                    projected_signature: MlDsaLevel::MlDsa65,
+                    level_assumed: false,
+                    already_pqc: leaf_already_pqc,
+                    current_der_bytes: 1000,
+                    projected_der_bytes: 5000,
+                }],
+                current_chain_bytes: 1000,
+                projected_chain_bytes: 5000,
+                chain_increase_percent: 400.0,
+                current_certificate_verify_signature_bytes: cv,
+                projected_certificate_verify_signature_bytes: 2420,
+                current_auth_bytes: 1300,
+                projected_auth_bytes: 7500,
+                auth_increase_percent: 476.9,
+                leaf_already_pqc,
+                thresholds: vec![
+                    threshold(true, true),
+                    threshold(false, true),
+                    threshold(false, false),
+                ],
+            }),
+        };
         formatter.display_pqc_readiness_results(&assessment);
     }
 }

@@ -13,6 +13,9 @@ use crate::db::ConfigFileScanResultsStoreFactory;
 use crate::policy::{FilesystemPolicySource, evaluator::DefaultPolicyEvaluator};
 use crate::scanner::ScanResults;
 use crate::utils::mx::MxRecord;
+use crate::utils::mx_pqc::{
+    MxPqcSummary, has_pqc_data, render_mail_transport_pqc, summarize_mail_transport_pqc,
+};
 use crate::{Args, Result, TlsError};
 use async_trait::async_trait;
 use std::sync::Arc;
@@ -69,10 +72,31 @@ impl MxTestCommand {
         }
     }
 
+    /// The mail transport PQC table is shown when PQC data was requested
+    /// (`--pq-readiness`, `--show-groups`, `--full`) or is present.
+    fn shows_mail_transport_pqc(&self, results: &[(MxRecord, Result<ScanResults>)]) -> bool {
+        let scan = &self.args.scan;
+        scan.pqc_readiness || scan.show_groups || scan.full || has_pqc_data(results)
+    }
+
+    /// The rendered table plus a blank line, or nothing when not shown.
+    fn mail_transport_pqc_text(
+        &self,
+        results: &[(MxRecord, Result<ScanResults>)],
+        pqc_summary: &[MxPqcSummary],
+    ) -> String {
+        if self.shows_mail_transport_pqc(results) {
+            format!("{}\n", render_mail_transport_pqc(pqc_summary))
+        } else {
+            String::new()
+        }
+    }
+
     fn export_collection_json(
         &self,
         mx_domain: &str,
         results: &[(MxRecord, Result<ScanResults>)],
+        pqc_summary: &[MxPqcSummary],
     ) -> Result<bool> {
         let exporter = ScanExporter::new(&self.args);
         let json_path = exporter.collection_json_output_path()?;
@@ -86,6 +110,7 @@ impl MxTestCommand {
             "scan_type": "mx_records",
             "domain": mx_domain,
             "total_mx_servers": results.len(),
+            "pqc_summary": pqc_summary,
             "results": results.iter().map(|(mx, result)| {
                 json!({
                     "priority": mx.priority,
@@ -261,11 +286,13 @@ impl Command for MxTestCommand {
             .await?;
         let scan_exit = exit_for_result_list(&results);
 
+        let pqc_summary = summarize_mail_transport_pqc(&results);
         if !self.args.output.quiet {
             println!("{}", MxTester::generate_mx_summary(&results));
+            print!("{}", self.mail_transport_pqc_text(&results, &pqc_summary));
         }
 
-        self.export_collection_json(mx_domain, &results)?;
+        self.export_collection_json(mx_domain, &results, &pqc_summary)?;
 
         if !self.needs_aggregated_post_processing() {
             return Ok(scan_exit);
@@ -332,9 +359,10 @@ mod tests {
                 ),
             ];
 
+            let pqc_summary = summarize_mail_transport_pqc(&results);
             assert!(
                 command
-                    .export_collection_json("example.com", &results)
+                    .export_collection_json("example.com", &results, &pqc_summary)
                     .unwrap()
             );
             let serialized = std::fs::read_to_string(path).unwrap();
@@ -354,13 +382,72 @@ mod tests {
                 "Parse error: handshake failed"
             );
             assert_eq!(serialized.contains('\n'), pretty);
+            assert_eq!(report["pqc_summary"][0]["hostname"], "mx1.example.com");
+            assert_eq!(report["pqc_summary"][0]["status"], "unmeasured");
+            assert_eq!(report["pqc_summary"][1]["status"], "error");
         }
+    }
+
+    #[test]
+    fn mail_transport_pqc_is_shown_when_requested_or_present() {
+        let without_data = vec![(
+            MxRecord {
+                priority: 10,
+                hostname: "mx1.example.com".to_string(),
+            },
+            Ok(ScanResults::default()),
+        )];
+        assert!(!MxTestCommand::new(Args::default()).shows_mail_transport_pqc(&without_data));
+
+        let enable_options: [fn(&mut Args); 3] = [
+            |args| args.scan.pqc_readiness = true,
+            |args| args.scan.show_groups = true,
+            |args| args.scan.full = true,
+        ];
+        for enable in enable_options {
+            let mut args = Args::default();
+            enable(&mut args);
+            assert!(MxTestCommand::new(args).shows_mail_transport_pqc(&without_data));
+        }
+
+        let with_data = vec![(
+            without_data[0].0.clone(),
+            Ok(ScanResults {
+                advanced: Some(crate::scanner::AdvancedResults {
+                    key_exchange_groups: Some(crate::protocols::groups::GroupEnumerationResult {
+                        groups: Vec::new(),
+                        measured: false,
+                        details: String::new(),
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+        )];
+        assert!(MxTestCommand::new(Args::default()).shows_mail_transport_pqc(&with_data));
+
+        let summary = summarize_mail_transport_pqc(&with_data);
+        let command = MxTestCommand::new(Args::default());
+        assert!(
+            command
+                .mail_transport_pqc_text(&with_data, &summary)
+                .contains("Mail Transport PQC")
+        );
+        assert!(
+            command
+                .mail_transport_pqc_text(&without_data, &summary)
+                .is_empty()
+        );
     }
 
     #[test]
     fn collection_json_export_is_skipped_without_an_output_path() {
         let command = MxTestCommand::new(Args::default());
-        assert!(!command.export_collection_json("example.com", &[]).unwrap());
+        assert!(
+            !command
+                .export_collection_json("example.com", &[], &[])
+                .unwrap()
+        );
     }
 
     #[test]

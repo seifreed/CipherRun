@@ -73,6 +73,9 @@ cipherrun pqc --ssh-host github.com [--ssh-port 22] [--json]           # live SS
 - "Partial" plus an HNDL warning means a PQ hybrid group is offered but classical
   groups can still be negotiated.
 - On multi-IP hosts, groups and PQC come from the weakest address.
+- `chain_size_projection`: offline ML-DSA (FIPS 204) projection of the served
+  chain + CertificateVerify, compared with TCP initcwnd (14,600 B) and the QUIC
+  anti-amplification limit (3,600 B); an estimate of auth bytes only.
 
 ## STARTTLS and other transports
 

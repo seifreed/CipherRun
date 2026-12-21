@@ -272,7 +272,129 @@ impl CipherRunSchema {
                         "client_cas": { "type": ["object", "null"] },
                         "cdn_detection": { "type": ["object", "null"] },
                         "load_balancer_info": { "type": ["object", "null"] },
-                        "pqc_readiness": { "type": ["object", "null"] }
+                        "pqc_readiness": {
+                            "type": ["object", "null"],
+                            "properties": {
+                                "dnssec": {
+                                    "type": ["object", "null"],
+                                    "description": "DNSSEC posture of the zone containing the hostname (zone apex found via SOA). Every standardised DNSSEC algorithm is quantum-vulnerable; there is no standardised post-quantum DNSSEC algorithm yet",
+                                    "properties": {
+                                        "hostname": { "type": "string" },
+                                        "zone": { "type": ["string", "null"] },
+                                        "status": { "enum": ["signed", "unsigned", "dnskey_without_ds", "ds_without_dnskey", "inconclusive", "not_applicable"] },
+                                        "validation": { "enum": ["secure", "insecure", "bogus", "indeterminate", "not_performed"] },
+                                        "ds_records": {
+                                            "type": "array",
+                                            "items": {
+                                                "type": "object",
+                                                "properties": {
+                                                    "key_tag": { "type": "integer", "minimum": 0 },
+                                                    "algorithm": { "type": "integer", "minimum": 0 },
+                                                    "digest_type": { "type": "integer", "minimum": 0 },
+                                                    "digest_name": { "type": "string" }
+                                                }
+                                            }
+                                        },
+                                        "dnskeys": {
+                                            "type": "array",
+                                            "items": {
+                                                "type": "object",
+                                                "properties": {
+                                                    "key_tag": { "type": ["integer", "null"], "minimum": 0 },
+                                                    "flags": { "type": "integer", "minimum": 0 },
+                                                    "role": { "enum": ["ksk", "zsk"] },
+                                                    "algorithm": { "type": "integer", "minimum": 0 },
+                                                    "key_size_bits": { "type": ["integer", "null"], "minimum": 0 }
+                                                }
+                                            }
+                                        },
+                                        "algorithms": {
+                                            "type": "array",
+                                            "items": {
+                                                "type": "object",
+                                                "properties": {
+                                                    "number": { "type": "integer", "minimum": 0 },
+                                                    "name": { "type": "string" },
+                                                    "classical_strength": { "enum": ["recommended", "acceptable", "weak", "unknown"] },
+                                                    "quantum_vulnerable": { "type": ["boolean", "null"] }
+                                                }
+                                            }
+                                        },
+                                        "quantum_vulnerable": { "type": ["boolean", "null"] },
+                                        "legacy_sha1": { "type": "boolean" },
+                                        "findings": { "type": "array", "items": { "type": "string" } },
+                                        "error": { "type": ["string", "null"] }
+                                    }
+                                },
+                                "client_hello_tolerance": {
+                                    "type": ["object", "null"],
+                                    "description": "Large post-quantum ClientHello tolerance: a classical baseline, an X25519MLKEM768 ClientHello padded past one TCP segment in one TLS record, and the same message split across two records",
+                                    "properties": {
+                                        "verdict": { "enum": ["tolerant", "intolerant", "fragmentation_intolerant", "inconclusive"] },
+                                        "details": { "type": "string" },
+                                        "probes": {
+                                            "type": "array",
+                                            "items": {
+                                                "type": "object",
+                                                "properties": {
+                                                    "kind": { "enum": ["baseline", "large_single_record", "large_fragmented"] },
+                                                    "outcome": { "enum": ["server_hello", "hello_retry_request", "alert", "timeout", "connection_reset", "connection_closed", "unexpected_response", "not_sent"] },
+                                                    "client_hello_bytes": { "type": "integer", "minimum": 0 },
+                                                    "records": { "type": "integer", "minimum": 0 },
+                                                    "alert": { "type": ["string", "null"] },
+                                                    "selected_group": { "type": ["string", "null"] },
+                                                    "detail": { "type": ["string", "null"] }
+                                                }
+                                            }
+                                        }
+                                    }
+                                },
+                                "chain_size_projection": {
+                                    "type": ["object", "null"],
+                                    "description": "Projected TLS authentication size if every classical key and signature in the served chain were replaced by ML-DSA (FIPS 204) at the matching NIST category",
+                                    "properties": {
+                                        "certificates": {
+                                            "type": "array",
+                                            "items": {
+                                                "type": "object",
+                                                "properties": {
+                                                    "subject": { "type": "string" },
+                                                    "current_key": { "type": "string" },
+                                                    "projected_key": { "enum": ["ML-DSA-44", "ML-DSA-65", "ML-DSA-87"] },
+                                                    "projected_signature": { "enum": ["ML-DSA-44", "ML-DSA-65", "ML-DSA-87"] },
+                                                    "level_assumed": { "type": "boolean" },
+                                                    "already_pqc": { "type": "boolean" },
+                                                    "current_der_bytes": { "type": "integer", "minimum": 0 },
+                                                    "projected_der_bytes": { "type": "integer", "minimum": 0 }
+                                                }
+                                            }
+                                        },
+                                        "current_chain_bytes": { "type": "integer", "minimum": 0 },
+                                        "projected_chain_bytes": { "type": "integer", "minimum": 0 },
+                                        "chain_increase_percent": { "type": "number" },
+                                        "current_certificate_verify_signature_bytes": { "type": ["integer", "null"], "minimum": 0 },
+                                        "projected_certificate_verify_signature_bytes": { "type": "integer", "minimum": 0 },
+                                        "current_auth_bytes": { "type": "integer", "minimum": 0, "description": "TLS 1.3 Certificate + CertificateVerify handshake message bytes" },
+                                        "projected_auth_bytes": { "type": "integer", "minimum": 0 },
+                                        "auth_increase_percent": { "type": "number" },
+                                        "leaf_already_pqc": { "type": "boolean" },
+                                        "thresholds": {
+                                            "type": "array",
+                                            "items": {
+                                                "type": "object",
+                                                "properties": {
+                                                    "name": { "type": "string" },
+                                                    "limit_bytes": { "type": "integer", "minimum": 0 },
+                                                    "reference": { "type": "string" },
+                                                    "current_exceeds": { "type": "boolean" },
+                                                    "projected_exceeds": { "type": "boolean" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 },
                 "vulnerabilities": {

@@ -1,5 +1,5 @@
 use super::super::ScannerFormatter;
-use crate::pqc::{PqcLevel, PqcReadinessAssessment};
+use crate::pqc::{MlDsaChainProjection, PqcLevel, PqcReadinessAssessment};
 use colored::Colorize;
 impl<'a> ScannerFormatter<'a> {
     pub fn display_pqc_readiness_results(&self, assessment: &PqcReadinessAssessment) {
@@ -25,7 +25,58 @@ impl<'a> ScannerFormatter<'a> {
             }
         }
 
+        if let Some(projection) = &assessment.chain_size_projection {
+            self.display_ml_dsa_chain_projection(projection);
+        }
+
         self.display_pqc_recommendations(assessment);
+    }
+
+    fn display_ml_dsa_chain_projection(&self, p: &MlDsaChainProjection) {
+        println!("\n  ML-DSA certificate chain projection (FIPS 204):");
+        if p.leaf_already_pqc {
+            println!(
+                "    {}",
+                "Leaf certificate already uses an ML-DSA/composite key".green()
+            );
+        }
+        println!(
+            "    Chain (DER):           {} B -> {} B (+{:.1}%)",
+            p.current_chain_bytes, p.projected_chain_bytes, p.chain_increase_percent
+        );
+        let current_cv = p
+            .current_certificate_verify_signature_bytes
+            .map_or_else(|| "unknown".to_string(), |b| format!("{b} B"));
+        println!(
+            "    CertificateVerify sig: {} -> {} B",
+            current_cv, p.projected_certificate_verify_signature_bytes
+        );
+        println!(
+            "    Auth data (TLS 1.3):   {} B -> {} B (+{:.1}%)",
+            p.current_auth_bytes, p.projected_auth_bytes, p.auth_increase_percent
+        );
+        for cert in &p.certificates {
+            println!(
+                "      {}: {} -> {} (signed {}), {} B -> {} B",
+                cert.subject,
+                cert.current_key,
+                cert.projected_key.name(),
+                cert.projected_signature.name(),
+                cert.current_der_bytes,
+                cert.projected_der_bytes
+            );
+        }
+        for t in &p.thresholds {
+            let state = match (t.current_exceeds, t.projected_exceeds) {
+                (true, _) => "already exceeded".red(),
+                (false, true) => "exceeded when projected".yellow(),
+                (false, false) => "within limit".green(),
+            };
+            println!(
+                "    {} ({} B, {}): {}",
+                t.name, t.limit_bytes, t.reference, state
+            );
+        }
     }
 
     fn display_pqc_score(&self, score: u8, level: &PqcLevel) {

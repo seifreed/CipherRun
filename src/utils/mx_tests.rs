@@ -1173,3 +1173,44 @@ fn mx_scan_request_negotiates_smtp_starttls_on_port_25() {
         Some(crate::starttls::StarttlsProtocol::LMTP)
     );
 }
+
+#[test]
+fn test_aggregate_scan_results_keeps_weakest_mx_pqc_readiness() {
+    let with_pqc = |score: u8, group: &str| ScanResults {
+        advanced: Some(crate::scanner::AdvancedResults {
+            // Built from JSON so optional sections added to the assessment default.
+            pqc_readiness: Some(
+                serde_json::from_value(serde_json::json!({
+                    "score": score,
+                    "level": "Partial",
+                    "pq_safe_groups": [group],
+                    "quantum_vulnerable_only": false,
+                    "hndl_risk": true,
+                    "recommendations": [],
+                }))
+                .expect("assessment JSON must deserialize"),
+            ),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let results: Vec<(MxRecord, Result<ScanResults>)> = vec![
+        (
+            mx(10, "mx1.example.com"),
+            Ok(with_pqc(50, "X25519MLKEM768")),
+        ),
+        (mx(20, "mx2.example.com"), Ok(with_pqc(10, "none"))),
+    ];
+
+    let aggregate = MxTester::aggregate_scan_results_for_domain("example.com", &results).unwrap();
+    let pqc = aggregate
+        .advanced
+        .and_then(|advanced| advanced.pqc_readiness)
+        .expect("PQC readiness must survive MX aggregation");
+    assert_eq!(pqc.score, 10);
+
+    let bare: Vec<(MxRecord, Result<ScanResults>)> =
+        vec![(mx(10, "mx1.example.com"), Ok(ScanResults::default()))];
+    let aggregate = MxTester::aggregate_scan_results_for_domain("example.com", &bare).unwrap();
+    assert!(aggregate.advanced.is_none());
+}

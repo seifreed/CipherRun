@@ -110,6 +110,22 @@ the Axum/Tower/utoipa dependencies are omitted.
 The standalone PQC configuration scanners and roadmap are enabled by the
 `pqc` feature; readiness scoring remains part of the core scan-result contract.
 
+The PQC readiness section (`--pq-readiness`, also in `--full`) includes an
+ML-DSA certificate-chain size projection computed offline from the chain the
+server sent: every classical key and signature is replaced by ML-DSA (FIPS 204)
+at the matching NIST category (RSA-2048/P-256/Ed25519 to ML-DSA-44,
+RSA-3072..7679/P-384 to ML-DSA-65, RSA-7680+/P-521/Ed448 to ML-DSA-87; each
+signature at its issuer's level, inferred from the signature when the issuer was
+not sent), with DER lengths recomputed. It reports current vs projected chain
+bytes, the CertificateVerify signature, the TLS 1.3 Certificate +
+CertificateVerify message bytes, the increase, and whether those cross the TCP
+initial congestion window (14,600 B, RFC 6928) or the QUIC anti-amplification
+limit (3,600 B, RFC 9000 §8.1); a leaf that already uses ML-DSA or a composite
+key is kept as is and flagged. It is an estimate of the authentication bytes
+only (ServerHello, EncryptedExtensions, Finished and record/packet overhead are
+not counted) and it does not model certificate compression or SCT/OCSP
+extensions.
+
 The reduced feature matrix is checked in CI with `--no-default-features`,
 `monitoring`, `ct,pqc`, both database backends, and `--all-features` builds.
 Linux CI also runs PostgreSQL repository and coverage tests against the latest

@@ -4,10 +4,12 @@
 // HNDL (Harvest-Now-Decrypt-Later) flow analysis, SSH/VPN/code scanning,
 // and PQC algorithm benchmarking.
 
+pub mod chain_size;
 pub mod readiness;
 #[cfg(feature = "pqc")]
 pub mod roadmap;
 #[cfg(feature = "pqc")]
 pub mod scanners;
 
+pub use chain_size::{MlDsaChainProjection, MlDsaLevel};
 pub use readiness::{PqcLevel, PqcReadinessAssessment, PqcReadinessScorer};
