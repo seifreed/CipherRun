@@ -97,6 +97,22 @@ impl Default for NetworkArgs {
     }
 }
 
+impl NetworkArgs {
+    /// Parse `--allow-cidr` values, naming the offending value on error.
+    pub fn parsed_allow_cidrs(&self) -> crate::Result<Vec<ipnetwork::IpNetwork>> {
+        self.allow_cidrs
+            .iter()
+            .map(|cidr| {
+                cidr.parse::<ipnetwork::IpNetwork>().map_err(|error| {
+                    crate::TlsError::InvalidInput {
+                        message: format!("Invalid --allow-cidr '{cidr}': {error}"),
+                    }
+                })
+            })
+            .collect()
+    }
+}
+
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {

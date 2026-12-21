@@ -57,7 +57,14 @@ probes. Focus flags narrow the scan, and `--full` widens it.
 ```bash
 cipherrun example.com --pq-readiness --show-groups
 cipherrun pqc --ssh /etc/ssh/sshd_config --vpn wg0.conf --code ./src   # offline config/code audit
+cipherrun pqc --ssh-host github.com [--ssh-port 22] [--json]           # live SSH KEXINIT probe
 ```
+
+- `pqc --ssh-host` reads the server KEXINIT only (no login): PQ hybrid kex
+  offered yes/no, server-preferred kex, HNDL exposure high/partial/mitigated,
+  exit 1 unless mitigated. Global flags (`--allow-private`, `--proxy`,
+  timeouts) go before `pqc`. Server order is a preference; the client's order
+  decides what is negotiated.
 
 - Groups probed: X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024, pure
   ML-KEM, and the retired X25519Kyber768Draft00.
@@ -118,6 +125,7 @@ database history (`--db-config`, `--store`, `--history`, ...). See `--help`.
   retrieved. CipherRun gives A where SSL Labs gives A+, because it does not award
   the HSTS "+".
 - **Inconclusive is a real answer.** Remote timing oracles (Lucky13, POODLE
+| `cipherrun pqc --ssh-host HOST` | Live SSH key-exchange PQC probe (port 22, KEXINIT only) |
   variants, ROBOT timing) stay Inconclusive on purpose, and inconclusive findings
   never lower the grade. In TLS 1.3, heartbeat is Inconclusive (it travels
   encrypted) and secure renegotiation is not applicable.

@@ -41,7 +41,8 @@ pub enum CipherRunSubcommand {
         overwrite: bool,
     },
 
-    /// Scan SSH/VPN config files and source code for quantum-vulnerable algorithms
+    /// Scan SSH/VPN config files and source code for quantum-vulnerable algorithms,
+    /// or probe a live SSH server's key exchange
     Pqc {
         /// Path to sshd_config or SSH config file to audit
         #[arg(long, value_name = "PATH")]
@@ -54,5 +55,23 @@ pub enum CipherRunSubcommand {
         /// Root directory to scan source code for quantum-vulnerable algorithm usage
         #[arg(long, value_name = "PATH")]
         code: Option<PathBuf>,
+
+        /// Live SSH server to probe for post-quantum key exchange
+        /// (host, host:port or [IPv6]:port; reads the server KEXINIT, no login)
+        #[arg(long = "ssh-host", value_name = "HOST")]
+        ssh_host: Option<String>,
+
+        /// SSH port for --ssh-host (default 22; wins over a port in --ssh-host)
+        #[arg(
+            long = "ssh-port",
+            value_name = "PORT",
+            requires = "ssh_host",
+            value_parser = clap::value_parser!(u16).range(1..)
+        )]
+        ssh_port: Option<u16>,
+
+        /// Print the PQC audit as JSON instead of text
+        #[arg(long)]
+        json: bool,
     },
 }

@@ -662,6 +662,10 @@ over the upgraded connection. `--starttls-only` resolves the target like a scan 
 X.224 Connection Request offering both TLS (`PROTOCOL_SSL`) and NLA/CredSSP
 (`PROTOCOL_HYBRID`) security, so servers that require Network Level
 Authentication are scanned too. A server that answers with an RDP negotiation
+# Live SSH post-quantum key-exchange check (reads the server KEXINIT, no login)
+cipherrun pqc --ssh-host github.com
+cipherrun pqc --ssh-host git.example.com --ssh-port 2222 --json
+
 failure, or that only offers Standard RDP Security, reports its TLS results as
 inconclusive with the server's failure code.
 
@@ -682,6 +686,32 @@ and the conditions that produce an inconclusive verdict.
 Client simulations expose a versioned compatibility contract with explicit
 rustls and metadata-only limitations; see
 [client compatibility profiles](docs/client-compatibility-profiles.md).
+### Live SSH key-exchange PQC probe
+
+`cipherrun pqc --ssh-host HOST[:PORT]` opens one TCP connection to the SSH
+server (port 22 unless `--ssh-port` or an embedded port says otherwise),
+exchanges identification strings, reads the server's unencrypted
+`SSH_MSG_KEXINIT`, then sends `SSH_MSG_DISCONNECT`. It never authenticates and
+never completes the key exchange. It reports the banner and software version,
+the full kex, host-key, cipher, MAC and compression lists, whether a PQ hybrid
+kex (`mlkem768x25519-sha256`, `mlkem768nistp256-sha256`,
+`mlkem1024nistp384-sha384`, `sntrup761x25519-sha512[@openssh.com]`) is offered,
+the server's first-listed kex, and an HNDL exposure: `high` (no PQ hybrid),
+`partial` (PQ hybrid offered but classical kex still negotiable) or
+`mitigated` (PQ hybrid only). Exit code 1 means classical kex is still
+negotiable. `--json` prints the whole `pqc` report (config, VPN, code and SSH
+host sections) as JSON.
+
+Limits: the first-listed server kex is the server's preference; the algorithm
+a session actually uses is the client's first mutually supported choice.
+Host-key algorithms are always classical today and are reported as an
+authentication risk, not an HNDL exposure. The probe follows the scanner's
+SSRF rules (`--allow-private`, `--allow-cidr`), `-4`/`-6`, `--connect-timeout`
+and `--socket-timeout` (whole banner + KEXINIT exchange, default 15 s), and
+`--proxy` (HTTP CONNECT only, so the proxy must allow CONNECT to the SSH port;
+SOCKS is not supported). Global flags go before the subcommand, e.g.
+`cipherrun --allow-private pqc --ssh-host 10.0.0.5`.
+
 Delegated-credential checks parse OpenSSL's decrypted TLS 1.3 `Certificate`
 handshake and verify RFC 9345 extension 34 when present; TLS 1.2 uses the
 X.509 prerequisite fallback and certificate-only backends conservatively report

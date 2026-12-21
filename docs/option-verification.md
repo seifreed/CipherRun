@@ -125,7 +125,7 @@ Each row ran `--tls12` against the mock; verdict requires `TLS 1.2 Y` and the mo
 | `--no-groups` | `-S --no-groups` | modern | ran, no group enumeration |  | verified |
 | `--show-client-cas` | `--show-client-cas --mtls cli-combined.pem` | mtls | `H Test CA` listed | `-CAfile ca.pem` on server | verified |
 | `--show-certificates` | `-S --show-certificates` | modern | full chain shown |  | verified |
-| `--pq-readiness` | `--pq-readiness` | modern | quantum-readiness section |  | verified |
+| `--pq-readiness` | `--pq-readiness` | modern | quantum-readiness section, incl. `Large ClientHello (PQ key share) tolerance` (baseline / 1800 B one record / two records); live: crypto.cloudflare.com, google.com, github.com `tolerant` |  | verified |
 | `--show-ciphers` | `--show-ciphers` |  | >100 suites listed, exit 0 |  | verified |
 | `--local` | `--local` |  | local OpenSSL ciphers listed |  | verified |
 | `--no-ciphersuites` | `--no-ciphersuites` | modern | protocols reported, no cipher phase |  | verified |
@@ -337,7 +337,10 @@ Connection timestamps from the https-logger, `-e --tls12` (363 probe connections
 | `pqc --ssh` | `curve25519-sha256`, `diffie-hellman-group14-sha1` flagged, exit 1 on findings | verified |
 | `pqc --vpn` | WireGuard detected, X25519 flagged | verified |
 | `pqc --code` | Java `KeyPairGenerator.getInstance("RSA")` flagged | verified (note): Python `cryptography` RSA calls are not in the pattern set |
-| `pqc` with no option | `No paths specified ...`, exit 0 | verified |
+| `pqc` with no option | `Nothing selected. Use --ssh, --vpn, --code or --ssh-host ...`, exit 0 | verified |
+| `pqc --ssh-host` | `pqc --ssh-host github.com`: banner `SSH-2.0-f2a366d0`, PQ hybrid offered (`mlkem768x25519-sha256`, `sntrup761x25519-sha512[@openssh.com]`), preferred `mlkem768x25519-sha256`, HNDL `partial` (6 classical kex still offered), exit 1; `gitlab.com`: `SSH-2.0-GitLab-SSHD`, `mlkem768x25519-sha256` first, `partial`; `127.0.0.1` refused without `--allow-private`; `github.com:443` (TLS, not SSH) -> connection closed error | verified |
+| `pqc --ssh-port` | `--ssh-host ssh.github.com --ssh-port 443`: SSH on 443 probed, same PQ kex list as port 22 | verified |
+| `pqc --json` | `--json` with `--ssh-host`: `ssh_host` object with `banner`, `pq_hybrid_offered: true`, `preferred_kex`, `hndl_exposure: "partial"`, full lists; file-scan sections appear as `ssh_config`/`vpn_config`/`source_code` | verified |
 
 ## Open observations (not fixed here)
 

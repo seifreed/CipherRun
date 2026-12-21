@@ -1,5 +1,6 @@
 // SSH Config PQC Scanner — parses sshd_config for quantum-vulnerable algorithms
 
+use super::ssh_algorithms::{is_ssh_pqc_hostkey, is_ssh_pqc_kex};
 use crate::Result;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -125,29 +126,6 @@ fn enabled_algorithm(alg: &str) -> Option<String> {
     }
 
     Some(alg.trim_start_matches(['+', '^']).to_string())
-}
-
-fn is_ssh_pqc_kex(alg: &str) -> bool {
-    let lower = alg.to_lowercase();
-    has_alg_prefix(&lower, "mlkem") || has_alg_prefix(&lower, "sntrup") || lower.contains("-kyber")
-}
-
-fn is_ssh_pqc_hostkey(alg: &str) -> bool {
-    let lower = alg.to_lowercase();
-    has_alg_prefix(&lower, "dilithium")
-        || has_alg_prefix(&lower, "mldsa")
-        || has_alg_prefix(&lower, "ssh-dilithium")
-        || has_alg_prefix(&lower, "ssh-falcon")
-        || has_alg_prefix(&lower, "ssh-mldsa")
-}
-
-fn has_alg_prefix(value: &str, prefix: &str) -> bool {
-    let Some(rest) = value.strip_prefix(prefix) else {
-        return false;
-    };
-    rest.bytes()
-        .next()
-        .is_none_or(|byte| !byte.is_ascii_alphabetic())
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]

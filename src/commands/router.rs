@@ -88,8 +88,8 @@ impl CommandRouter {
         Self::validate_routing(&args)?;
 
         // Priority 0: Subcommands
-        if let Some(CipherRunSubcommand::Pqc { ssh, vpn, code }) = args.subcommand.clone() {
-            return Ok(Box::new(PqcScanCommand::new(ssh, vpn, code)));
+        if matches!(args.subcommand, Some(CipherRunSubcommand::Pqc { .. })) {
+            return Ok(Box::new(PqcScanCommand::from_args(&args)?));
         }
         if let Some(CipherRunSubcommand::Diff {
             previous,
@@ -398,6 +398,9 @@ mod tests {
                 ssh: None,
                 vpn: None,
                 code: None,
+                ssh_host: None,
+                ssh_port: None,
+                json: false,
             }),
             ..Default::default()
         };

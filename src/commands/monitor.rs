@@ -100,19 +100,7 @@ impl MonitorCommand {
         use crate::monitor::MonitorDaemon;
 
         let default_interval_seconds = monitor_config.monitor.default_interval_seconds;
-        let allow_cidrs = self
-            .args
-            .network
-            .allow_cidrs
-            .iter()
-            .map(|cidr| {
-                cidr.parse::<ipnetwork::IpNetwork>().map_err(|error| {
-                    crate::TlsError::InvalidInput {
-                        message: format!("Invalid --allow-cidr '{cidr}': {error}"),
-                    }
-                })
-            })
-            .collect::<Result<Vec<_>>>()?;
+        let allow_cidrs = self.args.network.parsed_allow_cidrs()?;
         let daemon = MonitorDaemon::new(monitor_config)
             .await?
             .with_private_targets(self.args.network.allow_private, allow_cidrs);

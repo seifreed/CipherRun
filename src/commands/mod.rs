@@ -149,6 +149,10 @@ impl PqcScanCommand {
             args: crate::Args::default(),
         }
     }
+
+    pub fn from_args(args: &crate::Args) -> crate::Result<Self> {
+        Ok(Self { args: args.clone() })
+    }
 }
 
 #[cfg(not(feature = "pqc"))]

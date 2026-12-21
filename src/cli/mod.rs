@@ -551,18 +551,7 @@ impl Args {
                 proxy: self.network.proxy.clone(),
                 resolvers: self.network.resolvers.clone(),
                 allow_private: self.network.allow_private,
-                allow_cidrs: self
-                    .network
-                    .allow_cidrs
-                    .iter()
-                    .map(|cidr| {
-                        cidr.parse::<ipnetwork::IpNetwork>().map_err(|error| {
-                            crate::TlsError::InvalidInput {
-                                message: format!("Invalid --allow-cidr '{cidr}': {error}"),
-                            }
-                        })
-                    })
-                    .collect::<crate::Result<Vec<_>>>()?,
+                allow_cidrs: self.network.parsed_allow_cidrs()?,
                 test_all_ips: self.network.test_all_ips,
                 first_ip_only: self.network.first_ip_only,
                 max_concurrent_ciphers: self.network.max_concurrent_ciphers,
