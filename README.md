@@ -912,7 +912,9 @@ the weakest MX host; JSON and XML exports render them, CSV and HTML do not.
 
 Every `--mx` scan also checks mail transport security for the domain, in a
 "Mail Transport Security (MTA-STS / DANE)" section and a `mail_security`
-object in the `--json` MX report:
+object in the `--json` MX report; the `--csv` and `--html` MX reports add a
+summary table (MTA-STS, policy, TLS-RPT, MX DNSSEC), the MTA-STS MX coverage
+table and a per-MX DANE table, and `--xml` a `<mail_security>` section:
 
 - **MTA-STS** (RFC 8461): the `_mta-sts.<domain>` TXT record (`v=STSv1`, a
   valid `id`; several records = no policy), then
@@ -935,15 +937,25 @@ object in the `--json` MX report:
   DNSSEC (through a validating resolver over the same `--resolvers`), the
   DNSSEC status of the MX host's address records, and whether a record
   matches the certificate chain the MX host presented over STARTTLS: DANE-EE
-  (3) against the leaf, DANE-TA (2) against a certificate the server sent
-  after the leaf (RFC 7672 requires the trust anchor in the chain), selector
+  (3) against the leaf (names and dates ignored, RFC 7672 §3.1.1), DANE-TA
+  (2) against a certificate the server sent after the leaf (RFC 7672 requires
+  the trust anchor in the chain); for DANE-TA the chain from the leaf up to
+  that anchor must also verify (each certificate signed by the next, issuers
+  CA:TRUE with keyCertSign when keyUsage is present, RFC 7671 §5.2) and the
+  leaf must name the MX host (SAN dNSName, CN only without SANs, one-label
+  `*.` wildcards; RFC 7672 §3.2.2). A record that does not match says why in
+  `failure`: `no_match`, `chain_not_verified` or `name_mismatch`. Selector
   0/1 (full certificate/SPKI), matching 0/1/2 (exact/SHA-256/SHA-512).
-  PKIX-TA/PKIX-EE (0/1) records are listed as unusable for SMTP. `status` is
-  `not_published`, `valid`, `mismatch`, `no_usable_records`, `insecure`
-  (TLSA not signed: DANE does not apply), `bogus`, `indeterminate`,
-  `certificate_unavailable` or `dns_error`. A resolver that strips DNSSEC
-  (the root zone does not validate either) gives `indeterminate`, not
-  `insecure`; try `--resolvers 1.1.1.1`.
+  PKIX-TA/PKIX-EE (0/1) records are listed as unusable for SMTP. The domain's
+  MX RRset is validated too (`mx_dnssec`): DANE only applies when the MX
+  lookup is DNSSEC-secure (RFC 7672 §2.2.1). `status` is `not_published`,
+  `valid`, `mismatch`, `no_usable_records`, `insecure` (TLSA not signed: DANE
+  does not apply), `bogus`, `indeterminate`, `certificate_unavailable`,
+  `dns_error`, or, when the TLSA verdict assumed DANE applied but the MX
+  RRset is not secure, `mx_insecure` (DANE does not apply), `mx_bogus` or
+  `mx_indeterminate`. A resolver that strips DNSSEC (the root zone does not
+  validate either) gives `indeterminate`, not `insecure`; try
+  `--resolvers 1.1.1.1`.
 
 DANE matching and the MTA-STS certificate check use the certificate chain the
 MX scan retrieved, so they need the certificate phase (the default scan,
@@ -954,11 +966,10 @@ TLS-RPT without DANE; posteo.de publishes MTA-STS and DANE-EE 3 1 1 records
 that are DNSSEC-secure through `--resolvers 1.1.1.1` and match each MX
 certificate.
 
-Limits: DANE-TA matching checks that the trust anchor is in the presented
-chain; it does not re-verify the chain signatures up to it or the leaf name
-(the separate certificate validation does that against the public roots).
-The MX RRset's own DNSSEC status is not checked, and the certificate used is
-the one the scan retrieved from one address of each MX host. The policy is
+Limits: a DANE-TA anchor must be among the certificates the server sent (a
+2 1 0 record naming a key the server omits is not matched), and the
+certificate used is the one the scan retrieved from one address of each MX
+host. The policy is
 fetched once per run and is not cached between runs.
 
 A STARTTLS mode only selects the transport: the default baseline (ciphers,
