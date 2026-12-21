@@ -37,6 +37,30 @@ impl CertificateValidator {
             None
         };
 
+        // Every stored CA (additional CAs first, then platform stores) with the
+        // given subject. Stores may hold several certificates with one subject
+        // (re-issued or cross-signed roots), so anchor checks try all of them.
+        let store_candidates_for_subject = |subject: &str| -> Vec<(String, Vec<u8>)> {
+            let additional = self
+                .additional_ca_entries
+                .iter()
+                .filter(|custom_ca| custom_ca.subject == subject)
+                .map(|custom_ca| {
+                    (
+                        format!("Additional CA ({})", custom_ca.source),
+                        custom_ca.der.clone(),
+                    )
+                });
+            let stored = ca_stores.all_stores().into_iter().flat_map(|store| {
+                store
+                    .certificates
+                    .iter()
+                    .filter(|ca_cert| ca_cert.subject == subject)
+                    .map(|ca_cert| (store.name.clone(), ca_cert.der.clone()))
+            });
+            additional.chain(stored).collect()
+        };
+
         // Get root/issuer from chain
         let Some(last_cert) = chain.certificates.last() else {
             issues.push(ValidationIssue {
@@ -219,11 +243,49 @@ impl CertificateValidator {
             }
         }
 
+        // A chain may end with a cross-signed copy of a trusted root (for example
+        // GTS Root R4 issued by GlobalSign, or ISRG Root X1 issued by the expired
+        // DST Root CA X3). Clients build the path to the stored self-signed root
+        // with the same name and key, so the chain is trusted when the stored
+        // root is byte-identical to the last certificate or verifies the
+        // certificate below it. This is checked only after every issuer anchor
+        // failed, and never for a single certificate, which has nothing below it
+        // that the stored root could vouch for.
+        let identity_anchor = || -> Option<String> {
+            let child = certs.len().checked_sub(2).and_then(|idx| certs.get(idx))?;
+            if last_cert.subject == last_cert.issuer || last_cert.der_bytes.is_empty() {
+                return None;
+            }
+            store_candidates_for_subject(&last_cert.subject)
+                .into_iter()
+                .find(|(_, ca_der)| {
+                    *ca_der == last_cert.der_bytes
+                        || matches!(verify_signature(&child.der_bytes, ca_der), Ok(true))
+                })
+                .map(|(store_name, _)| store_name)
+        };
+
         // Verify the last cert against trusted CA stores
         if let Some((store_name, ca_der)) = find_store_for_subject(&last_cert.issuer) {
             // Verify signature if we have DER bytes
             if !last_cert.der_bytes.is_empty() && !ca_der.is_empty() {
-                match verify_signature(&last_cert.der_bytes, &ca_der) {
+                let issuer_result = verify_signature(&last_cert.der_bytes, &ca_der);
+                if matches!(issuer_result, Ok(false)) {
+                    // The first same-named CA may be a different key; try the rest.
+                    if let Some((other_store, _)) = store_candidates_for_subject(&last_cert.issuer)
+                        .into_iter()
+                        .skip(1)
+                        .find(|(_, other_der)| {
+                            matches!(verify_signature(&last_cert.der_bytes, other_der), Ok(true))
+                        })
+                    {
+                        return (true, Some(other_store));
+                    }
+                    if let Some(anchor_store) = identity_anchor() {
+                        return (true, Some(anchor_store));
+                    }
+                }
+                match issuer_result {
                     Ok(true) => return (true, Some(store_name)),
                     Ok(false) => {
                         issues.push(ValidationIssue {
@@ -281,10 +343,13 @@ impl CertificateValidator {
             }
         }
 
-        // Note: We do NOT check if the last cert's subject matches a trusted CA here.
-        // The chain validation requires that the issuer of the last cert be a trusted CA,
-        // not that the last cert itself is a trusted CA. A chain where an intermediate
-        // CA's subject matches a trusted CA name but is not signed by that CA is invalid.
+        // The issuer is not stored at all: the last cert may still be a
+        // cross-signed copy of a stored root (see `identity_anchor`). A chain whose
+        // last cert merely reuses a trusted CA's name, without that CA's key
+        // having signed the certificate below it, stays untrusted.
+        if let Some(anchor_store) = identity_anchor() {
+            return (true, Some(anchor_store));
+        }
 
         // If the last cert in a multi-cert chain is self-signed but not trusted,
         // emit SelfSigned rather than UntrustedCA so callers see the true root cause.
@@ -576,6 +641,145 @@ mod tests {
         assert!(valid);
         assert_eq!(trusted_ca.as_deref(), Some("Additional CA (test fixture)"));
         assert!(issues.is_empty());
+    }
+
+    fn named_ca(common_name: &str) -> (rcgen::CertificateParams, rcgen::KeyPair) {
+        let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("CA params");
+        params.distinguished_name = rcgen::DistinguishedName::new();
+        params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, common_name);
+        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        (params, rcgen::KeyPair::generate().expect("CA key"))
+    }
+
+    fn parsed(der: &[u8]) -> CertificateInfo {
+        crate::certificates::parser::CertificateParser::parse_certificate(der)
+            .expect("generated certificate should parse")
+    }
+
+    fn fixture_ca(source: &str, der: &[u8]) -> AdditionalCaEntry {
+        AdditionalCaEntry {
+            source: source.to_string(),
+            subject: parsed(der).subject,
+            der: der.to_vec(),
+        }
+    }
+
+    #[test]
+    fn trusts_a_chain_ending_in_a_cross_signed_copy_of_a_stored_root() {
+        use rcgen::Issuer;
+
+        // Root CA as stored, and a legacy CA that cross-signs the same name+key
+        // (like ISRG Root X1 issued by the removed DST Root CA X3).
+        let (root_params, root_key) = named_ca("Cross Root");
+        let root = root_params.self_signed(&root_key).expect("root");
+        let (legacy_params, legacy_key) = named_ca("Legacy Signer");
+        let legacy = legacy_params.self_signed(&legacy_key).expect("legacy");
+        let cross = named_ca("Cross Root")
+            .0
+            .signed_by(&root_key, &Issuer::from_params(&legacy_params, &legacy_key))
+            .expect("cross-signed root");
+        let leaf_key = rcgen::KeyPair::generate().expect("leaf key");
+        let leaf = rcgen::CertificateParams::new(vec!["example.com".to_string()])
+            .expect("leaf params")
+            .signed_by(&leaf_key, &Issuer::from_params(&root_params, &root_key))
+            .expect("leaf");
+        let impostor_root = {
+            let (params, key) = named_ca("Cross Root");
+            params.self_signed(&key).expect("impostor root")
+        };
+        let impostor_legacy = {
+            let (params, key) = named_ca("Legacy Signer");
+            params.self_signed(&key).expect("impostor legacy")
+        };
+        let chain = CertificateChain {
+            certificates: vec![parsed(leaf.der().as_ref()), parsed(cross.der().as_ref())],
+            chain_length: 2,
+            chain_size_bytes: 0,
+        };
+        let run = |entries: Vec<AdditionalCaEntry>, chain: &CertificateChain| {
+            let mut validator = CertificateValidator::new("example.com".to_string());
+            validator.additional_ca_entries = entries;
+            let mut issues = Vec::new();
+            let (valid, trusted_ca) = validator.validate_trust_chain(chain, &mut issues);
+            (valid, trusted_ca, issues)
+        };
+
+        // Issuer absent from every store; a same-named impostor is listed before
+        // the real root, so all candidates must be tried.
+        let (valid, trusted_ca, issues) = run(
+            vec![
+                fixture_ca("impostor", impostor_root.der().as_ref()),
+                fixture_ca("root", root.der().as_ref()),
+            ],
+            &chain,
+        );
+        assert!(valid, "{issues:?}");
+        assert_eq!(trusted_ca.as_deref(), Some("Additional CA (root)"));
+        assert!(issues.is_empty());
+
+        // The cross-signed certificate itself is stored: exact identity.
+        let (valid, trusted_ca, _) = run(vec![fixture_ca("cross", cross.der().as_ref())], &chain);
+        assert!(valid);
+        assert_eq!(trusted_ca.as_deref(), Some("Additional CA (cross)"));
+
+        // The issuer name is stored but with another key: the stored root
+        // still anchors the chain.
+        let (valid, trusted_ca, issues) = run(
+            vec![
+                fixture_ca("impostor legacy", impostor_legacy.der().as_ref()),
+                fixture_ca("root", root.der().as_ref()),
+            ],
+            &chain,
+        );
+        assert!(valid, "{issues:?}");
+        assert_eq!(trusted_ca.as_deref(), Some("Additional CA (root)"));
+
+        // Two stored issuers share a name; the second one signed the chain.
+        let (valid, trusted_ca, _) = run(
+            vec![
+                fixture_ca("impostor legacy", impostor_legacy.der().as_ref()),
+                fixture_ca("legacy", legacy.der().as_ref()),
+            ],
+            &chain,
+        );
+        assert!(valid);
+        assert_eq!(trusted_ca.as_deref(), Some("Additional CA (legacy)"));
+
+        // Only an impostor with the root's name: untrusted either way.
+        let (valid, _, issues) = run(
+            vec![fixture_ca("impostor", impostor_root.der().as_ref())],
+            &chain,
+        );
+        assert!(!valid);
+        assert!(
+            issues
+                .iter()
+                .any(|issue| issue.description.contains("Issuer not found"))
+        );
+        let (valid, _, issues) = run(
+            vec![
+                fixture_ca("impostor legacy", impostor_legacy.der().as_ref()),
+                fixture_ca("impostor", impostor_root.der().as_ref()),
+            ],
+            &chain,
+        );
+        assert!(!valid);
+        assert!(
+            issues
+                .iter()
+                .any(|issue| issue.description.contains("signature verification failed"))
+        );
+
+        // A lone cross-signed certificate has nothing below it to vouch for.
+        let lone = CertificateChain {
+            certificates: vec![parsed(cross.der().as_ref())],
+            chain_length: 1,
+            chain_size_bytes: 0,
+        };
+        let (valid, _, _) = run(vec![fixture_ca("root", root.der().as_ref())], &lone);
+        assert!(!valid);
     }
 
     #[test]

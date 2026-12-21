@@ -276,13 +276,24 @@ impl TrustStoreValidator {
             TrustStore::Windows => &stores.microsoft,
         };
 
-        // Strategy: Walk the chain from leaf to root, finding trust anchor
-        let mut chain_verified = false;
-        let mut root_in_store = false;
-        let mut trusted_root: Option<String> = None;
-        let mut trust_anchor: Option<String> = None;
-        let mut message = String::new();
+        Self::validate_against_store(chain, platform, ca_store)
+    }
 
+    /// Validate a certificate chain against one CA store.
+    ///
+    /// Every store entry whose name links to the end of the presented chain is a
+    /// candidate trust anchor, and the chain is trusted when any candidate
+    /// verifies cryptographically. Stopping at the first name match would
+    /// wrongly reject common real-world chains: a server that sends a
+    /// cross-signed root (for example GTS Root R4 issued by GlobalSign) must be
+    /// trusted by a store that contains the self-signed GTS Root R4 even when it
+    /// lacks GlobalSign, and stores can hold several certificates with the same
+    /// subject (re-issued roots).
+    fn validate_against_store(
+        chain: &CertificateChain,
+        platform: TrustStore,
+        ca_store: &crate::data::CAStore,
+    ) -> Result<PlatformTrustStatus> {
         // Check if chain is empty
         if chain.certificates.is_empty() {
             return Ok(PlatformTrustStatus {
@@ -308,94 +319,102 @@ impl TrustStoreValidator {
         // Check if the last cert is a self-signed root
         let is_self_signed_root = last_cert.subject == last_cert.issuer && last_cert.is_ca;
 
-        // DER of the matched trust-anchor CA, plus whether the match was by identity
-        // (the last chain cert *is* the trusted CA) or by issuance (the last chain
-        // cert is *signed by* the trusted CA). This drives the crypto check below.
-        let mut anchor_ca_der: Option<Vec<u8>> = None;
-        let mut anchor_is_identity = false;
+        // Candidate trust anchors in store order, each with whether the match is
+        // by identity (the last chain cert *is* the stored CA) or by issuance
+        // (the last chain cert is *signed by* the stored CA).
+        let candidates: Vec<(&crate::data::CACertificate, bool)> = if is_self_signed_root {
+            ca_store
+                .certificates
+                .iter()
+                .filter(|ca_cert| ca_cert.subject == last_cert.subject)
+                .map(|ca_cert| (ca_cert, true))
+                .collect()
+        } else {
+            ca_store
+                .certificates
+                .iter()
+                .filter_map(|ca_cert| {
+                    if ca_cert.subject == last_cert.issuer {
+                        Some((ca_cert, false))
+                    } else if ca_cert.subject == last_cert.subject {
+                        Some((ca_cert, true))
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        };
 
-        if is_self_signed_root {
-            // Check if this root is in the platform's trust store
-            for ca_cert in &ca_store.certificates {
-                if ca_cert.subject == last_cert.subject {
-                    // Found matching root CA
-                    chain_verified = true;
-                    root_in_store = true;
-                    trusted_root = Some(ca_cert.subject.clone());
-                    trust_anchor = Some(ca_cert.subject.clone());
-                    anchor_ca_der = Some(ca_cert.der.clone());
-                    anchor_is_identity = true;
-                    message = format!("Chain trusted via root CA: {}", ca_cert.subject);
-                    break;
-                }
-            }
-
-            if !root_in_store {
-                message = format!(
+        let Some(&(first_ca, first_is_identity)) = candidates.first() else {
+            let message = if is_self_signed_root {
+                format!(
                     "Self-signed root CA not found in {} trust store",
                     platform.name()
-                );
-            }
-        } else {
-            // Chain doesn't include root, check if issuer of last cert is in store
-            for ca_cert in &ca_store.certificates {
-                // Check if CA's subject matches the issuer of our last cert
-                if ca_cert.subject == last_cert.issuer {
-                    chain_verified = true;
-                    root_in_store = true;
-                    trusted_root = Some(ca_cert.subject.clone());
-                    trust_anchor = Some(ca_cert.subject.clone());
-                    anchor_ca_der = Some(ca_cert.der.clone());
-                    anchor_is_identity = false;
-                    message = format!("Chain trusted via root CA: {}", ca_cert.subject);
-                    break;
-                }
-
-                // Also check if the last cert itself is in the store (intermediate acting as trust anchor)
-                if ca_cert.subject == last_cert.subject {
-                    chain_verified = true;
-                    root_in_store = true;
-                    trusted_root = Some(ca_cert.subject.clone());
-                    trust_anchor = Some(last_cert.subject.clone());
-                    anchor_ca_der = Some(ca_cert.der.clone());
-                    anchor_is_identity = true;
-                    message = format!("Chain trusted via intermediate CA: {}", ca_cert.subject);
-                    break;
-                }
-            }
-
-            if !root_in_store {
-                message = format!(
+                )
+            } else {
+                format!(
                     "Issuing CA '{}' not found in {} trust store",
                     last_cert.issuer,
                     platform.name()
-                );
-            }
-        }
+                )
+            };
+            return Ok(PlatformTrustStatus {
+                platform,
+                trusted: false,
+                trusted_root: None,
+                message,
+                details: ValidationDetails {
+                    chain_verified: false,
+                    root_in_store: false,
+                    signatures_valid: false,
+                    trust_anchor: None,
+                },
+            });
+        };
 
         // Cryptographic signature verification. A subject/issuer name match only
         // proves a CA with that name exists; it does NOT prove the chain was signed
-        // by that CA's private key. Verify every signature before trusting.
-        let signatures_valid = root_in_store
-            && Self::verify_chain_signatures(chain, anchor_ca_der.as_deref(), anchor_is_identity)?;
+        // by that CA's private key. Verify every signature before trusting, and
+        // accept the first candidate anchor that verifies.
+        let mut selected = (first_ca, first_is_identity);
+        let mut signatures_valid = false;
+        for &(ca_cert, anchor_is_identity) in &candidates {
+            if Self::verify_chain_signatures(chain, Some(&ca_cert.der), anchor_is_identity)? {
+                selected = (ca_cert, anchor_is_identity);
+                signatures_valid = true;
+                break;
+            }
+        }
 
-        if chain_verified && root_in_store && !signatures_valid {
+        let (anchor_ca, anchor_is_identity) = selected;
+        let trusted_root = Some(anchor_ca.subject.clone());
+        let (trust_anchor, mut message) = if anchor_is_identity && !is_self_signed_root {
+            (
+                Some(last_cert.subject.clone()),
+                format!("Chain trusted via intermediate CA: {}", anchor_ca.subject),
+            )
+        } else {
+            (
+                Some(anchor_ca.subject.clone()),
+                format!("Chain trusted via root CA: {}", anchor_ca.subject),
+            )
+        };
+
+        if !signatures_valid {
             message = format!(
                 "{} (signature verification failed: chain is not cryptographically signed by the trust anchor)",
                 message
             );
         }
 
-        let trusted = chain_verified && root_in_store && signatures_valid;
-
         Ok(PlatformTrustStatus {
             platform,
-            trusted,
-            trusted_root: trusted_root.clone(),
+            trusted: signatures_valid,
+            trusted_root,
             message,
             details: ValidationDetails {
-                chain_verified,
-                root_in_store,
+                chain_verified: true,
+                root_in_store: true,
                 signatures_valid,
                 trust_anchor,
             },
@@ -461,7 +480,15 @@ impl TrustStoreValidator {
         let valid = if anchor_is_identity {
             // The last cert IS the trusted CA: require an exact DER match so a
             // forged certificate that merely reuses the CA's name is rejected.
+            // A different encoding of the same CA (a cross-signed or re-issued
+            // copy with the same name and key) is accepted only when the
+            // certificate below it verifies against the stored CA's own key, so
+            // the stored anchor itself vouches for the rest of the chain.
             last_cert.der_bytes == ca_der
+                || match certs.len().checked_sub(2).and_then(|idx| certs.get(idx)) {
+                    Some(child) => verify_cert_signature(&child.der_bytes, ca_der)?,
+                    None => false,
+                }
         } else {
             // The last cert is issued by the trusted CA: verify its signature.
             verify_cert_signature(&last_cert.der_bytes, ca_der)?
@@ -1037,6 +1064,142 @@ mod tests {
         let untrusted = result.untrusted_platforms();
         assert_eq!(untrusted.len(), 1);
         assert!(untrusted.contains(&TrustStore::Apple));
+    }
+
+    fn ca_params(common_name: &str) -> rcgen::CertificateParams {
+        let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("CA params");
+        params.distinguished_name = rcgen::DistinguishedName::new();
+        params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, common_name);
+        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        params
+    }
+
+    fn parse_info(der: &[u8]) -> CertificateInfo {
+        crate::certificates::parser::CertificateParser::parse_certificate(der)
+            .expect("generated certificate should parse")
+    }
+
+    fn store_entry(der: &[u8]) -> crate::data::CACertificate {
+        let info = parse_info(der);
+        crate::data::CACertificate {
+            subject: info.subject,
+            issuer: info.issuer,
+            serial: "1".to_string(),
+            not_before: String::new(),
+            not_after: String::new(),
+            der: der.to_vec(),
+        }
+    }
+
+    #[test]
+    fn platform_validation_trusts_a_cross_signed_copy_of_a_stored_root() {
+        use rcgen::{Issuer, KeyPair};
+
+        // Stored self-signed root.
+        let root_params = ca_params("Cross Test Root");
+        let root_key = KeyPair::generate().expect("root key");
+        let root = root_params.self_signed(&root_key).expect("root");
+        // A legacy CA absent from the store cross-signs the same root name+key,
+        // like GTS Root R4 issued by GlobalSign Root CA.
+        let legacy_params = ca_params("Legacy Cross Signer");
+        let legacy_key = KeyPair::generate().expect("legacy key");
+        let cross = ca_params("Cross Test Root")
+            .signed_by(&root_key, &Issuer::from_params(&legacy_params, &legacy_key))
+            .expect("cross-signed root");
+        let leaf_key = KeyPair::generate().expect("leaf key");
+        let leaf = rcgen::CertificateParams::new(vec!["leaf.example".to_string()])
+            .expect("leaf params")
+            .signed_by(&leaf_key, &Issuer::from_params(&root_params, &root_key))
+            .expect("leaf");
+        let chain = CertificateChain {
+            certificates: vec![
+                parse_info(leaf.der().as_ref()),
+                parse_info(cross.der().as_ref()),
+            ],
+            chain_length: 2,
+            chain_size_bytes: 0,
+        };
+
+        // A same-named root with a different key is listed first: every
+        // candidate must be tried, not only the first name match.
+        let impostor = ca_params("Cross Test Root")
+            .self_signed(&KeyPair::generate().expect("impostor key"))
+            .expect("impostor root");
+        let store = crate::data::CAStore {
+            name: "Test".to_string(),
+            certificates: vec![
+                store_entry(impostor.der().as_ref()),
+                store_entry(root.der().as_ref()),
+            ],
+        };
+        let status =
+            TrustStoreValidator::validate_against_store(&chain, TrustStore::Mozilla, &store)
+                .expect("validation should run");
+        assert!(status.trusted, "{}", status.message);
+        assert!(status.details.signatures_valid);
+
+        // A chain that omits the root is anchored by issuance.
+        let leaf_only = CertificateChain {
+            certificates: vec![parse_info(leaf.der().as_ref())],
+            chain_length: 1,
+            chain_size_bytes: 0,
+        };
+        let status =
+            TrustStoreValidator::validate_against_store(&leaf_only, TrustStore::Mozilla, &store)
+                .expect("validation should run");
+        assert!(status.trusted, "{}", status.message);
+        assert!(status.message.contains("Chain trusted via root CA"));
+
+        // Only a same-named root with a different key: must stay untrusted.
+        let impostor_only = crate::data::CAStore {
+            name: "Test".to_string(),
+            certificates: vec![store_entry(impostor.der().as_ref())],
+        };
+        let status = TrustStoreValidator::validate_against_store(
+            &chain,
+            TrustStore::Mozilla,
+            &impostor_only,
+        )
+        .expect("validation should run");
+        assert!(!status.trusted);
+        assert!(status.details.root_in_store);
+        assert!(status.message.contains("signature verification failed"));
+
+        // A lone certificate reusing the stored root's name and key is not the
+        // stored root and has nothing below it to vouch for: fail closed.
+        let lone = CertificateChain {
+            certificates: vec![parse_info(cross.der().as_ref())],
+            chain_length: 1,
+            chain_size_bytes: 0,
+        };
+        let status =
+            TrustStoreValidator::validate_against_store(&lone, TrustStore::Mozilla, &store)
+                .expect("validation should run");
+        assert!(!status.trusted);
+
+        // No candidate at all keeps the issuer-not-found diagnostic.
+        let unrelated = crate::data::CAStore {
+            name: "Test".to_string(),
+            certificates: vec![store_entry(
+                ca_params("Unrelated Root")
+                    .self_signed(&KeyPair::generate().expect("unrelated key"))
+                    .expect("unrelated root")
+                    .der()
+                    .as_ref(),
+            )],
+        };
+        let status =
+            TrustStoreValidator::validate_against_store(&chain, TrustStore::Mozilla, &unrelated)
+                .expect("validation should run");
+        assert!(!status.trusted);
+        assert!(!status.details.root_in_store);
+        assert!(
+            status
+                .message
+                .contains("not found in Mozilla NSS trust store")
+        );
     }
 
     #[test]
