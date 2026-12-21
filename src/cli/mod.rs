@@ -376,7 +376,7 @@ impl Args {
             }
         }
 
-        let socks_proxy = self.validate_proxy()?;
+        self.validate_proxy()?;
 
         if !self.network.resolvers.is_empty() {
             CustomResolver::new(self.network.resolvers.clone())?;
@@ -445,34 +445,15 @@ impl Args {
             );
         }
 
-        let mut request = self.to_scan_request()?;
-        if socks_proxy {
-            // Validated above; only the SSH probe uses it, never the TLS scan.
-            request.network.proxy = None;
-        }
-        request.validate_common()
+        self.to_scan_request()?.validate_common()
     }
 
-    /// Validate `--proxy`. Returns true for a SOCKS5 proxy, which only the
-    /// `pqc --ssh-host` probe accepts.
-    fn validate_proxy(&self) -> crate::Result<bool> {
-        let Some(proxy) = &self.network.proxy else {
-            return Ok(false);
-        };
-        let ssh_probe = matches!(
-            &self.subcommand,
-            Some(CipherRunSubcommand::Pqc {
-                ssh_host: Some(_),
-                ..
-            })
-        );
-        match crate::utils::socks5::Socks5Proxy::parse(proxy)? {
-            Some(_) if ssh_probe => Ok(true),
-            Some(_) => crate::tls_bail!(
-                "SOCKS5 proxies are supported only by `cipherrun pqc --ssh-host`; TLS scans need an http:// CONNECT proxy"
-            ),
-            None => ProxyConfig::parse(proxy).map(|_| false),
+    /// Validate `--proxy` (http://, socks5:// or socks5h://).
+    fn validate_proxy(&self) -> crate::Result<()> {
+        if let Some(proxy) = &self.network.proxy {
+            ProxyConfig::parse(proxy)?;
         }
+        Ok(())
     }
 
     /// Effective inter-connection throttle in milliseconds.
@@ -848,31 +829,29 @@ mod coverage_tests {
     }
 
     #[test]
-    fn validate_accepts_socks5_proxies_only_for_the_ssh_probe() {
+    fn validate_accepts_socks5_proxies_for_scans_and_the_ssh_probe() {
         let with_proxy = |proxy: &str, ssh_host: Option<&str>| {
             let mut args = Args::default();
             args.compliance.format = "terminal".to_string();
             args.compliance.policy_format = "terminal".to_string();
             args.network.proxy = Some(proxy.to_string());
-            args.subcommand = Some(CipherRunSubcommand::Pqc {
+            args.subcommand = ssh_host.map(|host| CipherRunSubcommand::Pqc {
                 ssh: None,
                 vpn: None,
                 code: None,
-                ssh_host: ssh_host.map(str::to_string),
+                ssh_host: Some(host.to_string()),
                 ssh_port: None,
                 json: false,
             });
+            if ssh_host.is_none() {
+                args.target = Some("example.com".to_string());
+            }
             args.validate()
         };
         with_proxy("socks5h://user:pw@127.0.0.1:1080", Some("github.com")).unwrap();
-        let error = with_proxy("socks5://127.0.0.1", None).unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("only by `cipherrun pqc --ssh-host`"),
-            "{error}"
-        );
+        with_proxy("socks5://127.0.0.1", None).unwrap();
         assert!(with_proxy("socks5://", Some("github.com")).is_err());
+        assert!(with_proxy("socks4://127.0.0.1", None).is_err());
         with_proxy("http://127.0.0.1:3128", Some("github.com")).unwrap();
     }
 

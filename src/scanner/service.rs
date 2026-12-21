@@ -230,8 +230,10 @@ impl Scanner {
 
     /// Run complete scan using phase-based orchestration
     pub async fn run_with_phases(&self) -> Result<ScanResults> {
-        network_runtime::scope_proxy(
+        let hostname = self.target.read().hostname.clone();
+        network_runtime::scope_proxy_for_target(
             self.request.network.proxy.clone(),
+            &hostname,
             self.run_with_phases_inner(),
         )
         .await
@@ -330,7 +332,11 @@ impl Scanner {
     async fn run_resolved_scan(&self, start_time: Instant) -> Result<ScanResults> {
         let should_run_multi_ip = {
             let target = self.target.read();
-            target.ip_addresses.len() > 1 && !self.request.network.first_ip_only
+            // Behind `socks5h://` the proxy picks the address, so per-address
+            // scans would all reach the same, unknown, address.
+            target.ip_addresses.len() > 1
+                && !self.request.network.first_ip_only
+                && !network_runtime::current_proxy().is_some_and(|p| p.sends_target_by_name())
         };
 
         if should_run_multi_ip {

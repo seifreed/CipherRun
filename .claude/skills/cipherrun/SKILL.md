@@ -72,7 +72,12 @@ cipherrun pqc --ssh-host github.com [--ssh-port 22] [--json]           # live SS
   the other answers is listed as `family_unreachable` and not counted.
 - `--proxy socks5://[user:pass@]host[:1080]` works for this probe only (local
   DNS, every address via the proxy); `socks5h://` lets the proxy resolve the
-  name (one address, `-4`/`-6` refused). TLS scans reject SOCKS proxies.
+  name (one address, `-4`/`-6` refused).
+- TLS scans accept `--proxy socks5://` / `socks5h://` too: every TCP probe and
+  the `--headers` request tunnel through it; `socks5h://` sends the hostname
+  and scans one address (reported IP may differ from what the proxy reached);
+  `--ssl-native` (openssl s_client, HTTP CONNECT only) fails explicitly under
+  SOCKS instead of bypassing it; `--quic` (UDP) never uses a proxy.
 
 - Groups probed: X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024, pure
   ML-KEM, and the retired X25519Kyber768Draft00.

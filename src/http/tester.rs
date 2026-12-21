@@ -227,6 +227,12 @@ impl HeaderAnalyzer {
             self.sni_hostname.as_deref(),
         ) {
             (Some(proxy), Some(sni)) => self.fetch_through_tunnel(&proxy, sni).await?,
+            // reqwest is built without SOCKS support: tunnel ourselves, with the
+            // target hostname as SNI and `Host`, as reqwest would send them.
+            (Some(proxy), None) if proxy.is_socks() => {
+                let hostname = self.target.hostname.clone();
+                self.fetch_through_tunnel(&proxy, &hostname).await?
+            }
             (proxy, sni) => self.fetch_with_reqwest(proxy, sni).await?,
         };
 
@@ -848,6 +854,35 @@ mod tests {
 
         let error = result.expect_err("unavailable local proxy should fail the request");
         assert!(error.to_string().contains("Failed to fetch headers"));
+    }
+
+    #[tokio::test]
+    async fn socks5_proxy_header_fetch_tunnels_with_the_target_hostname() {
+        use crate::utils::socks5::tests::{FakeProxy, fake_proxy};
+
+        let (server_port, server) = spawn_sni_recording_server(
+            b"HTTP/1.1 200 OK\r\nServer: socks-fixture\r\nContent-Length: 0\r\n\r\n",
+        )
+        .await;
+        let (proxy_port, proxy) = fake_proxy(FakeProxy::relaying(0)).await;
+        let target = Target::with_ips(
+            "header-test.invalid".to_string(),
+            server_port,
+            vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+        )
+        .unwrap();
+        let result = network_runtime::scope_proxy(
+            Some(format!("socks5://127.0.0.1:{proxy_port}")),
+            HeaderAnalyzer::new(target).analyze(),
+        )
+        .await
+        .expect("header analysis through the SOCKS5 tunnel should succeed");
+        assert_eq!(result.http_status_code, Some(200));
+        let seen = proxy.await.unwrap();
+        assert_eq!(seen.destination, format!("127.0.0.1:{server_port}"));
+        let (sni, request) = server.await.unwrap();
+        assert_eq!(sni.as_deref(), Some("header-test.invalid"));
+        assert!(request.contains("host: header-test.invalid"), "{request}");
     }
 
     struct LogWriter(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);

@@ -14,6 +14,25 @@ where
     TASK_PROXY.scope(parsed_proxy, future).await
 }
 
+/// Like [`scope_proxy`], for a scan of `hostname`: a `socks5h://` proxy is
+/// then asked to connect to `hostname` by name instead of to its locally
+/// resolved addresses (remote DNS).
+pub async fn scope_proxy_for_target<F, T>(
+    proxy: Option<String>,
+    hostname: &str,
+    future: F,
+) -> Result<T>
+where
+    F: Future<Output = Result<T>>,
+{
+    let parsed_proxy = proxy
+        .as_deref()
+        .map(ProxyConfig::parse)
+        .transpose()?
+        .map(|proxy| proxy.with_target_name(hostname));
+    TASK_PROXY.scope(parsed_proxy, future).await
+}
+
 pub fn current_proxy() -> Option<ProxyConfig> {
     TASK_PROXY.try_with(|proxy| proxy.clone()).ok().flatten()
 }
@@ -70,5 +89,29 @@ mod tests {
             .expect("a request without a proxy should succeed");
 
         assert!(observed.is_none());
+    }
+
+    #[tokio::test]
+    async fn scope_proxy_for_target_names_the_target_for_socks5h_only() {
+        let names = |proxy: &str| {
+            let proxy = Some(proxy.to_string());
+            async move {
+                scope_proxy_for_target(proxy, "example.com", async {
+                    Ok(current_proxy().unwrap().sends_target_by_name())
+                })
+                .await
+                .unwrap()
+            }
+        };
+        assert!(names("socks5h://127.0.0.1").await);
+        assert!(!names("socks5://127.0.0.1").await);
+        assert!(!names("127.0.0.1:3128").await);
+        let none = scope_proxy_for_target(None, "example.com", async { Ok(current_proxy()) });
+        assert!(none.await.unwrap().is_none());
+        assert!(
+            scope_proxy_for_target(Some("socks5://".into()), "example.com", async { Ok(()) })
+                .await
+                .is_err()
+        );
     }
 }

@@ -752,6 +752,33 @@ over UDP. When a host has both IPv4 and IPv6 addresses and one family is
 entirely unreachable from the scanning host, that family is skipped with a
 warning.
 
+Behind `--proxy` the TLS probes reach each scanned address with an HTTP
+CONNECT to its IP. The HTTP security-header request (`--headers`) does the
+same when `--sni-name` is set: it opens the CONNECT tunnel to the scanned
+address itself, sends the `--sni-name` value as TLS SNI and as `Host`, and reads only the response head (at most 64 KiB, within the
+10 s request timeout). It keeps `--user-agent`, `--reqheader`, `--basicauth` and
+the `--mtls` client certificate, does not follow redirects, and offers only
+HTTP/1.1 over that tunnel. Without `--sni-name` the proxy is asked to CONNECT
+to the target hostname.
+
+`--proxy` also accepts a SOCKS5 proxy for TLS scans:
+`socks5://[user[:pass]@]host[:port]` or `socks5h://...` (RFC 1928, no
+authentication or RFC 1929 username/password, default port 1080,
+percent-encode special characters in credentials). Every TCP probe (raw
+ClientHello probes, the OpenSSL and rustls handshakes, STARTTLS) goes through
+the proxy. With `socks5://` the scanner resolves the target itself (SSRF
+rules apply) and asks the proxy for each address by IP. With `socks5h://` the
+target is still resolved locally for the SSRF check and the report, but the
+proxy is asked for the target hostname and picks the address itself, so
+only one address is scanned (no per-address multi-IP scan) and the reported
+IP may not be the one the proxy reached. The header request (`--headers`)
+always uses the tunnel described above behind a SOCKS5 proxy, with the target
+hostname (or `--sni-name`) as SNI and `Host`. `--ssl-native` shells out to
+`openssl s_client`, which speaks only HTTP CONNECT: behind a SOCKS5 proxy
+that certificate fetch fails with an explicit "skipped under a SOCKS5 proxy"
+error instead of bypassing the proxy. UDP probes (`--quic`) never use the
+proxy. Proxy credentials are never logged.
+
 ### Live SSH key-exchange PQC probe
 
 `cipherrun pqc --ssh-host HOST[:PORT]` opens one TCP connection to each
@@ -800,21 +827,12 @@ proxy picks is probed (a note says so), and `-4`/`-6` are refused because
 they cannot be enforced; hostnames such as `localhost` or `*.internal` still
 need `--allow-private`, and IP-literal targets are still SSRF-checked, but
 which address a remote-resolved name reaches is the proxy's decision.
-Proxy credentials are never logged. TLS scans still accept only HTTP CONNECT
-proxies and refuse a `socks5://` `--proxy` with an explicit error.
+Proxy credentials are never logged. TLS scans accept the same SOCKS5 proxies
+(see the proxy notes above).
 
 Limits: the first-listed server kex is the server's preference; the algorithm
 a session actually uses is the client's first mutually supported choice.
 Host-key algorithms are always classical today and are reported as an
-Behind `--proxy` the TLS probes reach each scanned address with an HTTP
-CONNECT to its IP. The HTTP security-header request (`--headers`) does the
-same when `--sni-name` is set: it opens the CONNECT tunnel to the scanned
-address itself, sends the `--sni-name` value as TLS SNI and as `Host`, and reads only the response head (at most 64 KiB, within the
-10 s request timeout). It keeps `--user-agent`, `--reqheader`, `--basicauth` and
-the `--mtls` client certificate, does not follow redirects, and offers only
-HTTP/1.1 over that tunnel. Without `--sni-name` the proxy is asked to CONNECT
-to the target hostname.
-
 authentication risk, not an HNDL exposure. The probe follows the scanner's
 SSRF rules (`--allow-private`, `--allow-cidr`), `-4`/`-6`, `--connect-timeout`
 and `--socket-timeout` (whole banner + KEXINIT exchange, default 15 s), and

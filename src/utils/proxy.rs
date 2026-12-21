@@ -4,12 +4,27 @@
 use crate::Result;
 use crate::error::TlsError;
 use crate::utils::network::canonical_target;
+use crate::utils::socks5::{self, Socks5Destination, Socks5Proxy, Socks5Resolution};
 use std::future::Future;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
+
+/// Which tunnelling protocol the proxy speaks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProxyKind {
+    /// `http://` (or bare `host:port`): HTTP `CONNECT`.
+    Http,
+    /// `socks5://` (local DNS) or `socks5h://` (the proxy resolves names).
+    /// `target_name` is the scanned hostname that `socks5h://` sends in place
+    /// of the locally resolved address (see `network_runtime::scope_proxy_for_target`).
+    Socks5 {
+        resolution: Socks5Resolution,
+        target_name: Option<String>,
+    },
+}
 
 /// Proxy configuration
 #[derive(Clone)]
@@ -18,6 +33,7 @@ pub struct ProxyConfig {
     pub port: u16,
     pub username: Option<String>,
     pub password: Option<String>,
+    pub kind: ProxyKind,
 }
 
 /// Debug output never contains proxy credentials.
@@ -29,17 +45,33 @@ impl std::fmt::Debug for ProxyConfig {
             .field("port", &self.port)
             .field("username", &redact(&self.username))
             .field("password", &redact(&self.password))
+            .field("kind", &self.kind)
             .finish()
     }
 }
 
 impl ProxyConfig {
-    /// Parse proxy string (host:port, http://host:port, or user:pass@host:port)
+    /// Parse proxy string (host:port, http://host:port, user:pass@host:port,
+    /// socks5://[user[:pass]@]host[:port] or socks5h://...)
     pub fn parse(proxy_str: &str) -> Result<Self> {
+        if let Some(socks) = Socks5Proxy::parse(proxy_str)? {
+            return Ok(Self {
+                host: socks.host,
+                port: socks.port,
+                username: socks.username,
+                password: socks.password,
+                kind: ProxyKind::Socks5 {
+                    resolution: socks.resolution,
+                    target_name: None,
+                },
+            });
+        }
         let proxy_str = proxy_str.trim();
         let (proxy_str, url_form) = if let Some((scheme, rest)) = proxy_str.split_once("://") {
             if !scheme.eq_ignore_ascii_case("http") {
-                crate::tls_bail!("Unsupported proxy scheme; only http:// proxies are supported");
+                crate::tls_bail!(
+                    "Unsupported proxy scheme; only http://, socks5:// and socks5h:// proxies are supported"
+                );
             }
             (rest, true)
         } else {
@@ -77,6 +109,7 @@ impl ProxyConfig {
                 port,
                 username,
                 password,
+                kind: ProxyKind::Http,
             })
         } else {
             // Simple host:port format
@@ -86,6 +119,7 @@ impl ProxyConfig {
                 port,
                 username: None,
                 password: None,
+                kind: ProxyKind::Http,
             })
         }
     }
@@ -136,11 +170,54 @@ impl ProxyConfig {
         canonical_target(&self.host, self.port)
     }
 
+    /// True for a `socks5://` or `socks5h://` proxy.
+    pub fn is_socks(&self) -> bool {
+        matches!(self.kind, ProxyKind::Socks5 { .. })
+    }
+
+    /// For `socks5h://`, remember the scanned hostname so connections to its
+    /// locally resolved addresses are sent to the proxy by name.
+    pub fn with_target_name(mut self, hostname: &str) -> Self {
+        if let ProxyKind::Socks5 {
+            resolution: Socks5Resolution::Remote,
+            target_name,
+        } = &mut self.kind
+            && hostname.parse::<IpAddr>().is_err()
+        {
+            *target_name = Some(hostname.to_string());
+        }
+        self
+    }
+
+    /// True when connections are sent to the proxy by the scanned hostname
+    /// (`socks5h://` after [`Self::with_target_name`]).
+    pub fn sends_target_by_name(&self) -> bool {
+        matches!(
+            self.kind,
+            ProxyKind::Socks5 {
+                target_name: Some(_),
+                ..
+            }
+        )
+    }
+
+    fn scheme(&self) -> &'static str {
+        match self.kind {
+            ProxyKind::Http => "http",
+            ProxyKind::Socks5 {
+                resolution: Socks5Resolution::Local,
+                ..
+            } => "socks5",
+            ProxyKind::Socks5 { .. } => "socks5h",
+        }
+    }
+
     pub fn url(&self) -> String {
+        let scheme = self.scheme();
         match (&self.username, &self.password) {
             (Some(username), Some(password)) => {
                 format!(
-                    "http://{}:{}@{}",
+                    "{scheme}://{}:{}@{}",
                     urlencoding::encode(username),
                     urlencoding::encode(password),
                     self.authority()
@@ -148,23 +225,67 @@ impl ProxyConfig {
             }
             (Some(username), None) => {
                 format!(
-                    "http://{}@{}",
+                    "{scheme}://{}@{}",
                     urlencoding::encode(username),
                     self.authority()
                 )
             }
-            _ => format!("http://{}", self.authority()),
+            _ => format!("{scheme}://{}", self.authority()),
         }
     }
 }
 
-/// Connect to target through HTTP CONNECT proxy
+/// Where a SOCKS5 proxy should connect. An address is sent as is, except that
+/// `socks5h://` sends the scanned hostname in its place; any other hostname is
+/// sent by name (`socks5h://`) or resolved locally first (`socks5://`).
+async fn socks5_destination<'a>(
+    proxy: &Socks5Proxy,
+    target_name: Option<&'a str>,
+    target_host: &'a str,
+    target_port: u16,
+) -> Result<Socks5Destination<'a>> {
+    if let Ok(ip) = target_host.parse::<IpAddr>() {
+        return Ok(match target_name {
+            Some(name) if proxy.remote_dns() => Socks5Destination::Domain(name, target_port),
+            _ => Socks5Destination::Ip(SocketAddr::new(ip, target_port)),
+        });
+    }
+    if proxy.remote_dns() {
+        return Ok(Socks5Destination::Domain(target_host, target_port));
+    }
+    let ip = crate::utils::network::resolve_hostname_unsafe(target_host)
+        .await?
+        .into_iter()
+        .next()
+        .ok_or_else(|| {
+            TlsError::Other("No IP addresses found for the proxied target".to_string())
+        })?;
+    Ok(Socks5Destination::Ip(SocketAddr::new(ip, target_port)))
+}
+
+/// Connect to target through the proxy: HTTP CONNECT or SOCKS5.
 pub async fn connect_via_proxy(
     proxy: &ProxyConfig,
     target_host: &str,
     target_port: u16,
     connect_timeout: Duration,
 ) -> Result<TcpStream> {
+    if let ProxyKind::Socks5 {
+        resolution,
+        target_name,
+    } = &proxy.kind
+    {
+        let socks = Socks5Proxy {
+            host: proxy.host.clone(),
+            port: proxy.port,
+            username: proxy.username.clone(),
+            password: proxy.password.clone(),
+            resolution: *resolution,
+        };
+        let destination =
+            socks5_destination(&socks, target_name.as_deref(), target_host, target_port).await?;
+        return socks5::connect(&socks, destination, connect_timeout).await;
+    }
     // Connect to proxy
     let proxy_addrs = proxy.socket_addrs().await?;
     let mut stream = connect_to_any_socket_addr(&proxy_addrs, connect_timeout).await?;
@@ -450,6 +571,7 @@ mod tests {
             port: 3128,
             username: Some("user name".to_string()),
             password: Some("pa:ss@word".to_string()),
+            kind: ProxyKind::Http,
         };
 
         let url = proxy.url();
@@ -630,6 +752,7 @@ mod tests {
                 port: address.port(),
                 username: None,
                 password: None,
+                kind: ProxyKind::Http,
             };
 
             let error = connect_via_proxy(&proxy, "example.com", 443, Duration::from_secs(1))
@@ -680,6 +803,7 @@ mod tests {
             port: address.port(),
             username: None,
             password: None,
+            kind: ProxyKind::Http,
         };
 
         let error = connect_via_proxy(&proxy, "example.com", 443, Duration::from_secs(1))
@@ -750,6 +874,7 @@ mod tests {
             port: 8080,
             username: None,
             password: None,
+            kind: ProxyKind::Http,
         };
 
         let addr = proxy
@@ -813,6 +938,7 @@ mod tests {
             port: addr.port(),
             username: None,
             password: None,
+            kind: ProxyKind::Http,
         };
 
         let err = connect_via_proxy(&proxy, "example.com", 443, Duration::from_secs(1))
@@ -837,6 +963,7 @@ mod tests {
             port,
             username: None,
             password: None,
+            kind: ProxyKind::Http,
         };
 
         let err = test_proxy(&proxy)
@@ -890,6 +1017,7 @@ mod tests {
             port: addr.port(),
             username: None,
             password: None,
+            kind: ProxyKind::Http,
         };
 
         assert!(test_proxy(&proxy).await.expect("proxy should pass CONNECT"));
@@ -917,6 +1045,7 @@ mod tests {
             port: addr.port(),
             username: None,
             password: None,
+            kind: ProxyKind::Http,
         };
 
         let err = connect_via_proxy(&proxy, "example.com", 443, Duration::from_secs(1))
@@ -1087,6 +1216,7 @@ mod tests {
             port: address.port(),
             username: None,
             password: None,
+            kind: ProxyKind::Http,
         };
 
         let error = connect_via_proxy(&proxy, "example.com", 443, Duration::from_secs(3600))
@@ -1142,5 +1272,119 @@ mod tests {
         connect_scripted(&[refused, pending, live])
             .await
             .expect("falls through to the live address");
+    }
+
+    #[test]
+    fn socks5_proxies_parse_with_their_kind_and_url() {
+        let local = ProxyConfig::parse("socks5://u%20s:p%40ss@127.0.0.1:1081").unwrap();
+        assert!(local.is_socks());
+        assert_eq!(local.url(), "socks5://u%20s:p%40ss@127.0.0.1:1081");
+        assert!(!format!("{local:?}").contains("p@ss"));
+        let remote = ProxyConfig::parse("socks5h://user@proxy.example").unwrap();
+        assert_eq!(remote.url(), "socks5h://user@proxy.example:1080");
+        assert_eq!(
+            ProxyConfig::parse("socks5h://proxy.example").unwrap().url(),
+            "socks5h://proxy.example:1080"
+        );
+        assert!(
+            !ProxyConfig::parse("http://proxy.example")
+                .unwrap()
+                .is_socks()
+        );
+        let error = ProxyConfig::parse("socks4://proxy.example").unwrap_err();
+        assert!(error.to_string().contains("socks5h://"), "{error}");
+    }
+
+    #[test]
+    fn only_socks5h_with_a_hostname_target_sends_the_target_by_name() {
+        let remote = ProxyConfig::parse("socks5h://127.0.0.1").unwrap();
+        assert!(
+            remote
+                .clone()
+                .with_target_name("example.com")
+                .sends_target_by_name()
+        );
+        assert!(
+            !remote
+                .clone()
+                .with_target_name("192.0.2.1")
+                .sends_target_by_name()
+        );
+        assert!(!remote.sends_target_by_name());
+        let local = ProxyConfig::parse("socks5://127.0.0.1").unwrap();
+        assert!(!local.with_target_name("example.com").sends_target_by_name());
+        let http = ProxyConfig::parse("127.0.0.1:3128").unwrap();
+        assert!(!http.with_target_name("example.com").sends_target_by_name());
+    }
+
+    #[tokio::test]
+    async fn socks5_destinations_follow_the_dns_mode() {
+        let proxy = |remote| crate::utils::socks5::tests::proxy_at(1080, None, remote);
+        let ip = "192.0.2.7".parse::<IpAddr>().unwrap();
+        let addr = SocketAddr::new(ip, 443);
+        let by_ip = |d: Socks5Destination<'_>| matches!(d, Socks5Destination::Ip(a) if a == addr);
+        assert!(by_ip(
+            socks5_destination(&proxy(true), None, "192.0.2.7", 443)
+                .await
+                .unwrap()
+        ));
+        assert!(by_ip(
+            socks5_destination(&proxy(false), Some("example.com"), "192.0.2.7", 443)
+                .await
+                .unwrap()
+        ));
+        let named = socks5_destination(&proxy(true), Some("example.com"), "192.0.2.7", 443)
+            .await
+            .unwrap();
+        assert!(matches!(
+            named,
+            Socks5Destination::Domain("example.com", 443)
+        ));
+        let name = socks5_destination(&proxy(true), None, "example.com", 443)
+            .await
+            .unwrap();
+        assert!(matches!(
+            name,
+            Socks5Destination::Domain("example.com", 443)
+        ));
+        let resolved = socks5_destination(&proxy(false), None, "localhost", 443)
+            .await
+            .unwrap();
+        assert!(matches!(resolved, Socks5Destination::Ip(a) if a.ip().is_loopback()));
+        assert!(
+            socks5_destination(&proxy(false), None, "no-such-host.invalid", 443)
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn connect_via_a_socks5_proxy_sends_the_scanned_name_for_socks5h() {
+        use crate::utils::socks5::tests::{FakeProxy, fake_proxy};
+        use tokio::io::AsyncReadExt;
+
+        let target = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_port = target.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = target.accept().await.unwrap();
+            stream.write_all(b"hi").await.unwrap();
+        });
+        let (proxy_port, seen) = fake_proxy(FakeProxy::relaying(0)).await;
+        let proxy = ProxyConfig::parse(&format!("socks5h://127.0.0.1:{proxy_port}"))
+            .unwrap()
+            .with_target_name("localhost");
+        let mut stream =
+            connect_via_proxy(&proxy, "127.0.0.1", target_port, Duration::from_secs(5))
+                .await
+                .expect("SOCKS5 tunnel should open");
+        let mut greeting = [0u8; 2];
+        stream.read_exact(&mut greeting).await.unwrap();
+        assert_eq!(&greeting, b"hi");
+        drop(stream);
+        server.await.unwrap();
+        assert_eq!(
+            seen.await.unwrap().destination,
+            format!("localhost:{target_port}")
+        );
     }
 }

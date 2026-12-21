@@ -246,6 +246,11 @@ impl OpenSslClient {
             let proxy = crate::utils::proxy::ProxyConfig::parse(proxy).map_err(|e| {
                 crate::error::TlsError::Other(format!("Invalid proxy configuration: {e}"))
             })?;
+            if proxy.is_socks() {
+                return Err(crate::error::TlsError::Other(
+                    "openssl s_client supports only HTTP CONNECT proxies; skipped under a SOCKS5 proxy rather than bypassing it".to_string(),
+                ));
+            }
             cmd.arg("-proxy");
             cmd.arg(proxy.authority());
         }
@@ -959,6 +964,19 @@ SSL-Session:
         };
         let err = client.run(&options).expect_err("should fail");
         assert!(err.to_string().contains("Invalid proxy"));
+
+        let options = OpenSslClientOptions {
+            host: "example.com".to_string(),
+            proxy: Some("socks5h://127.0.0.1:1080".to_string()),
+            ..Default::default()
+        };
+        let err = client
+            .run(&options)
+            .expect_err("SOCKS5 must not be bypassed");
+        assert!(
+            err.to_string().contains("skipped under a SOCKS5 proxy"),
+            "{err}"
+        );
     }
 
     #[cfg(unix)]
