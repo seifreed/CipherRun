@@ -1,0 +1,149 @@
+---
+name: cipherrun
+description: How to build and run CipherRun, the Rust TLS/SSL scanner in this repo. Covers scan modes, flag cheat-sheet, PQC checks, STARTTLS/MX, outputs and exit codes, subcommands, and the gotchas that produce wrong conclusions. Use when scanning a host, reproducing a scanner result, comparing with SSL Labs/sslscan/testssl, or explaining CipherRun output.
+---
+
+# Using CipherRun
+
+## Build and run
+
+```bash
+cargo build --release --bin cipherrun     # binary: target/release/cipherrun
+./target/release/cipherrun --help         # authoritative flag list
+```
+
+When several agents share the tree, copy the binary to your own directory before
+scanning so another build does not replace it mid-run.
+
+## Targets
+
+```bash
+cipherrun example.com                  # host (port 443)
+cipherrun example.com:8443             # host:port
+cipherrun https://example.com/path     # URL
+cipherrun -f targets.txt               # mass scan, one target per line
+cipherrun --cidr 192.0.2.0/28          # every address in a range
+cipherrun --asn AS13335                # every prefix of an ASN (via RIPEstat)
+cipherrun --mx example.com             # every MX host on port 25 (SMTP STARTTLS)
+```
+
+- Private and loopback addresses are refused (SSRF guard). Pass `--allow-private`
+  or `--allow-cidr <CIDR>` only for authorized internal targets.
+- A hostname resolving to several IPs is scanned per IP, then aggregated
+  conservatively. Use `--first-ip-only` for one address, or `--ip <IP>` to pin one.
+- If the scanner's DNS fails in a sandbox, resolve the name yourself and pass `--ip`.
+
+## What a scan runs
+
+Running `cipherrun host` without flags runs the default baseline: protocols,
+every cipher suite, certificate, rating, client simulation and TLS intolerance
+probes. Focus flags narrow the scan, and `--full` widens it.
+
+| Goal | Flags |
+|---|---|
+| Protocols only | `-p` |
+| Ciphers per protocol / server preference | `-E`, `-P`, `-e` |
+| Vulnerabilities (all) | `-U` (single checks: `-H` Heartbleed, `-I` CCS, `--robot`, `-B` BREACH, `-O` POODLE, `-W` SWEET32, `-A` BEAST, `-L` Lucky13, `--freak`, `-J` Logjam, `-D` DROWN, ...) |
+| HTTP security headers | `--headers` |
+| Key exchange groups / sig algs / client CAs | `--show-groups`, `--show-sigs`, `--show-client-cas` |
+| Post-quantum readiness | `--pq-readiness` (also in `--full`) |
+| QUIC / HTTP/3 probe | `--quic` |
+| Encrypted ClientHello | `--ech` |
+| Everything | `--full` |
+| Intensity presets | `--profile safe\|standard\|aggressive` |
+
+## Post-quantum (PQC)
+
+```bash
+cipherrun example.com --pq-readiness --show-groups
+cipherrun pqc --ssh /etc/ssh/sshd_config --vpn wg0.conf --code ./src   # offline config/code audit
+```
+
+- Groups probed: X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024, pure
+  ML-KEM, and the retired X25519Kyber768Draft00.
+- The PQC assessment reports a score, a level (None/Partial/Hybrid/Full),
+  `pq_safe_groups`, the HNDL ("harvest now, decrypt later") risk and recommendations.
+- "Partial" plus an HNDL warning means a PQ hybrid group is offered but classical
+  groups can still be negotiated.
+- On multi-IP hosts, groups and PQC come from the weakest address.
+
+## STARTTLS and other transports
+
+```bash
+cipherrun -t smtp mail.example.com:587   # also imap, pop3, ftp, ldap, xmpp, psql, mysql, irc, ...
+cipherrun --rdp host:3389                # RDP X.224 negotiation, NLA included
+cipherrun --nntp / --sieve / --lmtp ...
+```
+
+A STARTTLS mode only selects the transport; the same baseline runs over the
+upgraded connection.
+
+## Output
+
+- **Terminal:** the default. `-q` hides progress but still prints requested reports.
+  `--color 0` / `NO_COLOR` turn colour off.
+- **Files:** `--json FILE` (`--json-pretty`), `--json-multi-ip FILE`, `--csv`,
+  `--html`, `--xml`, `--sarif`, `--junit`, or `-o BASENAME` for all formats.
+- **JSON schema:** `cipherrun schema` prints it (`docs/scan-results.schema.json`).
+- **Diagnostics:** logs go to stderr and are kept apart from the report on stdout.
+  Use `-v` for more detail.
+
+Exit codes:
+
+| Code | Meaning |
+|---|---|
+| 0 | Success |
+| 1 | Operational failure or partial scan failure |
+| 2 | Confirmed finding at the `--fail-on` threshold |
+| 3 | Policy or compliance failure (`--policy … --enforce`, `--compliance`) |
+| 4 | Drift (`cipherrun diff A B`, `--baseline`) |
+
+## Subcommands
+
+| Command | What it does |
+|---|---|
+| `cipherrun diff old.json new.json [--json]` | Compares two scans |
+| `cipherrun remediate scan.json --format nginx\|apache\|haproxy\|envoy\|caddy` | Prints hardening snippets; never changes a running service |
+| `cipherrun schema [-o file]` | Exports the JSON schema |
+| `cipherrun pqc --ssh/--vpn/--code` | Offline PQC audit of config files and source code |
+
+Other modes are `--serve` (REST API), `--worker`, `--monitor`, `--ct-logs`, and
+database history (`--db-config`, `--store`, `--history`, ...). See `--help`.
+
+## Reading results correctly (gotchas)
+
+- **Grades.** The grade follows SSL Labs' published rules and caps: 3DES with
+  TLS 1.1+ gives C, RC4-only gives F, NULL/EXPORT gives F. BEAST and SWEET32 do not
+  deduct points. "Unverified" means the certificate or cipher suites could not be
+  retrieved. CipherRun gives A where SSL Labs gives A+, because it does not award
+  the HSTS "+".
+- **Inconclusive is a real answer.** Remote timing oracles (Lucky13, POODLE
+  variants, ROBOT timing) stay Inconclusive on purpose, and inconclusive findings
+  never lower the grade. In TLS 1.3, heartbeat is Inconclusive (it travels
+  encrypted) and secure renegotiation is not applicable.
+- **`--no-check-certificate`** ignores trust only in the grade; the certificate
+  facts are still reported.
+- **Verify discrepancies with openssl before calling them bugs**, for example
+  `openssl s_client -connect h:443 -servername h -tls1_2 -cipher 'NULL:@SECLEVEL=0'`.
+  For 3DES, RC4 or export ciphers you need a legacy OpenSSL 1.0.2 build. sslscan and
+  SSL Labs have their own limits: SSL Labs cannot reach badssl.com hosts.
+- **`--sleep`/`--delay`** only space out cipher-enumeration probes.
+- **Certificate filters** (`-x`, `-m`, `-r`, `-u`, ...) apply to mass scans
+  (`-f`, `--cidr`, `--asn`).
+- **Rate limits.** badssl.com and other shared hosts limit bursts: scan them one
+  at a time and allow 300 s or more.
+- **Unreachable targets.** If no resolved address accepts TCP, the scan fails fast
+  with an error and a non-zero exit (with `--probe-status`, the failed probe is
+  reported instead).
+
+## Developing (quick reference)
+
+```bash
+cargo fmt --all && cargo clippy --all-targets --all-features --locked -- -D warnings
+cargo test -p cipherrun --all-features --lib <filter>
+CIPHERRUN_TEST_POSTGRES_URL=postgres://... RUST_TEST_THREADS=1 \
+  cargo +nightly llvm-cov --workspace --all-features --all-targets --locked --summary-only   # must stay 100%
+```
+
+Follow AGENTS.md: Conventional Commits, push only `main`, README upkeep, logging
+rules, fix what you find, and keep this skill current.

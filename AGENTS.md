@@ -40,6 +40,10 @@ The MCP server returns "not initialized." Ask the user: *"I notice this project 
 
 When you notice something wrong while working (a bug, an inaccurate result, a misleading output, a flaky test, a stale doc, a gap a fix left behind), do not ask whether to fix it. Queue it and fix it in the same session, following the rules in this file: reproduce or confirm it first, add a regression test, keep coverage at 100%, and commit and push each fix separately. Report what you fixed afterwards. Ask first only when the fix needs a product decision with several valid outcomes, or an action that is destructive or outward-facing beyond pushing to `main`.
 
+## CipherRun skill upkeep
+
+`.claude/skills/cipherrun/SKILL.md` is the usage guide for agents (how to build, scan, read results and avoid misleading conclusions). Whenever a change adds, removes or renames a flag or subcommand, changes defaults, output formats, exit codes, grading rules or a verdict's meaning, or uncovers a new gotcha, update the skill in the same change. Keep it short and accurate: it summarises, `--help` and the README stay authoritative.
+
 ## README upkeep
 
 Keep each project's README aligned with every functional advancement. Update it in the same change as the code, tests, and support evidence; describe user-visible behavior and support limits accurately, and do not promote bounded evidence into a broader support claim.
