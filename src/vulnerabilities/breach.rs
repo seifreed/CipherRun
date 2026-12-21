@@ -23,6 +23,10 @@ pub struct BreachTester {
     /// `User-Agent` and user-requested headers (`--user-agent`,
     /// `--reqheader`, `--basicauth`) sent with every probe request.
     request_headers: String,
+    /// `--sni-name` override. When set it is sent as the TLS SNI and used as
+    /// the HTTP `Host` header, so the probes reach the same virtual host the
+    /// TLS phases scanned.
+    sni_hostname: Option<String>,
 }
 
 const DEFAULT_BREACH_USER_AGENT: &str = "Mozilla/5.0";
@@ -33,7 +37,15 @@ impl BreachTester {
             target,
             test_all_ips: false,
             request_headers: format!("User-Agent: {DEFAULT_BREACH_USER_AGENT}\r\n"),
+            sni_hostname: None,
         }
+    }
+
+    /// Send `sni_hostname` (from `--sni-name`) as the TLS SNI and HTTP `Host`
+    /// of every probe instead of the target hostname.
+    pub fn with_sni(mut self, sni_hostname: Option<String>) -> Self {
+        self.sni_hostname = sni_hostname;
+        self
     }
 
     /// Send the scan's HTTP options with every probe, like the HTTP header
@@ -113,8 +125,10 @@ impl BreachTester {
         let std_stream =
             crate::utils::network::into_blocking_std_stream(stream, TLS_HANDSHAKE_TIMEOUT)?;
 
-        let (hostname, use_sni) =
-            crate::utils::network::openssl_hostname_and_sni(&self.target.hostname, None);
+        let (hostname, use_sni) = crate::utils::network::openssl_hostname_and_sni(
+            &self.target.hostname,
+            self.sni_hostname.as_deref(),
+        );
         let request_headers = self.request_headers.clone();
         await_blocking_task(crate::utils::task::spawn_blocking_with_current_span(
             move || -> Result<Option<bool>> {
@@ -195,8 +209,10 @@ impl BreachTester {
         let std_stream =
             crate::utils::network::into_blocking_std_stream(stream, TLS_HANDSHAKE_TIMEOUT)?;
 
-        let (hostname, use_sni) =
-            crate::utils::network::openssl_hostname_and_sni(&self.target.hostname, None);
+        let (hostname, use_sni) = crate::utils::network::openssl_hostname_and_sni(
+            &self.target.hostname,
+            self.sni_hostname.as_deref(),
+        );
         let request_headers = self.request_headers.clone();
         await_blocking_task(crate::utils::task::spawn_blocking_with_current_span(
             move || {
@@ -281,8 +297,10 @@ impl BreachTester {
         let std_stream =
             crate::utils::network::into_blocking_std_stream(stream, TLS_HANDSHAKE_TIMEOUT)?;
 
-        let (hostname, use_sni) =
-            crate::utils::network::openssl_hostname_and_sni(&self.target.hostname, None);
+        let (hostname, use_sni) = crate::utils::network::openssl_hostname_and_sni(
+            &self.target.hostname,
+            self.sni_hostname.as_deref(),
+        );
         let request_headers = self.request_headers.clone();
         await_blocking_task(crate::utils::task::spawn_blocking_with_current_span(
             move || -> Result<Option<bool>> {
@@ -845,6 +863,61 @@ mod tests {
             );
             assert!(!request.contains("Evil"), "{request}");
             assert!(request.ends_with("Connection: close\r\n\r\n"), "{request}");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_breach_probes_send_sni_override_as_sni_and_host() {
+        let _ = crate::utils::rustls_provider::install_default();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+        let cert_der = rustls_pki_types::CertificateDer::from(cert.cert.der().as_ref().to_vec());
+        let key_der = rustls_pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der());
+        let config = std::sync::Arc::new(
+            rustls::ServerConfig::builder()
+                .with_no_client_auth()
+                .with_single_cert(
+                    vec![cert_der],
+                    rustls_pki_types::PrivateKeyDer::Pkcs8(key_der),
+                )
+                .unwrap(),
+        );
+        let server = tokio::spawn(async move {
+            let mut seen = Vec::new();
+            for _ in 0..3 {
+                let (stream, _) = listener.accept().await.unwrap();
+                let start = tokio_rustls::LazyConfigAcceptor::new(
+                    rustls::server::Acceptor::default(),
+                    stream,
+                )
+                .await
+                .unwrap();
+                let sni = start.client_hello().server_name().map(str::to_string);
+                let mut tls_stream = start.into_stream(config.clone()).await.unwrap();
+                let mut request = [0u8; 4096];
+                let length = tls_stream.read(&mut request).await.unwrap();
+                seen.push((sni, String::from_utf8_lossy(&request[..length]).to_string()));
+                tls_stream
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                    .await
+                    .unwrap();
+                let _ = tls_stream.shutdown().await;
+            }
+            seen
+        });
+
+        BreachTester::new(localhost_target(port))
+            .with_sni(Some("vhost.sni.test".to_string()))
+            .test()
+            .await
+            .expect("loopback BREACH probes should complete");
+
+        let seen = server.await.unwrap();
+        assert_eq!(seen.len(), 3);
+        for (sni, request) in seen {
+            assert_eq!(sni.as_deref(), Some("vhost.sni.test"), "{request}");
+            assert!(request.contains("Host: vhost.sni.test\r\n"), "{request}");
         }
     }
 

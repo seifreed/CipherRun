@@ -68,7 +68,7 @@ Reference tools: `openssl s_client` 3.5 / 1.0.2, `sslscan` 2.2.4, the lab's own 
 | `--json-multi-ip` | `localhost:19443 -p --test-all-ips --json-multi-ip mip.json` | modern | JSON written; without `--test-all-ips` -> `--json-multi-ip requires --test-all-ips` | `json.load` | verified |
 | `--resolvers` | `github.com --tls12 --resolvers 1.1.1.1` / `192.0.2.1` | github.com | resolves via 1.1.1.1; unreachable resolver -> exit 1 |  | verified (note): the DNS failure is reported only as `error_code="other"` in the log, no human message |
 | `--proxy` | `127.0.0.1:19448 --tls12 --proxy 127.0.0.1:19480` | https-logger | proxy logged 5 `CONNECT 127.0.0.1:19448` tunnels, scan succeeded | proxy log | verified |
-| `--sni-name` | `127.0.0.1:19448 --tls12 --sni-name custom.sni.test` | https-logger | every ClientHello carried SNI `custom.sni.test` | lab SNI log | verified |
+| `--sni-name` | `127.0.0.1:19448 --tls12 --sni-name custom.sni.test` | https-logger | every ClientHello carried SNI `custom.sni.test`; with `-B` the three BREACH probes also carried SNI `vhost.sni.test` and `Host: vhost.sni.test` | lab SNI log | verified (BREACH verified after fix: its probes used the target hostname until then) |
 | `--random-sni` | `127.0.0.1:19448 --tls12 --random-sni` | https-logger | random SNI `1tp24e4i9g.9ktyrg7dr62.cc` | lab SNI log | verified |
 | `--reverse-ptr-sni` | `127.0.0.1:19448 --tls12 --reverse-ptr-sni` | https-logger | no SNI sent (PTR of 127.0.0.1 is `localhost`) | lab SNI log | verified (note): only a loopback PTR was available |
 | `-V, --version` | `-V` |  | `CipherRun v0.5.0` | Cargo.toml | verified |
@@ -156,7 +156,7 @@ Each flag was run alone with `--json`; the verdict column compares with the serv
 | `--robot` | not vulnerable |  | verified |
 | `-R, --renegotiation` | not vulnerable | secure renegotiation | verified |
 | `-C, --crime` | VULNERABLE (TLS compression) | `openssl102 s_client`: `Compression: 1 (zlib compression)` | verified |
-| `-B, --breach` | not observed: compression on but no dynamic content | https-logger (gzip on request, static body); all three probe requests carried `Accept-Encoding: gzip, deflate`; with `--user-agent cr-live-ua --reqheader "X-Live: 1" --basicauth u:p` each carried `User-Agent: cr-live-ua`, `X-Live: 1`, `Authorization: Basic dTpw` | verified after fix: the BREACH probes now send `--user-agent`, `--reqheader` and `--basicauth` like the HTTP header phase (default `User-Agent: Mozilla/5.0` otherwise) |
+| `-B, --breach` | not observed: compression on but no dynamic content | https-logger (gzip on request, static body); all three probe requests carried `Accept-Encoding: gzip, deflate`; with `--user-agent cr-live-ua --reqheader "X-Live: 1" --basicauth u:p` each carried `User-Agent: cr-live-ua`, `X-Live: 1`, `Authorization: Basic dTpw` | verified after fix: the BREACH probes now send `--user-agent`, `--reqheader` and `--basicauth` like the HTTP header phase (default `User-Agent: Mozilla/5.0` otherwise). With `--sni-name vhost.sni.test` against `127.0.0.1` every probe sent SNI `vhost.sni.test` and `Host: vhost.sni.test` (verified after fix; previously SNI was omitted and `Host: 127.0.0.1` sent). The HTTP header phase (`--headers`) still ignores `--sni-name` |
 | `-O, --poodle` | POODLE VULNERABLE (SSLv3 CBC); Zombie/Golden/Sleeping not; OpenSSL 0-length inconclusive | SSLv3 offered | verified |
 | `-Z, --tls-fallback` | not vulnerable | SCSV supported by 1.0.2k | verified |
 | `-W, --sweet32` | VULNERABLE | 3DES offered | verified |

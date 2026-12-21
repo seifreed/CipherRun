@@ -405,6 +405,7 @@ impl VulnerabilityScanner {
 
         let tester = BreachTester::new(self.target.clone())
             .with_test_all_ips(self.test_all_ips)
+            .with_sni(self.sni_hostname.clone())
             .with_http_request_options(self.http_user_agent.as_deref(), &self.http_extra_headers);
         let result = tester.test().await?;
 
