@@ -64,9 +64,8 @@ impl<'a> ScanPresenter<'a> {
     fn render_post_processing(&self, cli_view: &ScanCliView<'_>) -> Result<CommandExit> {
         let post_view = cli_view.post_view();
 
-        if self.args.output.quiet {
-            return Ok(ScanPostPresenter::new(self.args).exit_for_post_view(&post_view));
-        }
+        // Compliance and policy reports were explicitly requested, so they are
+        // printed even with -q, which only hides the scan summary.
         if !cli_view.should_render_post_processing() {
             return Ok(CommandExit::success());
         }

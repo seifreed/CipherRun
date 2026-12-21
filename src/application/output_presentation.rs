@@ -4,6 +4,8 @@ pub enum OutputPresentationMode {
     Normal,
     DnsOnly,
     ResponseOnly,
+    /// `-q`: normal results, but no scan progress on stdout.
+    Quiet,
 }
 
 impl OutputPresentationMode {
@@ -15,12 +17,11 @@ impl OutputPresentationMode {
         matches!(self, Self::ResponseOnly)
     }
 
-    /// Whether this mode emits machine-readable data to stdout.
-    ///
-    /// In these modes scan progress must be suppressed so stdout carries only
-    /// the requested data (e.g. `--dns` for piping a clean list of domains).
+    /// Whether scan progress must stay off stdout: machine-readable modes,
+    /// where stdout carries only the requested data (e.g. `--dns` for piping a
+    /// clean list of domains), and `-q`.
     pub fn suppresses_progress(self) -> bool {
-        matches!(self, Self::DnsOnly | Self::ResponseOnly)
+        matches!(self, Self::DnsOnly | Self::ResponseOnly | Self::Quiet)
     }
 }
 
@@ -38,5 +39,6 @@ mod tests {
     #[test]
     fn test_normal_mode_keeps_progress() {
         assert!(!OutputPresentationMode::Normal.suppresses_progress());
+        assert!(OutputPresentationMode::Quiet.suppresses_progress());
     }
 }

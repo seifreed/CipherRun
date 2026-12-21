@@ -79,7 +79,10 @@ impl<'a> ScanPostPresenter<'a> {
         };
         let compliance_report = self.filtered_compliance_report(compliance_report)?;
 
-        println!("\n{}", "Evaluating Compliance...".cyan().bold());
+        // -q keeps stdout to the requested report itself (e.g. parseable JSON).
+        if !self.args.output.quiet {
+            println!("\n{}", "Evaluating Compliance...".cyan().bold());
+        }
 
         match self
             .args
@@ -128,13 +131,17 @@ impl<'a> ScanPostPresenter<'a> {
             return Ok(None);
         };
 
-        println!("\nEvaluating Policy...");
+        if !self.args.output.quiet {
+            println!("\nEvaluating Policy...");
+        }
 
         let formatted_result = policy_result.format(&self.args.compliance.policy_format)?;
         println!("{}", formatted_result);
 
         if post_view.should_render_policy_failure_notice() {
-            println!("\nPolicy evaluation failed - command will return exit code 3");
+            if !self.args.output.quiet {
+                println!("\nPolicy evaluation failed - command will return exit code 3");
+            }
             return Ok(Some(CommandExit::policy_failure()));
         }
 
@@ -250,6 +257,33 @@ mod tests {
 
             assert_eq!(presenter.render(&post_view).unwrap().code(), 0);
         }
+    }
+
+    #[test]
+    fn quiet_mode_still_renders_requested_reports_and_exit_codes() {
+        let mut args = Args::default();
+        args.output.quiet = true;
+        args.compliance.format = "json".to_string();
+        args.compliance.policy_format = "terminal".to_string();
+        let presenter = ScanPostPresenter::new(&args);
+        let failed_report = compliance_report(ComplianceStatus::Fail);
+        let failed_policy = policy_result(PolicyOverallResult::Fail);
+        let post_processing = ScanPostProcessingView {
+            compliance_report: Some(&failed_report),
+            policy_result: Some(&failed_policy),
+            stored_scan_id: None,
+            should_fail_exit: true,
+        };
+
+        assert_eq!(
+            presenter
+                .render(&ScanPostView {
+                    post_processing: &post_processing,
+                })
+                .unwrap()
+                .code(),
+            CommandExit::POLICY_FAILURE
+        );
     }
 
     #[test]

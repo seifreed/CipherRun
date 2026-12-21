@@ -274,11 +274,8 @@ impl Command for MxTestCommand {
         let report = self.build_execution_report(&mx_tester, &results).await?;
         let findings_exit = self.findings_exit(report.results());
         let cli_view = report.cli_view(self.args.compliance.enforce);
-        let post_exit = if self.args.output.quiet {
-            ScanPostPresenter::new(&self.args).exit_for_post_view(&cli_view.post_view())
-        } else {
-            ScanPostPresenter::new(&self.args).render(&cli_view.post_view())?
-        };
+        // Requested compliance/policy reports are printed even with -q.
+        let post_exit = ScanPostPresenter::new(&self.args).render(&cli_view.post_view())?;
         let export_outcome = self.export_aggregated_artifacts(&report)?;
         if !self.args.output.quiet {
             self.render_post_scan_notices(&report, &export_outcome);

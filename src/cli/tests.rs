@@ -1330,3 +1330,30 @@ fn valid_untargeted_args() -> Args {
     args.target = None;
     args
 }
+
+#[test]
+fn quiet_silences_scan_progress_without_changing_machine_modes() {
+    use crate::application::OutputPresentationMode;
+
+    let mut args = parsed_single_target_args();
+    assert_eq!(
+        args.to_scan_request().unwrap().presentation_mode,
+        OutputPresentationMode::Normal
+    );
+    args.output.quiet = true;
+    assert_eq!(
+        args.to_scan_request().unwrap().presentation_mode,
+        OutputPresentationMode::Quiet
+    );
+    // Presenters keep rendering normal results; only the scanner goes quiet.
+    assert_eq!(
+        args.output_presentation_mode(),
+        OutputPresentationMode::Normal
+    );
+
+    args.cert_filters.dns_only = true;
+    assert_eq!(
+        args.to_scan_request().unwrap().presentation_mode,
+        OutputPresentationMode::DnsOnly
+    );
+}

@@ -633,8 +633,18 @@ impl Args {
             ct_logs: crate::application::scan_request::ScanRequestCtLogs {
                 enable: self.ct_logs.enable,
             },
-            presentation_mode: self.cert_filters.presentation_mode(),
+            presentation_mode: self.scan_presentation_mode(),
         })
+    }
+
+    /// The scanner's progress mode: `-q` silences progress for a normal scan.
+    fn scan_presentation_mode(&self) -> crate::application::OutputPresentationMode {
+        match self.cert_filters.presentation_mode() {
+            crate::application::OutputPresentationMode::Normal if self.output.quiet => {
+                crate::application::OutputPresentationMode::Quiet
+            }
+            mode => mode,
+        }
     }
 
     pub fn output_presentation_mode(&self) -> crate::application::OutputPresentationMode {
