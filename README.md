@@ -126,6 +126,23 @@ only (ServerHello, EncryptedExtensions, Finished and record/packet overhead are
 not counted) and it does not model certificate compression or SCT/OCSP
 extensions.
 
+The same section also tests large post-quantum ClientHello tolerance, as
+almond.org does. Three raw handshakes are sent on fresh connections: a
+classical TLS 1.3 baseline (X25519 key share), an 1800-byte ClientHello with
+X25519MLKEM768 + X25519 key shares (past a 1460-byte TCP MSS) in one TLS
+record, and the same handshake message split across two TLS records (RFC 8446
+§5.1). Each reply is classified as ServerHello/HelloRetryRequest, alert,
+timeout, reset or close. The verdict is `tolerant`, `intolerant` (the large
+single-record hello fails while the baseline succeeds before and after it:
+post-quantum browsers cannot connect; the PQC score drops by 20 points),
+`fragmentation_intolerant` (only the two-record form fails; a recommendation,
+no score change, because mainstream clients send one record) or `inconclusive`
+(the baseline failed or became unstable). It honours `--sni-name`, STARTTLS,
+`--proxy` and the connect/socket timeouts, and probes the first resolved
+address. A failure can come from the server or from any middlebox on the path
+from the scanning host; the probes stop at the ServerHello and do not finish
+the handshake.
+
 The same section also reports the DNSSEC posture of the scanned hostname's zone
 (`pqc_readiness.dnssec` in JSON). CipherRun walks up from the hostname with SOA
 queries to the zone apex, reads DS (from the parent) and DNSKEY through the
@@ -143,23 +160,6 @@ authentication at all. A resolver that strips DNSSEC signatures (common on home
 routers and hotspots) is detected by also validating the root zone; the verdict
 is then `indeterminate`, not `bogus` (use `--resolvers 1.1.1.1` to validate).
 The DNSSEC result does not change the PQC score.
-
-The same section also tests large post-quantum ClientHello tolerance, as
-almond.org does. Three raw handshakes are sent on fresh connections: a
-classical TLS 1.3 baseline (X25519 key share), an 1800-byte ClientHello with
-X25519MLKEM768 + X25519 key shares (past a 1460-byte TCP MSS) in one TLS
-record, and the same handshake message split across two TLS records (RFC 8446
-§5.1). Each reply is classified as ServerHello/HelloRetryRequest, alert,
-timeout, reset or close. The verdict is `tolerant`, `intolerant` (the large
-single-record hello fails while the baseline succeeds before and after it:
-post-quantum browsers cannot connect; the PQC score drops by 20 points),
-`fragmentation_intolerant` (only the two-record form fails; a recommendation,
-no score change, because mainstream clients send one record) or `inconclusive`
-(the baseline failed or became unstable). It honours `--sni-name`, STARTTLS,
-`--proxy` and the connect/socket timeouts, and probes the first resolved
-address. A failure can come from the server or from any middlebox on the path
-from the scanning host; the probes stop at the ServerHello and do not finish
-the handshake.
 
 The reduced feature matrix is checked in CI with `--no-default-features`,
 `monitoring`, `ct,pqc`, both database backends, and `--all-features` builds.
@@ -664,6 +664,10 @@ cipherrun remediate results.json --format envoy --output envoy-tls.yaml
 cipherrun --allow-private intranet.example.internal
 cipherrun --allow-cidr 10.20.0.0/16 host.internal
 
+# Live SSH post-quantum key-exchange check (reads the server KEXINIT, no login)
+cipherrun pqc --ssh-host github.com
+cipherrun pqc --ssh-host git.example.com --ssh-port 2222 --json
+
 # Scan intensity presets
 cipherrun --profile safe example.com
 cipherrun --profile standard example.com
@@ -683,6 +687,32 @@ listed as a failed address. The check is skipped behind `--proxy`
 over UDP. When a host has both IPv4 and IPv6 addresses and one family is
 entirely unreachable from the scanning host, that family is skipped with a
 warning.
+
+### Live SSH key-exchange PQC probe
+
+`cipherrun pqc --ssh-host HOST[:PORT]` opens one TCP connection to the SSH
+server (port 22 unless `--ssh-port` or an embedded port says otherwise),
+exchanges identification strings, reads the server's unencrypted
+`SSH_MSG_KEXINIT`, then sends `SSH_MSG_DISCONNECT`. It never authenticates and
+never completes the key exchange. It reports the banner and software version,
+the full kex, host-key, cipher, MAC and compression lists, whether a PQ hybrid
+kex (`mlkem768x25519-sha256`, `mlkem768nistp256-sha256`,
+`mlkem1024nistp384-sha384`, `sntrup761x25519-sha512[@openssh.com]`) is offered,
+the server's first-listed kex, and an HNDL exposure: `high` (no PQ hybrid),
+`partial` (PQ hybrid offered but classical kex still negotiable) or
+`mitigated` (PQ hybrid only). Exit code 1 means classical kex is still
+negotiable. `--json` prints the whole `pqc` report (config, VPN, code and SSH
+host sections) as JSON.
+
+Limits: the first-listed server kex is the server's preference; the algorithm
+a session actually uses is the client's first mutually supported choice.
+Host-key algorithms are always classical today and are reported as an
+authentication risk, not an HNDL exposure. The probe follows the scanner's
+SSRF rules (`--allow-private`, `--allow-cidr`), `-4`/`-6`, `--connect-timeout`
+and `--socket-timeout` (whole banner + KEXINIT exchange, default 15 s), and
+`--proxy` (HTTP CONNECT only, so the proxy must allow CONNECT to the SSH port;
+SOCKS is not supported). Global flags go before the subcommand, e.g.
+`cipherrun --allow-private pqc --ssh-host 10.0.0.5`.
 
 ### Sibling host discovery (PQC)
 
@@ -767,10 +797,6 @@ over the upgraded connection. `--starttls-only` resolves the target like a scan 
 X.224 Connection Request offering both TLS (`PROTOCOL_SSL`) and NLA/CredSSP
 (`PROTOCOL_HYBRID`) security, so servers that require Network Level
 Authentication are scanned too. A server that answers with an RDP negotiation
-# Live SSH post-quantum key-exchange check (reads the server KEXINIT, no login)
-cipherrun pqc --ssh-host github.com
-cipherrun pqc --ssh-host git.example.com --ssh-port 2222 --json
-
 failure, or that only offers Standard RDP Security, reports its TLS results as
 inconclusive with the server's failure code.
 
@@ -791,32 +817,6 @@ and the conditions that produce an inconclusive verdict.
 Client simulations expose a versioned compatibility contract with explicit
 rustls and metadata-only limitations; see
 [client compatibility profiles](docs/client-compatibility-profiles.md).
-### Live SSH key-exchange PQC probe
-
-`cipherrun pqc --ssh-host HOST[:PORT]` opens one TCP connection to the SSH
-server (port 22 unless `--ssh-port` or an embedded port says otherwise),
-exchanges identification strings, reads the server's unencrypted
-`SSH_MSG_KEXINIT`, then sends `SSH_MSG_DISCONNECT`. It never authenticates and
-never completes the key exchange. It reports the banner and software version,
-the full kex, host-key, cipher, MAC and compression lists, whether a PQ hybrid
-kex (`mlkem768x25519-sha256`, `mlkem768nistp256-sha256`,
-`mlkem1024nistp384-sha384`, `sntrup761x25519-sha512[@openssh.com]`) is offered,
-the server's first-listed kex, and an HNDL exposure: `high` (no PQ hybrid),
-`partial` (PQ hybrid offered but classical kex still negotiable) or
-`mitigated` (PQ hybrid only). Exit code 1 means classical kex is still
-negotiable. `--json` prints the whole `pqc` report (config, VPN, code and SSH
-host sections) as JSON.
-
-Limits: the first-listed server kex is the server's preference; the algorithm
-a session actually uses is the client's first mutually supported choice.
-Host-key algorithms are always classical today and are reported as an
-authentication risk, not an HNDL exposure. The probe follows the scanner's
-SSRF rules (`--allow-private`, `--allow-cidr`), `-4`/`-6`, `--connect-timeout`
-and `--socket-timeout` (whole banner + KEXINIT exchange, default 15 s), and
-`--proxy` (HTTP CONNECT only, so the proxy must allow CONNECT to the SSH port;
-SOCKS is not supported). Global flags go before the subcommand, e.g.
-`cipherrun --allow-private pqc --ssh-host 10.0.0.5`.
-
 Delegated-credential checks parse OpenSSL's decrypted TLS 1.3 `Certificate`
 handshake and verify RFC 9345 extension 34 when present; TLS 1.2 uses the
 X.509 prerequisite fallback and certificate-only backends conservatively report

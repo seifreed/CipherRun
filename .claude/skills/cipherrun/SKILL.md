@@ -138,6 +138,7 @@ Exit codes:
 | `cipherrun remediate scan.json --format nginx\|apache\|haproxy\|envoy\|caddy` | Prints hardening snippets; never changes a running service |
 | `cipherrun schema [-o file]` | Exports the JSON schema |
 | `cipherrun pqc --ssh/--vpn/--code` | Offline PQC audit of config files and source code |
+| `cipherrun pqc --ssh-host HOST` | Live SSH key-exchange PQC probe (port 22, KEXINIT only) |
 
 Other modes are `--serve` (REST API), `--worker`, `--monitor`, `--ct-logs`, and
 database history (`--db-config`, `--store`, `--history`, ...). See `--help`.
@@ -150,7 +151,6 @@ database history (`--db-config`, `--store`, `--history`, ...). See `--help`.
   retrieved. CipherRun gives A where SSL Labs gives A+, because it does not award
   the HSTS "+".
 - **Inconclusive is a real answer.** Remote timing oracles (Lucky13, POODLE
-| `cipherrun pqc --ssh-host HOST` | Live SSH key-exchange PQC probe (port 22, KEXINIT only) |
   variants, ROBOT timing) stay Inconclusive on purpose, and inconclusive findings
   never lower the grade. In TLS 1.3, heartbeat is Inconclusive (it travels
   encrypted) and secure renegotiation is not applicable.
