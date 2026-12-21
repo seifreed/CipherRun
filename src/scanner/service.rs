@@ -754,6 +754,12 @@ mod tests {
                 "{target}: {error:?}"
             );
         }
+        assert!(matches!(
+            target_input_error(crate::error::TlsError::UrlParseError(
+                url::Url::parse("http://").unwrap_err()
+            )),
+            crate::error::TlsError::InvalidInput { .. }
+        ));
         let other = crate::error::TlsError::ConfigError {
             message: "kept".to_string(),
         };

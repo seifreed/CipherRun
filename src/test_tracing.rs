@@ -150,6 +150,9 @@ mod tests {
             .finish();
         with_subscriber(subscriber, emit);
 
+        GlobalWriter(Arc::clone(&output))
+            .flush()
+            .expect("flush is a no-op");
         let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
         assert!(output.contains("test_tracing.probe"), "{output}");
     }

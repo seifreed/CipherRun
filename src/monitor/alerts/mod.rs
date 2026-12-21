@@ -1062,6 +1062,18 @@ mod tests {
     use std::{io::Write, sync::Mutex};
     use tracing_subscriber::fmt::MakeWriter;
 
+    #[test]
+    fn alert_kinds_are_stable_event_labels() {
+        let validation = AlertType::ValidationFailure {
+            reason: "r".to_string(),
+        };
+        let scan = AlertType::ScanFailure {
+            error: "e".to_string(),
+        };
+        assert_eq!(validation.kind(), "validation_failure");
+        assert_eq!(scan.kind(), "scan_failure");
+    }
+
     #[derive(Clone)]
     struct CapturedOutput(Arc<Mutex<Vec<u8>>>);
 

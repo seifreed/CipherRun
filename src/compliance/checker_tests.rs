@@ -158,6 +158,20 @@ fn test_check_protocols_allowed() {
 }
 
 #[test]
+fn test_check_protocols_ignores_unsupported_protocols() {
+    let rule = Rule {
+        denied: vec!["SSLv3".to_string()],
+        ..base_rule("ProtocolVersion")
+    };
+    let mut results = protocol_assessment(&[Protocol::SSLv3]);
+    results.protocols[0].supported = false;
+
+    let violations =
+        ComplianceChecker::check_protocols(&rule, &results).expect("test assertion should succeed");
+    assert!(violations.is_empty());
+}
+
+#[test]
 fn test_check_protocols_allowed_names_are_normalized() {
     let rule = Rule {
         allowed: vec![" tls 1.2 ".to_string()],

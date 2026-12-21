@@ -774,6 +774,19 @@ mod tests {
         assert!(error.to_string().contains("Failed to fetch headers"));
     }
 
+    struct LogWriter(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for LogWriter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
     #[tokio::test]
     async fn test_sni_override_is_not_sent_to_the_proxy() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -786,6 +799,14 @@ mod tests {
             String::from_utf8_lossy(&buf[..n]).into_owned()
         });
 
+        let logs = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let writer_logs = std::sync::Arc::clone(&logs);
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(move || LogWriter(std::sync::Arc::clone(&writer_logs)))
+            .finish();
+        let _guard = crate::test_tracing::set_subscriber(subscriber);
         let analyzer =
             HeaderAnalyzer::new(localhost_target(443)).with_sni(Some("vhost.sni.test".into()));
         let result = network_runtime::scope_proxy(
@@ -793,6 +814,9 @@ mod tests {
             analyzer.analyze(),
         )
         .await;
+        std::io::Write::flush(&mut LogWriter(std::sync::Arc::clone(&logs))).unwrap();
+        let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+        assert!(logs.contains("http_headers.sni_override_ignored"), "{logs}");
 
         assert!(result.is_err(), "the fake proxy closes without answering");
         let connect = accept.await.unwrap();
