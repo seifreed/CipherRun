@@ -342,7 +342,9 @@ Likewise, when cipher enumeration runs and a TLS protocol is supported but no
 cipher suite could be enumerated (for example every probe timed out under
 rate limiting), the grade is `Unverified` with score 0 and a warning, instead
 of crediting a perfect cipher score to missing data. Definitive `F`, `T` and
-`M` grades are kept.
+`M` grades are kept. The default (baseline) scan enumerates every cipher suite,
+including RC4, 3DES, DES, EXPORT, NULL and MD5 suites, so the grade of a server
+limited to legacy suites reflects them instead of seeing no cipher at all.
 `--no-check-certificate` grades as if the certificate were trusted (SSL Labs'
 "trust ignored" grade) but the report keeps the real expiry, hostname and
 trust status, so an expired or untrusted certificate is never shown as valid.

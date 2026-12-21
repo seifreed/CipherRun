@@ -963,6 +963,27 @@ fn cipher_focus_requests_full_enumeration() {
 }
 
 #[test]
+fn baseline_scan_enumerates_legacy_cipher_suites() {
+    let mut request = ScanRequest {
+        target: Some("example.com:443".to_string()),
+        scan: ScanRequestScan {
+            scope: ScanRequestScope {
+                all: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    assert!(request.baseline_scan_requested());
+    assert!(request.should_enumerate_all_ciphers());
+
+    // Without a baseline or a cipher focus, only the recommended set is used.
+    request.scan.scope.all = false;
+    assert!(!request.should_enumerate_all_ciphers());
+}
+
+#[test]
 fn ocsp_runs_certificate_phase_without_baseline() {
     let request = ScanRequest {
         target: Some("example.com:443".to_string()),

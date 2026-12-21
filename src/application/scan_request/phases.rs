@@ -85,7 +85,11 @@ impl ScanRequest {
     }
 
     pub fn should_enumerate_all_ciphers(&self) -> bool {
-        self.scan.ciphers.each_cipher
+        // The baseline scan rates the cipher posture, so it must see the legacy
+        // suites (RC4, 3DES, DES, EXPORT, NULL, MD5) that the recommended set
+        // excludes; otherwise an RC4- or 3DES-only server enumerates nothing.
+        self.baseline_scan_requested()
+            || self.scan.ciphers.each_cipher
             || self.scan.ciphers.cipher_per_proto
             || self.scan.ciphers.categories
             || self.scan.ciphers.forward_secrecy
