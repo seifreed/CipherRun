@@ -1097,6 +1097,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn socks5h_proxy_scans_a_single_address() {
+        let ips = vec![
+            "127.0.0.1".parse().expect("valid loopback IP"),
+            "127.0.0.2".parse().expect("valid loopback IP"),
+        ];
+        let scanner = Scanner::new(ScanRequest {
+            target: Some("multi-ip.example.test".to_string()),
+            network: crate::application::scan_request::ScanRequestNetwork {
+                proxy: Some("socks5h://127.0.0.1:9".to_string()),
+                ..Default::default()
+            },
+            connection: crate::application::scan_request::ScanRequestConnection {
+                connect_timeout: Some(1),
+                no_retry: true,
+                ..Default::default()
+            },
+            scan: ScanRequestScan {
+                prefs: crate::application::scan_request::ScanRequestPrefs {
+                    probe_status: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .expect("scanner should build");
+        scanner.set_target(
+            Target::with_ips("multi-ip.example.test".to_string(), 443, ips)
+                .expect("loopback targets should build"),
+        );
+        let result = scanner
+            .run_with_phases()
+            .await
+            .expect("probe-only scan should produce a report");
+        assert!(result.scan_metadata.multi_ip_report.is_none());
+    }
+
+    #[tokio::test]
     async fn multi_ip_orchestration_preserves_probe_only_results() {
         let listener = tokio::net::TcpListener::bind("0.0.0.0:0")
             .await
