@@ -26,6 +26,7 @@ pub mod rustls_provider;
 pub mod shutdown;
 pub mod sneaky;
 pub mod sni_generator;
+pub mod socks5;
 pub(crate) mod target_addrs;
 pub(crate) mod task;
 #[cfg_attr(coverage_nightly, coverage(off))]

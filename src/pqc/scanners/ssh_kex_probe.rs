@@ -5,17 +5,23 @@
 // classifies the advertised key-exchange algorithms as PQ hybrid or classical.
 // It never authenticates and never completes the key exchange: after KEXINIT
 // it sends SSH_MSG_DISCONNECT and closes the connection.
+//
+// Every resolved address is probed (bounded concurrency, deterministic order);
+// the reported exposure is the worst one. `--proxy` may be an HTTP CONNECT
+// proxy or a SOCKS5 proxy (`socks5://` local DNS, `socks5h://` proxy DNS).
 
 use super::ssh_algorithms::{SshKexClass, classify_kex, is_ssh_pqc_hostkey};
 use crate::application::scan_request::ScanRequestNetwork;
 use crate::utils::network::{
-    Target, connect_with_timeout, normalize_dns_hostname, resolve_hostname,
+    canonical_target, connect_with_timeout, normalize_dns_hostname, resolve_hostname,
     resolve_hostname_unsafe, split_target_host_port,
 };
 use crate::utils::network_runtime;
+use crate::utils::socks5::{self, Socks5Destination, Socks5Proxy};
 use crate::{Result, TlsError};
+use futures::StreamExt;
 use serde::{Deserialize, Serialize};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
@@ -46,6 +52,9 @@ const SSH_MSG_KEXINIT: u8 = 20;
 const SSH_DISCONNECT_BY_APPLICATION: u32 = 11;
 const KEXINIT_COOKIE_LEN: usize = 16;
 const COMPLETED_EVENT: &str = "pqc.ssh_kex_probe.completed";
+const ADDRESS_FAILED_EVENT: &str = "pqc.ssh_kex_probe.address_failed";
+/// Addresses probed at the same time.
+const MAX_CONCURRENT_ADDRESS_PROBES: usize = 4;
 
 /// Harvest-now-decrypt-later exposure of recorded SSH sessions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,6 +76,40 @@ impl SshHndlExposure {
             Self::Mitigated => "mitigated",
         }
     }
+
+    /// Higher is worse; used to let the worst address win.
+    fn severity(self) -> u8 {
+        match self {
+            Self::High => 2,
+            Self::Partial => 1,
+            Self::Mitigated => 0,
+        }
+    }
+}
+
+/// Outcome of the probe against one resolved address.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SshAddressResult {
+    /// `ip:port`, or `host:port` when a `socks5h://` proxy resolved the name.
+    pub address: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub banner: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub software: Option<String>,
+    #[serde(default)]
+    pub kex_algorithms: Vec<String>,
+    #[serde(default)]
+    pub pq_hybrid_kex: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preferred_kex: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hndl_exposure: Option<SshHndlExposure>,
+    /// Why this address could not be probed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
+    pub duration_ms: u64,
 }
 
 /// Parsed server identification string.
@@ -126,15 +169,43 @@ pub struct SshKexProbeResult {
     pub preferred_kex_is_pq_hybrid: bool,
     pub quantum_vulnerable_host_keys: Vec<String>,
     pub pqc_host_keys: Vec<String>,
+    /// Worst exposure over every address that answered.
     pub hndl_exposure: SshHndlExposure,
     pub notes: Vec<String>,
     pub duration_ms: u64,
+    /// Every probed address in deterministic order (IPv4 then IPv6, ascending).
+    /// The fields above describe the worst address.
+    #[serde(default)]
+    pub addresses: Vec<SshAddressResult>,
+    /// Addresses answered with different banners, kex or host-key lists.
+    #[serde(default)]
+    pub addresses_differ: bool,
+    /// Addresses that could not be probed (their exposure is unknown).
+    #[serde(default)]
+    pub failed_addresses: usize,
 }
 
 impl SshKexProbeResult {
-    /// True when recorded sessions can still be harvested (classical kex negotiable).
+    /// True when recorded sessions can still be harvested (classical kex
+    /// negotiable) or when some address could not be checked.
     pub fn has_findings(&self) -> bool {
-        self.hndl_exposure != SshHndlExposure::Mitigated
+        self.hndl_exposure != SshHndlExposure::Mitigated || self.failed_addresses > 0
+    }
+}
+
+/// One connection the probe will make.
+#[derive(Clone, Copy)]
+enum Endpoint<'a> {
+    Direct(SocketAddr),
+    Socks(&'a Socks5Proxy, Socks5Destination<'a>),
+}
+
+impl Endpoint<'_> {
+    fn label(&self) -> String {
+        match self {
+            Self::Direct(addr) | Self::Socks(_, Socks5Destination::Ip(addr)) => addr.to_string(),
+            Self::Socks(_, Socks5Destination::Domain(host, port)) => canonical_target(host, *port),
+        }
     }
 }
 
@@ -167,11 +238,17 @@ impl SshKexProbe {
         self
     }
 
-    /// Resolve (SSRF-checked), connect (honouring `--proxy`), read banner and
-    /// KEXINIT, disconnect.
+    /// Resolve (SSRF-checked), connect every address (honouring `--proxy`),
+    /// read banner and KEXINIT, disconnect.
     pub async fn run(&self) -> Result<SshKexProbeResult> {
         let started = Instant::now();
-        let outcome = network_runtime::scope_proxy(self.network.proxy.clone(), self.probe()).await;
+        let outcome = match Socks5Proxy::parse(self.network.proxy.as_deref().unwrap_or_default()) {
+            Err(error) => Err(error),
+            Ok(Some(proxy)) => self.probe(Some(&proxy)).await,
+            Ok(None) => {
+                network_runtime::scope_proxy(self.network.proxy.clone(), self.probe(None)).await
+            }
+        };
         let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         match outcome {
             Ok(mut result) => {
@@ -186,52 +263,220 @@ impl SshKexProbe {
         }
     }
 
-    async fn probe(&self) -> Result<SshKexProbeResult> {
-        let target = self.resolve().await?;
-        let (stream, address) = self.connect(&target).await?;
+    async fn probe(&self, socks: Option<&Socks5Proxy>) -> Result<SshKexProbeResult> {
+        let (host, embedded_port) = split_target_host_port(&self.target)?;
+        let port = self.port.or(embedded_port).unwrap_or(DEFAULT_SSH_PORT);
+        let hostname = normalize_dns_hostname(host);
+        let endpoints = match socks {
+            Some(proxy) if proxy.remote_dns() && hostname.parse::<IpAddr>().is_err() => {
+                self.check_remote_dns_target(&hostname)?;
+                vec![Endpoint::Socks(
+                    proxy,
+                    Socks5Destination::Domain(&hostname, port),
+                )]
+            }
+            _ => self
+                .resolve(&hostname)
+                .await?
+                .into_iter()
+                .map(|ip| match socks {
+                    Some(proxy) => {
+                        Endpoint::Socks(proxy, Socks5Destination::Ip(SocketAddr::new(ip, port)))
+                    }
+                    None => Endpoint::Direct(SocketAddr::new(ip, port)),
+                })
+                .collect(),
+        };
+        let remote_dns = matches!(
+            endpoints[..],
+            [Endpoint::Socks(_, Socks5Destination::Domain(..))]
+        );
+        let mut result = self.probe_endpoints(&hostname, port, &endpoints).await?;
+        if remote_dns {
+            result.notes.push(
+                "The SOCKS5 proxy resolved the hostname (socks5h://): only the address it chose was probed. Use socks5:// to resolve locally and probe every address.".to_string(),
+            );
+        }
+        Ok(result)
+    }
+
+    /// With `socks5h://` the proxy resolves the name, so the resolved-address
+    /// SSRF check and `-4`/`-6` cannot run locally; refuse what we cannot honour.
+    fn check_remote_dns_target(&self, hostname: &str) -> Result<()> {
+        if self.network.ipv4_only || self.network.ipv6_only {
+            return Err(TlsError::InvalidInput {
+                message: "-4/-6 cannot be enforced when a socks5h:// proxy resolves the hostname; use socks5:// to resolve locally".to_string(),
+            });
+        }
+        crate::security::validate_target(hostname, self.network.allow_private)
+            .map(|_| ())
+            .map_err(|error| TlsError::InvalidInput {
+                message: format!("{error}; use --allow-private"),
+            })
+    }
+
+    /// Resolve, SSRF-check, filter by family; sorted and de-duplicated.
+    async fn resolve(&self, hostname: &str) -> Result<Vec<IpAddr>> {
+        let mut ips = if self.network.permits_private_resolution() {
+            resolve_hostname_unsafe(hostname).await?
+        } else {
+            resolve_hostname(hostname).await?
+        };
+        self.network.validate_resolved_ips(&ips)?;
+        ips.retain(|ip| {
+            !(self.network.ipv4_only && ip.is_ipv6() || self.network.ipv6_only && ip.is_ipv4())
+        });
+        ips.sort();
+        ips.dedup();
+        if ips.is_empty() {
+            return Err(TlsError::InvalidInput {
+                message: "No resolved address matches the requested IP family".to_string(),
+            });
+        }
+        Ok(ips)
+    }
+
+    /// Probe every endpoint (bounded concurrency, results kept in order) and
+    /// fold them into one result where the worst address wins. With a single
+    /// address this is exactly one probe.
+    async fn probe_endpoints(
+        &self,
+        host: &str,
+        port: u16,
+        endpoints: &[Endpoint<'_>],
+    ) -> Result<SshKexProbeResult> {
+        // A plain loop (not a closure) keeps the future `Send` for async-trait callers.
+        let mut probes = Vec::with_capacity(endpoints.len());
+        for endpoint in endpoints {
+            probes.push(self.probe_timed(host, port, *endpoint));
+        }
+        let outcomes: Vec<(String, Result<SshKexProbeResult>, u64)> = futures::stream::iter(probes)
+            .buffered(MAX_CONCURRENT_ADDRESS_PROBES)
+            .collect()
+            .await;
+        aggregate(outcomes)
+    }
+
+    async fn probe_timed(
+        &self,
+        host: &str,
+        port: u16,
+        endpoint: Endpoint<'_>,
+    ) -> (String, Result<SshKexProbeResult>, u64) {
+        let started = Instant::now();
+        let label = endpoint.label();
+        let outcome = self
+            .probe_endpoint(host, port, endpoint, label.clone())
+            .await;
+        if let Err(error) = &outcome {
+            log_address_failure(error);
+        }
+        let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        (label, outcome, duration_ms)
+    }
+
+    async fn probe_endpoint(
+        &self,
+        host: &str,
+        port: u16,
+        endpoint: Endpoint<'_>,
+        label: String,
+    ) -> Result<SshKexProbeResult> {
+        let stream = match endpoint {
+            Endpoint::Direct(addr) => connect_with_timeout(addr, self.connect_timeout, None).await,
+            Endpoint::Socks(proxy, destination) => {
+                socks5::connect(proxy, destination, self.connect_timeout).await
+            }
+        }
+        .inspect_err(log_connect_failure)?;
         let (identification, kexinit) = tokio::time::timeout(self.io_timeout, exchange(stream))
             .await
             .map_err(|_| TlsError::Timeout {
                 duration: Some(self.io_timeout),
             })??;
-        Ok(build_result(&target, address, identification, kexinit))
+        Ok(build_result(host, port, label, identification, kexinit))
     }
+}
 
-    async fn resolve(&self) -> Result<Target> {
-        let (host, embedded_port) = split_target_host_port(&self.target)?;
-        let port = self.port.or(embedded_port).unwrap_or(DEFAULT_SSH_PORT);
-        let hostname = normalize_dns_hostname(host);
-        let ips = if self.network.permits_private_resolution() {
-            resolve_hostname_unsafe(&hostname).await?
-        } else {
-            resolve_hostname(&hostname).await?
-        };
-        self.network.validate_resolved_ips(&ips)?;
-        let mut target = Target::with_ips(hostname, port, ips)?;
-        target.ip_addresses.retain(|ip| {
-            !(self.network.ipv4_only && ip.is_ipv6() || self.network.ipv6_only && ip.is_ipv4())
-        });
-        if target.ip_addresses.is_empty() {
-            return Err(TlsError::InvalidInput {
-                message: "No resolved address matches the requested IP family".to_string(),
-            });
-        }
-        Ok(target)
-    }
-
-    async fn connect(&self, target: &Target) -> Result<(tokio::net::TcpStream, SocketAddr)> {
-        let mut last_error = TlsError::Other("no address to connect".to_string());
-        for addr in target.socket_addrs() {
-            match connect_with_timeout(addr, self.connect_timeout, None).await {
-                Ok(stream) => return Ok((stream, addr)),
-                Err(error) => {
-                    #[rustfmt::skip]
-                    tracing::debug!(event_name = "pqc.ssh_kex_probe.connect_failed", error_code = error.observability_code(), "SSH probe address failed");
-                    last_error = error;
-                }
+/// Worst address wins; ties keep the first address in order.
+fn aggregate(outcomes: Vec<(String, Result<SshKexProbeResult>, u64)>) -> Result<SshKexProbeResult> {
+    let mut addresses = Vec::with_capacity(outcomes.len());
+    let mut successes: Vec<SshKexProbeResult> = Vec::new();
+    let mut first_error = None;
+    for (address, outcome, duration_ms) in outcomes {
+        addresses.push(address_entry(address, &outcome, duration_ms));
+        match outcome {
+            Ok(result) => successes.push(result),
+            Err(error) => {
+                first_error.get_or_insert(error);
             }
         }
-        Err(last_error)
+    }
+    let mut chosen = 0;
+    for (index, result) in successes.iter().enumerate() {
+        if result.hndl_exposure.severity() > successes[chosen].hndl_exposure.severity() {
+            chosen = index;
+        }
+    }
+    if successes.is_empty() {
+        return Err(first_error.unwrap_or(TlsError::Other("no address to probe".to_string())));
+    }
+    let worst = &successes[chosen];
+    let addresses_differ = successes.iter().any(|other| {
+        other.banner != worst.banner
+            || other.kex_algorithms != worst.kex_algorithms
+            || other.server_host_key_algorithms != worst.server_host_key_algorithms
+    });
+    let failed_addresses = addresses.len() - successes.len();
+    let mut result = successes.swap_remove(chosen);
+    if addresses_differ {
+        result.notes.push(format!(
+            "Addresses answer differently (banner, key exchange or host-key lists differ): the details above are for {}, the worst address; the overall HNDL exposure is the worst one.",
+            result.address
+        ));
+    }
+    if failed_addresses > 0 {
+        result.notes.push(format!(
+            "{failed_addresses} of {} addresses could not be probed: their exposure is unknown, so the run is reported as having findings.",
+            addresses.len()
+        ));
+    }
+    result.addresses = addresses;
+    result.addresses_differ = addresses_differ;
+    result.failed_addresses = failed_addresses;
+    Ok(result)
+}
+
+fn address_entry(
+    address: String,
+    outcome: &Result<SshKexProbeResult>,
+    duration_ms: u64,
+) -> SshAddressResult {
+    match outcome {
+        Ok(result) => SshAddressResult {
+            address,
+            banner: Some(result.banner.clone()),
+            software: Some(result.software.clone()),
+            kex_algorithms: result.kex_algorithms.clone(),
+            pq_hybrid_kex: result.pq_hybrid_kex.clone(),
+            preferred_kex: result.preferred_kex.clone(),
+            hndl_exposure: Some(result.hndl_exposure),
+            error: None,
+            error_code: None,
+            duration_ms,
+        },
+        Err(error) => SshAddressResult {
+            address,
+            banner: None,
+            software: None,
+            kex_algorithms: Vec::new(),
+            pq_hybrid_kex: Vec::new(),
+            preferred_kex: None,
+            hndl_exposure: None,
+            error: Some(error.to_string()),
+            error_code: Some(error.observability_code().to_string()),
+            duration_ms,
+        },
     }
 }
 
@@ -432,7 +677,13 @@ impl<'a> Cursor<'a> {
 /// Encode SSH_MSG_DISCONNECT as an unencrypted binary packet.
 // ponytail: one-line helpers keep each completion event on a single measurable line.
 #[rustfmt::skip]
-fn log_probe_success(result: &SshKexProbeResult, duration_ms: u64) { tracing::info!(event_name = COMPLETED_EVENT, outcome = "success", duration_ms, pq_hybrid_offered = result.pq_hybrid_offered, kex_count = result.kex_algorithms.len(), hndl_exposure = result.hndl_exposure.as_str(), "SSH key-exchange probe completed"); }
+fn log_probe_success(result: &SshKexProbeResult, duration_ms: u64) { tracing::info!(event_name = COMPLETED_EVENT, outcome = "success", duration_ms, pq_hybrid_offered = result.pq_hybrid_offered, kex_count = result.kex_algorithms.len(), hndl_exposure = result.hndl_exposure.as_str(), address_count = result.addresses.len(), failed_addresses = result.failed_addresses, addresses_differ = result.addresses_differ, "SSH key-exchange probe completed"); }
+
+#[rustfmt::skip]
+fn log_connect_failure(error: &TlsError) { tracing::debug!(event_name = "pqc.ssh_kex_probe.connect_failed", error_code = error.observability_code(), "SSH probe address failed"); }
+
+#[rustfmt::skip]
+fn log_address_failure(error: &TlsError) { tracing::debug!(event_name = ADDRESS_FAILED_EVENT, error_code = error.observability_code(), "SSH probe of one address failed"); }
 
 #[rustfmt::skip]
 fn log_probe_failure(error: &TlsError, duration_ms: u64) { tracing::warn!(event_name = COMPLETED_EVENT, outcome = "failure", duration_ms, error_code = error.observability_code(), "SSH key-exchange probe failed"); }
@@ -473,8 +724,9 @@ fn protocol_error(details: &str) -> TlsError {
 }
 
 fn build_result(
-    target: &Target,
-    address: SocketAddr,
+    host: &str,
+    port: u16,
+    address: String,
     identification: ServerIdentification,
     kexinit: KexInit,
 ) -> SshKexProbeResult {
@@ -516,9 +768,9 @@ fn build_result(
         &quantum_vulnerable_host_keys,
     );
     SshKexProbeResult {
-        host: target.hostname.clone(),
-        port: target.port,
-        address: address.to_string(),
+        host: host.to_string(),
+        port,
+        address,
         banner: identification.line,
         protocol_version: identification.protocol_version,
         software: identification.software,
@@ -544,6 +796,9 @@ fn build_result(
         hndl_exposure,
         notes,
         duration_ms: 0,
+        addresses: Vec::new(),
+        addresses_differ: false,
+        failed_addresses: 0,
     }
 }
 

@@ -734,9 +734,9 @@ warning.
 
 ### Live SSH key-exchange PQC probe
 
-`cipherrun pqc --ssh-host HOST[:PORT]` opens one TCP connection to the SSH
-server (port 22 unless `--ssh-port` or an embedded port says otherwise),
-exchanges identification strings, reads the server's unencrypted
+`cipherrun pqc --ssh-host HOST[:PORT]` opens one TCP connection to each
+resolved address of the SSH server (port 22 unless `--ssh-port` or an embedded
+port says otherwise), exchanges identification strings, reads the server's unencrypted
 `SSH_MSG_KEXINIT`, then sends `SSH_MSG_DISCONNECT`. It never authenticates and
 never completes the key exchange. It reports the banner and software version,
 the full kex, host-key, cipher, MAC and compression lists, whether a PQ hybrid
@@ -747,6 +747,33 @@ the server's first-listed kex, and an HNDL exposure: `high` (no PQ hybrid),
 `mitigated` (PQ hybrid only). Exit code 1 means classical kex is still
 negotiable. `--json` prints the whole `pqc` report (config, VPN, code and SSH
 host sections) as JSON.
+
+Every resolved address (after `-4`/`-6`) is probed, at most 4 at a time, in a
+fixed order (IPv4 then IPv6, ascending), each with its own connect and
+exchange timeouts. With one address this is a single probe. The summary
+fields and the HNDL exposure describe the worst address (`high` beats
+`partial` beats `mitigated`; ties keep the first). The `addresses` list in
+JSON (and an `Addresses probed` block in the terminal when there is more than
+one) gives each address's banner, software, kex list, PQ hybrids, preferred
+kex and exposure, or its error. `addresses_differ` is `true` when answering
+addresses disagree on banner, kex or host-key lists, and `failed_addresses`
+counts addresses that could not be probed: if any failed, the run exits 1
+even when every answering address is `mitigated`, since the others are
+unknown. The probe fails only when no address answers.
+
+`--proxy` can be an HTTP CONNECT proxy (`host:port`, `http://...`) or, for
+this probe only, a SOCKS5 proxy (RFC 1928, no authentication or RFC 1929
+username/password, `socks5://[user[:pass]@]host[:port]`, default port 1080;
+percent-encode special characters in credentials). With `socks5://` names are
+resolved locally, the SSRF rules and `-4`/`-6` apply, and every address is
+probed through the proxy by IP. With `socks5h://` the proxy resolves the name
+(curl's convention): the probe sends the hostname, so only the address the
+proxy picks is probed (a note says so), and `-4`/`-6` are refused because
+they cannot be enforced; hostnames such as `localhost` or `*.internal` still
+need `--allow-private`, and IP-literal targets are still SSRF-checked, but
+which address a remote-resolved name reaches is the proxy's decision.
+Proxy credentials are never logged. TLS scans still accept only HTTP CONNECT
+proxies and refuse a `socks5://` `--proxy` with an explicit error.
 
 Limits: the first-listed server kex is the server's preference; the algorithm
 a session actually uses is the client's first mutually supported choice.
@@ -763,8 +790,8 @@ to the target hostname.
 authentication risk, not an HNDL exposure. The probe follows the scanner's
 SSRF rules (`--allow-private`, `--allow-cidr`), `-4`/`-6`, `--connect-timeout`
 and `--socket-timeout` (whole banner + KEXINIT exchange, default 15 s), and
-`--proxy` (HTTP CONNECT only, so the proxy must allow CONNECT to the SSH port;
-SOCKS is not supported). Global flags go before the subcommand, e.g.
+`--proxy` (HTTP CONNECT, which must allow CONNECT to the SSH port, or SOCKS5
+as above). Global flags go before the subcommand, e.g.
 `cipherrun --allow-private pqc --ssh-host 10.0.0.5`.
 
 ### Sibling host discovery (PQC)

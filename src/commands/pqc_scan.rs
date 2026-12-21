@@ -268,6 +268,7 @@ fn render_ssh_host(result: &SshKexProbeResult) {
         SshHndlExposure::High => label.red().bold(),
     };
     println!("  HNDL exposure: {exposure}");
+    render_ssh_addresses(result);
     print_list("KEX algorithms", &result.kex_algorithms);
     print_list("Classical KEX", &result.classical_kex);
     print_list(
@@ -282,6 +283,39 @@ fn render_ssh_host(result: &SshKexProbeResult) {
     println!("\n  Notes:");
     for note in &result.notes {
         println!("    - {}", note.yellow());
+    }
+}
+
+/// Per-address lines, shown when more than one address was probed.
+fn render_ssh_addresses(result: &SshKexProbeResult) {
+    if result.addresses.len() < 2 {
+        return;
+    }
+    let agreement = if result.addresses_differ {
+        "addresses DIFFER, worst shown above".yellow().bold()
+    } else {
+        "all answering addresses agree".normal()
+    };
+    println!(
+        "  Addresses probed: {} ({agreement})",
+        result.addresses.len()
+    );
+    for entry in &result.addresses {
+        match (&entry.error, entry.hndl_exposure) {
+            (None, Some(exposure)) => println!(
+                "    - {}  HNDL {}  {}  preferred {}",
+                entry.address,
+                exposure.as_str(),
+                entry.software.as_deref().unwrap_or("?"),
+                entry.preferred_kex.as_deref().unwrap_or("(none)")
+            ),
+            (error, _) => println!(
+                "    - {}  {}  {}",
+                entry.address,
+                "not probed".red(),
+                error.as_deref().unwrap_or("unknown error")
+            ),
+        }
     }
 }
 
@@ -339,6 +373,45 @@ impl Command for PqcScanCommand {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn multi_address_results_render_every_address() {
+        let address = |address: &str, exposure: Option<&str>, error: Option<&str>| {
+            serde_json::json!({
+                "address": address, "software": "OpenSSH_9.9", "banner": "SSH-2.0-OpenSSH_9.9",
+                "kex_algorithms": [], "pq_hybrid_kex": [], "hndl_exposure": exposure,
+                "preferred_kex": null, "error": error, "duration_ms": 1
+            })
+        };
+        let mut json = serde_json::json!({
+            "host": "multi.example", "port": 22, "address": "192.0.2.2:22",
+            "banner": "SSH-2.0-OpenSSH_9.9", "protocol_version": "2.0", "software": "OpenSSH_9.9",
+            "comments": null, "pre_banner_lines": 0, "kex_algorithms": ["curve25519-sha256"],
+            "server_host_key_algorithms": [], "ciphers_client_to_server": [],
+            "ciphers_server_to_client": [], "macs_client_to_server": [], "macs_server_to_client": [],
+            "compression_client_to_server": [], "compression_server_to_client": [],
+            "pq_hybrid_kex": [], "classical_kex": ["curve25519-sha256"], "unrecognized_kex": [],
+            "kex_extension_markers": [], "pq_hybrid_offered": false, "preferred_kex": null,
+            "preferred_kex_is_pq_hybrid": false, "quantum_vulnerable_host_keys": [],
+            "pqc_host_keys": [], "hndl_exposure": "high", "notes": ["n"], "duration_ms": 3,
+            "addresses": [
+                address("192.0.2.1:22", Some("partial"), None),
+                address("192.0.2.2:22", Some("high"), None),
+                address("[2001:db8::1]:22", None, Some("Connection refused")),
+                address("[2001:db8::2]:22", None, None),
+            ],
+            "addresses_differ": true, "failed_addresses": 2
+        });
+        for differ in [true, false] {
+            json["addresses_differ"] = serde_json::Value::Bool(differ);
+            let result: SshKexProbeResult = serde_json::from_value(json.clone()).unwrap();
+            assert!(result.has_findings());
+            render_text(&PqcScanReport {
+                ssh_host: Some(result),
+                ..PqcScanReport::default()
+            });
+        }
+    }
     use std::io::Write;
     use std::sync::{Arc, Mutex};
 

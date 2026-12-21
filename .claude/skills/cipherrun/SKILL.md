@@ -65,6 +65,12 @@ cipherrun pqc --ssh-host github.com [--ssh-port 22] [--json]           # live SS
   exit 1 unless mitigated. Global flags (`--allow-private`, `--proxy`,
   timeouts) go before `pqc`. Server order is a preference; the client's order
   decides what is negotiated.
+- It probes every resolved address (max 4 at once, IPv4 then IPv6); the
+  summary is the worst address, JSON `addresses[]` has each one,
+  `addresses_differ` flags disagreement, `failed_addresses > 0` also exits 1.
+- `--proxy socks5://[user:pass@]host[:1080]` works for this probe only (local
+  DNS, every address via the proxy); `socks5h://` lets the proxy resolve the
+  name (one address, `-4`/`-6` refused). TLS scans reject SOCKS proxies.
 
 - Groups probed: X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024, pure
   ML-KEM, and the retired X25519Kyber768Draft00.

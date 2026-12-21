@@ -474,3 +474,259 @@ async fn silent_server_hits_the_io_timeout() {
         .expect_err("silent server must time out");
     assert!(matches!(error, TlsError::Timeout { .. }), "{error}");
 }
+
+fn closed_port_addr() -> SocketAddr {
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    closed.local_addr().unwrap()
+}
+
+fn quick_probe(network: ScanRequestNetwork) -> SshKexProbe {
+    SshKexProbe::new("multi.example", None, network)
+        .with_timeouts(Duration::from_secs(3), Duration::from_secs(3))
+}
+
+#[tokio::test]
+async fn every_address_is_probed_and_the_worst_one_wins() {
+    let (pq_port, _pq) = fake_server(kexinit_server(PQ_KEX, HOST_KEYS)).await;
+    let (classic_port, _classic) =
+        fake_server(kexinit_server("curve25519-sha256", HOST_KEYS)).await;
+    let closed = closed_port_addr();
+    let endpoints = [
+        Endpoint::Direct(SocketAddr::from(([127, 0, 0, 1], pq_port))),
+        Endpoint::Direct(SocketAddr::from(([127, 0, 0, 1], classic_port))),
+        Endpoint::Direct(closed),
+    ];
+    let (logs, _guard) = capture();
+    let result = quick_probe(local_network())
+        .probe_endpoints("multi.example", 22, &endpoints)
+        .await
+        .expect("two addresses answered");
+
+    assert_eq!(result.host, "multi.example");
+    assert_eq!(result.hndl_exposure, SshHndlExposure::High);
+    assert_eq!(result.address, format!("127.0.0.1:{classic_port}"));
+    assert!(result.addresses_differ);
+    assert_eq!(result.failed_addresses, 1);
+    assert!(result.has_findings());
+    let order: Vec<&str> = result
+        .addresses
+        .iter()
+        .map(|a| a.address.as_str())
+        .collect();
+    assert_eq!(
+        order,
+        [
+            format!("127.0.0.1:{pq_port}"),
+            format!("127.0.0.1:{classic_port}"),
+            closed.to_string()
+        ]
+    );
+    assert_eq!(
+        result.addresses[0].hndl_exposure,
+        Some(SshHndlExposure::Partial)
+    );
+    assert_eq!(result.addresses[0].software.as_deref(), Some("OpenSSH_9.9"));
+    assert_eq!(result.addresses[0].pq_hybrid_kex.len(), 3);
+    assert_eq!(
+        result.addresses[1].hndl_exposure,
+        Some(SshHndlExposure::High)
+    );
+    assert!(result.addresses[2].error.is_some());
+    assert_eq!(
+        result.addresses[2].error_code.as_deref(),
+        Some("connection_refused")
+    );
+    assert!(
+        result
+            .notes
+            .iter()
+            .any(|n| n.contains("Addresses answer differently"))
+    );
+    assert!(
+        result
+            .notes
+            .iter()
+            .any(|n| n.contains("1 of 3 addresses could not be probed"))
+    );
+    let logs = logged(&logs);
+    assert!(logs.contains(ADDRESS_FAILED_EVENT), "{logs}");
+    assert!(
+        !logs.contains("127.0.0.1"),
+        "addresses must not be logged: {logs}"
+    );
+
+    let json = serde_json::to_value(&result).unwrap();
+    assert_eq!(json["addresses"].as_array().unwrap().len(), 3);
+    assert!(json["addresses"][0].get("error").is_none());
+    assert_eq!(json["addresses"][2]["error_code"], "connection_refused");
+    let back: SshKexProbeResult = serde_json::from_value(json).unwrap();
+    assert_eq!(back.addresses, result.addresses);
+}
+
+#[tokio::test]
+async fn agreeing_addresses_keep_the_first_and_report_no_difference() {
+    let (first, _a) = fake_server(kexinit_server(PQ_KEX, HOST_KEYS)).await;
+    let (second, _b) = fake_server(kexinit_server(PQ_KEX, HOST_KEYS)).await;
+    let endpoints = [
+        Endpoint::Direct(SocketAddr::from(([127, 0, 0, 1], first))),
+        Endpoint::Direct(SocketAddr::from(([127, 0, 0, 1], second))),
+    ];
+    let result = quick_probe(local_network())
+        .probe_endpoints("multi.example", 22, &endpoints)
+        .await
+        .unwrap();
+    assert_eq!(result.address, format!("127.0.0.1:{first}"));
+    assert!(!result.addresses_differ);
+    assert_eq!(result.failed_addresses, 0);
+    assert_eq!(result.addresses.len(), 2);
+    assert!(!result.notes.iter().any(|n| n.contains("Addresses answer")));
+}
+
+#[tokio::test]
+async fn all_addresses_failing_returns_the_first_error() {
+    let endpoints = [
+        Endpoint::Direct(closed_port_addr()),
+        Endpoint::Direct(closed_port_addr()),
+    ];
+    let error = quick_probe(local_network())
+        .probe_endpoints("multi.example", 22, &endpoints)
+        .await
+        .expect_err("nothing answered");
+    assert!(
+        matches!(error, TlsError::ConnectionRefused { .. }),
+        "{error}"
+    );
+    let error = aggregate(Vec::new()).expect_err("no outcome at all");
+    assert!(error.to_string().contains("no address"), "{error}");
+}
+
+#[test]
+fn single_address_results_have_no_findings_only_when_mitigated_and_complete() {
+    let mut result = build_result(
+        "h",
+        22,
+        "192.0.2.1:22".to_string(),
+        parse_identification("SSH-2.0-X", 0).unwrap(),
+        KexInit {
+            kex_algorithms: vec!["mlkem768x25519-sha256".to_string()],
+            ..KexInit::default()
+        },
+    );
+    assert!(!result.has_findings());
+    result.failed_addresses = 1;
+    assert!(result.has_findings());
+    assert!(SshHndlExposure::High.severity() > SshHndlExposure::Partial.severity());
+    assert!(SshHndlExposure::Partial.severity() > SshHndlExposure::Mitigated.severity());
+}
+
+fn socks_network(proxy: String) -> ScanRequestNetwork {
+    ScanRequestNetwork {
+        proxy: Some(proxy),
+        ..local_network()
+    }
+}
+
+#[tokio::test]
+async fn socks5_proxy_carries_the_probe_to_the_resolved_address() {
+    use crate::utils::socks5::tests::{FakeProxy, fake_proxy};
+    let (ssh_port, _ssh) = fake_server(kexinit_server(PQ_KEX, HOST_KEYS)).await;
+    let (proxy_port, seen) = fake_proxy(FakeProxy::relaying(0x00)).await;
+    let result = SshKexProbe::new(
+        "127.0.0.1",
+        Some(ssh_port),
+        socks_network(format!("socks5://127.0.0.1:{proxy_port}")),
+    )
+    .with_timeouts(Duration::from_secs(5), Duration::from_secs(5))
+    .run()
+    .await
+    .expect("probe through SOCKS5");
+    assert_eq!(result.banner, "SSH-2.0-OpenSSH_9.9 Ubuntu-3");
+    assert_eq!(result.address, format!("127.0.0.1:{ssh_port}"));
+    let seen = seen.await.unwrap();
+    assert_eq!(seen.methods, vec![0x00]);
+    assert_eq!(seen.destination, format!("127.0.0.1:{ssh_port}"));
+}
+
+#[tokio::test]
+async fn socks5h_proxy_resolves_the_name_with_credentials() {
+    use crate::utils::socks5::tests::{FakeProxy, fake_proxy};
+    let (ssh_port, _ssh) = fake_server(kexinit_server(PQ_KEX, HOST_KEYS)).await;
+    let (proxy_port, seen) = fake_proxy(FakeProxy::relaying(0x02)).await;
+    let (logs, _guard) = capture();
+    let result = SshKexProbe::new(
+        format!("localhost:{ssh_port}"),
+        None,
+        socks_network(format!("socks5h://alice:s3cret@127.0.0.1:{proxy_port}")),
+    )
+    .with_timeouts(Duration::from_secs(5), Duration::from_secs(5))
+    .run()
+    .await
+    .expect("probe through socks5h");
+    assert_eq!(result.address, format!("localhost:{ssh_port}"));
+    assert_eq!(result.addresses.len(), 1);
+    assert!(result.notes.iter().any(|n| n.contains("socks5h://")));
+    let seen = seen.await.unwrap();
+    assert_eq!(seen.destination, format!("localhost:{ssh_port}"));
+    assert_eq!(
+        seen.credentials,
+        Some(("alice".to_string(), "s3cret".to_string()))
+    );
+    let logs = logged(&logs);
+    assert!(logs.contains(COMPLETED_EVENT), "{logs}");
+    assert!(!logs.contains("s3cret"), "{logs}");
+    assert!(!logs.contains("alice"), "{logs}");
+}
+
+#[tokio::test]
+async fn socks5_failures_and_unenforceable_options_are_refused() {
+    use crate::utils::socks5::tests::{FakeProxy, fake_proxy};
+    let mut rejecting = FakeProxy::relaying(0x02);
+    rejecting.auth_status = 1;
+    let (proxy_port, _seen) = fake_proxy(rejecting).await;
+    let (logs, _guard) = capture();
+    let error = SshKexProbe::new(
+        "127.0.0.1",
+        Some(22),
+        socks_network(format!("socks5://alice:s3cret@127.0.0.1:{proxy_port}")),
+    )
+    .with_timeouts(Duration::from_secs(5), Duration::from_secs(5))
+    .run()
+    .await
+    .expect_err("proxy auth rejection");
+    assert!(
+        error.to_string().contains("rejected the username"),
+        "{error}"
+    );
+    let logs = logged(&logs);
+    assert!(logs.contains("pqc.ssh_kex_probe.connect_failed"), "{logs}");
+    assert!(!logs.contains("s3cret"), "{logs}");
+
+    let family = ScanRequestNetwork {
+        ipv4_only: true,
+        ..socks_network("socks5h://127.0.0.1:9".to_string())
+    };
+    let error = SshKexProbe::new("github.com", None, family)
+        .run()
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("-4/-6 cannot be enforced"),
+        "{error}"
+    );
+
+    let private = ScanRequestNetwork {
+        proxy: Some("socks5h://127.0.0.1:9".to_string()),
+        ..ScanRequestNetwork::default()
+    };
+    let error = SshKexProbe::new("localhost", None, private)
+        .run()
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("--allow-private"), "{error}");
+
+    let error = SshKexProbe::new("127.0.0.1", None, socks_network("socks5://".to_string()))
+        .run()
+        .await
+        .unwrap_err();
+    assert!(!error.to_string().is_empty());
+}
