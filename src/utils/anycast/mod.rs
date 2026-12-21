@@ -181,7 +181,7 @@ impl AnycastScanner {
             }
         }
 
-        validate_anycast_resolved_ips(&self.hostname, &ips)?;
+        validate_anycast_resolved_ips(&self.hostname, &ips, &self.args.network)?;
 
         Ok(ips)
     }
@@ -266,8 +266,24 @@ fn anycast_target_for_ip(ip: &IpAddr, port: u16) -> String {
     canonical_target(&ip.to_string(), port)
 }
 
-fn validate_anycast_resolved_ips(hostname: &str, ips: &[IpAddr]) -> Result<()> {
-    validate_resolved_ips(ips, false).map_err(|error| {
+/// Apply the same private-address opt-ins as a single-IP scan: `--allow-private`
+/// admits every address and `--allow-cidr` admits addresses inside its ranges.
+fn validate_anycast_resolved_ips(
+    hostname: &str,
+    ips: &[IpAddr],
+    network: &crate::cli::NetworkArgs,
+) -> Result<()> {
+    let allowed: Vec<ipnetwork::IpNetwork> = network
+        .allow_cidrs
+        .iter()
+        .filter_map(|cidr| cidr.parse().ok())
+        .collect();
+    let checked: Vec<IpAddr> = ips
+        .iter()
+        .copied()
+        .filter(|ip| !allowed.iter().any(|range| range.contains(*ip)))
+        .collect();
+    validate_resolved_ips(&checked, network.allow_private).map_err(|error| {
         crate::utils::network::ssrf_refusal(format!(
             "SSRF validation failed for {hostname}: {error}"
         ))
@@ -975,9 +991,29 @@ mod tests {
     fn test_validate_anycast_resolved_ips_rejects_private_ip() {
         let ips = ["127.0.0.1".parse().unwrap()];
 
-        let err = validate_anycast_resolved_ips("example.com", &ips)
+        let err = validate_anycast_resolved_ips("example.com", &ips, &Default::default())
             .expect_err("private anycast DNS answers should be blocked");
         assert!(err.to_string().contains("SSRF validation failed"));
+    }
+
+    #[test]
+    fn test_validate_anycast_resolved_ips_honours_private_opt_ins() {
+        let ips = ["127.0.0.1".parse().unwrap(), "::1".parse().unwrap()];
+        let allow_private = crate::cli::NetworkArgs {
+            allow_private: true,
+            ..Default::default()
+        };
+        validate_anycast_resolved_ips("localhost", &ips, &allow_private)
+            .expect("--allow-private admits private anycast answers");
+
+        let loopback_v4_only = crate::cli::NetworkArgs {
+            allow_cidrs: vec!["127.0.0.0/8".to_string()],
+            ..Default::default()
+        };
+        validate_anycast_resolved_ips("localhost", &ips[..1], &loopback_v4_only)
+            .expect("--allow-cidr admits addresses inside its range");
+        validate_anycast_resolved_ips("localhost", &ips, &loopback_v4_only)
+            .expect_err("addresses outside --allow-cidr stay blocked");
     }
 
     #[test]
@@ -987,7 +1023,7 @@ mod tests {
             "2606:4700:4700::1111".parse().unwrap(),
         ];
 
-        validate_anycast_resolved_ips("example.com", &ips)
+        validate_anycast_resolved_ips("example.com", &ips, &Default::default())
             .expect("public IPv4 and IPv6 DNS answers should be accepted");
     }
 
