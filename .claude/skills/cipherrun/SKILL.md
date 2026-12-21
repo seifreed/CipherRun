@@ -154,7 +154,7 @@ label; enforce = errors, testing = warnings) and port-25 cert validity;
 TLS-RPT `rua` (not mailto:/https: = `unsupported_rua_uri`); per-MX DANE: TLSA `_25._tcp.<mx>`, RRset + address DNSSEC,
 DANE-EE(3) match vs leaf (names/dates ignored); DANE-TA(2) needs the anchor
 in the chain (or a full `2 0 0`/`2 1 0` anchor that signed the top cert sent),
-verified signatures up to it and a leaf naming the MX (`failure`:
+verified signatures up to it and a leaf naming the MX or the domain (`failure`:
 no_match/chain_not_verified/name_mismatch/anchor_not_presented); status
 `anchor_not_presented` = digest of an unsent anchor, UNVERIFIED not a
 mismatch; PKIX 0/1 = unusable. `mx_dnssec`:

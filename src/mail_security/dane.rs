@@ -250,29 +250,33 @@ fn check_absent_anchor(record: &TlsaRecord, chain: &[Vec<u8>]) -> Result<(), Mat
     }
 }
 
-/// The leaf names `mx_host` (SAN dNSName, CN only without SANs; one-label
-/// left-most wildcards per RFC 6125), the reference identifier of
-/// RFC 7672 §3.2.2.
-fn leaf_names_host(leaf: &[u8], mx_host: &str) -> bool {
+/// The leaf names one of `names` (SAN dNSName, CN only without SANs;
+/// one-label left-most wildcards per RFC 6125). RFC 7672 §3.2.2: the
+/// reference identifiers are the TLSA base domain (the MX host) and the
+/// next-hop domain the MX lookup was made for.
+fn leaf_names_host(leaf: &[u8], names: &[&str]) -> bool {
     use crate::certificates::parser::CertificateParser;
     use crate::certificates::validator::CertificateValidator;
     let Ok(info) = CertificateParser::parse_certificate(leaf) else {
         return false;
     };
-    CertificateValidator::new(mx_host.to_string()).check_hostname(&info, &mut Vec::new())
+    names.iter().any(|name| {
+        CertificateValidator::new(name.to_string()).check_hostname(&info, &mut Vec::new())
+    })
 }
 
-/// Check a usable record against `chain` (leaf first, DER) for `mx_host`.
+/// Check a usable record against `chain` (leaf first, DER) for the
+/// reference identifiers `names` (the MX host, then the next-hop domain).
 /// DANE-EE matches the leaf only and ignores names and dates (RFC 7672
 /// §3.1.1). DANE-TA matches an issuer certificate the server sent
 /// (§3.1.2), or an anchor the server omitted whose full certificate or
 /// public key the record carries (RFC 7671 §5.2.2); the chain from the leaf
 /// up to the anchor must verify (RFC 7671 §5.2) and the leaf must name the
-/// MX host (§3.2.2).
+/// MX host or the next-hop domain (§3.2.2).
 pub fn check_record(
     record: &TlsaRecord,
     chain: &[Vec<u8>],
-    mx_host: &str,
+    names: &[&str],
 ) -> Result<(), MatchFailure> {
     if record.usage == 3 {
         return match chain.first() {
@@ -293,7 +297,7 @@ pub fn check_record(
     {
         return Err(MatchFailure::ChainNotVerified);
     }
-    if !leaf_names_host(&chain[0], mx_host) {
+    if !leaf_names_host(&chain[0], names) {
         return Err(MatchFailure::NameMismatch);
     }
     Ok(())
@@ -301,14 +305,15 @@ pub fn check_record(
 
 /// Whether a usable record matches `chain` for `mx_host` (see
 /// [`check_record`]); unusable records never match.
-pub fn record_matches(record: &TlsaRecord, chain: &[Vec<u8>], mx_host: &str) -> bool {
-    is_usable(record) && check_record(record, chain, mx_host).is_ok()
+pub fn record_matches(record: &TlsaRecord, chain: &[Vec<u8>], names: &[&str]) -> bool {
+    is_usable(record) && check_record(record, chain, names).is_ok()
 }
 
-/// Assess DANE for `mx_host`, matching against `chain` (leaf first, DER)
-/// when the scan retrieved it.
+/// Assess DANE for `mx_host` of the next-hop domain `domain`, matching
+/// against `chain` (leaf first, DER) when the scan retrieved it.
 pub async fn assess_mx(
     dns: &dyn MailDnsSource,
+    domain: &str,
     mx_host: &str,
     chain: Option<&[Vec<u8>]>,
 ) -> DaneMxReport {
@@ -336,7 +341,7 @@ pub async fn assess_mx(
             report.records = answer
                 .records
                 .iter()
-                .map(|record| record_info(record, chain.filter(|_| secure), mx_host))
+                .map(|record| record_info(record, chain.filter(|_| secure), &[mx_host, domain]))
                 .collect();
             // DNS answer order varies between queries; keep the output stable.
             report
@@ -374,10 +379,10 @@ pub fn apply_mx_dnssec(report: &mut DaneMxReport, mx: DnssecValidation) {
     };
 }
 
-fn record_info(record: &TlsaRecord, chain: Option<&[Vec<u8>]>, mx_host: &str) -> TlsaRecordInfo {
+fn record_info(record: &TlsaRecord, chain: Option<&[Vec<u8>]>, names: &[&str]) -> TlsaRecordInfo {
     let checked = chain
         .filter(|_| is_usable(record))
-        .map(|chain| check_record(record, chain, mx_host));
+        .map(|chain| check_record(record, chain, names));
     TlsaRecordInfo {
         usage: record.usage,
         selector: record.selector,
@@ -478,14 +483,14 @@ mod tests {
         let ta_root = record(2, 0, 1, sha256(&root));
         let ta_int = record(2, 1, 1, sha256(&spki(&int)));
         let full = vec![leaf.clone(), int.clone(), root.clone()];
-        assert_eq!(check_record(&ta_root, &full, H), Ok(()));
-        assert_eq!(check_record(&ta_int, &full, H), Ok(()));
+        assert_eq!(check_record(&ta_root, &full, &[H]), Ok(()));
+        assert_eq!(check_record(&ta_int, &full, &[H]), Ok(()));
         // Anchor present but the leaf was not issued under it.
         let (_other_ca, other_id) = issue(&[], true, None);
         let (stray_leaf, _) = issue(&[H], false, Some(&other_id));
         let forged = vec![stray_leaf, int.clone(), root.clone()];
         assert_eq!(
-            check_record(&ta_root, &forged, H),
+            check_record(&ta_root, &forged, &[H]),
             Err(MatchFailure::ChainNotVerified)
         );
         // A non-CA certificate used as the anchor cannot vouch for the leaf.
@@ -493,22 +498,22 @@ mod tests {
         let (leaf2, _) = issue(&[H], false, Some(&non_ca_id));
         let ta_non_ca = record(2, 0, 1, sha256(&non_ca));
         assert_eq!(
-            check_record(&ta_non_ca, &[leaf2, non_ca], H),
+            check_record(&ta_non_ca, &[leaf2, non_ca], &[H]),
             Err(MatchFailure::ChainNotVerified)
         );
         // Anchor missing from the chain: a digest cannot be checked.
         assert_eq!(
-            check_record(&ta_root, &full[..2], H),
+            check_record(&ta_root, &full[..2], &[H]),
             Err(MatchFailure::AnchorNotPresented)
         );
         // A complete chain ending in a self-issued root simply does not match.
         let ta_other = record(2, 0, 1, sha256(&_other_ca));
         assert_eq!(
-            check_record(&ta_other, &full, H),
+            check_record(&ta_other, &full, &[H]),
             Err(MatchFailure::NoMatch)
         );
         assert_eq!(
-            check_record(&ta_root, &[vec![1], root.clone()], H),
+            check_record(&ta_root, &[vec![1], root.clone()], &[H]),
             Err(MatchFailure::ChainNotVerified)
         );
         assert!(!issued_by(&leaf, &[1]));
@@ -523,37 +528,37 @@ mod tests {
         // 2 1 0 / 2 0 0 carry the omitted root: it must sign the top cert.
         let spki_root = record(2, 1, 0, spki(&root));
         let cert_root = record(2, 0, 0, root.clone());
-        assert_eq!(check_record(&spki_root, &sent, H), Ok(()));
-        assert_eq!(check_record(&cert_root, &sent, H), Ok(()));
+        assert_eq!(check_record(&spki_root, &sent, &[H]), Ok(()));
+        assert_eq!(check_record(&cert_root, &sent, &[H]), Ok(()));
         // Leaf sent alone, signed directly by the anchor key.
         let (direct_leaf, _) = issue(&[H], false, Some(&root_id));
         assert_eq!(
-            check_record(&spki_root, std::slice::from_ref(&direct_leaf), H),
+            check_record(&spki_root, std::slice::from_ref(&direct_leaf), &[H]),
             Ok(())
         );
         // The chain below the omitted anchor must still verify and name the host.
         let (stray_leaf, _) = issue(&[H], false, Some(&root_id));
         assert_eq!(
-            check_record(&spki_root, &[stray_leaf, int.clone()], H),
+            check_record(&spki_root, &[stray_leaf, int.clone()], &[H]),
             Err(MatchFailure::ChainNotVerified)
         );
         let (wrong_leaf, _) = issue(&["other.example.test"], false, Some(&int_id));
         assert_eq!(
-            check_record(&spki_root, &[wrong_leaf, int.clone()], H),
+            check_record(&spki_root, &[wrong_leaf, int.clone()], &[H]),
             Err(MatchFailure::NameMismatch)
         );
         // A key that did not sign the top certificate, or garbage data.
         let (other, _) = issue(&[], true, None);
         assert_eq!(
-            check_record(&record(2, 1, 0, spki(&other)), &sent, H),
+            check_record(&record(2, 1, 0, spki(&other)), &sent, &[H]),
             Err(MatchFailure::NoMatch)
         );
         assert_eq!(
-            check_record(&record(2, 1, 0, vec![1, 2]), &sent, H),
+            check_record(&record(2, 1, 0, vec![1, 2]), &sent, &[H]),
             Err(MatchFailure::NoMatch)
         );
         assert_eq!(
-            check_record(&record(2, 0, 0, other), &sent, H),
+            check_record(&record(2, 0, 0, other), &sent, &[H]),
             Err(MatchFailure::NoMatch)
         );
         // Digests of an omitted anchor cannot be verified.
@@ -565,7 +570,7 @@ mod tests {
                 association(&spki(&root), matching_type),
             );
             assert_eq!(
-                check_record(&digest, &sent, H),
+                check_record(&digest, &sent, &[H]),
                 Err(MatchFailure::AnchorNotPresented)
             );
         }
@@ -587,27 +592,38 @@ mod tests {
         };
         let wrong = chain_for(&["other.example.test"]);
         assert_eq!(
-            check_record(&ta, &wrong, H),
+            check_record(&ta, &wrong, &[H]),
             Err(MatchFailure::NameMismatch)
         );
         // One-label wildcard matches, a deeper name does not.
         assert_eq!(
-            check_record(&ta, &chain_for(&["*.example.test"]), H),
+            check_record(&ta, &chain_for(&["*.example.test"]), &[H]),
             Ok(())
         );
         assert_eq!(
-            check_record(&ta, &chain_for(&["*.example.test"]), "a.mx.example.test"),
+            check_record(&ta, &chain_for(&["*.example.test"]), &["a.mx.example.test"]),
             Err(MatchFailure::NameMismatch)
         );
         // Trailing dot and case in the MX name are normalized.
         assert_eq!(
-            check_record(&ta, &chain_for(&[H]), "MX.Example.Test."),
+            check_record(&ta, &chain_for(&[H]), &["MX.Example.Test."]),
             Ok(())
         );
         // DANE-EE ignores the name entirely.
         let ee = record(3, 1, 1, sha256(&spki(&wrong[0])));
-        assert_eq!(check_record(&ee, &wrong, H), Ok(()));
-        assert!(!leaf_names_host(&[1], H));
+        assert_eq!(check_record(&ee, &wrong, &[H]), Ok(()));
+        assert!(!leaf_names_host(&[1], &[H]));
+        // RFC 7672 §3.2.2: the next-hop domain is a second reference
+        // identifier, so a leaf naming only the recipient domain matches.
+        let domain_only = chain_for(&["example.test"]);
+        assert_eq!(
+            check_record(&ta, &domain_only, &[H, "example.test"]),
+            Ok(())
+        );
+        assert_eq!(
+            check_record(&ta, &domain_only, &[H]),
+            Err(MatchFailure::NameMismatch)
+        );
         let codes: Vec<&str> = [
             MatchFailure::NoMatch,
             MatchFailure::ChainNotVerified,
@@ -648,42 +664,54 @@ mod tests {
         assert!(record_matches(
             &record(3, 1, 1, sha256(&spki(&c.leaf))),
             &full,
-            H
+            &[H]
         ));
         // DANE-EE 3 0 1 / 3 0 2 / 3 1 0.
-        assert!(record_matches(&record(3, 0, 1, sha256(&c.leaf)), &full, H));
+        assert!(record_matches(
+            &record(3, 0, 1, sha256(&c.leaf)),
+            &full,
+            &[H]
+        ));
         assert!(record_matches(
             &record(3, 0, 2, association(&c.leaf, 2)),
             &full,
-            H
+            &[H]
         ));
-        assert!(record_matches(&record(3, 1, 0, spki(&c.leaf)), &full, H));
+        assert!(record_matches(&record(3, 1, 0, spki(&c.leaf)), &full, &[H]));
         // DANE-EE never matches an issuer certificate.
         assert!(!record_matches(
             &record(3, 1, 1, sha256(&spki(&c.ca))),
             &full,
-            H
+            &[H]
         ));
         // DANE-TA 2 0 1 matches the CA the server sent, never the leaf.
-        assert!(record_matches(&record(2, 0, 1, sha256(&c.ca)), &full, H));
-        assert!(!record_matches(&record(2, 0, 1, sha256(&c.leaf)), &full, H));
+        assert!(record_matches(&record(2, 0, 1, sha256(&c.ca)), &full, &[H]));
+        assert!(!record_matches(
+            &record(2, 0, 1, sha256(&c.leaf)),
+            &full,
+            &[H]
+        ));
         // DANE-TA is not met when the TA is missing from the chain.
         assert!(!record_matches(
             &record(2, 0, 1, sha256(&c.ca)),
             &full[..1],
-            H
+            &[H]
         ));
         // PKIX usages and unknown types are unusable for SMTP.
         assert!(!record_matches(
             &record(1, 1, 1, sha256(&spki(&c.leaf))),
             &full,
-            H
+            &[H]
         ));
-        assert!(!record_matches(&record(3, 2, 1, vec![]), &full, H));
-        assert!(!record_matches(&record(3, 1, 3, vec![]), &full, H));
+        assert!(!record_matches(&record(3, 2, 1, vec![]), &full, &[H]));
+        assert!(!record_matches(&record(3, 1, 3, vec![]), &full, &[H]));
         // Unparseable certificates never match an SPKI selector.
-        assert!(!record_matches(&record(3, 1, 0, vec![1]), &[vec![1]], H));
-        assert!(!record_matches(&record(3, 0, 1, sha256(&c.leaf)), &[], H));
+        assert!(!record_matches(&record(3, 1, 0, vec![1]), &[vec![1]], &[H]));
+        assert!(!record_matches(
+            &record(3, 0, 1, sha256(&c.leaf)),
+            &[],
+            &[H]
+        ));
     }
 
     #[tokio::test]
@@ -768,7 +796,7 @@ mod tests {
         chain: Option<&[Vec<u8>]>,
     ) -> DaneMxReport {
         let dns = FakeTlsa(Ok(TlsaAnswer { records, dnssec }));
-        assess_mx(&dns, "mx.example.test", chain).await
+        assess_mx(&dns, "example.test", "mx.example.test", chain).await
     }
 
     #[tokio::test]
@@ -827,7 +855,13 @@ mod tests {
         assert_eq!(none.status, DaneStatus::NotPublished);
         assert!(none.tlsa_dnssec.is_none());
 
-        let failed = assess_mx(&FakeTlsa(Err("servfail".into())), "mx.example.test", None).await;
+        let failed = assess_mx(
+            &FakeTlsa(Err("servfail".into())),
+            "example.test",
+            "mx.example.test",
+            None,
+        )
+        .await;
         assert_eq!(failed.status, DaneStatus::DnsError);
         assert_eq!(failed.error_code.as_deref(), Some("servfail"));
         assert_eq!(failed.tlsa_name, "_25._tcp.mx.example.test");

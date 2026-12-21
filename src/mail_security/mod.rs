@@ -72,7 +72,7 @@ pub async fn assess(
     let mut dane = Vec::with_capacity(results.len());
     for (record, result) in results {
         let chain = presented_chain(result);
-        let mut report = dane::assess_mx(dns, &record.hostname, chain.as_deref()).await;
+        let mut report = dane::assess_mx(dns, domain, &record.hostname, chain.as_deref()).await;
         dane::apply_mx_dnssec(&mut report, mx_dnssec);
         dane.push(report);
     }

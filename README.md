@@ -1008,7 +1008,7 @@ table and a per-MX DANE table, and `--xml` a `<mail_security>` section:
   must have signed the topmost certificate sent; for DANE-TA the chain from
   the leaf up to that anchor must also verify (each certificate signed by the next, issuers
   CA:TRUE with keyCertSign when keyUsage is present, RFC 7671 §5.2) and the
-  leaf must name the MX host (SAN dNSName, CN only without SANs, one-label
+  leaf must name the MX host or the scanned mail domain (RFC 7672 §3.2.2; SAN dNSName, CN only without SANs, one-label
   `*.` wildcards; RFC 7672 §3.2.2). A record that does not match says why in
   `failure`: `no_match`, `chain_not_verified`, `name_mismatch` or
   `anchor_not_presented` (a `2 x 1`/`2 x 2` digest of an anchor the server
