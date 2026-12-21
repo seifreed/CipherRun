@@ -326,6 +326,10 @@ request outcome instead.
 CRL revocation checks emit `certificate.revocation.crl.completed` with `good` or
 `revoked` outcome and duration; CRL failures include a stable error code and
 duration without logging the distribution-point URL.
+Revocation downloads pin the distribution-point host to every validated
+address (IPv4 first) so CRL/OCSP checks also work on hosts without IPv6
+routing. A certificate confirmed revoked under `--phone-out` grades `F`, as
+SSL Labs does; `T`, `M`, and `Unverified` grades are kept.
 OCSP now uses the same injectable URL-validation boundary as CRL, so its full
 validated HTTP flow is tested against a signed loopback responder without
 relaxing production URL validation or making external network requests.

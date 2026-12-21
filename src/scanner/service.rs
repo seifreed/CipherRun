@@ -409,6 +409,24 @@ impl Scanner {
             rating.score = 0;
         }
 
+        // A certificate confirmed revoked by OCSP/CRL (--phone-out) is rejected
+        // by clients regardless of protocol or cipher strength; SSL Labs grades
+        // it F. Grades already at or below F (T, M, Unverified) are kept.
+        let revoked = results
+            .certificate_chain
+            .as_ref()
+            .and_then(|analysis| analysis.revocation.as_ref())
+            .is_some_and(|revocation| {
+                revocation.status == crate::certificates::revocation::RevocationStatus::Revoked
+            });
+        if revoked && rating.grade > Grade::F {
+            rating.grade = Grade::F;
+            rating.score = 0;
+            rating
+                .warnings
+                .push("Certificate revoked — grade F".to_string());
+        }
+
         rating
     }
 
@@ -1332,6 +1350,81 @@ mod tests {
             rating.score, 0,
             "Grade Unverified must zero the overall score to avoid contradictory 'Grade Unverified (84/100)' output"
         );
+    }
+
+    #[test]
+    fn revoked_certificate_caps_the_rating_at_f() {
+        use crate::certificates::revocation::{
+            RevocationMethod, RevocationResult, RevocationStatus,
+        };
+        use crate::rating::Grade;
+
+        let scanner = Scanner::new(ScanRequest {
+            target: Some("example.com:443".to_string()),
+            scan: ScanRequestScan {
+                scope: crate::application::scan_request::ScanRequestScope {
+                    full: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .expect("scanner should build");
+        let protocol = |protocol| ProtocolTestResult {
+            protocol,
+            supported: true,
+            inconclusive: false,
+            preferred: false,
+            ciphers_count: 4,
+            handshake_time_ms: None,
+            heartbeat_enabled: None,
+            session_resumption_caching: None,
+            session_resumption_tickets: None,
+            secure_renegotiation: None,
+        };
+        let validation = |trusted: bool| crate::certificates::validator::ValidationResult {
+            valid: trusted,
+            issues: Vec::new(),
+            trust_chain_valid: trusted,
+            hostname_match: true,
+            not_expired: true,
+            signature_valid: true,
+            trusted_ca: None,
+            platform_trust: None,
+        };
+        let results_with = |status, trusted| ScanResults {
+            protocols: vec![protocol(Protocol::TLS12), protocol(Protocol::TLS13)],
+            certificate_chain: Some(crate::scanner::CertificateAnalysisResult {
+                chain: crate::certificates::parser::CertificateChain {
+                    certificates: Vec::new(),
+                    chain_length: 0,
+                    chain_size_bytes: 0,
+                },
+                validation: validation(trusted),
+                revocation: Some(RevocationResult {
+                    status,
+                    method: RevocationMethod::CRL,
+                    details: String::new(),
+                    ocsp_stapling: false,
+                    ocsp_stapling_details: None,
+                    must_staple: false,
+                }),
+            }),
+            ..Default::default()
+        };
+
+        let good = scanner.calculate_rating(&results_with(RevocationStatus::Good, true));
+        assert!(good.grade > Grade::F, "{:?}", good.grade);
+
+        let revoked = scanner.calculate_rating(&results_with(RevocationStatus::Revoked, true));
+        assert_eq!(revoked.grade, Grade::F);
+        assert_eq!(revoked.score, 0);
+        assert!(revoked.warnings.iter().any(|w| w.contains("revoked")));
+
+        // A worse certificate grade is not replaced by F.
+        let untrusted = scanner.calculate_rating(&results_with(RevocationStatus::Revoked, false));
+        assert_eq!(untrusted.grade, Grade::T);
     }
 
     #[test]
