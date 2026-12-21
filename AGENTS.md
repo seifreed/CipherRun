@@ -36,6 +36,10 @@ The MCP server returns "not initialized." Ask the user: *"I notice this project 
 
 @/Users/seifreed/.codex/RTK.md
 
+## Fix what you find
+
+When you notice something wrong while working (a bug, an inaccurate result, a misleading output, a flaky test, a stale doc, a gap a fix left behind), do not ask whether to fix it. Queue it and fix it in the same session, following the rules in this file: reproduce or confirm it first, add a regression test, keep coverage at 100%, and commit and push each fix separately. Report what you fixed afterwards. Ask first only when the fix needs a product decision with several valid outcomes, or an action that is destructive or outward-facing beyond pushing to `main`.
+
 ## README upkeep
 
 Keep each project's README aligned with every functional advancement. Update it in the same change as the code, tests, and support evidence; describe user-visible behavior and support limits accurately, and do not promote bounded evidence into a broader support claim.
