@@ -329,7 +329,10 @@ duration without logging the distribution-point URL.
 Revocation downloads pin the distribution-point host to every validated
 address (IPv4 first) so CRL/OCSP checks also work on hosts without IPv6
 routing. A certificate confirmed revoked under `--phone-out` grades `F`, as
-SSL Labs does; `T`, `M`, and `Unverified` grades are kept.
+SSL Labs does; `T`, `M`, and `Unverified` grades are kept. `--hardfail` makes
+an unknown or failed revocation check fail the grade the same way
+(`certificate.revocation.hard_fail`) while the certificate analysis and its
+revocation outcome stay in the report.
 When rustls cannot complete a handshake (TLS 1.0/1.1-only servers or servers
 limited to legacy suites), the certificate phase retries with a permissive
 OpenSSL handshake and then reads the clear-text TLS 1.2 Certificate message

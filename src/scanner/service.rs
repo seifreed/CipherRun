@@ -411,20 +411,32 @@ impl Scanner {
 
         // A certificate confirmed revoked by OCSP/CRL (--phone-out) is rejected
         // by clients regardless of protocol or cipher strength; SSL Labs grades
-        // it F. Grades already at or below F (T, M, Unverified) are kept.
-        let revoked = results
+        // it F. With --hardfail an unknown or failed revocation check fails
+        // closed the same way. Grades already at or below F (T, M, Unverified)
+        // are kept.
+        let revocation_status = results
             .certificate_chain
             .as_ref()
             .and_then(|analysis| analysis.revocation.as_ref())
-            .is_some_and(|revocation| {
-                revocation.status == crate::certificates::revocation::RevocationStatus::Revoked
-            });
-        if revoked && rating.grade > Grade::F {
+            .map(|revocation| revocation.status);
+        let warning = match revocation_status {
+            Some(crate::certificates::revocation::RevocationStatus::Revoked) => {
+                Some("Certificate revoked — grade F")
+            }
+            Some(status)
+                if self.request.tls.hardfail
+                    && super::phases::certificate_phase::revocation_fails_hard(status) =>
+            {
+                Some("Revocation status could not be confirmed under --hardfail — grade F")
+            }
+            _ => None,
+        };
+        if let Some(warning) = warning
+            && rating.grade > Grade::F
+        {
             rating.grade = Grade::F;
             rating.score = 0;
-            rating
-                .warnings
-                .push("Certificate revoked — grade F".to_string());
+            rating.warnings.push(warning.to_string());
         }
 
         rating
@@ -1425,6 +1437,21 @@ mod tests {
         // A worse certificate grade is not replaced by F.
         let untrusted = scanner.calculate_rating(&results_with(RevocationStatus::Revoked, false));
         assert_eq!(untrusted.grade, Grade::T);
+
+        // An unconfirmed status only fails the grade under --hardfail.
+        let unknown = scanner.calculate_rating(&results_with(RevocationStatus::Unknown, true));
+        assert!(unknown.grade > Grade::F, "{:?}", unknown.grade);
+        let mut hardfail_request = scanner.request.clone();
+        hardfail_request.tls.phone_out = true;
+        hardfail_request.tls.hardfail = true;
+        let hardfail = Scanner::new(hardfail_request).expect("scanner should build");
+        for status in [RevocationStatus::Unknown, RevocationStatus::Error] {
+            let rating = hardfail.calculate_rating(&results_with(status, true));
+            assert_eq!(rating.grade, Grade::F, "{status:?}");
+            assert!(rating.warnings.iter().any(|w| w.contains("--hardfail")));
+        }
+        let good = hardfail.calculate_rating(&results_with(RevocationStatus::Good, true));
+        assert!(good.grade > Grade::F, "{:?}", good.grade);
     }
 
     #[test]

@@ -434,13 +434,23 @@ impl CertificatePhase {
         // Perform revocation check
         let stapling_checker = RevocationChecker::new(context.args.tls.phone_out);
         let mut revocation = if context.args.tls.phone_out {
-            StrictRevocationCheckerBuilder::new()
-                .with_phone_out(context.args.tls.phone_out)
-                .with_hard_fail(context.args.tls.hardfail)
+            // Run the lookup in soft mode so the outcome is always recorded.
+            // `--hardfail` is applied to the verdict (the rating fails closed on
+            // a revoked, unknown or failed status) instead of aborting the
+            // certificate phase, which used to drop the retrieved chain and
+            // report a revoked certificate as "Unverified".
+            let result = StrictRevocationCheckerBuilder::new()
+                .with_phone_out(true)
+                .with_hard_fail(false)
                 .build()
                 .check_revocation_with_hardfail(leaf_cert, issuer_cert)
                 .await?
-                .base_result
+                .base_result;
+            if context.args.tls.hardfail && revocation_fails_hard(result.status) {
+                #[rustfmt::skip]
+                tracing::warn!(event_name = "certificate.revocation.hard_fail", operation = "revocation_check", status = ?result.status, outcome = "failed", "Revocation hard-fail triggered");
+            }
+            result
         } else {
             RevocationResult {
                 status: crate::certificates::revocation::RevocationStatus::NotChecked,
@@ -554,6 +564,18 @@ impl ScanPhase for CertificatePhase {
 
         Ok(())
     }
+}
+
+/// Whether `--hardfail` treats this revocation status as a failure: anything
+/// other than a confirmed good (or deliberately skipped) status.
+pub(crate) fn revocation_fails_hard(
+    status: crate::certificates::revocation::RevocationStatus,
+) -> bool {
+    use crate::certificates::revocation::RevocationStatus;
+    !matches!(
+        status,
+        RevocationStatus::Good | RevocationStatus::NotChecked
+    )
 }
 
 fn has_pem_certificates(output: &str) -> bool {
@@ -1309,6 +1331,43 @@ mod tests {
             crate::certificates::revocation::RevocationStatus::Unknown
         );
         assert_eq!(result.details, "No revocation checking method available");
+    }
+
+    #[tokio::test]
+    async fn hardfail_keeps_the_revocation_outcome_instead_of_failing_the_phase() {
+        use crate::certificates::revocation::RevocationStatus;
+
+        let generated = rcgen::generate_simple_self_signed(vec!["example.com".to_string()])
+            .expect("test certificate should generate");
+        let certificate = CertificateParser::parse_certificate(generated.cert.der().as_ref())
+            .expect("test certificate should parse");
+        let mut args = ScanRequest::default();
+        args.tls.phone_out = true;
+        args.tls.hardfail = true;
+        let context =
+            ScanContext::new(example_com_loopback_target(443), Arc::new(args), None, None);
+        let chain = CertificateChain {
+            certificates: vec![certificate],
+            chain_length: 1,
+            chain_size_bytes: 0,
+        };
+
+        let result = CertificatePhase::new()
+            .check_revocation_status(&context, &chain)
+            .await
+            .expect("hard-fail must not abort the certificate phase")
+            .expect("phone-out revocation checking was requested");
+
+        assert_eq!(result.status, RevocationStatus::Unknown);
+        for (status, fails) in [
+            (RevocationStatus::Good, false),
+            (RevocationStatus::NotChecked, false),
+            (RevocationStatus::Revoked, true),
+            (RevocationStatus::Unknown, true),
+            (RevocationStatus::Error, true),
+        ] {
+            assert_eq!(revocation_fails_hard(status), fails, "{status:?}");
+        }
     }
 
     #[test]
