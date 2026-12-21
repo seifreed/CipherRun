@@ -4,11 +4,14 @@ use crate::Result;
 use crate::protocols::{Protocol, tester::ProtocolTester};
 
 impl FallbackScsvTester<'_> {
+    /// Probe every SCSV-relevant protocol, returning the supported ones and
+    /// those whose probe was inconclusive (e.g. a rate-limited connection).
     pub(super) async fn count_supported_protocols(
         &self,
         protocol_tester: &ProtocolTester,
-    ) -> Result<Vec<Protocol>> {
+    ) -> Result<(Vec<Protocol>, Vec<Protocol>)> {
         let mut supported = Vec::new();
+        let mut undetermined = Vec::new();
 
         for protocol in Protocol::all() {
             if matches!(protocol, Protocol::SSLv2 | Protocol::QUIC) {
@@ -18,10 +21,41 @@ impl FallbackScsvTester<'_> {
             let result = protocol_tester.test_protocol(protocol).await?;
             if result.supported {
                 supported.push(protocol);
+            } else if result.inconclusive {
+                undetermined.push(protocol);
             }
         }
 
-        Ok(supported)
+        Ok((supported, undetermined))
+    }
+
+    /// Inconclusive result for when fewer than two protocols were confirmed
+    /// but others could not be probed: the server may well support a fallback
+    /// version, so "the server only supports X" would be a false claim.
+    pub(super) fn undetermined_protocols_result(
+        &self,
+        supported_protocols: &[Protocol],
+        undetermined_protocols: &[Protocol],
+    ) -> FallbackScsvTestResult {
+        #[rustfmt::skip]
+        tracing::debug!(event_name = "tls_fallback_scsv.inconclusive", reason = "protocol_support_undetermined", undetermined_count = undetermined_protocols.len(), outcome = "inconclusive", "SCSV protection cannot be determined");
+        FallbackScsvTestResult {
+            supported: false,
+            accepts_downgrade: false,
+            vulnerable: false,
+            inconclusive: true,
+            not_applicable: false,
+            details: format!(
+                "Downgrade attack prevention: Unknown (support for {} could not be determined; confirmed: {})",
+                self.format_protocol_list(undetermined_protocols),
+                if supported_protocols.is_empty() {
+                    "none".to_string()
+                } else {
+                    self.format_protocol_list(supported_protocols)
+                }
+            ),
+            has_tls13_or_higher: supported_protocols.contains(&Protocol::TLS13),
+        }
     }
 
     pub(super) async fn build_scsv_result(
@@ -338,7 +372,7 @@ mod tests {
         let alert = &[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x46];
         let (target, server) = mock_tls_server(vec![alert, alert, alert, alert, alert]).await;
         let tester = FallbackScsvTester::new(&target);
-        let protocols = tester
+        let (protocols, _) = tester
             .count_supported_protocols(&ProtocolTester::new(target.clone()))
             .await
             .unwrap();
@@ -360,13 +394,90 @@ mod tests {
             mock_tls_server(vec![alert, TLS10_SERVER_HELLO, alert, alert, alert]).await;
         let tester = FallbackScsvTester::new(&target);
 
-        let protocols = tester
+        let (protocols, _) = tester
             .count_supported_protocols(&ProtocolTester::new(target.clone()))
             .await
             .unwrap();
 
         server.await.unwrap();
         assert_eq!(protocols, [Protocol::TLS10]);
+    }
+
+    #[tokio::test]
+    async fn undetermined_fallback_protocols_are_not_reported_as_unsupported() {
+        const TLS12_SERVER_HELLO: &[u8] = &[
+            0x16, 0x03, 0x03, 0x00, 0x2a, 0x02, 0x00, 0x00, 0x26, 0x03, 0x03, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0xc0, 0x13, 0x00,
+        ];
+        // SSLv3 refused, TLS 1.0 and 1.1 probes answered with a malformed alert
+        // (inconclusive, as a rate-limited or flaky backend would), TLS 1.2
+        // accepted by the raw probe, TLS 1.3 refused.
+        let alert = &[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x46];
+        let malformed = &[0x15, 0x03, 0x03, 0x00, 0x03, 0x02, 0x46, 0x00];
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut header = [0; 5];
+                if stream.read_exact(&mut header).await.is_err() {
+                    continue;
+                }
+                let mut client_hello = vec![0; u16::from_be_bytes([header[3], header[4]]) as usize];
+                if stream.read_exact(&mut client_hello).await.is_err() {
+                    continue;
+                }
+                // The raw TLS 1.2 fallback probe advertises the legacy 0x0303
+                // hello without supported_versions; OpenSSL/rustls hellos are
+                // refused so only the raw probe confirms TLS 1.2.
+                let raw_tls12 = client_hello.get(4..6) == Some(&[0x03, 0x03])
+                    && !client_hello.windows(2).any(|w| w == [0x00, 0x2b]);
+                let response: &[u8] = match client_hello.get(4..6) {
+                    Some([0x03, 0x01]) | Some([0x03, 0x02]) => malformed,
+                    _ if raw_tls12 => TLS12_SERVER_HELLO,
+                    _ => alert,
+                };
+                let _ = stream.write_all(response).await;
+            }
+        });
+        let target = Target::with_ips(
+            "example.com".to_string(),
+            address.port(),
+            vec![address.ip()],
+        )
+        .unwrap();
+        let mut tester = FallbackScsvTester::new(&target);
+
+        let result = tester.test().await.unwrap();
+
+        server.abort();
+        let _ = server.await;
+        assert!(result.inconclusive);
+        assert!(!result.vulnerable);
+        assert!(
+            result
+                .details
+                .contains("TLS 1.0, TLS 1.1 could not be determined"),
+            "{}",
+            result.details
+        );
+        assert!(!result.details.contains("only supports"));
+    }
+
+    #[test]
+    fn undetermined_protocols_result_names_confirmed_protocols() {
+        let target = target();
+        let tester = FallbackScsvTester::new(&target);
+
+        let none = tester.undetermined_protocols_result(&[], &[Protocol::TLS10]);
+        assert!(none.details.ends_with("confirmed: none)"));
+        assert!(!none.has_tls13_or_higher);
+
+        let tls13 = tester.undetermined_protocols_result(&[Protocol::TLS13], &[Protocol::TLS12]);
+        assert!(tls13.details.ends_with("confirmed: TLS 1.3)"));
+        assert!(tls13.has_tls13_or_higher);
     }
 
     #[tokio::test]

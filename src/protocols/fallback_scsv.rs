@@ -113,11 +113,16 @@ impl<'a> FallbackScsvTester<'a> {
             }
         }
 
-        let supported_protocols = self.count_supported_protocols(&protocol_tester).await?;
+        let (supported_protocols, undetermined_protocols) =
+            self.count_supported_protocols(&protocol_tester).await?;
         #[rustfmt::skip]
-        tracing::debug!(event_name = "tls_fallback_scsv.protocols_detected", protocol_count = supported_protocols.len(), "Supported TLS/SSL protocols detected");
+        tracing::debug!(event_name = "tls_fallback_scsv.protocols_detected", protocol_count = supported_protocols.len(), undetermined_count = undetermined_protocols.len(), "Supported TLS/SSL protocols detected");
 
-        let result = self.build_scsv_result(&supported_protocols).await?;
+        let result = if supported_protocols.len() <= 1 && !undetermined_protocols.is_empty() {
+            self.undetermined_protocols_result(&supported_protocols, &undetermined_protocols)
+        } else {
+            self.build_scsv_result(&supported_protocols).await?
+        };
         let outcome = result_outcome(&result);
         #[rustfmt::skip]
         tracing::info!(event_name = "tls_fallback_scsv.completed", duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX), supported = result.supported, vulnerable = result.vulnerable, inconclusive = result.inconclusive, not_applicable = result.not_applicable, outcome, "TLS_FALLBACK_SCSV test completed");
