@@ -362,7 +362,8 @@ impl DnssecAssessment {
         let sha1_algorithm = self
             .algorithms
             .iter()
-            .any(|alg| matches!(alg.number, 5..=7));
+            // DSA/SHA1 (3), RSASHA1 (5), DSA-NSEC3-SHA1 (6), RSASHA1-NSEC3-SHA1 (7).
+            .any(|alg| matches!(alg.number, 3 | 5..=7));
         self.legacy_sha1 = sha1_ds || sha1_algorithm;
         self.quantum_vulnerable = self
             .algorithms
@@ -589,6 +590,25 @@ mod tests {
         assert!(findings.contains("SHA-1 digest"));
         assert!(findings.contains("shorter than 2048 bits"));
         assert!(findings.contains("(bogus)"));
+    }
+
+    #[tokio::test]
+    async fn dsa_sha1_zone_is_legacy_sha1() {
+        let source = signed_source(
+            "dsa.example",
+            vec![ds(3, 2)],
+            vec![key(3, 257, None)],
+            DnssecValidation::Secure,
+        );
+        let result = assess(&source, "dsa.example").await;
+
+        assert!(result.legacy_sha1);
+        assert!(
+            result
+                .findings
+                .join("\n")
+                .contains("Algorithm 3 (DSA) is weak today")
+        );
     }
 
     #[tokio::test]
