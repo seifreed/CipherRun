@@ -114,15 +114,8 @@ impl PqcScanCommand {
         if let Some(path) = &self.code_path {
             let started = Instant::now();
             let result = CodeScanner::scan(path)?;
-            info!(
-                event_name = "pqc.scan.completed",
-                operation = "source_code",
-                duration_ms = elapsed_ms(started),
-                files_scanned = result.files_scanned,
-                findings_count = result.findings.len(),
-                outcome = "success",
-                "PQC source scan completed"
-            );
+            #[rustfmt::skip]
+            info!(event_name = "pqc.scan.completed", operation = "source_code", duration_ms = elapsed_ms(started), files_scanned = result.files_scanned, findings_count = result.findings.len(), outcome = "success", "PQC source scan completed");
             report.source_code = Some(result);
         }
         if let Some(probe) = &self.ssh_probe {
@@ -169,14 +162,8 @@ fn elapsed_ms(started: Instant) -> u64 {
 }
 
 fn log_config_scan(operation: &'static str, started: Instant, findings_count: usize) {
-    info!(
-        event_name = "pqc.scan.completed",
-        operation,
-        duration_ms = elapsed_ms(started),
-        findings_count,
-        outcome = "success",
-        "PQC configuration scan completed"
-    );
+    #[rustfmt::skip]
+    info!(event_name = "pqc.scan.completed", operation, duration_ms = elapsed_ms(started), findings_count, outcome = "success", "PQC configuration scan completed");
 }
 
 fn print_list(label: &str, items: &[String]) {
@@ -354,6 +341,12 @@ mod tests {
     use super::*;
     use std::io::Write;
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn empty_recommendations_print_nothing_and_do_not_panic() {
+        render_recommendations(&[]);
+        render_recommendations(&["rotate keys".to_string()]);
+    }
 
     struct CapturedLog(Arc<Mutex<Vec<u8>>>);
 

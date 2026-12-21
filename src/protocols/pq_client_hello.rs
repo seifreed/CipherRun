@@ -217,12 +217,8 @@ impl PqClientHelloTester {
         } else {
             decide_without_baseline(baseline)
         };
-        tracing::info!(
-            event_name = EVENT_DONE,
-            verdict = result.verdict.label(),
-            duration_ms = started.elapsed().as_millis() as u64,
-            "PQ ClientHello tolerance test completed"
-        );
+        #[rustfmt::skip]
+        tracing::info!(event_name = EVENT_DONE, verdict = result.verdict.label(), duration_ms = started.elapsed().as_millis() as u64, "PQ ClientHello tolerance test completed");
         result
     }
 

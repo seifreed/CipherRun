@@ -176,25 +176,13 @@ impl SshKexProbe {
         match outcome {
             Ok(mut result) => {
                 result.duration_ms = duration_ms;
-                tracing::info!(
-                    event_name = COMPLETED_EVENT,
-                    outcome = "success",
-                    duration_ms,
-                    pq_hybrid_offered = result.pq_hybrid_offered,
-                    kex_count = result.kex_algorithms.len(),
-                    hndl_exposure = result.hndl_exposure.as_str(),
-                    "SSH key-exchange probe completed"
-                );
+                #[rustfmt::skip]
+                tracing::info!(event_name = COMPLETED_EVENT, outcome = "success", duration_ms, pq_hybrid_offered = result.pq_hybrid_offered, kex_count = result.kex_algorithms.len(), hndl_exposure = result.hndl_exposure.as_str(), "SSH key-exchange probe completed");
                 Ok(result)
             }
             Err(error) => {
-                tracing::warn!(
-                    event_name = COMPLETED_EVENT,
-                    outcome = "failure",
-                    duration_ms,
-                    error_code = error.observability_code(),
-                    "SSH key-exchange probe failed"
-                );
+                #[rustfmt::skip]
+                tracing::warn!(event_name = COMPLETED_EVENT, outcome = "failure", duration_ms, error_code = error.observability_code(), "SSH key-exchange probe failed");
                 Err(error)
             }
         }
@@ -239,11 +227,8 @@ impl SshKexProbe {
             match connect_with_timeout(addr, self.connect_timeout, None).await {
                 Ok(stream) => return Ok((stream, addr)),
                 Err(error) => {
-                    tracing::debug!(
-                        event_name = "pqc.ssh_kex_probe.connect_failed",
-                        error_code = error.observability_code(),
-                        "SSH probe address failed"
-                    );
+                    #[rustfmt::skip]
+                    tracing::debug!(event_name = "pqc.ssh_kex_probe.connect_failed", error_code = error.observability_code(), "SSH probe address failed");
                     last_error = error;
                 }
             }
@@ -454,10 +439,7 @@ fn disconnect_packet() -> Vec<u8> {
     payload.extend_from_slice(description);
     payload.extend_from_slice(&0u32.to_be_bytes());
     // padding_length >= 4 and (4 + 1 + payload + padding) % 8 == 0
-    let mut padding = 8 - (5 + payload.len()) % 8;
-    if padding < 4 {
-        padding += 8;
-    }
+    let padding = 4 + (8 - (5 + payload.len() + 4) % 8) % 8;
     let mut packet = Vec::with_capacity(5 + payload.len() + padding);
     packet.extend_from_slice(&((1 + payload.len() + padding) as u32).to_be_bytes());
     packet.push(padding as u8);

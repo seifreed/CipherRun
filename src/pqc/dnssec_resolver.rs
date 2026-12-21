@@ -125,13 +125,8 @@ fn reconcile_with_root(zone: DnssecValidation, root: DnssecValidation) -> Dnssec
         (_, DnssecValidation::Secure) => zone,
         _ => {
             let (zone_verdict, root_verdict) = (zone.label(), root.label());
-            tracing::debug!(
-                event_name = RESOLVER_WITHOUT_DNSSEC_EVENT,
-                zone_verdict,
-                root_verdict,
-                outcome = "indeterminate",
-                "Resolver does not pass DNSSEC records; root zone did not validate"
-            );
+            #[rustfmt::skip]
+            tracing::debug!(event_name = RESOLVER_WITHOUT_DNSSEC_EVENT, zone_verdict, root_verdict, outcome = "indeterminate", "Resolver does not pass DNSSEC records; root zone did not validate");
             DnssecValidation::Indeterminate
         }
     }

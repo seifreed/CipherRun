@@ -240,15 +240,8 @@ pub async fn assess(source: &dyn DnssecRecordSource, hostname: &str) -> DnssecAs
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let (status, validation) = (assessment.status.label(), assessment.validation.label());
     let zone = assessment.zone.as_deref().unwrap_or("");
-    tracing::debug!(
-        event_name = ASSESSMENT_EVENT,
-        zone,
-        status,
-        validation,
-        algorithm_count = assessment.algorithms.len(),
-        duration_ms,
-        "DNSSEC assessment completed"
-    );
+    #[rustfmt::skip]
+    tracing::debug!(event_name = ASSESSMENT_EVENT, zone, status, validation, algorithm_count = assessment.algorithms.len(), duration_ms, "DNSSEC assessment completed");
     assessment
 }
 
@@ -351,14 +344,8 @@ impl DnssecAssessment {
 
     fn lookup_failed(self, record_type: &str, error_code: &str) -> Self {
         let zone = self.zone.as_deref().unwrap_or("");
-        tracing::warn!(
-            event_name = LOOKUP_FAILED_EVENT,
-            zone,
-            record_type,
-            error_code,
-            outcome = "inconclusive",
-            "DNSSEC lookup failed"
-        );
+        #[rustfmt::skip]
+        tracing::warn!(event_name = LOOKUP_FAILED_EVENT, zone, record_type, error_code, outcome = "inconclusive", "DNSSEC lookup failed");
         self.inconclusive(error_code)
     }
 

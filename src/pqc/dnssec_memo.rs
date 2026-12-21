@@ -50,11 +50,8 @@ where
         .await
         .clone();
     if !computed {
-        tracing::debug!(
-            event_name = REUSED_EVENT,
-            hostname,
-            "DNSSEC assessment reused"
-        );
+        #[rustfmt::skip]
+        tracing::debug!(event_name = REUSED_EVENT, hostname, "DNSSEC assessment reused");
     }
     assessment
 }

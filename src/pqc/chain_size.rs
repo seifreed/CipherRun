@@ -547,11 +547,8 @@ fn project_certificate(
     cert: &CertificateInfo,
 ) -> Option<MlDsaCertificateProjection> {
     let Some(layout) = parse_layout(&cert.der_bytes) else {
-        tracing::debug!(
-            event = "pqc.chain_projection.der_unparsable",
-            der_bytes = cert.der_bytes.len(),
-            "certificate DER could not be parsed; skipping ML-DSA chain projection"
-        );
+        #[rustfmt::skip]
+        tracing::debug!(event = "pqc.chain_projection.der_unparsable", der_bytes = cert.der_bytes.len(), "certificate DER could not be parsed; skipping ML-DSA chain projection");
         return None;
     };
     let class = KeyClass::of(cert);
@@ -976,6 +973,16 @@ mod tests {
         assert!(recs[0].contains("and the QUIC"), "{recs:?}");
         assert!(recs.iter().any(|r| r.contains("self-signed root")));
         assert!(recs.iter().any(|r| r.contains("2 intermediates")));
+
+        // The readiness assessment carries the projection and its advice.
+        let assessment = crate::pqc::PqcReadinessScorer::assess(None, Some(&chain), &[]);
+        assert!(assessment.chain_size_projection.is_some());
+        assert!(
+            assessment
+                .recommendations
+                .iter()
+                .any(|r| r.contains("self-signed root"))
+        );
     }
 
     #[test]

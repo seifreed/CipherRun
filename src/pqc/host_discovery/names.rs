@@ -23,10 +23,8 @@ const MULTI_LABEL_SUFFIXES: &[&str] = &[
 /// single-label names.
 pub fn registrable_domain(host: &str) -> Option<String> {
     let host = normalize_name(host)?;
+    // normalize_name only accepts dotted names, so there are always two labels.
     let labels: Vec<&str> = host.split('.').collect();
-    if labels.len() < 2 {
-        return None;
-    }
     let last_two = labels[labels.len() - 2..].join(".");
     if MULTI_LABEL_SUFFIXES.contains(&last_two.as_str()) {
         return (labels.len() >= 3).then(|| labels[labels.len() - 3..].join("."));
