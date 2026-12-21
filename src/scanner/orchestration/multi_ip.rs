@@ -103,15 +103,34 @@ fn common_section<T: serde::Serialize + Clone>(
     section: impl Fn(&ScanResults) -> Option<&T>,
 ) -> Option<T> {
     let first = section(&results.first()?.scan_result)?;
-    let first_value = serde_json::to_value(first).ok()?;
+    let first_value = comparable(first)?;
     results
         .iter()
         .all(|result| {
             section(&result.scan_result)
-                .and_then(|value| serde_json::to_value(value).ok())
+                .and_then(comparable)
                 .is_some_and(|value| value == first_value)
         })
         .then(|| first.clone())
+}
+
+/// A section's JSON without per-connection noise: timings (`*_ms`) and the raw
+/// HTTP header map (request IDs such as `cf-ray` differ on every response).
+/// The analysis derived from the headers (score, issues, HSTS...) is still compared.
+fn comparable<T: serde::Serialize>(section: &T) -> Option<serde_json::Value> {
+    fn strip(value: &mut serde_json::Value) {
+        match value {
+            serde_json::Value::Object(map) => {
+                map.retain(|key, _| !key.ends_with("_ms") && key != "headers");
+                map.values_mut().for_each(strip);
+            }
+            serde_json::Value::Array(items) => items.iter_mut().for_each(strip),
+            _ => {}
+        }
+    }
+    let mut value = serde_json::to_value(section).ok()?;
+    strip(&mut value);
+    Some(value)
 }
 
 fn common_advanced(results: &[&IpResult], weakest_pqc: &IpResult) -> AdvancedResults {
@@ -139,4 +158,22 @@ fn advanced_is_empty(advanced: &AdvancedResults) -> bool {
         .ok()
         .and_then(|value| value.as_object().cloned())
         .is_none_or(|fields| fields.values().all(serde_json::Value::is_null))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::comparable;
+    use serde_json::json;
+
+    #[test]
+    fn comparison_ignores_timings_and_raw_headers_but_not_the_analysis() {
+        let a = json!({"http_headers": {"headers": {"cf-ray": "1"}, "score": 90},
+                       "sims": [{"handshake_time_ms": 5, "ok": true}]});
+        let b = json!({"http_headers": {"headers": {"cf-ray": "2"}, "score": 90},
+                       "sims": [{"handshake_time_ms": 9, "ok": true}]});
+        let c = json!({"http_headers": {"headers": {"cf-ray": "1"}, "score": 50},
+                       "sims": [{"handshake_time_ms": 5, "ok": true}]});
+        assert_eq!(comparable(&a), comparable(&b));
+        assert_ne!(comparable(&a), comparable(&c));
+    }
 }
