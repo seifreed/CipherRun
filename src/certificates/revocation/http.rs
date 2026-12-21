@@ -139,17 +139,27 @@ fn validate_resolved_revocation_http_url_with_client_builder(
         }
     }
 
-    let mut client_builder = client_builder
+    let client_builder = client_builder
         .timeout(timeout)
         .redirect(reqwest::redirect::Policy::none());
-    for addr in ordered_addrs(&addrs) {
-        client_builder = client_builder.resolve(host, addr);
-    }
 
     Ok(ValidatedRevocationHttp {
         url,
-        client: build_revocation_http_client(client_builder)?,
+        client: build_revocation_http_client(pin_resolution(client_builder, host, &addrs))?,
     })
+}
+
+/// Pin `host` to every validated address at once, IPv4 first.
+///
+/// `ClientBuilder::resolve` replaces the override for a host on each call, so
+/// pinning addresses one by one kept only the last (an IPv6 address after
+/// ordering) and CRL/OCSP downloads failed on hosts without IPv6 routing.
+fn pin_resolution(
+    builder: reqwest::ClientBuilder,
+    host: &str,
+    addrs: &[SocketAddr],
+) -> reqwest::ClientBuilder {
+    builder.resolve_to_addrs(host, &ordered_addrs(addrs))
 }
 
 fn build_revocation_http_client(builder: reqwest::ClientBuilder) -> Result<reqwest::Client> {
@@ -225,6 +235,46 @@ mod tests {
         .expect_err("DNS failures should stop revocation URL validation");
 
         assert!(error.to_string().contains("test DNS failure"));
+    }
+
+    #[tokio::test]
+    async fn pinned_resolution_keeps_every_address_and_prefers_ipv4() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("loopback listener should bind");
+        let port = listener.local_addr().expect("local address").port();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("client should connect");
+            let mut request = [0u8; 1024];
+            let _ = stream.read(&mut request).await;
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok")
+                .await
+                .expect("response should be written");
+        });
+        // The IPv6 loopback has no listener on this port; pinning only the last
+        // address (the previous behaviour) made the request fail.
+        let addrs: Vec<SocketAddr> = vec![
+            format!("[::1]:{port}").parse().expect("IPv6 address"),
+            format!("127.0.0.1:{port}").parse().expect("IPv4 address"),
+        ];
+        let client = pin_resolution(reqwest::Client::builder(), "crl.example.test", &addrs)
+            .build()
+            .expect("client should build");
+
+        let body = client
+            .get(format!("http://crl.example.test:{port}/crl"))
+            .send()
+            .await
+            .expect("request should reach the IPv4 address")
+            .text()
+            .await
+            .expect("body should be readable");
+        server.await.expect("server task");
+
+        assert_eq!(body, "ok");
     }
 
     #[test]
