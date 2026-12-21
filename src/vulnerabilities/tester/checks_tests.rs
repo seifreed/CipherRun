@@ -1157,3 +1157,20 @@ async fn grease_check_negotiates_starttls_before_its_probes() {
         "an unfinished GREASE probe is inconclusive"
     );
 }
+
+#[tokio::test]
+async fn starttls_injection_check_uses_the_scan_starttls_protocol() {
+    let target = Target {
+        hostname: "localhost".to_string(),
+        port: 2525,
+        ip_addresses: Vec::new(),
+    };
+    let mut scanner = super::VulnerabilityScanner::new(target);
+    scanner.starttls = Some(crate::starttls::StarttlsProtocol::SMTP);
+    let result = scanner
+        .test_starttls_injection()
+        .await
+        .expect("STARTTLS injection should complete");
+    assert!(result.inconclusive, "{}", result.details);
+    assert!(result.details.contains("SMTP"), "{}", result.details);
+}

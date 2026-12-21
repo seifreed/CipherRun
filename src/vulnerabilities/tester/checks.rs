@@ -38,6 +38,7 @@ impl VulnerabilityScanner {
         use crate::vulnerabilities::starttls_injection::StarttlsInjectionTester;
 
         let result = StarttlsInjectionTester::new(self.target.clone())
+            .with_starttls(self.starttls)
             .test_all()
             .await?;
         Ok(VulnerabilityResult {

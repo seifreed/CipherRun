@@ -562,6 +562,9 @@ Every vulnerability probe sends the target hostname, or the `--sni-name`
 override, as TLS SNI (ROBOT, CRIME, CCS injection, Ticketbleed, Lucky13, the
 POODLE variants, CVE-2016-2107, renegotiation, Opossum and 0-RTT included), and
 GREASE negotiates STARTTLS first like the other detectors.
+`--starttls-injection` probes the protocol named by `--starttls smtp`, `imap`
+or `pop3` on any port; without one it infers the protocol from the port (25,
+587, 143, 110) and reports other ports as not applicable.
 ROBOT offers TLS 1.2 with RSA key exchange (previously TLS 1.0 only), sends the
 five PKCS#1 test vectors from the ROBOT paper encrypted with the server's public
 key (raw byte patterns such as all-0xff exceed the modulus and created false
