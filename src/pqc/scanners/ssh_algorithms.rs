@@ -35,7 +35,8 @@ const CLASSICAL_KEX_PREFIXES: [&str; 8] = [
 ];
 
 /// Extension markers that servers advertise inside the kex name-list.
-const KEX_EXTENSION_MARKER_PREFIXES: [&str; 3] = ["ext-info-", "kex-strict-", "kex-guess2"];
+/// Dropbear advertises its guess extension as `kexguess2@matt.ucc.asn.au`.
+const KEX_EXTENSION_MARKER_PREFIXES: [&str; 3] = ["ext-info-", "kex-strict-", "kexguess2@"];
 
 /// Classify one SSH key-exchange algorithm name.
 pub fn classify_kex(alg: &str) -> SshKexClass {
@@ -126,6 +127,10 @@ mod tests {
             SshKexClass::ExtensionMarker
         );
         assert_eq!(classify_kex("ext-info-s"), SshKexClass::ExtensionMarker);
+        assert_eq!(
+            classify_kex("kexguess2@matt.ucc.asn.au"),
+            SshKexClass::ExtensionMarker
+        );
         assert_eq!(classify_kex("frobnicate-kex"), SshKexClass::Unknown);
         // A name that only shares a prefix with a PQ family is not PQ.
         assert_eq!(classify_kex("mlkemx"), SshKexClass::Unknown);
