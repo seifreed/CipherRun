@@ -267,6 +267,10 @@ async fn dns_cache_miss_resolves_validates_and_caches_results() {
     .await
     .expect_err("private DNS results should fail SSRF validation");
     assert!(private.to_string().contains("SSRF validation failed"));
+    assert!(matches!(
+        private,
+        TlsError::InvalidInput { ref message } if message.contains("--allow-private")
+    ));
     assert!(private_cache.get("private-dns.example").await.is_none());
 
     let failure_cache = crate::utils::dns_cache::DnsCache::new(Duration::from_secs(60));

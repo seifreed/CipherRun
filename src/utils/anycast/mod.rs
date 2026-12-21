@@ -267,8 +267,11 @@ fn anycast_target_for_ip(ip: &IpAddr, port: u16) -> String {
 }
 
 fn validate_anycast_resolved_ips(hostname: &str, ips: &[IpAddr]) -> Result<()> {
-    validate_resolved_ips(ips, false)
-        .map_err(|error| TlsError::Other(format!("SSRF validation failed for {hostname}: {error}")))
+    validate_resolved_ips(ips, false).map_err(|error| {
+        crate::utils::network::ssrf_refusal(format!(
+            "SSRF validation failed for {hostname}: {error}"
+        ))
+    })
 }
 
 fn anycast_resolver_config_error(error: impl std::fmt::Display) -> TlsError {

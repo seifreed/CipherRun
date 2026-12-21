@@ -483,6 +483,39 @@ fn post_logging_validation_failure_is_one_structured_redacted_event() {
 }
 
 #[test]
+fn text_logs_explain_the_users_own_flag_errors() {
+    let output = Command::new(env!("CARGO_BIN_EXE_cipherrun"))
+        .args(["--append", "--overwrite", "example.com:443"])
+        .output()
+        .expect("CLI should execute");
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr).expect("diagnostics should be UTF-8");
+    assert!(
+        stderr
+            .lines()
+            .any(|line| line == "Error: Cannot combine --append with --overwrite"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn private_target_refusal_tells_the_user_how_to_opt_in() {
+    let output = Command::new(env!("CARGO_BIN_EXE_cipherrun"))
+        .args(["127.0.0.1:443", "-p"])
+        .output()
+        .expect("CLI should execute");
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr).expect("diagnostics should be UTF-8");
+    let explanation = stderr
+        .lines()
+        .find(|line| line.starts_with("Error: "))
+        .unwrap_or_else(|| panic!("missing user-facing error in {stderr}"));
+    assert!(explanation.contains("--allow-private"), "{explanation}");
+}
+
+#[test]
 fn test_main_show_ciphers_output() {
     let exe = env!("CARGO_BIN_EXE_cipherrun");
     let output = Command::new(exe)

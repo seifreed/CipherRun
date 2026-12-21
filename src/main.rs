@@ -27,7 +27,11 @@ async fn main() -> ExitCode {
     match run_cli().await {
         Ok(exit) => ExitCode::from(process_exit_code(exit)),
         Err(error) => {
-            report_cli_failure(&error, tracing::dispatcher::has_been_set());
+            report_cli_failure(
+                &error,
+                tracing::dispatcher::has_been_set(),
+                cipherrun::logging::json_logs_requested(),
+            );
             ExitCode::from(1)
         }
     }
@@ -43,15 +47,38 @@ fn process_exit_code(exit: CommandExit) -> u8 {
     }
 }
 
-/// Report a top-level CLI failure that happened before logging was
-/// initialized. Once logging is up, `run_cli` has already emitted the
-/// structured failure event, so reporting it here again would duplicate it.
-fn report_cli_failure(error: &cipherrun::TlsError, logging_initialized: bool) {
-    if !logging_initialized {
+/// Report a top-level CLI failure to the user on stderr.
+///
+/// Logs only carry the stable error code (`run_cli` emits that structured
+/// event once logging is up), so the user would otherwise never learn why a
+/// command failed. Errors caused by the user's own input (bad flags, refused
+/// private targets) are explained; other errors may carry internal details
+/// or config contents, so only their code is shown. With JSON logs every
+/// stderr line must stay a JSON event, so the structured event stands alone.
+fn report_cli_failure(error: &cipherrun::TlsError, logging_initialized: bool, json_logs: bool) {
+    if let Some(message) = user_facing_message(error).filter(|_| !json_logs) {
+        eprintln!("Error: {message}");
+    } else if !logging_initialized {
         eprintln!(
             "Error: CipherRun failed before logging was initialized (error_code={})",
             error.observability_code()
         );
+    }
+}
+
+/// The explanation for errors caused by the user's own input, if any.
+fn user_facing_message(error: &cipherrun::TlsError) -> Option<String> {
+    match error {
+        cipherrun::TlsError::InvalidInput { message } => Some(message.clone()),
+        _ => None,
+    }
+}
+
+/// CLI flag validation describes the user's own arguments.
+fn as_user_input_error(error: cipherrun::TlsError) -> cipherrun::TlsError {
+    match error {
+        cipherrun::TlsError::Other(message) => cipherrun::TlsError::InvalidInput { message },
+        other => other,
     }
 }
 
@@ -88,7 +115,7 @@ async fn run_cli() -> cipherrun::Result<CommandExit> {
     let mut command_failure_logged = false;
     let result = async {
         // Validate CLI arguments for conflicting flags
-        args.validate()?;
+        args.validate().map_err(as_user_input_error)?;
 
         apply_output_preferences(&args);
 
@@ -370,8 +397,8 @@ fn install_rustls_provider<E>(
 #[cfg(test)]
 mod tests {
     use super::{
-        color_output_enabled, install_rustls_provider, process_exit_code, report_cli_failure,
-        run_starttls_only,
+        as_user_input_error, color_output_enabled, install_rustls_provider, process_exit_code,
+        report_cli_failure, run_starttls_only, user_facing_message,
     };
     use cipherrun::Args;
     use cipherrun::commands::CommandExit;
@@ -533,11 +560,40 @@ mod tests {
         let error = cipherrun::TlsError::Other("secret.internal detail".to_string());
 
         // run_cli owns the structured event; main must not repeat it.
-        tracing::subscriber::with_default(subscriber, || report_cli_failure(&error, true));
+        tracing::subscriber::with_default(subscriber, || report_cli_failure(&error, true, false));
         // Without logging the failure goes to stderr and must not panic.
-        report_cli_failure(&error, false);
+        report_cli_failure(&error, false, false);
 
         assert!(buffer.lock().expect("log buffer lock").is_empty());
+    }
+
+    #[test]
+    fn only_user_input_errors_are_explained_on_stderr() {
+        let invalid = cipherrun::TlsError::InvalidInput {
+            message: "Cannot combine --append with --overwrite".to_string(),
+        };
+        assert_eq!(
+            user_facing_message(&invalid).as_deref(),
+            Some("Cannot combine --append with --overwrite")
+        );
+        let internal = cipherrun::TlsError::DatabaseError("password=hidden".to_string());
+        assert_eq!(user_facing_message(&internal), None);
+        // Both logging states print the explanation without panicking.
+        report_cli_failure(&invalid, true, false);
+        report_cli_failure(&invalid, false, false);
+        // JSON logs keep stderr machine-readable.
+        report_cli_failure(&invalid, true, true);
+    }
+
+    #[test]
+    fn validation_failures_become_user_input_errors() {
+        let converted = as_user_input_error(cipherrun::TlsError::Other("bad flags".to_string()));
+        assert!(matches!(
+            converted,
+            cipherrun::TlsError::InvalidInput { ref message } if message == "bad flags"
+        ));
+        let untouched = as_user_input_error(cipherrun::TlsError::DatabaseError("db".to_string()));
+        assert!(matches!(untouched, cipherrun::TlsError::DatabaseError(_)));
     }
 
     #[tokio::test]

@@ -86,7 +86,7 @@ pub fn initialize(args: &Args) -> Result<LoggingGuard> {
     let _initialization = LOGGING_INITIALIZATION
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let json = json_logs_enabled(std::env::var("CIPHERRUN_LOG_FORMAT").ok().as_deref());
+    let json = json_logs_requested();
     if tracing::dispatcher::has_been_set() {
         report_subscriber_reused(args.output.logfile.is_some());
         return Ok(LoggingGuard {
@@ -419,6 +419,11 @@ fn resolve_log_filter(rust_log: Option<&str>, verbose: u8) -> EnvFilter {
                 .parse()
                 .expect("static privacy filter directive should parse"),
         )
+}
+
+/// Whether the user asked for JSON log lines (`CIPHERRUN_LOG_FORMAT=json`).
+pub fn json_logs_requested() -> bool {
+    json_logs_enabled(std::env::var("CIPHERRUN_LOG_FORMAT").ok().as_deref())
 }
 
 fn json_logs_enabled(format: Option<&str>) -> bool {

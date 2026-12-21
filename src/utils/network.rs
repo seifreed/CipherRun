@@ -238,6 +238,13 @@ fn build_fallback_resolver() -> Result<TokioResolver> {
     )
 }
 
+/// A refused private/local target is a user-input problem: say how to opt in.
+pub(crate) fn ssrf_refusal(reason: String) -> TlsError {
+    TlsError::InvalidInput {
+        message: format!("{reason} (pass --allow-private to scan private or local targets)"),
+    }
+}
+
 /// Internal implementation with SSRF check parameter.
 async fn resolve_hostname_with_ssrf_check(
     hostname: &str,
@@ -265,7 +272,7 @@ where
     if let Ok(ip) = hostname.parse::<IpAddr>() {
         // SECURITY: Validate against SSRF rules (DNS rebinding protection)
         validate_resolved_ips(&[ip], allow_private_ips)
-            .map_err(|e| TlsError::Other(format!("SSRF validation failed: {e}")))?;
+            .map_err(|e| ssrf_refusal(format!("SSRF validation failed: {e}")))?;
         return Ok(vec![ip]);
     }
 
@@ -280,7 +287,7 @@ where
         tracing::trace!(event_name = "dns_cache.hit", "DNS cache hit");
         // SECURITY: Validate cached IPs against SSRF rules
         validate_resolved_ips(&cached_ips, allow_private_ips).map_err(|e| {
-            TlsError::Other(format!("SSRF validation failed for cached {hostname}: {e}"))
+            ssrf_refusal(format!("SSRF validation failed for cached {hostname}: {e}"))
         })?;
         return Ok(cached_ips);
     }
@@ -312,7 +319,7 @@ async fn cache_dns_result(
 
     // SECURITY: Validate resolved IPs against SSRF rules (DNS rebinding protection)
     validate_resolved_ips(&ips, allow_private_ips)
-        .map_err(|e| TlsError::Other(format!("SSRF validation failed for {hostname}: {e}")))?;
+        .map_err(|e| ssrf_refusal(format!("SSRF validation failed for {hostname}: {e}")))?;
 
     // Store in cache for future use
     cache.insert(hostname.to_string(), ips.clone()).await;
