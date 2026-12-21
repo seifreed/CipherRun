@@ -171,7 +171,9 @@ impl BuiltinFrameworkSource {
             "gdpr" => Ok("gdpr.yaml"),
             "nist-sp800-131a" | "sp800-131a" | "nist-131a" => Ok("nist_sp800_131a_r3.yaml"),
             "nist-fips-pqc" | "fips-pqc" | "pqc" => Ok("nist_fips_pqc.yaml"),
-            _ => Err(crate::error::TlsError::ConfigError {
+            // The ID comes straight from --compliance (or the API path), so
+            // report it as the caller's input rather than a hidden config error.
+            _ => Err(crate::error::TlsError::InvalidInput {
                 message: format!(
                     "Unknown framework ID: {}. Supported: pci-dss-v4, nist-sp800-52r2, hipaa, soc2, mozilla-modern, mozilla-intermediate, gdpr, nist-sp800-131a, nist-fips-pqc",
                     framework_id
@@ -448,12 +450,12 @@ mod tests {
                 .contains("fields cannot be empty")
         );
 
-        assert!(
-            BuiltinFrameworkSource::builtin_filename("unknown")
-                .unwrap_err()
-                .to_string()
-                .contains("Unknown framework ID")
-        );
+        let unknown = BuiltinFrameworkSource::builtin_filename("unknown").unwrap_err();
+        assert!(unknown.to_string().contains("Unknown framework ID"));
+        assert!(matches!(
+            unknown,
+            crate::error::TlsError::InvalidInput { ref message } if message.contains("Supported: pci-dss-v4")
+        ));
         assert!(BuiltinFrameworkSource::builtin_embedded("unknown.yaml").is_none());
     }
 }
