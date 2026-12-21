@@ -867,8 +867,13 @@ mod production_coverage_tests {
             .await
             .expect("fixture listener should bind");
         let addr = listener.local_addr().expect("fixture address should exist");
-        tokio::spawn(async move {
-            while let Ok((mut socket, _)) = listener.accept().await {
+        let (stop, mut stopped) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = tokio::select! {
+                    accepted = listener.accept() => accepted.expect("fixture should accept"),
+                    _ = &mut stopped => break,
+                };
                 tokio::spawn(async move {
                     let mut hello = vec![0; 16_384];
                     let read = socket.read(&mut hello).await.unwrap_or(0);
@@ -896,6 +901,8 @@ mod production_coverage_tests {
 
         assert!(result.vulnerable, "{}", result.details);
         assert!(!result.inconclusive);
+        stop.send(()).expect("fixture should still be running");
+        server.await.expect("fixture should stop cleanly");
     }
 
     #[tokio::test]

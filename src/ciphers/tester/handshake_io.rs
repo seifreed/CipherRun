@@ -558,6 +558,14 @@ mod tests {
                 .unwrap()
         );
         // A ServerHello too short to carry a suite is not proof of support.
+        assert!(matches!(
+            CipherTester::server_hello_accepts(
+                &SERVER_HELLO_TLS12_C02F[..20],
+                Protocol::TLS12,
+                0xc02f
+            ),
+            Err(crate::TlsError::UnexpectedResponse { .. })
+        ));
         assert!(
             CipherTester::server_hello_accepts(
                 &SERVER_HELLO_TLS12_C02F[..45],
