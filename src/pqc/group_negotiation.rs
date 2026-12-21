@@ -22,6 +22,9 @@ use serde::{Deserialize, Serialize};
 const X25519: u16 = 0x001d;
 const EVENT_DONE: &str = "pqc.group_negotiation.completed";
 
+/// Key shares as (group code point, key exchange bytes).
+type KeyShares = Vec<(u16, Vec<u8>)>;
+
 /// A client's key exchange group offer.
 pub struct ClientGroupProfile {
     /// Stable identifier used in JSON.
@@ -79,7 +82,7 @@ pub async fn negotiate(
 async fn negotiate_with_shares(
     tester: &PqClientHelloTester,
     profile: &ClientGroupProfile,
-    shares: fn() -> crate::Result<Vec<(u16, Vec<u8>)>>,
+    shares: fn() -> crate::Result<KeyShares>,
 ) -> GroupNegotiationResult {
     let result = match shares() {
         Ok(shares) => from_probe(
@@ -93,7 +96,7 @@ async fn negotiate_with_shares(
 }
 
 /// X25519MLKEM768 (ML-KEM-768 key then X25519 key) and X25519 shares.
-fn key_shares() -> crate::Result<Vec<(u16, Vec<u8>)>> {
+fn key_shares() -> crate::Result<KeyShares> {
     let mut hybrid = mlkem768_encapsulation_key();
     hybrid.extend_from_slice(&crate::protocols::handshake::x25519_public_key()?);
     Ok(vec![
