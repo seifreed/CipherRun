@@ -221,10 +221,21 @@ impl HeaderAnalyzer {
 
     /// Fetch HTTP headers from target
     async fn fetch_headers(&self) -> Result<ResponseMetadata> {
-        let request_host = self
-            .sni_hostname
-            .as_deref()
-            .unwrap_or(&self.target.hostname);
+        let proxy = network_runtime::current_proxy();
+        // ponytail: a proxy CONNECTs to the URL host and reqwest cannot split SNI from it,
+        // so behind --proxy the override is dropped rather than routed to the wrong host.
+        let request_host = match (&proxy, self.sni_hostname.as_deref()) {
+            (None, Some(sni)) => sni,
+            (Some(_), Some(_)) => {
+                tracing::warn!(
+                    event = "http_headers.sni_override_ignored",
+                    reason = "proxy",
+                    "--sni-name is not applied to the HTTP header request behind --proxy"
+                );
+                &self.target.hostname
+            }
+            _ => &self.target.hostname,
+        };
         let url = request_url(request_host, self.target.port);
 
         let mut client_builder = reqwest::Client::builder()
@@ -237,7 +248,7 @@ impl HeaderAnalyzer {
             client_builder = client_builder.resolve(request_host, connect_addr);
         }
 
-        if let Some(proxy) = network_runtime::current_proxy() {
+        if let Some(proxy) = proxy {
             client_builder = client_builder.proxy(reqwest::Proxy::all(proxy.url())?);
         }
 
@@ -761,6 +772,31 @@ mod tests {
 
         let error = result.expect_err("unavailable local proxy should fail the request");
         assert!(error.to_string().contains("Failed to fetch headers"));
+    }
+
+    #[tokio::test]
+    async fn test_sni_override_is_not_sent_to_the_proxy() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_port = listener.local_addr().unwrap().port();
+        let accept = tokio::spawn(async move {
+            use tokio::io::AsyncReadExt;
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 1024];
+            let n = stream.read(&mut buf).await.unwrap();
+            String::from_utf8_lossy(&buf[..n]).into_owned()
+        });
+
+        let analyzer =
+            HeaderAnalyzer::new(localhost_target(443)).with_sni(Some("vhost.sni.test".into()));
+        let result = network_runtime::scope_proxy(
+            Some(format!("http://127.0.0.1:{proxy_port}")),
+            analyzer.analyze(),
+        )
+        .await;
+
+        assert!(result.is_err(), "the fake proxy closes without answering");
+        let connect = accept.await.unwrap();
+        assert!(connect.starts_with("CONNECT localhost:443"), "{connect}");
     }
 
     #[tokio::test]
