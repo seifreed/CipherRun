@@ -12,6 +12,7 @@ use crate::protocols::Protocol;
 use crate::utils::network::Target;
 use std::{future::Future, pin::Pin, time::Duration};
 
+mod legacy_dhe;
 mod result;
 
 pub use result::LogjamTestResult;
@@ -45,6 +46,12 @@ const MIN_SECURE_DH_BITS: u32 = 2048;
 /// OpenSSL probe would always report them unsupported regardless of the server
 /// (a false negative for LOGJAM).
 const EXPORT_DH_CIPHER_SUITES: &[u16] = &[0x0014, 0x0011, 0x0063, 0x0065];
+
+/// Upper bound on the server flight read by the legacy DHE probe.
+const LEGACY_DHE_FLIGHT_LIMIT: usize = 64 * 1024;
+
+/// Per-read timeout of the legacy DHE probe.
+const LEGACY_DHE_READ_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Protocol versions under which export DH suites were historically offered.
 const EXPORT_DH_PROBE_PROTOCOLS: &[Protocol] = &[Protocol::TLS10, Protocol::SSLv3];
@@ -292,7 +299,7 @@ impl LogjamTester {
 
         // Wrap blocking SSL operations in spawn_blocking
         let task = crate::utils::task::spawn_blocking_with_current_span(
-            move || -> crate::Result<WeakDhStatus> {
+            move || -> crate::Result<(WeakDhStatus, bool)> {
                 let mut builder = SslConnector::builder(SslMethod::tls())?;
                 // Certificate validity is irrelevant to the negotiated DH parameter
                 // size; a verifying connector would false-negative (report Strong) on
@@ -325,17 +332,59 @@ impl LogjamTester {
                             .peer_tmp_key()
                             .ok()
                             .map(|tmp_key| (tmp_key.id() == Id::DH, tmp_key.bits()));
-                        Ok(classify_peer_dh_key_result(peer_key))
+                        Ok((classify_peer_dh_key_result(peer_key), false))
                     }
                     // OpenSSL may refuse DH moduli below its hard minimum even at
                     // security level 0. That refusal is evidence of weak DH.
-                    Err(error) => Ok(classify_dh_handshake_error(&error.to_string())),
+                    Err(error) => Ok((classify_dh_handshake_error(&error.to_string()), true)),
                 }
             },
         );
-        let result = crate::utils::task::await_blocking_task(task, "Spawn blocking failed").await?;
+        let (result, refused) =
+            crate::utils::task::await_blocking_task(task, "Spawn blocking failed").await?;
 
+        if refused && result == WeakDhStatus::Strong {
+            // The server refused every DHE suite the local OpenSSL can offer;
+            // its DHE suites may be legacy ones (3DES, DES, SEED, RC4).
+            return Ok(self.legacy_dhe_status(addr).await);
+        }
         Ok(result)
+    }
+
+    /// DH strength behind the legacy DHE suites, measured over a raw handshake.
+    /// A refused or unreadable offer keeps the `Strong` verdict of the refusal.
+    async fn legacy_dhe_status(&self, addr: std::net::SocketAddr) -> WeakDhStatus {
+        let flight = self.legacy_dhe_flight(addr).await;
+        let bits = flight
+            .ok()
+            .and_then(|f| legacy_dhe::server_key_exchange_dh_bits(&f));
+        #[rustfmt::skip]
+        tracing::debug!(event_name = "vulnerability.logjam.legacy_dhe_probe", dh_bits = bits, outcome = if bits.is_some() { "measured" } else { "not_negotiated" }, "Legacy DHE suite probe completed");
+        bits.map_or(WeakDhStatus::Strong, |bits| {
+            classify_peer_dh_key(true, bits)
+        })
+    }
+
+    async fn legacy_dhe_flight(&self, addr: std::net::SocketAddr) -> Result<Vec<u8>> {
+        use tokio::io::AsyncWriteExt;
+
+        let mut stream = self.starttls_connect(addr, TLS_HANDSHAKE_TIMEOUT).await?;
+        let sni = crate::utils::network::sni_hostname_for_target(
+            &self.target.hostname,
+            self.sni_hostname.as_deref(),
+        );
+        stream
+            .write_all(&legacy_dhe::client_hello(sni.as_deref())?)
+            .await?;
+        let mut flight = vec![0; LEGACY_DHE_FLIGHT_LIMIT];
+        let read = super::handshake_read::read_until_server_hello_done(
+            &mut stream,
+            &mut flight,
+            LEGACY_DHE_READ_TIMEOUT,
+        )
+        .await;
+        flight.truncate(read);
+        Ok(flight)
     }
 
     /// Test for DHE cipher support
@@ -884,6 +933,37 @@ mod tests {
         assert_eq!(
             tester.test_weak_dh_params_addr(addr).await.unwrap(),
             WeakDhStatus::Strong
+        );
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn weak_dh_probe_measures_a_server_limited_to_legacy_dhe_suites() {
+        use crate::vulnerabilities::test_support::offered_cipher_suites;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        // Like EDH-RSA-DES-CBC3-SHA with a 512-bit group: the OpenSSL DHE offer
+        // is refused, the raw legacy-suite offer gets a DHE server flight.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut hello = vec![0u8; 16_384];
+                let read = socket.read(&mut hello).await.unwrap();
+                let response = if offered_cipher_suites(&hello[..read]).contains(&0x0016) {
+                    legacy_dhe::tests::dhe_flight(&[0xff; 64])
+                } else {
+                    vec![0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28]
+                };
+                socket.write_all(&response).await.unwrap();
+            }
+        });
+        let tester = LogjamTester::new(localhost_target(addr.port()));
+
+        assert_eq!(
+            tester.test_weak_dh_params_addr(addr).await.unwrap(),
+            WeakDhStatus::Weak { bits: 512 }
         );
         server.await.unwrap();
     }
