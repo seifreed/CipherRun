@@ -65,10 +65,31 @@ fn subscriber_initialization_result<T, E>(result: std::result::Result<T, E>) -> 
 pub fn install_safe_panic_hook() {
     SAFE_PANIC_HOOK.call_once(|| {
         std::panic::set_hook(Box::new(|info| {
-            let source_line = info.location().map_or(0, std::panic::Location::line);
-            report_panic(source_line, tracing::dispatcher::has_been_set());
+            on_panic(info.payload_as_str(), info.location(), exit_quietly);
         }));
     });
+}
+
+fn exit_quietly() {
+    std::process::exit(0);
+}
+
+fn on_panic(payload: Option<&str>, location: Option<&std::panic::Location<'_>>, quiet_exit: fn()) {
+    // A reader that closed stdout early (`cipherrun ... | head`) is not a
+    // crash: stop quietly, as other CLI tools do.
+    if is_stdout_broken_pipe(payload) {
+        quiet_exit();
+        return;
+    }
+    let source_line = location.map_or(0, std::panic::Location::line);
+    report_panic(source_line, tracing::dispatcher::has_been_set());
+}
+
+/// Whether a panic payload is `print!`/`println!` failing on a closed stdout.
+fn is_stdout_broken_pipe(payload: Option<&str>) -> bool {
+    payload.is_some_and(|message| {
+        message.starts_with("failed printing to stdout") && message.contains("Broken pipe")
+    })
 }
 
 fn report_panic(source_line: u32, tracing_subscriber_installed: bool) {
@@ -589,10 +610,11 @@ mod tests {
     use super::{
         LogWriter, SafeTextFormat, SanitizingWriter, format_dropped_log_event,
         format_log_file_fallback_event, format_log_file_write_fallback_event,
-        install_safe_panic_hook, is_sqlx_query, join_drop_monitor, json_logs_enabled,
-        monitor_dropped_log_lines, report_drop_monitor_start_failure, report_dropped_log_lines,
-        report_log_file_write_fallback, report_panic, report_subscriber_initialized,
-        report_subscriber_reused, resolve_log_filter, rolling_log_file, write_to_destinations,
+        install_safe_panic_hook, is_sqlx_query, is_stdout_broken_pipe, join_drop_monitor,
+        json_logs_enabled, monitor_dropped_log_lines, on_panic, report_drop_monitor_start_failure,
+        report_dropped_log_lines, report_log_file_write_fallback, report_panic,
+        report_subscriber_initialized, report_subscriber_reused, resolve_log_filter,
+        rolling_log_file, write_to_destinations,
     };
     use std::fmt::Write as FmtWrite;
     use std::io::Write;
@@ -617,6 +639,38 @@ mod tests {
         }
         install_safe_panic_hook();
         panic!("private-panic-payload");
+    }
+
+    static QUIET_EXITS: AtomicUsize = AtomicUsize::new(0);
+
+    fn count_quiet_exit() {
+        QUIET_EXITS.fetch_add(1, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn closed_stdout_exits_quietly_and_other_panics_are_reported() {
+        assert!(is_stdout_broken_pipe(Some(
+            "failed printing to stdout: Broken pipe (os error 32)"
+        )));
+        assert!(!is_stdout_broken_pipe(Some(
+            "failed printing to stdout: other"
+        )));
+        assert!(!is_stdout_broken_pipe(None));
+
+        let before = QUIET_EXITS.load(Ordering::SeqCst);
+        on_panic(
+            Some("failed printing to stdout: Broken pipe (os error 32)"),
+            None,
+            count_quiet_exit,
+        );
+        assert_eq!(QUIET_EXITS.load(Ordering::SeqCst), before + 1);
+
+        on_panic(
+            Some("private-panic-payload"),
+            Some(std::panic::Location::caller()),
+            count_quiet_exit,
+        );
+        assert_eq!(QUIET_EXITS.load(Ordering::SeqCst), before + 1);
     }
 
     #[test]

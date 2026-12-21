@@ -516,6 +516,25 @@ fn private_target_refusal_tells_the_user_how_to_opt_in() {
 }
 
 #[test]
+fn closed_stdout_reader_does_not_crash_the_cli() {
+    use std::process::Stdio;
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_cipherrun"))
+        .arg("--show-ciphers")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("CLI should start");
+    // Close the read end before the CLI prints, as `| head -0` would.
+    drop(child.stdout.take());
+    let output = child.wait_with_output().expect("CLI should exit");
+
+    assert!(output.status.success(), "{:?}", output.status);
+    let stderr = String::from_utf8(output.stderr).expect("diagnostics should be UTF-8");
+    assert!(!stderr.contains("process.panic"), "{stderr}");
+}
+
+#[test]
 fn test_main_show_ciphers_output() {
     let exe = env!("CARGO_BIN_EXE_cipherrun");
     let output = Command::new(exe)
