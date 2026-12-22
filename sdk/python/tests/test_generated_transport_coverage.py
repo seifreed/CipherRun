@@ -440,3 +440,18 @@ def test_api_client_files_headers_overrides_and_response_types(tmp_path):
         assert client.deserialize('"datetime"', "datetime", "application/json") == "datetime"
     assert Configuration.get_default() is Configuration.get_default_copy()
     Configuration.set_default(None)
+
+
+def test_configuration_sends_access_token_as_bearer_authorization():
+    """The API accepts ``Authorization: Bearer`` (spec scheme ``bearer``)."""
+    config = Configuration(host="https://api.example", access_token="secret-token")
+    assert config.auth_settings()["bearer"]["value"] == "Bearer secret-token"
+
+    client = ApiClient(config)
+    _, _, headers, _, _ = client.param_serialize(
+        "GET",
+        "/api/v1/stats",
+        auth_settings=["api_key", "bearer"],
+    )
+    assert headers["Authorization"] == "Bearer secret-token"
+    assert "X-API-Key" not in headers

@@ -86,12 +86,16 @@ void (empty response body)
 |-------------|-------------|------------------|
 **200** | Scan cancelled |  -  |
 **400** | Scan cannot be cancelled |  -  |
+**401** | Missing, invalid, expired or revoked API key (error code &#x60;UNAUTHORIZED&#x60;) |  -  |
+**403** | The API key lacks User permission |  -  |
 **404** | Scan not found |  -  |
+**429** | Per-key (or per-tenant) rate limit exceeded; administrator keys are not limited |  * Retry-After - Seconds to wait before retrying (30 on a request timeout) <br>  * X-RateLimit-Limit - Requests allowed per window <br>  * X-RateLimit-Remaining - Always 0 on this response <br>  * X-RateLimit-Reset - Unix time the quota resets <br>  |
+**503** | Request exceeded the server&#39;s request timeout (error code &#x60;TIMEOUT&#x60;) |  * Retry-After - Seconds to wait before retrying (30 on a request timeout) <br>  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
 # **create_scan**
-> ScanResponse create_scan(scan_request)
+> ScanResponse create_scan(scan_request, field_validation=field_validation, idempotency_key=idempotency_key)
 
 Create a new scan
 
@@ -130,10 +134,12 @@ with cipherrun_client.ApiClient(configuration) as api_client:
     # Create an instance of the API class
     api_instance = cipherrun_client.ScansApi(api_client)
     scan_request = cipherrun_client.ScanRequest() # ScanRequest | 
+    field_validation = 'Strict' # str | How unknown request-body fields are handled: `Warn` (default) accepts the request and reports each one in a `Warning: 299` header and a `warnings` array; `Strict` rejects the request with 400; `Ignore` drops them silently. Any other value is rejected with 400. (optional)
+    idempotency_key = 'idempotency_key_example' # str | 1 to 128 visible ASCII characters. Repeating a request with the same key returns the scan it created instead of queueing another (optional)
 
     try:
         # Create a new scan
-        api_response = api_instance.create_scan(scan_request)
+        api_response = api_instance.create_scan(scan_request, field_validation=field_validation, idempotency_key=idempotency_key)
         print("The response of ScansApi->create_scan:\n")
         pprint(api_response)
     except Exception as e:
@@ -148,6 +154,8 @@ with cipherrun_client.ApiClient(configuration) as api_client:
 Name | Type | Description  | Notes
 ------------- | ------------- | ------------- | -------------
  **scan_request** | [**ScanRequest**](ScanRequest.md)|  | 
+ **field_validation** | **str**| How unknown request-body fields are handled: &#x60;Warn&#x60; (default) accepts the request and reports each one in a &#x60;Warning: 299&#x60; header and a &#x60;warnings&#x60; array; &#x60;Strict&#x60; rejects the request with 400; &#x60;Ignore&#x60; drops them silently. Any other value is rejected with 400. | [optional] 
+ **idempotency_key** | **str**| 1 to 128 visible ASCII characters. Repeating a request with the same key returns the scan it created instead of queueing another | [optional] 
 
 ### Return type
 
@@ -160,15 +168,22 @@ Name | Type | Description  | Notes
 ### HTTP request headers
 
  - **Content-Type**: application/json
- - **Accept**: application/json
+ - **Accept**: application/json, text/plain
 
 ### HTTP response details
 
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
 **201** | Scan queued successfully |  -  |
-**400** | Bad request |  -  |
-**503** | Queue is full |  -  |
+**400** | Bad request; or Request body is not valid JSON (text/plain) |  -  |
+**401** | Missing, invalid, expired or revoked API key (error code &#x60;UNAUTHORIZED&#x60;) |  -  |
+**403** | The API key lacks User permission |  -  |
+**409** | Idempotency-Key was already used with a different scan request |  -  |
+**413** | Request body larger than the server&#39;s &#x60;max_body_size&#x60; |  -  |
+**415** | Missing &#x60;Content-Type: application/json&#x60; header |  -  |
+**422** | Request body does not match the request schema (missing field or wrong type) |  -  |
+**429** | Per-key (or per-tenant) rate limit exceeded; administrator keys are not limited |  * Retry-After - Seconds to wait before retrying (30 on a request timeout) <br>  * X-RateLimit-Limit - Requests allowed per window <br>  * X-RateLimit-Remaining - Always 0 on this response <br>  * X-RateLimit-Reset - Unix time the quota resets <br>  |
+**503** | Queue is full; or Request exceeded the server&#39;s request timeout (error code &#x60;TIMEOUT&#x60;) |  * Retry-After - Seconds to wait before retrying (30 on a request timeout) <br>  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
@@ -245,7 +260,10 @@ Name | Type | Description  | Notes
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
 **200** | One-use WebSocket ticket |  -  |
+**401** | Missing, invalid, expired or revoked API key (error code &#x60;UNAUTHORIZED&#x60;) |  -  |
 **404** | Scan not found |  -  |
+**429** | Per-key (or per-tenant) rate limit exceeded; administrator keys are not limited |  * Retry-After - Seconds to wait before retrying (30 on a request timeout) <br>  * X-RateLimit-Limit - Requests allowed per window <br>  * X-RateLimit-Remaining - Always 0 on this response <br>  * X-RateLimit-Reset - Unix time the quota resets <br>  |
+**503** | Request exceeded the server&#39;s request timeout (error code &#x60;TIMEOUT&#x60;) |  * Retry-After - Seconds to wait before retrying (30 on a request timeout) <br>  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
@@ -325,7 +343,10 @@ Name | Type | Description  | Notes
 |-------------|-------------|------------------|
 **200** | Scan results |  -  |
 **400** | Scan not completed |  -  |
+**401** | Missing, invalid, expired or revoked API key (error code &#x60;UNAUTHORIZED&#x60;) |  -  |
 **404** | Scan not found |  -  |
+**429** | Per-key (or per-tenant) rate limit exceeded; administrator keys are not limited |  * Retry-After - Seconds to wait before retrying (30 on a request timeout) <br>  * X-RateLimit-Limit - Requests allowed per window <br>  * X-RateLimit-Remaining - Always 0 on this response <br>  * X-RateLimit-Reset - Unix time the quota resets <br>  |
+**503** | Request exceeded the server&#39;s request timeout (error code &#x60;TIMEOUT&#x60;) |  * Retry-After - Seconds to wait before retrying (30 on a request timeout) <br>  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
@@ -405,7 +426,10 @@ Name | Type | Description  | Notes
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
 **200** | Scan status |  -  |
+**401** | Missing, invalid, expired or revoked API key (error code &#x60;UNAUTHORIZED&#x60;) |  -  |
 **404** | Scan not found |  -  |
+**429** | Per-key (or per-tenant) rate limit exceeded; administrator keys are not limited |  * Retry-After - Seconds to wait before retrying (30 on a request timeout) <br>  * X-RateLimit-Limit - Requests allowed per window <br>  * X-RateLimit-Remaining - Always 0 on this response <br>  * X-RateLimit-Reset - Unix time the quota resets <br>  |
+**503** | Request exceeded the server&#39;s request timeout (error code &#x60;TIMEOUT&#x60;) |  * Retry-After - Seconds to wait before retrying (30 on a request timeout) <br>  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
@@ -482,8 +506,12 @@ void (empty response body)
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
 **101** | WebSocket connection established |  -  |
+**400** | Not a WebSocket upgrade request (text/plain) |  -  |
+**401** | Missing, invalid, expired or revoked API key (error code &#x60;UNAUTHORIZED&#x60;) |  -  |
 **404** | Scan not found |  -  |
+**429** | Per-key (or per-tenant) rate limit exceeded; administrator keys are not limited |  * Retry-After - Seconds to wait before retrying (30 on a request timeout) <br>  * X-RateLimit-Limit - Requests allowed per window <br>  * X-RateLimit-Remaining - Always 0 on this response <br>  * X-RateLimit-Reset - Unix time the quota resets <br>  |
 **500** | Failed to access scan state |  -  |
+**503** | Request exceeded the server&#39;s request timeout (error code &#x60;TIMEOUT&#x60;) |  * Retry-After - Seconds to wait before retrying (30 on a request timeout) <br>  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 

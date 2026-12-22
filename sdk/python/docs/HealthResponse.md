@@ -7,8 +7,8 @@ Health check response
 Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
 **active_scans** | **int** | Current number of active scans | [optional] 
-**database** | **str** | Database connection status | [optional] 
-**queue** | **str** | Job queue health status | [optional] 
+**database** | **str** | Database status: &#x60;connected&#x60;, &#x60;not_configured&#x60;, or &#x60;unavailable&#x60;. | [optional] 
+**queue** | **str** | Job queue status: &#x60;connected&#x60; or &#x60;unavailable&#x60;. | [optional] 
 **queued_scans** | **int** | Queued scans | [optional] 
 **status** | **str** | Service status | 
 **uptime_seconds** | **int** | Uptime in seconds | 

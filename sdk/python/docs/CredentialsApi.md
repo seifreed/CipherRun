@@ -11,7 +11,7 @@ Method | HTTP request | Description
 
 
 # **create_credential**
-> CredentialSecretResponse create_credential(create_credential_request)
+> CredentialSecretResponse create_credential(create_credential_request, field_validation=field_validation)
 
 Create a credential and return its one-time plaintext secret.
 
@@ -48,10 +48,11 @@ with cipherrun_client.ApiClient(configuration) as api_client:
     # Create an instance of the API class
     api_instance = cipherrun_client.CredentialsApi(api_client)
     create_credential_request = cipherrun_client.CreateCredentialRequest() # CreateCredentialRequest | 
+    field_validation = 'Strict' # str | How unknown request-body fields are handled: `Warn` (default) accepts the request and reports each one in a `Warning: 299` header and a `warnings` array; `Strict` rejects the request with 400; `Ignore` drops them silently. Any other value is rejected with 400. (optional)
 
     try:
         # Create a credential and return its one-time plaintext secret.
-        api_response = api_instance.create_credential(create_credential_request)
+        api_response = api_instance.create_credential(create_credential_request, field_validation=field_validation)
         print("The response of CredentialsApi->create_credential:\n")
         pprint(api_response)
     except Exception as e:
@@ -66,6 +67,7 @@ with cipherrun_client.ApiClient(configuration) as api_client:
 Name | Type | Description  | Notes
 ------------- | ------------- | ------------- | -------------
  **create_credential_request** | [**CreateCredentialRequest**](CreateCredentialRequest.md)|  | 
+ **field_validation** | **str**| How unknown request-body fields are handled: &#x60;Warn&#x60; (default) accepts the request and reports each one in a &#x60;Warning: 299&#x60; header and a &#x60;warnings&#x60; array; &#x60;Strict&#x60; rejects the request with 400; &#x60;Ignore&#x60; drops them silently. Any other value is rejected with 400. | [optional] 
 
 ### Return type
 
@@ -78,13 +80,22 @@ Name | Type | Description  | Notes
 ### HTTP request headers
 
  - **Content-Type**: application/json
- - **Accept**: application/json
+ - **Accept**: application/json, text/plain
 
 ### HTTP response details
 
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
 **201** | Credential created |  -  |
+**400** | Invalid key_id, principal_id, tenant_id or expiry; or Request body is not valid JSON (text/plain) |  -  |
+**401** | Missing, invalid, expired or revoked API key (error code &#x60;UNAUTHORIZED&#x60;) |  -  |
+**403** | The API key lacks Admin permission |  -  |
+**409** | A credential with this key_id already exists |  -  |
+**413** | Request body larger than the server&#39;s &#x60;max_body_size&#x60; |  -  |
+**415** | Missing &#x60;Content-Type: application/json&#x60; header |  -  |
+**422** | Request body does not match the request schema (missing field or wrong type) |  -  |
+**429** | Per-key (or per-tenant) rate limit exceeded; administrator keys are not limited |  * Retry-After - Seconds to wait before retrying (30 on a request timeout) <br>  * X-RateLimit-Limit - Requests allowed per window <br>  * X-RateLimit-Remaining - Always 0 on this response <br>  * X-RateLimit-Reset - Unix time the quota resets <br>  |
+**503** | Request exceeded the server&#39;s request timeout (error code &#x60;TIMEOUT&#x60;) |  * Retry-After - Seconds to wait before retrying (30 on a request timeout) <br>  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
@@ -158,6 +169,10 @@ This endpoint does not need any parameter.
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
 **200** | Credential metadata |  -  |
+**401** | Missing, invalid, expired or revoked API key (error code &#x60;UNAUTHORIZED&#x60;) |  -  |
+**403** | The API key lacks Admin permission |  -  |
+**429** | Per-key (or per-tenant) rate limit exceeded; administrator keys are not limited |  * Retry-After - Seconds to wait before retrying (30 on a request timeout) <br>  * X-RateLimit-Limit - Requests allowed per window <br>  * X-RateLimit-Remaining - Always 0 on this response <br>  * X-RateLimit-Reset - Unix time the quota resets <br>  |
+**503** | Request exceeded the server&#39;s request timeout (error code &#x60;TIMEOUT&#x60;) |  * Retry-After - Seconds to wait before retrying (30 on a request timeout) <br>  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
@@ -235,11 +250,17 @@ Name | Type | Description  | Notes
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
 **200** | Credential revoked |  -  |
+**401** | Missing, invalid, expired or revoked API key (error code &#x60;UNAUTHORIZED&#x60;) |  -  |
+**403** | The API key lacks Admin permission |  -  |
+**404** | Credential not found |  -  |
+**409** | Last active administrator credential |  -  |
+**429** | Per-key (or per-tenant) rate limit exceeded; administrator keys are not limited |  * Retry-After - Seconds to wait before retrying (30 on a request timeout) <br>  * X-RateLimit-Limit - Requests allowed per window <br>  * X-RateLimit-Remaining - Always 0 on this response <br>  * X-RateLimit-Reset - Unix time the quota resets <br>  |
+**503** | Request exceeded the server&#39;s request timeout (error code &#x60;TIMEOUT&#x60;) |  * Retry-After - Seconds to wait before retrying (30 on a request timeout) <br>  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
 # **rotate_credential**
-> CredentialSecretResponse rotate_credential(key_id, rotate_credential_request)
+> CredentialSecretResponse rotate_credential(key_id, rotate_credential_request, field_validation=field_validation)
 
 Rotate a credential secret. The previous secret is invalid immediately.
 
@@ -277,10 +298,11 @@ with cipherrun_client.ApiClient(configuration) as api_client:
     api_instance = cipherrun_client.CredentialsApi(api_client)
     key_id = 'key_id_example' # str | Credential identifier
     rotate_credential_request = cipherrun_client.RotateCredentialRequest() # RotateCredentialRequest | 
+    field_validation = 'Strict' # str | How unknown request-body fields are handled: `Warn` (default) accepts the request and reports each one in a `Warning: 299` header and a `warnings` array; `Strict` rejects the request with 400; `Ignore` drops them silently. Any other value is rejected with 400. (optional)
 
     try:
         # Rotate a credential secret. The previous secret is invalid immediately.
-        api_response = api_instance.rotate_credential(key_id, rotate_credential_request)
+        api_response = api_instance.rotate_credential(key_id, rotate_credential_request, field_validation=field_validation)
         print("The response of CredentialsApi->rotate_credential:\n")
         pprint(api_response)
     except Exception as e:
@@ -296,6 +318,7 @@ Name | Type | Description  | Notes
 ------------- | ------------- | ------------- | -------------
  **key_id** | **str**| Credential identifier | 
  **rotate_credential_request** | [**RotateCredentialRequest**](RotateCredentialRequest.md)|  | 
+ **field_validation** | **str**| How unknown request-body fields are handled: &#x60;Warn&#x60; (default) accepts the request and reports each one in a &#x60;Warning: 299&#x60; header and a &#x60;warnings&#x60; array; &#x60;Strict&#x60; rejects the request with 400; &#x60;Ignore&#x60; drops them silently. Any other value is rejected with 400. | [optional] 
 
 ### Return type
 
@@ -308,13 +331,22 @@ Name | Type | Description  | Notes
 ### HTTP request headers
 
  - **Content-Type**: application/json
- - **Accept**: application/json
+ - **Accept**: application/json, text/plain
 
 ### HTTP response details
 
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
 **200** | Credential rotated |  -  |
+**400** | Invalid expiry; or Request body is not valid JSON (text/plain) |  -  |
+**401** | Missing, invalid, expired or revoked API key (error code &#x60;UNAUTHORIZED&#x60;) |  -  |
+**403** | The API key lacks Admin permission |  -  |
+**404** | Credential not found |  -  |
+**413** | Request body larger than the server&#39;s &#x60;max_body_size&#x60; |  -  |
+**415** | Missing &#x60;Content-Type: application/json&#x60; header |  -  |
+**422** | Request body does not match the request schema (missing field or wrong type) |  -  |
+**429** | Per-key (or per-tenant) rate limit exceeded; administrator keys are not limited |  * Retry-After - Seconds to wait before retrying (30 on a request timeout) <br>  * X-RateLimit-Limit - Requests allowed per window <br>  * X-RateLimit-Remaining - Always 0 on this response <br>  * X-RateLimit-Reset - Unix time the quota resets <br>  |
+**503** | Request exceeded the server&#39;s request timeout (error code &#x60;TIMEOUT&#x60;) |  * Retry-After - Seconds to wait before retrying (30 on a request timeout) <br>  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 

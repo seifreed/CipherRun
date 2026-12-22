@@ -3,7 +3,7 @@
 """
     CipherRun API
 
-     # CipherRun REST API  A production-ready REST API for CipherRun, a comprehensive TLS/SSL security scanner.  ## Features  - **Asynchronous Scans**: Queue scans and poll for status or use WebSockets for real-time updates - **Certificate Inventory**: Track and monitor SSL/TLS certificates - **Compliance Checking**: Verify configurations against industry standards - **Policy Enforcement**: Define and evaluate custom security policies - **Scan History**: Query historical scan data  ## Authentication  All endpoints (except `/health`) require authentication via API key.  Pass the API key in the `X-API-Key` header:  ``` X-API-Key: your-api-key-here ```  ## Rate Limiting  API requests are rate limited to 100 requests per minute per API key.  ## WebSocket Streaming  Request a 60-second, one-use ticket with `POST /api/v1/scan/{id}/stream-ticket`, then connect to the returned `websocket_url`. API credentials are never accepted in query parameters.  The WebSocket sends JSON progress messages:  ```json {   \"msg_type\": \"progress\",   \"scan_id\": \"uuid\",   \"progress\": 45,   \"stage\": \"testing_ciphers\",   \"timestamp\": \"2025-11-09T12:00:00Z\" } ``` 
+     # CipherRun REST API  A production-ready REST API for CipherRun, a comprehensive TLS/SSL security scanner.  ## Features  - **Asynchronous Scans**: Queue scans and poll for status or use WebSockets for real-time updates - **Certificate Inventory**: Track and monitor SSL/TLS certificates - **Compliance Checking**: Verify configurations against industry standards - **Policy Enforcement**: Define and evaluate custom security policies - **Scan History**: Query historical scan data  ## Authentication  All endpoints (except `/health`) require authentication via API key.  Pass the API key in either the `X-API-Key` header or an HTTP Bearer header:  ``` X-API-Key: your-api-key-here Authorization: Bearer your-api-key-here ```  ## Request Timeouts  A request that runs longer than the server's `request_timeout_seconds` is answered with `503 Service Unavailable`, error code `TIMEOUT`, and a `Retry-After` header (RFC 9110 §15.6.4). `408 Request Timeout` is not used: RFC 9110 §15.5.9 reserves it for a client that is too slow to send its request.  ## Rate Limiting  API requests are rate limited to 100 requests per minute per API key.  ## WebSocket Streaming  Request a 60-second, one-use ticket with `POST /api/v1/scan/{id}/stream-ticket`, then connect to the returned `websocket_url`. API credentials are never accepted in query parameters.  The WebSocket sends JSON progress messages:  ```json {   \"msg_type\": \"progress\",   \"scan_id\": \"uuid\",   \"progress\": 45,   \"stage\": \"testing_ciphers\",   \"timestamp\": \"2025-11-09T12:00:00Z\" } ``` 
 
     The version of the OpenAPI document: 1.0.0
     Contact: security@cipherrun.io
@@ -18,7 +18,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 from typing_extensions import Annotated
 
 from pydantic import Field, StrictStr
-from typing import List
+from typing import List, Optional
 from typing_extensions import Annotated
 from cipherrun_client.models.create_credential_request import CreateCredentialRequest
 from cipherrun_client.models.credential_secret_response import CredentialSecretResponse
@@ -47,6 +47,7 @@ class CredentialsApi:
     def create_credential(
         self,
         create_credential_request: CreateCredentialRequest,
+        field_validation: Annotated[Optional[StrictStr], Field(description="How unknown request-body fields are handled: `Warn` (default) accepts the request and reports each one in a `Warning: 299` header and a `warnings` array; `Strict` rejects the request with 400; `Ignore` drops them silently. Any other value is rejected with 400.")] = None,
         _request_timeout: Union[
             None,
             Annotated[StrictFloat, Field(gt=0)],
@@ -65,6 +66,8 @@ class CredentialsApi:
 
         :param create_credential_request: (required)
         :type create_credential_request: CreateCredentialRequest
+        :param field_validation: How unknown request-body fields are handled: `Warn` (default) accepts the request and reports each one in a `Warning: 299` header and a `warnings` array; `Strict` rejects the request with 400; `Ignore` drops them silently. Any other value is rejected with 400.
+        :type field_validation: str
         :param _request_timeout: timeout setting for this request. If one
                                  number provided, it will be total request
                                  timeout. It can also be a pair (tuple) of
@@ -89,6 +92,7 @@ class CredentialsApi:
 
         _param = self._create_credential_serialize(
             create_credential_request=create_credential_request,
+            field_validation=field_validation,
             _request_auth=_request_auth,
             _content_type=_content_type,
             _headers=_headers,
@@ -97,6 +101,15 @@ class CredentialsApi:
 
         _response_types_map: Dict[str, Optional[str]] = {
             '201': "CredentialSecretResponse",
+            '400': "ApiErrorResponse",
+            '401': "ApiErrorResponse",
+            '403': "ApiErrorResponse",
+            '409': "ApiErrorResponse",
+            '413': "str",
+            '415': "str",
+            '422': "str",
+            '429': "RateLimitErrorResponse",
+            '503': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -113,6 +126,7 @@ class CredentialsApi:
     def create_credential_with_http_info(
         self,
         create_credential_request: CreateCredentialRequest,
+        field_validation: Annotated[Optional[StrictStr], Field(description="How unknown request-body fields are handled: `Warn` (default) accepts the request and reports each one in a `Warning: 299` header and a `warnings` array; `Strict` rejects the request with 400; `Ignore` drops them silently. Any other value is rejected with 400.")] = None,
         _request_timeout: Union[
             None,
             Annotated[StrictFloat, Field(gt=0)],
@@ -131,6 +145,8 @@ class CredentialsApi:
 
         :param create_credential_request: (required)
         :type create_credential_request: CreateCredentialRequest
+        :param field_validation: How unknown request-body fields are handled: `Warn` (default) accepts the request and reports each one in a `Warning: 299` header and a `warnings` array; `Strict` rejects the request with 400; `Ignore` drops them silently. Any other value is rejected with 400.
+        :type field_validation: str
         :param _request_timeout: timeout setting for this request. If one
                                  number provided, it will be total request
                                  timeout. It can also be a pair (tuple) of
@@ -155,6 +171,7 @@ class CredentialsApi:
 
         _param = self._create_credential_serialize(
             create_credential_request=create_credential_request,
+            field_validation=field_validation,
             _request_auth=_request_auth,
             _content_type=_content_type,
             _headers=_headers,
@@ -163,6 +180,15 @@ class CredentialsApi:
 
         _response_types_map: Dict[str, Optional[str]] = {
             '201': "CredentialSecretResponse",
+            '400': "ApiErrorResponse",
+            '401': "ApiErrorResponse",
+            '403': "ApiErrorResponse",
+            '409': "ApiErrorResponse",
+            '413': "str",
+            '415': "str",
+            '422': "str",
+            '429': "RateLimitErrorResponse",
+            '503': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -179,6 +205,7 @@ class CredentialsApi:
     def create_credential_without_preload_content(
         self,
         create_credential_request: CreateCredentialRequest,
+        field_validation: Annotated[Optional[StrictStr], Field(description="How unknown request-body fields are handled: `Warn` (default) accepts the request and reports each one in a `Warning: 299` header and a `warnings` array; `Strict` rejects the request with 400; `Ignore` drops them silently. Any other value is rejected with 400.")] = None,
         _request_timeout: Union[
             None,
             Annotated[StrictFloat, Field(gt=0)],
@@ -197,6 +224,8 @@ class CredentialsApi:
 
         :param create_credential_request: (required)
         :type create_credential_request: CreateCredentialRequest
+        :param field_validation: How unknown request-body fields are handled: `Warn` (default) accepts the request and reports each one in a `Warning: 299` header and a `warnings` array; `Strict` rejects the request with 400; `Ignore` drops them silently. Any other value is rejected with 400.
+        :type field_validation: str
         :param _request_timeout: timeout setting for this request. If one
                                  number provided, it will be total request
                                  timeout. It can also be a pair (tuple) of
@@ -221,6 +250,7 @@ class CredentialsApi:
 
         _param = self._create_credential_serialize(
             create_credential_request=create_credential_request,
+            field_validation=field_validation,
             _request_auth=_request_auth,
             _content_type=_content_type,
             _headers=_headers,
@@ -229,6 +259,15 @@ class CredentialsApi:
 
         _response_types_map: Dict[str, Optional[str]] = {
             '201': "CredentialSecretResponse",
+            '400': "ApiErrorResponse",
+            '401': "ApiErrorResponse",
+            '403': "ApiErrorResponse",
+            '409': "ApiErrorResponse",
+            '413': "str",
+            '415': "str",
+            '422': "str",
+            '429': "RateLimitErrorResponse",
+            '503': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -240,6 +279,7 @@ class CredentialsApi:
     def _create_credential_serialize(
         self,
         create_credential_request,
+        field_validation,
         _request_auth,
         _content_type,
         _headers,
@@ -260,6 +300,10 @@ class CredentialsApi:
 
         # process the path parameters
         # process the query parameters
+        if field_validation is not None:
+            
+            _query_params.append(('fieldValidation', field_validation))
+            
         # process the header parameters
         # process the form parameters
         # process the body parameter
@@ -271,7 +315,8 @@ class CredentialsApi:
         if 'Accept' not in _header_params:
             _header_params['Accept'] = self.api_client.select_header_accept(
                 [
-                    'application/json'
+                    'application/json', 
+                    'text/plain'
                 ]
             )
 
@@ -362,6 +407,10 @@ class CredentialsApi:
 
         _response_types_map: Dict[str, Optional[str]] = {
             '200': "List[CredentialView]",
+            '401': "ApiErrorResponse",
+            '403': "ApiErrorResponse",
+            '429': "RateLimitErrorResponse",
+            '503': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -424,6 +473,10 @@ class CredentialsApi:
 
         _response_types_map: Dict[str, Optional[str]] = {
             '200': "List[CredentialView]",
+            '401': "ApiErrorResponse",
+            '403': "ApiErrorResponse",
+            '429': "RateLimitErrorResponse",
+            '503': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -486,6 +539,10 @@ class CredentialsApi:
 
         _response_types_map: Dict[str, Optional[str]] = {
             '200': "List[CredentialView]",
+            '401': "ApiErrorResponse",
+            '403': "ApiErrorResponse",
+            '429': "RateLimitErrorResponse",
+            '503': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -607,6 +664,12 @@ class CredentialsApi:
 
         _response_types_map: Dict[str, Optional[str]] = {
             '200': "CredentialView",
+            '401': "ApiErrorResponse",
+            '403': "ApiErrorResponse",
+            '404': "ApiErrorResponse",
+            '409': "ApiErrorResponse",
+            '429': "RateLimitErrorResponse",
+            '503': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -673,6 +736,12 @@ class CredentialsApi:
 
         _response_types_map: Dict[str, Optional[str]] = {
             '200': "CredentialView",
+            '401': "ApiErrorResponse",
+            '403': "ApiErrorResponse",
+            '404': "ApiErrorResponse",
+            '409': "ApiErrorResponse",
+            '429': "RateLimitErrorResponse",
+            '503': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -739,6 +808,12 @@ class CredentialsApi:
 
         _response_types_map: Dict[str, Optional[str]] = {
             '200': "CredentialView",
+            '401': "ApiErrorResponse",
+            '403': "ApiErrorResponse",
+            '404': "ApiErrorResponse",
+            '409': "ApiErrorResponse",
+            '429': "RateLimitErrorResponse",
+            '503': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -814,6 +889,7 @@ class CredentialsApi:
         self,
         key_id: Annotated[StrictStr, Field(description="Credential identifier")],
         rotate_credential_request: RotateCredentialRequest,
+        field_validation: Annotated[Optional[StrictStr], Field(description="How unknown request-body fields are handled: `Warn` (default) accepts the request and reports each one in a `Warning: 299` header and a `warnings` array; `Strict` rejects the request with 400; `Ignore` drops them silently. Any other value is rejected with 400.")] = None,
         _request_timeout: Union[
             None,
             Annotated[StrictFloat, Field(gt=0)],
@@ -834,6 +910,8 @@ class CredentialsApi:
         :type key_id: str
         :param rotate_credential_request: (required)
         :type rotate_credential_request: RotateCredentialRequest
+        :param field_validation: How unknown request-body fields are handled: `Warn` (default) accepts the request and reports each one in a `Warning: 299` header and a `warnings` array; `Strict` rejects the request with 400; `Ignore` drops them silently. Any other value is rejected with 400.
+        :type field_validation: str
         :param _request_timeout: timeout setting for this request. If one
                                  number provided, it will be total request
                                  timeout. It can also be a pair (tuple) of
@@ -859,6 +937,7 @@ class CredentialsApi:
         _param = self._rotate_credential_serialize(
             key_id=key_id,
             rotate_credential_request=rotate_credential_request,
+            field_validation=field_validation,
             _request_auth=_request_auth,
             _content_type=_content_type,
             _headers=_headers,
@@ -867,6 +946,15 @@ class CredentialsApi:
 
         _response_types_map: Dict[str, Optional[str]] = {
             '200': "CredentialSecretResponse",
+            '400': "ApiErrorResponse",
+            '401': "ApiErrorResponse",
+            '403': "ApiErrorResponse",
+            '404': "ApiErrorResponse",
+            '413': "str",
+            '415': "str",
+            '422': "str",
+            '429': "RateLimitErrorResponse",
+            '503': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -884,6 +972,7 @@ class CredentialsApi:
         self,
         key_id: Annotated[StrictStr, Field(description="Credential identifier")],
         rotate_credential_request: RotateCredentialRequest,
+        field_validation: Annotated[Optional[StrictStr], Field(description="How unknown request-body fields are handled: `Warn` (default) accepts the request and reports each one in a `Warning: 299` header and a `warnings` array; `Strict` rejects the request with 400; `Ignore` drops them silently. Any other value is rejected with 400.")] = None,
         _request_timeout: Union[
             None,
             Annotated[StrictFloat, Field(gt=0)],
@@ -904,6 +993,8 @@ class CredentialsApi:
         :type key_id: str
         :param rotate_credential_request: (required)
         :type rotate_credential_request: RotateCredentialRequest
+        :param field_validation: How unknown request-body fields are handled: `Warn` (default) accepts the request and reports each one in a `Warning: 299` header and a `warnings` array; `Strict` rejects the request with 400; `Ignore` drops them silently. Any other value is rejected with 400.
+        :type field_validation: str
         :param _request_timeout: timeout setting for this request. If one
                                  number provided, it will be total request
                                  timeout. It can also be a pair (tuple) of
@@ -929,6 +1020,7 @@ class CredentialsApi:
         _param = self._rotate_credential_serialize(
             key_id=key_id,
             rotate_credential_request=rotate_credential_request,
+            field_validation=field_validation,
             _request_auth=_request_auth,
             _content_type=_content_type,
             _headers=_headers,
@@ -937,6 +1029,15 @@ class CredentialsApi:
 
         _response_types_map: Dict[str, Optional[str]] = {
             '200': "CredentialSecretResponse",
+            '400': "ApiErrorResponse",
+            '401': "ApiErrorResponse",
+            '403': "ApiErrorResponse",
+            '404': "ApiErrorResponse",
+            '413': "str",
+            '415': "str",
+            '422': "str",
+            '429': "RateLimitErrorResponse",
+            '503': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -954,6 +1055,7 @@ class CredentialsApi:
         self,
         key_id: Annotated[StrictStr, Field(description="Credential identifier")],
         rotate_credential_request: RotateCredentialRequest,
+        field_validation: Annotated[Optional[StrictStr], Field(description="How unknown request-body fields are handled: `Warn` (default) accepts the request and reports each one in a `Warning: 299` header and a `warnings` array; `Strict` rejects the request with 400; `Ignore` drops them silently. Any other value is rejected with 400.")] = None,
         _request_timeout: Union[
             None,
             Annotated[StrictFloat, Field(gt=0)],
@@ -974,6 +1076,8 @@ class CredentialsApi:
         :type key_id: str
         :param rotate_credential_request: (required)
         :type rotate_credential_request: RotateCredentialRequest
+        :param field_validation: How unknown request-body fields are handled: `Warn` (default) accepts the request and reports each one in a `Warning: 299` header and a `warnings` array; `Strict` rejects the request with 400; `Ignore` drops them silently. Any other value is rejected with 400.
+        :type field_validation: str
         :param _request_timeout: timeout setting for this request. If one
                                  number provided, it will be total request
                                  timeout. It can also be a pair (tuple) of
@@ -999,6 +1103,7 @@ class CredentialsApi:
         _param = self._rotate_credential_serialize(
             key_id=key_id,
             rotate_credential_request=rotate_credential_request,
+            field_validation=field_validation,
             _request_auth=_request_auth,
             _content_type=_content_type,
             _headers=_headers,
@@ -1007,6 +1112,15 @@ class CredentialsApi:
 
         _response_types_map: Dict[str, Optional[str]] = {
             '200': "CredentialSecretResponse",
+            '400': "ApiErrorResponse",
+            '401': "ApiErrorResponse",
+            '403': "ApiErrorResponse",
+            '404': "ApiErrorResponse",
+            '413': "str",
+            '415': "str",
+            '422': "str",
+            '429': "RateLimitErrorResponse",
+            '503': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -1019,6 +1133,7 @@ class CredentialsApi:
         self,
         key_id,
         rotate_credential_request,
+        field_validation,
         _request_auth,
         _content_type,
         _headers,
@@ -1041,6 +1156,10 @@ class CredentialsApi:
         if key_id is not None:
             _path_params['key_id'] = key_id
         # process the query parameters
+        if field_validation is not None:
+            
+            _query_params.append(('fieldValidation', field_validation))
+            
         # process the header parameters
         # process the form parameters
         # process the body parameter
@@ -1052,7 +1171,8 @@ class CredentialsApi:
         if 'Accept' not in _header_params:
             _header_params['Accept'] = self.api_client.select_header_accept(
                 [
-                    'application/json'
+                    'application/json', 
+                    'text/plain'
                 ]
             )
 

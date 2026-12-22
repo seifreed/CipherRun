@@ -16,11 +16,19 @@ A production-ready REST API for CipherRun, a comprehensive TLS/SSL security scan
 
 All endpoints (except `/health`) require authentication via API key.
 
-Pass the API key in the `X-API-Key` header:
+Pass the API key in either the `X-API-Key` header or an HTTP Bearer header:
 
 ```
 X-API-Key: your-api-key-here
+Authorization: Bearer your-api-key-here
 ```
+
+## Request Timeouts
+
+A request that runs longer than the server's `request_timeout_seconds` is
+answered with `503 Service Unavailable`, error code `TIMEOUT`, and a
+`Retry-After` header (RFC 9110 §15.6.4). `408 Request Timeout` is not used:
+RFC 9110 §15.5.9 reserves it for a client that is too slow to send its request.
 
 ## Rate Limiting
 
@@ -187,6 +195,7 @@ Class | Method | HTTP request | Description
  - [PolicyEvaluationResponse](docs/PolicyEvaluationResponse.md)
  - [PolicyRequest](docs/PolicyRequest.md)
  - [PolicyResponse](docs/PolicyResponse.md)
+ - [RateLimitErrorResponse](docs/RateLimitErrorResponse.md)
  - [RequirementResult](docs/RequirementResult.md)
  - [RotateCredentialRequest](docs/RotateCredentialRequest.md)
  - [ScanHistoryItem](docs/ScanHistoryItem.md)
@@ -212,6 +221,11 @@ Authentication schemes defined for the API:
 - **Type**: API key
 - **API key parameter name**: X-API-Key
 - **Location**: HTTP header
+
+<a id="bearer"></a>
+### bearer
+
+- **Type**: Bearer authentication
 
 
 ## Author

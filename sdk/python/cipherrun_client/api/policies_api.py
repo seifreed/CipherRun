@@ -3,7 +3,7 @@
 """
     CipherRun API
 
-     # CipherRun REST API  A production-ready REST API for CipherRun, a comprehensive TLS/SSL security scanner.  ## Features  - **Asynchronous Scans**: Queue scans and poll for status or use WebSockets for real-time updates - **Certificate Inventory**: Track and monitor SSL/TLS certificates - **Compliance Checking**: Verify configurations against industry standards - **Policy Enforcement**: Define and evaluate custom security policies - **Scan History**: Query historical scan data  ## Authentication  All endpoints (except `/health`) require authentication via API key.  Pass the API key in the `X-API-Key` header:  ``` X-API-Key: your-api-key-here ```  ## Rate Limiting  API requests are rate limited to 100 requests per minute per API key.  ## WebSocket Streaming  Request a 60-second, one-use ticket with `POST /api/v1/scan/{id}/stream-ticket`, then connect to the returned `websocket_url`. API credentials are never accepted in query parameters.  The WebSocket sends JSON progress messages:  ```json {   \"msg_type\": \"progress\",   \"scan_id\": \"uuid\",   \"progress\": 45,   \"stage\": \"testing_ciphers\",   \"timestamp\": \"2025-11-09T12:00:00Z\" } ``` 
+     # CipherRun REST API  A production-ready REST API for CipherRun, a comprehensive TLS/SSL security scanner.  ## Features  - **Asynchronous Scans**: Queue scans and poll for status or use WebSockets for real-time updates - **Certificate Inventory**: Track and monitor SSL/TLS certificates - **Compliance Checking**: Verify configurations against industry standards - **Policy Enforcement**: Define and evaluate custom security policies - **Scan History**: Query historical scan data  ## Authentication  All endpoints (except `/health`) require authentication via API key.  Pass the API key in either the `X-API-Key` header or an HTTP Bearer header:  ``` X-API-Key: your-api-key-here Authorization: Bearer your-api-key-here ```  ## Request Timeouts  A request that runs longer than the server's `request_timeout_seconds` is answered with `503 Service Unavailable`, error code `TIMEOUT`, and a `Retry-After` header (RFC 9110 §15.6.4). `408 Request Timeout` is not used: RFC 9110 §15.5.9 reserves it for a client that is too slow to send its request.  ## Rate Limiting  API requests are rate limited to 100 requests per minute per API key.  ## WebSocket Streaming  Request a 60-second, one-use ticket with `POST /api/v1/scan/{id}/stream-ticket`, then connect to the returned `websocket_url`. API credentials are never accepted in query parameters.  The WebSocket sends JSON progress messages:  ```json {   \"msg_type\": \"progress\",   \"scan_id\": \"uuid\",   \"progress\": 45,   \"stage\": \"testing_ciphers\",   \"timestamp\": \"2025-11-09T12:00:00Z\" } ``` 
 
     The version of the OpenAPI document: 1.0.0
     Contact: security@cipherrun.io
@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 from typing_extensions import Annotated
 
 from pydantic import Field, StrictStr
+from typing import Optional
 from typing_extensions import Annotated
 from cipherrun_client.models.policy_evaluation_request import PolicyEvaluationRequest
 from cipherrun_client.models.policy_evaluation_response import PolicyEvaluationResponse
@@ -46,6 +47,8 @@ class PoliciesApi:
     def create_policy(
         self,
         policy_request: PolicyRequest,
+        field_validation: Annotated[Optional[StrictStr], Field(description="How unknown request-body fields are handled: `Warn` (default) accepts the request and reports each one in a `Warning: 299` header and a `warnings` array; `Strict` rejects the request with 400; `Ignore` drops them silently. Any other value is rejected with 400.")] = None,
+        tenant: Annotated[Optional[StrictStr], Field(description="Tenant whose policy namespace to use. Policy IDs are unique per tenant; without this parameter the caller's own tenant is used. Only administrators may name another tenant (others get 403); an empty value selects the namespace of principals without a tenant.")] = None,
         _request_timeout: Union[
             None,
             Annotated[StrictFloat, Field(gt=0)],
@@ -65,6 +68,10 @@ class PoliciesApi:
 
         :param policy_request: (required)
         :type policy_request: PolicyRequest
+        :param field_validation: How unknown request-body fields are handled: `Warn` (default) accepts the request and reports each one in a `Warning: 299` header and a `warnings` array; `Strict` rejects the request with 400; `Ignore` drops them silently. Any other value is rejected with 400.
+        :type field_validation: str
+        :param tenant: Tenant whose policy namespace to use. Policy IDs are unique per tenant; without this parameter the caller's own tenant is used. Only administrators may name another tenant (others get 403); an empty value selects the namespace of principals without a tenant.
+        :type tenant: str
         :param _request_timeout: timeout setting for this request. If one
                                  number provided, it will be total request
                                  timeout. It can also be a pair (tuple) of
@@ -89,6 +96,8 @@ class PoliciesApi:
 
         _param = self._create_policy_serialize(
             policy_request=policy_request,
+            field_validation=field_validation,
+            tenant=tenant,
             _request_auth=_request_auth,
             _content_type=_content_type,
             _headers=_headers,
@@ -96,8 +105,17 @@ class PoliciesApi:
         )
 
         _response_types_map: Dict[str, Optional[str]] = {
+            '200': "PolicyResponse",
             '201': "PolicyResponse",
             '400': "ApiErrorResponse",
+            '401': "ApiErrorResponse",
+            '403': "ApiErrorResponse",
+            '404': "ApiErrorResponse",
+            '413': "str",
+            '415': "str",
+            '422': "str",
+            '429': "RateLimitErrorResponse",
+            '503': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -114,6 +132,8 @@ class PoliciesApi:
     def create_policy_with_http_info(
         self,
         policy_request: PolicyRequest,
+        field_validation: Annotated[Optional[StrictStr], Field(description="How unknown request-body fields are handled: `Warn` (default) accepts the request and reports each one in a `Warning: 299` header and a `warnings` array; `Strict` rejects the request with 400; `Ignore` drops them silently. Any other value is rejected with 400.")] = None,
+        tenant: Annotated[Optional[StrictStr], Field(description="Tenant whose policy namespace to use. Policy IDs are unique per tenant; without this parameter the caller's own tenant is used. Only administrators may name another tenant (others get 403); an empty value selects the namespace of principals without a tenant.")] = None,
         _request_timeout: Union[
             None,
             Annotated[StrictFloat, Field(gt=0)],
@@ -133,6 +153,10 @@ class PoliciesApi:
 
         :param policy_request: (required)
         :type policy_request: PolicyRequest
+        :param field_validation: How unknown request-body fields are handled: `Warn` (default) accepts the request and reports each one in a `Warning: 299` header and a `warnings` array; `Strict` rejects the request with 400; `Ignore` drops them silently. Any other value is rejected with 400.
+        :type field_validation: str
+        :param tenant: Tenant whose policy namespace to use. Policy IDs are unique per tenant; without this parameter the caller's own tenant is used. Only administrators may name another tenant (others get 403); an empty value selects the namespace of principals without a tenant.
+        :type tenant: str
         :param _request_timeout: timeout setting for this request. If one
                                  number provided, it will be total request
                                  timeout. It can also be a pair (tuple) of
@@ -157,6 +181,8 @@ class PoliciesApi:
 
         _param = self._create_policy_serialize(
             policy_request=policy_request,
+            field_validation=field_validation,
+            tenant=tenant,
             _request_auth=_request_auth,
             _content_type=_content_type,
             _headers=_headers,
@@ -164,8 +190,17 @@ class PoliciesApi:
         )
 
         _response_types_map: Dict[str, Optional[str]] = {
+            '200': "PolicyResponse",
             '201': "PolicyResponse",
             '400': "ApiErrorResponse",
+            '401': "ApiErrorResponse",
+            '403': "ApiErrorResponse",
+            '404': "ApiErrorResponse",
+            '413': "str",
+            '415': "str",
+            '422': "str",
+            '429': "RateLimitErrorResponse",
+            '503': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -182,6 +217,8 @@ class PoliciesApi:
     def create_policy_without_preload_content(
         self,
         policy_request: PolicyRequest,
+        field_validation: Annotated[Optional[StrictStr], Field(description="How unknown request-body fields are handled: `Warn` (default) accepts the request and reports each one in a `Warning: 299` header and a `warnings` array; `Strict` rejects the request with 400; `Ignore` drops them silently. Any other value is rejected with 400.")] = None,
+        tenant: Annotated[Optional[StrictStr], Field(description="Tenant whose policy namespace to use. Policy IDs are unique per tenant; without this parameter the caller's own tenant is used. Only administrators may name another tenant (others get 403); an empty value selects the namespace of principals without a tenant.")] = None,
         _request_timeout: Union[
             None,
             Annotated[StrictFloat, Field(gt=0)],
@@ -201,6 +238,10 @@ class PoliciesApi:
 
         :param policy_request: (required)
         :type policy_request: PolicyRequest
+        :param field_validation: How unknown request-body fields are handled: `Warn` (default) accepts the request and reports each one in a `Warning: 299` header and a `warnings` array; `Strict` rejects the request with 400; `Ignore` drops them silently. Any other value is rejected with 400.
+        :type field_validation: str
+        :param tenant: Tenant whose policy namespace to use. Policy IDs are unique per tenant; without this parameter the caller's own tenant is used. Only administrators may name another tenant (others get 403); an empty value selects the namespace of principals without a tenant.
+        :type tenant: str
         :param _request_timeout: timeout setting for this request. If one
                                  number provided, it will be total request
                                  timeout. It can also be a pair (tuple) of
@@ -225,6 +266,8 @@ class PoliciesApi:
 
         _param = self._create_policy_serialize(
             policy_request=policy_request,
+            field_validation=field_validation,
+            tenant=tenant,
             _request_auth=_request_auth,
             _content_type=_content_type,
             _headers=_headers,
@@ -232,8 +275,17 @@ class PoliciesApi:
         )
 
         _response_types_map: Dict[str, Optional[str]] = {
+            '200': "PolicyResponse",
             '201': "PolicyResponse",
             '400': "ApiErrorResponse",
+            '401': "ApiErrorResponse",
+            '403': "ApiErrorResponse",
+            '404': "ApiErrorResponse",
+            '413': "str",
+            '415': "str",
+            '422': "str",
+            '429': "RateLimitErrorResponse",
+            '503': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -245,6 +297,8 @@ class PoliciesApi:
     def _create_policy_serialize(
         self,
         policy_request,
+        field_validation,
+        tenant,
         _request_auth,
         _content_type,
         _headers,
@@ -265,6 +319,14 @@ class PoliciesApi:
 
         # process the path parameters
         # process the query parameters
+        if field_validation is not None:
+            
+            _query_params.append(('fieldValidation', field_validation))
+            
+        if tenant is not None:
+            
+            _query_params.append(('tenant', tenant))
+            
         # process the header parameters
         # process the form parameters
         # process the body parameter
@@ -276,7 +338,8 @@ class PoliciesApi:
         if 'Accept' not in _header_params:
             _header_params['Accept'] = self.api_client.select_header_accept(
                 [
-                    'application/json'
+                    'application/json', 
+                    'text/plain'
                 ]
             )
 
@@ -322,6 +385,8 @@ class PoliciesApi:
         self,
         id: Annotated[StrictStr, Field(description="Policy ID")],
         policy_evaluation_request: PolicyEvaluationRequest,
+        field_validation: Annotated[Optional[StrictStr], Field(description="How unknown request-body fields are handled: `Warn` (default) accepts the request and reports each one in a `Warning: 299` header and a `warnings` array; `Strict` rejects the request with 400; `Ignore` drops them silently. Any other value is rejected with 400.")] = None,
+        tenant: Annotated[Optional[StrictStr], Field(description="Tenant whose policy namespace to use. Policy IDs are unique per tenant; without this parameter the caller's own tenant is used. Only administrators may name another tenant (others get 403); an empty value selects the namespace of principals without a tenant.")] = None,
         _request_timeout: Union[
             None,
             Annotated[StrictFloat, Field(gt=0)],
@@ -343,6 +408,10 @@ class PoliciesApi:
         :type id: str
         :param policy_evaluation_request: (required)
         :type policy_evaluation_request: PolicyEvaluationRequest
+        :param field_validation: How unknown request-body fields are handled: `Warn` (default) accepts the request and reports each one in a `Warning: 299` header and a `warnings` array; `Strict` rejects the request with 400; `Ignore` drops them silently. Any other value is rejected with 400.
+        :type field_validation: str
+        :param tenant: Tenant whose policy namespace to use. Policy IDs are unique per tenant; without this parameter the caller's own tenant is used. Only administrators may name another tenant (others get 403); an empty value selects the namespace of principals without a tenant.
+        :type tenant: str
         :param _request_timeout: timeout setting for this request. If one
                                  number provided, it will be total request
                                  timeout. It can also be a pair (tuple) of
@@ -368,6 +437,8 @@ class PoliciesApi:
         _param = self._evaluate_policy_serialize(
             id=id,
             policy_evaluation_request=policy_evaluation_request,
+            field_validation=field_validation,
+            tenant=tenant,
             _request_auth=_request_auth,
             _content_type=_content_type,
             _headers=_headers,
@@ -377,7 +448,14 @@ class PoliciesApi:
         _response_types_map: Dict[str, Optional[str]] = {
             '200': "PolicyEvaluationResponse",
             '400': "ApiErrorResponse",
+            '401': "ApiErrorResponse",
+            '403': "ApiErrorResponse",
             '404': "ApiErrorResponse",
+            '413': "str",
+            '415': "str",
+            '422': "str",
+            '429': "RateLimitErrorResponse",
+            '503': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -395,6 +473,8 @@ class PoliciesApi:
         self,
         id: Annotated[StrictStr, Field(description="Policy ID")],
         policy_evaluation_request: PolicyEvaluationRequest,
+        field_validation: Annotated[Optional[StrictStr], Field(description="How unknown request-body fields are handled: `Warn` (default) accepts the request and reports each one in a `Warning: 299` header and a `warnings` array; `Strict` rejects the request with 400; `Ignore` drops them silently. Any other value is rejected with 400.")] = None,
+        tenant: Annotated[Optional[StrictStr], Field(description="Tenant whose policy namespace to use. Policy IDs are unique per tenant; without this parameter the caller's own tenant is used. Only administrators may name another tenant (others get 403); an empty value selects the namespace of principals without a tenant.")] = None,
         _request_timeout: Union[
             None,
             Annotated[StrictFloat, Field(gt=0)],
@@ -416,6 +496,10 @@ class PoliciesApi:
         :type id: str
         :param policy_evaluation_request: (required)
         :type policy_evaluation_request: PolicyEvaluationRequest
+        :param field_validation: How unknown request-body fields are handled: `Warn` (default) accepts the request and reports each one in a `Warning: 299` header and a `warnings` array; `Strict` rejects the request with 400; `Ignore` drops them silently. Any other value is rejected with 400.
+        :type field_validation: str
+        :param tenant: Tenant whose policy namespace to use. Policy IDs are unique per tenant; without this parameter the caller's own tenant is used. Only administrators may name another tenant (others get 403); an empty value selects the namespace of principals without a tenant.
+        :type tenant: str
         :param _request_timeout: timeout setting for this request. If one
                                  number provided, it will be total request
                                  timeout. It can also be a pair (tuple) of
@@ -441,6 +525,8 @@ class PoliciesApi:
         _param = self._evaluate_policy_serialize(
             id=id,
             policy_evaluation_request=policy_evaluation_request,
+            field_validation=field_validation,
+            tenant=tenant,
             _request_auth=_request_auth,
             _content_type=_content_type,
             _headers=_headers,
@@ -450,7 +536,14 @@ class PoliciesApi:
         _response_types_map: Dict[str, Optional[str]] = {
             '200': "PolicyEvaluationResponse",
             '400': "ApiErrorResponse",
+            '401': "ApiErrorResponse",
+            '403': "ApiErrorResponse",
             '404': "ApiErrorResponse",
+            '413': "str",
+            '415': "str",
+            '422': "str",
+            '429': "RateLimitErrorResponse",
+            '503': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -468,6 +561,8 @@ class PoliciesApi:
         self,
         id: Annotated[StrictStr, Field(description="Policy ID")],
         policy_evaluation_request: PolicyEvaluationRequest,
+        field_validation: Annotated[Optional[StrictStr], Field(description="How unknown request-body fields are handled: `Warn` (default) accepts the request and reports each one in a `Warning: 299` header and a `warnings` array; `Strict` rejects the request with 400; `Ignore` drops them silently. Any other value is rejected with 400.")] = None,
+        tenant: Annotated[Optional[StrictStr], Field(description="Tenant whose policy namespace to use. Policy IDs are unique per tenant; without this parameter the caller's own tenant is used. Only administrators may name another tenant (others get 403); an empty value selects the namespace of principals without a tenant.")] = None,
         _request_timeout: Union[
             None,
             Annotated[StrictFloat, Field(gt=0)],
@@ -489,6 +584,10 @@ class PoliciesApi:
         :type id: str
         :param policy_evaluation_request: (required)
         :type policy_evaluation_request: PolicyEvaluationRequest
+        :param field_validation: How unknown request-body fields are handled: `Warn` (default) accepts the request and reports each one in a `Warning: 299` header and a `warnings` array; `Strict` rejects the request with 400; `Ignore` drops them silently. Any other value is rejected with 400.
+        :type field_validation: str
+        :param tenant: Tenant whose policy namespace to use. Policy IDs are unique per tenant; without this parameter the caller's own tenant is used. Only administrators may name another tenant (others get 403); an empty value selects the namespace of principals without a tenant.
+        :type tenant: str
         :param _request_timeout: timeout setting for this request. If one
                                  number provided, it will be total request
                                  timeout. It can also be a pair (tuple) of
@@ -514,6 +613,8 @@ class PoliciesApi:
         _param = self._evaluate_policy_serialize(
             id=id,
             policy_evaluation_request=policy_evaluation_request,
+            field_validation=field_validation,
+            tenant=tenant,
             _request_auth=_request_auth,
             _content_type=_content_type,
             _headers=_headers,
@@ -523,7 +624,14 @@ class PoliciesApi:
         _response_types_map: Dict[str, Optional[str]] = {
             '200': "PolicyEvaluationResponse",
             '400': "ApiErrorResponse",
+            '401': "ApiErrorResponse",
+            '403': "ApiErrorResponse",
             '404': "ApiErrorResponse",
+            '413': "str",
+            '415': "str",
+            '422': "str",
+            '429': "RateLimitErrorResponse",
+            '503': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -536,6 +644,8 @@ class PoliciesApi:
         self,
         id,
         policy_evaluation_request,
+        field_validation,
+        tenant,
         _request_auth,
         _content_type,
         _headers,
@@ -558,6 +668,14 @@ class PoliciesApi:
         if id is not None:
             _path_params['id'] = id
         # process the query parameters
+        if field_validation is not None:
+            
+            _query_params.append(('fieldValidation', field_validation))
+            
+        if tenant is not None:
+            
+            _query_params.append(('tenant', tenant))
+            
         # process the header parameters
         # process the form parameters
         # process the body parameter
@@ -569,7 +687,8 @@ class PoliciesApi:
         if 'Accept' not in _header_params:
             _header_params['Accept'] = self.api_client.select_header_accept(
                 [
-                    'application/json'
+                    'application/json', 
+                    'text/plain'
                 ]
             )
 
@@ -614,6 +733,7 @@ class PoliciesApi:
     def get_policy(
         self,
         id: Annotated[StrictStr, Field(description="Policy ID")],
+        tenant: Annotated[Optional[StrictStr], Field(description="Tenant whose policy namespace to use. Policy IDs are unique per tenant; without this parameter the caller's own tenant is used. Only administrators may name another tenant (others get 403); an empty value selects the namespace of principals without a tenant.")] = None,
         _request_timeout: Union[
             None,
             Annotated[StrictFloat, Field(gt=0)],
@@ -633,6 +753,8 @@ class PoliciesApi:
 
         :param id: Policy ID (required)
         :type id: str
+        :param tenant: Tenant whose policy namespace to use. Policy IDs are unique per tenant; without this parameter the caller's own tenant is used. Only administrators may name another tenant (others get 403); an empty value selects the namespace of principals without a tenant.
+        :type tenant: str
         :param _request_timeout: timeout setting for this request. If one
                                  number provided, it will be total request
                                  timeout. It can also be a pair (tuple) of
@@ -657,6 +779,7 @@ class PoliciesApi:
 
         _param = self._get_policy_serialize(
             id=id,
+            tenant=tenant,
             _request_auth=_request_auth,
             _content_type=_content_type,
             _headers=_headers,
@@ -665,7 +788,11 @@ class PoliciesApi:
 
         _response_types_map: Dict[str, Optional[str]] = {
             '200': "PolicyResponse",
+            '401': "ApiErrorResponse",
+            '403': "ApiErrorResponse",
             '404': "ApiErrorResponse",
+            '429': "RateLimitErrorResponse",
+            '503': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -682,6 +809,7 @@ class PoliciesApi:
     def get_policy_with_http_info(
         self,
         id: Annotated[StrictStr, Field(description="Policy ID")],
+        tenant: Annotated[Optional[StrictStr], Field(description="Tenant whose policy namespace to use. Policy IDs are unique per tenant; without this parameter the caller's own tenant is used. Only administrators may name another tenant (others get 403); an empty value selects the namespace of principals without a tenant.")] = None,
         _request_timeout: Union[
             None,
             Annotated[StrictFloat, Field(gt=0)],
@@ -701,6 +829,8 @@ class PoliciesApi:
 
         :param id: Policy ID (required)
         :type id: str
+        :param tenant: Tenant whose policy namespace to use. Policy IDs are unique per tenant; without this parameter the caller's own tenant is used. Only administrators may name another tenant (others get 403); an empty value selects the namespace of principals without a tenant.
+        :type tenant: str
         :param _request_timeout: timeout setting for this request. If one
                                  number provided, it will be total request
                                  timeout. It can also be a pair (tuple) of
@@ -725,6 +855,7 @@ class PoliciesApi:
 
         _param = self._get_policy_serialize(
             id=id,
+            tenant=tenant,
             _request_auth=_request_auth,
             _content_type=_content_type,
             _headers=_headers,
@@ -733,7 +864,11 @@ class PoliciesApi:
 
         _response_types_map: Dict[str, Optional[str]] = {
             '200': "PolicyResponse",
+            '401': "ApiErrorResponse",
+            '403': "ApiErrorResponse",
             '404': "ApiErrorResponse",
+            '429': "RateLimitErrorResponse",
+            '503': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -750,6 +885,7 @@ class PoliciesApi:
     def get_policy_without_preload_content(
         self,
         id: Annotated[StrictStr, Field(description="Policy ID")],
+        tenant: Annotated[Optional[StrictStr], Field(description="Tenant whose policy namespace to use. Policy IDs are unique per tenant; without this parameter the caller's own tenant is used. Only administrators may name another tenant (others get 403); an empty value selects the namespace of principals without a tenant.")] = None,
         _request_timeout: Union[
             None,
             Annotated[StrictFloat, Field(gt=0)],
@@ -769,6 +905,8 @@ class PoliciesApi:
 
         :param id: Policy ID (required)
         :type id: str
+        :param tenant: Tenant whose policy namespace to use. Policy IDs are unique per tenant; without this parameter the caller's own tenant is used. Only administrators may name another tenant (others get 403); an empty value selects the namespace of principals without a tenant.
+        :type tenant: str
         :param _request_timeout: timeout setting for this request. If one
                                  number provided, it will be total request
                                  timeout. It can also be a pair (tuple) of
@@ -793,6 +931,7 @@ class PoliciesApi:
 
         _param = self._get_policy_serialize(
             id=id,
+            tenant=tenant,
             _request_auth=_request_auth,
             _content_type=_content_type,
             _headers=_headers,
@@ -801,7 +940,11 @@ class PoliciesApi:
 
         _response_types_map: Dict[str, Optional[str]] = {
             '200': "PolicyResponse",
+            '401': "ApiErrorResponse",
+            '403': "ApiErrorResponse",
             '404': "ApiErrorResponse",
+            '429': "RateLimitErrorResponse",
+            '503': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -813,6 +956,7 @@ class PoliciesApi:
     def _get_policy_serialize(
         self,
         id,
+        tenant,
         _request_auth,
         _content_type,
         _headers,
@@ -835,6 +979,10 @@ class PoliciesApi:
         if id is not None:
             _path_params['id'] = id
         # process the query parameters
+        if tenant is not None:
+            
+            _query_params.append(('tenant', tenant))
+            
         # process the header parameters
         # process the form parameters
         # process the body parameter

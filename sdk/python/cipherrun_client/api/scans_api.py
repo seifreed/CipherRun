@@ -3,7 +3,7 @@
 """
     CipherRun API
 
-     # CipherRun REST API  A production-ready REST API for CipherRun, a comprehensive TLS/SSL security scanner.  ## Features  - **Asynchronous Scans**: Queue scans and poll for status or use WebSockets for real-time updates - **Certificate Inventory**: Track and monitor SSL/TLS certificates - **Compliance Checking**: Verify configurations against industry standards - **Policy Enforcement**: Define and evaluate custom security policies - **Scan History**: Query historical scan data  ## Authentication  All endpoints (except `/health`) require authentication via API key.  Pass the API key in the `X-API-Key` header:  ``` X-API-Key: your-api-key-here ```  ## Rate Limiting  API requests are rate limited to 100 requests per minute per API key.  ## WebSocket Streaming  Request a 60-second, one-use ticket with `POST /api/v1/scan/{id}/stream-ticket`, then connect to the returned `websocket_url`. API credentials are never accepted in query parameters.  The WebSocket sends JSON progress messages:  ```json {   \"msg_type\": \"progress\",   \"scan_id\": \"uuid\",   \"progress\": 45,   \"stage\": \"testing_ciphers\",   \"timestamp\": \"2025-11-09T12:00:00Z\" } ``` 
+     # CipherRun REST API  A production-ready REST API for CipherRun, a comprehensive TLS/SSL security scanner.  ## Features  - **Asynchronous Scans**: Queue scans and poll for status or use WebSockets for real-time updates - **Certificate Inventory**: Track and monitor SSL/TLS certificates - **Compliance Checking**: Verify configurations against industry standards - **Policy Enforcement**: Define and evaluate custom security policies - **Scan History**: Query historical scan data  ## Authentication  All endpoints (except `/health`) require authentication via API key.  Pass the API key in either the `X-API-Key` header or an HTTP Bearer header:  ``` X-API-Key: your-api-key-here Authorization: Bearer your-api-key-here ```  ## Request Timeouts  A request that runs longer than the server's `request_timeout_seconds` is answered with `503 Service Unavailable`, error code `TIMEOUT`, and a `Retry-After` header (RFC 9110 §15.6.4). `408 Request Timeout` is not used: RFC 9110 §15.5.9 reserves it for a client that is too slow to send its request.  ## Rate Limiting  API requests are rate limited to 100 requests per minute per API key.  ## WebSocket Streaming  Request a 60-second, one-use ticket with `POST /api/v1/scan/{id}/stream-ticket`, then connect to the returned `websocket_url`. API credentials are never accepted in query parameters.  The WebSocket sends JSON progress messages:  ```json {   \"msg_type\": \"progress\",   \"scan_id\": \"uuid\",   \"progress\": 45,   \"stage\": \"testing_ciphers\",   \"timestamp\": \"2025-11-09T12:00:00Z\" } ``` 
 
     The version of the OpenAPI document: 1.0.0
     Contact: security@cipherrun.io
@@ -18,7 +18,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 from typing_extensions import Annotated
 
 from pydantic import Field, StrictStr
-from typing import Any
+from typing import Any, Optional
 from typing_extensions import Annotated
 from cipherrun_client.models.scan_request import ScanRequest
 from cipherrun_client.models.scan_response import ScanResponse
@@ -99,7 +99,11 @@ class ScansApi:
         _response_types_map: Dict[str, Optional[str]] = {
             '200': None,
             '400': "ApiErrorResponse",
+            '401': "ApiErrorResponse",
+            '403': "ApiErrorResponse",
             '404': "ApiErrorResponse",
+            '429': "RateLimitErrorResponse",
+            '503': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -168,7 +172,11 @@ class ScansApi:
         _response_types_map: Dict[str, Optional[str]] = {
             '200': None,
             '400': "ApiErrorResponse",
+            '401': "ApiErrorResponse",
+            '403': "ApiErrorResponse",
             '404': "ApiErrorResponse",
+            '429': "RateLimitErrorResponse",
+            '503': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -237,7 +245,11 @@ class ScansApi:
         _response_types_map: Dict[str, Optional[str]] = {
             '200': None,
             '400': "ApiErrorResponse",
+            '401': "ApiErrorResponse",
+            '403': "ApiErrorResponse",
             '404': "ApiErrorResponse",
+            '429': "RateLimitErrorResponse",
+            '503': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -312,6 +324,8 @@ class ScansApi:
     def create_scan(
         self,
         scan_request: ScanRequest,
+        field_validation: Annotated[Optional[StrictStr], Field(description="How unknown request-body fields are handled: `Warn` (default) accepts the request and reports each one in a `Warning: 299` header and a `warnings` array; `Strict` rejects the request with 400; `Ignore` drops them silently. Any other value is rejected with 400.")] = None,
+        idempotency_key: Annotated[Optional[StrictStr], Field(description="1 to 128 visible ASCII characters. Repeating a request with the same key returns the scan it created instead of queueing another")] = None,
         _request_timeout: Union[
             None,
             Annotated[StrictFloat, Field(gt=0)],
@@ -331,6 +345,10 @@ class ScansApi:
 
         :param scan_request: (required)
         :type scan_request: ScanRequest
+        :param field_validation: How unknown request-body fields are handled: `Warn` (default) accepts the request and reports each one in a `Warning: 299` header and a `warnings` array; `Strict` rejects the request with 400; `Ignore` drops them silently. Any other value is rejected with 400.
+        :type field_validation: str
+        :param idempotency_key: 1 to 128 visible ASCII characters. Repeating a request with the same key returns the scan it created instead of queueing another
+        :type idempotency_key: str
         :param _request_timeout: timeout setting for this request. If one
                                  number provided, it will be total request
                                  timeout. It can also be a pair (tuple) of
@@ -355,6 +373,8 @@ class ScansApi:
 
         _param = self._create_scan_serialize(
             scan_request=scan_request,
+            field_validation=field_validation,
+            idempotency_key=idempotency_key,
             _request_auth=_request_auth,
             _content_type=_content_type,
             _headers=_headers,
@@ -364,6 +384,13 @@ class ScansApi:
         _response_types_map: Dict[str, Optional[str]] = {
             '201': "ScanResponse",
             '400': "ApiErrorResponse",
+            '401': "ApiErrorResponse",
+            '403': "ApiErrorResponse",
+            '409': "ApiErrorResponse",
+            '413': "str",
+            '415': "str",
+            '422': "str",
+            '429': "RateLimitErrorResponse",
             '503': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(
@@ -381,6 +408,8 @@ class ScansApi:
     def create_scan_with_http_info(
         self,
         scan_request: ScanRequest,
+        field_validation: Annotated[Optional[StrictStr], Field(description="How unknown request-body fields are handled: `Warn` (default) accepts the request and reports each one in a `Warning: 299` header and a `warnings` array; `Strict` rejects the request with 400; `Ignore` drops them silently. Any other value is rejected with 400.")] = None,
+        idempotency_key: Annotated[Optional[StrictStr], Field(description="1 to 128 visible ASCII characters. Repeating a request with the same key returns the scan it created instead of queueing another")] = None,
         _request_timeout: Union[
             None,
             Annotated[StrictFloat, Field(gt=0)],
@@ -400,6 +429,10 @@ class ScansApi:
 
         :param scan_request: (required)
         :type scan_request: ScanRequest
+        :param field_validation: How unknown request-body fields are handled: `Warn` (default) accepts the request and reports each one in a `Warning: 299` header and a `warnings` array; `Strict` rejects the request with 400; `Ignore` drops them silently. Any other value is rejected with 400.
+        :type field_validation: str
+        :param idempotency_key: 1 to 128 visible ASCII characters. Repeating a request with the same key returns the scan it created instead of queueing another
+        :type idempotency_key: str
         :param _request_timeout: timeout setting for this request. If one
                                  number provided, it will be total request
                                  timeout. It can also be a pair (tuple) of
@@ -424,6 +457,8 @@ class ScansApi:
 
         _param = self._create_scan_serialize(
             scan_request=scan_request,
+            field_validation=field_validation,
+            idempotency_key=idempotency_key,
             _request_auth=_request_auth,
             _content_type=_content_type,
             _headers=_headers,
@@ -433,6 +468,13 @@ class ScansApi:
         _response_types_map: Dict[str, Optional[str]] = {
             '201': "ScanResponse",
             '400': "ApiErrorResponse",
+            '401': "ApiErrorResponse",
+            '403': "ApiErrorResponse",
+            '409': "ApiErrorResponse",
+            '413': "str",
+            '415': "str",
+            '422': "str",
+            '429': "RateLimitErrorResponse",
             '503': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(
@@ -450,6 +492,8 @@ class ScansApi:
     def create_scan_without_preload_content(
         self,
         scan_request: ScanRequest,
+        field_validation: Annotated[Optional[StrictStr], Field(description="How unknown request-body fields are handled: `Warn` (default) accepts the request and reports each one in a `Warning: 299` header and a `warnings` array; `Strict` rejects the request with 400; `Ignore` drops them silently. Any other value is rejected with 400.")] = None,
+        idempotency_key: Annotated[Optional[StrictStr], Field(description="1 to 128 visible ASCII characters. Repeating a request with the same key returns the scan it created instead of queueing another")] = None,
         _request_timeout: Union[
             None,
             Annotated[StrictFloat, Field(gt=0)],
@@ -469,6 +513,10 @@ class ScansApi:
 
         :param scan_request: (required)
         :type scan_request: ScanRequest
+        :param field_validation: How unknown request-body fields are handled: `Warn` (default) accepts the request and reports each one in a `Warning: 299` header and a `warnings` array; `Strict` rejects the request with 400; `Ignore` drops them silently. Any other value is rejected with 400.
+        :type field_validation: str
+        :param idempotency_key: 1 to 128 visible ASCII characters. Repeating a request with the same key returns the scan it created instead of queueing another
+        :type idempotency_key: str
         :param _request_timeout: timeout setting for this request. If one
                                  number provided, it will be total request
                                  timeout. It can also be a pair (tuple) of
@@ -493,6 +541,8 @@ class ScansApi:
 
         _param = self._create_scan_serialize(
             scan_request=scan_request,
+            field_validation=field_validation,
+            idempotency_key=idempotency_key,
             _request_auth=_request_auth,
             _content_type=_content_type,
             _headers=_headers,
@@ -502,6 +552,13 @@ class ScansApi:
         _response_types_map: Dict[str, Optional[str]] = {
             '201': "ScanResponse",
             '400': "ApiErrorResponse",
+            '401': "ApiErrorResponse",
+            '403': "ApiErrorResponse",
+            '409': "ApiErrorResponse",
+            '413': "str",
+            '415': "str",
+            '422': "str",
+            '429': "RateLimitErrorResponse",
             '503': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(
@@ -514,6 +571,8 @@ class ScansApi:
     def _create_scan_serialize(
         self,
         scan_request,
+        field_validation,
+        idempotency_key,
         _request_auth,
         _content_type,
         _headers,
@@ -534,7 +593,13 @@ class ScansApi:
 
         # process the path parameters
         # process the query parameters
+        if field_validation is not None:
+            
+            _query_params.append(('fieldValidation', field_validation))
+            
         # process the header parameters
+        if idempotency_key is not None:
+            _header_params['Idempotency-Key'] = idempotency_key
         # process the form parameters
         # process the body parameter
         if scan_request is not None:
@@ -545,7 +610,8 @@ class ScansApi:
         if 'Accept' not in _header_params:
             _header_params['Accept'] = self.api_client.select_header_accept(
                 [
-                    'application/json'
+                    'application/json', 
+                    'text/plain'
                 ]
             )
 
@@ -640,7 +706,10 @@ class ScansApi:
 
         _response_types_map: Dict[str, Optional[str]] = {
             '200': "StreamTicketResponse",
+            '401': "ApiErrorResponse",
             '404': "ApiErrorResponse",
+            '429': "RateLimitErrorResponse",
+            '503': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -707,7 +776,10 @@ class ScansApi:
 
         _response_types_map: Dict[str, Optional[str]] = {
             '200': "StreamTicketResponse",
+            '401': "ApiErrorResponse",
             '404': "ApiErrorResponse",
+            '429': "RateLimitErrorResponse",
+            '503': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -774,7 +846,10 @@ class ScansApi:
 
         _response_types_map: Dict[str, Optional[str]] = {
             '200': "StreamTicketResponse",
+            '401': "ApiErrorResponse",
             '404': "ApiErrorResponse",
+            '429': "RateLimitErrorResponse",
+            '503': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -901,7 +976,10 @@ class ScansApi:
         _response_types_map: Dict[str, Optional[str]] = {
             '200': "object",
             '400': "ApiErrorResponse",
+            '401': "ApiErrorResponse",
             '404': "ApiErrorResponse",
+            '429': "RateLimitErrorResponse",
+            '503': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -970,7 +1048,10 @@ class ScansApi:
         _response_types_map: Dict[str, Optional[str]] = {
             '200': "object",
             '400': "ApiErrorResponse",
+            '401': "ApiErrorResponse",
             '404': "ApiErrorResponse",
+            '429': "RateLimitErrorResponse",
+            '503': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -1039,7 +1120,10 @@ class ScansApi:
         _response_types_map: Dict[str, Optional[str]] = {
             '200': "object",
             '400': "ApiErrorResponse",
+            '401': "ApiErrorResponse",
             '404': "ApiErrorResponse",
+            '429': "RateLimitErrorResponse",
+            '503': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -1165,7 +1249,10 @@ class ScansApi:
 
         _response_types_map: Dict[str, Optional[str]] = {
             '200': "ScanStatusResponse",
+            '401': "ApiErrorResponse",
             '404': "ApiErrorResponse",
+            '429': "RateLimitErrorResponse",
+            '503': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -1233,7 +1320,10 @@ class ScansApi:
 
         _response_types_map: Dict[str, Optional[str]] = {
             '200': "ScanStatusResponse",
+            '401': "ApiErrorResponse",
             '404': "ApiErrorResponse",
+            '429': "RateLimitErrorResponse",
+            '503': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -1301,7 +1391,10 @@ class ScansApi:
 
         _response_types_map: Dict[str, Optional[str]] = {
             '200': "ScanStatusResponse",
+            '401': "ApiErrorResponse",
             '404': "ApiErrorResponse",
+            '429': "RateLimitErrorResponse",
+            '503': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -1427,8 +1520,12 @@ class ScansApi:
 
         _response_types_map: Dict[str, Optional[str]] = {
             '101': None,
+            '400': None,
+            '401': "ApiErrorResponse",
             '404': None,
+            '429': "RateLimitErrorResponse",
             '500': "ApiErrorResponse",
+            '503': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -1496,8 +1593,12 @@ class ScansApi:
 
         _response_types_map: Dict[str, Optional[str]] = {
             '101': None,
+            '400': None,
+            '401': "ApiErrorResponse",
             '404': None,
+            '429': "RateLimitErrorResponse",
             '500': "ApiErrorResponse",
+            '503': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -1565,8 +1666,12 @@ class ScansApi:
 
         _response_types_map: Dict[str, Optional[str]] = {
             '101': None,
+            '400': None,
+            '401': "ApiErrorResponse",
             '404': None,
+            '429': "RateLimitErrorResponse",
             '500': "ApiErrorResponse",
+            '503': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(
             *_param,

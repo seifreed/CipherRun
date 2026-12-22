@@ -21,3 +21,20 @@
 #docs/*.md
 # Then explicitly reverse the ignore rule for a single file:
 #!docs/README.md
+
+# Hand-maintained files: the generator's versions would drop the Python 3.12+
+# and urllib3 2.x packaging, the 100% coverage gate in the README and CI, and
+# the configuration.py debug-logging fix that keeps HTTP wire dumps (API keys)
+# out of logs. Update these by hand when the spec changes.
+README.md
+setup.py
+setup.cfg
+pyproject.toml
+requirements.txt
+test-requirements.txt
+tox.ini
+git_push.sh
+.gitlab-ci.yml
+.travis.yml
+.github/**
+cipherrun_client/configuration.py

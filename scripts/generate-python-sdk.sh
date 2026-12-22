@@ -4,6 +4,8 @@ set -euo pipefail
 generator_version="${OPENAPI_GENERATOR_VERSION:-7.8.0}"
 output_dir="${1:-sdk/python}"
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# The SDK is versioned with the crate.
+package_version="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$root/Cargo.toml" | head -n 1)"
 spec="$root/target/cipherrun-openapi.json"
 trap 'rm -f "$spec"' EXIT
 
@@ -20,7 +22,7 @@ docker run --rm \
     -g python \
     -o "/local/${output_dir}" \
     --package-name cipherrun_client \
-    --additional-properties=packageVersion=0.4.0,projectName=cipherrun-client
+    --additional-properties="packageVersion=${package_version},projectName=cipherrun-client"
 
 # OpenAPI Generator escapes Markdown entities inside setup.py's long string;
 # raw-string syntax keeps generated clients warning-free under modern Python.

@@ -3,7 +3,7 @@
 """
     CipherRun API
 
-     # CipherRun REST API  A production-ready REST API for CipherRun, a comprehensive TLS/SSL security scanner.  ## Features  - **Asynchronous Scans**: Queue scans and poll for status or use WebSockets for real-time updates - **Certificate Inventory**: Track and monitor SSL/TLS certificates - **Compliance Checking**: Verify configurations against industry standards - **Policy Enforcement**: Define and evaluate custom security policies - **Scan History**: Query historical scan data  ## Authentication  All endpoints (except `/health`) require authentication via API key.  Pass the API key in the `X-API-Key` header:  ``` X-API-Key: your-api-key-here ```  ## Rate Limiting  API requests are rate limited to 100 requests per minute per API key.  ## WebSocket Streaming  Request a 60-second, one-use ticket with `POST /api/v1/scan/{id}/stream-ticket`, then connect to the returned `websocket_url`. API credentials are never accepted in query parameters.  The WebSocket sends JSON progress messages:  ```json {   \"msg_type\": \"progress\",   \"scan_id\": \"uuid\",   \"progress\": 45,   \"stage\": \"testing_ciphers\",   \"timestamp\": \"2025-11-09T12:00:00Z\" } ``` 
+     # CipherRun REST API  A production-ready REST API for CipherRun, a comprehensive TLS/SSL security scanner.  ## Features  - **Asynchronous Scans**: Queue scans and poll for status or use WebSockets for real-time updates - **Certificate Inventory**: Track and monitor SSL/TLS certificates - **Compliance Checking**: Verify configurations against industry standards - **Policy Enforcement**: Define and evaluate custom security policies - **Scan History**: Query historical scan data  ## Authentication  All endpoints (except `/health`) require authentication via API key.  Pass the API key in either the `X-API-Key` header or an HTTP Bearer header:  ``` X-API-Key: your-api-key-here Authorization: Bearer your-api-key-here ```  ## Request Timeouts  A request that runs longer than the server's `request_timeout_seconds` is answered with `503 Service Unavailable`, error code `TIMEOUT`, and a `Retry-After` header (RFC 9110 §15.6.4). `408 Request Timeout` is not used: RFC 9110 §15.5.9 reserves it for a client that is too slow to send its request.  ## Rate Limiting  API requests are rate limited to 100 requests per minute per API key.  ## WebSocket Streaming  Request a 60-second, one-use ticket with `POST /api/v1/scan/{id}/stream-ticket`, then connect to the returned `websocket_url`. API credentials are never accepted in query parameters.  The WebSocket sends JSON progress messages:  ```json {   \"msg_type\": \"progress\",   \"scan_id\": \"uuid\",   \"progress\": 45,   \"stage\": \"testing_ciphers\",   \"timestamp\": \"2025-11-09T12:00:00Z\" } ``` 
 
     The version of the OpenAPI document: 1.0.0
     Contact: security@cipherrun.io
@@ -104,7 +104,11 @@ class HistoryApi:
         _response_types_map: Dict[str, Optional[str]] = {
             '200': "ScanHistoryResponse",
             '400': "ApiErrorResponse",
+            '401': "ApiErrorResponse",
+            '403': "ApiErrorResponse",
             '404': "ApiErrorResponse",
+            '429': "RateLimitErrorResponse",
+            '503': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -181,7 +185,11 @@ class HistoryApi:
         _response_types_map: Dict[str, Optional[str]] = {
             '200': "ScanHistoryResponse",
             '400': "ApiErrorResponse",
+            '401': "ApiErrorResponse",
+            '403': "ApiErrorResponse",
             '404': "ApiErrorResponse",
+            '429': "RateLimitErrorResponse",
+            '503': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(
             *_param,
@@ -258,7 +266,11 @@ class HistoryApi:
         _response_types_map: Dict[str, Optional[str]] = {
             '200': "ScanHistoryResponse",
             '400': "ApiErrorResponse",
+            '401': "ApiErrorResponse",
+            '403': "ApiErrorResponse",
             '404': "ApiErrorResponse",
+            '429': "RateLimitErrorResponse",
+            '503': "ApiErrorResponse",
         }
         response_data = self.api_client.call_api(
             *_param,
