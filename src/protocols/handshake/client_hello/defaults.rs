@@ -69,11 +69,6 @@ impl ClientHelloBuilder {
         self
     }
 
-    pub fn for_cbc_ciphers(&mut self) -> &mut Self {
-        self.add_ciphers(&[0x002f, 0x0035, 0x003c, 0x003d]);
-        self
-    }
-
     pub fn build_with_defaults(&mut self, hostname: Option<&str>) -> Result<Vec<u8>> {
         if matches!(self.protocol, Protocol::TLS13) {
             self.add_tls13_defaults(hostname)?;

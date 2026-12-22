@@ -685,12 +685,6 @@ impl VulnSslConfig {
         self.starttls_server_mode = server_mode;
         self
     }
-
-    /// Send `sni` (from `--sni-name`) as the handshake SNI.
-    pub fn with_sni(mut self, sni: Option<String>) -> Self {
-        self.sni_hostname = sni;
-        self
-    }
 }
 
 /// Result of a vulnerability SSL connection attempt
