@@ -295,7 +295,12 @@ impl SecurityHeaderChecker {
         let key = Self::find_header_case_insensitive(headers, "x-content-type-options");
 
         if let Some((_, value)) = key {
-            if value.trim().to_lowercase() != "nosniff" {
+            // Fetch "determine nosniff": only the first value counts, so a
+            // repeated header (joined as "nosniff, nosniff") still applies.
+            if !super::headers_advanced::first_field_value(value)
+                .trim()
+                .eq_ignore_ascii_case("nosniff")
+            {
                 issues.push(HeaderIssue {
                     header_name: "X-Content-Type-Options".to_string(),
                     severity: IssueSeverity::Low,

@@ -725,3 +725,16 @@ fn test_referrer_policy_uses_last_recognised_token() {
     // Nothing recognised: the browser default (strict-origin-when-cross-origin).
     assert!(!weak("not-a-policy"));
 }
+
+#[test]
+fn test_x_content_type_options_uses_first_value() {
+    let flagged = |value: &str| {
+        SecurityHeaderChecker::check_all_headers(&headers(&[("X-Content-Type-Options", value)]))
+            .iter()
+            .any(|i| i.header_name == "X-Content-Type-Options")
+    };
+    // Fetch's "determine nosniff" reads only the first of the repeated values.
+    assert!(!flagged("nosniff, nosniff"));
+    assert!(!flagged("NoSniff"));
+    assert!(flagged("sniff, nosniff"));
+}
