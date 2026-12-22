@@ -473,8 +473,14 @@ impl RatingCalculator {
         weighted.min(100) as u8
     }
 
-    /// Apply vulnerability penalties
-    /// SSL Labs 2025: TLS_FALLBACK_SCSV no longer impacts grading
+    /// Apply vulnerability penalties following SSL Labs' rating guide.
+    ///
+    /// Vulnerabilities SSL Labs grades get its grade (see
+    /// [`ssl_labs_vulnerability_grading`]): an exploitable one is F whatever
+    /// the score, CRIME caps at C, weak DH (Logjam) at B. Findings already
+    /// graded by a protocol or cipher rule add nothing here, so they are not
+    /// counted twice. Vulnerabilities SSL Labs does not test keep a
+    /// severity-based deduction.
     fn apply_vulnerability_penalties(
         mut score: u8,
         vulnerabilities: &[VulnerabilityResult],
@@ -482,55 +488,96 @@ impl RatingCalculator {
         let mut warnings = Vec::new();
 
         for vuln in vulnerabilities {
-            // Not graded here, matching SSL Labs: TLS_FALLBACK_SCSV no longer
-            // impacts grading (2025); BEAST has not affected the grade since it
-            // was mitigated client-side; SWEET32 (3DES) is already graded by the
-            // 3DES cipher cap ("C with TLS 1.1 or newer"), so deducting again
-            // here double-counted it (cloudflare.com: B 79 -> C 59 with --full).
-            if matches!(
-                vuln.vuln_type,
-                crate::vulnerabilities::VulnerabilityType::TLSFallback
-                    | crate::vulnerabilities::VulnerabilityType::BEAST
-                    | crate::vulnerabilities::VulnerabilityType::SWEET32
-            ) {
-                continue;
-            }
-
             // Only confirmed vulnerabilities affect the grade. An inconclusive
             // finding (e.g. a remote timing oracle the scanner could not confirm)
             // is surfaced in the report's vulnerability section but must not tank
             // the grade on unconfirmed evidence: doing so contradicts its
             // "Inconclusive" status and re-introduces the timing-jitter false
             // positives the detectors deliberately downgrade to inconclusive.
-            if vuln.status() == crate::vulnerabilities::FindingStatus::ConfirmedVulnerable {
-                use crate::vulnerabilities::Severity;
-                let (deduction, warning) = match vuln.severity {
-                    Severity::Critical => {
-                        (40, format!("Critical vulnerability: {:?}", vuln.vuln_type))
-                    }
-                    Severity::High => (
-                        20,
-                        format!("High severity vulnerability: {:?}", vuln.vuln_type),
-                    ),
-                    Severity::Medium => (
-                        10,
-                        format!("Medium severity vulnerability: {:?}", vuln.vuln_type),
-                    ),
-                    Severity::Low => (
-                        5,
-                        format!("Low severity vulnerability: {:?}", vuln.vuln_type),
-                    ),
-                    Severity::Info => (0, String::new()),
-                };
-
-                score = score.saturating_sub(deduction);
-                if !warning.is_empty() {
-                    warnings.push(warning);
-                }
+            if vuln.status() != crate::vulnerabilities::FindingStatus::ConfirmedVulnerable {
+                continue;
             }
+
+            let (cap, deduction, warning) = match ssl_labs_vulnerability_grading(vuln.vuln_type) {
+                VulnerabilityGrading::GradedElsewhere => continue,
+                VulnerabilityGrading::Cap(cap) => (
+                    cap,
+                    0,
+                    format!("Vulnerable to {:?} - grade capped at {cap}", vuln.vuln_type),
+                ),
+                VulnerabilityGrading::Severity => {
+                    use crate::vulnerabilities::Severity;
+                    let (deduction, label) = match vuln.severity {
+                        Severity::Critical => (40, "Critical vulnerability"),
+                        Severity::High => (20, "High severity vulnerability"),
+                        Severity::Medium => (10, "Medium severity vulnerability"),
+                        Severity::Low => (5, "Low severity vulnerability"),
+                        Severity::Info => continue,
+                    };
+                    (
+                        Grade::APlus,
+                        deduction,
+                        format!("{label}: {:?}", vuln.vuln_type),
+                    )
+                }
+            };
+
+            score = score.saturating_sub(deduction).min(cap.max_score());
+            warnings.push(warning);
         }
 
         (score, warnings)
+    }
+}
+
+/// How a confirmed vulnerability affects the grade.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VulnerabilityGrading {
+    /// SSL Labs grade cap (F for exploitable vulnerabilities).
+    Cap(Grade),
+    /// Already graded by a protocol or cipher rule, or not graded by SSL Labs
+    /// at all; adding a penalty would count it twice.
+    GradedElsewhere,
+    /// Not tested by SSL Labs: a deduction by the finding's severity.
+    Severity,
+}
+
+/// SSL Labs SSL Server Rating Guide rules for vulnerabilities (2009c-2009r).
+fn ssl_labs_vulnerability_grading(
+    vuln_type: crate::vulnerabilities::VulnerabilityType,
+) -> VulnerabilityGrading {
+    use crate::vulnerabilities::VulnerabilityType as V;
+    match vuln_type {
+        // Exploitable vulnerabilities and insecure renegotiation: F.
+        V::Heartbleed
+        | V::CCSInjection
+        | V::Ticketbleed
+        | V::ROBOT
+        | V::DROWN
+        | V::POODLEtls
+        | V::PaddingOracle2016
+        | V::ZombiePoodle
+        | V::GoldenDoodle
+        | V::SleepingPoodle
+        | V::OpenSsl0Length
+        | V::Renegotiation => VulnerabilityGrading::Cap(Grade::F),
+        // CRIME (TLS compression) caps at C (2009j).
+        V::CRIME => VulnerabilityGrading::Cap(Grade::C),
+        // Logjam is reported for DH parameters below 2048 bits: cap B (2009j).
+        V::LOGJAM => VulnerabilityGrading::Cap(Grade::B),
+        // Graded by other rules: POODLE by the SSL 3.0 cap, RC4 and SWEET32 by
+        // the cipher caps, NULL and FREAK (export suites) by the cipher F.
+        // TLS_FALLBACK_SCSV (2009r) and BEAST no longer affect the grade.
+        V::POODLE | V::RC4 | V::SWEET32 | V::NullCipher | V::FREAK | V::TLSFallback | V::BEAST => {
+            VulnerabilityGrading::GradedElsewhere
+        }
+        V::BREACH
+        | V::LUCKY13
+        | V::Winshock
+        | V::StarttlsInjection
+        | V::Opossum
+        | V::EarlyDataReplay
+        | V::GREASE => VulnerabilityGrading::Severity,
     }
 }
 

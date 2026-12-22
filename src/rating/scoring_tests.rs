@@ -698,19 +698,11 @@ fn test_certificate_score_deducts_each_issue_severity() {
     );
 }
 
-#[test]
-fn test_confirmed_vulnerability_penalties_cover_all_severities() {
-    use crate::vulnerabilities::{Severity, VulnerabilityType};
-
-    let vulnerabilities = [
-        (Severity::Critical, VulnerabilityType::Heartbleed),
-        (Severity::High, VulnerabilityType::POODLE),
-        (Severity::Medium, VulnerabilityType::ROBOT),
-        (Severity::Low, VulnerabilityType::DROWN),
-        (Severity::Info, VulnerabilityType::FREAK),
-    ]
-    .into_iter()
-    .map(|(severity, vuln_type)| VulnerabilityResult {
+fn confirmed(
+    vuln_type: crate::vulnerabilities::VulnerabilityType,
+    severity: crate::vulnerabilities::Severity,
+) -> VulnerabilityResult {
+    VulnerabilityResult {
         vuln_type,
         vulnerable: true,
         inconclusive: false,
@@ -718,7 +710,23 @@ fn test_confirmed_vulnerability_penalties_cover_all_severities() {
         cve: None,
         cwe: None,
         severity,
-    })
+    }
+}
+
+#[test]
+fn test_confirmed_vulnerability_penalties_cover_all_severities() {
+    use crate::vulnerabilities::{Severity, VulnerabilityType};
+
+    // Vulnerabilities SSL Labs does not test keep a severity deduction.
+    let vulnerabilities = [
+        (Severity::Critical, VulnerabilityType::Winshock),
+        (Severity::High, VulnerabilityType::StarttlsInjection),
+        (Severity::Medium, VulnerabilityType::BREACH),
+        (Severity::Low, VulnerabilityType::LUCKY13),
+        (Severity::Info, VulnerabilityType::Opossum),
+    ]
+    .into_iter()
+    .map(|(severity, vuln_type)| confirmed(vuln_type, severity))
     .collect::<Vec<_>>();
 
     let (score, warnings) = RatingCalculator::apply_vulnerability_penalties(100, &vulnerabilities);
@@ -728,6 +736,91 @@ fn test_confirmed_vulnerability_penalties_cover_all_severities() {
     assert!(warnings[1].starts_with("High severity vulnerability:"));
     assert!(warnings[2].starts_with("Medium severity vulnerability:"));
     assert!(warnings[3].starts_with("Low severity vulnerability:"));
+}
+
+#[test]
+fn ssl_labs_failing_vulnerabilities_grade_f_whatever_their_severity() {
+    use crate::vulnerabilities::{Severity, VulnerabilityType};
+
+    // A Heartbleed-vulnerable server with an otherwise perfect configuration
+    // graded C (100 - 40); SSL Labs gives F.
+    for vuln_type in [
+        VulnerabilityType::Heartbleed,
+        VulnerabilityType::CCSInjection,
+        VulnerabilityType::Ticketbleed,
+        VulnerabilityType::ROBOT,
+        VulnerabilityType::DROWN,
+        VulnerabilityType::POODLEtls,
+        VulnerabilityType::PaddingOracle2016,
+        VulnerabilityType::ZombiePoodle,
+        VulnerabilityType::GoldenDoodle,
+        VulnerabilityType::SleepingPoodle,
+        VulnerabilityType::OpenSsl0Length,
+        VulnerabilityType::Renegotiation,
+    ] {
+        let (score, warnings) = RatingCalculator::apply_vulnerability_penalties(
+            100,
+            &[confirmed(vuln_type, Severity::High)],
+        );
+        assert_eq!(Grade::from_score(score), Grade::F, "{vuln_type:?}");
+        assert_eq!(
+            warnings,
+            [format!("Vulnerable to {vuln_type:?} - grade capped at F")]
+        );
+    }
+
+    // Inconclusive evidence never caps.
+    let mut potential = confirmed(VulnerabilityType::Heartbleed, Severity::Critical);
+    potential.inconclusive = true;
+    assert_eq!(
+        RatingCalculator::apply_vulnerability_penalties(100, &[potential]),
+        (100, Vec::new())
+    );
+}
+
+#[test]
+fn crime_and_logjam_cap_like_ssl_labs_without_lowering_further() {
+    use crate::vulnerabilities::{Severity, VulnerabilityType};
+
+    for (vuln_type, cap) in [
+        (VulnerabilityType::CRIME, Grade::C),
+        (VulnerabilityType::LOGJAM, Grade::B),
+    ] {
+        let (score, _) = RatingCalculator::apply_vulnerability_penalties(
+            100,
+            &[confirmed(vuln_type, Severity::High)],
+        );
+        assert_eq!(score, cap.max_score(), "{vuln_type:?}");
+        // A cap never lowers a score already below it.
+        let (score, _) = RatingCalculator::apply_vulnerability_penalties(
+            40,
+            &[confirmed(vuln_type, Severity::High)],
+        );
+        assert_eq!(score, 40, "{vuln_type:?}");
+    }
+}
+
+#[test]
+fn findings_graded_by_protocol_and_cipher_rules_are_not_counted_twice() {
+    use crate::vulnerabilities::{Severity, VulnerabilityType};
+
+    // SSL 3.0 with an otherwise strong configuration: the SSL 3.0 cap gives C;
+    // POODLE then deducted 20 more (D). SSL Labs grades POODLE as C.
+    let protocols = [
+        protocol_result(Protocol::SSLv3, false, 1),
+        protocol_result(Protocol::TLS12, true, 1),
+        protocol_result(Protocol::TLS13, false, 1),
+    ];
+    let vulns = [
+        confirmed(VulnerabilityType::POODLE, Severity::High),
+        confirmed(VulnerabilityType::RC4, Severity::Medium),
+        confirmed(VulnerabilityType::NullCipher, Severity::Critical),
+        confirmed(VulnerabilityType::FREAK, Severity::High),
+    ];
+    let rating = RatingCalculator::calculate(&protocols, &HashMap::new(), None, &vulns);
+    assert_eq!(rating.grade, Grade::C);
+    assert_eq!(rating.score, Grade::C.max_score());
+    assert!(rating.warnings.is_empty());
 }
 
 #[test]

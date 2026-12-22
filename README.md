@@ -504,6 +504,14 @@ RC4-only server is graded `F`. A 64-bit block cipher (3DES) caps it at `C`
 only when TLS 1.1+ would negotiate it (the server prefers it or offers nothing
 else), matching SSL Labs, which leaves google.com's last-resort 3DES at `B`;
 each cap is listed in the rating warnings.
+Confirmed vulnerabilities follow the SSL Labs rating guide: Heartbleed, CCS
+injection (CVE-2014-0224), Ticketbleed, ROBOT, DROWN, POODLE TLS,
+CVE-2016-2107, Zombie POODLE, GOLDENDOODLE, Sleeping POODLE, the 0-length
+padding oracle and insecure renegotiation grade `F`; CRIME caps the grade at
+`C` and Logjam (DH parameters below 2048 bits) at `B`. POODLE (SSL 3.0), RC4,
+SWEET32, NULL and FREAK are graded once, by their protocol or cipher rule.
+Vulnerabilities SSL Labs does not test (BREACH, Lucky13, Winshock, ...) deduct
+points by severity. Inconclusive findings never change the grade.
 Cipher strength uses effective security, not the nominal key size: 3DES
 (nominal 168-bit key, 112 bits effective) and the other 64-bit block ciphers
 (IDEA, RC2) are `LOW`, like RC4, never `MEDIUM`, as sslscan and testssl.sh

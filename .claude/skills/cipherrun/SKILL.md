@@ -227,8 +227,12 @@ database history (`--db-config`, `--store`, `--history`, ...). See `--help`.
 ## Reading results correctly (gotchas)
 
 - **Grades.** The grade follows SSL Labs' published rules and caps: 3DES with
-  TLS 1.1+ gives C, RC4-only gives F, NULL/EXPORT gives F. BEAST and SWEET32 do not
-  deduct points. Cipher strength is effective: 3DES/IDEA/RC2 (64-bit block) and
+  TLS 1.1+ gives C, RC4-only gives F, NULL/EXPORT gives F. A confirmed Heartbleed,
+  CCS injection, Ticketbleed, ROBOT, DROWN, POODLE TLS, CVE-2016-2107, Zombie/
+  Sleeping POODLE, GOLDENDOODLE, 0-length padding oracle or insecure renegotiation
+  gives F; CRIME caps at C, Logjam (DH < 2048) at B. POODLE (SSL 3.0), RC4,
+  SWEET32, NULL, FREAK, BEAST and TLS_FALLBACK_SCSV add nothing beyond their
+  protocol/cipher rule. Cipher strength is effective: 3DES/IDEA/RC2 (64-bit block) and
   RC4 are `LOW`, not `MEDIUM`, despite 128/168-bit nominal keys. "Unverified" means the certificate or cipher suites could not be
   retrieved. A+ is an A with no warnings plus HSTS with `max-age` >= 180 days,
   as in SSL Labs; targets without an HTTP response (STARTTLS, RDP, `--mx`, or a
