@@ -244,12 +244,26 @@ impl ScanPhase for CipherPhase {
 
         // Store results in context
         context.results.ciphers = outcome.results;
+        count_protocol_ciphers(&mut context.results.protocols, &context.results.ciphers);
         for warning in outcome.warnings {
             context.results.add_human_warning(warning);
         }
         context.results.dh_group = measure_dh_group(context).await;
 
         Ok(())
+    }
+}
+
+/// Copy each protocol's enumerated suite count into its protocol row, which
+/// otherwise reports `ciphers_count: 0` next to a populated cipher list.
+fn count_protocol_ciphers(
+    protocols: &mut [ProtocolTestResult],
+    ciphers: &HashMap<Protocol, crate::ciphers::tester::ProtocolCipherSummary>,
+) {
+    for protocol in protocols {
+        protocol.ciphers_count = ciphers
+            .get(&protocol.protocol)
+            .map_or(0, |summary| summary.supported_ciphers.len());
     }
 }
 
@@ -539,6 +553,30 @@ mod tests {
         let tester = CipherPhase::new().configure_tester(&context);
 
         assert!(std::mem::size_of_val(&tester) > 0);
+    }
+
+    #[test]
+    fn protocol_rows_carry_the_enumerated_suite_count() {
+        // Regression: single-address scans reported `ciphers_count: 0` on
+        // every protocol row next to a populated cipher list.
+        let mut protocols = vec![
+            protocol_result(Protocol::TLS13, true),
+            protocol_result(Protocol::TLS12, true),
+            protocol_result(Protocol::TLS10, false),
+        ];
+        let mut tls12 = cipher_summary(Protocol::TLS12, true);
+        tls12
+            .supported_ciphers
+            .push(tls12.supported_ciphers[0].clone());
+        let ciphers = HashMap::from([
+            (Protocol::TLS13, cipher_summary(Protocol::TLS13, true)),
+            (Protocol::TLS12, tls12),
+        ]);
+
+        count_protocol_ciphers(&mut protocols, &ciphers);
+
+        let counts: Vec<usize> = protocols.iter().map(|row| row.ciphers_count).collect();
+        assert_eq!(counts, [1, 2, 0]);
     }
 
     #[test]

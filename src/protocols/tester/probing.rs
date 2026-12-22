@@ -70,6 +70,32 @@ pub(super) fn feature_probe_ciphers() -> Vec<u16> {
     ciphers
 }
 
+/// Flag the version a client offering every version negotiates: the highest
+/// supported one. It is only known when every higher version was probed and
+/// refused; an untested or inconclusive higher version leaves none flagged.
+fn mark_preferred_protocol(results: &mut [ProtocolTestResult]) {
+    for protocol in [
+        Protocol::TLS13,
+        Protocol::TLS12,
+        Protocol::TLS11,
+        Protocol::TLS10,
+        Protocol::SSLv3,
+        Protocol::SSLv2,
+    ] {
+        match results
+            .iter_mut()
+            .find(|result| result.protocol == protocol)
+        {
+            Some(result) if result.supported => {
+                result.preferred = true;
+                return;
+            }
+            Some(result) if !result.inconclusive => {}
+            _ => return,
+        }
+    }
+}
+
 impl ProtocolTester {
     pub async fn test_all_protocols(&self) -> Result<Vec<ProtocolTestResult>> {
         use futures::stream::{self, StreamExt};
@@ -85,7 +111,7 @@ impl ProtocolTester {
         // probe errors — could fail the entire protocol phase and, via the
         // vulnerability scanner's `detect_protocols`, the whole vulnerability
         // phase (0 results). An errored protocol is reported as inconclusive.
-        let results: Vec<ProtocolTestResult> = stream::iter(protocols_to_test)
+        let mut results: Vec<ProtocolTestResult> = stream::iter(protocols_to_test)
             .map(|protocol| async move {
                 match self.test_protocol(protocol).await {
                     Ok(result) => result,
@@ -111,6 +137,7 @@ impl ProtocolTester {
             .collect::<Vec<_>>()
             .await;
 
+        mark_preferred_protocol(&mut results);
         Ok(results)
     }
 
@@ -1000,6 +1027,67 @@ mod legacy_probe_tests {
         assert!(!result.supported);
         assert!(result.inconclusive);
         assert_eq!(result.handshake_time_ms, None);
+    }
+
+    fn probed(protocol: Protocol, supported: bool, inconclusive: bool) -> ProtocolTestResult {
+        ProtocolTestResult {
+            protocol,
+            supported,
+            inconclusive,
+            preferred: false,
+            ciphers_count: 0,
+            handshake_time_ms: None,
+            heartbeat_enabled: None,
+            session_resumption_caching: None,
+            session_resumption_tickets: None,
+            secure_renegotiation: None,
+        }
+    }
+
+    fn preferred_after_marking(mut results: Vec<ProtocolTestResult>) -> Vec<Protocol> {
+        mark_preferred_protocol(&mut results);
+        results
+            .into_iter()
+            .filter(|result| result.preferred)
+            .map(|result| result.protocol)
+            .collect()
+    }
+
+    #[test]
+    fn preferred_protocol_is_the_highest_supported_version() {
+        // Regression: `preferred` was never set, so every JSON protocol row
+        // and every stored scan said `"preferred": false`.
+        let results = vec![
+            probed(Protocol::SSLv3, false, false),
+            probed(Protocol::TLS10, true, false),
+            probed(Protocol::TLS12, true, false),
+            probed(Protocol::TLS13, false, false),
+            probed(Protocol::TLS11, true, false),
+            probed(Protocol::QUIC, true, false),
+        ];
+        assert_eq!(preferred_after_marking(results), [Protocol::TLS12]);
+    }
+
+    #[test]
+    fn preferred_protocol_is_unknown_above_an_untested_or_inconclusive_version() {
+        let inconclusive_tls13 = vec![
+            probed(Protocol::TLS13, false, true),
+            probed(Protocol::TLS12, true, false),
+        ];
+        assert!(preferred_after_marking(inconclusive_tls13).is_empty());
+
+        let tls12_only_filter = vec![probed(Protocol::TLS12, true, false)];
+        assert!(preferred_after_marking(tls12_only_filter).is_empty());
+
+        let nothing_supported = vec![
+            probed(Protocol::TLS13, false, false),
+            probed(Protocol::TLS12, false, false),
+            probed(Protocol::TLS11, false, false),
+            probed(Protocol::TLS10, false, false),
+            probed(Protocol::SSLv3, false, false),
+            probed(Protocol::SSLv2, false, false),
+        ];
+        assert!(preferred_after_marking(nothing_supported).is_empty());
     }
 
     #[tokio::test]

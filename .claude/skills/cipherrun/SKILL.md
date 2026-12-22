@@ -202,6 +202,10 @@ alone = `certificate_unavailable`). System resolver stripping DNSSEC =
   HTML and CSV show them as tables (groups, readiness, recommendations,
   ClientHello probes, ML-DSA projection, DNSSEC, sibling hosts); CSV uses one
   `=== TITLE ===` section per table. Unmeasured sections are omitted.
+- **Protocol rows:** `preferred` marks the highest supported version (none
+  when a higher one is inconclusive or was not probed, e.g. a protocol
+  filter); `ciphers_count` is that protocol's enumerated suite count (0 when
+  ciphers were not enumerated).
 - **JSON schema:** `cipherrun schema` prints it (`docs/scan-results.schema.json`).
 - **Diagnostics:** logs go to stderr and are kept apart from the report on stdout.
   Use `-v` for more detail.

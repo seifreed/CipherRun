@@ -699,6 +699,10 @@ Vulnerability summaries omit severity, inconclusive-review, and skipped-check
 sections when those categories are empty.
 Cipher enumeration excludes QUIC and retains an empty summary for a TLS protocol
 when its loopback endpoint refuses the connection.
+Each protocol row carries `ciphers_count`, the number of suites the cipher
+phase accepted for it, and `preferred` on the highest supported version, which
+is what a client offering every version negotiates. No row is preferred when a
+higher version is inconclusive or was not probed.
 SSLv2 suites are enumerated from a single SSLv2 CLIENT-HELLO offering every
 SSLv2 cipher kind: the SERVER-HELLO lists all kinds the server shares (SSLv2
 has no server choice), reported with their 3-byte hexcodes (`0700c0` for
