@@ -235,6 +235,7 @@ trait ComplianceRunner: Send + Sync {
         &self,
         framework: &ComplianceFramework,
         target: &str,
+        allowed_cidrs: &[ipnetwork::IpNetwork],
     ) -> Result<(ScanAssessment, ComplianceReport), ApiError>;
 }
 
@@ -246,13 +247,15 @@ impl ComplianceRunner for DefaultComplianceRunner {
         &self,
         framework: &ComplianceFramework,
         target: &str,
+        allowed_cidrs: &[ipnetwork::IpNetwork],
     ) -> Result<(ScanAssessment, ComplianceReport), ApiError> {
-        compliance_adapter::run_compliance_check_with_defaults(framework, target).await
+        compliance_adapter::run_compliance_check_with_defaults(framework, target, allowed_cidrs)
+            .await
     }
 }
 
 async fn check_compliance_with_runner(
-    State(_state): State<Arc<AppState>>,
+    State(state): State<Arc<AppState>>,
     Path(framework_id): Path<String>,
     Query(query): Query<ComplianceQuery>,
     runner: &dyn ComplianceRunner,
@@ -268,7 +271,9 @@ async fn check_compliance_with_runner(
     let framework = compliance_adapter::load_framework(&BuiltinFrameworkSource, &framework_id)?;
 
     // Run scan and evaluate compliance via adapter
-    let (_assessment, report) = runner.run(&framework, target).await?;
+    let (_assessment, report) = runner
+        .run(&framework, target, &state.config.worker_allowed_cidrs)
+        .await?;
 
     Ok(format.render(&framework, &report, query.detailed))
 }
@@ -319,7 +324,7 @@ mod tests {
         report
     }
 
-    struct SuccessfulComplianceRunner;
+    struct SuccessfulComplianceRunner(Vec<ipnetwork::IpNetwork>);
 
     #[async_trait::async_trait]
     impl ComplianceRunner for SuccessfulComplianceRunner {
@@ -327,7 +332,9 @@ mod tests {
             &self,
             _framework: &ComplianceFramework,
             target: &str,
+            allowed_cidrs: &[ipnetwork::IpNetwork],
         ) -> Result<(ScanAssessment, ComplianceReport), ApiError> {
+            assert_eq!(allowed_cidrs, self.0.as_slice());
             let mut report = test_report();
             report.target = target.to_string();
             Ok((ScanAssessment::default(), report))
@@ -404,7 +411,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_check_compliance_success_renders_the_report() {
-        let runner = SuccessfulComplianceRunner;
+        let runner = SuccessfulComplianceRunner(Vec::new());
         let response = check_compliance_with_runner(
             State(build_test_state()),
             Path("pci-dss-v4".to_string()),
@@ -426,6 +433,36 @@ mod tests {
             serde_json::from_slice(&body).expect("body should be valid json");
         assert_eq!(json["framework_id"], "pci-dss-v4");
         assert_eq!(json["target"], "example.com:443");
+    }
+
+    #[tokio::test]
+    async fn test_check_compliance_scans_within_the_worker_cidr_scope() {
+        let allowed: Vec<ipnetwork::IpNetwork> = vec!["10.20.0.0/16".parse().unwrap()];
+        let base = Arc::try_unwrap(build_test_state())
+            .unwrap_or_else(|_| panic!("fresh state has one owner"));
+        let config = crate::api::config::ApiConfig {
+            worker_allowed_cidrs: allowed.clone(),
+            ..crate::api::config::ApiConfig::default()
+        };
+        let state = Arc::new(AppState {
+            config: Arc::new(config),
+            ..base
+        });
+
+        let response = check_compliance_with_runner(
+            State(state),
+            Path("pci-dss-v4".to_string()),
+            Query(ComplianceQuery {
+                target: Some("internal.example.com:443".to_string()),
+                format: "json".to_string(),
+                detailed: false,
+            }),
+            &SuccessfulComplianceRunner(allowed),
+        )
+        .await
+        .expect("compliance report should render");
+
+        assert_eq!(response.status(), StatusCode::OK);
     }
 
     #[test]

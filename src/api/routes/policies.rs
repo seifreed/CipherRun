@@ -274,7 +274,9 @@ async fn evaluate_policy_with_services(
     let options = request
         .options
         .unwrap_or_else(crate::api::models::request::ScanOptions::full);
-    let scan_request = scan_request_from_target_and_options(&request.target, &options)?;
+    let mut scan_request = scan_request_from_target_and_options(&request.target, &options)?;
+    // Same administrator network scope as queued scans (`worker_allowed_cidrs`).
+    scan_request.network.allow_cidrs = state.config.worker_allowed_cidrs.clone();
     let (scan_results, policy_result) =
         policy_adapter::run_policy_check(scanner, evaluator, &policy, scan_request).await?;
 
@@ -453,6 +455,62 @@ protocols:
         assert!(!response.compliant);
         assert_eq!(response.checks.len(), 1);
         assert!(!response.scan_id.is_empty());
+    }
+
+    struct ScopeCheckingPolicyScanner(Vec<ipnetwork::IpNetwork>);
+
+    #[async_trait::async_trait]
+    impl crate::application::ports::ScannerPort for ScopeCheckingPolicyScanner {
+        async fn scan(
+            &self,
+            request: crate::application::ScanRequest,
+        ) -> crate::Result<crate::scanner::ScanResults> {
+            assert_eq!(request.network.allow_cidrs, self.0);
+            Ok(crate::scanner::ScanResults {
+                target: "internal.example.com:443".to_string(),
+                ..Default::default()
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn test_evaluate_policy_scans_within_the_worker_cidr_scope() {
+        let (dir, base) = policy_state();
+        drop(base);
+        let allowed: Vec<ipnetwork::IpNetwork> = vec!["10.20.0.0/16".parse().unwrap()];
+        let base = Arc::try_unwrap(build_state(dir.path().to_path_buf()))
+            .unwrap_or_else(|_| panic!("fresh state has one owner"));
+        let state = Arc::new(AppState {
+            config: Arc::new(ApiConfig {
+                worker_allowed_cidrs: allowed.clone(),
+                ..ApiConfig::default()
+            }),
+            ..base
+        });
+        let (_, Json(created)) = create_policy(
+            State(state.clone()),
+            test_auth(),
+            ValidatedJson(policy_request("Scoped Policy", sample_policy_yaml())),
+        )
+        .await
+        .expect("policy should be created");
+
+        let evaluator = crate::policy::evaluator::DefaultPolicyEvaluator;
+        let Json(response) = evaluate_policy_with_services(
+            State(state),
+            Path(created.id),
+            test_auth(),
+            ValidatedJson(PolicyEvaluationRequest {
+                target: "internal.example.com:443".to_string(),
+                options: None,
+            }),
+            &ScopeCheckingPolicyScanner(allowed),
+            &evaluator,
+        )
+        .await
+        .expect("scoped scan and evaluation should return a response");
+
+        assert_eq!(response.target, "internal.example.com:443");
     }
 
     fn auth_for(principal_id: &str, permission: Permission) -> Extension<AuthExtension> {

@@ -24,20 +24,26 @@ pub fn load_framework(
 pub async fn run_compliance_check_with_defaults(
     framework: &ComplianceFramework,
     target: &str,
+    allowed_cidrs: &[ipnetwork::IpNetwork],
 ) -> Result<(ScanAssessment, crate::compliance::ComplianceReport), ApiError> {
     let scanner = crate::scanner::DefaultScannerPort;
     let evaluator = crate::compliance::engine::DefaultComplianceEvaluator;
-    run_compliance_check(&scanner, &evaluator, framework, target).await
+    run_compliance_check(&scanner, &evaluator, framework, target, allowed_cidrs).await
 }
 
 /// Run a full compliance check: scan target, then evaluate against framework.
+///
+/// `allowed_cidrs` is the administrator's `worker_allowed_cidrs` scope, so a
+/// compliance scan reaches the same private networks as a queued scan.
 pub async fn run_compliance_check(
     scanner: &dyn ScannerPort,
     evaluator: &dyn ComplianceEvaluatorPort,
     framework: &ComplianceFramework,
     target: &str,
+    allowed_cidrs: &[ipnetwork::IpNetwork],
 ) -> Result<(ScanAssessment, crate::compliance::ComplianceReport), ApiError> {
-    let request = full_scan_request_from_target(target)?;
+    let mut request = full_scan_request_from_target(target)?;
+    request.network.allow_cidrs = allowed_cidrs.to_vec();
 
     let scan_results = scanner
         .scan(request)
@@ -160,10 +166,15 @@ mod tests {
         };
         let evaluator = PassThroughEvaluator;
 
-        let (_assessment, report) =
-            run_compliance_check(&scanner, &evaluator, &test_framework(), "example.com:8443")
-                .await
-                .expect("compliance check should succeed");
+        let (_assessment, report) = run_compliance_check(
+            &scanner,
+            &evaluator,
+            &test_framework(),
+            "example.com:8443",
+            &["10.0.0.0/8".parse().unwrap()],
+        )
+        .await
+        .expect("compliance check should succeed");
 
         let captured = captured.lock();
         assert_eq!(captured.len(), 1);
@@ -176,6 +187,10 @@ mod tests {
         assert!(request.scan.certs.analyze_certificates);
         assert!(request.scan.prefs.headers);
         assert!(request.fingerprint.client_simulation);
+        assert_eq!(
+            request.network.allow_cidrs,
+            vec!["10.0.0.0/8".parse::<ipnetwork::IpNetwork>().unwrap()]
+        );
         assert_eq!(report.target, "example.com:8443");
     }
 
@@ -187,9 +202,15 @@ mod tests {
         };
         let evaluator = PassThroughEvaluator;
 
-        let err = run_compliance_check(&scanner, &evaluator, &test_framework(), "127.0.0.1:443")
-            .await
-            .expect_err("private target should fail");
+        let err = run_compliance_check(
+            &scanner,
+            &evaluator,
+            &test_framework(),
+            "127.0.0.1:443",
+            &[],
+        )
+        .await
+        .expect_err("private target should fail");
 
         assert!(matches!(err, ApiError::BadRequest(_)));
         assert!(captured.lock().is_empty());
@@ -216,6 +237,7 @@ mod tests {
             &PassThroughEvaluator,
             &test_framework(),
             "example.com:443",
+            &[],
         )
         .await
         .expect_err("refused target should be reported");
@@ -233,6 +255,7 @@ mod tests {
             &PassThroughEvaluator,
             &test_framework(),
             "example.com:443",
+            &[],
         )
         .await
         .expect_err("scanner failure should be reported");
@@ -244,6 +267,7 @@ mod tests {
             &FailingEvaluator,
             &test_framework(),
             "example.com:443",
+            &[],
         )
         .await
         .expect_err("evaluator failure should be reported");
