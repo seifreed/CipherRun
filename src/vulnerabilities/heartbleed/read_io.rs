@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use crate::constants::TLS_RECORD_HEADER_SIZE;
+use crate::constants::{CONTENT_TYPE_HANDSHAKE, TLS_RECORD_HEADER_SIZE};
 use tokio::io::AsyncReadExt;
 use tokio::net::TcpStream;
 use tokio::time::timeout;
@@ -46,6 +46,49 @@ pub(super) async fn complete_tls_record(
     }
     response.truncate(total);
     Ok(response)
+}
+
+/// Most handshake records the server sends before the heartbeat answer:
+/// Certificate, CertificateStatus, ServerKeyExchange, CertificateRequest and
+/// ServerHelloDone fit comfortably under this bound.
+const MAX_SKIPPED_HANDSHAKE_RECORDS: usize = 32;
+
+/// Reads whole records and returns the first one that is not a handshake
+/// record. The rest of the server's first flight (Certificate ...
+/// ServerHelloDone) can still be arriving when the heartbeat is answered, and
+/// it must not be mistaken for the answer.
+pub(super) async fn next_non_handshake_record(
+    stream: &mut TcpStream,
+    read_timeout: Duration,
+) -> std::io::Result<Vec<u8>> {
+    for _ in 0..MAX_SKIPPED_HANDSHAKE_RECORDS {
+        let mut record = vec![0u8; TLS_RECORD_HEADER_SIZE];
+        read_exact_within(stream, &mut record, read_timeout).await?;
+        let record_len = u16::from_be_bytes([record[3], record[4]]) as usize;
+        record.resize(TLS_RECORD_HEADER_SIZE + record_len, 0);
+        read_exact_within(stream, &mut record[TLS_RECORD_HEADER_SIZE..], read_timeout).await?;
+        if record[0] != CONTENT_TYPE_HANDSHAKE {
+            return Ok(record);
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        "no heartbeat answer after the server's handshake records",
+    ))
+}
+
+async fn read_exact_within(
+    stream: &mut TcpStream,
+    buf: &mut [u8],
+    read_timeout: Duration,
+) -> std::io::Result<()> {
+    match timeout(read_timeout, stream.read_exact(buf)).await {
+        Ok(read) => read.map(|_| ()),
+        Err(_) => Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "heartbeat response read timed out",
+        )),
+    }
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]

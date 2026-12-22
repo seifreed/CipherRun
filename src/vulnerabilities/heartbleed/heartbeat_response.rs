@@ -68,20 +68,18 @@ pub(super) fn is_valid(response: &[u8]) -> bool {
         return false;
     }
 
+    // The request carried no payload bytes, so a response echoing a non-empty
+    // payload is leaked memory. Its length is not compared with the record:
+    // a vulnerable OpenSSL appends 16 padding bytes and splits the 16 KiB echo
+    // into records of at most 16384 bytes, so payload_length + 3 never equals
+    // the record length of a real leak.
     let heartbeat_len = u16::from_be_bytes([response[6], response[7]]) as usize;
-    if heartbeat_len + 3 != record_len {
+    if heartbeat_len == 0 {
         let event_name = "vulnerability.heartbleed.response_rejected";
-        let reason = "heartbeat_length_mismatch";
-        let heartbeat_payload_length = heartbeat_len;
+        let reason = "empty_heartbeat_payload";
         let record_length = record_len;
         let message = "Heartbleed response rejected";
-        tracing::debug!(
-            event_name,
-            reason,
-            heartbeat_payload_length,
-            record_length,
-            message
-        );
+        tracing::debug!(event_name, reason, record_length, message);
         return false;
     }
 
@@ -131,6 +129,19 @@ mod tests {
     }
 
     #[test]
+    fn accepts_padded_and_fragmented_leaks_from_vulnerable_openssl() {
+        // payload_length + 3 + 16 bytes of padding, in one record.
+        let mut padded = vec![0x18, 0x03, 0x03, 0x00, 0x17, 0x02, 0x00, 0x04];
+        padded.extend([0x41; 4 + 16]);
+        assert!(is_valid(&padded));
+
+        // A 0x4000-byte echo: the first record is capped at 16384 bytes.
+        let mut fragment = vec![0x18, 0x03, 0x03, 0x40, 0x00, 0x02, 0x40, 0x00];
+        fragment.extend(vec![0x41; 0x4000 - 3]);
+        assert!(is_valid(&fragment));
+    }
+
+    #[test]
     fn rejects_tls_alerts() {
         assert!(!is_valid(&[0x15, 0x03, 0x03, 0x00, 0x03, 0x02, 0x00, 0x00]));
     }
@@ -154,8 +165,8 @@ mod tests {
         let wrong_heartbeat_type = vec![
             0x18, 0x03, 0x03, 0x00, 0x06, 0x01, 0x00, 0x03, 0xaa, 0xbb, 0xcc,
         ];
-        let wrong_heartbeat_length = vec![
-            0x18, 0x03, 0x03, 0x00, 0x06, 0x02, 0x00, 0x02, 0xaa, 0xbb, 0xcc,
+        let empty_heartbeat_payload = vec![
+            0x18, 0x03, 0x03, 0x00, 0x06, 0x02, 0x00, 0x00, 0xaa, 0xbb, 0xcc,
         ];
 
         let output = CapturedOutput(Arc::new(Mutex::new(Vec::new())));
@@ -174,7 +185,7 @@ mod tests {
                 &wrong_minor,
                 &wrong_record_length,
                 &wrong_heartbeat_type,
-                &wrong_heartbeat_length,
+                &empty_heartbeat_payload,
             ] {
                 assert!(!is_valid(response), "unexpectedly accepted {response:?}");
             }
@@ -197,7 +208,7 @@ mod tests {
                 "unsupported_tls_version",
                 "record_length_mismatch",
                 "unexpected_heartbeat_type",
-                "heartbeat_length_mismatch",
+                "empty_heartbeat_payload",
             ]
         );
         assert!(events.iter().all(|event| {

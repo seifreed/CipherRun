@@ -202,13 +202,7 @@ impl<'a> HeartbleedTester<'a> {
     ) -> Result<HeartbleedResult> {
         let heartbeat = heartbeat_probe::malicious_request(record_version)?;
         stream.write_all(&heartbeat).await?;
-        let result = match read_io::complete_tls_record(
-            stream,
-            u16::MAX as usize + crate::constants::TLS_RECORD_HEADER_SIZE,
-            self.read_timeout,
-        )
-        .await
-        {
+        let result = match read_io::next_non_handshake_record(stream, self.read_timeout).await {
             Ok(response) => response,
             Err(error) if error.kind() == std::io::ErrorKind::TimedOut => {
                 return Ok(HeartbleedResult::heartbeat_timeout(
@@ -877,6 +871,83 @@ mod tests {
         let result = tester.test_protocol(Protocol::TLS12).await.unwrap();
 
         assert!(result.vulnerable, "{result:?}");
+    }
+
+    /// Behaves like OpenSSL 1.0.1f: the heartbeat record is only processed
+    /// once its declared length has arrived, the rest of the first flight is
+    /// still queued behind the ServerHello, and the 16 KiB + 16 padding echo
+    /// is split into a 16384-byte record and a tail record.
+    #[tokio::test]
+    async fn test_heartbleed_detects_openssl_101f_style_leak() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buffer = [0u8; 4096];
+            let _ = socket.read(&mut buffer).await;
+            socket
+                .write_all(&server_hello_with_heartbeat())
+                .await
+                .unwrap();
+            let mut header = [0u8; TLS_RECORD_HEADER_SIZE];
+            socket.read_exact(&mut header).await.unwrap();
+            let mut body = vec![0u8; usize::from(u16::from_be_bytes([header[3], header[4]]))];
+            socket.read_exact(&mut body).await.unwrap();
+            assert_eq!(header[0], 0x18);
+            let claimed = usize::from(u16::from_be_bytes([body[1], body[2]]));
+            // ServerHelloDone, still in flight when the heartbeat is answered.
+            socket
+                .write_all(&[0x16, 0x03, 0x03, 0x00, 0x04, 0x0e, 0x00, 0x00, 0x00])
+                .await
+                .unwrap();
+            let mut echo = vec![0x02, (claimed >> 8) as u8, claimed as u8];
+            echo.extend(vec![0x41; claimed + 16]);
+            for fragment in echo.chunks(0x4000) {
+                let mut record = vec![0x18, 0x03, 0x03];
+                record.extend((fragment.len() as u16).to_be_bytes());
+                record.extend_from_slice(fragment);
+                socket.write_all(&record).await.unwrap();
+            }
+        });
+        let target = localhost_target(port);
+
+        let result = short_timeout_tester(&target, false)
+            .test_protocol(Protocol::TLS12)
+            .await
+            .unwrap();
+        server.await.unwrap();
+
+        assert!(result.vulnerable, "{result:?}");
+        assert_eq!(result.bytes_received, TLS_RECORD_HEADER_SIZE + 0x4000);
+    }
+
+    #[tokio::test]
+    async fn test_heartbeat_answer_after_too_many_handshake_records_is_inconclusive() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0; heartbeat_probe::BYTES_SENT];
+            socket.read_exact(&mut request).await.unwrap();
+            for _ in 0..40 {
+                socket
+                    .write_all(&[0x16, 0x03, 0x03, 0x00, 0x04, 0x0e, 0x00, 0x00, 0x00])
+                    .await
+                    .unwrap();
+            }
+        });
+        let target = localhost_target(port);
+        let tester = HeartbleedTester::new(&target);
+        let mut stream = connect_to_target(&target).await;
+
+        let result = tester
+            .send_malicious_heartbeat(&mut stream, 0x0303)
+            .await
+            .unwrap();
+        server.await.unwrap();
+
+        assert!(!result.tested, "{result:?}");
+        assert!(!result.vulnerable, "{result:?}");
     }
 
     #[tokio::test]
