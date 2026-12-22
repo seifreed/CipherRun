@@ -15,11 +15,8 @@ impl ChangeTracker {
         // A scan without cipher enumeration (for example `-p`) stores no cipher
         // rows; it is not evidence that every cipher was added or removed.
         if ciphers1.is_empty() || ciphers2.is_empty() {
-            tracing::debug!(
-                event_name = "database.change_tracker.ciphers_not_compared",
-                outcome = "cipher_data_missing",
-                "A scan has no cipher data; cipher changes not detected"
-            );
+            #[rustfmt::skip]
+            tracing::debug!(event_name = "database.change_tracker.ciphers_not_compared", outcome = "cipher_data_missing", "A scan has no cipher data; cipher changes not detected");
             return Ok(Vec::new());
         }
 

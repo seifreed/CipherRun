@@ -1449,4 +1449,15 @@ mod tests {
         assert_eq!(xml_element_name("_x"), "_x");
         assert_eq!(xml_element_name("a-b.c"), "a-b.c");
     }
+
+    #[test]
+    fn test_strip_keys_removes_object_keys_and_leaves_other_values() {
+        let mut object = serde_json::json!({"headers": {"a": "b"}, "grade": "A"});
+        strip_keys(&mut object, &["headers", "missing"]);
+        assert_eq!(object, serde_json::json!({"grade": "A"}));
+
+        let mut array = serde_json::json!([{"headers": 1}]);
+        strip_keys(&mut array, &["headers"]);
+        assert_eq!(array, serde_json::json!([{"headers": 1}]));
+    }
 }

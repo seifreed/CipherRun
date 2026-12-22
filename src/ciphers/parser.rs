@@ -103,6 +103,11 @@ impl CipherFormatter {
     }
 }
 
+/// Cipher-order verdict shown when the server's choices were inconsistent or
+/// the order probes failed.
+const UNDETERMINED_CIPHER_ORDER: &str =
+    "UNDETERMINED (inconsistent server choices or failed probes)";
+
 /// Display summary of cipher testing results
 impl fmt::Display for ProtocolCipherSummary {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -152,10 +157,7 @@ impl fmt::Display for ProtocolCipherSummary {
         } else if self.cipher_order == CipherOrder::Client {
             writeln!(f, "  Server Cipher Order: NO (client preference)")?;
         } else {
-            writeln!(
-                f,
-                "  Server Cipher Order: UNDETERMINED (inconsistent server choices or failed probes)"
-            )?;
+            writeln!(f, "  Server Cipher Order: {UNDETERMINED_CIPHER_ORDER}")?;
         }
 
         Ok(())

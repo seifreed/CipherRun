@@ -555,7 +555,7 @@ fn build_probe_connector() -> Result<SslConnector> {
     for scheme in OFFERED_CREDENTIAL_SCHEMES {
         offered.extend_from_slice(&scheme.to_be_bytes());
     }
-    builder.add_custom_ext(
+    let registered = builder.add_custom_ext(
         DELEGATED_CREDENTIAL_EXTENSION_TYPE,
         ExtensionContext::CLIENT_HELLO | ExtensionContext::TLS1_3_CERTIFICATE,
         move |_, context, _| {
@@ -565,7 +565,8 @@ fn build_probe_connector() -> Result<SslConnector> {
         },
         // The credential is read from the captured Certificate message.
         |_, _, _, _| Ok(()),
-    )?;
+    );
+    registered?;
     Ok(builder.build())
 }
 
@@ -610,8 +611,8 @@ impl DelegatedCredentialProbe {
         );
         let task = crate::utils::task::spawn_blocking_with_current_span(
             move || -> Result<DelegatedCredentialReport> {
-                let ssl = build_probe_connector()?
-                    .configure()?
+                let config = build_probe_connector()?.configure()?;
+                let ssl = config
                     .use_server_name_indication(use_sni)
                     .into_ssl(&hostname)?;
                 let capture = Box::new(HandshakeCapture::default());

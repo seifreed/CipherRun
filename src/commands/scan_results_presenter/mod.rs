@@ -181,6 +181,11 @@ mod tests {
                 },
                 revocation: None,
             }),
+            delegated_credential: Some(
+                crate::certificates::delegated_credentials::DelegatedCredentialReport::inconclusive(
+                    "connection_failed",
+                ),
+            ),
             http: Some(crate::scanner::HttpResults {
                 http_headers: Some(crate::http::tester::HeaderAnalysisResult {
                     headers: Default::default(),

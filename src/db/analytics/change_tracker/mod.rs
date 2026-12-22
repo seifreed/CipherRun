@@ -781,6 +781,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn history_entries_without_a_scan_id_are_skipped() {
+        let db = Arc::new(
+            CipherRunDatabase::new(&crate::db::DatabaseConfig::sqlite(
+                std::path::PathBuf::from(":memory:"),
+            ))
+            .await
+            .unwrap(),
+        );
+        let tracker = ChangeTracker::new(db);
+        let unsaved = [
+            ScanRecord::new("unsaved.example".to_string(), 443),
+            ScanRecord::new("unsaved.example".to_string(), 443),
+        ];
+        assert!(unsaved.iter().all(|scan| scan.scan_id.is_none()));
+        let changes = tracker.detect_changes_across(&unsaved).await.unwrap();
+        assert!(changes.is_empty());
+    }
+
+    #[tokio::test]
     async fn scans_without_cipher_or_protocol_data_are_not_diffed_against() {
         let db = setup_db("change-tracker-unmeasured").await;
         let tracker = ChangeTracker::new(db.clone());

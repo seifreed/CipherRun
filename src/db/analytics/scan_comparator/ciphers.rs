@@ -113,11 +113,8 @@ fn compare_cipher_records(ciphers1: &[CipherRecord], ciphers2: &[CipherRecord]) 
     // rows. It says nothing about the server's ciphers, so diffing against it
     // would report every cipher of the other scan as added or removed.
     if ciphers1.is_empty() || ciphers2.is_empty() {
-        tracing::debug!(
-            event_name = "database.scan_comparison.ciphers_not_compared",
-            outcome = "cipher_data_missing",
-            "A scan has no cipher data; ciphers not compared"
-        );
+        #[rustfmt::skip]
+        tracing::debug!(event_name = "database.scan_comparison.ciphers_not_compared", outcome = "cipher_data_missing", "A scan has no cipher data; ciphers not compared");
         return CipherDiff {
             added: Vec::new(),
             removed: Vec::new(),

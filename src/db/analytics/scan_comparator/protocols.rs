@@ -29,11 +29,8 @@ impl ScanComparator {
         // A scan that did not test protocols stores no protocol rows; diffing
         // against it would report every protocol as added or removed.
         if protocols1.is_empty() || protocols2.is_empty() {
-            tracing::debug!(
-                event_name = "database.scan_comparison.protocols_not_compared",
-                outcome = "protocol_data_missing",
-                "A scan has no protocol data; protocols not compared"
-            );
+            #[rustfmt::skip]
+            tracing::debug!(event_name = "database.scan_comparison.protocols_not_compared", outcome = "protocol_data_missing", "A scan has no protocol data; protocols not compared");
             return Ok(ProtocolDiff {
                 added: Vec::new(),
                 removed: Vec::new(),
