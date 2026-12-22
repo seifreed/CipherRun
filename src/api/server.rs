@@ -3,6 +3,7 @@
 use crate::Result;
 use crate::api::{
     config::{ApiConfig, JobBackend},
+    field_validation,
     jobs::DatabaseJobQueue,
     middleware,
     models::error::ApiError,
@@ -392,6 +393,8 @@ impl ApiServer {
         Ok(router
             // Enforce the configured JSON/body size limit for request extractors.
             .layer(DefaultBodyLimit::max(self.config.max_body_size))
+            // Report unknown request-body fields (Kubernetes-style fieldValidation).
+            .layer(axum_middleware::from_fn(field_validation::field_warnings))
             // Bound total request handling time using the configured API timeout.
             .layer(
                 ServiceBuilder::new()

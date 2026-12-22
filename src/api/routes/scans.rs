@@ -1,6 +1,7 @@
 // Scan Routes
 
 use crate::api::config::Permission;
+use crate::api::field_validation::{FieldValidationQuery, ValidatedJson};
 use crate::api::middleware::AuthExtension;
 use crate::api::{
     adapters::scan as scan_adapter,
@@ -98,6 +99,7 @@ fn normalize_scan_options(
     post,
     path = "/api/v1/scan",
     tag = "scans",
+    params(FieldValidationQuery),
     request_body = ScanRequest,
     responses(
         (status = 201, description = "Scan queued successfully", body = ScanResponse),
@@ -113,7 +115,7 @@ pub async fn create_scan(
     State(state): State<Arc<AppState>>,
     Extension(auth): Extension<AuthExtension>,
     headers: HeaderMap,
-    Json(request): Json<ScanRequest>,
+    ValidatedJson(request): ValidatedJson<ScanRequest>,
 ) -> Result<(StatusCode, Json<ScanResponse>), ApiError> {
     let enqueue_started = std::time::Instant::now();
 
@@ -637,9 +639,14 @@ mod tests {
         let state = build_state();
         let request = scan_request("", Some(ScanOptions::default()));
 
-        let err = create_scan(State(state), test_auth(), HeaderMap::new(), Json(request))
-            .await
-            .expect_err("empty target should fail");
+        let err = create_scan(
+            State(state),
+            test_auth(),
+            HeaderMap::new(),
+            ValidatedJson(request),
+        )
+        .await
+        .expect_err("empty target should fail");
         assert!(matches!(err, ApiError::BadRequest(_)));
     }
 
@@ -648,9 +655,14 @@ mod tests {
         let state = build_state();
         let request = scan_request("a".repeat(256), Some(ScanOptions::default()));
 
-        let err = create_scan(State(state), test_auth(), HeaderMap::new(), Json(request))
-            .await
-            .expect_err("too long target should fail");
+        let err = create_scan(
+            State(state),
+            test_auth(),
+            HeaderMap::new(),
+            ValidatedJson(request),
+        )
+        .await
+        .expect_err("too long target should fail");
         assert!(matches!(err, ApiError::BadRequest(_)));
     }
 
@@ -662,10 +674,14 @@ mod tests {
             Some(ScanOptions::full()),
         );
 
-        let (_, Json(response)) =
-            create_scan(State(state), test_auth(), HeaderMap::new(), Json(request))
-                .await
-                .expect("max hostname with port should succeed");
+        let (_, Json(response)) = create_scan(
+            State(state),
+            test_auth(),
+            HeaderMap::new(),
+            ValidatedJson(request),
+        )
+        .await
+        .expect("max hostname with port should succeed");
         assert!(response.target.ends_with(":443"));
     }
 
@@ -674,10 +690,14 @@ mod tests {
         let state = build_state();
         let request = scan_request("2001:4860:4860::8888", Some(ScanOptions::full()));
 
-        let (_, Json(response)) =
-            create_scan(State(state), test_auth(), HeaderMap::new(), Json(request))
-                .await
-                .expect("public IPv6 target without port should succeed");
+        let (_, Json(response)) = create_scan(
+            State(state),
+            test_auth(),
+            HeaderMap::new(),
+            ValidatedJson(request),
+        )
+        .await
+        .expect("public IPv6 target without port should succeed");
 
         assert_eq!(response.target, "[2001:4860:4860::8888]:443");
     }
@@ -1027,7 +1047,7 @@ mod tests {
             State(state.clone()),
             test_auth(),
             HeaderMap::new(),
-            Json(request),
+            ValidatedJson(request),
         )
         .await
         .expect("request should succeed");
@@ -1059,7 +1079,7 @@ mod tests {
                 State(state.clone()),
                 test_auth(),
                 HeaderMap::new(),
-                Json(request),
+                ValidatedJson(request),
             )
             .instrument(tracing::info_span!("http.request"))
             .await
@@ -1099,7 +1119,7 @@ mod tests {
         headers.insert("Idempotency-Key", "scan-request-123".parse().unwrap());
 
         let (_, Json(response)) = async {
-            create_scan(State(state), test_auth(), headers, Json(request))
+            create_scan(State(state), test_auth(), headers, ValidatedJson(request))
                 .await
                 .expect("valid scan should be queued")
         }
@@ -1120,9 +1140,14 @@ mod tests {
         let state = build_state();
         let request = scan_request("example.com", Some(ScanOptions::default()));
 
-        let err = create_scan(State(state), test_auth(), HeaderMap::new(), Json(request))
-            .await
-            .expect_err("empty options should fail");
+        let err = create_scan(
+            State(state),
+            test_auth(),
+            HeaderMap::new(),
+            ValidatedJson(request),
+        )
+        .await
+        .expect_err("empty options should fail");
         assert!(matches!(err, ApiError::BadRequest(_)));
     }
 
@@ -1139,9 +1164,14 @@ mod tests {
             }),
         );
 
-        let err = create_scan(State(state), test_auth(), HeaderMap::new(), Json(request))
-            .await
-            .expect_err("conflicting IP family options should fail");
+        let err = create_scan(
+            State(state),
+            test_auth(),
+            HeaderMap::new(),
+            ValidatedJson(request),
+        )
+        .await
+        .expect_err("conflicting IP family options should fail");
         assert!(matches!(err, ApiError::BadRequest(_)));
     }
 
@@ -1157,9 +1187,14 @@ mod tests {
             }),
         );
 
-        let err = create_scan(State(state), test_auth(), HeaderMap::new(), Json(request))
-            .await
-            .expect_err("zero timeout should fail");
+        let err = create_scan(
+            State(state),
+            test_auth(),
+            HeaderMap::new(),
+            ValidatedJson(request),
+        )
+        .await
+        .expect_err("zero timeout should fail");
         assert!(matches!(err, ApiError::BadRequest(_)));
     }
 
@@ -1175,9 +1210,14 @@ mod tests {
             }),
         );
 
-        let err = create_scan(State(state), test_auth(), HeaderMap::new(), Json(request))
-            .await
-            .expect_err("private IP override should fail");
+        let err = create_scan(
+            State(state),
+            test_auth(),
+            HeaderMap::new(),
+            ValidatedJson(request),
+        )
+        .await
+        .expect_err("private IP override should fail");
         assert!(matches!(err, ApiError::BadRequest(_)));
     }
 
@@ -1193,9 +1233,14 @@ mod tests {
             }),
         );
 
-        let err = create_scan(State(state), test_auth(), HeaderMap::new(), Json(request))
-            .await
-            .expect_err("malformed IP override should fail");
+        let err = create_scan(
+            State(state),
+            test_auth(),
+            HeaderMap::new(),
+            ValidatedJson(request),
+        )
+        .await
+        .expect_err("malformed IP override should fail");
         assert!(matches!(err, ApiError::BadRequest(_)));
     }
 
@@ -1211,9 +1256,14 @@ mod tests {
             webhook_url: Some("https://localhost/callback".to_string()),
         };
 
-        let err = create_scan(State(state), test_auth(), HeaderMap::new(), Json(request))
-            .await
-            .expect_err("private webhook target should fail");
+        let err = create_scan(
+            State(state),
+            test_auth(),
+            HeaderMap::new(),
+            ValidatedJson(request),
+        )
+        .await
+        .expect_err("private webhook target should fail");
         assert!(matches!(err, ApiError::BadRequest(_)));
     }
 
@@ -1237,7 +1287,7 @@ mod tests {
                 State(build_state()),
                 test_auth(),
                 HeaderMap::new(),
-                Json(loopback_webhook_request(url)),
+                ValidatedJson(loopback_webhook_request(url)),
             )
             .await
             .expect_err("loopback webhooks are rejected by default");
@@ -1253,7 +1303,7 @@ mod tests {
             State(opted_in),
             test_auth(),
             HeaderMap::new(),
-            Json(loopback_webhook_request("http://127.0.0.1:8080/hook")),
+            ValidatedJson(loopback_webhook_request("http://127.0.0.1:8080/hook")),
         )
         .await
         .expect("allow_loopback_webhooks accepts loopback literals");
@@ -1276,9 +1326,14 @@ mod tests {
             webhook_url: Some("https://8.8.8.8/callback".to_string()),
         };
 
-        let error = create_scan(State(state), test_auth(), HeaderMap::new(), Json(request))
-            .await
-            .expect_err("webhooks require a configured signing secret");
+        let error = create_scan(
+            State(state),
+            test_auth(),
+            HeaderMap::new(),
+            ValidatedJson(request),
+        )
+        .await
+        .expect_err("webhooks require a configured signing secret");
 
         assert!(matches!(error, ApiError::ServiceUnavailable(_)));
     }
@@ -1297,10 +1352,14 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert("Idempotency-Key", "scan-with-webhook".parse().unwrap());
 
-        let (status, Json(response)) =
-            create_scan(State(state.clone()), test_auth(), headers, Json(request))
-                .await
-                .expect("a valid signed webhook scan should be queued");
+        let (status, Json(response)) = create_scan(
+            State(state.clone()),
+            test_auth(),
+            headers,
+            ValidatedJson(request),
+        )
+        .await
+        .expect("a valid signed webhook scan should be queued");
         let job = state
             .job_queue
             .get_job(&response.scan_id)

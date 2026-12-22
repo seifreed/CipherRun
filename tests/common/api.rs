@@ -106,6 +106,9 @@ pub fn test_api_router_with_config(config: ApiConfig) -> Router {
     Router::new()
         .nest("/api/v1", api_routes)
         .route("/health", get(routes::health::health_check))
+        .layer(axum_middleware::from_fn(
+            cipherrun::api::field_validation::field_warnings,
+        ))
         .layer(axum_middleware::from_fn_with_state(
             state.clone(),
             middleware::rate_limit,

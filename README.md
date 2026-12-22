@@ -370,6 +370,16 @@ scan needs at least `User`: `POST /api/v1/scan` and
 `GET /api/v1/compliance/{framework}`, which runs a fresh full scan of the
 target.
 
+JSON request bodies (scan, credential, policy and policy-evaluation requests)
+follow Kubernetes server-side field validation through the `fieldValidation`
+query parameter. With the default `Warn`, unknown fields (nested ones as
+dotted paths, e.g. `options.ful_scan`) are ignored but reported in one
+`Warning: 299 - "unknown field \"options.ful_scan\""` header each and in a
+`warnings` array added to JSON object responses, so typos are no longer
+silent. `?fieldValidation=Strict` rejects such a request with 400 naming the
+fields, `?fieldValidation=Ignore` keeps the old silent behaviour, and any other
+value returns 400. At most 32 fields are listed per request.
+
 ### CT Discovery Monitoring
 
 CT streaming can feed the existing monitoring scheduler, scanner, and alert

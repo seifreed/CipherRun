@@ -4,6 +4,7 @@ use super::policy_storage::{
     PolicyOwner, build_policy_content_with_owner, policy_dir_from_state, read_policy_owner,
     read_policy_with_metadata, sanitized_policy_path,
 };
+use crate::api::field_validation::{FieldValidationQuery, ValidatedJson};
 use crate::api::{
     adapters::policy as policy_adapter,
     middleware::AuthExtension,
@@ -93,6 +94,7 @@ fn policy_id_from_request_name(name: &str) -> Result<String, ApiError> {
     post,
     path = "/api/v1/policies",
     tag = "policies",
+    params(FieldValidationQuery),
     request_body = PolicyRequest,
     responses(
         (status = 201, description = "Policy created", body = PolicyResponse),
@@ -106,7 +108,7 @@ fn policy_id_from_request_name(name: &str) -> Result<String, ApiError> {
 pub async fn create_policy(
     State(state): State<Arc<AppState>>,
     Extension(auth): Extension<AuthExtension>,
-    Json(request): Json<PolicyRequest>,
+    ValidatedJson(request): ValidatedJson<PolicyRequest>,
 ) -> Result<(StatusCode, Json<PolicyResponse>), ApiError> {
     let policy_dir = policy_dir_from_state(&state)?;
 
@@ -214,7 +216,8 @@ pub async fn get_policy(
     path = "/api/v1/policies/{id}/evaluate",
     tag = "policies",
     params(
-        ("id" = String, Path, description = "Policy ID")
+        ("id" = String, Path, description = "Policy ID"),
+        FieldValidationQuery
     ),
     request_body = PolicyEvaluationRequest,
     responses(
@@ -231,7 +234,7 @@ pub async fn evaluate_policy(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
     Extension(auth): Extension<AuthExtension>,
-    Json(request): Json<PolicyEvaluationRequest>,
+    ValidatedJson(request): ValidatedJson<PolicyEvaluationRequest>,
 ) -> Result<Json<PolicyEvaluationResponse>, ApiError> {
     let scanner = crate::scanner::DefaultScannerPort;
     let evaluator = crate::policy::evaluator::DefaultPolicyEvaluator;
@@ -240,7 +243,7 @@ pub async fn evaluate_policy(
         State(state),
         Path(id),
         Extension(auth),
-        Json(request),
+        ValidatedJson(request),
         &scanner,
         &evaluator,
     )
@@ -251,7 +254,7 @@ async fn evaluate_policy_with_services(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
     Extension(auth): Extension<AuthExtension>,
-    Json(request): Json<PolicyEvaluationRequest>,
+    ValidatedJson(request): ValidatedJson<PolicyEvaluationRequest>,
     scanner: &dyn ScannerPort,
     evaluator: &dyn PolicyEvaluatorPort,
 ) -> Result<Json<PolicyEvaluationResponse>, ApiError> {
@@ -425,7 +428,7 @@ protocols:
         let (_, Json(created)) = create_policy(
             State(state.clone()),
             test_auth(),
-            Json(policy_request("Test Policy", sample_policy_yaml())),
+            ValidatedJson(policy_request("Test Policy", sample_policy_yaml())),
         )
         .await
         .expect("policy should be created");
@@ -434,7 +437,7 @@ protocols:
             State(state),
             Path(created.id.clone()),
             test_auth(),
-            Json(PolicyEvaluationRequest {
+            ValidatedJson(PolicyEvaluationRequest {
                 target: "example.test:443".to_string(),
                 options: None,
             }),
@@ -505,9 +508,10 @@ protocols:
         let mut request = policy_request("Test Policy", sample_policy_yaml());
         request.description = Some("Test policy description".to_string());
 
-        let (_, Json(created)) = create_policy(State(state.clone()), test_auth(), Json(request))
-            .await
-            .expect("policy creation should succeed");
+        let (_, Json(created)) =
+            create_policy(State(state.clone()), test_auth(), ValidatedJson(request))
+                .await
+                .expect("policy creation should succeed");
 
         let fetched = get_policy(State(state), Path(created.id.clone()), test_auth())
             .await
@@ -529,7 +533,7 @@ protocols:
         let error = create_policy(
             State(state),
             test_auth(),
-            Json(policy_request("Policy", sample_policy_yaml())),
+            ValidatedJson(policy_request("Policy", sample_policy_yaml())),
         )
         .await
         .expect_err("policy directory creation should fail");
@@ -554,7 +558,7 @@ protocols:
         let error = create_policy(
             State(state),
             admin_auth(),
-            Json(policy_request("ReadOnlyPolicy", sample_policy_yaml())),
+            ValidatedJson(policy_request("ReadOnlyPolicy", sample_policy_yaml())),
         )
         .await
         .expect_err("read-only policy updates should fail");
@@ -572,10 +576,13 @@ protocols:
     async fn policy_access_is_scoped_to_owner_and_admin_updates_keep_owner() {
         let (_dir, state) = policy_state();
         let create_request = policy_request("Owned Policy", sample_policy_yaml());
-        let (_, Json(created)) =
-            create_policy(State(state.clone()), test_auth(), Json(create_request))
-                .await
-                .expect("policy creation should succeed");
+        let (_, Json(created)) = create_policy(
+            State(state.clone()),
+            test_auth(),
+            ValidatedJson(create_request),
+        )
+        .await
+        .expect("policy creation should succeed");
 
         let other = get_policy(
             State(state.clone()),
@@ -587,9 +594,13 @@ protocols:
         assert!(matches!(other, ApiError::NotFound(_)));
 
         let update_request = policy_request("Owned Policy", sample_policy_yaml());
-        let _ = create_policy(State(state.clone()), admin_auth(), Json(update_request))
-            .await
-            .expect("admin update should succeed");
+        let _ = create_policy(
+            State(state.clone()),
+            admin_auth(),
+            ValidatedJson(update_request),
+        )
+        .await
+        .expect("admin update should succeed");
         let _ = get_policy(State(state), Path(created.id), test_auth())
             .await
             .expect("original owner must retain access after admin update");
@@ -601,7 +612,7 @@ protocols:
         let (_, Json(created)) = create_policy(
             State(state.clone()),
             test_auth(),
-            Json(policy_request("Legacy Policy", sample_policy_yaml())),
+            ValidatedJson(policy_request("Legacy Policy", sample_policy_yaml())),
         )
         .await
         .expect("policy creation should succeed");
@@ -617,7 +628,7 @@ protocols:
         let (_, Json(_)) = create_policy(
             State(state.clone()),
             admin_auth(),
-            Json(policy_request("Legacy Policy", sample_policy_yaml())),
+            ValidatedJson(policy_request("Legacy Policy", sample_policy_yaml())),
         )
         .await
         .expect("admin should update a legacy policy");
@@ -640,7 +651,7 @@ protocols:
         let (_dir, state) = policy_state();
         let request = policy_request("Broken Policy", "not: [valid");
 
-        let err = create_policy(State(state), test_auth(), Json(request))
+        let err = create_policy(State(state), test_auth(), ValidatedJson(request))
             .await
             .expect_err("invalid policy should error");
 
@@ -652,7 +663,7 @@ protocols:
         let (_dir, state) = policy_state();
         let request = policy_request(" \t ", sample_policy_yaml());
 
-        let err = create_policy(State(state), test_auth(), Json(request))
+        let err = create_policy(State(state), test_auth(), ValidatedJson(request))
             .await
             .expect_err("empty request name should fail");
 
@@ -664,7 +675,7 @@ protocols:
         let (_dir, state) = policy_state();
         let request = policy_request("...", sample_policy_yaml());
 
-        let err = create_policy(State(state), test_auth(), Json(request))
+        let err = create_policy(State(state), test_auth(), ValidatedJson(request))
             .await
             .expect_err("policy name without usable filename characters should fail");
 
@@ -676,7 +687,7 @@ protocols:
         let (dir, state) = policy_state();
         let request = policy_request("a".repeat(MAX_POLICY_ID_BYTES + 1), sample_policy_yaml());
 
-        let err = create_policy(State(state), test_auth(), Json(request))
+        let err = create_policy(State(state), test_auth(), ValidatedJson(request))
             .await
             .expect_err("overlong policy filename should fail validation");
 
@@ -705,16 +716,19 @@ protocols:
     async fn test_evaluate_policy_rejects_empty_scan_options() {
         let (_dir, state) = policy_state();
         let create_request = policy_request("Test Policy", sample_policy_yaml());
-        let (_, Json(created)) =
-            create_policy(State(state.clone()), test_auth(), Json(create_request))
-                .await
-                .expect("policy creation should succeed");
+        let (_, Json(created)) = create_policy(
+            State(state.clone()),
+            test_auth(),
+            ValidatedJson(create_request),
+        )
+        .await
+        .expect("policy creation should succeed");
 
         let err = evaluate_policy(
             State(state),
             Path(created.id),
             test_auth(),
-            Json(PolicyEvaluationRequest {
+            ValidatedJson(PolicyEvaluationRequest {
                 target: "example.com:443".to_string(),
                 options: Some(Default::default()),
             }),
@@ -735,7 +749,7 @@ protocols:
             State(state),
             Path("broken".to_string()),
             admin_auth(),
-            Json(PolicyEvaluationRequest {
+            ValidatedJson(PolicyEvaluationRequest {
                 target: "example.com:443".to_string(),
                 options: None,
             }),
@@ -750,16 +764,19 @@ protocols:
     async fn test_evaluate_policy_rejects_invalid_common_options() {
         let (_dir, state) = policy_state();
         let create_request = policy_request("Test Policy", sample_policy_yaml());
-        let (_, Json(created)) =
-            create_policy(State(state.clone()), test_auth(), Json(create_request))
-                .await
-                .expect("policy creation should succeed");
+        let (_, Json(created)) = create_policy(
+            State(state.clone()),
+            test_auth(),
+            ValidatedJson(create_request),
+        )
+        .await
+        .expect("policy creation should succeed");
 
         let err = evaluate_policy(
             State(state),
             Path(created.id),
             test_auth(),
-            Json(PolicyEvaluationRequest {
+            ValidatedJson(PolicyEvaluationRequest {
                 target: "example.com:443".to_string(),
                 options: Some(crate::api::models::request::ScanOptions {
                     test_protocols: true,
@@ -778,16 +795,19 @@ protocols:
     async fn test_evaluate_policy_maps_runtime_invalid_input_to_bad_request() {
         let (_dir, state) = policy_state();
         let create_request = policy_request("Test Policy", sample_policy_yaml());
-        let (_, Json(created)) =
-            create_policy(State(state.clone()), test_auth(), Json(create_request))
-                .await
-                .expect("policy creation should succeed");
+        let (_, Json(created)) = create_policy(
+            State(state.clone()),
+            test_auth(),
+            ValidatedJson(create_request),
+        )
+        .await
+        .expect("policy creation should succeed");
 
         let err = evaluate_policy(
             State(state),
             Path(created.id),
             test_auth(),
-            Json(PolicyEvaluationRequest {
+            ValidatedJson(PolicyEvaluationRequest {
                 target: "example.com:443".to_string(),
                 options: Some(crate::api::models::request::ScanOptions {
                     test_protocols: true,
@@ -806,16 +826,19 @@ protocols:
     async fn test_evaluate_policy_rejects_private_target() {
         let (_dir, state) = policy_state();
         let create_request = policy_request("Test Policy", sample_policy_yaml());
-        let (_, Json(created)) =
-            create_policy(State(state.clone()), test_auth(), Json(create_request))
-                .await
-                .expect("policy creation should succeed");
+        let (_, Json(created)) = create_policy(
+            State(state.clone()),
+            test_auth(),
+            ValidatedJson(create_request),
+        )
+        .await
+        .expect("policy creation should succeed");
 
         let err = evaluate_policy(
             State(state),
             Path(created.id),
             test_auth(),
-            Json(PolicyEvaluationRequest {
+            ValidatedJson(PolicyEvaluationRequest {
                 target: "127.0.0.1:443".to_string(),
                 options: Some(crate::api::models::request::ScanOptions {
                     test_protocols: true,

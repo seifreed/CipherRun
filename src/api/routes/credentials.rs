@@ -1,3 +1,4 @@
+use crate::api::field_validation::{FieldValidationQuery, ValidatedJson};
 use crate::api::{
     config::{ApiCredential, Permission},
     models::error::ApiError,
@@ -118,6 +119,7 @@ pub async fn list_credentials(
     post,
     path = "/api/v1/credentials",
     tag = "credentials",
+    params(FieldValidationQuery),
     request_body = CreateCredentialRequest,
     responses((status = 201, description = "Credential created", body = CredentialSecretResponse)),
     security(("api_key" = []))
@@ -125,7 +127,7 @@ pub async fn list_credentials(
 pub async fn create_credential(
     State(state): State<Arc<AppState>>,
     Extension(auth): Extension<crate::api::middleware::AuthExtension>,
-    Json(request): Json<CreateCredentialRequest>,
+    ValidatedJson(request): ValidatedJson<CreateCredentialRequest>,
 ) -> Result<(StatusCode, Json<CredentialSecretResponse>), ApiError> {
     validate_identifier(&request.key_id, "key_id")?;
     validate_identifier(&request.principal_id, "principal_id")?;
@@ -171,7 +173,7 @@ pub async fn create_credential(
     post,
     path = "/api/v1/credentials/{key_id}/rotate",
     tag = "credentials",
-    params(("key_id" = String, Path, description = "Credential identifier")),
+    params(("key_id" = String, Path, description = "Credential identifier"), FieldValidationQuery),
     request_body = RotateCredentialRequest,
     responses((status = 200, description = "Credential rotated", body = CredentialSecretResponse)),
     security(("api_key" = []))
@@ -180,7 +182,7 @@ pub async fn rotate_credential(
     State(state): State<Arc<AppState>>,
     Extension(auth): Extension<crate::api::middleware::AuthExtension>,
     Path(key_id): Path<String>,
-    Json(request): Json<RotateCredentialRequest>,
+    ValidatedJson(request): ValidatedJson<RotateCredentialRequest>,
 ) -> Result<Json<CredentialSecretResponse>, ApiError> {
     let Some(expires_at) = request.expires_at else {
         let secret = crate::api::config::generate_secure_api_key();
@@ -346,7 +348,7 @@ mod tests {
                 State(state.clone()),
                 auth(),
                 axum::extract::Path("missing-key".to_string()),
-                Json(RotateCredentialRequest { expires_at }),
+                ValidatedJson(RotateCredentialRequest { expires_at }),
             )
             .await
             .expect_err("rotating a missing credential should fail");
@@ -367,7 +369,7 @@ mod tests {
         let (status, Json(created)) = create_credential(
             State(state.clone()),
             auth.clone(),
-            Json(CreateCredentialRequest {
+            ValidatedJson(CreateCredentialRequest {
                 key_id: "worker-key".to_string(),
                 principal_id: "worker".to_string(),
                 tenant_id: Some("tenant-1".to_string()),
@@ -386,7 +388,7 @@ mod tests {
             State(state.clone()),
             auth.clone(),
             Path("worker-key".to_string()),
-            Json(RotateCredentialRequest { expires_at: None }),
+            ValidatedJson(RotateCredentialRequest { expires_at: None }),
         )
         .await
         .unwrap();
@@ -398,7 +400,7 @@ mod tests {
             State(state.clone()),
             auth.clone(),
             Path("worker-key".to_string()),
-            Json(RotateCredentialRequest {
+            ValidatedJson(RotateCredentialRequest {
                 expires_at: Some(expiry),
             }),
         )
@@ -455,7 +457,7 @@ mod tests {
             },
         ] {
             assert!(matches!(
-                create_credential(State(state.clone()), auth.clone(), Json(request)).await,
+                create_credential(State(state.clone()), auth.clone(), ValidatedJson(request)).await,
                 Err(ApiError::BadRequest(_))
             ));
         }
@@ -468,7 +470,7 @@ mod tests {
             expires_at: None,
         };
         let (_, Json(created)) =
-            create_credential(State(state.clone()), auth.clone(), Json(request))
+            create_credential(State(state.clone()), auth.clone(), ValidatedJson(request))
                 .await
                 .unwrap();
         assert_eq!(created.credential.key_id, "worker-key");
@@ -476,7 +478,7 @@ mod tests {
             create_credential(
                 State(state.clone()),
                 auth.clone(),
-                Json(CreateCredentialRequest {
+                ValidatedJson(CreateCredentialRequest {
                     key_id: "worker-key".to_string(),
                     principal_id: "worker".to_string(),
                     tenant_id: None,

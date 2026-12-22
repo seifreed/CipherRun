@@ -234,6 +234,10 @@ Other modes are `--serve` (REST API), `--worker`, `--monitor`, `--ct-logs`, and
 database history (`--db-config`, `--store`, `--history`, ...). See `--help`.
 API scan webhooks refuse private and loopback URLs; `allow_loopback_webhooks:
 true` in the API config admits loopback IP literals for local testing only.
+API JSON bodies with unknown fields still succeed but carry `Warning: 299`
+headers and a `warnings` array; add `?fieldValidation=Strict` to get a 400
+instead (`Ignore` silences them). Check `warnings` before trusting that an
+option took effect.
 
 ## Reading results correctly (gotchas)
 
