@@ -247,6 +247,8 @@ Exit codes:
 
 Other modes are `--serve` (REST API), `--worker`, `--monitor`, `--ct-logs`, and
 database history (`--db-config`, `--store`, `--history`, ...). See `--help`.
+The db config's `[retention] max_age_days` deletes older scans every time the
+database is opened and hourly under `--serve` (`0` keeps them forever).
 `--monitor` honours `--allow-private`/`--allow-cidr` like a scan, including
 `localhost`/`.local`/`.internal` names in `--monitor-domain(s)`.
 API scan webhooks refuse private and loopback URLs; `allow_loopback_webhooks:

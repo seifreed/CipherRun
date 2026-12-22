@@ -493,7 +493,13 @@ setup emits `database.migrations.completed` with backend, duration, and
 readiness outcome. SQLite and PostgreSQL migrations are compiled into the
 binary, so `--db-init`, `--store`, `--serve`, and `--worker` work from any
 working directory; a `migrations/` folder in the current directory is never
-read. Scan persistence, repository reads/writes, scan history,
+read. The database config's `[retention] max_age_days` deletes scans older
+than that many days whenever CipherRun opens the database (`--store`,
+`--history`, `--cleanup-days`, `--db-init`), at `--serve` startup and hourly
+while the API server runs; `0` or no `[retention]` section keeps scans
+forever. Each sweep emits `database.retention.applied` with `max_age_days`,
+`deleted_count` and duration, and a failed background sweep emits
+`database.retention.failed` with an error code. Scan persistence, repository reads/writes, scan history,
 certificate inventory, analytics, and database job-queue operations create
 opt-in DEBUG spans with static operation names; they inherit request
 correlation and omit SQL, identifiers, and input records. With the `otel`

@@ -44,7 +44,7 @@ pub struct DatabaseConfig {
 /// Retention policy configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RetentionConfig {
-    /// Delete scans older than this many days
+    /// Delete scans older than this many days; 0 keeps scans forever.
     pub max_age_days: i64,
 }
 
@@ -225,7 +225,9 @@ max_connections = 10
 # path = "./cipherrun.db"
 
 [retention]
-# Delete scans older than this (days)
+# Delete scans older than this many days. Applied whenever CipherRun opens
+# this database (--store, --history, --cleanup-days, --db-init) and hourly
+# while --serve runs. 0 keeps scans forever.
 max_age_days = 365
 "#;
 

@@ -71,23 +71,42 @@ impl ApiServerCommand {
     }
 
     /// Build the database pool from `--db-config`, running migrations so the
-    /// schema is present. Returns `None` when no database config was supplied,
+    /// schema is present, and start the `[retention]` sweep (at startup and
+    /// then hourly). The pool is `None` when no database config was supplied,
     /// in which case the server runs without persistence.
-    async fn load_db_pool(&self) -> Result<Option<std::sync::Arc<crate::db::DatabasePool>>> {
+    async fn load_db_pool(&self) -> Result<ServerDatabase> {
         let Some(db_config_path) = &self.args.database.config else {
-            return Ok(None);
+            return Ok(ServerDatabase {
+                pool: None,
+                _retention: None,
+            });
         };
 
         let config = crate::db::DatabaseConfig::from_file(db_config_path)?;
         let pool = crate::db::DatabasePool::new(&config.database).await?;
         crate::db::run_migrations(&pool).await?;
+        let retention = crate::db::history::spawn_retention_task(
+            crate::db::CipherRunDatabase::from_pool(pool.clone()),
+            config.retention,
+            crate::db::history::RETENTION_SWEEP_INTERVAL,
+        );
 
         let event_name = "api_server.persistence.enabled";
         let message = "API server database persistence enabled";
         info!(event_name, "{message}");
 
-        Ok(Some(std::sync::Arc::new(pool)))
+        Ok(ServerDatabase {
+            pool: Some(std::sync::Arc::new(pool)),
+            _retention: retention,
+        })
     }
+}
+
+/// Database attached to the API server. Keeping it alive keeps the
+/// retention sweep running; dropping it stops the sweep.
+struct ServerDatabase {
+    pool: Option<std::sync::Arc<crate::db::DatabasePool>>,
+    _retention: Option<crate::db::history::RetentionTask>,
 }
 
 #[async_trait]
@@ -105,12 +124,12 @@ impl Command for ApiServerCommand {
         // Attach a database pool when --db-config was supplied, so the
         // history/certificate-inventory/stats endpoints are backed by storage
         // instead of permanently returning 503.
-        let db_pool = self.load_db_pool().await?;
+        let database = self.load_db_pool().await?;
 
         // Create and run server
         let server = ApiServer::with_db_pool_and_config_path(
             config,
-            db_pool,
+            database.pool.clone(),
             self.args.api_server.config.clone(),
         )?;
         server.run().await?;
@@ -227,6 +246,7 @@ active = true
             runtime.block_on(command.load_db_pool())
         })
         .expect("SQLite database should initialize and migrate")
+        .pool
         .expect("configured database should enable persistence");
 
         assert!(database_path.exists());
@@ -366,6 +386,7 @@ active = true
                 .load_db_pool()
                 .await
                 .expect("server should run without persistence")
+                .pool
                 .is_none()
         );
     }
@@ -396,6 +417,7 @@ active = true
             .load_db_pool()
             .await
             .expect("SQLite database should initialize and migrate")
+            .pool
             .expect("configured database should produce a pool");
         assert!(matches!(pool.as_ref(), crate::db::DatabasePool::Sqlite(_)));
     }
