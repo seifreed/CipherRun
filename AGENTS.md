@@ -40,6 +40,16 @@ The MCP server returns "not initialized." Ask the user: *"I notice this project 
 
 When you notice something wrong while working (a bug, an inaccurate result, a misleading output, a flaky test, a stale doc, a gap a fix left behind), do not ask whether to fix it. Queue it and fix it in the same session, following the rules in this file: reproduce or confirm it first, add a regression test, keep coverage at 100%, and commit and push each fix separately. Report what you fixed afterwards. Ask first only when the fix needs a product decision with several valid outcomes, or an action that is destructive or outward-facing beyond pushing to `main`.
 
+## Product decisions follow industry standards
+
+When a fix has several valid outcomes, do not stop to ask: pick what the relevant standard or reference tool does (RFCs, NIST, SSL Labs, Mozilla Observatory, securityheaders.com, browsers, Kubernetes API conventions), research it in depth when unsure, implement it, and record the decision here with its source.
+
+Recorded decisions:
+- **HTTP security headers follow redirects.** Content headers (CSP, X-Frame-Options, Referrer-Policy, Permissions-Policy, COOP/COEP/CORP, X-Content-Type-Options) are graded on the final response after following redirects, like securityheaders.com and Mozilla Observatory. HSTS is judged on the first HTTPS response of the scanned host itself (RFC 6797 §8.1, hstspreload.org rules), and the redirect chain is reported.
+- **API unknown request fields: warn by default, strict on request.** Follows Kubernetes server-side field validation: unknown fields are accepted but reported in a response warning (`Warning` header and a `warnings` array), and `fieldValidation=Strict` rejects them with 400. This keeps existing clients working while typos stop being silent.
+- **NIST SP 800-52r2 requires TLS 1.3 support.** §3.1: servers shall support TLS 1.2 and agencies shall support TLS 1.3 by 1 January 2024, so a TLS 1.2-only server fails NIST-3.1.1.
+- **AIA intermediate fetching is on by default, without `--phone-out`, only for untrusted chains.** This is what Chrome, Edge, Safari and SSL Labs do ("extra download"); Firefox instead ships intermediates. The download is SSRF-guarded and size- and time-bounded, and the chain keeps a ChainIncomplete issue (SSL Labs caps it at B).
+
 ## CipherRun skill upkeep
 
 `.claude/skills/cipherrun/SKILL.md` is the usage guide for agents (how to build, scan, read results and avoid misleading conclusions). Whenever a change adds, removes or renames a flag or subcommand, changes defaults, output formats, exit codes, grading rules or a verdict's meaning, or uncovers a new gotcha, update the skill in the same change. Keep it short and accurate: it summarises, `--help` and the README stay authoritative.
