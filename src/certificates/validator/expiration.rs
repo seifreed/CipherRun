@@ -6,12 +6,16 @@ impl CertificateValidator {
     /// The leaf is checked separately by [`Self::check_expiration`]. A self-signed
     /// root is skipped: its validity is governed by trust-store membership, not by
     /// the presented chain (mirroring how chain signature checks skip the root).
+    /// So is a last certificate that is a cross-signed copy of a stored root
+    /// (see [`Self::stored_root_copy_anchor`]): clients anchor at the stored
+    /// root, which is why the expiry of AddTrust External CA Root (2020) or of
+    /// ISRG Root X1 cross-signed by DST Root CA X3 (2024) did not break
+    /// browsers that held the newer root.
     ///
     /// Browsers reject a path that contains an expired or not-yet-valid
     /// intermediate, so without this a chain anchored by an expired intermediate
-    /// CA (a recurring real-world incident, e.g. Sectigo AddTrust 2020) would be
-    /// reported valid. Returns `false` if any intermediate is outside its
-    /// validity window or carries an unparseable date (fail-closed).
+    /// CA would be reported valid. Returns `false` if any intermediate is
+    /// outside its validity window or carries an unparseable date (fail-closed).
     pub(crate) fn check_chain_expiration(
         &self,
         chain: &CertificateChain,
@@ -20,11 +24,7 @@ impl CertificateValidator {
         let now = Utc::now();
         let mut all_valid = true;
 
-        for cert in chain.certificates.iter().skip(1) {
-            if cert.subject == cert.issuer {
-                continue;
-            }
-
+        for cert in self.path_certificates_above_leaf(chain) {
             let (Some(not_before), Some(not_after)) = (
                 parse_cert_date(&cert.not_before),
                 parse_cert_date(&cert.not_after),

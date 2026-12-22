@@ -18,18 +18,38 @@ impl CertificateValidator {
     /// self-signature on a root is not a weakness.
     ///
     /// Without this, a SHA-1-signed intermediate (a real, browser-distrusted
-    /// weakness) was missed because only the leaf was inspected.
+    /// weakness) was missed because only the leaf was inspected. A last
+    /// certificate that is a cross-signed copy of a stored root is skipped like
+    /// the root itself: clients anchor at the stored root and never verify it.
     pub(crate) fn check_chain_signature_algorithms(
         &self,
         chain: &CertificateChain,
         issues: &mut Vec<ValidationIssue>,
     ) {
-        for cert in chain.certificates.iter().skip(1) {
-            if cert.subject == cert.issuer {
-                continue;
-            }
+        for cert in self.path_certificates_above_leaf(chain) {
             self.check_signature_algorithm_labeled(cert, "Intermediate CA certificate", issues);
         }
+    }
+
+    /// Presented certificates above the leaf that a client verifies while
+    /// building the path: self-issued roots and a final cross-signed copy of a
+    /// stored root are left out, since trust in them comes from the store.
+    pub(crate) fn path_certificates_above_leaf<'a>(
+        &self,
+        chain: &'a CertificateChain,
+    ) -> Vec<&'a CertificateInfo> {
+        let anchored_copy = self.stored_root_copy_anchor(chain).is_some();
+        let last_index = chain.certificates.len().saturating_sub(1);
+        chain
+            .certificates
+            .iter()
+            .enumerate()
+            .skip(1)
+            .filter(|(idx, cert)| {
+                cert.subject != cert.issuer && !(anchored_copy && *idx == last_index)
+            })
+            .map(|(_, cert)| cert)
+            .collect()
     }
 
     fn check_signature_algorithm_labeled(
@@ -191,5 +211,50 @@ mod tests {
         let mut issues = Vec::new();
         validator.check_signature_algorithm(&cert, &mut issues);
         assert!(issues.is_empty());
+    }
+
+    #[test]
+    fn path_certificates_skip_a_final_copy_of_a_stored_root() {
+        use crate::certificates::parser::CertificateChain;
+
+        // DER-identical to a stored entry: the stored root vouches for it.
+        let mut validator = CertificateValidator::new("example.com".to_string());
+        let mut cross = base_cert(
+            "2024-01-01 00:00:00 +0000".to_string(),
+            "2025-01-01 00:00:00 +0000".to_string(),
+        );
+        cross.subject = "CN=Stored Root".to_string();
+        cross.issuer = "CN=Legacy Root".to_string();
+        cross.signature_algorithm = "sha1WithRSAEncryption".to_string();
+        cross.der_bytes = vec![1, 2, 3];
+        validator.additional_ca_entries = vec![AdditionalCaEntry {
+            source: "stored".to_string(),
+            subject: cross.subject.clone(),
+            der: cross.der_bytes.clone(),
+        }];
+        let mut intermediate = cross.clone();
+        intermediate.subject = "CN=Intermediate".to_string();
+        intermediate.der_bytes = vec![4, 5, 6];
+        let leaf = base_cert(
+            "2024-01-01 00:00:00 +0000".to_string(),
+            "2025-01-01 00:00:00 +0000".to_string(),
+        );
+        let chain = CertificateChain {
+            certificates: vec![leaf, intermediate, cross],
+            chain_length: 3,
+            chain_size_bytes: 0,
+        };
+
+        let subjects: Vec<&str> = validator
+            .path_certificates_above_leaf(&chain)
+            .iter()
+            .map(|cert| cert.subject.as_str())
+            .collect();
+        assert_eq!(subjects, ["CN=Intermediate"]);
+
+        let mut issues = Vec::new();
+        validator.check_chain_signature_algorithms(&chain, &mut issues);
+        assert_eq!(issues.len(), 1, "{issues:?}");
+        assert!(issues[0].description.contains("Intermediate CA"));
     }
 }

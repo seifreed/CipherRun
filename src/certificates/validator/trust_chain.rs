@@ -1,6 +1,60 @@
 use super::*;
 
 impl CertificateValidator {
+    /// Every stored CA (additional CAs first, then platform stores) with the
+    /// given subject. Stores may hold several certificates with one subject
+    /// (re-issued or cross-signed roots), so anchor checks try all of them.
+    fn store_candidates_for_subject(&self, subject: &str) -> Vec<(String, Vec<u8>)> {
+        let additional = self
+            .additional_ca_entries
+            .iter()
+            .filter(|custom_ca| custom_ca.subject == subject)
+            .map(|custom_ca| {
+                (
+                    format!("Additional CA ({})", custom_ca.source),
+                    custom_ca.der.clone(),
+                )
+            });
+        let stored = CA_STORES
+            .as_ref()
+            .all_stores()
+            .into_iter()
+            .flat_map(|store| {
+                store
+                    .certificates
+                    .iter()
+                    .filter(|ca_cert| ca_cert.subject == subject)
+                    .map(|ca_cert| (store.name.clone(), ca_cert.der.clone()))
+            });
+        additional.chain(stored).collect()
+    }
+
+    /// The store holding the root that the last presented certificate is a
+    /// copy of, when that certificate is not self-issued but a stored root
+    /// carries its name and either is byte-identical to it or verifies the
+    /// certificate below it (a cross-signed root such as ISRG Root X1 issued by
+    /// DST Root CA X3). Clients then anchor the path at the stored root and
+    /// never use the presented copy, so its own validity period and signature
+    /// algorithm do not matter. A single certificate has nothing below it that
+    /// the stored root could vouch for.
+    pub(crate) fn stored_root_copy_anchor(&self, chain: &CertificateChain) -> Option<String> {
+        use crate::certificates::signature_verify::verify_cert_signature;
+
+        let certs = &chain.certificates;
+        let last_cert = certs.last()?;
+        let child = certs.len().checked_sub(2).and_then(|idx| certs.get(idx))?;
+        if last_cert.subject == last_cert.issuer || last_cert.der_bytes.is_empty() {
+            return None;
+        }
+        self.store_candidates_for_subject(&last_cert.subject)
+            .into_iter()
+            .find(|(_, ca_der)| {
+                *ca_der == last_cert.der_bytes
+                    || matches!(verify_cert_signature(&child.der_bytes, ca_der), Ok(true))
+            })
+            .map(|(store_name, _)| store_name)
+    }
+
     /// Validate trust chain against CA stores
     ///
     /// Security: This function validates the certificate chain by:
@@ -35,30 +89,6 @@ impl CertificateValidator {
                 }
             }
             None
-        };
-
-        // Every stored CA (additional CAs first, then platform stores) with the
-        // given subject. Stores may hold several certificates with one subject
-        // (re-issued or cross-signed roots), so anchor checks try all of them.
-        let store_candidates_for_subject = |subject: &str| -> Vec<(String, Vec<u8>)> {
-            let additional = self
-                .additional_ca_entries
-                .iter()
-                .filter(|custom_ca| custom_ca.subject == subject)
-                .map(|custom_ca| {
-                    (
-                        format!("Additional CA ({})", custom_ca.source),
-                        custom_ca.der.clone(),
-                    )
-                });
-            let stored = ca_stores.all_stores().into_iter().flat_map(|store| {
-                store
-                    .certificates
-                    .iter()
-                    .filter(|ca_cert| ca_cert.subject == subject)
-                    .map(|ca_cert| (store.name.clone(), ca_cert.der.clone()))
-            });
-            additional.chain(stored).collect()
         };
 
         // Get root/issuer from chain
@@ -251,19 +281,7 @@ impl CertificateValidator {
         // certificate below it. This is checked only after every issuer anchor
         // failed, and never for a single certificate, which has nothing below it
         // that the stored root could vouch for.
-        let identity_anchor = || -> Option<String> {
-            let child = certs.len().checked_sub(2).and_then(|idx| certs.get(idx))?;
-            if last_cert.subject == last_cert.issuer || last_cert.der_bytes.is_empty() {
-                return None;
-            }
-            store_candidates_for_subject(&last_cert.subject)
-                .into_iter()
-                .find(|(_, ca_der)| {
-                    *ca_der == last_cert.der_bytes
-                        || matches!(verify_signature(&child.der_bytes, ca_der), Ok(true))
-                })
-                .map(|(store_name, _)| store_name)
-        };
+        let identity_anchor = || -> Option<String> { self.stored_root_copy_anchor(chain) };
 
         // Verify the last cert against trusted CA stores
         if let Some((store_name, ca_der)) = find_store_for_subject(&last_cert.issuer) {
@@ -272,7 +290,8 @@ impl CertificateValidator {
                 let issuer_result = verify_signature(&last_cert.der_bytes, &ca_der);
                 if matches!(issuer_result, Ok(false)) {
                     // The first same-named CA may be a different key; try the rest.
-                    if let Some((other_store, _)) = store_candidates_for_subject(&last_cert.issuer)
+                    if let Some((other_store, _)) = self
+                        .store_candidates_for_subject(&last_cert.issuer)
                         .into_iter()
                         .skip(1)
                         .find(|(_, other_der)| {
@@ -780,6 +799,58 @@ mod tests {
         };
         let (valid, _, _) = run(vec![fixture_ca("root", root.der().as_ref())], &lone);
         assert!(!valid);
+    }
+
+    /// An expired cross-signed copy of a stored root (ISRG Root X1 issued by
+    /// DST Root CA X3 after September 2024) is not part of the path clients
+    /// build, so it must not make the chain read as expired. Without the
+    /// stored root the cross-sign is the path, and its expiry counts.
+    #[test]
+    fn expired_cross_signed_copy_of_a_stored_root_does_not_expire_the_chain() {
+        use rcgen::Issuer;
+
+        let (root_params, root_key) = named_ca("Cross Root");
+        let root = root_params.self_signed(&root_key).expect("root");
+        let (legacy_params, legacy_key) = named_ca("Legacy Signer");
+        let legacy = legacy_params.self_signed(&legacy_key).expect("legacy");
+        let (mut cross_params, _) = named_ca("Cross Root");
+        cross_params.not_before = rcgen::date_time_ymd(2000, 1, 1);
+        cross_params.not_after = rcgen::date_time_ymd(2001, 1, 1);
+        let cross = cross_params
+            .signed_by(&root_key, &Issuer::from_params(&legacy_params, &legacy_key))
+            .expect("cross-signed root");
+        let leaf_key = rcgen::KeyPair::generate().expect("leaf key");
+        let leaf = rcgen::CertificateParams::new(vec!["example.com".to_string()])
+            .expect("leaf params")
+            .signed_by(&leaf_key, &Issuer::from_params(&root_params, &root_key))
+            .expect("leaf");
+        let chain = CertificateChain {
+            certificates: vec![parsed(leaf.der().as_ref()), parsed(cross.der().as_ref())],
+            chain_length: 2,
+            chain_size_bytes: 0,
+        };
+        let validate = |entry: AdditionalCaEntry| {
+            let mut validator = CertificateValidator::new("example.com".to_string());
+            validator.additional_ca_entries = vec![entry];
+            validator.validate_chain(&chain).expect("validation result")
+        };
+
+        let anchored = validate(fixture_ca("root", root.der().as_ref()));
+        assert!(anchored.not_expired, "{:?}", anchored.issues);
+        assert!(anchored.trust_chain_valid);
+        assert!(
+            !anchored
+                .issues
+                .iter()
+                .any(|issue| issue.issue_type == IssueType::Expired)
+        );
+
+        let through_cross_sign = validate(fixture_ca("legacy", legacy.der().as_ref()));
+        assert!(through_cross_sign.trust_chain_valid);
+        assert!(!through_cross_sign.not_expired);
+        assert!(through_cross_sign.issues.iter().any(|issue| {
+            issue.issue_type == IssueType::Expired && issue.description.contains("Cross Root")
+        }));
     }
 
     #[test]
