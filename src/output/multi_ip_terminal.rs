@@ -337,6 +337,15 @@ impl MultiIpScanReport {
                     )?;
                 }
             }
+            InconsistencyDetails::Values {
+                subject,
+                values_by_ip,
+            } => {
+                writeln!(f, "  {subject} by IP:")?;
+                for (ip, value) in sorted_ip_entries(values_by_ip) {
+                    writeln!(f, "    {} -> {}", ip.to_string().yellow(), value)?;
+                }
+            }
         }
 
         writeln!(f)?;

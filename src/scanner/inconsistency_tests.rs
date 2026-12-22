@@ -525,3 +525,124 @@ fn test_single_ip_scan_result_success_flag() {
     let failed = failed_ip_scan(ip, 1, "boom");
     assert!(!failed.is_successful());
 }
+
+fn advanced_result(
+    ip: &str,
+    advanced: crate::scanner::AdvancedResults,
+) -> (IpAddr, SingleIpScanResult) {
+    let ip: IpAddr = ip.parse().unwrap();
+    let result = SingleIpScanResult {
+        ip,
+        scan_result: crate::scanner::ScanResults {
+            advanced: Some(advanced),
+            ..Default::default()
+        },
+        scan_duration_ms: 0,
+        error: None,
+    };
+    (ip, result)
+}
+
+fn simulated(
+    success: bool,
+    inconclusive: bool,
+    protocol: Option<Protocol>,
+) -> crate::client_sim::simulator::ClientSimulationResult {
+    crate::client_sim::simulator::ClientSimulationResult {
+        client_name: "Chrome".to_string(),
+        client_id: "chrome".to_string(),
+        success,
+        protocol,
+        cipher: None,
+        error: None,
+        handshake_time_ms: None,
+        alpn: None,
+        key_exchange: None,
+        forward_secrecy: false,
+        certificate_type: None,
+        inconclusive,
+    }
+}
+
+#[test]
+fn client_simulation_and_intolerance_differences_are_flagged() {
+    let with = |ip: &str, sim, extension_intolerance| {
+        advanced_result(
+            ip,
+            crate::scanner::AdvancedResults {
+                client_simulations: Some(vec![sim]),
+                intolerance: Some(crate::protocols::intolerance::IntoleranceTestResult {
+                    extension_intolerance,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+    };
+    let results = HashMap::from([
+        with(
+            "192.0.2.1",
+            simulated(true, false, Some(Protocol::TLS13)),
+            false,
+        ),
+        with("192.0.2.2", simulated(false, false, None), true),
+        with("192.0.2.3", simulated(false, true, None), false),
+        with("192.0.2.4", simulated(true, false, None), false),
+    ]);
+    let found = InconsistencyDetector::new(results).detect_all();
+    let sim = found
+        .iter()
+        .find(|i| i.inconsistency_type == InconsistencyType::ClientSimulation)
+        .expect("client simulation difference flagged");
+    assert_eq!(sim.severity, Severity::Medium);
+    assert_eq!(
+        sim.description,
+        "Client simulation Chrome differs across backends (4 distinct results)"
+    );
+    let InconsistencyDetails::Values {
+        subject,
+        values_by_ip,
+    } = &sim.details
+    else {
+        panic!("values details expected");
+    };
+    assert_eq!(subject, "Client simulation Chrome");
+    let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+    assert_eq!(values_by_ip[&ip("192.0.2.1")], "connects (TLS 1.3)");
+    assert_eq!(values_by_ip[&ip("192.0.2.2")], "fails");
+    assert_eq!(values_by_ip[&ip("192.0.2.3")], "inconclusive");
+    assert_eq!(values_by_ip[&ip("192.0.2.4")], "connects");
+
+    let intolerance: Vec<_> = found
+        .iter()
+        .filter(|i| i.inconsistency_type == InconsistencyType::Intolerance)
+        .collect();
+    assert_eq!(intolerance.len(), 1);
+    assert_eq!(intolerance[0].severity, Severity::Low);
+    assert_eq!(
+        intolerance[0].description,
+        "Extension intolerance differs across backends (2 distinct results)"
+    );
+    assert_eq!(intolerance[0].ips_affected.len(), 4);
+    assert_eq!(
+        InconsistencyType::ClientSimulation.to_string(),
+        "Client Simulation"
+    );
+    assert_eq!(InconsistencyType::Intolerance.to_string(), "Intolerance");
+}
+
+#[test]
+fn matching_client_simulations_and_intolerance_are_not_flagged() {
+    let same = |ip: &str| {
+        advanced_result(
+            ip,
+            crate::scanner::AdvancedResults {
+                client_simulations: Some(vec![simulated(true, false, Some(Protocol::TLS13))]),
+                intolerance: Some(Default::default()),
+                ..Default::default()
+            },
+        )
+    };
+    let results = HashMap::from([same("192.0.2.1"), same("192.0.2.2")]);
+    assert!(InconsistencyDetector::new(results).detect_all().is_empty());
+}

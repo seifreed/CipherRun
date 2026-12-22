@@ -1,0 +1,218 @@
+//! Worst-case merges of advanced sections that backends of one target may
+//! report differently. Dropping such a section on disagreement hid the weaker
+//! backend; the merged section instead shows what a client can run into on
+//! some backend, and the inconsistency list names which one.
+
+use crate::client_sim::simulator::ClientSimulationResult;
+use crate::protocols::alpn::{AlpnReport, AlpnResult};
+use crate::protocols::intolerance::IntoleranceTestResult;
+use crate::scanner::inconsistency::SingleIpScanResult;
+use std::collections::HashMap;
+use std::net::IpAddr;
+
+/// Backends that report `section`, ordered by address, plus the addresses of
+/// those that do not.
+fn present<'a, T>(
+    results: &[&'a SingleIpScanResult],
+    section: impl Fn(&'a SingleIpScanResult) -> Option<&'a T>,
+) -> (Vec<(IpAddr, &'a T)>, Vec<IpAddr>) {
+    let mut by_ip = results.to_vec();
+    by_ip.sort_by_key(|result| result.ip);
+    let mut found = Vec::new();
+    let mut missing = Vec::new();
+    for result in by_ip {
+        match section(result) {
+            Some(value) => found.push((result.ip, value)),
+            None => missing.push(result.ip),
+        }
+    }
+    (found, missing)
+}
+
+fn push_unique(values: &mut Vec<String>, value: String) {
+    if !values.contains(&value) {
+        values.push(value);
+    }
+}
+
+/// Rank of a simulated client's outcome: lower is worse.
+fn simulation_rank(sim: &ClientSimulationResult) -> (u8, Option<crate::protocols::Protocol>) {
+    let outcome = match (sim.success, sim.inconclusive) {
+        (true, _) => 2,
+        (false, true) => 1,
+        (false, false) => 0,
+    };
+    (outcome, sim.protocol)
+}
+
+/// Client simulations merged per client: the worst outcome any backend gave
+/// (a client failing on one backend fails), ties going to the lowest address.
+/// A failure that not every backend shares names the backend in `error`.
+pub(super) fn worst_client_simulations(
+    results: &[&SingleIpScanResult],
+) -> Option<Vec<ClientSimulationResult>> {
+    let (found, _) = present(results, |r| r.scan_result.client_simulations());
+    if found.is_empty() {
+        return None;
+    }
+    let mut order: Vec<&str> = Vec::new();
+    let mut by_client: HashMap<&str, Vec<(IpAddr, &ClientSimulationResult)>> = HashMap::new();
+    for (ip, sims) in &found {
+        for sim in sims.iter() {
+            let entry = by_client.entry(sim.client_id.as_str()).or_default();
+            if entry.is_empty() {
+                order.push(sim.client_id.as_str());
+            }
+            entry.push((*ip, sim));
+        }
+    }
+    let merged = order
+        .into_iter()
+        .map(|client| {
+            let candidates = &by_client[client];
+            let (ip, worst) = candidates
+                .iter()
+                .min_by_key(|(_, sim)| simulation_rank(sim))
+                .expect("every listed client has a result");
+            let mut worst = (*worst).clone();
+            let shared = candidates
+                .iter()
+                .all(|(_, sim)| simulation_rank(sim) == simulation_rank(&worst));
+            if !worst.success && !shared {
+                let reason = worst.error.as_deref().unwrap_or("handshake failed");
+                worst.error = Some(format!("{ip}: {reason}"));
+            }
+            worst
+        })
+        .collect();
+    Some(merged)
+}
+
+/// Intolerance merged per check: intolerant on any backend is intolerant.
+/// Details on which backends disagree are kept per address, and a backend
+/// that did not report the section makes the merged result inconclusive.
+pub(super) fn worst_intolerance(results: &[&SingleIpScanResult]) -> Option<IntoleranceTestResult> {
+    let (found, missing) = present(results, |r| r.scan_result.intolerance());
+    if found.is_empty() {
+        return None;
+    }
+    let mut merged = IntoleranceTestResult {
+        inconclusive: !missing.is_empty(),
+        ..IntoleranceTestResult::default()
+    };
+    for (_, result) in &found {
+        merged.extension_intolerance |= result.extension_intolerance;
+        merged.version_intolerance |= result.version_intolerance;
+        merged.long_handshake_intolerance |= result.long_handshake_intolerance;
+        merged.incorrect_sni_alerts |= result.incorrect_sni_alerts;
+        merged.uses_common_dh_primes |= result.uses_common_dh_primes;
+        merged.inconclusive |= result.inconclusive;
+        for check in &result.inconclusive_checks {
+            push_unique(&mut merged.inconclusive_checks, check.clone());
+        }
+    }
+    for ip in &missing {
+        push_unique(
+            &mut merged.inconclusive_checks,
+            format!("not measured on {ip}"),
+        );
+    }
+    for (ip, result) in &found {
+        for (key, value) in &result.details {
+            let shared = found
+                .iter()
+                .all(|(_, other)| other.details.get(key) == Some(value));
+            let key = if shared {
+                key.clone()
+            } else {
+                format!("{key} ({ip})")
+            };
+            merged.details.insert(key, value.clone());
+        }
+    }
+    Some(merged)
+}
+
+fn alpn_protocols(report: &AlpnReport) -> &[String] {
+    if report.alpn_enabled {
+        &report.alpn_result.supported_protocols
+    } else {
+        &[]
+    }
+}
+
+/// ALPN merged conservatively: protocols and HTTP/2 or HTTP/3 support only
+/// when every backend offers them, SPDY when any does, and a note per
+/// backend when they offer different protocols. A backend that did not
+/// report the section makes the merged result inconclusive.
+pub(super) fn worst_alpn(results: &[&SingleIpScanResult]) -> Option<AlpnReport> {
+    let (found, missing) = present(results, |r| r.scan_result.alpn_result());
+    let (_, first) = found.first()?;
+    let in_all = |protocol: &String| {
+        found
+            .iter()
+            .all(|(_, report)| alpn_protocols(report).contains(protocol))
+    };
+    let supported_protocols: Vec<String> = alpn_protocols(first)
+        .iter()
+        .filter(|protocol| in_all(protocol))
+        .cloned()
+        .collect();
+    let negotiated_protocol = first.alpn_result.negotiated_protocol.clone().filter(|n| {
+        found
+            .iter()
+            .all(|(_, report)| report.alpn_result.negotiated_protocol.as_ref() == Some(n))
+    });
+    let mut details = Vec::new();
+    let mut recommendations = Vec::new();
+    for (_, report) in &found {
+        report
+            .alpn_result
+            .details
+            .iter()
+            .for_each(|detail| push_unique(&mut details, detail.clone()));
+        report
+            .recommendations
+            .iter()
+            .for_each(|item| push_unique(&mut recommendations, item.clone()));
+    }
+    let differ = found
+        .iter()
+        .any(|(_, report)| alpn_protocols(report).len() != supported_protocols.len());
+    if differ {
+        for (ip, report) in &found {
+            let offered = alpn_protocols(report);
+            let offered = if offered.is_empty() {
+                "no ALPN protocol".to_string()
+            } else {
+                offered.join(", ")
+            };
+            details.push(format!("{ip}: {offered}"));
+        }
+    }
+    let inconclusive = !missing.is_empty()
+        || found
+            .iter()
+            .any(|(_, r)| r.inconclusive || r.alpn_result.inconclusive);
+    for ip in &missing {
+        details.push(format!("{ip}: ALPN not measured"));
+    }
+    Some(AlpnReport {
+        alpn_enabled: found.iter().all(|(_, r)| r.alpn_enabled),
+        alpn_result: AlpnResult {
+            supported_protocols,
+            http2_supported: found.iter().all(|(_, r)| r.alpn_result.http2_supported),
+            http3_supported: found.iter().all(|(_, r)| r.alpn_result.http3_supported),
+            negotiated_protocol,
+            details,
+            inconclusive: found.iter().any(|(_, r)| r.alpn_result.inconclusive),
+        },
+        spdy_supported: found.iter().any(|(_, r)| r.spdy_supported),
+        recommendations,
+        inconclusive,
+    })
+}
+
+#[cfg(test)]
+#[path = "multi_ip_merge_tests.rs"]
+mod tests;

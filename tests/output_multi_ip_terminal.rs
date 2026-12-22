@@ -196,6 +196,19 @@ fn build_report(reverse: bool) -> MultiIpScanReport {
                 protocols_by_ip: alpn,
             },
         },
+        Inconsistency {
+            inconsistency_type: InconsistencyType::ClientSimulation,
+            severity: Severity::Medium,
+            description: "Client simulation Chrome differs".to_string(),
+            ips_affected: vec![ip1, ip2],
+            details: InconsistencyDetails::Values {
+                subject: "Client simulation Chrome".to_string(),
+                values_by_ip: HashMap::from([
+                    (ip1, "connects (TLS 1.3)".to_string()),
+                    (ip2, "fails".to_string()),
+                ]),
+            },
+        },
     ];
 
     let aggregated = aggregated_result(&inconsistencies);
@@ -224,6 +237,8 @@ fn test_multi_ip_report_display() {
     assert!(output.contains("Inconsistencies Detected"));
     assert!(output.contains("Aggregated Results"));
     assert!(output.contains("Recommendations:"));
+    assert!(output.contains("  Client simulation Chrome by IP:"));
+    assert!(output.contains(" -> fails"));
 }
 
 #[test]

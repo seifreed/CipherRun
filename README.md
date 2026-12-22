@@ -88,6 +88,17 @@ so neither is recorded. `sni_used` (and `evidence.sni`) is the name sent in the
 handshake, `--sni-name` when given; a multi-IP scan reports it when every
 address was scanned with the same name.
 
+A multi-IP scan merges client simulations, TLS intolerance and ALPN
+worst-case instead of dropping them when the addresses differ: a simulated
+client fails if it fails on any address (its `error` names that address), an
+intolerance check is `true` if any address is intolerant, and ALPN keeps only
+the protocols, HTTP/2 and HTTP/3 support every address offers, with one
+`details` line per address when they differ. A section an address did not
+report makes the merged one inconclusive. Each such difference is also listed
+in `scan_metadata.inconsistencies` (types `ClientSimulation` and
+`Intolerance`, with `details.Values` giving each address's result; ALPN keeps
+its `Alpn` entry).
+
 `--json-multi-ip FILE` writes that per-address report. Every resolved address
 is scanned by default, so it needs no `--test-all-ips`; it is refused with
 `--first-ip-only` or `--ip`, and on a host that resolves to one address it is

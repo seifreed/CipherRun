@@ -36,6 +36,10 @@ pub enum InconsistencyType {
     SessionResumption,
     /// Different ALPN protocol support
     Alpn,
+    /// A simulated client connects to some backends but not others
+    ClientSimulation,
+    /// Different TLS intolerance results
+    Intolerance,
 }
 
 impl std::fmt::Display for InconsistencyType {
@@ -48,6 +52,8 @@ impl std::fmt::Display for InconsistencyType {
             InconsistencyType::SecurityGrade => write!(f, "Security Grade"),
             InconsistencyType::SessionResumption => write!(f, "Session Resumption"),
             InconsistencyType::Alpn => write!(f, "ALPN Support"),
+            InconsistencyType::ClientSimulation => write!(f, "Client Simulation"),
+            InconsistencyType::Intolerance => write!(f, "Intolerance"),
         }
     }
 }
@@ -86,6 +92,12 @@ pub enum InconsistencyDetails {
     Alpn {
         #[serde(serialize_with = "crate::scanner::results::serialize_sorted_map")]
         protocols_by_ip: HashMap<IpAddr, Vec<String>>,
+    },
+    /// The result each backend gave for one check
+    Values {
+        subject: String,
+        #[serde(serialize_with = "crate::scanner::results::serialize_sorted_map")]
+        values_by_ip: HashMap<IpAddr, String>,
     },
 }
 
@@ -168,6 +180,9 @@ impl InconsistencyDetector {
 
         // Detect ALPN inconsistencies
         inconsistencies.extend(self.detect_alpn_inconsistencies());
+
+        inconsistencies.extend(self.detect_client_simulation_inconsistencies());
+        inconsistencies.extend(self.detect_intolerance_inconsistencies());
 
         inconsistencies
     }
@@ -628,6 +643,107 @@ impl InconsistencyDetector {
         }
 
         inconsistencies
+    }
+}
+
+/// An inconsistency for `subject` when backends gave different values.
+fn values_inconsistency(
+    inconsistency_type: InconsistencyType,
+    severity: Severity,
+    subject: String,
+    values_by_ip: HashMap<IpAddr, String>,
+) -> Option<Inconsistency> {
+    let distinct = values_by_ip
+        .values()
+        .collect::<std::collections::HashSet<_>>()
+        .len();
+    (distinct > 1).then(|| Inconsistency {
+        inconsistency_type,
+        severity,
+        description: format!("{subject} differs across backends ({distinct} distinct results)"),
+        ips_affected: sort_ips(values_by_ip.keys().copied().collect()),
+        details: InconsistencyDetails::Values {
+            subject,
+            values_by_ip,
+        },
+    })
+}
+
+impl InconsistencyDetector {
+    fn successful(&self) -> impl Iterator<Item = &SingleIpScanResult> {
+        self.results
+            .values()
+            .filter(|result| result.error.is_none())
+    }
+
+    /// A simulated client whose outcome (connects, fails, inconclusive, or
+    /// the protocol it negotiates) differs across backends.
+    fn detect_client_simulation_inconsistencies(&self) -> Vec<Inconsistency> {
+        let mut by_client: std::collections::BTreeMap<String, HashMap<IpAddr, String>> =
+            std::collections::BTreeMap::new();
+        for result in self.successful() {
+            for sim in result
+                .scan_result
+                .client_simulations()
+                .into_iter()
+                .flatten()
+            {
+                let outcome = match (sim.success, sim.inconclusive, sim.protocol) {
+                    (true, _, Some(protocol)) => format!("connects ({})", protocol.name()),
+                    (true, _, None) => "connects".to_string(),
+                    (false, true, _) => "inconclusive".to_string(),
+                    (false, false, _) => "fails".to_string(),
+                };
+                by_client
+                    .entry(sim.client_name.clone())
+                    .or_default()
+                    .insert(result.ip, outcome);
+            }
+        }
+        by_client
+            .into_iter()
+            .filter_map(|(client, values)| {
+                values_inconsistency(
+                    InconsistencyType::ClientSimulation,
+                    Severity::Medium,
+                    format!("Client simulation {client}"),
+                    values,
+                )
+            })
+            .collect()
+    }
+
+    /// An intolerance check that fails on some backends only.
+    fn detect_intolerance_inconsistencies(&self) -> Vec<Inconsistency> {
+        type Check = fn(&crate::protocols::intolerance::IntoleranceTestResult) -> bool;
+        let checks: [(&str, Check); 5] = [
+            ("Extension intolerance", |r| r.extension_intolerance),
+            ("Version intolerance", |r| r.version_intolerance),
+            ("Long handshake intolerance", |r| {
+                r.long_handshake_intolerance
+            }),
+            ("Incorrect SNI alerts", |r| r.incorrect_sni_alerts),
+            ("Common DH primes", |r| r.uses_common_dh_primes),
+        ];
+        checks
+            .into_iter()
+            .filter_map(|(name, check)| {
+                let values = self
+                    .successful()
+                    .filter_map(|result| {
+                        let intolerance = result.scan_result.intolerance()?;
+                        let value = if check(intolerance) { "yes" } else { "no" };
+                        Some((result.ip, value.to_string()))
+                    })
+                    .collect();
+                values_inconsistency(
+                    InconsistencyType::Intolerance,
+                    Severity::Low,
+                    name.to_string(),
+                    values,
+                )
+            })
+            .collect()
     }
 }
 

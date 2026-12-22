@@ -1,6 +1,7 @@
 mod aggregation;
 mod certificate;
 mod multi_ip;
+mod multi_ip_merge;
 
 fn collect_scanned_ips(
     report: &crate::scanner::multi_ip::MultiIpScanReport,

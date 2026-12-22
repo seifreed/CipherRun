@@ -1,0 +1,290 @@
+use super::*;
+use crate::protocols::Protocol;
+use crate::scanner::{AdvancedResults, ScanResults};
+
+fn backend(ip: &str, advanced: AdvancedResults) -> SingleIpScanResult {
+    SingleIpScanResult {
+        ip: ip.parse().unwrap(),
+        scan_result: ScanResults {
+            advanced: Some(advanced),
+            ..Default::default()
+        },
+        scan_duration_ms: 0,
+        error: None,
+    }
+}
+
+fn sim(
+    id: &str,
+    success: bool,
+    inconclusive: bool,
+    protocol: Option<Protocol>,
+) -> ClientSimulationResult {
+    ClientSimulationResult {
+        client_name: id.to_uppercase(),
+        client_id: id.to_string(),
+        success,
+        protocol,
+        cipher: None,
+        error: (!success).then(|| "alert 40".to_string()),
+        handshake_time_ms: None,
+        alpn: None,
+        key_exchange: None,
+        forward_secrecy: success,
+        certificate_type: None,
+        inconclusive,
+    }
+}
+
+fn sims_backend(ip: &str, sims: Vec<ClientSimulationResult>) -> SingleIpScanResult {
+    backend(
+        ip,
+        AdvancedResults {
+            client_simulations: Some(sims),
+            ..Default::default()
+        },
+    )
+}
+
+type Outcome = (String, bool, bool, Option<Protocol>, Option<String>);
+
+fn outcomes(merged: &[ClientSimulationResult]) -> Vec<Outcome> {
+    merged
+        .iter()
+        .map(|s| {
+            (
+                s.client_id.clone(),
+                s.success,
+                s.inconclusive,
+                s.protocol,
+                s.error.clone(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_client_failing_on_one_backend_fails_and_names_it_in_any_order() {
+    let a = sims_backend(
+        "192.0.2.1",
+        vec![
+            sim("chrome", true, false, Some(Protocol::TLS13)),
+            sim("java", true, false, Some(Protocol::TLS13)),
+            sim("ie", false, false, None),
+        ],
+    );
+    let b = sims_backend(
+        "192.0.2.2",
+        vec![
+            sim("chrome", false, false, None),
+            sim("java", true, false, Some(Protocol::TLS12)),
+            sim("ie", false, false, None),
+            sim("safari", false, true, None),
+        ],
+    );
+    let forward = worst_client_simulations(&[&a, &b]).unwrap();
+    let reverse = worst_client_simulations(&[&b, &a]).unwrap();
+    assert_eq!(outcomes(&forward), outcomes(&reverse));
+    assert_eq!(
+        outcomes(&forward),
+        vec![
+            (
+                "chrome".into(),
+                false,
+                false,
+                None,
+                Some("192.0.2.2: alert 40".into())
+            ),
+            ("java".into(), true, false, Some(Protocol::TLS12), None),
+            // Failing everywhere: no single backend to blame.
+            ("ie".into(), false, false, None, Some("alert 40".into())),
+            ("safari".into(), false, true, None, Some("alert 40".into())),
+        ]
+    );
+
+    // A failure without an error message still names the backend.
+    let mut silent = sim("chrome", false, true, None);
+    silent.error = None;
+    let c = sims_backend("192.0.2.3", vec![silent]);
+    let merged = worst_client_simulations(&[&a, &c]).unwrap();
+    assert_eq!(
+        merged[0].error.as_deref(),
+        Some("192.0.2.3: handshake failed")
+    );
+}
+
+#[test]
+fn no_backend_with_client_simulations_has_none() {
+    let empty = backend("192.0.2.1", AdvancedResults::default());
+    assert!(worst_client_simulations(&[&empty]).is_none());
+}
+
+fn intolerance(ext: bool, inconclusive: bool, detail: &str) -> IntoleranceTestResult {
+    IntoleranceTestResult {
+        extension_intolerance: ext,
+        version_intolerance: !ext,
+        long_handshake_intolerance: ext,
+        incorrect_sni_alerts: ext,
+        uses_common_dh_primes: ext,
+        inconclusive,
+        inconclusive_checks: if inconclusive {
+            vec!["version".into()]
+        } else {
+            Vec::new()
+        },
+        details: HashMap::from([
+            ("shared".to_string(), "same".to_string()),
+            ("probe".to_string(), detail.to_string()),
+        ]),
+    }
+}
+
+fn intolerance_backend(ip: &str, result: Option<IntoleranceTestResult>) -> SingleIpScanResult {
+    backend(
+        ip,
+        AdvancedResults {
+            intolerance: result,
+            ..Default::default()
+        },
+    )
+}
+
+#[test]
+fn intolerant_on_any_backend_is_intolerant_in_any_order() {
+    let a = intolerance_backend("192.0.2.1", Some(intolerance(false, false, "ok")));
+    let b = intolerance_backend("192.0.2.2", Some(intolerance(true, true, "alert")));
+    let forward = worst_intolerance(&[&a, &b]).unwrap();
+    let reverse = worst_intolerance(&[&b, &a]).unwrap();
+    assert_eq!(
+        serde_json::to_value(&forward).unwrap(),
+        serde_json::to_value(&reverse).unwrap()
+    );
+    assert!(forward.extension_intolerance && forward.version_intolerance);
+    assert!(forward.long_handshake_intolerance && forward.incorrect_sni_alerts);
+    assert!(forward.uses_common_dh_primes && forward.inconclusive);
+    assert_eq!(forward.inconclusive_checks, vec!["version".to_string()]);
+    assert_eq!(forward.details["shared"], "same");
+    assert_eq!(forward.details["probe (192.0.2.1)"], "ok");
+    assert_eq!(forward.details["probe (192.0.2.2)"], "alert");
+}
+
+#[test]
+fn intolerance_unmeasured_on_a_backend_is_inconclusive() {
+    let a = intolerance_backend("192.0.2.1", Some(intolerance(false, false, "ok")));
+    let b = intolerance_backend("192.0.2.2", None);
+    let merged = worst_intolerance(&[&b, &a]).unwrap();
+    assert!(merged.inconclusive);
+    assert_eq!(
+        merged.inconclusive_checks,
+        vec!["not measured on 192.0.2.2".to_string()]
+    );
+    assert_eq!(merged.details["probe"], "ok");
+    assert!(worst_intolerance(&[&b]).is_none());
+
+    // A single reporting backend is passed through unchanged.
+    let alone = worst_intolerance(&[&a]).unwrap();
+    assert_eq!(
+        serde_json::to_value(alone).unwrap(),
+        serde_json::to_value(intolerance(false, false, "ok")).unwrap()
+    );
+}
+
+fn alpn(enabled: bool, protocols: &[&str], negotiated: Option<&str>, spdy: bool) -> AlpnReport {
+    AlpnReport {
+        alpn_enabled: enabled,
+        alpn_result: AlpnResult {
+            supported_protocols: protocols.iter().map(|p| p.to_string()).collect(),
+            http2_supported: protocols.contains(&"h2"),
+            http3_supported: protocols.contains(&"h3"),
+            negotiated_protocol: negotiated.map(str::to_string),
+            details: vec![format!("offers {}", protocols.len())],
+            inconclusive: spdy,
+        },
+        spdy_supported: spdy,
+        recommendations: vec!["enable h2".to_string()],
+        inconclusive: false,
+    }
+}
+
+fn alpn_backend(ip: &str, report: Option<AlpnReport>) -> SingleIpScanResult {
+    backend(
+        ip,
+        AdvancedResults {
+            alpn_result: report,
+            ..Default::default()
+        },
+    )
+}
+
+#[test]
+fn alpn_keeps_what_every_backend_offers_and_notes_each_in_any_order() {
+    let a = alpn_backend(
+        "192.0.2.1",
+        Some(alpn(true, &["h2", "http/1.1"], Some("h2"), false)),
+    );
+    let b = alpn_backend(
+        "192.0.2.2",
+        Some(alpn(true, &["http/1.1"], Some("http/1.1"), true)),
+    );
+    let forward = worst_alpn(&[&a, &b]).unwrap();
+    let reverse = worst_alpn(&[&b, &a]).unwrap();
+    assert_eq!(
+        serde_json::to_value(&forward).unwrap(),
+        serde_json::to_value(&reverse).unwrap()
+    );
+    assert!(forward.alpn_enabled);
+    assert_eq!(
+        forward.alpn_result.supported_protocols,
+        vec!["http/1.1".to_string()]
+    );
+    assert!(!forward.alpn_result.http2_supported);
+    assert_eq!(forward.alpn_result.negotiated_protocol, None);
+    assert!(forward.spdy_supported && forward.alpn_result.inconclusive);
+    assert!(forward.inconclusive);
+    assert_eq!(forward.recommendations, vec!["enable h2".to_string()]);
+    assert_eq!(
+        forward.alpn_result.details,
+        vec![
+            "offers 2".to_string(),
+            "offers 1".to_string(),
+            "192.0.2.1: h2, http/1.1".to_string(),
+            "192.0.2.2: http/1.1".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn alpn_disabled_or_unmeasured_on_a_backend() {
+    let a = alpn_backend("192.0.2.1", Some(alpn(true, &["h2"], Some("h2"), false)));
+    let off = alpn_backend("192.0.2.2", Some(alpn(false, &["h2"], Some("h2"), false)));
+    let unmeasured = alpn_backend("192.0.2.3", None);
+
+    let merged = worst_alpn(&[&a, &off]).unwrap();
+    assert!(!merged.alpn_enabled);
+    assert!(merged.alpn_result.supported_protocols.is_empty());
+    assert_eq!(
+        merged.alpn_result.negotiated_protocol.as_deref(),
+        Some("h2")
+    );
+    assert!(
+        merged
+            .alpn_result
+            .details
+            .contains(&"192.0.2.2: no ALPN protocol".to_string())
+    );
+
+    let merged = worst_alpn(&[&unmeasured, &a]).unwrap();
+    assert!(merged.inconclusive);
+    assert_eq!(
+        merged.alpn_result.supported_protocols,
+        vec!["h2".to_string()]
+    );
+    assert_eq!(
+        merged.alpn_result.details,
+        vec![
+            "offers 1".to_string(),
+            "192.0.2.3: ALPN not measured".to_string()
+        ]
+    );
+    assert!(worst_alpn(&[&unmeasured]).is_none());
+}

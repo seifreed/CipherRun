@@ -2368,6 +2368,21 @@
                   }
                 },
                 "type": "object"
+              },
+              "Values": {
+                "description": "The result each address gave for one check (client simulation, intolerance)",
+                "properties": {
+                  "subject": {
+                    "type": "string"
+                  },
+                  "values_by_ip": {
+                    "additionalProperties": {
+                      "type": "string"
+                    },
+                    "type": "object"
+                  }
+                },
+                "type": "object"
               }
             },
             "type": "object"
@@ -2380,7 +2395,9 @@
               "Certificates",
               "SecurityGrade",
               "SessionResumption",
-              "Alpn"
+              "Alpn",
+              "ClientSimulation",
+              "Intolerance"
             ],
             "type": "string"
           },
