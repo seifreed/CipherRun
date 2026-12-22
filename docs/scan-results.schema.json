@@ -1309,7 +1309,10 @@
                   "mx_insecure",
                   "mx_bogus",
                   "mx_indeterminate",
-                  "anchor_not_presented"
+                  "anchor_not_presented",
+                  "address_insecure",
+                  "address_bogus",
+                  "address_indeterminate"
                 ],
                 "type": "string"
               },
