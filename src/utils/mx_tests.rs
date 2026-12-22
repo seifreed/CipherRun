@@ -1086,6 +1086,89 @@ fn test_aggregate_scan_results_keeps_confirmed_vulnerabilities_when_mx_fails() {
     );
 }
 
+fn rated_mx_host(protocols: &[(Protocol, bool)]) -> ScanResults {
+    let protocols: Vec<ProtocolTestResult> = protocols
+        .iter()
+        .map(|(protocol, supported)| ProtocolTestResult {
+            protocol: *protocol,
+            supported: *supported,
+            inconclusive: false,
+            preferred: false,
+            ciphers_count: 0,
+            handshake_time_ms: None,
+            heartbeat_enabled: None,
+            session_resumption_caching: None,
+            session_resumption_tickets: None,
+            secure_renegotiation: None,
+        })
+        .collect();
+    let rating = crate::rating::RatingCalculator::calculate(
+        &protocols,
+        &std::collections::HashMap::new(),
+        None,
+        &[],
+    );
+    ScanResults {
+        protocols,
+        rating: Some(RatingResults {
+            ssl_rating: Some(rating),
+        }),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn test_aggregate_grade_is_no_better_than_the_weakest_mx_host() {
+    // One MX host still accepts TLS 1.0: the protocol rows keep only what
+    // every host accepts, but the domain's grade must not hide that host.
+    let legacy = rated_mx_host(&[(Protocol::TLS10, true), (Protocol::TLS12, true)]);
+    let modern = rated_mx_host(&[(Protocol::TLS10, false), (Protocol::TLS12, true)]);
+    let legacy_rating = legacy.ssl_rating().unwrap().clone();
+    assert!(
+        crate::scanner::aggregation::grade_rank(legacy_rating.grade)
+            < crate::scanner::aggregation::grade_rank(modern.ssl_rating().unwrap().grade),
+        "fixture: the TLS 1.0 host grades worse"
+    );
+    let results: Vec<(MxRecord, Result<ScanResults>)> = vec![
+        (mx(10, "mx1.example.com"), Ok(modern)),
+        (mx(20, "mx2.example.com"), Ok(legacy)),
+    ];
+
+    let aggregate =
+        MxTester::aggregate_scan_results_for_domain("example.com", 25, &results).unwrap();
+
+    let rating = aggregate.ssl_rating().expect("aggregate is rated");
+    assert_eq!(rating.grade, legacy_rating.grade, "{rating:?}");
+    assert_eq!(rating.warnings, legacy_rating.warnings);
+}
+
+#[test]
+fn test_aggregate_grade_ignores_an_unverified_mx_host() {
+    // A host whose grade could not be assessed (rate limited, no
+    // certificate) is not a weakness of the domain.
+    let mut unassessed = rated_mx_host(&[(Protocol::TLS12, true)]);
+    let rating = unassessed
+        .rating
+        .as_mut()
+        .unwrap()
+        .ssl_rating
+        .as_mut()
+        .unwrap();
+    rating.grade = Grade::Unverified;
+    rating.score = 0;
+    let modern = rated_mx_host(&[(Protocol::TLS12, true)]);
+    let expected = modern.ssl_rating().unwrap().grade;
+    let results: Vec<(MxRecord, Result<ScanResults>)> = vec![
+        (mx(10, "mx1.example.com"), Ok(unassessed)),
+        (mx(20, "mx2.example.com"), Ok(modern)),
+    ];
+
+    let aggregate =
+        MxTester::aggregate_scan_results_for_domain("example.com", 25, &results).unwrap();
+
+    assert_eq!(aggregate.ssl_rating().unwrap().grade, expected);
+}
+
 #[test]
 fn test_aggregate_scan_results_saturates_scan_time() {
     let results: Vec<(MxRecord, Result<ScanResults>)> = vec![
