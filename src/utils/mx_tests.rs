@@ -1048,6 +1048,45 @@ fn test_aggregate_scan_results_marks_vulnerabilities_inconclusive_when_mx_fails(
 }
 
 #[test]
+fn test_aggregate_scan_results_keeps_confirmed_vulnerabilities_when_mx_fails() {
+    let confirmed = crate::vulnerabilities::VulnerabilityResult {
+        vuln_type: crate::vulnerabilities::VulnerabilityType::Heartbleed,
+        vulnerable: true,
+        inconclusive: false,
+        details: "heartbeat leaked memory".to_string(),
+        cve: None,
+        cwe: None,
+        severity: crate::vulnerabilities::Severity::Critical,
+    };
+    let results: Vec<(MxRecord, Result<ScanResults>)> = vec![
+        (
+            mx(10, "mx1.example.com"),
+            Ok(ScanResults {
+                vulnerabilities: vec![confirmed],
+                ..Default::default()
+            }),
+        ),
+        (
+            mx(20, "mx2.example.com"),
+            Err(TlsError::Other("connection failed".to_string())),
+        ),
+    ];
+
+    let aggregate =
+        MxTester::aggregate_scan_results_for_domain("example.com", 25, &results).unwrap();
+
+    let heartbleed = &aggregate.vulnerabilities[0];
+    assert!(heartbleed.vulnerable);
+    assert!(!heartbleed.inconclusive);
+    assert!(heartbleed.details.contains("incomplete MX coverage"));
+    // The confirmed finding still caps the domain's grade.
+    assert_eq!(
+        aggregate.ssl_rating().expect("aggregate is rated").grade,
+        crate::rating::Grade::F
+    );
+}
+
+#[test]
 fn test_aggregate_scan_results_saturates_scan_time() {
     let results: Vec<(MxRecord, Result<ScanResults>)> = vec![
         (
@@ -1180,7 +1219,8 @@ fn aggregate_scan_results_merges_vulnerabilities_and_preserves_existing_coverage
         .find(|finding| finding.vuln_type == VulnerabilityType::Heartbleed)
         .unwrap();
     assert!(heartbleed.vulnerable);
-    assert!(heartbleed.inconclusive);
+    // Confirmed on the scanned hosts: the failed host does not undo that.
+    assert!(!heartbleed.inconclusive);
     assert!(heartbleed.details.contains("first host is vulnerable"));
     assert!(heartbleed.details.contains("second host is vulnerable"));
 

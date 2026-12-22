@@ -1461,6 +1461,9 @@ their own group settings offer other groups and can negotiate differently. Mail
 transport checks only run with `--mx`; a plain domain scan never connects to
 port 25. The aggregated `--mx` result keeps the groups and PQC readiness of
 the weakest MX host; the JSON, XML, CSV and HTML exports all render them.
+When an MX host cannot be scanned, the aggregate's "not vulnerable" verdicts
+become inconclusive (that host may be vulnerable), while a vulnerability
+confirmed on a scanned host stays confirmed and still caps the grade.
 
 Every `--mx` scan also checks mail transport security for the domain, in a
 "Mail Transport Security (MTA-STS / DANE)" section and a `mail_security`

@@ -661,7 +661,10 @@ fn aggregate_vulnerabilities(
 
     if incomplete_coverage {
         for vulnerability in &mut aggregated {
-            vulnerability.inconclusive = true;
+            // A failed MX host may be vulnerable, so a negative verdict is no
+            // longer conclusive; one confirmed on a scanned host stays
+            // confirmed (and graded, stored and checked by compliance).
+            vulnerability.inconclusive |= !vulnerability.vulnerable;
             if !vulnerability.details.contains("incomplete MX coverage") {
                 vulnerability.details = format!(
                     "{}; incomplete MX coverage - at least one MX host failed during scanning",
