@@ -134,7 +134,10 @@ async fn default_mx_resolver_uses_dig_fallback_and_reports_missing_commands() {
             .query_mx_records()
             .await;
         match mode.as_str() {
-            "dig" => assert_mx_records(&result.unwrap(), &[(10, "mx.example.com")]),
+            "dig" => assert_mx_records(
+                &result.unwrap(),
+                &[(10, "a.example.com"), (10, "mx.example.com")],
+            ),
             "fallback" => assert_mx_records(&result.unwrap(), &[(20, "mx.example.org")]),
             "empty" | "missing" | "missing_commands" => assert!(result.is_err()),
             _ => panic!("unknown MX resolver fixture mode"),
@@ -144,7 +147,12 @@ async fn default_mx_resolver_uses_dig_fallback_and_reports_missing_commands() {
 
     let current_exe = std::env::current_exe().unwrap();
     let scenarios = [
-        ("dig", Some("printf '10 mx.example.com.\\n'"), None),
+        // Equal priorities come back in rotating order: sorted by name, deduplicated.
+        (
+            "dig",
+            Some("printf '10 mx.example.com.\\n10 a.example.com.\\n10 mx.example.com.\\n'"),
+            None,
+        ),
         (
             "fallback",
             Some("exit 1"),
@@ -911,6 +919,14 @@ fn certificate_aggregation_selects_the_most_common_chain_and_rejects_all_failure
         Some("common")
     );
     assert!(select_common_certificate_chain(&[]).is_none());
+    // A tie does not depend on hash order: the first signature wins.
+    for _ in 0..32 {
+        let tied = select_common_certificate_chain(&[&uncommon, &common]).unwrap();
+        assert_eq!(
+            tied.chain.certificates[0].fingerprint_sha256.as_deref(),
+            Some("common")
+        );
+    }
 
     let failures = [(
         mx(10, "mx.example.com"),

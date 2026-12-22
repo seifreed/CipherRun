@@ -116,9 +116,11 @@ impl MxTester {
             )));
         }
 
-        // Sort by priority (lowest first)
+        // Lowest priority first; equal priorities by name, since dig/nslookup
+        // print them in the resolver's (rotating) answer order.
         let mut sorted_records = mx_records;
-        sorted_records.sort_by_key(|r| r.priority);
+        sorted_records.sort_by(|a, b| (a.priority, &a.hostname).cmp(&(b.priority, &b.hostname)));
+        sorted_records.dedup_by(|a, b| (a.priority, &a.hostname) == (b.priority, &b.hostname));
 
         #[rustfmt::skip]
         tracing::debug!(event_name = "dns.mx.lookup.completed", resolver, duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX), record_count = sorted_records.len(), outcome = "success", "MX lookup completed");
@@ -591,9 +593,15 @@ fn select_common_certificate_chain(results: &[&ScanResults]) -> Option<Certifica
         entry.0 += 1;
     }
 
+    // Ties go to the lexicographically first chain signature, as in the
+    // multi-IP aggregator, so the result does not depend on hash order.
     chains
         .into_iter()
-        .max_by_key(|(_, (count, _))| *count)
+        .max_by(|(signature_a, (count_a, _)), (signature_b, (count_b, _))| {
+            count_a
+                .cmp(count_b)
+                .then_with(|| signature_b.cmp(signature_a))
+        })
         .map(|(_, (_, chain))| chain)
 }
 
