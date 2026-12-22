@@ -699,6 +699,12 @@ Vulnerability summaries omit severity, inconclusive-review, and skipped-check
 sections when those categories are empty.
 Cipher enumeration excludes QUIC and retains an empty summary for a TLS protocol
 when its loopback endpoint refuses the connection.
+SSLv2 suites are enumerated from a single SSLv2 CLIENT-HELLO offering every
+SSLv2 cipher kind: the SERVER-HELLO lists all kinds the server shares (SSLv2
+has no server choice), reported with their 3-byte hexcodes (`0700c0` for
+DES-CBC3-MD5) and never as server-ordered. SSLv2 support detection offers the
+same nine kinds, so a server limited to DES-CBC3-MD5 is no longer reported as
+not supporting SSLv2.
 Early Data fixtures also exercise TLS 1.2-only servers, empty probe-address lists,
 and connection-refusal outcomes without external network access.
 TLS 1.3 0-RTT acceptance is reported as a potential exposure, not a confirmed

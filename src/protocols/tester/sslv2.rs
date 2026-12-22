@@ -3,7 +3,7 @@ use std::time::Duration;
 use tokio::io::AsyncReadExt;
 use tokio::time::timeout;
 
-pub(super) const MAX_RECORD_WITH_HEADER: usize = 32767 + 2;
+pub(crate) const MAX_RECORD_WITH_HEADER: usize = 32767 + 2;
 
 pub(super) fn record_shape(data: &[u8]) -> Option<(usize, usize, usize)> {
     let first = *data.first()?;
@@ -44,7 +44,7 @@ pub(in crate::protocols::tester) fn build_client_hello() -> crate::Result<Vec<u8
 
 /// An SSLv2 CLIENT-HELLO (version 2) offering `kinds`, with a 16-byte
 /// challenge and no session id.
-fn build_client_hello_offering(kinds: &[[u8; 3]]) -> crate::Result<Vec<u8>> {
+pub(crate) fn build_client_hello_offering(kinds: &[[u8; 3]]) -> crate::Result<Vec<u8>> {
     let cipher_spec_len = u16::try_from(kinds.len() * 3)
         .map_err(|_| crate::TlsError::Other("SSLv2 ClientHello too long".to_string()))?;
     let mut body = vec![0x01, 0x00, 0x02];
@@ -70,7 +70,7 @@ fn encode_client_hello_body(body: Vec<u8>) -> crate::Result<Vec<u8>> {
     Ok(hello)
 }
 
-pub(super) async fn read_complete_record(
+pub(crate) async fn read_complete_record(
     stream: &mut tokio::net::TcpStream,
     max_len: usize,
     read_timeout: Duration,
@@ -114,6 +114,53 @@ pub(super) async fn read_complete_record(
 
     response.truncate(total);
     Ok(response)
+}
+
+/// How an SSLv2 peer answered a CLIENT-HELLO.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Sslv2Reply {
+    /// SERVER-HELLO with the cipher kinds the server shares with the client.
+    ServerHello(Vec<[u8; 3]>),
+    /// SSLv2 ERROR (e.g. NO-CIPHER) or a TLS record: no SSLv2 handshake.
+    Refused,
+    /// Empty, truncated or malformed: the answer proves nothing.
+    Unusable(&'static str),
+}
+
+/// Classify a complete SSLv2 reply record and, for a SERVER-HELLO, extract
+/// its CIPHER-SPECS-DATA (after the certificate, before the connection id).
+pub(crate) fn parse_reply(record: &[u8]) -> Sslv2Reply {
+    if record.len() < 2 {
+        return Sslv2Reply::Unusable("no SSLv2 record");
+    }
+    let Some((header_len, _, record_total)) = record_shape(record) else {
+        return Sslv2Reply::Refused;
+    };
+    let Some(body) = record.get(header_len..record_total) else {
+        return Sslv2Reply::Unusable("truncated SSLv2 record");
+    };
+    match body.first() {
+        Some(0x00) => Sslv2Reply::Refused,
+        Some(0x04) => server_hello_kinds(body),
+        _ => Sslv2Reply::Unusable("not an SSLv2 SERVER-HELLO"),
+    }
+}
+
+fn server_hello_kinds(body: &[u8]) -> Sslv2Reply {
+    let field = |at: usize| {
+        body.get(at..at + 2)
+            .map(|bytes| usize::from(u16::from_be_bytes([bytes[0], bytes[1]])))
+    };
+    let (Some(cert_len), Some(specs_len)) = (field(5), field(7)) else {
+        return Sslv2Reply::Unusable("truncated SSLv2 SERVER-HELLO");
+    };
+    let specs_at = 11 + cert_len;
+    match body.get(specs_at..specs_at + specs_len) {
+        Some(specs) if specs_len % 3 == 0 => {
+            Sslv2Reply::ServerHello(specs.as_chunks::<3>().0.to_vec())
+        }
+        _ => Sslv2Reply::Unusable("malformed SSLv2 SERVER-HELLO cipher list"),
+    }
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -165,6 +212,56 @@ mod tests {
         assert!(specs.contains(&[0x07, 0x00, 0xC0]));
         assert_eq!(challenge_len, 16);
         assert_eq!(hello.len(), 11 + spec_len + challenge_len);
+    }
+
+    #[test]
+    fn reply_parser_extracts_the_server_hello_cipher_list() {
+        // SERVER-HELLO: 3-byte certificate, two kinds, 2-byte connection id.
+        let mut hello = vec![0x80, 0x15, 0x04, 0x00, 0x01, 0x00, 0x02, 0x00, 0x03];
+        hello.extend_from_slice(&[0x00, 0x06, 0x00, 0x02, 0xAA, 0xAA, 0xAA]);
+        hello.extend_from_slice(&[0x07, 0x00, 0xC0, 0x01, 0x00, 0x80, 0xBB, 0xBB]);
+        assert_eq!(
+            parse_reply(&hello),
+            Sslv2Reply::ServerHello(vec![[0x07, 0x00, 0xC0], [0x01, 0x00, 0x80]])
+        );
+
+        // A 3-byte header (padding byte) is accepted too.
+        let mut padded = vec![0x00, 0x0C, 0x00, 0x04, 0x00, 0x01, 0x00, 0x02];
+        padded.extend_from_slice(&[0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+        assert_eq!(parse_reply(&padded), Sslv2Reply::ServerHello(Vec::new()));
+    }
+
+    #[test]
+    fn reply_parser_separates_refusals_from_unusable_answers() {
+        assert_eq!(
+            parse_reply(&[0x80, 0x03, 0x00, 0x00, 0x01]),
+            Sslv2Reply::Refused
+        );
+        assert_eq!(
+            parse_reply(&[0x15, 0x03, 0x01, 0x00, 0x02, 0x02, 0x28]),
+            Sslv2Reply::Refused
+        );
+        for unusable in [
+            &[][..],
+            &[0x80][..],
+            &[0x80, 0x05, 0x04][..],
+            &[0x80, 0x01, 0x02][..],
+            &[0x80, 0x03, 0x04, 0x00, 0x01][..],
+            // cipher-specs length 4 is not a multiple of 3
+            &[
+                0x80, 0x0F, 0x04, 0x00, 0x01, 0x00, 0x02, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x01,
+                0x02, 0x03, 0x04,
+            ][..],
+            // cipher-specs length runs past the record
+            &[
+                0x80, 0x0B, 0x04, 0x00, 0x01, 0x00, 0x02, 0x00, 0x00, 0x00, 0x09, 0x00, 0x00,
+            ][..],
+        ] {
+            assert!(
+                matches!(parse_reply(unusable), Sslv2Reply::Unusable(_)),
+                "{unusable:02x?}"
+            );
+        }
     }
 
     #[test]

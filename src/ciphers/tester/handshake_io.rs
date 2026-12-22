@@ -109,13 +109,8 @@ impl CipherTester {
         Ok(false)
     }
 
-    #[cfg_attr(coverage_nightly, inline(never))]
-    pub(super) async fn perform_cipher_handshake(
-        &self,
-        stream: &mut TcpStream,
-        protocol: Protocol,
-        cipher_hexcode: u16,
-    ) -> Result<bool> {
+    /// Run the STARTTLS exchange (when configured) before a probe's hello.
+    pub(super) async fn negotiate_probe_starttls(&self, stream: &mut TcpStream) -> Result<()> {
         if let Some(starttls_proto) = self.starttls_protocol {
             let negotiator = crate::starttls::protocols::get_negotiator(
                 starttls_proto,
@@ -135,6 +130,17 @@ impl CipherTester {
                 details: format!("STARTTLS negotiation failed before cipher probe: {error}"),
             })?;
         }
+        Ok(())
+    }
+
+    #[cfg_attr(coverage_nightly, inline(never))]
+    pub(super) async fn perform_cipher_handshake(
+        &self,
+        stream: &mut TcpStream,
+        protocol: Protocol,
+        cipher_hexcode: u16,
+    ) -> Result<bool> {
+        self.negotiate_probe_starttls(stream).await?;
 
         let mut builder = ClientHelloBuilder::new(protocol);
         builder.add_cipher(cipher_hexcode);

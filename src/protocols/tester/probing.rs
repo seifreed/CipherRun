@@ -10,7 +10,7 @@ use tokio::time::timeout;
 mod legacy_tls;
 mod openssl_tls12;
 mod outcome;
-pub(super) mod sslv2;
+pub(crate) mod sslv2;
 mod tls13;
 
 pub(super) use outcome::ProtocolProbeOutcome;

@@ -311,6 +311,10 @@ true` in the API config admits loopback IP literals for local testing only.
   `openssl s_client -connect h:443 -servername h -tls1_2 -cipher 'NULL:@SECLEVEL=0'`.
   For 3DES, RC4 or export ciphers you need a legacy OpenSSL 1.0.2 build. sslscan and
   SSL Labs have their own limits: SSL Labs cannot reach badssl.com hosts.
+  sslscan 2.x lists no SSLv2/SSLv3 suites, EXP1024, draft ChaCha (`cc13`-`cc15`),
+  static ECDH or PSK suites; CipherRun does, so extra rows there are not FPs.
+  SSLv2 suites come from one SERVER-HELLO (the server lists every shared kind;
+  hexcodes are 3 bytes, e.g. `0700c0`) and are never server-ordered.
 - **`--sleep`/`--delay`** only space out cipher-enumeration probes.
 - **Certificate filters** (`-x`, `-m`, `-r`, `-u`, ...) apply to mass scans
   (`-f`, `--cidr`, `--asn`).

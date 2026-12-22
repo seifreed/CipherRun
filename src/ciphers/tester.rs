@@ -14,6 +14,8 @@ mod orchestration;
 mod preference;
 #[path = "tester/server_preference.rs"]
 mod server_preference;
+#[path = "tester/sslv2.rs"]
+mod sslv2;
 
 use std::collections::HashMap;
 use std::sync::Arc;

@@ -7,6 +7,8 @@ mod feature_detection;
 #[path = "tester/probing.rs"]
 mod probing;
 
+pub(crate) use probing::sslv2 as sslv2_wire;
+
 use super::{Protocol, ProtocolTestResult};
 use crate::Result;
 use crate::constants::{DEFAULT_CONNECT_TIMEOUT, DEFAULT_READ_TIMEOUT};

@@ -13,6 +13,9 @@ use std::sync::Arc;
 
 impl CipherTester {
     pub async fn test_protocol_ciphers(&self, protocol: Protocol) -> Result<ProtocolCipherSummary> {
+        if protocol == Protocol::SSLv2 {
+            return self.test_sslv2_ciphers().await;
+        }
         let (compatible_ciphers, max_concurrent_tests, connection_pool) =
             self.prepare_cipher_batch(protocol)?;
 
@@ -421,7 +424,7 @@ impl CipherTester {
     }
 }
 
-fn average_handshake_time(handshake_times: &[u64]) -> Option<u64> {
+pub(super) fn average_handshake_time(handshake_times: &[u64]) -> Option<u64> {
     let count = u64::try_from(handshake_times.len()).ok()?;
     if count == 0 {
         return None;
