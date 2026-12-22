@@ -1,5 +1,4 @@
 use super::*;
-use crate::constants::{CONTENT_TYPE_APPLICATION_DATA, VERSION_TLS_1_2};
 use crate::utils::test_support::example_com_loopback_target;
 use std::sync::Arc;
 
@@ -7,41 +6,66 @@ struct ScriptedProbeBackend {
     ssl3_supported: Option<bool>,
     cbc_connection: Option<bool>,
     cbc_supported: Option<bool>,
-    fail_probes: bool,
-    /// Report every malformed-record connection as not accepted.
-    refuse_records: bool,
-    zero_length: ZeroLengthScript,
-    zero_length_calls: std::sync::atomic::AtomicUsize,
+    script: RecordScript,
+    calls: std::sync::atomic::AtomicUsize,
 }
 
-/// Scripted reaction to the `call`-th zero-length probe.
-type ZeroLengthScript = fn(bool, ZeroLengthSuites, usize) -> Result<Option<ZeroLengthReaction>>;
+/// Scripted reaction to the `call`-th crafted record.
+type RecordScript = fn(CraftedRecord, CbcSuites, usize) -> Result<Option<RecordObservation>>;
 
-const ALERT_CLOSE: ZeroLengthReaction = ZeroLengthReaction {
+const ALERT_CLOSE: RecordReaction = RecordReaction {
     alerted: true,
+    alert_description: Some(20),
+    app_data: false,
     closed: true,
 };
-const ALERT_OPEN: ZeroLengthReaction = ZeroLengthReaction {
+const ALERT_OPEN: RecordReaction = RecordReaction {
     alerted: true,
+    alert_description: Some(20),
+    app_data: false,
     closed: false,
 };
+const SILENT_CLOSE: RecordReaction = RecordReaction {
+    alerted: false,
+    alert_description: None,
+    app_data: false,
+    closed: true,
+};
 
-/// A patched server: both records rejected, connection closed.
-fn identical_reactions(
-    _: bool,
-    _: ZeroLengthSuites,
-    _: usize,
-) -> Result<Option<ZeroLengthReaction>> {
-    Ok(Some(ALERT_CLOSE))
+fn observed(reaction: RecordReaction, response_ms: f64) -> Result<Option<RecordObservation>> {
+    Ok(Some(RecordObservation {
+        reaction,
+        response_ms,
+    }))
 }
 
-/// CVE-2019-1559: valid padding leaves the connection open.
-fn oracle_reactions(
-    valid: bool,
-    _: ZeroLengthSuites,
+/// A patched server: every record rejected with bad_record_mac, connection
+/// closed, in 1 ms.
+fn identical_reactions(
+    _: CraftedRecord,
+    _: CbcSuites,
     _: usize,
-) -> Result<Option<ZeroLengthReaction>> {
-    Ok(Some(if valid { ALERT_OPEN } else { ALERT_CLOSE }))
+) -> Result<Option<RecordObservation>> {
+    observed(ALERT_CLOSE, 1.0)
+}
+
+/// A server leaking padding and MAC validity, and CVE-2019-1559: valid
+/// padding leaves the connection open, a valid MAC closes it silently.
+fn oracle_reactions(
+    record: CraftedRecord,
+    _: CbcSuites,
+    _: usize,
+) -> Result<Option<RecordObservation>> {
+    match record {
+        CraftedRecord::ZeroLength {
+            valid_padding: true,
+        }
+        | CraftedRecord::Oracle(MalformedRecordType::ValidPaddingOnly) => {
+            observed(ALERT_OPEN, 100.0)
+        }
+        CraftedRecord::Oracle(MalformedRecordType::ValidMacOnly) => observed(SILENT_CLOSE, 1.0),
+        _ => observed(ALERT_CLOSE, 1.0),
+    }
 }
 
 #[async_trait::async_trait]
@@ -70,57 +94,16 @@ impl network_probes::ProbeBackend for ScriptedProbeBackend {
         Ok(self.cbc_supported)
     }
 
-    async fn send_malformed_record(
+    async fn crafted_record_reaction(
         &self,
         _target: &Target,
-        record_type: MalformedRecordType,
+        record: CraftedRecord,
+        suites: CbcSuites,
         _options: network_probes::ProbeOptions<'_>,
-    ) -> Result<ServerResponse> {
-        if self.fail_probes {
-            return Err(crate::TlsError::InvalidInput {
-                message: "scripted probe failure".to_string(),
-            });
-        }
-        Ok(ServerResponse {
-            alert_type: match record_type {
-                MalformedRecordType::BothInvalid => None,
-                MalformedRecordType::ValidMacOnly | MalformedRecordType::ValidPaddingOnly => {
-                    Some(20)
-                }
-            },
-            response_time_ms: 1.0,
-            connection_accepted: !self.refuse_records,
-        })
-    }
-
-    async fn measure_response_time(
-        &self,
-        _target: &Target,
-        record_type: MalformedRecordType,
-        _options: network_probes::ProbeOptions<'_>,
-    ) -> Result<f64> {
-        if self.fail_probes {
-            return Err(crate::TlsError::InvalidInput {
-                message: "scripted timing failure".to_string(),
-            });
-        }
-        Ok(match record_type {
-            MalformedRecordType::ValidPaddingOnly => 100.0,
-            _ => 1.0,
-        })
-    }
-
-    async fn zero_length_record_reaction(
-        &self,
-        _target: &Target,
-        valid_padding: bool,
-        suites: ZeroLengthSuites,
-        _options: network_probes::ProbeOptions<'_>,
-    ) -> Result<Option<ZeroLengthReaction>> {
-        let call = self
-            .zero_length_calls
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        (self.zero_length)(valid_padding, suites, call)
+        _window: Duration,
+    ) -> Result<Option<RecordObservation>> {
+        let call = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        (self.script)(record, suites, call)
     }
 }
 
@@ -159,42 +142,33 @@ fn scripted_tester(
     cbc_connection: Option<bool>,
     cbc_supported: Option<bool>,
 ) -> PoodleTester<'_> {
+    script_tester(
+        target,
+        ssl3_supported,
+        cbc_connection,
+        cbc_supported,
+        identical_reactions,
+    )
+}
+
+fn script_tester(
+    target: &Target,
+    ssl3_supported: Option<bool>,
+    cbc_connection: Option<bool>,
+    cbc_supported: Option<bool>,
+    script: RecordScript,
+) -> PoodleTester<'_> {
     PoodleTester::new(target).with_probe_backend(Arc::new(ScriptedProbeBackend {
         ssl3_supported,
         cbc_connection,
         cbc_supported,
-        fail_probes: false,
-        refuse_records: false,
-        zero_length: identical_reactions,
-        zero_length_calls: Default::default(),
+        script,
+        calls: Default::default(),
     }))
 }
 
-fn zero_length_tester(target: &Target, zero_length: ZeroLengthScript) -> PoodleTester<'_> {
-    PoodleTester::new(target).with_probe_backend(Arc::new(ScriptedProbeBackend {
-        ssl3_supported: Some(false),
-        cbc_connection: Some(true),
-        cbc_supported: Some(true),
-        fail_probes: false,
-        refuse_records: false,
-        zero_length,
-        zero_length_calls: Default::default(),
-    }))
-}
-
-fn server_responses(
-    connection_accepted: bool,
-    alert_type: Option<u8>,
-    response_times_ms: &[f64],
-) -> Vec<ServerResponse> {
-    response_times_ms
-        .iter()
-        .map(|&response_time_ms| ServerResponse {
-            connection_accepted,
-            alert_type,
-            response_time_ms,
-        })
-        .collect()
+fn zero_length_tester(target: &Target, script: RecordScript) -> PoodleTester<'_> {
+    script_tester(target, Some(false), Some(true), Some(true), script)
 }
 
 fn timing_samples(samples: &[f64]) -> TimingSampleSet {
@@ -329,46 +303,6 @@ fn test_cbc_probe_not_supported_result() {
 }
 
 #[test]
-fn response_oracle_result_covers_vulnerable_safe_and_insufficient_samples() {
-    let vulnerable_a = server_responses(true, Some(20), &[5.0, 5.0, 5.0]);
-    let vulnerable_b = server_responses(true, None, &[5.0, 5.0, 5.0]);
-    let vulnerable = PoodleTester::response_oracle_result(
-        PoodleVariant::ZombiePoodle,
-        &vulnerable_a,
-        &vulnerable_b,
-        "oracle detected",
-        "no oracle",
-    );
-    assert!(vulnerable.vulnerable);
-    assert!(!vulnerable.inconclusive);
-    assert!(vulnerable.details.contains("oracle detected"));
-
-    let insufficient = PoodleTester::response_oracle_result(
-        PoodleVariant::GoldenDoodle,
-        &vulnerable_a[..2],
-        &vulnerable_b[..2],
-        "oracle detected",
-        "no oracle",
-    );
-    assert!(!insufficient.vulnerable);
-    assert!(insufficient.inconclusive);
-    assert!(insufficient.details.contains("insufficient probe samples"));
-
-    let same_a = server_responses(true, Some(20), &[5.0, 5.0, 5.0]);
-    let same_b = server_responses(true, Some(20), &[5.0, 5.0, 5.0]);
-    let safe = PoodleTester::response_oracle_result(
-        PoodleVariant::GoldenDoodle,
-        &same_a,
-        &same_b,
-        "oracle detected",
-        "no oracle",
-    );
-    assert!(!safe.vulnerable);
-    assert!(!safe.inconclusive);
-    assert_eq!(safe.details, "no oracle");
-}
-
-#[test]
 fn sleeping_poodle_analysis_covers_collection_and_statistical_outcomes() {
     let empty = TimingSampleSet::with_capacity(0);
     let sparse = timing_samples(&[10.0, 11.0]);
@@ -454,7 +388,13 @@ async fn test_openssl_zero_length_is_gated_on_tls_cbc_not_ssl3() {
 #[tokio::test(start_paused = true)]
 async fn test_all_variants_exercises_deterministic_response_and_timing_probes() {
     let target = example_com_loopback_target(443);
-    let tester = scripted_tester(&target, Some(true), Some(true), Some(true));
+    let tester = script_tester(
+        &target,
+        Some(true),
+        Some(true),
+        Some(true),
+        oracle_reactions,
+    );
 
     let result = tester
         .test_all_variants()
@@ -477,15 +417,21 @@ async fn test_all_variants_exercises_deterministic_response_and_timing_probes() 
         "remote timing evidence must remain inconclusive"
     );
     assert!(
-        !result.variants[5].vulnerable && !result.variants[5].inconclusive,
-        "identical zero-length reactions mean not vulnerable"
+        result.variants[5].vulnerable,
+        "the scripted zero-length oracle is reported"
     );
 }
 
 #[tokio::test(start_paused = true)]
 async fn test_basic_tls_poodle_path() {
     let target = example_com_loopback_target(443);
-    let tester = scripted_tester(&target, Some(true), Some(true), Some(true));
+    let tester = script_tester(
+        &target,
+        Some(true),
+        Some(true),
+        Some(true),
+        oracle_reactions,
+    );
     let basic_result = tester
         .test()
         .await
@@ -527,13 +473,13 @@ async fn zero_length_identical_reactions_are_not_vulnerable() {
 async fn zero_length_inconsistent_reactions_are_inconclusive() {
     // The oracle signature in the first round only.
     fn first_round_oracle(
-        valid: bool,
-        suites: ZeroLengthSuites,
+        record: CraftedRecord,
+        suites: CbcSuites,
         call: usize,
-    ) -> Result<Option<ZeroLengthReaction>> {
+    ) -> Result<Option<RecordObservation>> {
         match call {
-            0 | 1 => oracle_reactions(valid, suites, call),
-            _ => identical_reactions(valid, suites, call),
+            0 | 1 => oracle_reactions(record, suites, call),
+            _ => identical_reactions(record, suites, call),
         }
     }
     let target = example_com_loopback_target(443);
@@ -552,13 +498,13 @@ async fn zero_length_inconsistent_reactions_are_inconclusive() {
 #[tokio::test]
 async fn zero_length_falls_back_from_sha384_to_any_aes_cbc() {
     fn sha384_unsupported(
-        valid: bool,
-        suites: ZeroLengthSuites,
+        record: CraftedRecord,
+        suites: CbcSuites,
         call: usize,
-    ) -> Result<Option<ZeroLengthReaction>> {
+    ) -> Result<Option<RecordObservation>> {
         match suites {
-            ZeroLengthSuites::Sha384 => Ok(None),
-            ZeroLengthSuites::AnyAesCbc => oracle_reactions(valid, suites, call),
+            CbcSuites::Sha384 => Ok(None),
+            CbcSuites::AnyAesCbc => oracle_reactions(record, suites, call),
         }
     }
     let target = example_com_loopback_target(443);
@@ -571,7 +517,7 @@ async fn zero_length_falls_back_from_sha384_to_any_aes_cbc() {
 
 #[tokio::test]
 async fn zero_length_without_aes_cbc_suite_is_inconclusive() {
-    fn no_suite(_: bool, _: ZeroLengthSuites, _: usize) -> Result<Option<ZeroLengthReaction>> {
+    fn no_suite(_: CraftedRecord, _: CbcSuites, _: usize) -> Result<Option<RecordObservation>> {
         Ok(None)
     }
     let target = example_com_loopback_target(443);
@@ -590,13 +536,15 @@ async fn zero_length_without_aes_cbc_suite_is_inconclusive() {
 #[test]
 fn zero_length_probe_failure_is_logged_and_inconclusive() {
     fn fails_on_invalid(
-        valid: bool,
-        _: ZeroLengthSuites,
+        record: CraftedRecord,
+        _: CbcSuites,
         _: usize,
-    ) -> Result<Option<ZeroLengthReaction>> {
-        match valid {
-            true => Ok(Some(ALERT_CLOSE)),
-            false => Err(crate::TlsError::Other("scripted reset".to_string())),
+    ) -> Result<Option<RecordObservation>> {
+        match record {
+            CraftedRecord::ZeroLength {
+                valid_padding: false,
+            } => Err(crate::TlsError::Other("scripted reset".to_string())),
+            _ => observed(ALERT_CLOSE, 1.0),
         }
     }
     let target = example_com_loopback_target(443);
@@ -621,10 +569,11 @@ fn zero_length_probe_failure_is_logged_and_inconclusive() {
         result.details
     );
     assert!(
-        logs.contains("vulnerability.poodle.openssl_0length.probe_failed"),
+        logs.contains("vulnerability.poodle.crafted_record.probe_failed"),
         "{logs}"
     );
     assert!(logs.contains("\"error_code\":\"other\""), "{logs}");
+    assert!(logs.contains("\"variant\":\"OpenSSL 0-Length\""), "{logs}");
     assert!(
         !logs.contains("scripted reset"),
         "raw error text must not be logged: {logs}"
@@ -676,82 +625,167 @@ async fn test_variant_probe_outcomes_cover_unsupported_and_inconclusive_cbc() {
 
 #[tokio::test(start_paused = true)]
 async fn failed_individual_probes_leave_response_and_timing_checks_inconclusive() {
+    fn fails(_: CraftedRecord, _: CbcSuites, _: usize) -> Result<Option<RecordObservation>> {
+        Err(crate::TlsError::InvalidInput {
+            message: "scripted probe failure".to_string(),
+        })
+    }
     let target = example_com_loopback_target(443);
-    let tester = PoodleTester::new(&target).with_probe_backend(Arc::new(ScriptedProbeBackend {
-        ssl3_supported: Some(true),
-        cbc_connection: Some(true),
-        cbc_supported: Some(true),
-        fail_probes: true,
-        refuse_records: false,
-        zero_length: identical_reactions,
-        zero_length_calls: Default::default(),
-    }));
+    let tester = script_tester(&target, Some(true), Some(true), Some(true), fails);
 
-    let response_oracle = tester
-        .test_zombie_poodle(&target)
-        .await
-        .expect("individual response-probe failures are tolerated");
-    assert!(response_oracle.inconclusive);
-
-    let timing_oracle = tester
-        .test_sleeping_poodle(&target)
-        .await
-        .expect("individual timing-probe failures are tolerated");
-    assert!(timing_oracle.inconclusive);
+    for result in [
+        tester.test_zombie_poodle(&target).await.unwrap(),
+        tester.test_goldendoodle(&target).await.unwrap(),
+        tester.test_sleeping_poodle(&target).await.unwrap(),
+    ] {
+        assert!(result.inconclusive && !result.vulnerable, "{result:?}");
+        assert!(
+            result.details.contains("scripted probe failure"),
+            "{}",
+            result.details
+        );
+        assert!(
+            result.details.contains("CVE-2019-5592"),
+            "{}",
+            result.details
+        );
+    }
 }
 
-/// Regression: connections that never reached the malformed record were
-/// counted as identical silent answers, so a server refusing every probe
-/// connection was reported "not vulnerable" to Zombie POODLE/GOLDENDOODLE.
+/// Regression: Zombie POODLE and GOLDENDOODLE sent plaintext 55-byte records
+/// before the handshake finished, which no server decrypts, so their
+/// "not vulnerable" verdicts carried no evidence. Encrypted records whose
+/// MAC validity (Zombie) or padding validity (GOLDENDOODLE) changes the
+/// server's reaction in every round are now vulnerable.
 #[tokio::test]
-async fn refused_record_connections_leave_response_oracles_inconclusive() {
+async fn consistent_record_reaction_differences_are_vulnerable() {
     let target = example_com_loopback_target(443);
-    let tester = PoodleTester::new(&target).with_probe_backend(Arc::new(ScriptedProbeBackend {
-        ssl3_supported: Some(false),
-        cbc_connection: Some(true),
-        cbc_supported: Some(true),
-        fail_probes: false,
-        refuse_records: true,
-        zero_length: identical_reactions,
-        zero_length_calls: Default::default(),
-    }));
-    let golden = tester.test_goldendoodle(&target).await.unwrap();
-    assert!(golden.inconclusive && !golden.vulnerable);
+    let tester = zero_length_tester(&target, oracle_reactions);
+
+    let zombie = tester.test_zombie_poodle(&target).await.unwrap();
+    assert!(zombie.vulnerable && !zombie.inconclusive, "{zombie:?}");
     assert!(
-        golden.details.contains("valid: 0, invalid: 0"),
+        zombie
+            .details
+            .contains("3/3 rounds (no alert, closed vs alert 20, closed)"),
+        "{}",
+        zombie.details
+    );
+    assert!(
+        zombie.details.contains("leaks MAC validity"),
+        "{}",
+        zombie.details
+    );
+
+    let golden = tester.test_goldendoodle(&target).await.unwrap();
+    assert!(golden.vulnerable && !golden.inconclusive, "{golden:?}");
+    assert!(
+        golden
+            .details
+            .contains("(alert 20, left open vs alert 20, closed)"),
+        "{}",
+        golden.details
+    );
+    assert!(
+        golden.details.contains("leaks padding validity"),
         "{}",
         golden.details
     );
 }
 
-#[test]
-fn test_malformed_record_building() {
+#[tokio::test]
+async fn identical_record_reactions_are_not_vulnerable() {
     let target = example_com_loopback_target(443);
+    let tester = zero_length_tester(&target, identical_reactions);
+    for result in [
+        tester.test_zombie_poodle(&target).await.unwrap(),
+        tester.test_goldendoodle(&target).await.unwrap(),
+    ] {
+        assert!(!result.vulnerable && !result.inconclusive, "{result:?}");
+        assert!(
+            result
+                .details
+                .contains("same reaction (alert 20, closed) in 3/3 rounds"),
+            "{}",
+            result.details
+        );
+    }
+}
 
-    let _tester = PoodleTester::new(&target);
-
-    // Test invalid padding valid MAC record
-    let record = record_builder::build_record_invalid_padding_valid_mac();
-    assert_eq!(record[0], CONTENT_TYPE_APPLICATION_DATA);
-    assert_eq!(record[1], (VERSION_TLS_1_2 >> 8) as u8);
-    assert_eq!(record[2], (VERSION_TLS_1_2 & 0xff) as u8);
-    assert!(record.len() > 48);
-
-    // Verify padding is invalid (inconsistent bytes)
-    let padding = &record[record.len() - 7..];
-    let first = padding[0];
-    assert!(
-        padding.iter().any(|&b| b != first),
-        "Padding should be inconsistent"
+#[test]
+fn inconsistent_record_reactions_are_inconclusive_and_logged() {
+    let open = RecordReaction {
+        app_data: true,
+        ..ALERT_OPEN
+    };
+    let undecryptable = RecordReaction {
+        alert_description: None,
+        ..ALERT_CLOSE
+    };
+    // A difference in one round only, or differences that change between
+    // rounds, are not a reliable oracle.
+    for rounds in [
+        vec![
+            (open, ALERT_CLOSE),
+            (ALERT_CLOSE, ALERT_CLOSE),
+            (ALERT_CLOSE, ALERT_CLOSE),
+        ],
+        vec![
+            (open, ALERT_CLOSE),
+            (undecryptable, ALERT_CLOSE),
+            (open, ALERT_CLOSE),
+        ],
+        Vec::new(),
+    ] {
+        let mut result = None;
+        let logs = capture_logs(|| {
+            result = Some(response_oracle_result(
+                PoodleVariant::GoldenDoodle,
+                MalformedRecordType::ValidPaddingOnly,
+                MalformedRecordType::BothInvalid,
+                &rounds,
+            ));
+        });
+        let result = result.unwrap();
+        assert!(!result.vulnerable && result.inconclusive, "{result:?}");
+        assert!(
+            result.details.contains("inconsistent reactions"),
+            "{}",
+            result.details
+        );
+        assert!(
+            logs.contains("vulnerability.poodle.response_oracle.verdict"),
+            "{logs}"
+        );
+        assert!(logs.contains("\"inconclusive\":true"), "{logs}");
+    }
+    assert_eq!(
+        describe_reaction(&open),
+        "alert 20, application data, left open"
     );
+    assert_eq!(
+        describe_reaction(&undecryptable),
+        "undecryptable alert, closed"
+    );
+}
 
-    // Test valid padding invalid MAC record
-    let record = record_builder::build_record_valid_padding_invalid_mac();
-    assert_eq!(record[0], CONTENT_TYPE_APPLICATION_DATA);
-
-    // Verify padding is valid (all bytes same)
-    let padding = &record[record.len() - 7..];
-    assert!(padding.iter().all(|&b| b == 0x06), "Padding should be 0x06");
+/// Sleeping POODLE times encrypted records: a remote timing difference is
+/// at most suspected (inconclusive), never a confirmed vulnerability.
+#[tokio::test(start_paused = true)]
+async fn sleeping_poodle_times_encrypted_records() {
+    let target = example_com_loopback_target(443);
+    let suspected = zero_length_tester(&target, oracle_reactions)
+        .test_sleeping_poodle(&target)
+        .await
+        .unwrap();
+    assert!(
+        suspected.inconclusive && !suspected.vulnerable,
+        "{suspected:?}"
+    );
+    let timing = suspected.timing_data.unwrap();
+    assert_eq!(timing.valid_padding_avg_ms, 100.0);
+    assert_eq!(timing.invalid_padding_avg_ms, 1.0);
+    assert_eq!(timing.samples_collected, 30);
 }
 
 #[test]
@@ -773,100 +807,6 @@ fn test_with_starttls_sets_hostname_and_mode() {
         Some("xmpp.example.com")
     );
     assert!(tester.starttls_server_mode);
-}
-
-#[test]
-fn test_client_hello_cbc_structure() {
-    let hello = record_builder::build_client_hello_cbc(None).expect("CBC ClientHello should build");
-
-    // Verify TLS record header
-    assert_eq!(hello[0], 0x16); // Handshake
-    assert_eq!(hello[1], 0x03); // TLS 1.2 record layer
-    assert_eq!(hello[2], 0x01); // TLS 1.0 record layer (standard)
-
-    // Verify handshake type
-    assert_eq!(hello[5], 0x01); // ClientHello
-
-    // Verify TLS version in handshake (TLS 1.2)
-    assert_eq!(hello[9], 0x03);
-    assert_eq!(hello[10], 0x03);
-
-    // Verify cipher suites present
-    assert!(hello.len() > 50, "ClientHello should contain cipher suites");
-}
-
-#[test]
-fn test_build_record_invalid_padding_invalid_mac() {
-    let record = record_builder::build_record_invalid_padding_invalid_mac();
-
-    assert_eq!(record[0], CONTENT_TYPE_APPLICATION_DATA);
-    let padding = &record[record.len() - 7..];
-    let first = padding[0];
-    assert!(padding.iter().any(|&b| b != first));
-}
-
-#[test]
-fn test_build_malformed_record_dispatch() {
-    let a = record_builder::build_malformed_record(MalformedRecordType::ValidMacOnly);
-    let b = record_builder::build_malformed_record(MalformedRecordType::ValidPaddingOnly);
-    let c = record_builder::build_malformed_record(MalformedRecordType::BothInvalid);
-
-    assert_eq!(a[4], 0x37);
-    assert_eq!(b[4], 0x37);
-    assert_eq!(c[4], 0x37);
-}
-
-#[test]
-fn test_detect_response_oracle_alert_difference() {
-    // A genuine oracle: both record types reliably alert, but with a
-    // consistently different alert type across all samples.
-    let responses_a = server_responses(true, Some(20), &[5.0, 5.0, 5.0]);
-    let responses_b = server_responses(true, Some(40), &[5.0, 5.0, 5.0]);
-
-    assert!(oracle_detection::detect_response_oracle(
-        &responses_a,
-        &responses_b
-    ));
-}
-
-#[test]
-fn test_detect_response_oracle_timing_difference() {
-    let responses_a = server_responses(true, None, &[1.0, 1.5, 1.2]);
-    // Stricter threshold (>3*stddev + 50ms): use a clearly large, low-variance
-    // timing gap that survives the jitter guard.
-    let responses_b = server_responses(true, None, &[150.0, 152.0, 151.0]);
-
-    assert!(oracle_detection::detect_response_oracle(
-        &responses_a,
-        &responses_b
-    ));
-}
-
-#[test]
-fn test_detect_response_oracle_no_difference() {
-    let responses_a = server_responses(false, Some(40), &[5.0, 6.0]);
-    let responses_b = server_responses(false, Some(40), &[5.5, 5.2]);
-
-    assert!(!oracle_detection::detect_response_oracle(
-        &responses_a,
-        &responses_b
-    ));
-    assert!(!oracle_detection::detect_response_oracle(&[], &responses_b));
-}
-
-#[test]
-fn test_record_construction_variants() {
-    let valid = record_builder::build_record_valid_padding_invalid_mac();
-    assert_eq!(valid[0], CONTENT_TYPE_APPLICATION_DATA);
-    assert_eq!(valid.len(), 60);
-    assert!(valid[valid.len() - 7..].iter().all(|&b| b == 0x06));
-
-    let invalid = record_builder::build_record_invalid_padding_invalid_mac();
-    assert_eq!(invalid[0], CONTENT_TYPE_APPLICATION_DATA);
-    assert_eq!(invalid.len(), 60);
-    let unique_padding: std::collections::HashSet<u8> =
-        invalid[invalid.len() - 7..].iter().copied().collect();
-    assert!(unique_padding.len() > 1);
 }
 
 #[tokio::test]

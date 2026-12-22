@@ -474,87 +474,170 @@ with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
 PY
         ;;
     poodle-variant-vulnerable|poodle-variant-patched)
-        exec python3 - "${profile}" "$workdir/cert.pem" "$workdir/key.pem" <<'PY'
-import select
+        exec python3 - "${profile#poodle-variant-}" "$workdir/cert.pem" "$workdir/key.pem" 14457 <<'PY'
+"""CBC padding-oracle lab server for the Zombie POODLE / GOLDENDOODLE checks.
+
+It completes a real TLS 1.2 AES-CBC handshake through Python's ssl module,
+learns the master secret from the key log, then decrypts the client's next
+record itself and reacts according to the profile:
+
+  vulnerable  leaks MAC validity under invalid padding (Zombie POODLE: a
+              valid MAC closes the connection silently, an invalid one gets
+              bad_record_mac) and padding validity under an invalid MAC
+              (GOLDENDOODLE: valid padding gets bad_record_mac but the
+              connection stays open, invalid padding closes it).
+  patched     any defect gets bad_record_mac and a close.
+A well-formed record is answered with an HTTP response.
+"""
+import hashlib
+import hmac
+import os
 import socket
+import ssl
 import subprocess
 import sys
-import time
+import tempfile
+import threading
 
-profile, cert_file, key_file = sys.argv[1:]
-patched = profile == "poodle-variant-patched"
-backend = subprocess.Popen(
-    [
-        "openssl", "s_server", "-quiet", "-www", "-accept", "14458",
-        "-cert", cert_file, "-key", key_file, "-tls1_2",
-        "-cipher", "AES128-SHA:@SECLEVEL=0",
-    ],
-    stdout=subprocess.DEVNULL,
-    stderr=subprocess.DEVNULL,
-)
+profile, cert_file, key_file, port = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
+patched = profile == "patched"
+keylog = tempfile.NamedTemporaryFile(prefix="cbc-lab-", suffix=".keys", delete=False).name
 
-ALERT = b"\x15\x03\x03\x00\x02\x02\x15"
+context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+context.load_cert_chain(cert_file, key_file)
+context.maximum_version = ssl.TLSVersion.TLSv1_2
+context.minimum_version = ssl.TLSVersion.TLSv1_2
+context.set_ciphers("ECDHE-RSA-AES128-SHA256:ECDHE-RSA-AES128-SHA:AES128-SHA:@SECLEVEL=0")
+context.options |= ssl.OP_NO_TICKET | (1 << 19)  # SSL_OP_NO_ENCRYPT_THEN_MAC
+context.keylog_filename = keylog
+log_lock = threading.Lock()
 
-def should_alert(payload):
-    # The scanner's crafted records use a 16-byte MAC at offsets 32..48.
-    # Zombie uses the zero-MAC record; Golden uses valid 0x06 padding.
-    return payload[32:48] == b"\x00" * 16 or payload[-7:] == b"\x06" * 7
 
-def handle(client):
-    upstream = None
-    try:
-        upstream = socket.create_connection(("127.0.0.1", 14458), 3)
-        client.settimeout(3)
-        upstream.settimeout(3)
-        pending = b""
-        sockets = [client, upstream]
-        while sockets:
-            readable, _, _ = select.select(sockets, [], [], 3)
-            if not readable:
-                return
-            for source in readable:
-                data = source.recv(16384)
-                if not data:
-                    return
-                if source is upstream:
-                    client.sendall(data)
-                    continue
-                pending += data
-                while len(pending) >= 5:
-                    length = int.from_bytes(pending[3:5], "big")
-                    if len(pending) < 5 + length:
-                        break
-                    record, pending = pending[:5 + length], pending[5 + length:]
-                    if record[0] != 0x17:
-                        upstream.sendall(record)
-                        continue
-                    if patched or should_alert(record[5:]):
-                        client.sendall(ALERT)
-                    return
-    except OSError:
-        return
-    finally:
-        for connection in (client, upstream):
-            if connection is not None:
-                try:
-                    connection.close()
-                except OSError:
-                    pass
+def p_hash(digest, secret, seed, length):
+    out, a = b"", hmac.new(secret, seed, digest).digest()
+    while len(out) < length:
+        out += hmac.new(secret, a + seed, digest).digest()
+        a = hmac.new(secret, a, digest).digest()
+    return out[:length]
 
-try:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
-        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        server.bind(("0.0.0.0", 14457))
-        server.listen()
+
+def aes(decrypt, key, iv, data):
+    args = ["openssl", "enc", "-d" if decrypt else "-e", f"-aes-{len(key) * 8}-cbc",
+            "-nopad", "-K", key.hex(), "-iv", iv.hex()]
+    return subprocess.run(args, input=data, capture_output=True, check=True).stdout
+
+
+def read_exact(conn, length, buffered):
+    while len(buffered) < length:
+        chunk = conn.recv(16384)
+        if not chunk:
+            raise EOFError
+        buffered += chunk
+    return buffered[:length], buffered[length:]
+
+
+class Session:
+    def __init__(self, conn):
+        self.conn = conn
+        incoming, outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
+        tls = context.wrap_bio(incoming, outgoing, server_side=True)
+        received, sent = b"", b""
         while True:
-            client, _ = server.accept()
-            handle(client)
-finally:
-    backend.terminate()
+            try:
+                tls.do_handshake()
+                done = True
+            except ssl.SSLWantReadError:
+                done = False
+            except ssl.SSLError:
+                conn.sendall(outgoing.read())  # the handshake alert
+                raise
+            data = outgoing.read()
+            sent += data
+            if data:
+                conn.sendall(data)
+            if done:
+                break
+            chunk = conn.recv(16384)
+            if not chunk:
+                raise EOFError
+            received += chunk
+            incoming.write(chunk)
+        self.leftover = incoming.read() if incoming.pending else b""
+        client_random, server_random = received[11:43], sent[11:43]
+        name = tls.cipher()[0]
+        self.mac_len = {"SHA": 20, "SHA256": 32, "SHA384": 48}[name.rsplit("-", 1)[1]]
+        self.digest = {20: hashlib.sha1, 32: hashlib.sha256, 48: hashlib.sha384}[self.mac_len]
+        key_len = 32 if "AES256" in name else 16
+        with log_lock, open(keylog) as lines:
+            master = next(
+                bytes.fromhex(line.split()[2]) for line in lines
+                if line.startswith("CLIENT_RANDOM " + client_random.hex()))
+        prf_digest = hashlib.sha384 if self.mac_len == 48 else hashlib.sha256
+        block = p_hash(prf_digest, master, b"key expansion" + server_random + client_random,
+                       2 * (self.mac_len + key_len))
+        m = self.mac_len
+        self.client_mac, self.server_mac = block[:m], block[m:2 * m]
+        self.client_key = block[2 * m:2 * m + key_len]
+        self.server_key = block[2 * m + key_len:]
+        self.server_seq = 1  # the server Finished was record 0
+
+    def mac(self, key, seq, content_type, data):
+        header = seq.to_bytes(8, "big") + bytes([content_type, 3, 3]) + len(data).to_bytes(2, "big")
+        return hmac.new(key, header + data, self.digest).digest()
+
+    def send(self, content_type, data):
+        plaintext = data + self.mac(self.server_mac, self.server_seq, content_type, data)
+        pad = 15 - len(plaintext) % 16
+        plaintext += bytes([pad]) * (pad + 1)
+        iv = os.urandom(16)
+        fragment = iv + aes(False, self.server_key, iv, plaintext)
+        self.conn.sendall(bytes([content_type, 3, 3]) + len(fragment).to_bytes(2, "big") + fragment)
+        self.server_seq += 1
+
+    def next_record(self):
+        header, rest = read_exact(self.conn, 5, self.leftover)
+        fragment, self.leftover = read_exact(self.conn, int.from_bytes(header[3:5], "big"), rest)
+        plaintext = aes(True, self.client_key, fragment[:16], fragment[16:])
+        pad = plaintext[-1]
+        fits = pad + 1 + self.mac_len <= len(plaintext)
+        padding_ok = fits and plaintext[-pad - 1:] == bytes([pad]) * (pad + 1)
+        data_len = len(plaintext) - pad - 1 - self.mac_len
+        mac_ok = fits and hmac.compare_digest(
+            plaintext[data_len:data_len + self.mac_len],
+            self.mac(self.client_mac, 1, 0x17, plaintext[:data_len]))
+        return padding_ok, mac_ok
+
+
+def handle(conn):
+    conn.settimeout(5)
     try:
-        backend.wait(timeout=2)
-    except subprocess.TimeoutExpired:
-        backend.kill()
+        session = Session(conn)
+        padding_ok, mac_ok = session.next_record()
+        print(f"record padding_ok={padding_ok} mac_ok={mac_ok}", flush=True)
+        if padding_ok and mac_ok:
+            session.send(0x17, b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+            conn.recv(1)
+        elif patched:
+            session.send(0x15, b"\x02\x14")
+        elif padding_ok:
+            session.send(0x15, b"\x02\x14")  # GOLDENDOODLE: alert, stay open
+            conn.recv(1)
+        elif not mac_ok:
+            session.send(0x15, b"\x02\x14")
+        # Zombie POODLE: valid MAC under invalid padding closes silently.
+    except (OSError, EOFError, ssl.SSLError, subprocess.CalledProcessError, StopIteration):
+        pass
+    finally:
+        conn.close()
+
+
+with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
+    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    server.bind(("0.0.0.0", port))
+    server.listen(64)
+    while True:
+        client, _ = server.accept()
+        threading.Thread(target=handle, args=(client,), daemon=True).start()
 PY
         ;;
     grease-intolerant|grease-tolerant)

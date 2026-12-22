@@ -10,21 +10,20 @@
 // 1. Classic POODLE (SSLv3) - CVE-2014-3566
 // 2. TLS POODLE - CVE-2014-8730
 // 3. Zombie POODLE - Observable MAC validity oracle despite invalid padding
-// 4. GOLDENDOODLE - Padding oracle with specific error responses
+// 4. GOLDENDOODLE - Padding validity oracle despite an invalid MAC
 // 5. Sleeping POODLE - Timing-based padding oracle
 // 6. OpenSSL 0-Length - CVE-2019-1559 - Zero-length record padding oracle
 //
-// The 0-Length check completes a real handshake and sends encrypted records
-// (zero_length.rs); the other response oracles use the record builder.
-// Detection methodology based on Tripwire padcheck and SSL Labs approach:
-// Send deliberately malformed TLS records with different padding/MAC combinations
-// and analyze server responses for observable differences (padding oracles).
+// Detection follows Tripwire's padcheck (Craig Young, Black Hat Asia 2019)
+// and RUB-NDS TLS-Padding-Oracles (Merget et al., USENIX Security 2019):
+// complete a real TLS 1.1/1.2 AES-CBC handshake, send one encrypted record
+// with a chosen MAC/padding defect (record_builder.rs, encrypted_probe.rs)
+// and compare how the server reacts to the different defects.
 
+mod encrypted_probe;
 mod network_probes;
-mod oracle_detection;
 mod record_builder;
 mod result;
-mod zero_length;
 
 use crate::Result;
 use crate::utils::network::Target;
@@ -32,8 +31,9 @@ use crate::utils::timing::{TimingOracleConfig, TimingSampleSet, detect_timing_or
 use std::sync::Arc;
 use std::time::Duration;
 
+use encrypted_probe::{CbcSuites, OBSERVE_WINDOW, RecordObservation, RecordReaction};
+use record_builder::CraftedRecord;
 pub use result::{PoodleTestResult, PoodleVariant, PoodleVariantResult, TimingData};
-use zero_length::{ZeroLengthReaction, ZeroLengthSuites};
 
 /// POODLE vulnerability tester
 pub struct PoodleTester<'a> {
@@ -223,41 +223,38 @@ impl<'a> PoodleTester<'a> {
         ))
     }
 
-    /// Test for Zombie POODLE - Observable MAC validity oracle
+    /// Test for Zombie POODLE: a MAC validity oracle on records whose
+    /// padding is invalid (valid MAC vs invalid MAC, same POODLE padding).
     async fn test_zombie_poodle(&self, target: &Target) -> Result<PoodleVariantResult> {
         self.test_response_oracle_variant(
             target,
             PoodleVariant::ZombiePoodle,
             MalformedRecordType::ValidMacOnly,
             MalformedRecordType::BothInvalid,
-            "Vulnerable to Zombie POODLE - Observable MAC validity oracle detected",
-            "Not vulnerable to Zombie POODLE - No observable MAC oracle",
         )
         .await
     }
 
-    /// Test for GOLDENDOODLE - Padding oracle with error response differentiation
+    /// Test for GOLDENDOODLE: a padding validity oracle on records whose MAC
+    /// is invalid (valid padding vs invalid padding).
     async fn test_goldendoodle(&self, target: &Target) -> Result<PoodleVariantResult> {
         self.test_response_oracle_variant(
             target,
             PoodleVariant::GoldenDoodle,
             MalformedRecordType::ValidPaddingOnly,
             MalformedRecordType::BothInvalid,
-            "Vulnerable to GOLDENDOODLE - Padding oracle detected via error differentiation",
-            "Not vulnerable to GOLDENDOODLE - No padding oracle detected",
         )
         .await
     }
 
-    /// Shared implementation for response-oracle-based POODLE variant tests.
+    /// Send the `oracle` and `control` records on fresh, fully handshaken
+    /// connections, `ORACLE_ROUNDS` times, and compare the reactions.
     async fn test_response_oracle_variant(
         &self,
         target: &Target,
         variant: PoodleVariant,
-        record_type_a: MalformedRecordType,
-        record_type_b: MalformedRecordType,
-        vulnerable_msg: &str,
-        not_vulnerable_msg: &str,
+        oracle: MalformedRecordType,
+        control: MalformedRecordType,
     ) -> Result<PoodleVariantResult> {
         match self
             .probe_backend
@@ -269,76 +266,35 @@ impl<'a> PoodleTester<'a> {
             None => return Ok(Self::cbc_inconclusive_result(variant)),
         }
 
-        // Increased from 5 to 10 for better statistical significance
-        const ITERATIONS: usize = 10;
-        let mut responses_a = Vec::new();
-        let mut responses_b = Vec::new();
-
-        // Only responses from connections that reached the malformed record
-        // count as samples; failed connections would look like identical
-        // silent answers and fake a "no oracle" verdict.
-        for _ in 0..ITERATIONS {
-            responses_a.extend(
-                self.probe_backend
-                    .send_malformed_record(target, record_type_a, self.probe_options())
-                    .await
-                    .ok()
-                    .filter(|response| response.connection_accepted),
-            );
-            responses_b.extend(
-                self.probe_backend
-                    .send_malformed_record(target, record_type_b, self.probe_options())
-                    .await
-                    .ok()
-                    .filter(|response| response.connection_accepted),
-            );
-        }
-
-        Ok(Self::response_oracle_result(
-            variant,
-            &responses_a,
-            &responses_b,
-            vulnerable_msg,
-            not_vulnerable_msg,
-        ))
-    }
-
-    fn response_oracle_result(
-        variant: PoodleVariant,
-        responses_a: &[ServerResponse],
-        responses_b: &[ServerResponse],
-        vulnerable_msg: &str,
-        not_vulnerable_msg: &str,
-    ) -> PoodleVariantResult {
-        let oracle_detected = oracle_detection::detect_response_oracle(responses_a, responses_b);
-        // Sample floor mirrors the MIN_TIMING_SAMPLES guard inside detect_response_oracle.
-        // Below this, we cannot distinguish "no oracle" from "not enough data".
-        const MIN_SAMPLES_FOR_VERDICT: usize = 3;
-        let enough_samples = responses_a.len() >= MIN_SAMPLES_FOR_VERDICT
-            && responses_b.len() >= MIN_SAMPLES_FOR_VERDICT;
-
-        PoodleVariantResult {
-            variant,
-            vulnerable: oracle_detected,
-            inconclusive: !oracle_detected && !enough_samples,
-            details: if oracle_detected {
-                format!(
-                    "{} ({} iterations)",
-                    vulnerable_msg,
-                    responses_a.len().min(responses_b.len())
+        let mut suites = CbcSuites::AnyAesCbc;
+        let mut rounds = Vec::with_capacity(ORACLE_ROUNDS);
+        for _ in 0..ORACLE_ROUNDS {
+            let first = self
+                .crafted_reaction(
+                    target,
+                    variant,
+                    CraftedRecord::Oracle(oracle),
+                    &mut suites,
+                    OBSERVE_WINDOW,
                 )
-            } else if !enough_samples {
-                format!(
-                    "Inconclusive - insufficient probe samples (valid: {}, invalid: {}, need ≥{} each)",
-                    responses_a.len(),
-                    responses_b.len(),
-                    MIN_SAMPLES_FOR_VERDICT,
+                .await;
+            let second = self
+                .crafted_reaction(
+                    target,
+                    variant,
+                    CraftedRecord::Oracle(control),
+                    &mut suites,
+                    OBSERVE_WINDOW,
                 )
-            } else {
-                not_vulnerable_msg.to_string()
-            },
-            timing_data: None,
+                .await;
+            match (first, second) {
+                (Ok(first), Ok(second)) => rounds.push((first.reaction, second.reaction)),
+                (Err(reason), _) | (_, Err(reason)) => {
+                    return Ok(crafted_record_inconclusive(variant, &reason));
+                }
+            }
         }
+        Ok(response_oracle_result(variant, oracle, control, &rounds))
     }
 
     /// Test for Sleeping POODLE - Timing-based padding oracle
@@ -362,25 +318,36 @@ impl<'a> PoodleTester<'a> {
         let mut valid_timings = TimingSampleSet::with_capacity(SAMPLES);
         let mut invalid_timings = TimingSampleSet::with_capacity(SAMPLES);
 
+        let variant = PoodleVariant::SleepingPoodle;
+        let mut suites = CbcSuites::AnyAesCbc;
         for _ in 0..SAMPLES {
-            let _ = self
-                .probe_backend
-                .measure_response_time(
+            let valid = self
+                .crafted_reaction(
                     target,
-                    MalformedRecordType::ValidPaddingOnly,
-                    self.probe_options(),
+                    variant,
+                    CraftedRecord::Oracle(MalformedRecordType::ValidPaddingOnly),
+                    &mut suites,
+                    SLEEPING_WINDOW,
                 )
-                .await
-                .map(|timing| valid_timings.push(timing));
-            let _ = self
-                .probe_backend
-                .measure_response_time(
+                .await;
+            let invalid = self
+                .crafted_reaction(
                     target,
-                    MalformedRecordType::BothInvalid,
-                    self.probe_options(),
+                    variant,
+                    CraftedRecord::Oracle(MalformedRecordType::BothInvalid),
+                    &mut suites,
+                    SLEEPING_WINDOW,
                 )
-                .await
-                .map(|timing| invalid_timings.push(timing));
+                .await;
+            match (valid, invalid) {
+                (Ok(valid), Ok(invalid)) => {
+                    valid_timings.push(valid.response_ms);
+                    invalid_timings.push(invalid.response_ms);
+                }
+                (Err(reason), _) | (_, Err(reason)) => {
+                    return Ok(crafted_record_inconclusive(variant, &reason));
+                }
+            }
             tokio::time::sleep(Duration::from_millis(150)).await;
         }
 
@@ -536,44 +503,58 @@ impl<'a> PoodleTester<'a> {
             None => return Ok(Self::cbc_inconclusive_result(PoodleVariant::OpenSsl0Length)),
         }
 
-        let mut suites = ZeroLengthSuites::Sha384;
+        let variant = PoodleVariant::OpenSsl0Length;
+        let mut suites = CbcSuites::Sha384;
         let mut rounds = Vec::with_capacity(ZERO_LENGTH_ROUNDS);
         for _ in 0..ZERO_LENGTH_ROUNDS {
-            let valid = self.zero_length_reaction(target, true, &mut suites).await;
-            let invalid = self.zero_length_reaction(target, false, &mut suites).await;
+            let valid = CraftedRecord::ZeroLength {
+                valid_padding: true,
+            };
+            let invalid = CraftedRecord::ZeroLength {
+                valid_padding: false,
+            };
+            let valid = self
+                .crafted_reaction(target, variant, valid, &mut suites, OBSERVE_WINDOW)
+                .await;
+            let invalid = self
+                .crafted_reaction(target, variant, invalid, &mut suites, OBSERVE_WINDOW)
+                .await;
             match (valid, invalid) {
-                (Ok(valid), Ok(invalid)) => rounds.push((valid, invalid)),
+                (Ok(valid), Ok(invalid)) => rounds.push((valid.reaction, invalid.reaction)),
                 (Err(reason), _) | (_, Err(reason)) => {
-                    return Ok(zero_length_inconclusive(reason));
+                    return Ok(crafted_record_inconclusive(variant, &reason));
                 }
             }
         }
         Ok(zero_length_result(&rounds))
     }
 
-    /// One zero-length probe, falling back from the SHA-384 suites to any
-    /// AES-CBC suite when the server negotiates none of them.
-    async fn zero_length_reaction(
+    /// One crafted-record probe, falling back from the SHA-384 suites to any
+    /// AES-CBC suite when the server negotiates none of them. `Err` holds
+    /// the reason the probe could not complete.
+    async fn crafted_reaction(
         &self,
         target: &Target,
-        valid_padding: bool,
-        suites: &mut ZeroLengthSuites,
-    ) -> std::result::Result<ZeroLengthReaction, String> {
+        variant: PoodleVariant,
+        record: CraftedRecord,
+        suites: &mut CbcSuites,
+        window: Duration,
+    ) -> std::result::Result<RecordObservation, String> {
         loop {
             let outcome = self
                 .probe_backend
-                .zero_length_record_reaction(target, valid_padding, *suites, self.probe_options())
+                .crafted_record_reaction(target, record, *suites, self.probe_options(), window)
                 .await;
             match outcome {
-                Ok(Some(reaction)) => return Ok(reaction),
-                Ok(None) if *suites == ZeroLengthSuites::Sha384 => {
-                    *suites = ZeroLengthSuites::AnyAesCbc;
+                Ok(Some(observation)) => return Ok(observation),
+                Ok(None) if *suites == CbcSuites::Sha384 => {
+                    *suites = CbcSuites::AnyAesCbc;
                 }
                 Ok(None) => {
-                    return Err("no AES-CBC suite could be negotiated over TLS 1.1/1.2".to_string());
+                    return Err("no AES-CBC suite could be negotiated over TLS 1.1/1.2 (the server refused or closed the handshake)".to_string());
                 }
                 Err(error) => {
-                    log_zero_length_probe_failed(&error);
+                    log_crafted_record_probe_failed(variant, &error);
                     return Err(format!("a probe connection failed: {error}"));
                 }
             }
@@ -604,21 +585,117 @@ impl<'a> PoodleTester<'a> {
 
 /// Rounds of (valid padding, invalid padding) probes per verdict.
 const ZERO_LENGTH_ROUNDS: usize = 3;
+/// Rounds of (oracle record, control record) probes per Zombie POODLE /
+/// GOLDENDOODLE verdict.
+const ORACLE_ROUNDS: usize = 3;
+/// How long a Sleeping POODLE sample waits for the server's reaction.
+const SLEEPING_WINDOW: Duration = Duration::from_secs(2);
 
-/// Record a zero-length record probe that could not complete.
-fn log_zero_length_probe_failed(error: &crate::TlsError) {
+/// Record a crafted-record probe that could not complete.
+fn log_crafted_record_probe_failed(variant: PoodleVariant, error: &crate::TlsError) {
     #[rustfmt::skip]
-    tracing::debug!(event_name = "vulnerability.poodle.openssl_0length.probe_failed", error_code = error.observability_code(), outcome = "inconclusive", "OpenSSL 0-Length zero-length record probe failed");
+    tracing::debug!(event_name = "vulnerability.poodle.crafted_record.probe_failed", variant = variant.name(), error_code = error.observability_code(), outcome = "inconclusive", "POODLE crafted-record probe failed");
 }
 
-fn zero_length_inconclusive(reason: String) -> PoodleVariantResult {
+fn crafted_record_inconclusive(variant: PoodleVariant, reason: &str) -> PoodleVariantResult {
     PoodleVariantResult {
-        variant: PoodleVariant::OpenSsl0Length,
+        variant,
         vulnerable: false,
         inconclusive: true,
-        details: format!("OpenSSL 0-Length (CVE-2019-1559) inconclusive - {reason}"),
+        details: format!(
+            "{} ({}) inconclusive - {reason}",
+            variant.name(),
+            variant.cve()
+        ),
         timing_data: None,
     }
+}
+
+/// Short description of a reaction for verdict details.
+fn describe_reaction(reaction: &RecordReaction) -> String {
+    let alert = match (reaction.alerted, reaction.alert_description) {
+        (false, _) => "no alert".to_string(),
+        (true, Some(description)) => format!("alert {description}"),
+        (true, None) => "undecryptable alert".to_string(),
+    };
+    let data = if reaction.app_data {
+        ", application data"
+    } else {
+        ""
+    };
+    let close = if reaction.closed {
+        "closed"
+    } else {
+        "left open"
+    };
+    format!("{alert}{data}, {close}")
+}
+
+/// Verdict from (oracle record, control record) reactions: vulnerable when
+/// every round shows the same difference between the two records, not
+/// vulnerable when the two records always get the same reaction,
+/// inconclusive otherwise.
+fn response_oracle_result(
+    variant: PoodleVariant,
+    oracle: MalformedRecordType,
+    control: MalformedRecordType,
+    rounds: &[(RecordReaction, RecordReaction)],
+) -> PoodleVariantResult {
+    let total = rounds.len();
+    let differing = rounds.iter().filter(|(a, b)| a != b).count();
+    let identical = total - differing;
+    let consistent = rounds.iter().all(|round| Some(round) == rounds.first());
+    let name = variant.name();
+    let (vulnerable, inconclusive, details) = match rounds.first() {
+        Some((a, b)) if differing == total && consistent => (
+            true,
+            false,
+            format!(
+                "Vulnerable to {name} ({}) - encrypted {oracle:?} and {control:?} CBC records got different reactions in {total}/{total} rounds ({} vs {}): the server leaks {} validity",
+                variant.cve(),
+                describe_reaction(a),
+                describe_reaction(b),
+                match oracle {
+                    MalformedRecordType::ValidMacOnly => "MAC",
+                    _ => "padding",
+                },
+            ),
+        ),
+        Some((a, _)) if identical == total => (
+            false,
+            false,
+            format!(
+                "Not vulnerable to {name} - encrypted {oracle:?} and {control:?} CBC records got the same reaction ({}) in {total}/{total} rounds",
+                describe_reaction(a),
+            ),
+        ),
+        _ => (
+            false,
+            true,
+            format!(
+                "{name} inconclusive - inconsistent reactions to encrypted {oracle:?} and {control:?} CBC records ({differing}/{total} rounds differed, {identical}/{total} were identical)"
+            ),
+        ),
+    };
+    log_response_oracle_verdict(variant, vulnerable, inconclusive, differing, identical);
+    PoodleVariantResult {
+        variant,
+        vulnerable,
+        inconclusive,
+        details,
+        timing_data: None,
+    }
+}
+
+fn log_response_oracle_verdict(
+    variant: PoodleVariant,
+    vulnerable: bool,
+    inconclusive: bool,
+    differing: usize,
+    same: usize,
+) {
+    #[rustfmt::skip]
+    tracing::info!(event_name = "vulnerability.poodle.response_oracle.verdict", variant = variant.name(), vulnerable, inconclusive, differing, same, "POODLE response-oracle verdict");
 }
 
 /// Verdict from (valid padding, invalid padding) reactions: vulnerable only
@@ -626,7 +703,7 @@ fn zero_length_inconclusive(reason: String) -> PoodleVariantResult {
 /// with an alert, the connection left open for valid padding and closed for
 /// invalid padding); not vulnerable when the two records always get the same
 /// reaction; inconclusive otherwise.
-fn zero_length_result(rounds: &[(ZeroLengthReaction, ZeroLengthReaction)]) -> PoodleVariantResult {
+fn zero_length_result(rounds: &[(RecordReaction, RecordReaction)]) -> PoodleVariantResult {
     let signature = rounds.iter().filter(|(valid, invalid)| {
         valid.alerted && invalid.alerted && !valid.closed && invalid.closed
     });
@@ -675,8 +752,8 @@ fn log_zero_length_verdict(vulnerable: bool, inconclusive: bool, matched: usize,
 
 // ── Internal types ──────────────────────────────────────────────────────────
 
-/// Types of malformed TLS records for oracle detection
-#[derive(Debug, Clone, Copy)]
+/// Padding/MAC defects of the padcheck record vectors (see `record_builder.rs`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MalformedRecordType {
     /// Invalid padding, valid MAC.
     ValidMacOnly,
@@ -684,14 +761,6 @@ pub(crate) enum MalformedRecordType {
     ValidPaddingOnly,
     /// Invalid padding and invalid MAC.
     BothInvalid,
-}
-
-/// Server response to malformed record
-#[derive(Debug, Clone)]
-pub(crate) struct ServerResponse {
-    pub connection_accepted: bool,
-    pub alert_type: Option<u8>,
-    pub response_time_ms: f64,
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]

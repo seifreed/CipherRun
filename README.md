@@ -949,13 +949,31 @@ other checks: a multi-IP target gets one scan per address (by default, so
 address), and the per-address verdicts are merged worst-case: a variant is
 vulnerable if any address is, and inconclusive when any address is
 inconclusive and none is vulnerable.
+Every padding-oracle check sends encrypted records the server actually
+decrypts: CipherRun completes a real TLS 1.1/1.2 handshake with an AES-CBC
+suite, derives the session keys from the master secret (TLS PRF, RFC 5246
+§6.3), writes one crafted application_data record and records the reaction
+(the alert, decrypted with the server write key; application data; whether the
+connection closes; the time to the first reaction). Zombie POODLE and
+GOLDENDOODLE use the record vectors of Tripwire's padcheck (Black Hat Asia
+2019) and RUB-NDS TLS-Padding-Oracles: an HTTP request (a NOOP over STARTTLS)
+with a valid MAC under POODLE-style padding (right length byte, wrong padding
+bytes), the same record with a wrong MAC, and a record with valid padding and
+a wrong MAC. Zombie POODLE compares the first two (the server leaks MAC
+validity despite invalid padding), GOLDENDOODLE the last two (it leaks padding
+validity despite an invalid MAC). The same difference in 3/3 rounds, on fresh
+connections, is Vulnerable; identical reactions in every round are Not
+vulnerable; mixed reactions, failed connections and no AES-CBC suite over TLS
+1.1/1.2 (for example a TLS-1.0-only or 3DES-only server) are Inconclusive.
+Sleeping POODLE times the valid-padding and invalid-padding records the same
+way and, as a remote timing signal, is at most a suspected (inconclusive)
+finding. Failures are logged under `vulnerability.poodle.crafted_record.*`
+and verdicts under `vulnerability.poodle.response_oracle.verdict`.
 OpenSSL 0-Length is CVE-2019-1559 (the zero-length record padding oracle in
 OpenSSL 1.0.2 before 1.0.2r, as SSL Labs names it), not the SSL 3.0-only
-CVE-2011-4576. When TLS CBC suites are offered, CipherRun completes real TLS
-1.1/1.2 handshakes with an AES-CBC suite (SHA-384 suites first, as they are
-never stitched), derives the client write key from the master secret, and sends
-an encrypted record holding only a wrong MAC plus padding, once with valid and
-once with invalid padding. An affected server (OpenSSL 1.0.2 before 1.0.2r in an
+CVE-2011-4576. It offers SHA-384 suites first (they are never stitched) and
+sends an encrypted record holding only a wrong MAC plus padding, once with
+valid and once with invalid padding. An affected server (OpenSSL 1.0.2 before 1.0.2r in an
 application that calls `SSL_shutdown()` twice after an error) keeps the
 connection open after the valid-padding record and closes it after the invalid
 one; that pattern in all 3 rounds is Vulnerable, the same reaction in all rounds

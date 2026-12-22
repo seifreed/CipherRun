@@ -363,7 +363,13 @@ API policy IDs are per tenant (two tenants can both own `pci`); admins add
   never Vulnerable: it is Not vulnerable only on TLS 1.3, a non-Schannel suite
   or accepted MS14-066 AES-GCM suites (0x9C-0x9F), otherwise Inconclusive.
   Like every check, the POODLE padding-oracle probes run once per resolved
-  address (one scan per IP, merged worst-case), with or without `--test-all-ips`. OpenSSL 0-Length is
+  address (one scan per IP, merged worst-case), with or without `--test-all-ips`. Zombie POODLE /
+  GOLDENDOODLE / Sleeping POODLE send padcheck's encrypted record vectors over a real TLS 1.1/1.2
+  AES-CBC session (alerts decrypted): Vulnerable only on the same reaction difference in 3/3
+  rounds (Zombie: valid vs invalid MAC under invalid padding; GOLDENDOODLE: valid vs invalid
+  padding under an invalid MAC), Not vulnerable when identical, Inconclusive on errors or without
+  an AES-CBC suite over TLS 1.1/1.2 (TLS-1.0-only/3DES-only); Sleeping POODLE is never more than
+  inconclusive. OpenSSL 0-Length is
   CVE-2019-1559 (TLS CBC zero-length padding oracle, not SSL 3.0), tested with
   encrypted valid/invalid-padding records over a real TLS 1.1/1.2 AES-CBC
   session: Vulnerable only when valid padding keeps the connection open and
