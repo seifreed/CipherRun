@@ -62,8 +62,7 @@ pub(crate) fn check_certificate_transparency(
     for ext in cert.extensions() {
         let oid_str = ext.oid.to_id_string();
         if oid_str == SCT_EXTENSION_OID {
-            let count = crate::certificates::ct::CtVerifier::new(false)
-                .count_scts_in_extension_value(ext.value)?;
+            let count = crate::certificates::ct::count_scts_in_extension_value(ext.value)?;
             return Ok(Some(if count > 0 {
                 "Yes (certificate)".to_string()
             } else {

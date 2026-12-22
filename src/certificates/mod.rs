@@ -2,8 +2,7 @@
 
 pub mod advanced;
 pub(crate) mod aia;
-pub mod caa;
-pub mod ct;
+pub(crate) mod ct;
 pub(crate) mod legacy_fetch;
 pub mod parser;
 pub mod revocation;
