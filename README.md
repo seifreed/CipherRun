@@ -759,7 +759,10 @@ When the header asks for preloading and the host is not on the list, an
 (`max-age` >= 31536000, `includeSubDomains`, `preload`); preload findings
 never change the header score or grade. Only the Chromium list is queried;
 Firefox, Safari and Edge derive their lists from it.
-The HTTP header check (`--headers`) interprets headers as browsers do. Repeated
+The HTTP header check (`--headers`) interprets headers as browsers do. A header
+value with non-ASCII (obs-text, RFC 9110 §5.5) bytes is kept and decoded
+lossily (invalid UTF-8 shows as U+FFFD) instead of failing the check; a
+`http.headers.value.non_ascii` warning names the header. Repeated
 headers arrive joined with commas: only the first Strict-Transport-Security
 and X-Content-Type-Options value counts, X-Frame-Options values form a set
 (`DENY, DENY` is DENY) and the last recognised Referrer-Policy token is the
