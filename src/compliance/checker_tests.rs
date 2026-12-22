@@ -1013,3 +1013,87 @@ fn test_check_signature_flags_algorithm_outside_allowed_list_on_intermediate() {
     );
     assert!(violations[0].description.contains("'CN=Test CA'"));
 }
+
+/// Real RSASSA-PSS and EdDSA certificates (openssl-issued fixtures) against
+/// every shipped signature rule. PSS is judged by its parameter hash
+/// (SHA-2 passes, SHA-1 is prohibited). EdDSA is allowed only where the
+/// framework's source admits it: FIPS 186-5 approves it for PCI DSS "strong
+/// cryptography", GDPR "state of the art" and SOC 2, while NIST SP 800-52r2
+/// §3.1 (and HIPAA, which follows it) lists only RSA/ECDSA/DSA server
+/// certificates, and Mozilla (Root Store Policy §5.1, CA/B Forum BR 7.1.3.2)
+/// accepts no EdDSA certificate.
+#[test]
+fn shipped_signature_rules_judge_rsassa_pss_by_hash_and_eddsa_per_framework() {
+    use crate::certificates::parser::CertificateParser;
+    use crate::compliance::FrameworkLoader;
+
+    let signature_of = |der: &[u8]| {
+        CertificateParser::parse_certificate(der)
+            .expect("fixture certificate parses")
+            .signature_algorithm
+    };
+    let pss_sha256 = signature_of(include_bytes!(
+        "../../fixtures/certificates/signature/rsa-pss-sha256.der"
+    ));
+    let pss_sha1 = signature_of(include_bytes!(
+        "../../fixtures/certificates/signature/rsa-pss-sha1.der"
+    ));
+    let ed25519 = signature_of(include_bytes!(
+        "../../fixtures/certificates/signature/ed25519.der"
+    ));
+    let ed448 = signature_of(include_bytes!(
+        "../../fixtures/certificates/signature/ed448.der"
+    ));
+    let eddsa_allowed = ["pci-dss-v4", "gdpr", "soc2"];
+    let eddsa_flagged = [
+        "nist-sp800-52r2",
+        "hipaa",
+        "mozilla-modern",
+        "mozilla-intermediate",
+    ];
+
+    let mut results = create_certificate_assessment("2027-01-01 00:00:00 +0000".to_string(), true);
+    for (framework_id, _) in FrameworkLoader::list_builtin_frameworks() {
+        let framework = FrameworkLoader::load_builtin(framework_id).expect("builtin framework");
+        let rules: Vec<&Rule> = framework
+            .requirements
+            .iter()
+            .flat_map(|requirement| &requirement.rules)
+            .filter(|rule| rule.rule_type == "SignatureAlgorithm")
+            .collect();
+        let mut check = |signature: &str| -> Vec<(String, Severity)> {
+            leaf_certificate_mut(&mut results).signature_algorithm = signature.to_string();
+            rules
+                .iter()
+                .flat_map(|rule| ComplianceChecker::check_signature(rule, &results).expect("check"))
+                .map(|violation| (violation.violation_type, violation.severity))
+                .collect()
+        };
+
+        assert!(check(&pss_sha256).is_empty(), "{framework_id}");
+        if !rules.is_empty() {
+            assert_eq!(
+                check(&pss_sha1),
+                [("Prohibited Signature Algorithm".to_string(), Severity::High)],
+                "{framework_id}"
+            );
+        }
+        for eddsa in [&ed25519, &ed448] {
+            let expected = if eddsa_flagged.contains(&framework_id) {
+                vec![(
+                    "Non-Compliant Signature Algorithm".to_string(),
+                    Severity::Medium,
+                )]
+            } else {
+                vec![]
+            };
+            assert_eq!(check(eddsa), expected, "{framework_id} {eddsa}");
+        }
+        assert!(
+            eddsa_allowed.contains(&framework_id)
+                || eddsa_flagged.contains(&framework_id)
+                || rules.iter().all(|rule| rule.allowed.is_empty()),
+            "{framework_id} needs an EdDSA decision"
+        );
+    }
+}

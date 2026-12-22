@@ -377,6 +377,9 @@ API `/metrics` needs an Admin key (others get 403); 401s carry
   both compliance and `--policy` `min_key_size`), a protocol denied on any
   backend of a multi-IP host fails,
   and NIST SP 800-52r2 compliance (and FIPS PQC) fails a TLS 1.2-only server.
+  Signature names: RSASSA-PSS is `rsassa-pss-<hash>` and judged by that hash;
+  Ed25519/Ed448 pass PCI/GDPR/SOC 2 but are a Medium "not in allowed list"
+  for NIST SP 800-52r2, HIPAA and Mozilla (by design, per their sources).
 - **Verify discrepancies with openssl before calling them bugs**, for example
   `openssl s_client -connect h:443 -servername h -tls1_2 -cipher 'NULL:@SECLEVEL=0'`.
   For 3DES, RC4 or export ciphers you need a legacy OpenSSL 1.0.2 build. sslscan and

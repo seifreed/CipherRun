@@ -99,6 +99,8 @@ requirements:
       - type: SignatureAlgorithm
         denied:
           - sha1WithRSAEncryption
+          # RSASSA-PSS names carry their parameter hash.
+          - rsassa-pss-sha1
           - ecdsa-with-SHA1
           - id-dsa-with-sha1
 

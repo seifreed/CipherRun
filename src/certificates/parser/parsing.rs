@@ -4,6 +4,7 @@ use crate::utils::network::Target;
 use std::time::Duration;
 use tokio::time::timeout;
 use tracing::debug;
+use x509_parser::der_parser::oid::Oid;
 use x509_parser::prelude::*;
 
 use super::{CertificateChain, CertificateInfo};
@@ -128,14 +129,58 @@ fn public_key_algorithm_name(cert: &X509Certificate) -> String {
 /// algorithm names (`ecdsa-with-SHA256`, `sha256WithRSAEncryption`, ...).
 /// Resolve post-quantum OIDs and then the OID short name via the registry,
 /// falling back to the numeric OID for algorithms neither knows.
+///
+/// RSASSA-PSS carries its hash in the algorithm parameters, so its name
+/// includes that hash (`rsassa-pss-sha256`): rules that allow `sha256` or deny
+/// `sha1` then judge a PSS signature by the hash it actually uses.
 fn signature_algorithm_name(cert: &X509Certificate) -> String {
     let oid = &cert.signature_algorithm.algorithm;
     if let Some(name) = pqc_algorithm_name(&oid.to_id_string()) {
         return name.to_string();
     }
+    if *oid == oid_registry::OID_PKCS1_RSASSAPSS {
+        return rsassa_pss_signature_name(&cert.signature_algorithm);
+    }
+    oid_short_name(oid)
+}
+
+fn oid_short_name(oid: &Oid) -> String {
     oid2sn(oid, oid_registry())
         .map(|sn| sn.to_string())
         .unwrap_or_else(|_| oid.to_string())
+}
+
+/// `rsassa-pss-<hash>` from the RSASSA-PSS parameters (an absent hash is
+/// SHA-1, RFC 4055 §3.1). Parameters that do not parse leave the hash unknown:
+/// the bare `rsassa-pss` then matches no hash-based allow-list entry.
+fn rsassa_pss_signature_name(algorithm: &AlgorithmIdentifier) -> String {
+    use x509_parser::signature_algorithm::SignatureAlgorithm;
+    match SignatureAlgorithm::try_from(algorithm) {
+        Ok(SignatureAlgorithm::RSASSA_PSS(params)) => {
+            format!(
+                "rsassa-pss-{}",
+                hash_algorithm_name(params.hash_algorithm_oid())
+            )
+        }
+        _ => {
+            log_pss_params_unparsed();
+            "rsassa-pss".to_string()
+        }
+    }
+}
+
+fn log_pss_params_unparsed() {
+    #[rustfmt::skip]
+    tracing::warn!(event_name = "certificate.signature.pss_params_unparsed", error_type = "x509_parse", outcome = "hash_unknown", "RSASSA-PSS signature parameters could not be parsed; signature hash unknown");
+}
+
+/// Hash names as rules spell them (`sha1`, `sha256`, ...): the registry calls
+/// SHA-1 `id-SHA1`.
+fn hash_algorithm_name(oid: &Oid) -> String {
+    if *oid == oid_registry::OID_HASH_SHA1 {
+        return "sha1".to_string();
+    }
+    oid_short_name(oid)
 }
 
 /// Certificate parser
@@ -1341,6 +1386,96 @@ mod tests {
 
         let info = CertificateParser::parse_certificate(&der).unwrap();
         assert_eq!(info.public_key_algorithm, "ed448");
+    }
+
+    /// Real openssl-issued certificates (fixtures/certificates/signature):
+    /// RSASSA-PSS names carry the parameter hash, so `sha1` rules and the
+    /// weak-signature check see a PSS-SHA-1 signature, and EdDSA keeps its
+    /// registry name.
+    #[test]
+    fn signature_names_carry_the_rsassa_pss_hash_and_eddsa_curve() {
+        for (der, expected) in [
+            (
+                &include_bytes!("../../../fixtures/certificates/signature/rsa-pss-sha256.der")[..],
+                "rsassa-pss-sha256",
+            ),
+            (
+                &include_bytes!("../../../fixtures/certificates/signature/rsa-pss-sha384.der")[..],
+                "rsassa-pss-sha384",
+            ),
+            (
+                &include_bytes!("../../../fixtures/certificates/signature/rsa-pss-sha1.der")[..],
+                "rsassa-pss-sha1",
+            ),
+            (
+                &include_bytes!("../../../fixtures/certificates/signature/ed25519.der")[..],
+                "ed25519",
+            ),
+            (
+                &include_bytes!("../../../fixtures/certificates/signature/ed448.der")[..],
+                "ed448",
+            ),
+        ] {
+            let info = CertificateParser::parse_certificate(der).unwrap();
+            assert_eq!(info.signature_algorithm, expected);
+
+            let validator =
+                crate::certificates::validator::CertificateValidator::new(String::new());
+            let mut issues = Vec::new();
+            validator.check_signature_algorithm(&info, &mut issues);
+            let weak = issues.iter().any(|issue| {
+                issue.issue_type == crate::certificates::validator::IssueType::WeakSignature
+            });
+            assert_eq!(
+                weak,
+                expected == "rsassa-pss-sha1",
+                "{expected}: {issues:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn rsassa_pss_without_parseable_parameters_has_unknown_hash() {
+        #[derive(Clone)]
+        struct Buffer(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Buffer {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let buffer = Buffer(Default::default());
+        let writer = buffer.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(move || writer.clone())
+            .finish();
+
+        let algorithm = AlgorithmIdentifier::new(oid_registry::OID_PKCS1_RSASSAPSS, None);
+        let name = crate::test_tracing::with_subscriber(subscriber, || {
+            rsassa_pss_signature_name(&algorithm)
+        });
+        assert_eq!(name, "rsassa-pss");
+        let output = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
+        let event: serde_json::Value = serde_json::from_str(output.trim()).unwrap();
+        assert_eq!(event["level"], "WARN");
+        assert_eq!(
+            event["fields"]["event_name"],
+            "certificate.signature.pss_params_unparsed"
+        );
+        assert_eq!(event["fields"]["outcome"], "hash_unknown");
+        assert_eq!(
+            hash_algorithm_name(&oid_registry::OID_NIST_HASH_SHA512),
+            "sha512"
+        );
+        assert_eq!(
+            hash_algorithm_name(&Oid::from(&[1, 2, 3, 4]).unwrap()),
+            "1.2.3.4"
+        );
     }
 
     #[test]

@@ -61,6 +61,10 @@ mod tests {
             "rsa",
             "sha256WithRSAEncryption"
         ));
+        // RSASSA-PSS names carry the parameter hash (parser).
+        assert!(signature_algorithm_matches("sha256", "rsassa-pss-sha256"));
+        assert!(signature_algorithm_matches("sha1", "rsassa-pss-sha1"));
+        assert!(!signature_algorithm_matches("sha1", "rsassa-pss-sha256"));
         assert!(!signature_algorithm_matches(
             " -_ ",
             "sha1WithRSAEncryption"

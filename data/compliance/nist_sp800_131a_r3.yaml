@@ -5,14 +5,14 @@ description: Maps the NIST SP 800-131A Rev 3 initial public draft transition gui
 organization: NIST
 effective_date: "2024-10-21"
 rule_pack:
-  version: "2026.08.1"
+  version: "2026.12.1"
   source:
     organization: National Institute of Standards and Technology
     document: Transitioning the Use of Cryptographic Algorithms and Key Lengths
     version: "SP 800-131A Rev. 3 Initial Public Draft"
     publication_date: "2024-10-21"
     url: https://doi.org/10.6028/NIST.SP.800-131Ar3.ipd
-    last_reviewed_at: "2026-08-23"
+    last_reviewed_at: "2026-12-22"
 requirements:
   - id: SP131A-1.1
     name: RSA Key Size Minimum 2048 bits
@@ -45,6 +45,8 @@ requirements:
         denied:
           - md5WithRSAEncryption
           - sha1WithRSAEncryption
+          # RSASSA-PSS names carry their parameter hash.
+          - rsassa-pss-sha1
           - ecdsa-with-SHA1
           - id-dsa-with-sha1
 

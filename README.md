@@ -1494,6 +1494,11 @@ JSON output is versioned independently from the CLI. The canonical schema, compa
 
 Bundled compliance mappings carry an independent rule-pack version, primary
 publication reference, review date, and runtime SHA-256 of the exact YAML.
+Certificate signature rules judge RSASSA-PSS by the hash in its parameters
+(reported as `rsassa-pss-sha256`; PSS with SHA-1 is prohibited like
+`sha1WithRSAEncryption`). Ed25519/Ed448 signatures pass PCI DSS, GDPR and
+SOC 2, and are reported outside the allowed list by NIST SP 800-52r2, HIPAA
+and the Mozilla profiles, whose sources admit no EdDSA server certificates.
 Trust-store and fingerprint refreshes are traceable through the generated
 [data provenance manifest](docs/data-provenance.md), which records their
 source, revision, counts, and SHA-256 values.
