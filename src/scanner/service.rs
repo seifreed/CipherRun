@@ -600,7 +600,9 @@ impl Scanner {
         let target = self.get_target_owned();
 
         if self.request.scan.prefs.pre_handshake || self.request.scan.certs.ocsp {
-            let scanner = PreHandshakeScanner::new(target).with_timeout(timeout_duration);
+            let scanner = PreHandshakeScanner::new(target)
+                .with_timeout(timeout_duration)
+                .with_sni(self.request.tls.sni_name.clone());
             let started = Instant::now();
             match scanner.scan_pre_handshake().await {
                 Ok(pre_handshake) => {
@@ -1612,6 +1614,26 @@ mod tests {
         assert!(capture.probe_status.success);
         assert!(capture.pre_handshake.is_some());
         server.await.expect("TLS server task should finish");
+    }
+
+    #[tokio::test]
+    async fn preflight_capture_sends_sni_override() {
+        use crate::vulnerabilities::test_support::{sni_capture_target, spawn_sni_capture};
+
+        let (addr, captured) = spawn_sni_capture().await;
+        let mut scanner = test_scanner();
+        scanner.request.scan.prefs.pre_handshake = true;
+        scanner.request.tls.sni_name = Some("vhost.sni.test".to_string());
+        scanner.set_target(sni_capture_target(addr));
+
+        let _ = scanner.collect_preflight_capture().await;
+        assert_eq!(
+            captured
+                .await
+                .expect("capture task should finish")
+                .as_deref(),
+            Some("vhost.sni.test")
+        );
     }
 
     #[tokio::test]

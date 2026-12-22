@@ -38,6 +38,8 @@ async fn write_client_hello<W: AsyncWrite + Unpin>(
 pub struct PreHandshakeScanner {
     target: Target,
     timeout_duration: Duration,
+    /// SNI override (`--sni-name`); `None` derives it from the target hostname.
+    sni_hostname: Option<String>,
 }
 
 impl PreHandshakeScanner {
@@ -46,7 +48,14 @@ impl PreHandshakeScanner {
         Self {
             target,
             timeout_duration: Duration::from_secs(10),
+            sni_hostname: None,
         }
+    }
+
+    /// Send `sni` (from `--sni-name`) instead of the target hostname as SNI.
+    pub fn with_sni(mut self, sni: Option<String>) -> Self {
+        self.sni_hostname = sni;
+        self
     }
 
     /// Set custom timeout
@@ -452,11 +461,62 @@ mod tests {
         let scanner = test_scanner();
         let sni = scanner
             .build_sni_extension()
-            .expect("SNI extension should build");
+            .expect("SNI extension should build")
+            .expect("a DNS target should carry SNI");
 
         assert_eq!(sni[0], 0x00);
         assert_eq!(sni[1], 0x00);
         assert!(sni.len() > 4);
+    }
+
+    #[test]
+    fn client_hello_sends_sni_override_and_omits_ip_literal() {
+        use crate::vulnerabilities::test_support::client_hello_sni;
+
+        let hello = PreHandshakeScanner::new(test_target())
+            .build_client_hello()
+            .expect("client hello should build");
+        assert_eq!(client_hello_sni(&hello).as_deref(), Some("example.com"));
+
+        let hello = PreHandshakeScanner::new(test_target())
+            .with_sni(Some("vhost.example".to_string()))
+            .build_client_hello()
+            .expect("client hello should build");
+        assert_eq!(client_hello_sni(&hello).as_deref(), Some("vhost.example"));
+
+        let ip_target = Target::with_ips(
+            "93.184.216.34".to_string(),
+            443,
+            vec!["93.184.216.34".parse().expect("valid IP")],
+        )
+        .expect("target should build");
+        let hello = PreHandshakeScanner::new(ip_target)
+            .build_client_hello()
+            .expect("client hello should build");
+        assert_eq!(
+            client_hello_sni(&hello),
+            None,
+            "an IP literal must not be sent as SNI"
+        );
+    }
+
+    #[tokio::test]
+    async fn scan_pre_handshake_sends_sni_override_on_the_wire() {
+        use crate::vulnerabilities::test_support::{sni_capture_target, spawn_sni_capture};
+
+        let (addr, captured) = spawn_sni_capture().await;
+        let _ = PreHandshakeScanner::new(sni_capture_target(addr))
+            .with_sni(Some("vhost.example".to_string()))
+            .with_timeout(Duration::from_secs(2))
+            .scan_pre_handshake()
+            .await;
+        assert_eq!(
+            captured
+                .await
+                .expect("capture task should finish")
+                .as_deref(),
+            Some("vhost.example")
+        );
     }
 
     #[test]

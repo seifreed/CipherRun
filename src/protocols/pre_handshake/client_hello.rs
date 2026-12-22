@@ -70,8 +70,9 @@ impl PreHandshakeScanner {
 
     fn build_extensions(&self) -> Result<Vec<u8>> {
         let mut extensions = Vec::new();
-        let sni_ext = self.build_sni_extension()?;
-        extensions.extend_from_slice(&sni_ext);
+        if let Some(sni_ext) = self.build_sni_extension()? {
+            extensions.extend_from_slice(&sni_ext);
+        }
 
         extensions.extend_from_slice(&[
             0x00, 0x0a, 0x00, 0x0c, 0x00, 0x0a, 0x00, 0x1d, 0x00, 0x17, 0x00, 0x18, 0x00, 0x19,
@@ -95,7 +96,14 @@ impl PreHandshakeScanner {
         Ok(extensions)
     }
 
-    pub(super) fn build_sni_extension(&self) -> Result<Vec<u8>> {
-        crate::protocols::tls_vector::sni_extension(self.target.hostname.as_bytes())
+    /// SNI extension for the `--sni-name` override or the target hostname;
+    /// `None` for an IP-literal target (RFC 6066 forbids IP addresses in SNI).
+    pub(super) fn build_sni_extension(&self) -> Result<Option<Vec<u8>>> {
+        crate::utils::network::sni_hostname_for_target(
+            &self.target.hostname,
+            self.sni_hostname.as_deref(),
+        )
+        .map(|name| crate::protocols::tls_vector::sni_extension(name.as_bytes()))
+        .transpose()
     }
 }
