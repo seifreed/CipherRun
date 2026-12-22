@@ -1253,6 +1253,9 @@ cipherrun --rdp rdp.example.com:3389
 # Every MX host of a domain on port 25 (SMTP STARTTLS unless -t selects another mode)
 cipherrun --mx example.com
 
+# The same hosts on SMTPS: port 465 uses implicit TLS (RFC 8314), other ports STARTTLS
+cipherrun --mx example.com --port 465
+
 # Post-quantum readiness of mail delivery: one row per MX host
 cipherrun --mx example.com --pq-readiness --show-groups
 ```
@@ -1287,7 +1290,9 @@ Every `--mx` scan also checks mail transport security for the domain, in a
 "Mail Transport Security (MTA-STS / DANE)" section and a `mail_security`
 object in the `--json` MX report; the `--csv` and `--html` MX reports add a
 summary table (MTA-STS, policy, TLS-RPT, MX DNSSEC), the MTA-STS MX coverage
-table and a per-MX DANE table, and `--xml` a `<mail_security>` section:
+table and a per-MX DANE table, and `--xml` a `<mail_security>` section
+(MTA-STS and DANE govern port 25 relay; with `--port` they are checked against
+the certificates presented on the scanned port):
 
 - **MTA-STS** (RFC 8461): the `_mta-sts.<domain>` TXT record (`v=STSv1`, a
   valid `id`; several records = no policy), then

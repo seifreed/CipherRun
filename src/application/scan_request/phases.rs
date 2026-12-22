@@ -54,6 +54,7 @@ impl ScanRequest {
             || self.http.assume_http
             || self.http.hsts_preload
             || (self.baseline_scan_requested()
+                && !self.http.non_http_service
                 && !self.has_starttls_negotiation_request()
                 && self.starttls_protocol().is_none())
     }

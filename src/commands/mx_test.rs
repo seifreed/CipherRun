@@ -180,7 +180,8 @@ impl MxTestCommand {
         results: &[(MxRecord, Result<ScanResults>)],
         mail_security: Option<&MailSecurityReport>,
     ) -> Result<ScanExecutionReport> {
-        let mut aggregated_results = mx_tester.aggregate_scan_results(results)?;
+        let port = crate::utils::mx::MxTester::mx_port(self.args.port);
+        let mut aggregated_results = mx_tester.aggregate_scan_results(port, results)?;
         aggregated_results.mail_security = mail_security.cloned();
         let dependencies = self.workflow_dependencies();
         let (compliance_report, policy_result) =

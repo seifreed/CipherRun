@@ -26,6 +26,7 @@ cipherrun -f targets.txt --parallel --max-parallel 5   # concurrent (--max-paral
 cipherrun --cidr 192.0.2.0/28          # every address in a range
 cipherrun --asn AS13335                # every prefix of an ASN (via RIPEstat)
 cipherrun --mx example.com             # every MX host on port 25 (SMTP STARTTLS)
+cipherrun --mx example.com --port 465  # SMTPS: implicit TLS on 465; any other --port uses STARTTLS
 ```
 
 - `-f`/`--asn`/`--cidr` and `--scan-all-ips` write only the JSON collection and refuse

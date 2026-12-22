@@ -21,6 +21,11 @@ use std::str;
 use std::time::{Duration, Instant};
 use tracing::{debug, info, warn};
 
+/// SMTP relay port that MX hosts accept mail on (plaintext, then STARTTLS).
+const SMTP_RELAY_PORT: u16 = 25;
+/// SMTPS: SMTP over implicit TLS (RFC 8314 section 3.3).
+const SMTPS_PORT: u16 = 465;
+
 /// MX record information
 #[derive(Debug, Clone)]
 pub struct MxRecord {
@@ -194,7 +199,7 @@ impl MxTester {
     ///
     /// `base_request` is the domain scan request (built once by the caller from
     /// its own configuration); each MX host is scanned by cloning it and
-    /// retargeting to `<hostname>:25`. `parallel`/`max_parallel` control the MX
+    /// retargeting to `<hostname>:<port>` (see [`Self::mx_scan_request`]). `parallel`/`max_parallel` control the MX
     /// fan-out concurrency and are orchestration concerns, not part of the
     /// per-scan request.
     pub async fn scan_all_mx(
@@ -292,13 +297,23 @@ impl MxTester {
             .collect())
     }
 
-    /// Per-MX scan request: `<mx>:25`, negotiated with SMTP STARTTLS unless the
-    /// caller chose a STARTTLS mode. Port 25 MTAs speak plaintext SMTP first,
-    /// so a raw TLS handshake there fails every phase.
+    /// Port scanned on every MX host: `--port` when given, else SMTP relay (25).
+    pub(crate) fn mx_port(port: Option<u16>) -> u16 {
+        port.unwrap_or(SMTP_RELAY_PORT)
+    }
+
+    /// Per-MX scan request: `<mx>:<port>` (25 unless `--port` is given),
+    /// negotiated with SMTP STARTTLS unless the caller chose a STARTTLS mode or
+    /// the port is 465. Port 25 and 587 MTAs speak plaintext SMTP first, so a
+    /// raw TLS handshake there fails every phase; port 465 is SMTPS, where TLS
+    /// starts immediately (implicit TLS, RFC 8314 section 3.3). Mail hosts do
+    /// not speak HTTP, so the baseline header analysis is skipped.
     pub(crate) fn mx_scan_request(base_request: &ScanRequest, record: &MxRecord) -> ScanRequest {
         let mut request = base_request.clone();
-        request.target = Some(format!("{}:25", record.hostname));
-        if !request.has_starttls_negotiation_request() {
+        let port = Self::mx_port(request.port);
+        request.target = Some(canonical_target(&record.hostname, port));
+        request.http.non_http_service = true;
+        if !request.has_starttls_negotiation_request() && port != SMTPS_PORT {
             request.starttls.smtp = true;
         }
         request
@@ -429,15 +444,18 @@ impl MxTester {
     ///
     /// The aggregate is used for post-processing features such as compliance,
     /// policy evaluation, storage and non-JSON exports.
+    /// `port` is the port the MX hosts were scanned on.
     pub fn aggregate_scan_results(
         &self,
+        port: u16,
         results: &[(MxRecord, Result<ScanResults>)],
     ) -> Result<ScanResults> {
-        Self::aggregate_scan_results_for_domain(&self.domain, results)
+        Self::aggregate_scan_results_for_domain(&self.domain, port, results)
     }
 
     pub fn aggregate_scan_results_for_domain(
         domain: &str,
+        port: u16,
         results: &[(MxRecord, Result<ScanResults>)],
     ) -> Result<ScanResults> {
         let successful_results: Vec<&ScanResults> = results
@@ -476,7 +494,7 @@ impl MxTester {
         let incomplete_coverage = results.iter().any(|(_, result)| result.is_err());
 
         let mut aggregate = ScanResults {
-            target: canonical_target(&normalize_dns_hostname(domain.to_string()), 25),
+            target: canonical_target(&normalize_dns_hostname(domain.to_string()), port),
             scan_time_ms: successful_results
                 .iter()
                 .map(|result| result.scan_time_ms)

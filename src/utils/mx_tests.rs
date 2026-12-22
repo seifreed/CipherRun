@@ -916,7 +916,7 @@ fn certificate_aggregation_selects_the_most_common_chain_and_rejects_all_failure
         mx(10, "mx.example.com"),
         Err(TlsError::Other("failed".into())),
     )];
-    assert!(MxTester::aggregate_scan_results_for_domain("example.com", &failures).is_err());
+    assert!(MxTester::aggregate_scan_results_for_domain("example.com", 25, &failures).is_err());
 }
 
 #[test]
@@ -958,7 +958,8 @@ fn test_aggregate_scan_results_for_domain_is_conservative() {
         ),
     ];
 
-    let aggregate = MxTester::aggregate_scan_results_for_domain("example.com", &results).unwrap();
+    let aggregate =
+        MxTester::aggregate_scan_results_for_domain("example.com", 25, &results).unwrap();
 
     assert_eq!(aggregate.target, "example.com:25");
     assert!(
@@ -987,7 +988,8 @@ fn test_aggregate_scan_results_normalizes_rooted_domain() {
     let results: Vec<(MxRecord, Result<ScanResults>)> =
         vec![(mx(10, "mx1.example.com"), Ok(ScanResults::default()))];
 
-    let aggregate = MxTester::aggregate_scan_results_for_domain("example.com.", &results).unwrap();
+    let aggregate =
+        MxTester::aggregate_scan_results_for_domain("example.com.", 25, &results).unwrap();
 
     assert_eq!(aggregate.target, "example.com:25");
 }
@@ -1016,7 +1018,8 @@ fn test_aggregate_scan_results_marks_vulnerabilities_inconclusive_when_mx_fails(
         ),
     ];
 
-    let aggregate = MxTester::aggregate_scan_results_for_domain("example.com", &results).unwrap();
+    let aggregate =
+        MxTester::aggregate_scan_results_for_domain("example.com", 25, &results).unwrap();
 
     assert_eq!(aggregate.vulnerabilities.len(), 1);
     assert!(aggregate.vulnerabilities[0].inconclusive);
@@ -1046,7 +1049,8 @@ fn test_aggregate_scan_results_saturates_scan_time() {
         ),
     ];
 
-    let aggregate = MxTester::aggregate_scan_results_for_domain("example.com", &results).unwrap();
+    let aggregate =
+        MxTester::aggregate_scan_results_for_domain("example.com", 25, &results).unwrap();
 
     assert_eq!(aggregate.scan_time_ms, u64::MAX);
 }
@@ -1061,7 +1065,8 @@ fn test_aggregate_scan_results_warns_when_clean_mx_coverage_is_partial() {
         ),
     ];
 
-    let aggregate = MxTester::aggregate_scan_results_for_domain("example.com", &results).unwrap();
+    let aggregate =
+        MxTester::aggregate_scan_results_for_domain("example.com", 25, &results).unwrap();
 
     assert!(aggregate.vulnerabilities.is_empty());
     assert!(
@@ -1148,7 +1153,8 @@ fn aggregate_scan_results_merges_vulnerabilities_and_preserves_existing_coverage
         ),
     ];
 
-    let aggregate = MxTester::aggregate_scan_results_for_domain("example.com", &findings).unwrap();
+    let aggregate =
+        MxTester::aggregate_scan_results_for_domain("example.com", 25, &findings).unwrap();
 
     assert!(aggregate.certificate_chain.is_some());
     let heartbleed = aggregate
@@ -1193,6 +1199,59 @@ fn mx_scan_request_negotiates_smtp_starttls_on_port_25() {
 }
 
 #[test]
+fn mx_scan_request_uses_implicit_tls_on_port_465_and_starttls_elsewhere() {
+    let record = mx(10, "mx.example.com");
+
+    let mut smtps = ScanRequest {
+        port: Some(465),
+        ..Default::default()
+    };
+    smtps.scan.scope.all = true;
+    let request = MxTester::mx_scan_request(&smtps, &record);
+    assert_eq!(request.target.as_deref(), Some("mx.example.com:465"));
+    assert!(!request.starttls.smtp);
+    assert_eq!(request.starttls_protocol(), None);
+    assert!(request.http.non_http_service);
+    assert!(!request.should_run_http_headers_phase());
+    let mut generic = request.clone();
+    generic.http.non_http_service = false;
+    assert!(generic.should_run_http_headers_phase());
+    let mut forced = request.clone();
+    forced.scan.prefs.headers = true;
+    assert!(forced.should_run_http_headers_phase());
+
+    let submission = ScanRequest {
+        port: Some(587),
+        ..Default::default()
+    };
+    let request = MxTester::mx_scan_request(&submission, &record);
+    assert_eq!(request.target.as_deref(), Some("mx.example.com:587"));
+    assert_eq!(
+        request.starttls_protocol(),
+        Some(crate::starttls::StarttlsProtocol::SMTP)
+    );
+
+    assert_eq!(MxTester::mx_port(None), 25);
+    assert_eq!(MxTester::mx_port(Some(465)), 465);
+}
+
+#[test]
+fn aggregate_target_reports_the_scanned_mx_port() {
+    let results = vec![(
+        mx(10, "mx.example.com"),
+        Ok(ScanResults {
+            target: "mx.example.com:465".to_string(),
+            ..Default::default()
+        }),
+    )];
+
+    let aggregate = MxTester::aggregate_scan_results_for_domain("example.com", 465, &results)
+        .expect("one successful MX scan should aggregate");
+
+    assert_eq!(aggregate.target, "example.com:465");
+}
+
+#[test]
 fn test_aggregate_scan_results_keeps_weakest_mx_pqc_readiness() {
     let with_pqc = |score: u8, group: &str| ScanResults {
         advanced: Some(crate::scanner::AdvancedResults {
@@ -1220,7 +1279,8 @@ fn test_aggregate_scan_results_keeps_weakest_mx_pqc_readiness() {
         (mx(20, "mx2.example.com"), Ok(with_pqc(10, "none"))),
     ];
 
-    let aggregate = MxTester::aggregate_scan_results_for_domain("example.com", &results).unwrap();
+    let aggregate =
+        MxTester::aggregate_scan_results_for_domain("example.com", 25, &results).unwrap();
     let pqc = aggregate
         .advanced
         .and_then(|advanced| advanced.pqc_readiness)
@@ -1229,6 +1289,6 @@ fn test_aggregate_scan_results_keeps_weakest_mx_pqc_readiness() {
 
     let bare: Vec<(MxRecord, Result<ScanResults>)> =
         vec![(mx(10, "mx1.example.com"), Ok(ScanResults::default()))];
-    let aggregate = MxTester::aggregate_scan_results_for_domain("example.com", &bare).unwrap();
+    let aggregate = MxTester::aggregate_scan_results_for_domain("example.com", 25, &bare).unwrap();
     assert!(aggregate.advanced.is_none());
 }

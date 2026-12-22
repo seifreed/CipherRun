@@ -15,6 +15,10 @@ pub struct ScanRequestHttp {
     /// (`--hsts-preload`). Off by default and never set by the API: it sends
     /// the scanned hostname to a third party.
     pub hsts_preload: bool,
+    /// The target is a service known not to speak HTTP (an MX host, also on
+    /// SMTPS port 465), so the baseline scan skips HTTP header analysis.
+    /// Explicit `--headers` or `--assume-http` still run it.
+    pub non_http_service: bool,
 }
 
 impl ScanRequestHttp {
