@@ -102,6 +102,32 @@ fn test_ip_override_is_rejected_with_multi_host_sources() {
 }
 
 #[test]
+fn test_json_multi_ip_is_rejected_where_it_is_never_written() {
+    for configure in [
+        (|args: &mut Args| args.input_file = Some("targets.txt".into())) as fn(&mut Args),
+        |args| args.cidr = Some("192.0.2.0/30".to_string()),
+        |args| args.asn = Some("AS64496".to_string()),
+        |args| args.network.scan_all_ips = true,
+    ] {
+        let mut args = with_valid_compliance(Args {
+            target: Some("example.com".to_string()),
+            ..Default::default()
+        });
+        args.output.json_multi_ip = Some("multi.json".into());
+        configure(&mut args);
+        let error = args
+            .validate()
+            .expect_err("the multi-IP report is only written by single-target scans");
+        assert!(
+            error
+                .to_string()
+                .contains("--json-multi-ip is only supported"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn test_starttls_protocol_enables_protocol_phase() {
     let mut args = Args {
         target: Some("mail.example.com".to_string()),

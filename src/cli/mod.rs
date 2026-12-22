@@ -284,9 +284,17 @@ impl Args {
                 .map_err(|e| crate::error::TlsError::Other(e.to_string()))?;
         }
 
-        if self.mx_domain.is_some() && self.output.json_multi_ip.is_some() {
+        // Only the single-target scan writes the multi-IP report; the other
+        // modes would silently never create the requested file.
+        if self.output.json_multi_ip.is_some()
+            && (self.mx_domain.is_some()
+                || self.input_file.is_some()
+                || self.asn.is_some()
+                || self.cidr.is_some()
+                || self.network.scan_all_ips)
+        {
             crate::tls_bail!(
-                "--json-multi-ip is only supported for multi-IP single-target scans, not --mx"
+                "--json-multi-ip is only supported for multi-IP single-target scans, not --mx, --file, --asn, --cidr or --scan-all-ips"
             );
         }
 
