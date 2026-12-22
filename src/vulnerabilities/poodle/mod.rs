@@ -534,6 +534,7 @@ impl<'a> PoodleTester<'a> {
         // produce, so the result stays inconclusive.
         const ITERATIONS: usize = 3;
         let mut probe_anomalies = 0;
+        let mut probe_failures = 0;
         for _ in 0..ITERATIONS {
             match self
                 .probe_backend
@@ -549,7 +550,13 @@ impl<'a> PoodleTester<'a> {
                 {
                     probe_anomalies += 1
                 }
-                _ => {}
+                Ok(_) => {}
+                // A failed probe is no evidence either way: it is counted
+                // apart from the clean answers and keeps the check inconclusive.
+                Err(error) => {
+                    probe_failures += 1;
+                    log_zero_length_probe_failure(&error);
+                }
             }
         }
 
@@ -560,9 +567,9 @@ impl<'a> PoodleTester<'a> {
             details: format!(
                 "OpenSSL 0-Length (CVE-2019-1559) inconclusive - TLS CBC suites are offered; \
                  confirming the zero-length padding oracle needs encrypted records with bad padding \
-                 versus bad MAC, which this probe cannot send ({}/{} probes saw an abnormal reaction). \
-                 Affects OpenSSL 1.0.2 before 1.0.2r; prefer AEAD suites.",
-                probe_anomalies, ITERATIONS
+                 versus bad MAC, which this probe cannot send ({}/{} probes saw an abnormal reaction, \
+                 {} failed). Affects OpenSSL 1.0.2 before 1.0.2r; prefer AEAD suites.",
+                probe_anomalies, ITERATIONS, probe_failures
             ),
             timing_data: None,
         })
@@ -588,6 +595,12 @@ impl<'a> PoodleTester<'a> {
             timing_data: None,
         }
     }
+}
+
+/// Record a zero-length record probe that could not complete.
+fn log_zero_length_probe_failure(error: &crate::TlsError) {
+    #[rustfmt::skip]
+    tracing::debug!(event_name = "vulnerability.poodle.openssl_0length.probe_failed", error_code = error.observability_code(), outcome = "inconclusive", "OpenSSL 0-Length zero-length record probe failed");
 }
 
 // ── Internal types ──────────────────────────────────────────────────────────

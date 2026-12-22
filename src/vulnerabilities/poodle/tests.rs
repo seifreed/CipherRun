@@ -479,6 +479,87 @@ async fn failed_individual_probes_leave_response_and_timing_checks_inconclusive(
     assert!(timing_oracle.inconclusive);
 }
 
+#[derive(Clone)]
+struct LogBuffer(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for LogBuffer {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogBuffer {
+    type Writer = Self;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        self.clone()
+    }
+}
+
+/// Regression: failed zero-length record probes were dropped by a catch-all
+/// arm, so "0/3 probes saw an abnormal reaction" read like three clean
+/// answers. They are now logged and counted apart, and the check stays
+/// inconclusive.
+#[tokio::test]
+async fn failed_zero_length_probes_are_logged_and_stay_inconclusive() {
+    use tracing::instrument::WithSubscriber;
+
+    let target = example_com_loopback_target(443);
+    let tester = PoodleTester::new(&target).with_probe_backend(Arc::new(ScriptedProbeBackend {
+        ssl3_supported: Some(false),
+        cbc_connection: Some(true),
+        cbc_supported: Some(true),
+        abnormal_zero_length_response: false,
+        fail_probes: true,
+    }));
+    let logs = LogBuffer(Arc::new(std::sync::Mutex::new(Vec::new())));
+    let subscriber = tracing_subscriber::fmt()
+        .json()
+        .without_time()
+        .with_max_level(tracing::Level::DEBUG)
+        .with_writer(logs.clone())
+        .finish();
+
+    let zero_length = tester
+        .test_openssl_0length(&target)
+        .with_subscriber(crate::test_tracing::dispatch(subscriber))
+        .await
+        .expect("failed zero-length probes are tolerated");
+
+    assert!(!zero_length.vulnerable);
+    assert!(zero_length.inconclusive);
+    assert!(
+        zero_length
+            .details
+            .contains("0/3 probes saw an abnormal reaction, 3 failed"),
+        "{}",
+        zero_length.details
+    );
+    let output = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    let failures: Vec<serde_json::Value> = output
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|event| {
+            event["fields"]["event_name"] == "vulnerability.poodle.openssl_0length.probe_failed"
+        })
+        .collect();
+    assert_eq!(failures.len(), 3, "{output}");
+    for event in &failures {
+        assert_eq!(event["level"], "DEBUG");
+        assert_eq!(event["fields"]["error_code"], "invalid_input");
+        assert_eq!(event["fields"]["outcome"], "inconclusive");
+        assert!(
+            !event.to_string().contains("scripted probe failure"),
+            "{event}"
+        );
+    }
+}
+
 #[test]
 fn test_malformed_record_building() {
     let target = example_com_loopback_target(443);
