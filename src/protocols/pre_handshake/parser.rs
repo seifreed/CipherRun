@@ -1,6 +1,6 @@
 use super::{HandshakeParseResult, PreHandshakeScanner};
 use crate::Result;
-use crate::certificates::parser::CertificateInfo;
+use crate::certificates::parser::{CertificateInfo, CertificateParser};
 use crate::error::TlsError;
 use crate::utils::result_byte_parse as parse_bytes;
 use tracing::trace;
@@ -205,66 +205,12 @@ impl PreHandshakeScanner {
         })
     }
 
+    /// Parse the captured leaf certificate with the main certificate parser,
+    /// so the pre-handshake capture reports the same algorithm names
+    /// (`sha256WithRSAEncryption`, `ML-DSA-65`, ...), key sizes and SANs as
+    /// the certificate phase instead of raw numeric OIDs.
     fn parse_certificate(&self, der: &[u8]) -> Result<CertificateInfo> {
-        use x509_parser::prelude::*;
-
-        let (rest, cert) = X509Certificate::from_der(der).map_err(|e| TlsError::ParseError {
-            message: format!("Failed to parse certificate: {:?}", e),
-        })?;
-        if !rest.is_empty() {
-            return Err(TlsError::ParseError {
-                message: "Certificate DER contains trailing bytes".to_string(),
-            });
-        }
-
-        let subject = cert.subject().to_string();
-        let issuer = cert.issuer().to_string();
-        let not_before = cert
-            .validity()
-            .not_before
-            .to_rfc2822()
-            .unwrap_or_else(|e| e);
-        let not_after = cert.validity().not_after.to_rfc2822().unwrap_or_else(|e| e);
-        let serial_number = cert.serial.to_string();
-
-        let mut san = Vec::new();
-        if let Some(san_ext) =
-            cert.subject_alternative_name()
-                .map_err(|e| TlsError::ParseError {
-                    message: format!("Failed to parse subject alternative name: {:?}", e),
-                })?
-        {
-            for name in &san_ext.value.general_names {
-                if let x509_parser::extensions::GeneralName::DNSName(dns) = name {
-                    san.push(dns.to_string());
-                }
-            }
-        }
-
-        let signature_algorithm = format!("{}", cert.signature_algorithm.algorithm);
-        let public_key_algorithm = format!("{}", cert.public_key().algorithm.algorithm);
-        let public_key_size = cert
-            .public_key()
-            .parsed()
-            .map(|pk| match pk {
-                x509_parser::public_key::PublicKey::RSA(rsa) => Some(rsa.key_size()),
-                _ => None,
-            })
-            .ok()
-            .flatten();
-
-        Ok(CertificateInfo {
-            subject,
-            issuer,
-            not_before,
-            not_after,
-            serial_number,
-            san,
-            signature_algorithm,
-            public_key_algorithm,
-            public_key_size,
-            ..Default::default()
-        })
+        CertificateParser::parse_certificate(der)
     }
 }
 
@@ -331,6 +277,14 @@ mod tests {
     }
 
     fn cert_with_raw_extension_der(oid: &str, contents: &[u8]) -> Vec<u8> {
+        signed_cert_with_raw_extension_der(oid, contents, MessageDigest::sha256())
+    }
+
+    fn signed_cert_with_raw_extension_der(
+        oid: &str,
+        contents: &[u8],
+        digest: MessageDigest,
+    ) -> Vec<u8> {
         let rsa = Rsa::generate(2048).unwrap();
         let pkey = PKey::from_rsa(rsa).unwrap();
         let mut name = X509NameBuilder::new().unwrap();
@@ -352,7 +306,7 @@ mod tests {
         let contents = Asn1OctetString::new_from_bytes(contents).unwrap();
         let extension = X509Extension::new_from_der(&oid, false, &contents).unwrap();
         builder.append_extension(extension).unwrap();
-        builder.sign(&pkey, MessageDigest::sha256()).unwrap();
+        builder.sign(&pkey, digest).unwrap();
 
         builder.build().to_der().unwrap()
     }
@@ -475,7 +429,29 @@ mod tests {
                 .subject
                 .contains("malformed-extension.example.com")
         );
-        assert!(certificate.public_key_size.is_some());
+        assert_eq!(certificate.public_key_size, Some(2048));
+        // Same names as the certificate phase, not numeric OIDs.
+        assert_eq!(certificate.signature_algorithm, "sha256WithRSAEncryption");
+        assert_eq!(certificate.public_key_algorithm, "rsaEncryption");
+    }
+
+    #[test]
+    fn test_parse_handshake_names_sha1_signature_like_certificate_parser() {
+        let leaf =
+            signed_cert_with_raw_extension_der("1.2.3.4", b"\x05\x00", MessageDigest::sha1());
+
+        let parsed = test_scanner()
+            .parse_handshake_response(&certificate_message(&[&leaf]))
+            .unwrap();
+        let certificate = parsed.certificate_data.unwrap();
+
+        assert_eq!(certificate.signature_algorithm, "sha1WithRSAEncryption");
+        assert_eq!(
+            certificate.signature_algorithm,
+            CertificateParser::parse_certificate(&leaf)
+                .unwrap()
+                .signature_algorithm
+        );
     }
 
     #[test]
@@ -561,12 +537,12 @@ mod tests {
         assert!(
             error
                 .to_string()
-                .contains("Failed to parse subject alternative name")
+                .contains("Invalid subject alternative name extension")
         );
     }
 
     #[test]
-    fn test_parse_certificate_collects_dns_sans_and_ignores_ip_sans() {
+    fn test_parse_certificate_collects_dns_and_ip_sans() {
         let der = cert_with_raw_extension_der(
             "2.5.29.17",
             &[
@@ -577,7 +553,7 @@ mod tests {
 
         let certificate = test_scanner().parse_certificate(&der).unwrap();
 
-        assert_eq!(certificate.san, vec!["foo.example"]);
+        assert_eq!(certificate.san, vec!["foo.example", "127.0.0.1"]);
     }
 
     #[test]
