@@ -123,25 +123,29 @@ fn test_x_xss_protection_zero_is_not_flagged_insecure() {
 }
 
 #[test]
-fn test_x_xss_protection_enabling_value_is_flagged() {
+fn test_x_xss_protection_enabling_value_is_flagged_without_cost() {
     // Enabling the legacy auditor (1; mode=block) is the weak setting under
-    // current guidance.
+    // current guidance, but Observatory v2 no longer scores the header: the
+    // finding is informational (Info costs no points).
     let headers = headers(&[("X-XSS-Protection", "1; mode=block")]);
 
     let issues = SecurityHeaderChecker::check_all_headers(&headers);
-    assert!(issues.iter().any(|i| {
-        i.header_name == "X-XSS-Protection" && matches!(i.issue_type, IssueType::Insecure)
-    }));
+    let xss: Vec<_> = issues
+        .iter()
+        .filter(|i| i.header_name == "X-XSS-Protection")
+        .collect();
+    assert_eq!(xss.len(), 1);
+    assert_eq!(xss[0].issue_type, IssueType::Insecure);
+    assert_eq!(xss[0].severity, IssueSeverity::Info);
+    assert!(xss[0].recommendation.contains("X-XSS-Protection: 0"));
 }
 
 #[test]
-fn test_x_xss_protection_zero_with_options_is_flagged() {
+fn test_x_xss_protection_zero_with_options_disables_the_auditor() {
     let headers = headers(&[("X-XSS-Protection", "0; mode=block")]);
 
     let issues = SecurityHeaderChecker::check_all_headers(&headers);
-    assert!(issues.iter().any(|i| {
-        i.header_name == "X-XSS-Protection" && matches!(i.issue_type, IssueType::Insecure)
-    }));
+    assert!(!issues.iter().any(|i| i.header_name == "X-XSS-Protection"));
 }
 
 #[test]

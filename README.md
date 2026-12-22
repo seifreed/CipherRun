@@ -772,7 +772,9 @@ allowing only inline style is an `INFO` finding, as Mozilla Observatory scores
 it neutral. `Access-Control-Allow-Origin: *` (a public resource, neutral on
 Observatory) and its combination with `Access-Control-Allow-Credentials: true`
 (which browsers refuse, so credentials are never exposed) are `INFO` findings
-too. Redirects are
+too. `X-XSS-Protection` costs no points either (Observatory v2 dropped the
+test): an enabling value such as `1; mode=block` is an `INFO` finding that
+recommends `0` or removing the header (OWASP). Redirects are
 followed like securityheaders.com and Mozilla Observatory do: up to 10
 301/302/303/307/308 hops, https only. Content headers (CSP, X-Frame-Options,
 Referrer-Policy, Permissions-Policy, COOP/COEP/CORP, X-Content-Type-Options)

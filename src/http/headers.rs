@@ -351,22 +351,28 @@ impl SecurityHeaderChecker {
         }
     }
 
-    /// Check X-XSS-Protection (deprecated but still checked)
+    /// Check X-XSS-Protection (deprecated; informational only). Mozilla
+    /// Observatory v2 no longer scores this header and securityheaders.com
+    /// does not grade it, so no finding here costs points.
     fn check_x_xss_protection(headers: &HashMap<String, String>, issues: &mut Vec<HeaderIssue>) {
         let key = Self::find_header_case_insensitive(headers, "x-xss-protection");
 
         if let Some((_, value)) = key {
-            let value_lower = value.trim().to_lowercase();
             // Current guidance (OWASP Secure Headers, browser vendors) is the
             // OPPOSITE of the old advice: the legacy XSS auditor was removed from
             // Chrome/Edge and never existed in Firefox, and enabling it
             // (`1; mode=block`) can introduce XS-Leaks. `X-XSS-Protection: 0`
-            // (disable, rely on CSP) is the recommended value — so an *enabling*
-            // value is the weak setting, not `0`.
-            if value_lower != "0" {
+            // (disable, rely on CSP) is the recommended value. Browsers read
+            // the first token, so `0; mode=block` still disables the auditor.
+            let mode = super::headers_advanced::first_field_value(value)
+                .split(';')
+                .next()
+                .unwrap_or_default()
+                .trim();
+            if mode != "0" {
                 issues.push(HeaderIssue {
                     header_name: "X-XSS-Protection".to_string(),
-                    severity: IssueSeverity::Low,
+                    severity: IssueSeverity::Info,
                     issue_type: IssueType::Insecure,
                     description:
                         "X-XSS-Protection enables the legacy XSS auditor (removed from modern \
