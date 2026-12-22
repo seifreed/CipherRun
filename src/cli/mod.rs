@@ -922,9 +922,13 @@ mod coverage_tests {
                     json_multi_ip: Some("multi.json".into()),
                     ..Default::default()
                 },
+                network: NetworkArgs {
+                    first_ip_only: true,
+                    ..Default::default()
+                },
                 ..Default::default()
             },
-            "--json-multi-ip requires --test-all-ips",
+            "--json-multi-ip needs every resolved address scanned",
         );
         rejects(
             Args {
