@@ -693,10 +693,12 @@ fn test_csp_unsafe_inline_neutralized_by_nonce_hash_or_strict_dynamic_is_not_fla
     }
 
     // Without a nonce or hash in that directive it still applies, also in a
-    // second comma-joined policy or in another directive.
+    // second comma-joined policy or through the default-src fallback.
     for csp in [
-        "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'nonce-abc'",
-        "script-src 'nonce-abc', default-src 'self' 'unsafe-inline'",
+        "default-src 'self'; script-src 'self' 'unsafe-inline'",
+        "default-src 'self' 'unsafe-inline'; style-src 'self'",
+        "object-src 'none', default-src 'self' 'unsafe-inline'",
+        "script-src-attr 'unsafe-inline'; script-src 'nonce-abc'",
     ] {
         let issues =
             SecurityHeaderChecker::check_all_headers(&headers(&[("Content-Security-Policy", csp)]));
@@ -707,6 +709,35 @@ fn test_csp_unsafe_inline_neutralized_by_nonce_hash_or_strict_dynamic_is_not_fla
             "{csp}: {issues:?}"
         );
     }
+}
+
+#[test]
+fn test_csp_unsafe_inline_for_styles_only_is_informational() {
+    let script_issue = |csp: &str| {
+        let issues =
+            SecurityHeaderChecker::check_all_headers(&headers(&[("Content-Security-Policy", csp)]));
+        let inline: Vec<_> = issues
+            .into_iter()
+            .filter(|i| i.description.contains("'unsafe-inline'"))
+            .map(|i| i.severity)
+            .collect();
+        inline
+    };
+    // Inline style only: Observatory's neutral
+    // "csp-implemented-with-unsafe-inline-in-style-src-only".
+    for csp in [
+        "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'nonce-abc'",
+        "default-src 'none'; style-src-attr 'unsafe-inline'",
+        // Every policy is enforced: the first blocks inline script.
+        "script-src 'nonce-abc', default-src 'self' 'unsafe-inline'",
+        // A repeated directive is ignored; the first one decides.
+        "default-src 'self' 'unsafe-inline'; script-src 'self'; script-src 'unsafe-inline'",
+    ] {
+        assert_eq!(script_issue(csp), vec![IssueSeverity::Info], "{csp}");
+    }
+    // No 'unsafe-inline' for either kind: nothing reported.
+    assert!(script_issue("default-src 'self'; img-src 'unsafe-inline'").is_empty());
+    assert!(script_issue("object-src 'none'").is_empty());
 }
 
 #[test]

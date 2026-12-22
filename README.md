@@ -756,7 +756,11 @@ and X-Content-Type-Options value counts, X-Frame-Options values form a set
 (`DENY, DENY` is DENY) and the last recognised Referrer-Policy token is the
 policy. An enforced CSP `frame-ancestors` directive replaces X-Frame-Options,
 and `'unsafe-inline'` is not reported in a CSP source list that also has a
-nonce, a hash or `'strict-dynamic'` (CSP3 ignores it there). Redirects are
+nonce, a hash or `'strict-dynamic'` (CSP3 ignores it there). `'unsafe-inline'`
+costs points only when it lets inline script run (script-src-elem/-attr,
+script-src or default-src, and no other policy in the response blocks it);
+allowing only inline style is an `INFO` finding, as Mozilla Observatory scores
+it neutral. Redirects are
 followed like securityheaders.com and Mozilla Observatory do: up to 10
 301/302/303/307/308 hops, https only. Content headers (CSP, X-Frame-Options,
 Referrer-Policy, Permissions-Policy, COOP/COEP/CORP, X-Content-Type-Options)

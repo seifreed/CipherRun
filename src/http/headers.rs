@@ -199,8 +199,10 @@ impl SecurityHeaderChecker {
 
         if let Some((_, value)) = key {
             let value_lower = value.to_ascii_lowercase();
-            // Check for unsafe directives
-            if csp_allows_all_inline(&value_lower) {
+            // Check for unsafe directives: inline script defeats the XSS
+            // protection; inline style alone does not (Observatory scores
+            // 'unsafe-inline' in style-src only as neutral).
+            if csp_allows_all_inline(&value_lower, SCRIPT_DIRECTIVES) {
                 issues.push(HeaderIssue {
                     header_name: "Content-Security-Policy".to_string(),
                     severity: IssueSeverity::Medium,
@@ -208,6 +210,17 @@ impl SecurityHeaderChecker {
                     description: "CSP allows 'unsafe-inline' which reduces XSS protection"
                         .to_string(),
                     recommendation: "Remove 'unsafe-inline' and use nonces or hashes".to_string(),
+                    preload_status: None,
+                });
+            } else if csp_allows_all_inline(&value_lower, STYLE_DIRECTIVES) {
+                issues.push(HeaderIssue {
+                    header_name: "Content-Security-Policy".to_string(),
+                    severity: IssueSeverity::Info,
+                    issue_type: IssueType::Weak,
+                    description:
+                        "CSP allows 'unsafe-inline' for styles only (inline scripts stay blocked)"
+                            .to_string(),
+                    recommendation: "Use nonces or hashes for inline styles".to_string(),
                     preload_status: None,
                 });
             }
@@ -527,22 +540,65 @@ impl SecurityHeaderChecker {
     }
 }
 
-/// Whether any directive of a (lowercased) CSP really allows all inline
-/// script or style. CSP3 "Does a source list allow all inline behavior?":
-/// `'unsafe-inline'` is ignored when the same source list carries a nonce, a
-/// hash or `'strict-dynamic'`, which strict nonce-based policies add only as a
+/// Directives governing inline script: `script-src-elem` and
+/// `script-src-attr`, each falling back to `script-src`, then `default-src`
+/// (CSP3 "effective directive" fallback lists).
+const SCRIPT_DIRECTIVES: [[&str; 3]; 2] = [
+    ["script-src-elem", "script-src", "default-src"],
+    ["script-src-attr", "script-src", "default-src"],
+];
+
+/// The same fallback lists for inline style.
+const STYLE_DIRECTIVES: [[&str; 3]; 2] = [
+    ["style-src-elem", "style-src", "default-src"],
+    ["style-src-attr", "style-src", "default-src"],
+];
+
+/// Whether a (lowercased) CSP really allows all inline content of the kind
+/// `fallbacks` governs (elements or attributes, each judged on its own). Each
+/// comma-separated policy is enforced on its own, so inline content runs only
+/// if no policy blocks it, and at least one policy must explicitly allow it to
+/// be reported. Within a policy the first directive in a fallback list that
+/// is present decides, and a repeated directive is ignored (CSP3 §2.2.1).
+/// CSP3 "Does a source list allow all inline behavior?": `'unsafe-inline'` is
+/// ignored when the same source list carries a nonce, a hash or
+/// `'strict-dynamic'`, which strict nonce-based policies add only as a
 /// fallback for CSP1 browsers.
-fn csp_allows_all_inline(csp_lower: &str) -> bool {
-    csp_lower.split([';', ',']).any(|directive| {
-        let sources: Vec<&str> = directive.split_whitespace().skip(1).collect();
-        sources.contains(&"'unsafe-inline'")
-            && !sources.iter().any(|source| {
-                *source == "'strict-dynamic'"
-                    || ["'nonce-", "'sha256-", "'sha384-", "'sha512-"]
-                        .iter()
-                        .any(|prefix| source.starts_with(prefix))
+fn csp_allows_all_inline(csp_lower: &str, fallbacks: [[&str; 3]; 2]) -> bool {
+    let policies: Vec<_> = csp_lower.split(',').map(csp_directives).collect();
+    fallbacks.iter().any(|list| {
+        let verdicts: Vec<Option<bool>> = policies
+            .iter()
+            .map(|directives| {
+                list.iter()
+                    .find_map(|name| directives.get(name))
+                    .map(|sources| source_list_allows_all_inline(sources))
             })
+            .collect();
+        verdicts.contains(&Some(true)) && !verdicts.contains(&Some(false))
     })
+}
+
+/// Directive name -> source list of one policy; the first instance wins.
+fn csp_directives(policy: &str) -> HashMap<&str, Vec<&str>> {
+    let mut directives = HashMap::new();
+    for directive in policy.split(';') {
+        let mut tokens = directive.split_whitespace();
+        if let Some(name) = tokens.next() {
+            directives.entry(name).or_insert_with(|| tokens.collect());
+        }
+    }
+    directives
+}
+
+fn source_list_allows_all_inline(sources: &[&str]) -> bool {
+    sources.contains(&"'unsafe-inline'")
+        && !sources.iter().any(|source| {
+            *source == "'strict-dynamic'"
+                || ["'nonce-", "'sha256-", "'sha384-", "'sha512-"]
+                    .iter()
+                    .any(|prefix| source.starts_with(prefix))
+        })
 }
 
 /// The referrer policy a browser applies from a Referrer-Policy value
