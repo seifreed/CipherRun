@@ -4,6 +4,7 @@
 //! some backend, and the inconsistency list names which one.
 
 use crate::client_sim::simulator::ClientSimulationResult;
+use crate::fingerprint::{CdnDetection, LoadBalancerInfo};
 use crate::protocols::alpn::{AlpnReport, AlpnResult};
 use crate::protocols::client_cas::{ClientCA, ClientCAsResult};
 use crate::protocols::intolerance::IntoleranceTestResult;
@@ -266,6 +267,67 @@ pub(super) fn union_client_cas(results: &[&SingleIpScanResult]) -> Option<Client
         cas,
         requires_client_auth: found.iter().any(|(_, r)| r.requires_client_auth),
         inconclusive: !missing.is_empty() || found.iter().any(|(_, r)| r.inconclusive),
+    })
+}
+
+/// Distinct values in address order, joined; `None` when there are none.
+fn distinct_joined<'a>(values: impl Iterator<Item = Option<&'a String>>) -> Option<String> {
+    let mut distinct: Vec<String> = Vec::new();
+    values
+        .flatten()
+        .for_each(|value| push_unique(&mut distinct, value.clone()));
+    (!distinct.is_empty()).then(|| distinct.join(", "))
+}
+
+/// Indicators of every backend; when backends disagree each one is prefixed
+/// with the backend that reported it, so no address's evidence is lost.
+fn indicators_by_ip(found: &[(IpAddr, &Vec<String>)]) -> Vec<String> {
+    let shared = found
+        .iter()
+        .all(|(_, indicators)| *indicators == found[0].1);
+    let mut merged = Vec::new();
+    for (ip, indicators) in found {
+        for indicator in indicators.iter() {
+            let indicator = if shared {
+                indicator.clone()
+            } else {
+                format!("{ip}: {indicator}")
+            };
+            push_unique(&mut merged, indicator);
+        }
+    }
+    merged
+}
+
+/// CDN detection of every backend: a CDN when any backend sits behind one,
+/// every provider named, the highest confidence and all evidence kept.
+pub(super) fn merged_cdn_detection(results: &[&SingleIpScanResult]) -> Option<CdnDetection> {
+    let (found, _) = present(results, |r| r.scan_result.cdn_detection());
+    if found.is_empty() {
+        return None;
+    }
+    let indicators: Vec<_> = found.iter().map(|(ip, d)| (*ip, &d.indicators)).collect();
+    Some(CdnDetection {
+        is_cdn: found.iter().any(|(_, d)| d.is_cdn),
+        cdn_provider: distinct_joined(found.iter().map(|(_, d)| d.cdn_provider.as_ref())),
+        confidence: found.iter().map(|(_, d)| d.confidence).fold(0.0, f32::max),
+        indicators: indicators_by_ip(&indicators),
+    })
+}
+
+/// Load balancer detection of every backend: detected (and sticky) when any
+/// backend shows it, every type named and all evidence kept.
+pub(super) fn merged_load_balancer(results: &[&SingleIpScanResult]) -> Option<LoadBalancerInfo> {
+    let (found, _) = present(results, |r| r.scan_result.load_balancer_info());
+    if found.is_empty() {
+        return None;
+    }
+    let indicators: Vec<_> = found.iter().map(|(ip, d)| (*ip, &d.indicators)).collect();
+    Some(LoadBalancerInfo {
+        detected: found.iter().any(|(_, d)| d.detected),
+        lb_type: distinct_joined(found.iter().map(|(_, d)| d.lb_type.as_ref())),
+        sticky_sessions: found.iter().any(|(_, d)| d.sticky_sessions),
+        indicators: indicators_by_ip(&indicators),
     })
 }
 

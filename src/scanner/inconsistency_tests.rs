@@ -798,3 +798,56 @@ fn signature_scheme_and_client_ca_differences_are_flagged() {
     );
     assert_eq!(InconsistencyType::ClientCas.to_string(), "Client CAs");
 }
+
+#[test]
+fn differing_server_fingerprints_are_listed_per_backend() {
+    let with = |ip: &str, ja3s: &str, jarm: &str| {
+        let ip: IpAddr = ip.parse().unwrap();
+        let scan_result = ScanResults {
+            fingerprints: Some(crate::scanner::FingerprintResults {
+                ja3s_fingerprint: Some(crate::fingerprint::Ja3sFingerprint {
+                    ja3s_string: String::new(),
+                    ja3s_hash: ja3s.to_string(),
+                    ssl_version: 0x0303,
+                    cipher: 0x1301,
+                    extensions: Vec::new(),
+                }),
+                jarm_fingerprint: Some(crate::fingerprint::JarmFingerprint {
+                    hash: jarm.to_string(),
+                    raw_responses: Vec::new(),
+                    signature: None,
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let result = SingleIpScanResult {
+            ip,
+            scan_result,
+            scan_duration_ms: 0,
+            error: None,
+        };
+        (ip, result)
+    };
+    let results = HashMap::from([
+        with("192.0.2.1", "aaa", "same"),
+        with("192.0.2.2", "bbb", "same"),
+    ]);
+    let found: Vec<_> = InconsistencyDetector::new(results)
+        .detect_all()
+        .into_iter()
+        .filter(|i| i.inconsistency_type == InconsistencyType::Fingerprints)
+        .collect();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].severity, Severity::Info);
+    let InconsistencyDetails::Values {
+        subject,
+        values_by_ip,
+    } = &found[0].details
+    else {
+        panic!("values details expected");
+    };
+    assert_eq!(subject, "JA3S fingerprint");
+    assert_eq!(values_by_ip[&"192.0.2.2".parse::<IpAddr>().unwrap()], "bbb");
+    assert_eq!(InconsistencyType::Fingerprints.to_string(), "Fingerprints");
+}

@@ -2429,7 +2429,7 @@
                 "type": "object"
               },
               "Values": {
-                "description": "The result each address gave for one check (client simulation, intolerance, protocol feature, signature scheme, client CAs)",
+                "description": "The result each address gave for one check (client simulation, intolerance, protocol feature, signature scheme, client CAs, JA3S/JARM fingerprint)",
                 "properties": {
                   "subject": {
                     "type": "string"
@@ -2459,7 +2459,8 @@
               "Intolerance",
               "ProtocolFeature",
               "SignatureAlgorithms",
-              "ClientCas"
+              "ClientCas",
+              "Fingerprints"
             ],
             "type": "string"
           },

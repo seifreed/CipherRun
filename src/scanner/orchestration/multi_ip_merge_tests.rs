@@ -414,3 +414,79 @@ fn client_cas_are_united_and_any_request_counts_in_any_order() {
     assert!(!union_client_cas(&[&a]).unwrap().inconclusive);
     assert!(union_client_cas(&[&unmeasured]).is_none());
 }
+
+fn edge_backend(
+    ip: &str,
+    cdn: Option<(bool, Option<&str>, f32, &[&str])>,
+    lb: Option<(bool, Option<&str>, bool, &[&str])>,
+) -> SingleIpScanResult {
+    backend(
+        ip,
+        AdvancedResults {
+            cdn_detection: cdn.map(|(is_cdn, provider, confidence, indicators)| CdnDetection {
+                is_cdn,
+                cdn_provider: provider.map(str::to_string),
+                confidence,
+                indicators: indicators.iter().map(|i| i.to_string()).collect(),
+            }),
+            load_balancer_info: lb.map(|(detected, lb_type, sticky, indicators)| {
+                LoadBalancerInfo {
+                    detected,
+                    lb_type: lb_type.map(str::to_string),
+                    sticky_sessions: sticky,
+                    indicators: indicators.iter().map(|i| i.to_string()).collect(),
+                }
+            }),
+            ..Default::default()
+        },
+    )
+}
+
+#[test]
+fn cdn_and_load_balancer_evidence_of_every_backend_is_kept_in_any_order() {
+    let a = edge_backend(
+        "192.0.2.1",
+        Some((false, None, 0.0, &["server: nginx"])),
+        Some((false, None, false, &[])),
+    );
+    let b = edge_backend(
+        "192.0.2.2",
+        Some((true, Some("Cloudflare"), 0.9, &["cf-ray"])),
+        Some((true, Some("F5 BIG-IP"), true, &["BIGipServer cookie"])),
+    );
+    let json =
+        |v: &dyn Fn(&[&SingleIpScanResult]) -> serde_json::Value| (v(&[&a, &b]), v(&[&b, &a]));
+    let (cdn, cdn_rev) = json(&|r| serde_json::to_value(merged_cdn_detection(r)).unwrap());
+    assert_eq!(cdn, cdn_rev);
+    let cdn = merged_cdn_detection(&[&a, &b]).unwrap();
+    assert!(cdn.is_cdn);
+    assert_eq!(cdn.cdn_provider.as_deref(), Some("Cloudflare"));
+    assert_eq!(cdn.confidence, 0.9);
+    assert_eq!(
+        cdn.indicators,
+        vec!["192.0.2.1: server: nginx", "192.0.2.2: cf-ray"]
+    );
+    let (lb, lb_rev) = json(&|r| serde_json::to_value(merged_load_balancer(r)).unwrap());
+    assert_eq!(lb, lb_rev);
+    let lb = merged_load_balancer(&[&a, &b]).unwrap();
+    assert!(lb.detected && lb.sticky_sessions);
+    assert_eq!(lb.lb_type.as_deref(), Some("F5 BIG-IP"));
+    assert_eq!(lb.indicators, vec!["192.0.2.2: BIGipServer cookie"]);
+
+    // Two providers are both named; identical evidence is not prefixed.
+    let c = edge_backend(
+        "192.0.2.3",
+        Some((true, Some("Akamai"), 0.5, &["cf-ray"])),
+        None,
+    );
+    let d = edge_backend(
+        "192.0.2.4",
+        Some((true, Some("Cloudflare"), 0.5, &["cf-ray"])),
+        None,
+    );
+    let both = merged_cdn_detection(&[&d, &c]).unwrap();
+    assert_eq!(both.cdn_provider.as_deref(), Some("Akamai, Cloudflare"));
+    assert_eq!(both.indicators, vec!["cf-ray"]);
+    assert!(merged_load_balancer(&[&c, &d]).is_none());
+    assert!(merged_cdn_detection(&[&edge_backend("192.0.2.5", None, None)]).is_none());
+}

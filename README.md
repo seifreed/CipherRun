@@ -106,7 +106,11 @@ address accepts, such as SHA-1 or MD5, is shown as accepted) and client
 certificate CAs are united, with client authentication counted as requested
 when any address requests it; both are inconclusive when an address did not
 report them, and differences are listed as `SignatureAlgorithms` and
-`ClientCas` inconsistencies.
+`ClientCas` inconsistencies. CDN and load balancer detection keep every
+address's evidence (CDN or load balancer when any address shows one, every
+provider named, indicators prefixed with their address when addresses
+differ). JA3S and JARM stay empty in the aggregate when addresses differ;
+each address's value is listed in a `Fingerprints` inconsistency.
 
 `--json-multi-ip FILE` writes that per-address report. Every resolved address
 is scanned by default, so it needs no `--test-all-ips`; it is refused with

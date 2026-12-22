@@ -156,8 +156,8 @@ impl Scanner {
     }
 
     /// Advanced sections of several successful backends (IPs or MX hosts):
-    /// sections every backend reports identically; client simulations,
-    /// intolerance, ALPN, signature schemes and client CAs merged worst-case; plus key exchange groups
+    /// client simulations, intolerance, ALPN, signature schemes, client CAs,
+    /// CDN and load balancer detection merged worst-case; plus key exchange groups
     /// and PQC readiness from the backend with the weakest PQC readiness, so
     /// a mixed fleet is never reported as more PQC-ready than its weakest
     /// member; ties go to the lowest IP. `None` when nothing survives.
@@ -332,11 +332,6 @@ fn comparable<T: serde::Serialize>(section: &T) -> Option<serde_json::Value> {
 }
 
 fn common_advanced(results: &[&IpResult], weakest_pqc: &IpResult) -> AdvancedResults {
-    macro_rules! common {
-        ($field:ident) => {
-            common_section(results, |r| r.advanced.as_ref()?.$field.as_ref())
-        };
-    }
     let weakest = weakest_pqc.scan_result.advanced.as_ref();
     AdvancedResults {
         intolerance: super::multi_ip_merge::worst_intolerance(results),
@@ -345,8 +340,8 @@ fn common_advanced(results: &[&IpResult], weakest_pqc: &IpResult) -> AdvancedRes
         key_exchange_groups: weakest.and_then(|a| a.key_exchange_groups.clone()),
         client_simulations: super::multi_ip_merge::worst_client_simulations(results),
         client_cas: super::multi_ip_merge::union_client_cas(results),
-        cdn_detection: common!(cdn_detection),
-        load_balancer_info: common!(load_balancer_info),
+        cdn_detection: super::multi_ip_merge::merged_cdn_detection(results),
+        load_balancer_info: super::multi_ip_merge::merged_load_balancer(results),
         pqc_readiness: weakest
             .and_then(|a| a.pqc_readiness.clone())
             .map(|pqc| with_merged_client_hello_tolerance(pqc, results)),

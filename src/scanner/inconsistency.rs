@@ -46,6 +46,8 @@ pub enum InconsistencyType {
     SignatureAlgorithms,
     /// Different client certificate requests
     ClientCas,
+    /// Different JA3S or JARM server fingerprints
+    Fingerprints,
 }
 
 impl std::fmt::Display for InconsistencyType {
@@ -63,6 +65,7 @@ impl std::fmt::Display for InconsistencyType {
             InconsistencyType::ProtocolFeature => write!(f, "Protocol Feature"),
             InconsistencyType::SignatureAlgorithms => write!(f, "Signature Algorithms"),
             InconsistencyType::ClientCas => write!(f, "Client CAs"),
+            InconsistencyType::Fingerprints => write!(f, "Fingerprints"),
         }
     }
 }
@@ -195,6 +198,7 @@ impl InconsistencyDetector {
         inconsistencies.extend(self.detect_protocol_feature_inconsistencies());
         inconsistencies.extend(self.detect_signature_algorithm_inconsistencies());
         inconsistencies.extend(self.detect_client_ca_inconsistencies());
+        inconsistencies.extend(self.detect_fingerprint_inconsistencies());
 
         inconsistencies
     }
@@ -792,6 +796,35 @@ impl InconsistencyDetector {
                     InconsistencyType::SignatureAlgorithms,
                     Severity::Medium,
                     format!("Signature scheme {scheme}"),
+                    values,
+                )
+            })
+            .collect()
+    }
+
+    /// JA3S or JARM fingerprints that differ across backends; the aggregate
+    /// keeps no single value then, so each backend's value is listed here.
+    fn detect_fingerprint_inconsistencies(&self) -> Vec<Inconsistency> {
+        type Hash = fn(&crate::scanner::ScanResults) -> Option<String>;
+        let kinds: [(&str, Hash); 2] = [
+            ("JA3S fingerprint", |r| {
+                r.ja3s_fingerprint().map(|f| f.ja3s_hash.clone())
+            }),
+            ("JARM fingerprint", |r| {
+                r.jarm_fingerprint().map(|f| f.hash.clone())
+            }),
+        ];
+        kinds
+            .into_iter()
+            .filter_map(|(name, hash)| {
+                let values = self
+                    .successful()
+                    .filter_map(|result| Some((result.ip, hash(&result.scan_result)?)))
+                    .collect();
+                values_inconsistency(
+                    InconsistencyType::Fingerprints,
+                    Severity::Info,
+                    name.to_string(),
                     values,
                 )
             })
