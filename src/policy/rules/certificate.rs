@@ -43,10 +43,30 @@ impl<'a> CertificateRule<'a> {
         cert: &CertificateInfo,
         violations: &mut Vec<PolicyViolation>,
     ) {
-        if let Some(min_key_size) = self.policy.min_key_size
-            && let Some(key_size) = cert.public_key_size
-            && key_size_below_minimum(key_size, &cert.public_key_algorithm, min_key_size)
-        {
+        let Some(min_key_size) = self.policy.min_key_size else {
+            return;
+        };
+        // An unknown key size cannot prove the minimum is met: fail closed,
+        // like the compliance key-size rule.
+        let Some(key_size) = cert.public_key_size else {
+            violations.push(
+                PolicyViolation::new(
+                    "certificates.min_key_size",
+                    "Minimum Key Size Check",
+                    self.policy.action,
+                    format!(
+                        "{label} key size could not be determined, so the {min_key_size}-bit minimum cannot be verified"
+                    ),
+                )
+                .with_evidence(format!(
+                    "{label} has a {} key of unknown size",
+                    cert.public_key_algorithm
+                ))
+                .with_remediation("Re-scan so the certificate key size can be read"),
+            );
+            return;
+        };
+        if key_size_below_minimum(key_size, &cert.public_key_algorithm, min_key_size) {
             violations.push(
                 PolicyViolation::new(
                     "certificates.min_key_size",
@@ -718,8 +738,10 @@ mod tests {
         assert!(violations(&policy, Some(&cert_result)).is_empty());
     }
 
+    /// An unknown key size fails `min_key_size` closed, as compliance does:
+    /// the policy minimum cannot be shown to hold.
     #[test]
-    fn test_certificate_policy_handles_optional_key_size_and_unavailable_revocation() {
+    fn test_certificate_policy_fails_unknown_key_size_closed() {
         let policy = CertificatePolicy {
             min_key_size: Some(2048),
             require_revocation_check: Some(true),
@@ -731,12 +753,31 @@ mod tests {
 
         let violations = violations(&policy, Some(&cert_result));
 
-        assert_eq!(violations.len(), 1);
+        let rule_paths: Vec<&str> = violations.iter().map(|v| v.rule_path.as_str()).collect();
         assert_eq!(
-            violations[0].rule_path,
-            "certificates.require_revocation_check"
+            rule_paths,
+            [
+                "certificates.min_key_size",
+                "certificates.require_revocation_check"
+            ]
+        );
+        assert_eq!(
+            violations[0].description,
+            "Certificate key size could not be determined, so the 2048-bit minimum cannot be verified"
+        );
+        assert_eq!(
+            violations[0].evidence.as_deref(),
+            Some("Certificate has a RSA key of unknown size")
         );
         assert_eq!(violations[0].action, PolicyAction::Warn);
+    }
+
+    #[test]
+    fn unknown_key_size_passes_when_no_minimum_is_set() {
+        let mut cert_result = create_test_cert_result();
+        cert_result.chain.certificates[0].public_key_size = None;
+
+        assert!(violations(&base_policy(), Some(&cert_result)).is_empty());
     }
 
     #[test]
