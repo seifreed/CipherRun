@@ -83,7 +83,10 @@ impl StarttlsNegotiator for IrcNegotiator {
         for _ in 0..MAX_STARTTLS_REPLY_LINES {
             let response = Self::read_response(&mut reader).await?;
             match classify_starttls_reply(&response) {
-                StarttlsReply::Proceed => return Ok(()),
+                StarttlsReply::Proceed => {
+                    // Nothing may follow 670 before the TLS handshake.
+                    return response::ensure_nothing_pipelined("IRC", reader.buffer());
+                }
                 StarttlsReply::Failed => {
                     return Err(crate::error::TlsError::StarttlsError {
                         protocol: "IRC".to_string(),
@@ -587,5 +590,20 @@ mod tests {
         assert!(line.contains("CAP"));
 
         let _ = handle.await;
+    }
+
+    #[tokio::test]
+    async fn test_irc_bytes_pipelined_after_670_fail_negotiation() {
+        let (port, handle) = spawn_irc_server_with_responses(
+            b"CAP * LS :tls\r\n",
+            Some(b":server 670 Begin TLS\r\nPING :x\r\n"),
+        )
+        .await;
+        let err = negotiate_irc_port(port).await.unwrap_err().to_string();
+        handle.await.expect("server task");
+        assert!(
+            err.contains("9 unexpected byte(s) after the STARTTLS reply"),
+            "{err}"
+        );
     }
 }

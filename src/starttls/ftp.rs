@@ -90,8 +90,8 @@ impl StarttlsNegotiator for FtpNegotiator {
             );
         }
 
-        // STARTTLS negotiation successful
-        Ok(())
+        // Nothing may follow the 234 reply before the TLS handshake.
+        response::ensure_nothing_pipelined("FTP", reader.buffer())
     }
 
     fn protocol(&self) -> StarttlsProtocol {
@@ -416,5 +416,17 @@ mod tests {
     async fn test_ftp_multiline_greeting_with_wrong_code_fails() {
         let err = greeting_error(b"421-busy\r\n421 later\r\n".to_vec()).await;
         assert!(err.contains("expected 220, got 421"));
+    }
+
+    #[tokio::test]
+    async fn test_ftp_bytes_pipelined_after_auth_tls_reply_fail_negotiation() {
+        let err = negotiate_with(b"220 ready\r\n", b"234 AUTH TLS ok\r\n200 extra\r\n")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("11 unexpected byte(s) after the STARTTLS reply"),
+            "{err}"
+        );
     }
 }

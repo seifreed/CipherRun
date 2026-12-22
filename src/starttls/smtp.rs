@@ -218,4 +218,54 @@ mod tests {
         .expect_err("NOSTARTTLS must not enable STARTTLS");
         assert!(format!("{err}").contains("does not support STARTTLS"));
     }
+
+    #[tokio::test]
+    async fn test_smtp_multiline_starttls_reply_is_read_to_its_final_line() {
+        // RFC 5321 section 4.2.1: the 220 STARTTLS reply may span lines. Its
+        // continuation lines must be consumed, not left for the TLS handshake.
+        negotiate_with_smtp_server(
+            b"220 ready\r\n",
+            b"250-localhost\r\n250 STARTTLS\r\n",
+            Some(b"220-2.0.0 Ready to start TLS\r\n220-policy note\r\n220 go ahead\r\n"),
+        )
+        .await
+        .expect("multi-line 220 STARTTLS reply must succeed");
+    }
+
+    #[tokio::test]
+    async fn test_smtp_multiline_refusal_is_quoted_whole() {
+        let err = negotiate_with_smtp_server(
+            b"220 ready\r\n",
+            b"250-localhost\r\n250 STARTTLS\r\n",
+            Some(b"454-4.7.0 TLS not available\r\n454 4.7.0 try later\r\n"),
+        )
+        .await
+        .expect_err("454 must fail")
+        .to_string();
+        assert!(
+            err.contains(
+                "Expected 220, got 454: 454-4.7.0 TLS not available\\r\\n454 4.7.0 try later"
+            ),
+            "{err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_smtp_bytes_pipelined_after_starttls_reply_fail_negotiation() {
+        // A server (or MITM) that sends plaintext after "220" before the
+        // ClientHello: those bytes must not be dropped or fed to TLS.
+        let err = negotiate_with_smtp_server(
+            b"220 ready\r\n",
+            b"250-localhost\r\n250 STARTTLS\r\n",
+            Some(b"220 Ready to start TLS\r\n250 injected\r\n"),
+        )
+        .await
+        .expect_err("pipelined plaintext must fail the negotiation")
+        .to_string();
+        assert!(
+            err.contains("14 unexpected byte(s) after the STARTTLS reply"),
+            "{err}"
+        );
+        assert!(err.contains("250 injected"), "{err}");
+    }
 }

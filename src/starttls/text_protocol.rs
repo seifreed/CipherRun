@@ -104,7 +104,8 @@ pub async fn negotiate(
     // Step 5: Validate STARTTLS response
     validate_success(config, &mut reader).await?;
 
-    Ok(())
+    // Step 6: Nothing may follow the reply before the TLS handshake.
+    response::ensure_nothing_pipelined(config.protocol_name, reader.buffer())
 }
 
 async fn read_greeting(
@@ -423,7 +424,12 @@ async fn validate_success(
             }
         }
         SuccessCheck::StatusCode(expected) => {
-            let (code, response) = response::read_status_line(reader, config.protocol_name).await?;
+            // RFC 5321 section 4.2.1 and RFC 959 section 4.2 allow a multiline
+            // reply ("220-..." up to "220 ..."): read all of it so no
+            // continuation line is left for the TLS handshake.
+            let (code, response) =
+                response::read_multiline_status(reader, config.protocol_name, MAX_CAPABILITY_LINES)
+                    .await?;
             if code != *expected {
                 return Err(TlsError::StarttlsError {
                     protocol: config.protocol_name.to_string(),

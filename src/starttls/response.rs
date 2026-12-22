@@ -163,6 +163,27 @@ where
     Ok((first_code, full_response))
 }
 
+/// Fail if the server sent bytes after its STARTTLS success reply.
+///
+/// The TLS server never speaks first, so anything already buffered after the
+/// final reply line is plaintext the server (or a man in the middle) pipelined
+/// before the handshake: dropping it silently would hide it, and passing it to
+/// the TLS stack would corrupt the handshake (the CVE-2011-0411 class).
+pub(super) fn ensure_nothing_pipelined(protocol_name: &str, buffered: &[u8]) -> Result<()> {
+    if buffered.is_empty() {
+        return Ok(());
+    }
+    let preview = String::from_utf8_lossy(&buffered[..buffered.len().min(64)]);
+    Err(crate::error::TlsError::StarttlsError {
+        protocol: protocol_name.to_string(),
+        details: format!(
+            "server sent {} unexpected byte(s) after the STARTTLS reply, before the TLS handshake: {}",
+            buffered.len(),
+            reply_for_display(&preview)
+        ),
+    })
+}
+
 /// A server reply quoted in an error ends up in warnings and terminal
 /// output: drop the line ending and escape control characters so a reply
 /// cannot inject terminal escape sequences or break the line.
@@ -361,5 +382,16 @@ mod tests {
             .expect_err("changed status code should fail");
 
         assert!(format!("{err}").contains("status code changed from 220 to 234"));
+    }
+
+    #[test]
+    fn test_ensure_nothing_pipelined_reports_buffered_bytes() {
+        ensure_nothing_pipelined("TEST", b"").expect("nothing buffered is fine");
+        let err = ensure_nothing_pipelined("TEST", b"250 injected\r\n\x1b[2J")
+            .expect_err("buffered bytes must fail")
+            .to_string();
+        assert!(err.contains("18 unexpected byte(s)"), "{err}");
+        assert!(err.contains("250 injected\\r\\n\\u{1b}[2J"), "{err}");
+        assert!(!err.contains(['\r', '\n', '\x1b']), "{err:?}");
     }
 }

@@ -1461,6 +1461,14 @@ over the upgraded connection. `--starttls-only` resolves the target like a scan 
 `--resolvers`, `-4`/`-6`) and honours `--xmpphost`, `--connect-timeout` and
 `--proxy`.
 
+A multi-line reply to STARTTLS (SMTP/LMTP `220-...` up to `220 ...`, FTP
+`234-...`, RFC 5321 section 4.2.1 and RFC 959 section 4.2) is read to its final
+line. The TLS server never speaks first, so a server that sends anything after
+its STARTTLS acceptance and before the handshake fails the negotiation with
+"server sent N unexpected byte(s) after the STARTTLS reply" (SMTP, LMTP, IMAP,
+POP3, NNTP, Sieve, FTP and IRC) instead of having those bytes dropped or read as
+TLS.
+
 Mail servers often limit TLS handshakes per client (Postfix
 `smtpd_client_new_tls_session_rate_limit` answers STARTTLS with `454 4.7.0
 Error: too many new TLS sessions`), and a full baseline needs several hundred.

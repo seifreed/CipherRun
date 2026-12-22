@@ -475,3 +475,50 @@ async fn test_multiple_starttls_protocols_sequential() {
         successful_protocols
     );
 }
+
+/// Serve an SMTP dialogue on loopback with `starttls_reply` as the answer to
+/// STARTTLS, and return the SMTP negotiator's verdict.
+async fn negotiate_local_smtp(starttls_reply: &'static [u8]) -> cipherrun::Result<()> {
+    use cipherrun::starttls::StarttlsProtocol;
+    use cipherrun::starttls::protocols::get_negotiator;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 256];
+        stream.write_all(b"220 mx ESMTP\r\n").await.unwrap();
+        let _ = stream.read(&mut buf).await.unwrap();
+        stream
+            .write_all(b"250-mx\r\n250 STARTTLS\r\n")
+            .await
+            .unwrap();
+        let _ = stream.read(&mut buf).await.unwrap();
+        stream.write_all(starttls_reply).await.unwrap();
+        stream
+    });
+    let mut client = TcpStream::connect(addr).await.unwrap();
+    let negotiator = get_negotiator(StarttlsProtocol::SMTP, "mx.example".to_string(), false);
+    let result = negotiator.negotiate_starttls(&mut client).await;
+    drop(server.await.unwrap());
+    result
+}
+
+/// RFC 5321 section 4.2.1: a multi-line 220 reply to STARTTLS is read whole,
+/// and plaintext pipelined after it fails the negotiation instead of being
+/// dropped or handed to the TLS handshake.
+#[tokio::test]
+async fn test_smtp_starttls_reply_framing_on_local_server() {
+    negotiate_local_smtp(b"220-Ready\r\n220 go ahead\r\n")
+        .await
+        .expect("multi-line 220 must succeed");
+
+    let err = negotiate_local_smtp(b"220 Ready\r\n250 injected\r\n")
+        .await
+        .expect_err("pipelined bytes must fail")
+        .to_string();
+    assert!(
+        err.contains("unexpected byte(s) after the STARTTLS reply"),
+        "{err}"
+    );
+}
