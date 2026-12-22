@@ -58,6 +58,7 @@ pub struct ServerHelloNetworkCapture {
     starttls: Option<crate::starttls::StarttlsProtocol>,
     starttls_hostname: Option<String>,
     starttls_server_mode: bool,
+    sni_override: Option<String>,
 }
 
 impl ServerHelloNetworkCapture {
@@ -69,7 +70,14 @@ impl ServerHelloNetworkCapture {
             starttls: None,
             starttls_hostname: None,
             starttls_server_mode: false,
+            sni_override: None,
         }
+    }
+
+    /// Send this name as SNI (`--sni-name`); it wins over the STARTTLS host.
+    pub fn with_sni(mut self, sni: Option<String>) -> Self {
+        self.sni_override = sni;
+        self
     }
 
     /// Set connection timeout
@@ -280,7 +288,9 @@ impl ServerHelloNetworkCapture {
             &mut client_hello,
             crate::utils::network::sni_hostname_for_target(
                 &self.target.hostname,
-                self.starttls_hostname.as_deref(),
+                self.sni_override
+                    .as_deref()
+                    .or(self.starttls_hostname.as_deref()),
             )
             .as_deref(),
         )?;

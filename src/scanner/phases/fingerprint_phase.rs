@@ -175,7 +175,8 @@ impl FingerprintPhase {
                 context.args.starttls_protocol(),
                 context.args.starttls.xmpphost.clone(),
             )
-            .with_starttls_server_mode(context.args.starttls_server_mode());
+            .with_starttls_server_mode(context.args.starttls_server_mode())
+            .with_sni(context.args.tls.sni_name.clone());
         let server_hello = if context.args.starttls_protocol().is_some() {
             capturer.capture_async().await?
         } else {
@@ -277,7 +278,8 @@ impl FingerprintPhase {
                 context.args.starttls_protocol(),
                 context.args.starttls.xmpphost.clone(),
             )
-            .with_starttls_server_mode(context.args.starttls_server_mode());
+            .with_starttls_server_mode(context.args.starttls_server_mode())
+            .with_sni(context.args.tls.sni_name.clone());
 
         // Get first IP address for JARM fingerprinting
         let ip = context.target.ip_addresses.first().ok_or_else(|| {
@@ -845,6 +847,57 @@ mod tests {
             .expect("requested JARM fingerprint should be stored");
         assert_eq!(jarm.raw_responses.len(), probe_count);
         assert!(jarm.raw_responses.iter().all(|response| response != "|||"));
+    }
+
+    fn sni_override_context(addr: std::net::SocketAddr) -> ScanContext {
+        let mut args = ScanRequest::default();
+        args.tls.sni_name = Some("vhost.example.test".to_string());
+        ScanContext::new(
+            crate::vulnerabilities::test_support::sni_capture_target(addr),
+            Arc::new(args),
+            None,
+            None,
+        )
+    }
+
+    #[tokio::test]
+    async fn test_capture_jarm_sends_sni_override() {
+        let (addr, captured) = crate::vulnerabilities::test_support::spawn_sni_capture().await;
+        let mut context = sni_override_context(addr);
+
+        FingerprintPhase::new()
+            .capture_jarm(&mut context)
+            .await
+            .expect("unanswered JARM probes are recorded, not fatal");
+
+        assert_eq!(
+            captured
+                .await
+                .expect("capture task should finish")
+                .as_deref(),
+            Some("vhost.example.test")
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn test_capture_ja3s_sends_sni_override() {
+        let (addr, captured) = crate::vulnerabilities::test_support::spawn_sni_capture().await;
+        let mut context = sni_override_context(addr);
+
+        assert!(
+            FingerprintPhase::new()
+                .capture_ja3s(&mut context)
+                .await
+                .is_err()
+        );
+
+        assert_eq!(
+            captured
+                .await
+                .expect("capture task should finish")
+                .as_deref(),
+            Some("vhost.example.test")
+        );
     }
 
     #[tokio::test]

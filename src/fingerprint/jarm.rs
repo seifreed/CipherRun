@@ -148,6 +148,7 @@ pub struct JarmFingerprinter {
     starttls: Option<crate::starttls::StarttlsProtocol>,
     starttls_hostname: Option<String>,
     starttls_server_mode: bool,
+    sni_override: Option<String>,
 }
 
 impl JarmFingerprinter {
@@ -159,6 +160,7 @@ impl JarmFingerprinter {
             starttls: None,
             starttls_hostname: None,
             starttls_server_mode: false,
+            sni_override: None,
         })
     }
 
@@ -170,6 +172,7 @@ impl JarmFingerprinter {
             starttls: None,
             starttls_hostname: None,
             starttls_server_mode: false,
+            sni_override: None,
         }
     }
 
@@ -188,11 +191,19 @@ impl JarmFingerprinter {
         self
     }
 
+    /// Put this name (`--sni-name`) in the probes' SNI instead of the host
+    /// passed to [`Self::fingerprint`]; STARTTLS still announces that host.
+    pub fn with_sni(mut self, sni: Option<String>) -> Self {
+        self.sni_override = sni;
+        self
+    }
+
     /// Fingerprint a target
     #[cfg_attr(coverage_nightly, inline(never))]
     pub async fn fingerprint(&self, addr: SocketAddr, hostname: &str) -> Result<JarmFingerprint> {
         let started = Instant::now();
-        let probes = get_probes(hostname, addr.port())?;
+        let sni = self.sni_override.as_deref().unwrap_or(hostname);
+        let probes = get_probes(sni, addr.port())?;
         let mut raw_responses = Vec::new();
 
         for probe in &probes {

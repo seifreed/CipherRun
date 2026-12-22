@@ -707,9 +707,10 @@ POODLE variants, CVE-2016-2107, renegotiation, Opossum, Winshock and 0-RTT
 included), and GREASE negotiates STARTTLS first like the other detectors.
 The ALPN probes (h2, http/1.1, SPDY) and the HTTP/3 request send the
 `--sni-name` override too, and HTTP/3 also uses it as the request authority;
-so do the client simulations. An IP-literal target without an override sends
-no SNI, as a browser would. The `--pre-handshake`
-(and `--ocsp` fallback) capture follows the same rule.
+so do the client simulations and the JA3S and JARM fingerprint probes. An
+IP-literal target without an override sends no SNI, as a browser would, except
+in JARM, whose spec ClientHellos always carry the target as SNI. The
+`--pre-handshake` (and `--ocsp` fallback) capture follows the same rule.
 `--starttls-injection` probes the protocol named by `--starttls smtp`, `imap`
 or `pop3` on any port; without one it infers the protocol from the port (25,
 587, 143, 110) and reports other ports as not applicable.
