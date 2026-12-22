@@ -14,17 +14,6 @@ pub enum RenegotiationSupport {
     Inconclusive,
 }
 
-pub(super) fn merge_secure_extension_probe(
-    current: Option<bool>,
-    next: Option<bool>,
-) -> Option<bool> {
-    match (current, next) {
-        (Some(true), _) | (_, Some(true)) => Some(true),
-        (None, _) | (_, None) => None,
-        _ => Some(false),
-    }
-}
-
 /// Verdict of the client-initiated renegotiation finding (CVE-2011-1473).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientInitiatedVerdict {
@@ -46,27 +35,4 @@ pub struct RenegotiationTestResult {
     /// Indicates the test result is inconclusive and requires manual verification.
     pub needs_verification: bool,
     pub details: String,
-}
-
-#[cfg_attr(coverage_nightly, coverage(off))]
-#[cfg(test)]
-mod tests {
-    use super::merge_secure_extension_probe;
-
-    #[test]
-    fn secure_extension_merge_prioritizes_positive_then_unknown() {
-        let outcomes = [Some(true), Some(false), None];
-        for current in outcomes {
-            for next in outcomes {
-                let expected = if current == Some(true) || next == Some(true) {
-                    Some(true)
-                } else if current.is_none() || next.is_none() {
-                    None
-                } else {
-                    Some(false)
-                };
-                assert_eq!(merge_secure_extension_probe(current, next), expected);
-            }
-        }
-    }
 }

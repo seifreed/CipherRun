@@ -31,7 +31,6 @@ pub struct RenegotiationTester<'a> {
     starttls_server_mode: bool,
     /// SNI override (`--sni-name`); `None` derives it from the target hostname.
     sni_hostname: Option<String>,
-    test_all_ips: bool,
 }
 
 impl<'a> RenegotiationTester<'a> {
@@ -42,7 +41,6 @@ impl<'a> RenegotiationTester<'a> {
             starttls_hostname: None,
             starttls_server_mode: false,
             sni_hostname: None,
-            test_all_ips: false,
         }
     }
 
@@ -72,13 +70,14 @@ impl<'a> RenegotiationTester<'a> {
         )
     }
 
-    pub fn with_test_all_ips(mut self, enable: bool) -> Self {
-        self.test_all_ips = enable;
-        self
-    }
-
-    fn probe_addrs(&self) -> Result<Vec<std::net::SocketAddr>> {
-        crate::utils::target_addrs::socket_addrs_for_probe(self.target, self.test_all_ips)
+    /// The address probed. A multi-address target is scanned once per
+    /// address by the scanner, which merges the per-address verdicts.
+    fn probe_addr(&self) -> Result<std::net::SocketAddr> {
+        self.target
+            .socket_addrs()
+            .first()
+            .copied()
+            .ok_or(crate::TlsError::NoSocketAddresses)
     }
 
     /// Connect, upgrading via STARTTLS first for plaintext-first services.
@@ -119,12 +118,9 @@ impl<'a> RenegotiationTester<'a> {
     }
 
     async fn attempt_renegotiation(&self, allow_legacy: bool) -> Result<RenegotiationAttempt> {
-        let mut result: Option<RenegotiationAttempt> = None;
-        for addr in self.probe_addrs()? {
-            let next = self.attempt_renegotiation_addr(addr, allow_legacy).await?;
-            result = Some(result.map_or(next, |current| current.merge(next)));
-        }
-        let outcome = result.unwrap_or(RenegotiationAttempt::Inconclusive);
+        let outcome = self
+            .attempt_renegotiation_addr(self.probe_addr()?, allow_legacy)
+            .await?;
         tracing::info!(event_name = "protocol.renegotiation.attempt", allow_legacy, outcome = ?outcome, "Client-initiated renegotiation attempt finished");
         Ok(outcome)
     }
@@ -155,17 +151,8 @@ impl<'a> RenegotiationTester<'a> {
     }
 
     async fn test_secure_renegotiation_extension(&self) -> Result<Option<bool>> {
-        let mut result = Some(false);
-        for addr in self.probe_addrs()? {
-            result = model::merge_secure_extension_probe(
-                result,
-                self.test_secure_renegotiation_extension_addr(addr).await?,
-            );
-            if result == Some(true) {
-                break;
-            }
-        }
-        Ok(result)
+        self.test_secure_renegotiation_extension_addr(self.probe_addr()?)
+            .await
     }
 
     async fn test_secure_renegotiation_extension_addr(
@@ -235,22 +222,26 @@ mod tests {
     }
 
     #[test]
-    fn test_renegotiation_probe_addrs_honors_all_ips() {
+    fn test_renegotiation_probes_the_first_address_only() {
         let target = Target::with_ips(
             "example.com".to_string(),
             443,
             vec!["192.0.2.1".parse().unwrap(), "192.0.2.2".parse().unwrap()],
         )
         .unwrap();
+        assert_eq!(
+            RenegotiationTester::new(&target).probe_addr().unwrap(),
+            "192.0.2.1:443".parse().unwrap()
+        );
 
-        let first = RenegotiationTester::new(&target).probe_addrs().unwrap();
-        assert_eq!(first.len(), 1);
-
-        let all = RenegotiationTester::new(&target)
-            .with_test_all_ips(true)
-            .probe_addrs()
-            .unwrap();
-        assert_eq!(all.len(), 2);
+        let empty = Target {
+            ip_addresses: Vec::new(),
+            ..target
+        };
+        assert!(matches!(
+            RenegotiationTester::new(&empty).probe_addr(),
+            Err(crate::TlsError::NoSocketAddresses)
+        ));
     }
 
     fn patch_test_server_hello_lengths(response: &mut [u8]) {
@@ -535,7 +526,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn insecure_attempt_on_every_address_is_inconclusive_when_connects_fail() {
+    async fn insecure_attempt_is_inconclusive_when_the_connect_fails() {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
         let port = listener.local_addr().expect("local addr").port();
         async fn answer_without_extension(socket: &mut tokio::net::TcpStream) {
@@ -551,21 +542,18 @@ mod tests {
             socket.write_all(&response).await.expect("ServerHello");
         }
         let server = tokio::spawn(async move {
-            let (mut first, _) = listener.accept().await.expect("first probe");
-            answer_without_extension(&mut first).await;
-            let (mut second, _) = listener.accept().await.expect("second probe");
-            // Close the port before the last answer: every renegotiation
-            // attempt that follows is refused.
+            let (mut probe, _) = listener.accept().await.expect("RFC 5746 probe");
+            // Close the port before answering: the renegotiation attempt
+            // that follows is refused.
             drop(listener);
-            answer_without_extension(&mut second).await;
-            (first, second)
+            answer_without_extension(&mut probe).await;
+            probe
         });
         let loopback: std::net::IpAddr = "127.0.0.1".parse().unwrap();
-        let target = Target::with_ips("localhost".to_string(), port, vec![loopback, loopback])
-            .expect("two-address target");
+        let target =
+            Target::with_ips("localhost".to_string(), port, vec![loopback]).expect("target");
 
         let result = RenegotiationTester::new(&target)
-            .with_test_all_ips(true)
             .test()
             .await
             .expect("probe should complete");

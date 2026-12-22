@@ -187,17 +187,7 @@ impl FallbackScsvTester<'_> {
         #[rustfmt::skip]
         tracing::debug!(event_name = "tls_fallback_scsv.probe.started", max_protocol = max_protocol.name(), fallback_protocol = fallback_protocol.name(), "Testing TLS_FALLBACK_SCSV");
 
-        if self.test_all_ips {
-            self.test_scsv_all_ips(test_version).await
-        } else {
-            let addr = self
-                .target
-                .socket_addrs()
-                .first()
-                .copied()
-                .ok_or(crate::TlsError::NoSocketAddresses)?;
-            self.test_scsv_on_ip(test_version, addr).await
-        }
+        self.test_scsv_first_address(test_version).await
     }
 }
 
@@ -529,11 +519,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn builds_protected_result_from_all_ip_probe() {
+    async fn builds_protected_result_from_first_address_probe() {
         let baseline = &[0x16, 0x03, 0x03, 0x00, 0x01, 0x02];
         let alert = &[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x56];
         let (target, server) = mock_tls_server(vec![baseline, alert]).await;
-        let mut tester = FallbackScsvTester::new(&target).with_test_all_ips(true);
+        let mut tester = FallbackScsvTester::new(&target);
         tester.max_supported_protocol = Some(Protocol::TLS12);
 
         let result = tester

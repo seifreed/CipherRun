@@ -35,19 +35,6 @@ pub enum RenegotiationAttempt {
     Inconclusive,
 }
 
-impl RenegotiationAttempt {
-    /// Combine per-address outcomes: any acceptance wins, then uncertainty.
-    pub(super) fn merge(self, next: Self) -> Self {
-        match (self, next) {
-            (Self::Accepted(a), Self::Accepted(b)) => Self::Accepted(a.max(b)),
-            (Self::Accepted(n), _) | (_, Self::Accepted(n)) => Self::Accepted(n),
-            (Self::Inconclusive, _) | (_, Self::Inconclusive) => Self::Inconclusive,
-            (Self::Refused, _) | (_, Self::Refused) => Self::Refused,
-            _ => Self::Ignored,
-        }
-    }
-}
-
 enum Step {
     Done,
     Refused,
@@ -276,16 +263,5 @@ mod tests {
             RenegotiationAttempt::Inconclusive
         );
         assert_eq!(classify(0, Step::Done), RenegotiationAttempt::Inconclusive);
-    }
-
-    #[test]
-    fn merge_prefers_acceptance_then_uncertainty() {
-        use RenegotiationAttempt::*;
-        assert_eq!(Accepted(1).merge(Accepted(3)), Accepted(3));
-        assert_eq!(Refused.merge(Accepted(2)), Accepted(2));
-        assert_eq!(Accepted(2).merge(Inconclusive), Accepted(2));
-        assert_eq!(Refused.merge(Inconclusive), Inconclusive);
-        assert_eq!(Ignored.merge(Refused), Refused);
-        assert_eq!(Ignored.merge(Ignored), Ignored);
     }
 }

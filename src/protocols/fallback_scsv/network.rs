@@ -7,38 +7,22 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::timeout;
 
 impl FallbackScsvTester<'_> {
-    pub(super) async fn test_scsv_all_ips(&self, test_version: u16) -> Result<ScsvSupport> {
-        let addrs = self.target.socket_addrs();
-
-        if addrs.is_empty() {
-            #[rustfmt::skip]
-            tracing::debug!(event_name = "tls_fallback_scsv.completed", outcome = "inconclusive", reason = "no_socket_addresses", "SCSV test has no resolved socket addresses");
-            return Ok(ScsvSupport::inconclusive());
-        }
+    /// Probe the target's first address. A multi-address target is scanned
+    /// once per address by the scanner, which merges the per-address verdicts.
+    pub(super) async fn test_scsv_first_address(&self, test_version: u16) -> Result<ScsvSupport> {
+        let addr = self
+            .target
+            .socket_addrs()
+            .first()
+            .copied()
+            .ok_or(crate::TlsError::NoSocketAddresses)?;
 
         #[rustfmt::skip]
-        tracing::info!(event_name = "tls_fallback_scsv.started", ip_count = addrs.len(), "Testing TLS_FALLBACK_SCSV");
-
-        let mut all_support = true;
-        let mut inconclusive = false;
-
-        for (idx, addr) in addrs.iter().enumerate() {
-            let ip_supports = self.test_scsv_on_ip(test_version, *addr).await?;
-            let outcome = scsv_ip_outcome(ip_supports);
-
-            #[rustfmt::skip]
-            tracing::debug!(event_name = "tls_fallback_scsv.ip.completed", index = idx + 1, total = addrs.len(), supported = ip_supports.supported, inconclusive = ip_supports.inconclusive, outcome, "TLS_FALLBACK_SCSV test completed for address");
-
-            if ip_supports.inconclusive {
-                inconclusive = true;
-            }
-
-            if !ip_supports.supported {
-                all_support = false;
-            }
-        }
-
-        Ok(aggregate_scsv_support(all_support, inconclusive))
+        tracing::info!(event_name = "tls_fallback_scsv.started", address = %addr, "Testing TLS_FALLBACK_SCSV");
+        let support = self.test_scsv_on_ip(test_version, addr).await?;
+        #[rustfmt::skip]
+        tracing::debug!(event_name = "tls_fallback_scsv.ip.completed", address = %addr, supported = support.supported, inconclusive = support.inconclusive, outcome = scsv_ip_outcome(support), "TLS_FALLBACK_SCSV test completed for address");
+        Ok(support)
     }
 
     pub(super) async fn test_scsv_on_ip(
@@ -134,16 +118,6 @@ impl FallbackScsvTester<'_> {
 /// otherwise all IPs support it. Previously `!all_support` won over `inconclusive`,
 /// yielding false-positive "fallback vulnerability" verdicts when a single probe
 /// was inconclusive alongside a not_supported IP.
-fn aggregate_scsv_support(all_support: bool, inconclusive: bool) -> ScsvSupport {
-    if inconclusive {
-        ScsvSupport::inconclusive()
-    } else if !all_support {
-        ScsvSupport::not_supported()
-    } else {
-        ScsvSupport::supported()
-    }
-}
-
 fn scsv_ip_outcome(support: ScsvSupport) -> &'static str {
     if support.inconclusive {
         "inconclusive"
@@ -305,32 +279,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_scsv_all_ips_without_addresses_is_inconclusive() {
-        let target = crate::utils::network::Target {
-            hostname: "example.com".to_string(),
-            port: 443,
-            ip_addresses: Vec::new(),
-        };
-        let output = Output(Arc::new(Mutex::new(Vec::new())));
-        let result = FallbackScsvTester::new(&target)
-            .test_scsv_all_ips(0x0301)
-            .with_subscriber(crate::test_tracing::dispatch(test_subscriber(
-                output.clone(),
-            )))
-            .await
-            .expect("an empty address list should produce an inconclusive result");
-
-        assert!(result.inconclusive);
-        assert!(!result.supported);
-        assert!(!result.vulnerable);
-        assert!(recorded_events(&output).iter().any(|event| {
-            event["fields"]["event_name"] == "tls_fallback_scsv.completed"
-                && event["fields"]["reason"] == "no_socket_addresses"
-        }));
-    }
-
-    #[tokio::test]
-    async fn test_scsv_all_ips_preserves_inconclusive_reconnect_failure() {
+    async fn test_scsv_first_address_preserves_inconclusive_reconnect_failure() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("listener should bind");
@@ -356,7 +305,7 @@ mod tests {
         let output = Output(Arc::new(Mutex::new(Vec::new())));
 
         let result = FallbackScsvTester::new(&target)
-            .test_scsv_all_ips(0x0301)
+            .test_scsv_first_address(0x0301)
             .with_subscriber(crate::test_tracing::dispatch(test_subscriber(
                 output.clone(),
             )))
@@ -535,7 +484,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_scsv_all_ips_logs_server_that_accepts_downgrade() {
+    async fn test_scsv_first_address_logs_server_that_accepts_downgrade() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("listener should bind");
@@ -565,7 +514,7 @@ mod tests {
         let output = Output(Arc::new(Mutex::new(Vec::new())));
 
         let result = FallbackScsvTester::new(&target)
-            .test_scsv_all_ips(0x0301)
+            .test_scsv_first_address(0x0301)
             .with_subscriber(crate::test_tracing::dispatch(test_subscriber(
                 output.clone(),
             )))
@@ -583,7 +532,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_scsv_all_ips_reports_not_supported_for_non_alert_response() {
+    async fn test_scsv_first_address_reports_not_supported_for_non_alert_response() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("listener should bind");
@@ -613,7 +562,7 @@ mod tests {
         let output = Output(Arc::new(Mutex::new(Vec::new())));
 
         let result = FallbackScsvTester::new(&target)
-            .test_scsv_all_ips(0x0301)
+            .test_scsv_first_address(0x0301)
             .with_subscriber(crate::test_tracing::dispatch(test_subscriber(
                 output.clone(),
             )))
@@ -771,37 +720,6 @@ mod tests {
             }),
             "unexpected probe events: {events:?}"
         );
-    }
-
-    #[test]
-    fn test_aggregate_scsv_inconclusive_wins_over_not_supported() {
-        // Regression test for S5: a single inconclusive probe must not be
-        // overridden by another IP that returned not_supported. Reporting
-        // a downgrade vulnerability without conclusive evidence is a false
-        // positive in a security scanner.
-        let result =
-            aggregate_scsv_support(/*all_support=*/ false, /*inconclusive=*/ true);
-        assert!(
-            result.inconclusive,
-            "inconclusive must win when at least one IP was inconclusive"
-        );
-        assert!(!result.vulnerable, "inconclusive must not imply vulnerable");
-    }
-
-    #[test]
-    fn test_aggregate_scsv_all_supported() {
-        let result = aggregate_scsv_support(true, false);
-        assert!(result.supported);
-        assert!(!result.vulnerable);
-        assert!(!result.inconclusive);
-    }
-
-    #[test]
-    fn test_aggregate_scsv_not_supported_when_no_inconclusive() {
-        let result = aggregate_scsv_support(false, false);
-        assert!(!result.supported);
-        assert!(result.vulnerable);
-        assert!(result.accepts_downgrade);
     }
 
     #[test]
@@ -1056,7 +974,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_scsv_all_ips_reports_protection_after_alert_response() {
+    async fn test_scsv_first_address_reports_protection_after_alert_response() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("listener should bind");
@@ -1089,7 +1007,7 @@ mod tests {
         let output = Output(Arc::new(Mutex::new(Vec::new())));
 
         let result = tester
-            .test_scsv_all_ips(0x0301)
+            .test_scsv_first_address(0x0301)
             .with_subscriber(crate::test_tracing::dispatch(test_subscriber(
                 output.clone(),
             )))
@@ -1112,7 +1030,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_scsv_all_ips_reports_a_vulnerable_address() {
+    async fn test_scsv_probes_only_the_first_address() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("listener should bind");
@@ -1122,8 +1040,6 @@ mod tests {
             for response in [
                 [0x16, 0x03, 0x03, 0x00, 0x01, 0x02].as_slice(),
                 [0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x56].as_slice(),
-                [0x16, 0x03, 0x03, 0x00, 0x01, 0x02].as_slice(),
-                [0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x00].as_slice(),
             ] {
                 let (mut socket, _) = listener.accept().await.expect("accept should succeed");
                 FallbackScsvTester::read_tls_record(&mut socket)
@@ -1145,21 +1061,26 @@ mod tests {
         .expect("test target should be valid");
         let output = Output(Arc::new(Mutex::new(Vec::new())));
         let result = FallbackScsvTester::new(&target)
-            .test_scsv_all_ips(0x0301)
+            .test_scsv_first_address(0x0301)
             .with_subscriber(crate::test_tracing::dispatch(test_subscriber(
                 output.clone(),
             )))
             .await
-            .expect("all-address probe should return an aggregate result");
+            .expect("first-address probe should return a result");
+        // The mock accepts exactly the baseline and the probe connection: a
+        // second address would never be answered.
         server.await.expect("mock server should finish");
 
-        assert!(result.vulnerable);
+        assert!(result.supported);
         assert!(!result.inconclusive);
-        assert!(!result.supported);
-        assert!(recorded_events(&output).iter().any(|event| {
-            event["fields"]["event_name"] == "tls_fallback_scsv.vulnerable"
-                && event["fields"]["outcome"] == "vulnerable"
-        }));
+        assert!(!result.vulnerable);
+        assert_eq!(
+            recorded_events(&output)
+                .iter()
+                .filter(|event| event["fields"]["event_name"] == "tls_fallback_scsv.ip.completed")
+                .count(),
+            1
+        );
     }
 
     #[tokio::test]

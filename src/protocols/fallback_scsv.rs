@@ -18,7 +18,6 @@ pub struct FallbackScsvTester<'a> {
     target: &'a Target,
     sni_hostname: Option<String>,
     max_supported_protocol: Option<crate::protocols::Protocol>,
-    test_all_ips: bool,
     starttls: Option<crate::starttls::StarttlsProtocol>,
     starttls_hostname: Option<String>,
     starttls_server_mode: bool,
@@ -30,7 +29,6 @@ impl<'a> FallbackScsvTester<'a> {
             target,
             sni_hostname: None,
             max_supported_protocol: None,
-            test_all_ips: false,
             starttls: None,
             starttls_hostname: None,
             starttls_server_mode: false,
@@ -73,11 +71,6 @@ impl<'a> FallbackScsvTester<'a> {
             self.starttls_server_mode,
         )
         .await
-    }
-
-    pub fn with_test_all_ips(mut self, enable: bool) -> Self {
-        self.test_all_ips = enable;
-        self
     }
 
     #[cfg_attr(coverage_nightly, inline(never))]
@@ -273,14 +266,6 @@ mod tests {
                 .windows(hostname.len())
                 .any(|window| window == hostname.as_bytes())
         );
-    }
-
-    #[test]
-    fn test_with_test_all_ips_sets_flag() {
-        let target = example_com_target();
-
-        let tester = FallbackScsvTester::new(&target).with_test_all_ips(true);
-        assert!(tester.test_all_ips);
     }
 
     #[test]
