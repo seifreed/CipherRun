@@ -138,7 +138,7 @@ impl BreachTester {
                         let request = format!(
                             "GET / HTTP/1.1\r\n\
                          Host: {}\r\n\
-                         Accept-Encoding: gzip, deflate\r\n\
+                         Accept-Encoding: gzip, deflate, br, zstd\r\n\
                          {}\
                          Connection: close\r\n\
                          \r\n",
@@ -856,8 +856,9 @@ mod tests {
             )
             .unwrap();
         let acceptor = TlsAcceptor::from(std::sync::Arc::new(config));
-        // Compresses whenever the client allows it, like real servers: the
-        // marker and token are then only visible uncompressed.
+        // Compresses whenever the client allows it, like real servers, but
+        // only with zstd (as some CDNs prefer zstd/br): the marker and token
+        // are then only visible uncompressed.
         let server = tokio::spawn(async move {
             let mut requests = Vec::new();
             for _ in 0..3 {
@@ -870,8 +871,8 @@ mod tests {
                     "<input name=\"csrf_token\" value=\"s3cr3t\">{}",
                     request.lines().next().unwrap_or_default()
                 );
-                let response = if request.contains("gzip") {
-                    "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: 4\r\n\r\n\u{1f}\u{8b}xx".to_string()
+                let response = if request.contains("zstd") {
+                    "HTTP/1.1 200 OK\r\nContent-Encoding: zstd\r\nContent-Length: 4\r\n\r\n\u{28}\u{b5}xx".to_string()
                 } else {
                     format!(
                         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
@@ -891,7 +892,7 @@ mod tests {
             .expect("loopback BREACH probes should complete");
 
         let requests = server.await.unwrap();
-        assert!(requests[0].contains("Accept-Encoding: gzip, deflate\r\n"));
+        assert!(requests[0].contains("Accept-Encoding: gzip, deflate, br, zstd\r\n"));
         assert!(requests[1].contains("Accept-Encoding: identity\r\n"));
         assert!(requests[2].contains("Accept-Encoding: identity\r\n"));
         assert!(result.compression_enabled);
