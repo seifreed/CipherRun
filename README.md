@@ -1485,8 +1485,9 @@ inconclusive with the server's failure code.
 
 ### Encrypted ClientHello (`--ech`)
 
-`--ech` reads the `ech` parameter of the target's HTTPS DNS record (RFC 9460)
-and offers Encrypted ClientHello with it (RFC 9849) on the first resolved
+`--ech` reads the `ech` parameter of the target's HTTPS DNS record (RFC 9460),
+or of the `--sni-name` host when one is given (so an IP target with
+`--sni-name` is looked up by that name, as a browser looks up the origin), and offers Encrypted ClientHello with it (RFC 9849) on the first resolved
 address. The verdict is its own section (terminal, `ech` in JSON, XML, CSV and
 HTML); the TLS 1.3 protocol row keeps describing TLS 1.3 alone.
 

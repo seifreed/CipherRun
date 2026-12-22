@@ -32,7 +32,10 @@ impl ProtocolTester {
     }
 
     async fn run_ech_probe(&self, lookup: EchLookup, handshake: EchHandshake) -> EchReport {
-        let config_list = match lookup(&self.target.hostname).await {
+        // The HTTPS record belongs to the name the client connects to, like a
+        // browser's lookup of the origin: `--sni-name` when given (an IP
+        // target names its virtual host only that way), else the target host.
+        let config_list = match lookup(self.tls_server_name()).await {
             Ok(Some(list)) => list,
             Ok(None) => return EchReport::new(EchStatus::NotPublished, Vec::new()),
             Err(error) => {
@@ -171,6 +174,23 @@ mod tests {
         let report = no_address.probe_ech_with(published, never_called).await;
         assert_eq!(report.error_code.as_deref(), Some("no_address"));
         assert_eq!(report.published_configs.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn the_https_record_is_looked_up_for_the_sni_name() {
+        let tester = tester(443).with_sni(Some("sni.example".to_string()));
+        let report = tester
+            .probe_ech_with(
+                |name| {
+                    Box::pin(async move {
+                        assert_eq!(name, "sni.example");
+                        Ok(None)
+                    })
+                },
+                never_called,
+            )
+            .await;
+        assert_eq!(report.status, EchStatus::NotPublished);
     }
 
     #[tokio::test]
