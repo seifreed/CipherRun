@@ -265,6 +265,8 @@ option took effect.
 API `/metrics` needs an Admin key (others get 403); 401s carry
 `WWW-Authenticate: Bearer`. `worker_allowed_cidrs` also scopes
 `/compliance` and `/policies/{id}/evaluate`; a refused target is a 400.
+A request that outlives `request_timeout_seconds` gets 503 `TIMEOUT` with
+`Retry-After: 30`, not 408 (RFC 9110 §15.5.9: 408 is a slow client).
 
 ## Reading results correctly (gotchas)
 

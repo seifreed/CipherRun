@@ -1,5 +1,6 @@
 // OpenAPI Documentation
 
+use crate::api::models::error::TIMEOUT_RETRY_AFTER_SECONDS;
 use crate::api::{
     models::{
         error::ApiErrorResponse,
@@ -11,9 +12,13 @@ use crate::api::{
     },
     routes,
 };
+use std::collections::btree_map::Entry;
 use utoipa::{
     Modify, OpenApi,
-    openapi::security::{ApiKey, ApiKeyValue, Http, HttpAuthScheme, SecurityScheme},
+    openapi::{
+        ContentBuilder, HeaderBuilder, Object, Ref, RefOr, ResponseBuilder, Responses, Type,
+        security::{ApiKey, ApiKeyValue, Http, HttpAuthScheme, SecurityScheme},
+    },
 };
 
 /// OpenAPI documentation structure
@@ -63,7 +68,7 @@ use utoipa::{
             ApiErrorResponse,
         )
     ),
-    modifiers(&SecurityAddon),
+    modifiers(&SecurityAddon, &RequestTimeoutAddon),
     tags(
         (name = "scans", description = "Scan management endpoints"),
         (name = "credentials", description = "Administrator credential lifecycle"),
@@ -100,6 +105,13 @@ Pass the API key in either the `X-API-Key` header or an HTTP Bearer header:
 X-API-Key: your-api-key-here
 Authorization: Bearer your-api-key-here
 ```
+
+## Request Timeouts
+
+A request that runs longer than the server's `request_timeout_seconds` is
+answered with `503 Service Unavailable`, error code `TIMEOUT`, and a
+`Retry-After` header (RFC 9110 §15.6.4). `408 Request Timeout` is not used:
+RFC 9110 §15.5.9 reserves it for a client that is too slow to send its request.
 
 ## Rate Limiting
 
@@ -158,6 +170,62 @@ impl Modify for SecurityAddon {
     }
 }
 
+const REQUEST_TIMEOUT_DESCRIPTION: &str =
+    "Request exceeded the server's request timeout (error code `TIMEOUT`)";
+
+/// Documents the request-timeout response on every operation: the timeout
+/// layer wraps the whole router, so any endpoint can answer 503 `TIMEOUT`.
+struct RequestTimeoutAddon;
+
+impl Modify for RequestTimeoutAddon {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        for item in openapi.paths.paths.values_mut() {
+            let operations = [
+                &mut item.get,
+                &mut item.put,
+                &mut item.post,
+                &mut item.delete,
+                &mut item.patch,
+            ];
+            for operation in operations.into_iter().flatten() {
+                document_request_timeout(&mut operation.responses);
+            }
+        }
+    }
+}
+
+fn document_request_timeout(responses: &mut Responses) {
+    let retry_after = HeaderBuilder::new()
+        .schema(Some(Object::with_type(Type::Integer)))
+        .description(Some(format!(
+            "Seconds to wait before retrying ({TIMEOUT_RETRY_AFTER_SECONDS} on a request timeout)"
+        )))
+        .build();
+    match responses.responses.entry("503".to_string()) {
+        Entry::Occupied(mut entry) => {
+            if let RefOr::T(response) = entry.get_mut() {
+                response.description =
+                    format!("{}; or {REQUEST_TIMEOUT_DESCRIPTION}", response.description);
+                response
+                    .headers
+                    .insert("Retry-After".to_string(), RefOr::T(retry_after));
+            }
+        }
+        Entry::Vacant(entry) => {
+            let body = ContentBuilder::new()
+                .schema(Some(Ref::from_schema_name("ApiErrorResponse")))
+                .build();
+            entry.insert(RefOr::T(
+                ResponseBuilder::new()
+                    .description(REQUEST_TIMEOUT_DESCRIPTION)
+                    .header("Retry-After", retry_after)
+                    .content("application/json", body)
+                    .build(),
+            ));
+        }
+    }
+}
+
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
@@ -194,5 +262,45 @@ mod tests {
         SecurityAddon.modify(&mut doc);
 
         assert!(doc.components.is_none());
+    }
+
+    #[test]
+    fn every_operation_documents_the_request_timeout_as_503() {
+        let doc = serde_json::to_value(ApiDoc::openapi()).expect("spec serializes");
+        let paths = doc["paths"].as_object().expect("paths");
+        let mut operations = 0;
+        for item in paths.values() {
+            for (_, operation) in item.as_object().expect("path item") {
+                let responses = &operation["responses"];
+                assert!(responses.get("408").is_none());
+                let unavailable = &responses["503"];
+                assert!(
+                    unavailable["description"]
+                        .as_str()
+                        .expect("503 description")
+                        .contains("TIMEOUT")
+                );
+                assert_eq!(
+                    unavailable["headers"]["Retry-After"]["schema"]["type"],
+                    "integer"
+                );
+                operations += 1;
+            }
+        }
+        assert!(operations > 10);
+
+        let queue_full = &doc["paths"]["/api/v1/scan"]["post"]["responses"]["503"];
+        let description = queue_full["description"].as_str().expect("description");
+        assert!(description.starts_with("Queue is full; or "));
+    }
+
+    #[test]
+    fn request_timeout_addon_leaves_referenced_503_responses_alone() {
+        let mut responses = Responses::new();
+        responses
+            .responses
+            .insert("503".to_string(), RefOr::Ref(Ref::new("#/x")));
+        document_request_timeout(&mut responses);
+        assert!(matches!(responses.responses["503"], RefOr::Ref(_)));
     }
 }

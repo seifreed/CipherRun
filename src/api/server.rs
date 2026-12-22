@@ -1534,12 +1534,16 @@ mod tests {
             .await
             .expect("request should complete");
 
-        assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
+        // RFC 9110 §15.5.9: 408 is for a client that was too slow to send
+        // its request; a slow handler is a 503 with Retry-After.
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(response.headers()["retry-after"], "30");
         assert!(response.headers().contains_key("x-request-id"));
         let state = server.state();
         let stats = state.stats.read().await;
         assert_eq!(stats.total_responses, 1);
-        assert_eq!(stats.http_responses_4xx, 1);
+        assert_eq!(stats.http_responses_4xx, 0);
+        assert_eq!(stats.http_responses_5xx, 1);
     }
 
     #[tokio::test(start_paused = true)]

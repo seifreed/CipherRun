@@ -385,6 +385,13 @@ silent. `?fieldValidation=Strict` rejects such a request with 400 naming the
 fields, `?fieldValidation=Ignore` keeps the old silent behaviour, and any other
 value returns 400. At most 32 fields are listed per request.
 
+A request that runs longer than `request_timeout_seconds` (default 300) is
+answered with `503 Service Unavailable`, error code `TIMEOUT`, and
+`Retry-After: 30`. `408 Request Timeout` is not used: RFC 9110 §15.5.9
+reserves it for a client that is too slow to send its request, while a slow
+handler is a temporary server-side condition. The OpenAPI document lists this
+503 on every operation.
+
 ### CT Discovery Monitoring
 
 CT streaming can feed the existing monitoring scheduler, scanner, and alert

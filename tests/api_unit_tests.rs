@@ -202,7 +202,7 @@ fn test_api_error_metadata() {
         ),
         (
             ApiError::Timeout("test".to_string()),
-            StatusCode::REQUEST_TIMEOUT,
+            StatusCode::SERVICE_UNAVAILABLE,
             "TIMEOUT",
         ),
     ] {

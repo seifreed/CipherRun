@@ -97,7 +97,10 @@ impl ApiError {
             ApiError::Database(_) => (StatusCode::INTERNAL_SERVER_ERROR, "DATABASE_ERROR"),
             ApiError::Scanner(_) => (StatusCode::INTERNAL_SERVER_ERROR, "SCANNER_ERROR"),
             ApiError::Validation(_) => (StatusCode::BAD_REQUEST, "VALIDATION_ERROR"),
-            ApiError::Timeout(_) => (StatusCode::REQUEST_TIMEOUT, "TIMEOUT"),
+            // RFC 9110 §15.5.9 reserves 408 for the server giving up on the
+            // client's request; a handler that runs too long is a temporary
+            // server-side condition, so it is a 503 with Retry-After.
+            ApiError::Timeout(_) => (StatusCode::SERVICE_UNAVAILABLE, "TIMEOUT"),
         }
     }
 
@@ -203,15 +206,20 @@ impl ApiErrorResponse {
 /// (RFC 6750) as well as the equivalent `X-API-Key` header.
 pub const WWW_AUTHENTICATE_CHALLENGE: &str = "Bearer realm=\"cipherrun\"";
 
+/// `Retry-After` (seconds) sent when a request exceeds the request timeout.
+pub const TIMEOUT_RETRY_AFTER_SECONDS: u64 = 30;
+
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let status = self.status_code();
         let error_code = self.error_code();
+        let is_timeout = matches!(self, Self::Timeout(_));
         if status.is_server_error() {
             let error_type = match &self {
                 Self::Database(_) => "database",
                 Self::Scanner(_) => "scanner",
                 Self::ServiceUnavailable(_) => "dependency",
+                Self::Timeout(_) => "timeout",
                 _ => "internal",
             };
             if status == StatusCode::SERVICE_UNAVAILABLE {
@@ -236,6 +244,13 @@ impl IntoResponse for ApiError {
             response.headers_mut().insert(
                 axum::http::header::WWW_AUTHENTICATE,
                 axum::http::HeaderValue::from_static(WWW_AUTHENTICATE_CHALLENGE),
+            );
+        }
+        if is_timeout {
+            // RFC 9110 §10.2.3: tell the client when the request is worth retrying.
+            response.headers_mut().insert(
+                axum::http::header::RETRY_AFTER,
+                axum::http::HeaderValue::from(TIMEOUT_RETRY_AFTER_SECONDS),
             );
         }
         response
@@ -355,7 +370,7 @@ mod tests {
             ),
             (
                 ApiError::Timeout(String::new()),
-                StatusCode::REQUEST_TIMEOUT,
+                StatusCode::SERVICE_UNAVAILABLE,
                 "TIMEOUT",
             ),
         ];
@@ -416,7 +431,7 @@ mod tests {
     #[test]
     fn test_api_error_timeout_mapping() {
         let err = ApiError::Timeout("slow".to_string());
-        assert_eq!(err.status_code(), StatusCode::REQUEST_TIMEOUT);
+        assert_eq!(err.status_code(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(err.error_code(), "TIMEOUT");
 
         let resp = ApiErrorResponse::internal("oops");
@@ -533,5 +548,48 @@ mod tests {
                 .all(|event| event["fields"]["outcome"] == "error")
         );
         assert!(!output.contains("private"));
+    }
+
+    #[tokio::test]
+    async fn timeout_responses_are_503_with_retry_after_and_a_warning() {
+        let output = CapturedOutput(Arc::new(Mutex::new(Vec::new())));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .without_time()
+            .with_writer(output.clone())
+            .finish();
+        let response = crate::test_tracing::with_subscriber(subscriber, || {
+            ApiError::Timeout("Request timed out".to_string()).into_response()
+        });
+        CapturedWriter(output.0.clone())
+            .flush()
+            .expect("captured writer should flush");
+
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            response.headers()[axum::http::header::RETRY_AFTER],
+            TIMEOUT_RETRY_AFTER_SECONDS.to_string()
+        );
+        let body = to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .expect("response body should be readable");
+        let body: serde_json::Value =
+            serde_json::from_slice(&body).expect("response should be JSON");
+        assert_eq!(body["status"], 503);
+        assert_eq!(body["error"], "TIMEOUT");
+
+        let output = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
+        let event: serde_json::Value =
+            serde_json::from_str(output.lines().next().expect("one event")).unwrap();
+        assert_eq!(event["level"], "WARN");
+        assert_eq!(event["fields"]["error_code"], "TIMEOUT");
+        assert_eq!(event["fields"]["error_type"], "timeout");
+
+        let other = ApiError::ServiceUnavailable("queue".to_string()).into_response();
+        assert!(
+            !other
+                .headers()
+                .contains_key(axum::http::header::RETRY_AFTER)
+        );
     }
 }
