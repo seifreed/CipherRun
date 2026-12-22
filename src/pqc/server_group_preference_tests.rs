@@ -139,7 +139,7 @@ fn negotiated(group: &str, post_quantum: Option<bool>) -> GroupNegotiationResult
 fn verdict_for(pq_safe_groups: &[&str], first: Option<GroupNegotiationResult>) -> V {
     let mut pqc = assessment(pq_safe_groups);
     pqc.negotiated_group = first;
-    pqc.apply_server_group_preference(x25519());
+    pqc.apply_server_group_preference(x25519(), None);
     pqc.server_group_preference.unwrap().verdict
 }
 
@@ -165,10 +165,38 @@ fn hybrid_support_comes_from_groups_or_the_negotiation_probe() {
 }
 
 #[test]
+fn hybrid_request_from_a_server_without_x25519_shows_no_preference() {
+    // microsoft.com: no x25519, so it must ask for another group; with P-256
+    // listed first it negotiates P-256, so it does not insist on PQ.
+    let mut pqc = assessment(&[HYBRID]);
+    pqc.apply_server_group_preference(hrr_to_hybrid(), Some(false));
+    let preference = pqc.server_group_preference.as_ref().unwrap();
+    assert_eq!(preference.verdict, V::Inconclusive);
+    assert_eq!(
+        preference.detail,
+        "the server chose X25519MLKEM768 (after HelloRetryRequest), but it does not accept x25519, so the x25519-first client shows no preference"
+    );
+    assert!(pqc.recommendations.is_empty());
+
+    // Measured x25519 support keeps the verdict.
+    pqc.apply_server_group_preference(hrr_to_hybrid(), Some(true));
+    assert_eq!(
+        pqc.server_group_preference.as_ref().unwrap().verdict,
+        V::InsistsOnPq
+    );
+    // A classical answer is not affected by the x25519 fact.
+    pqc.apply_server_group_preference(x25519(), Some(false));
+    assert_eq!(
+        pqc.server_group_preference.as_ref().unwrap().verdict,
+        V::FollowsClient
+    );
+}
+
+#[test]
 fn only_a_server_following_the_client_gets_a_recommendation() {
     let mut pqc = assessment(&[HYBRID]);
-    pqc.apply_server_group_preference(x25519());
-    pqc.apply_server_group_preference(x25519());
+    pqc.apply_server_group_preference(x25519(), None);
+    pqc.apply_server_group_preference(x25519(), None);
     assert_eq!(pqc.score, 50);
     assert_eq!(pqc.recommendations.len(), 1);
     assert_eq!(
@@ -179,7 +207,7 @@ fn only_a_server_following_the_client_gets_a_recommendation() {
     pqc.apply_group_negotiation(negotiated("x25519", Some(false)));
     assert_eq!(pqc.recommendations.len(), 2);
 
-    pqc.apply_server_group_preference(hrr_to_hybrid());
+    pqc.apply_server_group_preference(hrr_to_hybrid(), None);
     assert_eq!(pqc.recommendations.len(), 1);
     assert_eq!(
         pqc.server_group_preference.as_ref().unwrap().verdict,

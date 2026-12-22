@@ -172,8 +172,9 @@ listed before X25519MLKEM768, x25519 key share only) = almond.org's "insists
 on PQ": `insists_on_pq` (HRR to the hybrid), `follows_client` (x25519 though
 the hybrid is accepted; adds a recommendation, no score change; with
 `insists_on_pq` the HNDL text says only non-PQ clients remain exposed),
-`classical_only`, `not_applicable` (TLS 1.2), `inconclusive` (no group, or
-hybrid support unknown — not a negative). Multi-IP: worst address wins.
+`classical_only`, `not_applicable` (TLS 1.2), `inconclusive` (no group,
+hybrid support unknown, or HRR from a server without x25519, e.g.
+microsoft.com, which picks P-256 when P-256 is listed first — not a negative). Multi-IP: worst address wins.
 Plain domain scans never touch port 25.
 
 Every `--mx` run also prints "Mail Transport Security (MTA-STS / DANE)" (JSON

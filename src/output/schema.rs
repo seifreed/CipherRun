@@ -404,7 +404,7 @@ impl CipherRunSchema {
                                 },
                                 "server_group_preference": {
                                     "type": ["object", "null"],
-                                    "description": "Whether the server still selects X25519MLKEM768 for a client that lists x25519 first and sends only an x25519 key share (profile classical-first). insists_on_pq: HelloRetryRequest asking for the hybrid group; follows_client: x25519 although the server accepts X25519MLKEM768; classical_only: classical in both probes; not_applicable: TLS 1.2 reply; inconclusive: no group read or hybrid support unknown. In a merged multi-IP result the least post-quantum verdict wins",
+                                    "description": "Whether the server still selects X25519MLKEM768 for a client that lists x25519 first and sends only an x25519 key share (profile classical-first). insists_on_pq: HelloRetryRequest asking for the hybrid group; follows_client: x25519 although the server accepts X25519MLKEM768; classical_only: classical in both probes; not_applicable: TLS 1.2 reply; inconclusive: no group read, hybrid support unknown, or a HelloRetryRequest to the hybrid from a server that does not accept x25519. In a merged multi-IP result the least post-quantum verdict wins",
                                     "properties": {
                                         "verdict": { "enum": ["insists_on_pq", "follows_client", "classical_only", "not_applicable", "inconclusive"] },
                                         "detail": { "type": "string" },

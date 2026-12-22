@@ -222,7 +222,7 @@ mod tests {
         }))
         .expect("assessment JSON must deserialize");
         assessment.negotiated_group = Some(negotiation(Some("X25519MLKEM768"), Some(true)));
-        assessment.apply_server_group_preference(negotiation(Some("x25519"), Some(false)));
+        assessment.apply_server_group_preference(negotiation(Some("x25519"), Some(false)), None);
         let args = crate::cli::Args::default();
         ScannerFormatter::new(&args).display_pqc_readiness_results(&assessment);
     }

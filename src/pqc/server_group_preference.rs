@@ -83,6 +83,19 @@ impl ServerGroupPreference {
     /// accept X25519MLKEM768 (`Some(false)`: it negotiated a classical group
     /// even when X25519MLKEM768 was offered first).
     pub fn classify(probe: GroupNegotiationResult, accepts_hybrid: Option<bool>) -> Self {
+        Self::classify_with_x25519(probe, accepts_hybrid, None)
+    }
+
+    /// [`Self::classify`] knowing whether the server accepts x25519 at all
+    /// (`Some(false)`: group enumeration measured it unsupported). A server
+    /// that rejects x25519 must ask for another group, so a HelloRetryRequest
+    /// to the hybrid shows no preference: a client listing a classical group
+    /// the server does accept (P-256) first may still get that group.
+    pub fn classify_with_x25519(
+        probe: GroupNegotiationResult,
+        accepts_hybrid: Option<bool>,
+        accepts_x25519: Option<bool>,
+    ) -> Self {
         use ServerGroupPreferenceVerdict as V;
         let group = probe.label();
         // TLS 1.2 replies are read from the ServerKeyExchange, or carry a
@@ -96,6 +109,12 @@ impl ServerGroupPreference {
             (true, _, _) => (
                 V::NotApplicable,
                 format!("TLS 1.2 reply ({group}): no post-quantum group to prefer"),
+            ),
+            (false, Some(true), _) if accepts_x25519 == Some(false) => (
+                V::Inconclusive,
+                format!(
+                    "the server chose {group}, but it does not accept x25519, so the x25519-first client shows no preference"
+                ),
             ),
             (false, Some(true), _) => (
                 V::InsistsOnPq,
@@ -197,8 +216,13 @@ impl ServerGroupPreference {
 impl super::PqcReadinessAssessment {
     /// Classify the `classical-first` probe against what is known about the
     /// server's X25519MLKEM768 support (enumerated groups and the negotiation
-    /// probe, which must be recorded first) and record it.
-    pub fn apply_server_group_preference(&mut self, probe: GroupNegotiationResult) {
+    /// probe, which must be recorded first) and its x25519 support
+    /// (`accepts_x25519`, from group enumeration), and record it.
+    pub fn apply_server_group_preference(
+        &mut self,
+        probe: GroupNegotiationResult,
+        accepts_x25519: Option<bool>,
+    ) {
         let accepts_hybrid = if self.pq_safe_groups.iter().any(|g| g == HYBRID) {
             Some(true)
         } else {
@@ -207,7 +231,11 @@ impl super::PqcReadinessAssessment {
                     .map(|_| n.negotiated_group.as_deref() == Some(HYBRID))
             })
         };
-        self.record_server_group_preference(ServerGroupPreference::classify(probe, accepts_hybrid));
+        self.record_server_group_preference(ServerGroupPreference::classify_with_x25519(
+            probe,
+            accepts_hybrid,
+            accepts_x25519,
+        ));
     }
 
     /// Record a classified (or merged) result, replacing an earlier one and

@@ -10,9 +10,13 @@ use crate::pqc::dnssec_resolver::HickoryDnssecSource;
 use crate::pqc::group_negotiation::{
     self, CLASSICAL_FIRST, ClientGroupProfile, GroupNegotiationResult, OPENSSL_35_DEFAULT,
 };
+use crate::protocols::groups::GroupEnumerationResult;
 use crate::protocols::pq_client_hello::{PqClientHelloTester, PqClientHelloToleranceResult};
 use async_trait::async_trait;
 use std::sync::Arc;
+
+/// IANA code point of x25519.
+const X25519: u16 = 0x001d;
 
 #[derive(Default)]
 pub struct PqcReadinessPhase {
@@ -79,6 +83,17 @@ impl PqcReadinessPhase {
     }
 }
 
+/// Whether group enumeration measured x25519 as accepted; `None` when the
+/// enumeration measured nothing.
+fn x25519_support(groups: &GroupEnumerationResult) -> Option<bool> {
+    groups.measured.then(|| {
+        groups
+            .groups
+            .iter()
+            .any(|group| group.iana_value == X25519 && group.supported)
+    })
+}
+
 #[async_trait]
 impl ScanPhase for PqcReadinessPhase {
     fn name(&self) -> &'static str {
@@ -105,8 +120,10 @@ impl ScanPhase for PqcReadinessPhase {
         assessment
             .apply_group_negotiation(Self::group_negotiation(context, &OPENSSL_35_DEFAULT).await);
         // After the negotiation probe: the verdict uses its result.
+        let accepts_x25519 = groups.and_then(x25519_support);
         assessment.apply_server_group_preference(
             Self::group_negotiation(context, &CLASSICAL_FIRST).await,
+            accepts_x25519,
         );
         context.results.advanced_mut().pqc_readiness = Some(assessment);
         Ok(())
@@ -327,6 +344,36 @@ mod tests {
             .expect("assessment should accept available inputs");
 
         assert!(context.results.advanced.unwrap().pqc_readiness.is_some());
+    }
+
+    #[test]
+    fn test_x25519_support_comes_from_measured_enumeration_only() {
+        use crate::protocols::groups::{GroupType, KeyExchangeGroup};
+        let group = |iana_value, supported| KeyExchangeGroup {
+            name: String::new(),
+            iana_value,
+            group_type: GroupType::EllipticCurve,
+            bits: 256,
+            supported,
+            quantum_vulnerable: true,
+        };
+        let enumeration = |groups, measured| GroupEnumerationResult {
+            groups,
+            measured,
+            details: String::new(),
+        };
+        assert_eq!(x25519_support(&enumeration(Vec::new(), false)), None);
+        assert_eq!(
+            x25519_support(&enumeration(
+                vec![group(23, true), group(X25519, false)],
+                true
+            )),
+            Some(false)
+        );
+        assert_eq!(
+            x25519_support(&enumeration(vec![group(X25519, true)], true)),
+            Some(true)
+        );
     }
 
     #[test]

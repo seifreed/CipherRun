@@ -240,8 +240,10 @@ lists x25519 before X25519MLKEM768 and carries only an x25519 key share
 X25519MLKEM768 with a HelloRetryRequest anyway), `follows_client` (the server
 answers x25519 although it accepts X25519MLKEM768, from group enumeration or
 the negotiation probe above), `classical_only` (classical in both probes),
-`not_applicable` (TLS 1.2 reply) and `inconclusive` (alert, no reply, or
-X25519MLKEM768 support unknown). Only `follows_client` adds a recommendation
+`not_applicable` (TLS 1.2 reply) and `inconclusive` (alert, no reply,
+X25519MLKEM768 support unknown, or a HelloRetryRequest to X25519MLKEM768 from
+a server that group enumeration found does not accept x25519, which must ask
+for another group and so shows no preference). Only `follows_client` adds a recommendation
 (prefer X25519MLKEM768 on the server even when the client lists a classical
 group first); the score does not change. With `insists_on_pq` the HNDL finding
 no longer tells you to prefer the hybrid group: it says the server already does
