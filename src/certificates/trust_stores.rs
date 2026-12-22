@@ -241,8 +241,11 @@ impl TrustStoreValidator {
 
     /// Classify each certificate in the chain by role and record which platform
     /// trust stores recognize it.
+    ///
+    /// Only a self-issued certificate is a root. Servers normally omit the root
+    /// (RFC 8446 §4.4.2), so the last certificate they send is usually an
+    /// intermediate and must not be labelled as the root.
     fn validate_each_certificate(&self, chain: &CertificateChain) -> Vec<CertificateValidation> {
-        let last_index = chain.certificates.len().saturating_sub(1);
         chain
             .certificates
             .iter()
@@ -250,7 +253,7 @@ impl TrustStoreValidator {
             .map(|(idx, cert)| {
                 let role = if idx == 0 {
                     CertificateRole::Leaf
-                } else if idx == last_index {
+                } else if cert.subject == cert.issuer {
                     CertificateRole::Root
                 } else {
                     CertificateRole::Intermediate
@@ -949,28 +952,43 @@ mod tests {
     #[test]
     fn test_validate_chain_classifies_certificate_roles_by_position() {
         let validator = TrustStoreValidator::new().expect("validator should initialize");
-        let chain = CertificateChain {
-            certificates: vec![
-                cert_with_subject("CN=leaf.example.com"),
-                cert_with_subject("CN=Intermediate CA"),
-                cert_with_subject("CN=Root CA"),
-            ],
-            chain_length: 3,
-            chain_size_bytes: 0,
+        let mut root = cert_with_subject("CN=Root CA");
+        root.issuer = root.subject.clone();
+        let roles_of = |certificates: Vec<CertificateInfo>| -> Vec<CertificateRole> {
+            let chain = CertificateChain {
+                chain_length: certificates.len(),
+                certificates,
+                chain_size_bytes: 0,
+            };
+            validator
+                .validate_chain(&chain)
+                .expect("validation should succeed")
+                .per_certificate
+                .iter()
+                .map(|c| c.role)
+                .collect()
         };
 
-        let result = validator
-            .validate_chain(&chain)
-            .expect("validation should succeed");
-
-        let roles: Vec<CertificateRole> = result.per_certificate.iter().map(|c| c.role).collect();
         assert_eq!(
-            roles,
+            roles_of(vec![
+                cert_with_subject("CN=leaf.example.com"),
+                cert_with_subject("CN=Intermediate CA"),
+                root,
+            ]),
             vec![
                 CertificateRole::Leaf,
                 CertificateRole::Intermediate,
                 CertificateRole::Root
             ]
+        );
+        // The usual server chain omits the root: its last certificate is an
+        // intermediate, not a root.
+        assert_eq!(
+            roles_of(vec![
+                cert_with_subject("CN=leaf.example.com"),
+                cert_with_subject("CN=Intermediate CA"),
+            ]),
+            vec![CertificateRole::Leaf, CertificateRole::Intermediate]
         );
     }
 
