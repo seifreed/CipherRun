@@ -103,11 +103,10 @@ pub struct ClientCompatibilityProfile {
 impl ClientProfile {
     /// Return the stable compatibility contract for this profile.
     pub fn compatibility_profile(&self) -> ClientCompatibilityProfile {
-        let (family, suffix) = self
-            .short_id
-            .split_once('_')
-            .unwrap_or((self.short_id.as_str(), ""));
-        let version = ClientDatabase::leading_version(suffix);
+        let family = self.short_id.split('_').next().unwrap_or_default();
+        // Major version from the display name: the short ID drops the dots
+        // (`android_90` is Android 9.0, `openssl_350` is OpenSSL 3.5.0).
+        let version = ClientDatabase::name_version(&self.name).first().copied();
         let legacy_protocol = self
             .highest_protocol
             .as_deref()
@@ -135,7 +134,7 @@ impl ClientProfile {
             schema_version: CLIENT_COMPATIBILITY_PROFILE_SCHEMA_VERSION.to_string(),
             id: self.short_id.clone(),
             family: family.to_string(),
-            version: (version > 0).then_some(version),
+            version,
             display_name: self.name.clone(),
             lifecycle: if self.current { "current" } else { "legacy" }.to_string(),
             simulation_backend: "rustls".to_string(),
@@ -511,9 +510,14 @@ impl ClientDatabase {
     }
 
     /// Dotted version that follows the product in a display name:
-    /// "Android 9.0 (native)" -> [9, 0], "Android 11/12" -> [11].
+    /// "Android 9.0 (native)" -> [9, 0], "Android 11/12" -> [11],
+    /// "Thunderbird (91.9)" -> [91, 9].
     fn name_version(name: &str) -> Vec<u32> {
-        let word = name.split_whitespace().nth(1).unwrap_or_default();
+        let word = name
+            .split_whitespace()
+            .nth(1)
+            .unwrap_or_default()
+            .trim_start_matches('(');
         let dotted: String = word
             .chars()
             .take_while(|c| c.is_ascii_digit() || *c == '.')
@@ -522,15 +526,6 @@ impl ClientDatabase {
             .split('.')
             .map_while(|part| part.parse().ok())
             .collect()
-    }
-
-    /// Parse the leading integer of `rest` (digits up to the first non-digit).
-    fn leading_version(rest: &str) -> u32 {
-        rest.chars()
-            .take_while(|c| c.is_ascii_digit())
-            .collect::<String>()
-            .parse()
-            .unwrap_or(0)
     }
 
     /// Get current/maintained clients only
@@ -649,13 +644,6 @@ service+=(HTTP # trailing comment
     }
 
     #[test]
-    fn test_leading_version_parses_digits_before_separator() {
-        assert_eq!(ClientDatabase::leading_version("101_win10"), 101);
-        assert_eq!(ClientDatabase::leading_version("15"), 15);
-        assert_eq!(ClientDatabase::leading_version("win10"), 0);
-    }
-
-    #[test]
     fn test_latest_by_family_picks_highest_version() {
         // The bundled database must resolve every popular family, otherwise
         // simulate_popular_clients would silently run zero simulations.
@@ -683,6 +671,7 @@ service+=(HTTP # trailing comment
             ClientDatabase::name_version("Firefox 10.0.12 ESR Win 7"),
             [10, 0, 12]
         );
+        assert_eq!(ClientDatabase::name_version("Thunderbird (91.9)"), [91, 9]);
         assert!(ClientDatabase::name_version("Android").is_empty());
         assert!(ClientDatabase::in_family("chromium_137_win11", "chrome"));
         assert!(!ClientDatabase::in_family("chromium_137_win11", "firefox"));
@@ -733,6 +722,27 @@ service+=(
         assert_eq!(modern.version, Some(101));
         assert_eq!(modern.lifecycle, "current");
         assert_eq!(modern.simulation_backend, "rustls");
+
+        // The version is the major version from the display name, not the
+        // digits of the short ID (`android_90` -> 90, `openssl_350` -> 350).
+        let version_of = |id: &str| {
+            profiles
+                .iter()
+                .find(|profile| profile.id == id)
+                .map(|profile| (profile.family.as_str(), profile.version))
+        };
+        assert_eq!(version_of("android_90"), Some(("android", Some(9))));
+        assert_eq!(version_of("android_X"), Some(("android", Some(10))));
+        assert_eq!(version_of("android_15"), Some(("android", Some(15))));
+        assert_eq!(version_of("openssl_350"), Some(("openssl", Some(3))));
+        assert_eq!(version_of("openssl_098y"), Some(("openssl", Some(0))));
+        assert_eq!(version_of("safari_184_osx_154"), Some(("safari", Some(18))));
+        assert_eq!(version_of("java_80442"), Some(("java", Some(8))));
+        assert_eq!(
+            version_of("thunderbird_91_9"),
+            Some(("thunderbird", Some(91)))
+        );
+        assert_eq!(version_of("baidu_jan_2015"), Some(("baidu", None)));
 
         let legacy = profiles
             .iter()
