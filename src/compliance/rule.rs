@@ -52,6 +52,11 @@ pub struct Rule {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub preferred_patterns: Vec<String>,
 
+    /// Protocols the server must support (ProtocolVersion rules): each one
+    /// missing is a violation, unlike `allowed`, which only needs one match.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub required_protocols: Vec<String>,
+
     /// Minimum RSA key size in bits
     #[serde(skip_serializing_if = "Option::is_none")]
     pub min_rsa_bits: Option<u32>,

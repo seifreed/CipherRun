@@ -848,3 +848,72 @@ fn test_check_key_size_fails_closed_on_unknown_rsa_key_size() {
             .is_empty()
     );
 }
+
+#[test]
+fn test_check_protocols_flags_each_missing_required_protocol() {
+    let rule = Rule {
+        allowed: vec!["TLS 1.2".to_string(), "TLS 1.3".to_string()],
+        required_protocols: vec!["TLS 1.2".to_string(), "TLS 1.3".to_string()],
+        ..base_rule("ProtocolVersion")
+    };
+
+    // `allowed` alone is satisfied by TLS 1.2; the TLS 1.3 requirement is not.
+    let mut results = protocol_assessment(&[Protocol::TLS12]);
+    let violations =
+        ComplianceChecker::check_protocols(&rule, &results).expect("test assertion should succeed");
+    assert_eq!(violations.len(), 1, "{violations:?}");
+    assert_eq!(violations[0].violation_type, "Missing Required Protocol");
+    assert_eq!(violations[0].severity, Severity::High);
+    assert_eq!(
+        violations[0].evidence,
+        "Server does not accept TLS 1.3 connections"
+    );
+
+    // An inconclusive TLS 1.3 probe still fails, with honest evidence.
+    let mut tls13 = protocol_result(Protocol::TLS13);
+    tls13.supported = false;
+    tls13.inconclusive = true;
+    results.protocols.push(tls13);
+    let violations =
+        ComplianceChecker::check_protocols(&rule, &results).expect("test assertion should succeed");
+    assert_eq!(violations.len(), 1, "{violations:?}");
+    assert_eq!(
+        violations[0].evidence,
+        "Support for TLS 1.3 could not be determined"
+    );
+
+    let results = protocol_assessment(&[Protocol::TLS12, Protocol::TLS13]);
+    assert!(
+        ComplianceChecker::check_protocols(&rule, &results)
+            .expect("test assertion should succeed")
+            .is_empty()
+    );
+}
+
+/// The shipped TLS 1.3 requirements (NIST SP 800-52r2 section 3.1, FIPS PQC
+/// 2.1) must fail a TLS 1.2-only server.
+#[test]
+fn test_shipped_tls13_requirements_fail_tls12_only_server() {
+    use crate::compliance::{ComplianceEngine, FrameworkLoader, RequirementStatus};
+
+    let results = protocol_assessment(&[Protocol::TLS12]);
+    for (framework_id, requirement_id) in [
+        ("nist-sp800-52r2", "NIST-3.1.1"),
+        ("nist-fips-pqc", "FIPS-PQC-2.1"),
+    ] {
+        let framework = FrameworkLoader::load_builtin(framework_id).expect("builtin framework");
+        let report = ComplianceEngine::new(framework)
+            .evaluate(&results)
+            .expect("evaluation");
+        let requirement = report
+            .requirements
+            .iter()
+            .find(|r| r.requirement_id == requirement_id)
+            .expect("requirement present");
+        assert_eq!(
+            requirement.status,
+            RequirementStatus::Fail,
+            "{requirement_id}"
+        );
+    }
+}

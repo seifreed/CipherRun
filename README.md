@@ -42,6 +42,11 @@
 
 Compliance reports are TLS posture checks mapped to selected technical controls. Passing them does not establish certification or full regulatory compliance.
 
+Protocol rules can list `allowed`, `denied` and `required_protocols`: a denied
+protocol fails when any backend of a multi-IP target accepts it, and each
+required protocol must be supported (an inconclusive probe does not count).
+NIST SP 800-52r2 requires both TLS 1.2 and TLS 1.3, and FIPS PQC requires TLS 1.3.
+
 ---
 
 ## Installation

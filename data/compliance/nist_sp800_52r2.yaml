@@ -5,14 +5,14 @@ description: Guidelines for the Selection, Configuration, and Use of Transport L
 organization: National Institute of Standards and Technology (NIST)
 effective_date: 2019-08-01
 rule_pack:
-  version: "2026.08.1"
+  version: "2026.12.1"
   source:
     organization: National Institute of Standards and Technology
     document: Guidelines for the Selection, Configuration, and Use of TLS Implementations
     version: "SP 800-52 Rev. 2"
     publication_date: "2019-08-29"
     url: https://doi.org/10.6028/NIST.SP.800-52r2
-    last_reviewed_at: "2026-08-23"
+    last_reviewed_at: "2026-12-22"
 
 requirements:
   - id: NIST-3.1
@@ -34,6 +34,20 @@ requirements:
           - SSLv3
           - TLS 1.0
           - TLS 1.1
+
+  - id: NIST-3.1.1
+    name: TLS 1.2 and TLS 1.3 Support
+    description: Servers shall support TLS 1.2, and agencies shall support TLS 1.3 by January 1, 2024
+    category: Protocol Security
+    severity: high
+    remediation: |
+      Enable both TLS 1.2 and TLS 1.3 on the server.
+      SP 800-52 Rev. 2 section 3.1 requires TLS 1.2 support and TLS 1.3 support by January 1, 2024.
+    rules:
+      - type: ProtocolVersion
+        required_protocols:
+          - TLS 1.2
+          - TLS 1.3
 
   - id: NIST-3.2
     name: Forward Secrecy Required

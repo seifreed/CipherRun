@@ -71,6 +71,39 @@ impl ComplianceChecker {
             }
         }
 
+        // Every required protocol must be supported. `protocols` is the
+        // conservative multi-IP aggregate, so a protocol counts only when
+        // every backend accepts it. An inconclusive probe cannot prove support
+        // either, so it fails the requirement too, with evidence saying
+        // support is unknown.
+        for required in &rule.required_protocols {
+            let results_for_required: Vec<_> = results
+                .protocols
+                .iter()
+                .filter(|p| {
+                    Self::protocol_list_matches(
+                        std::slice::from_ref(required),
+                        &p.protocol.to_string(),
+                        p.protocol,
+                    )
+                })
+                .collect();
+            if results_for_required.iter().any(|p| p.supported) {
+                continue;
+            }
+            let evidence = if results_for_required.iter().any(|p| p.inconclusive) {
+                format!("Support for {} could not be determined", required)
+            } else {
+                format!("Server does not accept {} connections", required)
+            };
+            violations.push(Violation {
+                violation_type: "Missing Required Protocol".to_string(),
+                description: format!("{} must be supported", required),
+                evidence,
+                severity: Severity::High,
+            });
+        }
+
         Ok(violations)
     }
 
