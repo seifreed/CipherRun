@@ -50,6 +50,23 @@ impl CipherTester {
             return Ok(Vec::new());
         }
 
+        // Servers with ChaCha20 priority (OpenSSL's PrioritizeChaCha, used by
+        // github.com among others) pick ChaCha20 whenever the client lists it
+        // first. Reversing an id-sorted list puts ChaCha20 (0xcca8, 0x1303)
+        // first, so such a server looked as if it followed the client. Offer
+        // ChaCha20 last and reorder only the other suites, as SSL Labs does
+        // before it tests ChaCha20 preference separately.
+        let (other, chacha): (Vec<CipherSuite>, Vec<CipherSuite>) = supported_ciphers
+            .iter()
+            .cloned()
+            .partition(|cipher| !cipher.iana_name.to_ascii_uppercase().contains("CHACHA20"));
+        let reorderable = if other.len() >= 2 {
+            other.len()
+        } else {
+            supported_ciphers.len()
+        };
+        let supported_ciphers: Vec<CipherSuite> = other.into_iter().chain(chacha).collect();
+
         let cipher_hexcodes: Vec<u16> = supported_ciphers
             .iter()
             .map(|cipher| {
@@ -66,7 +83,7 @@ impl CipherTester {
         }
 
         let (first_choice, second_choice, third_choice, reversed, rotated) = self
-            .run_preference_tests(protocol, &cipher_hexcodes)
+            .run_preference_tests(protocol, &cipher_hexcodes, reorderable)
             .await?;
 
         let analyzer = super::CipherPreferenceAnalyzer::new(
@@ -86,7 +103,7 @@ impl CipherTester {
             Some(first) => Ok(self
                 .eliminate_preference_order(protocol, first, &cipher_hexcodes)
                 .await),
-            None => Ok(analyzer.build_preference_order(supported_ciphers)),
+            None => Ok(analyzer.build_preference_order(&supported_ciphers)),
         }
     }
 
@@ -131,10 +148,13 @@ impl CipherTester {
             .collect()
     }
 
+    /// Probe the original order, then orders with the first `reorderable`
+    /// suites reversed and rotated; the suites after them stay last.
     async fn run_preference_tests(
         &self,
         protocol: Protocol,
         cipher_hexcodes: &[u16],
+        reorderable: usize,
     ) -> Result<(
         Option<u16>,
         Option<u16>,
@@ -149,14 +169,14 @@ impl CipherTester {
         tracing::debug!(event_name = "cipher.preference_probe.completed", protocol = protocol.name(), order = "original", offered_cipher_count = cipher_hexcodes.len(), server_choice = first_choice, outcome = if first_choice.is_some() { "selected" } else { "no_selection" }, "Cipher preference probe completed");
 
         let mut reversed = cipher_hexcodes.to_vec();
-        reversed.reverse();
+        reversed[..reorderable].reverse();
         let second_choice = self.get_server_chosen_cipher(protocol, &reversed).await?;
         #[rustfmt::skip]
         tracing::debug!(event_name = "cipher.preference_probe.completed", protocol = protocol.name(), order = "reversed", offered_cipher_count = reversed.len(), server_choice = second_choice, outcome = if second_choice.is_some() { "selected" } else { "no_selection" }, "Cipher preference probe completed");
 
         let (third_choice, rotated) = if cipher_hexcodes.len() >= 3 {
             let mut rotated = cipher_hexcodes.to_vec();
-            rotated.rotate_right(1);
+            rotated[..reorderable].rotate_right(1);
             let choice = self.get_server_chosen_cipher(protocol, &rotated).await?;
             #[rustfmt::skip]
             tracing::debug!(event_name = "cipher.preference_probe.completed", protocol = protocol.name(), order = "rotated", offered_cipher_count = rotated.len(), server_choice = choice, outcome = if choice.is_some() { "selected" } else { "no_selection" }, "Cipher preference probe completed");
@@ -328,6 +348,130 @@ mod tests {
             bits: 128,
             export: false,
         }
+    }
+
+    fn named_cipher(hexcode: &str, iana_name: &str) -> CipherSuite {
+        CipherSuite {
+            iana_name: iana_name.to_string(),
+            ..cipher(hexcode)
+        }
+    }
+
+    /// The cipher suites a raw ClientHello offers, in order.
+    fn offered_ciphers(client_hello: &[u8]) -> Vec<u16> {
+        let session_id_len = client_hello[43] as usize;
+        let list_start = 44 + session_id_len;
+        let list_len =
+            u16::from_be_bytes([client_hello[list_start], client_hello[list_start + 1]]) as usize;
+        client_hello[list_start + 2..list_start + 2 + list_len]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| u16::from_be_bytes(*pair))
+            .collect()
+    }
+
+    /// A local server answering every probe with `choose(offered)`, until no
+    /// probe connects for a second. Returns the ciphers offered per probe.
+    fn spawn_choosing_server(
+        listener: TcpListener,
+        choose: fn(&[u16]) -> u16,
+    ) -> tokio::task::JoinHandle<Vec<Vec<u16>>> {
+        tokio::spawn(async move {
+            let mut probes = Vec::new();
+            while let Ok(accepted) =
+                tokio::time::timeout(std::time::Duration::from_secs(1), listener.accept()).await
+            {
+                let (mut stream, _) = accepted.unwrap();
+                let mut client_hello = [0; 4096];
+                let bytes_read = stream.read(&mut client_hello).await.unwrap();
+                let offered = offered_ciphers(&client_hello[..bytes_read]);
+                let mut response = vec![0; CIPHER_SUITE_BASE_OFFSET + 2];
+                response[0] = CONTENT_TYPE_HANDSHAKE;
+                let record_length = (response.len() - 5) as u16;
+                response[3..5].copy_from_slice(&record_length.to_be_bytes());
+                response[5] = HANDSHAKE_TYPE_SERVER_HELLO;
+                response[CIPHER_SUITE_BASE_OFFSET..]
+                    .copy_from_slice(&choose(&offered).to_be_bytes());
+                stream.write_all(&response).await.unwrap();
+                probes.push(offered);
+            }
+            probes
+        })
+    }
+
+    async fn local_target(listener: &TcpListener) -> crate::utils::network::Target {
+        let addr = listener.local_addr().unwrap();
+        crate::utils::network::Target::with_ips(
+            "example.test".to_string(),
+            addr.port(),
+            vec![addr.ip()],
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn preference_probe_detects_server_order_with_chacha20_priority() {
+        // github.com (SSL Labs: server-preferred order, ChaCha20 preference):
+        // its own order is AES128-GCM, ChaCha20, AES256-GCM, but it picks
+        // ChaCha20 whenever the client lists it first.
+        fn chacha_priority(offered: &[u16]) -> u16 {
+            if offered[0] == 0x1303 {
+                return 0x1303;
+            }
+            *[0x1301, 0x1303, 0x1302]
+                .iter()
+                .find(|cipher| offered.contains(cipher))
+                .unwrap()
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target = local_target(&listener).await;
+        let server = spawn_choosing_server(listener, chacha_priority);
+
+        let order = CipherTester::new(target)
+            .determine_server_preference(
+                Protocol::TLS13,
+                &[
+                    named_cipher("1301", "TLS_AES_128_GCM_SHA256"),
+                    named_cipher("1302", "TLS_AES_256_GCM_SHA384"),
+                    named_cipher("1303", "TLS_CHACHA20_POLY1305_SHA256"),
+                ],
+            )
+            .await
+            .unwrap();
+
+        let probes = server.await.unwrap();
+        assert_eq!(order, ["1301", "1303", "1302"]);
+        // ChaCha20 was never offered first, so the priority rule never fired.
+        assert!(probes.iter().all(|offered| offered[0] != 0x1303));
+    }
+
+    #[tokio::test]
+    async fn preference_probe_keeps_client_order_with_a_single_non_chacha_suite() {
+        // With only one other suite, ChaCha20 must still be reordered, or
+        // every probe would offer the same list and a server that simply
+        // follows the client would look like it enforces an order.
+        fn client_first(offered: &[u16]) -> u16 {
+            offered[0]
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target = local_target(&listener).await;
+        let server = spawn_choosing_server(listener, client_first);
+
+        let order = CipherTester::new(target)
+            .determine_server_preference(
+                Protocol::TLS12,
+                &[
+                    named_cipher("c02f", "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256"),
+                    named_cipher("cca8", "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256"),
+                ],
+            )
+            .await
+            .unwrap();
+
+        let probes = server.await.unwrap();
+        assert!(order.is_empty());
+        assert_eq!(probes, [vec![0xc02f, 0xcca8], vec![0xcca8, 0xc02f]]);
     }
 
     #[tokio::test]

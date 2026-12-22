@@ -624,6 +624,10 @@ Cipher strength uses effective security, not the nominal key size: 3DES
 (nominal 168-bit key, 112 bits effective) and the other 64-bit block ciphers
 (IDEA, RC2) are `LOW`, like RC4, never `MEDIUM`, as sslscan and testssl.sh
 report them; a policy `min_strength: MEDIUM` therefore flags them.
+Server cipher preference (`-P`, "Server enforces cipher order") is probed with
+ChaCha20 suites offered last, as SSL Labs does: a server with ChaCha20 priority
+(it picks ChaCha20 whenever the client lists it first, as github.com does) still
+enforces its own order and is not reported as "Client chooses cipher order".
 As in SSL Labs, no score earns `A+` on its own: an `A` with no rating warnings
 becomes `A+` when the server sends HTTP Strict Transport Security with a
 `max-age` of at least 180 days (15552000 s). With several addresses every one
