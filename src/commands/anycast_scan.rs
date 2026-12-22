@@ -5,7 +5,7 @@
 use super::scan_exporter::{ExportKind, ScanExporter};
 use super::{Command, CommandExit};
 use crate::utils::anycast::{AnycastScanResults, AnycastScanner};
-use crate::utils::network::Target;
+use crate::utils::network::{Target, split_target_host_port};
 use crate::{Args, Result, TlsError};
 use async_trait::async_trait;
 
@@ -25,8 +25,15 @@ impl AnycastScanCommand {
         Self { args }
     }
 
-    fn port_override(args: &Args) -> Option<u16> {
-        args.port.or_else(|| args.starttls.starttls_port())
+    /// Port that replaces the target's own: `--port` always, the STARTTLS
+    /// default port only when the target names no port (`host:587` stays 587).
+    fn port_override(args: &Args, embedded_port: Option<u16>) -> Option<u16> {
+        args.port.or_else(|| {
+            embedded_port
+                .is_none()
+                .then(|| args.starttls.starttls_port())
+                .flatten()
+        })
     }
 
     fn exit_for_results(results: &AnycastScanResults) -> CommandExit {
@@ -68,9 +75,10 @@ impl Command for AnycastScanCommand {
         })?;
 
         let request = self.args.to_scan_request()?;
+        let (_, embedded_port) = split_target_host_port(target_input)?;
         let target = Target::parse_with_port_override_and_private(
             target_input,
-            Self::port_override(&self.args),
+            Self::port_override(&self.args, embedded_port),
             request.network.permits_private_resolution(),
         )
         .await?;
@@ -123,7 +131,9 @@ mod tests {
             ..Default::default()
         };
 
-        assert_eq!(AnycastScanCommand::port_override(&args), Some(25));
+        assert_eq!(AnycastScanCommand::port_override(&args, None), Some(25));
+        // A port in the target wins over the STARTTLS default.
+        assert_eq!(AnycastScanCommand::port_override(&args, Some(587)), None);
     }
 
     #[test]
@@ -136,7 +146,7 @@ mod tests {
             ..Default::default()
         };
 
-        assert_eq!(AnycastScanCommand::port_override(&args), Some(5269));
+        assert_eq!(AnycastScanCommand::port_override(&args, None), Some(5269));
     }
 
     #[test]
@@ -150,7 +160,11 @@ mod tests {
             ..Default::default()
         };
 
-        assert_eq!(AnycastScanCommand::port_override(&args), Some(8443));
+        assert_eq!(AnycastScanCommand::port_override(&args, None), Some(8443));
+        assert_eq!(
+            AnycastScanCommand::port_override(&args, Some(587)),
+            Some(8443)
+        );
     }
 
     fn anycast_results(total_ips: usize, successful_scans: usize) -> AnycastScanResults {
