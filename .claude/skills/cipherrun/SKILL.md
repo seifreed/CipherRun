@@ -231,6 +231,8 @@ database history (`--db-config`, `--store`, `--history`, ...). See `--help`.
   encrypted) and secure renegotiation is not applicable. Winshock (MS14-066) is
   never Vulnerable: it is Not vulnerable only on TLS 1.3, a non-Schannel suite
   or accepted MS14-066 AES-GCM suites (0x9C-0x9F), otherwise Inconclusive.
+  `--test-all-ips` also runs the POODLE padding-oracle probes on every IP
+  (vulnerable if any IP is; details name the IP).
 - **`--no-check-certificate`** ignores trust only in the grade; the certificate
   facts are still reported.
 - **Verify discrepancies with openssl before calling them bugs**, for example

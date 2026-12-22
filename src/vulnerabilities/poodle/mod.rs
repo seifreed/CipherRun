@@ -39,7 +39,15 @@ pub struct PoodleTester<'a> {
     starttls_server_mode: bool,
     /// SNI override (`--sni-name`); `None` derives it from the target hostname.
     sni_hostname: Option<String>,
+    /// Run the padding-oracle probes against every resolved IP (`--test-all-ips`).
+    test_all_ips: bool,
     probe_backend: Arc<dyn network_probes::ProbeBackend>,
+}
+
+/// Padding-oracle probe outcomes for one target (one IP with `--test-all-ips`).
+struct OracleProbes {
+    tls_poodle: Option<bool>,
+    variants: [PoodleVariantResult; 4],
 }
 
 impl<'a> PoodleTester<'a> {
@@ -50,6 +58,7 @@ impl<'a> PoodleTester<'a> {
             starttls_hostname: None,
             starttls_server_mode: false,
             sni_hostname: None,
+            test_all_ips: false,
             probe_backend: Arc::new(network_probes::NetworkProbeBackend),
         }
     }
@@ -80,6 +89,12 @@ impl<'a> PoodleTester<'a> {
         self
     }
 
+    /// Probe every resolved IP instead of only the first one.
+    pub fn with_test_all_ips(mut self, test_all_ips: bool) -> Self {
+        self.test_all_ips = test_all_ips;
+        self
+    }
+
     fn probe_options(&self) -> network_probes::ProbeOptions<'_> {
         network_probes::ProbeOptions {
             starttls: self.starttls,
@@ -92,7 +107,7 @@ impl<'a> PoodleTester<'a> {
     /// Test for all POODLE vulnerability variants
     pub async fn test(&self) -> Result<PoodleTestResult> {
         let ssl3_supported = self.test_ssl3().await?;
-        let tls_poodle = self.test_tls_poodle().await?;
+        let tls_poodle = self.test_tls_poodle(self.target).await?;
 
         Ok(PoodleTestResult::from_basic_probes(
             ssl3_supported,
@@ -104,23 +119,16 @@ impl<'a> PoodleTester<'a> {
     pub async fn test_all_variants(&self) -> Result<PoodleTestResult> {
         let ssl3_supported = self.test_ssl3().await?;
 
-        // Check CBC connectivity once (same check test_tls_poodle does internally).
-        let cbc_connected = self
-            .probe_backend
-            .cbc_connection_outcome(self.target, self.probe_options())
-            .await?;
-
-        // Run each sub-test once and reuse results for both tls_poodle and variants list.
-        let zombie = self.test_zombie_poodle().await?;
-        let golden = self.test_goldendoodle().await?;
-        let sleeping = self.test_sleeping_poodle().await?;
-        let openssl_0len = self.test_openssl_0length(ssl3_supported).await?;
-
-        let tls_poodle = if cbc_connected == Some(true) {
-            Some(zombie.vulnerable || golden.vulnerable || sleeping.vulnerable)
-        } else {
-            None
-        };
+        // The padding-oracle probes connect to one address. With
+        // `--test-all-ips` they run once per IP and the per-IP outcomes are
+        // merged; otherwise they run against the first IP as before.
+        let ip_targets = self.oracle_targets()?;
+        let mut per_ip = Vec::with_capacity(ip_targets.len());
+        for (label, target) in &ip_targets {
+            per_ip.push((*label, self.oracle_probes(target, ssl3_supported).await?));
+        }
+        let tls_poodle = merge_tls_poodle(per_ip.iter().map(|(_, probes)| probes.tls_poodle));
+        let [zombie, golden, sleeping, openssl_0len] = merge_oracle_variants(per_ip);
 
         let variants = vec![
             Self::ssl3_variant_result(ssl3_supported),
@@ -136,6 +144,55 @@ impl<'a> PoodleTester<'a> {
             tls_poodle,
             variants,
         ))
+    }
+
+    /// Targets the padding-oracle probes run against, labelled with their IP
+    /// when every IP is probed separately.
+    fn oracle_targets(&self) -> Result<Vec<(Option<std::net::IpAddr>, Target)>> {
+        if !self.test_all_ips {
+            return Ok(vec![(None, self.target.clone())]);
+        }
+        let addrs = self.target.socket_addrs();
+        if addrs.is_empty() {
+            return Err(crate::TlsError::NoSocketAddresses);
+        }
+        addrs
+            .into_iter()
+            .map(|addr| {
+                Target::with_ips(self.target.hostname.clone(), addr.port(), vec![addr.ip()])
+                    .map(|target| (Some(addr.ip()), target))
+            })
+            .collect()
+    }
+
+    /// Run every padding-oracle probe against `target`.
+    async fn oracle_probes(
+        &self,
+        target: &Target,
+        ssl3_supported: Option<bool>,
+    ) -> Result<OracleProbes> {
+        // Check CBC connectivity once (same check test_tls_poodle does internally).
+        let cbc_connected = self
+            .probe_backend
+            .cbc_connection_outcome(target, self.probe_options())
+            .await?;
+
+        // Run each sub-test once and reuse results for both tls_poodle and variants list.
+        let zombie = self.test_zombie_poodle(target).await?;
+        let golden = self.test_goldendoodle(target).await?;
+        let sleeping = self.test_sleeping_poodle(target).await?;
+        let openssl_0len = self.test_openssl_0length(target, ssl3_supported).await?;
+
+        let tls_poodle = if cbc_connected == Some(true) {
+            Some(zombie.vulnerable || golden.vulnerable || sleeping.vulnerable)
+        } else {
+            None
+        };
+
+        Ok(OracleProbes {
+            tls_poodle,
+            variants: [zombie, golden, sleeping, openssl_0len],
+        })
     }
 
     fn ssl3_variant_result(supported: Option<bool>) -> PoodleVariantResult {
@@ -178,19 +235,19 @@ impl<'a> PoodleTester<'a> {
     }
 
     /// Test for TLS POODLE vulnerability
-    async fn test_tls_poodle(&self) -> Result<Option<bool>> {
+    async fn test_tls_poodle(&self, target: &Target) -> Result<Option<bool>> {
         let connected = self
             .probe_backend
-            .cbc_connection_outcome(self.target, self.probe_options())
+            .cbc_connection_outcome(target, self.probe_options())
             .await?;
 
         if connected != Some(true) {
             return Ok(None);
         }
 
-        let zombie = self.test_zombie_poodle().await?;
-        let golden = self.test_goldendoodle().await?;
-        let sleeping = self.test_sleeping_poodle().await?;
+        let zombie = self.test_zombie_poodle(target).await?;
+        let golden = self.test_goldendoodle(target).await?;
+        let sleeping = self.test_sleeping_poodle(target).await?;
 
         Ok(Some(
             zombie.vulnerable || golden.vulnerable || sleeping.vulnerable,
@@ -198,8 +255,9 @@ impl<'a> PoodleTester<'a> {
     }
 
     /// Test for Zombie POODLE - Observable MAC validity oracle
-    async fn test_zombie_poodle(&self) -> Result<PoodleVariantResult> {
+    async fn test_zombie_poodle(&self, target: &Target) -> Result<PoodleVariantResult> {
         self.test_response_oracle_variant(
+            target,
             PoodleVariant::ZombiePoodle,
             MalformedRecordType::InvalidPaddingValidMac,
             MalformedRecordType::InvalidPaddingInvalidMac,
@@ -210,8 +268,9 @@ impl<'a> PoodleTester<'a> {
     }
 
     /// Test for GOLDENDOODLE - Padding oracle with error response differentiation
-    async fn test_goldendoodle(&self) -> Result<PoodleVariantResult> {
+    async fn test_goldendoodle(&self, target: &Target) -> Result<PoodleVariantResult> {
         self.test_response_oracle_variant(
+            target,
             PoodleVariant::GoldenDoodle,
             MalformedRecordType::ValidPaddingInvalidMac,
             MalformedRecordType::InvalidPaddingInvalidMac,
@@ -224,6 +283,7 @@ impl<'a> PoodleTester<'a> {
     /// Shared implementation for response-oracle-based POODLE variant tests.
     async fn test_response_oracle_variant(
         &self,
+        target: &Target,
         variant: PoodleVariant,
         record_type_a: MalformedRecordType,
         record_type_b: MalformedRecordType,
@@ -232,7 +292,7 @@ impl<'a> PoodleTester<'a> {
     ) -> Result<PoodleVariantResult> {
         match self
             .probe_backend
-            .supports_cbc_ciphers(self.target, self.probe_options())
+            .supports_cbc_ciphers(target, self.probe_options())
             .await?
         {
             Some(true) => {}
@@ -248,13 +308,13 @@ impl<'a> PoodleTester<'a> {
         for _ in 0..ITERATIONS {
             responses_a.extend(
                 self.probe_backend
-                    .send_malformed_record(self.target, record_type_a, self.probe_options())
+                    .send_malformed_record(target, record_type_a, self.probe_options())
                     .await
                     .ok(),
             );
             responses_b.extend(
                 self.probe_backend
-                    .send_malformed_record(self.target, record_type_b, self.probe_options())
+                    .send_malformed_record(target, record_type_b, self.probe_options())
                     .await
                     .ok(),
             );
@@ -308,10 +368,10 @@ impl<'a> PoodleTester<'a> {
     }
 
     /// Test for Sleeping POODLE - Timing-based padding oracle
-    async fn test_sleeping_poodle(&self) -> Result<PoodleVariantResult> {
+    async fn test_sleeping_poodle(&self, target: &Target) -> Result<PoodleVariantResult> {
         match self
             .probe_backend
-            .supports_cbc_ciphers(self.target, self.probe_options())
+            .supports_cbc_ciphers(target, self.probe_options())
             .await?
         {
             Some(true) => {}
@@ -332,7 +392,7 @@ impl<'a> PoodleTester<'a> {
             let _ = self
                 .probe_backend
                 .measure_response_time(
-                    self.target,
+                    target,
                     MalformedRecordType::ValidPaddingInvalidMac,
                     self.probe_options(),
                 )
@@ -341,7 +401,7 @@ impl<'a> PoodleTester<'a> {
             let _ = self
                 .probe_backend
                 .measure_response_time(
-                    self.target,
+                    target,
                     MalformedRecordType::InvalidPaddingInvalidMac,
                     self.probe_options(),
                 )
@@ -483,6 +543,7 @@ impl<'a> PoodleTester<'a> {
     /// Test for OpenSSL 0-Length Fragment vulnerability (CVE-2011-4576)
     async fn test_openssl_0length(
         &self,
+        target: &Target,
         ssl3_supported: Option<bool>,
     ) -> Result<PoodleVariantResult> {
         // CVE-2011-4576 is specific to SSL 3.0 CBC record processing in old
@@ -513,7 +574,7 @@ impl<'a> PoodleTester<'a> {
 
         match self
             .probe_backend
-            .supports_cbc_ciphers(self.target, self.probe_options())
+            .supports_cbc_ciphers(target, self.probe_options())
             .await?
         {
             Some(true) => {}
@@ -537,7 +598,7 @@ impl<'a> PoodleTester<'a> {
             match self
                 .probe_backend
                 .send_malformed_record(
-                    self.target,
+                    target,
                     MalformedRecordType::ZeroLengthFragment,
                     self.probe_options(),
                 )
@@ -586,6 +647,46 @@ impl<'a> PoodleTester<'a> {
             timing_data: None,
         }
     }
+}
+
+/// Merge per-IP TLS POODLE outcomes: vulnerable if any IP is, not vulnerable
+/// if any IP answered, inconclusive only when no IP gave an answer.
+fn merge_tls_poodle(outcomes: impl Iterator<Item = Option<bool>>) -> Option<bool> {
+    outcomes.fold(None, |merged, outcome| match (merged, outcome) {
+        (Some(true), _) | (_, Some(true)) => Some(true),
+        (Some(false), _) | (_, Some(false)) => Some(false),
+        (None, None) => None,
+    })
+}
+
+/// Merge each padding-oracle variant across IPs with the same rule as
+/// [`merge_tls_poodle`]. A single unlabelled target keeps its results as-is;
+/// per-IP results carry their IP in the details.
+fn merge_oracle_variants(
+    per_ip: Vec<(Option<std::net::IpAddr>, OracleProbes)>,
+) -> [PoodleVariantResult; 4] {
+    let mut columns: [Vec<PoodleVariantResult>; 4] = Default::default();
+    for (label, probes) in per_ip {
+        for (column, mut variant) in columns.iter_mut().zip(probes.variants) {
+            if let Some(ip) = label {
+                variant.details = format!("{ip}: {}", variant.details);
+            }
+            column.push(variant);
+        }
+    }
+    columns.map(merge_variant_across_ips)
+}
+
+/// `results` holds one entry per probed target, so it is never empty.
+fn merge_variant_across_ips(mut results: Vec<PoodleVariantResult>) -> PoodleVariantResult {
+    // Vulnerable first, then any definitive answer, else the first IP's
+    // inconclusive result.
+    let position = results
+        .iter()
+        .position(|result| result.vulnerable)
+        .or_else(|| results.iter().position(|result| !result.inconclusive))
+        .unwrap_or(0);
+    results.swap_remove(position)
 }
 
 // ── Internal types ──────────────────────────────────────────────────────────
