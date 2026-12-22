@@ -234,6 +234,10 @@ database history (`--db-config`, `--store`, `--history`, ...). See `--help`.
   or accepted MS14-066 AES-GCM suites (0x9C-0x9F), otherwise Inconclusive.
   `--test-all-ips` also runs the POODLE padding-oracle probes on every IP
   (vulnerable if any IP is; details name the IP).
+- **TLS intolerance** checks conclude only when the server accepts the
+  baseline ClientHello (a ServerHello); the probes fall back from TLS 1.2 to
+  TLS 1.3 hellos for TLS 1.3-only servers. A check left inconclusive means the
+  server refused both baselines, not that it is tolerant.
 - **`--no-check-certificate`** ignores trust only in the grade; the certificate
   facts are still reported.
 - **Verify discrepancies with openssl before calling them bugs**, for example

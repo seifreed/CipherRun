@@ -1,6 +1,10 @@
+use super::client_hello::{HelloKind, HelloProfile};
 use super::{IntoleranceTestResult, IntoleranceTester};
 use crate::Result;
-use crate::constants::ALERT_UNRECOGNIZED_NAME;
+use crate::constants::{
+    ALERT_PROTOCOL_VERSION, ALERT_UNRECOGNIZED_NAME, CONTENT_TYPE_HANDSHAKE,
+    HANDSHAKE_TYPE_SERVER_HELLO,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum IntoleranceProbe {
@@ -62,44 +66,60 @@ impl IntoleranceTester {
     }
 
     async fn test_extension_intolerance(&self) -> Result<IntoleranceProbe> {
-        let minimal_hello = self.build_minimal_client_hello()?;
-        let minimal_response = self.send_client_hello(&minimal_hello).await;
-
-        let extended_hello = self.build_extended_client_hello()?;
-        let extended_response = self.send_client_hello(&extended_hello).await;
-
-        Ok(compare_baseline_probe(minimal_response, extended_response))
+        self.compare_hellos(HelloKind::Minimal, HelloKind::Extended)
+            .await
     }
 
     async fn test_version_intolerance(&self) -> Result<IntoleranceProbe> {
-        let normal_hello = self.build_versioned_client_hello(0x0303)?;
-        let normal_response = self.send_client_hello(&normal_hello).await;
-
         // Use a future/draft version (0x0305) instead of TLS 1.2 (0x0303)
         // to properly detect version intolerance
-        let high_version_hello = self.build_versioned_client_hello(0x0305)?;
-        let high_version_response = self.send_client_hello(&high_version_hello).await;
-
-        Ok(compare_baseline_probe(
-            normal_response,
-            high_version_response,
-        ))
+        self.compare_hellos(HelloKind::Versioned(0x0303), HelloKind::Versioned(0x0305))
+            .await
     }
 
     async fn test_long_handshake_intolerance(&self) -> Result<IntoleranceProbe> {
-        let normal_hello = self.build_minimal_client_hello()?;
-        let normal_response = self.send_client_hello(&normal_hello).await;
+        self.compare_hellos(HelloKind::Minimal, HelloKind::Long)
+            .await
+    }
 
-        let long_hello = self.build_long_client_hello()?;
-        let long_response = self.send_client_hello(&long_hello).await;
+    /// Send the baseline hello and then the variant, both from the TLS 1.2
+    /// profile when the server answers that baseline with a ServerHello, and
+    /// both from the TLS 1.3 profile otherwise (a TLS 1.3-only server refuses
+    /// every TLS 1.2 offer, so a TLS 1.2 comparison says nothing about it).
+    async fn compare_hellos(
+        &self,
+        baseline: HelloKind,
+        variant: HelloKind,
+    ) -> Result<IntoleranceProbe> {
+        let mut profile = HelloProfile::Tls12;
+        let mut baseline_response = self
+            .send_client_hello(&self.build_hello(baseline, profile)?)
+            .await;
+        if !is_server_hello(&baseline_response) {
+            profile = HelloProfile::Tls13;
+            baseline_response = self
+                .send_client_hello(&self.build_hello(baseline, profile)?)
+                .await;
+        }
+        let variant_response = self
+            .send_client_hello(&self.build_hello(variant, profile)?)
+            .await;
 
-        Ok(compare_baseline_probe(normal_response, long_response))
+        Ok(compare_baseline_probe(baseline_response, variant_response))
     }
 
     async fn test_sni_alerts(&self) -> Result<IntoleranceProbe> {
-        let baseline_hello = self.build_extended_client_hello()?;
-        let baseline = self.send_and_read_alert(&baseline_hello).await;
-        let invalid_sni_hello = self.build_invalid_sni_client_hello()?;
+        let mut profile = HelloProfile::Tls12;
+        let mut baseline = self
+            .send_and_read_alert(&self.build_hello(HelloKind::Extended, profile)?)
+            .await;
+        if !matches!(baseline, Ok(None)) {
+            profile = HelloProfile::Tls13;
+            baseline = self
+                .send_and_read_alert(&self.build_hello(HelloKind::Extended, profile)?)
+                .await;
+        }
+        let invalid_sni_hello = self.build_hello(HelloKind::InvalidSni, profile)?;
 
         Ok(classify_sni_alert(
             baseline,
@@ -110,11 +130,36 @@ impl IntoleranceTester {
     async fn test_common_dh_primes(&self) -> Result<IntoleranceProbe> {
         let common_primes = Self::load_common_primes()?;
 
-        Ok(classify_common_dh_prime(
-            self.extract_dh_prime().await,
-            &common_primes,
+        match self.extract_dh_prime().await {
+            Err(error) if self.refuses_tls12().await? => {
+                tracing::debug!(event_name = "intolerance.dh_prime.not_applicable", outcome = "tls12_refused", error = %error, "Server refuses TLS 1.2, so it negotiates no finite-field DHE prime");
+                Ok(IntoleranceProbe::NotDetected)
+            }
+            result => Ok(classify_common_dh_prime(result, &common_primes)),
+        }
+    }
+
+    /// Whether the server answers a TLS 1.2 offer with a `protocol_version`
+    /// alert, i.e. it negotiates TLS 1.3 only. Such a server has no DHE suite
+    /// and so no server-chosen DH prime (TLS 1.3 FFDHE uses the fixed RFC 7919
+    /// groups).
+    async fn refuses_tls12(&self) -> Result<bool> {
+        let hello = self.build_hello(HelloKind::Extended, HelloProfile::Tls12)?;
+        Ok(matches!(
+            self.send_and_read_alert(&hello).await,
+            Ok(Some(ALERT_PROTOCOL_VERSION))
         ))
     }
+}
+
+/// Whether a probe response starts with a ServerHello: the server accepted
+/// the ClientHello. An alert, an empty close or a failed read is a refusal.
+fn is_server_hello(response: &Result<Vec<u8>>) -> bool {
+    matches!(
+        response,
+        Ok(bytes) if bytes.first() == Some(&CONTENT_TYPE_HANDSHAKE)
+            && bytes.get(5) == Some(&HANDSHAKE_TYPE_SERVER_HELLO)
+    )
 }
 
 fn result_from_probes(probes: [IntoleranceProbe; 5]) -> IntoleranceTestResult {
@@ -177,11 +222,17 @@ fn classify_common_dh_prime(
     }
 }
 
+/// The variant is judged against a baseline the server accepted: refusing the
+/// variant (alert, close or failed read) is intolerance, accepting it is not.
+/// A refused baseline leaves the test inconclusive: the server turned down the
+/// ordinary hello too, so the variant's fate says nothing about the variation.
 fn compare_baseline_probe(baseline: Result<Vec<u8>>, variant: Result<Vec<u8>>) -> IntoleranceProbe {
-    match (baseline, variant) {
-        (Ok(_), Err(_)) => IntoleranceProbe::Detected,
-        (Ok(_), Ok(_)) => IntoleranceProbe::NotDetected,
-        (Err(_), _) => IntoleranceProbe::Inconclusive,
+    if !is_server_hello(&baseline) {
+        IntoleranceProbe::Inconclusive
+    } else if is_server_hello(&variant) {
+        IntoleranceProbe::NotDetected
+    } else {
+        IntoleranceProbe::Detected
     }
 }
 
@@ -210,16 +261,39 @@ mod tests {
     #[test]
     fn compares_baseline_and_variant_outcomes() {
         let failed_probe = || Err(crate::TlsError::Other("probe failed".into()));
+        let server_hello = || Ok(vec![0x16, 0x03, 0x03, 0x00, 0x4a, 0x02, 0x00]);
+        let fatal_alert = || Ok(vec![0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28]);
         assert_eq!(
-            compare_baseline_probe(Ok(vec![1]), failed_probe()),
+            compare_baseline_probe(server_hello(), failed_probe()),
+            IntoleranceProbe::Detected
+        );
+        // An alert is a refusal, not an answer: the variant was rejected.
+        assert_eq!(
+            compare_baseline_probe(server_hello(), fatal_alert()),
             IntoleranceProbe::Detected
         );
         assert_eq!(
-            compare_baseline_probe(Ok(vec![1]), Ok(vec![2])),
+            compare_baseline_probe(server_hello(), server_hello()),
             IntoleranceProbe::NotDetected
         );
         assert_eq!(
-            compare_baseline_probe(failed_probe(), Ok(vec![2])),
+            compare_baseline_probe(failed_probe(), server_hello()),
+            IntoleranceProbe::Inconclusive
+        );
+        // A baseline refused with an alert (e.g. protocol_version from a
+        // TLS 1.3-only server) cannot clear the variant.
+        assert_eq!(
+            compare_baseline_probe(fatal_alert(), fatal_alert()),
+            IntoleranceProbe::Inconclusive
+        );
+        // A handshake record that is not a ServerHello, or is cut short, is
+        // not an acceptance either.
+        assert_eq!(
+            compare_baseline_probe(Ok(vec![0x16, 0x03, 0x03, 0x00, 0x04, 0x0b]), server_hello()),
+            IntoleranceProbe::Inconclusive
+        );
+        assert_eq!(
+            compare_baseline_probe(Ok(vec![0x16, 0x03]), server_hello()),
             IntoleranceProbe::Inconclusive
         );
     }
@@ -297,8 +371,12 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn sni_probe_does_not_blame_sni_for_an_openssl_server_without_sni_callback() {
+    /// OpenSSL server (Mozilla intermediate: TLS 1.2 and 1.3) with an RSA
+    /// certificate and no SNI callback, answering `connections` probes. Every
+    /// suite at security level 0 is enabled so it also accepts the
+    /// extensionless TLS 1.2 baseline, which OpenSSL's defaults refuse (no
+    /// `signature_algorithms` means SHA-1 signatures).
+    fn spawn_rsa_server(connections: usize) -> (std::net::SocketAddr, std::thread::JoinHandle<()>) {
         use openssl::ssl::{SslAcceptor, SslMethod};
 
         let key = openssl::pkey::PKey::from_rsa(
@@ -329,12 +407,15 @@ mod tests {
         acceptor
             .set_certificate(&certificate.build())
             .expect("certificate");
+        acceptor
+            .set_cipher_list("ALL:@SECLEVEL=0")
+            .expect("cipher list");
         let acceptor = std::sync::Arc::new(acceptor.build());
 
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener should bind");
         let addr = listener.local_addr().expect("listener address");
         let server = std::thread::spawn(move || {
-            for _ in 0..2 {
+            for _ in 0..connections {
                 let (socket, _) = listener.accept().expect("probe should connect");
                 socket
                     .set_read_timeout(Some(std::time::Duration::from_secs(3)))
@@ -343,6 +424,12 @@ mod tests {
                 let _ = acceptor.accept(socket);
             }
         });
+        (addr, server)
+    }
+
+    #[tokio::test]
+    async fn sni_probe_does_not_blame_sni_for_an_openssl_server_without_sni_callback() {
+        let (addr, server) = spawn_rsa_server(2);
 
         let target = crate::utils::network::Target::with_ips(
             "example.test".to_string(),
@@ -417,5 +504,118 @@ mod tests {
         assert!(result.details.values().all(|detail| {
             detail.contains("inconclusive") && detail.contains("baseline probe did not complete")
         }));
+    }
+
+    #[tokio::test]
+    async fn test_all_probes_a_tls13_only_server_with_tls13_hellos() {
+        // Every TLS 1.2 hello draws protocol_version from this server; the
+        // comparisons must fall back to TLS 1.3 hellos and actually conclude
+        // instead of reporting a clean result built on two refusals.
+        let addr = crate::utils::test_support::spawn_ml_dsa_tls13_server(64);
+        let mut tester = crate::protocols::intolerance::IntoleranceTester::new(
+            crate::utils::test_support::localhost_target(addr.port()),
+        );
+        tester.read_timeout = std::time::Duration::from_millis(300);
+
+        let result = tester.test_all().await.expect("probes should complete");
+
+        assert!(!result.inconclusive, "{:?}", result.details);
+        assert!(result.inconclusive_checks.is_empty());
+        assert!(!result.extension_intolerance);
+        assert!(!result.version_intolerance);
+        assert!(!result.long_handshake_intolerance);
+        assert!(!result.incorrect_sni_alerts);
+        assert!(!result.uses_common_dh_primes);
+        assert!(result.details.is_empty());
+    }
+
+    #[tokio::test]
+    async fn tls13_only_server_refuses_the_tls12_baseline() {
+        use crate::protocols::intolerance::client_hello::{HelloKind, HelloProfile};
+
+        let addr = crate::utils::test_support::spawn_ml_dsa_tls13_server(2);
+        let mut tester = crate::protocols::intolerance::IntoleranceTester::new(
+            crate::utils::test_support::localhost_target(addr.port()),
+        );
+        tester.read_timeout = std::time::Duration::from_millis(300);
+
+        let tls12 = tester
+            .send_client_hello(
+                &tester
+                    .build_hello(HelloKind::Minimal, HelloProfile::Tls12)
+                    .expect("hello should build"),
+            )
+            .await;
+        let tls13 = tester
+            .send_client_hello(
+                &tester
+                    .build_hello(HelloKind::Minimal, HelloProfile::Tls13)
+                    .expect("hello should build"),
+            )
+            .await;
+
+        assert!(!super::is_server_hello(&tls12));
+        assert!(super::is_server_hello(&tls13));
+    }
+
+    #[tokio::test]
+    async fn test_all_concludes_on_a_tls12_capable_server() {
+        let (addr, _server) = spawn_rsa_server(64);
+        let mut tester = crate::protocols::intolerance::IntoleranceTester::new(
+            crate::utils::network::Target::with_ips(
+                "example.test".to_string(),
+                addr.port(),
+                vec![addr.ip()],
+            )
+            .expect("loopback target should be valid"),
+        );
+        tester.read_timeout = std::time::Duration::from_millis(300);
+
+        let result = tester.test_all().await.expect("probes should complete");
+
+        assert!(!result.inconclusive, "{:?}", result.details);
+        assert!(!result.extension_intolerance);
+        assert!(!result.version_intolerance);
+        assert!(!result.long_handshake_intolerance);
+        assert!(!result.incorrect_sni_alerts);
+        assert!(!result.uses_common_dh_primes);
+    }
+
+    #[tokio::test]
+    async fn tls12_capable_server_accepts_every_tls12_probe_hello() {
+        use crate::protocols::intolerance::client_hello::{HelloKind, HelloProfile};
+
+        let kinds = [
+            HelloKind::Minimal,
+            HelloKind::Extended,
+            HelloKind::Versioned(0x0303),
+            HelloKind::Versioned(0x0305),
+            HelloKind::Long,
+        ];
+        let (addr, server) = spawn_rsa_server(kinds.len());
+        let mut tester = crate::protocols::intolerance::IntoleranceTester::new(
+            crate::utils::network::Target::with_ips(
+                "example.test".to_string(),
+                addr.port(),
+                vec![addr.ip()],
+            )
+            .expect("loopback target should be valid"),
+        );
+        tester.read_timeout = std::time::Duration::from_millis(300);
+
+        for kind in kinds {
+            let response = tester
+                .send_client_hello(
+                    &tester
+                        .build_hello(kind, HelloProfile::Tls12)
+                        .expect("hello should build"),
+                )
+                .await;
+            assert!(
+                super::is_server_hello(&response),
+                "{kind:?}: {response:02x?}"
+            );
+        }
+        server.join().expect("TLS server thread should finish");
     }
 }

@@ -1,22 +1,103 @@
 use super::IntoleranceTester;
 use crate::Result;
 use crate::constants::{
-    CONTENT_TYPE_HANDSHAKE, EXTENSION_EC_POINT_FORMATS, EXTENSION_SERVER_NAME,
-    EXTENSION_SIGNATURE_ALGORITHMS, EXTENSION_SUPPORTED_GROUPS, HANDSHAKE_TYPE_CLIENT_HELLO,
-    VERSION_TLS_1_0, VERSION_TLS_1_2,
+    CONTENT_TYPE_HANDSHAKE, EXTENSION_EC_POINT_FORMATS, EXTENSION_KEY_SHARE, EXTENSION_SERVER_NAME,
+    EXTENSION_SIGNATURE_ALGORITHMS, EXTENSION_SUPPORTED_GROUPS, EXTENSION_SUPPORTED_VERSIONS,
+    HANDSHAKE_TYPE_CLIENT_HELLO, VERSION_TLS_1_0, VERSION_TLS_1_2, VERSION_TLS_1_3,
 };
 use bytes::{BufMut, BytesMut};
 
+/// The ClientHello family a probe sends.
+///
+/// `Tls12` is the classic TLS 1.2 offer the intolerance tests were designed
+/// around. A TLS 1.3-only server refuses it with `protocol_version` whatever
+/// the probe varies, so every comparison falls back to `Tls13`, which adds the
+/// extensions TLS 1.3 requires (`supported_versions`, `key_share`, groups and
+/// signature algorithms) and the TLS 1.3 suites. A TLS 1.2 server ignores the
+/// additions and answers in TLS 1.2, as it does for any browser.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum HelloProfile {
+    Tls12,
+    Tls13,
+}
+
+/// The probe ClientHellos the intolerance tests compare.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum HelloKind {
+    /// No optional extensions (only those the profile requires).
+    Minimal,
+    /// SNI, groups, point formats and signature algorithms.
+    Extended,
+    /// The minimal hello in a record carrying this record-layer version.
+    Versioned(u16),
+    /// Padded past 256 bytes.
+    Long,
+    /// The extended hello naming a host the server cannot know.
+    InvalidSni,
+}
+
+/// TLS 1.2 suites every probe offers: ECDHE with RSA and ECDSA certificates
+/// (AES-GCM and ChaCha20) plus static RSA, so an ECDSA-only server does not
+/// refuse the baseline for want of a suite.
+const TLS12_PROBE_CIPHERS: [u16; 8] = [
+    0xc02b, 0xc02f, 0xc02c, 0xc030, 0xcca9, 0xcca8, 0x009c, 0x009d,
+];
+/// TLS 1.3 suites offered by the `Tls13` profile.
+const TLS13_PROBE_CIPHERS: [u16; 3] = [0x1301, 0x1302, 0x1303];
+/// X25519 first (the only key share sent), then the NIST curves.
+const PROBE_GROUPS: [u16; 4] = [0x001d, 0x0017, 0x0018, 0x0019];
+/// ECDSA, RSA-PSS, Ed25519, RSA PKCS#1 and ML-DSA (FIPS 204) schemes, so a
+/// server can sign the handshake with whatever certificate it holds.
+const PROBE_SIGNATURE_SCHEMES: [u16; 13] = [
+    0x0403, 0x0503, 0x0603, 0x0804, 0x0805, 0x0806, 0x0807, 0x0401, 0x0501, 0x0601, 0x0904, 0x0905,
+    0x0906,
+];
+const X25519_GROUP: u16 = 0x001d;
+const PADDING_EXTENSION: u16 = 0x0015;
+
 impl IntoleranceTester {
-    pub(super) fn build_minimal_client_hello(&self) -> Result<Vec<u8>> {
-        let mut buf = self.begin_client_hello(VERSION_TLS_1_0);
-        self.write_randomized_hello_prefix(&mut buf, vec![0xc02f, 0xc030, 0x009c, 0x009d])?;
+    pub(super) fn build_hello(&self, kind: HelloKind, profile: HelloProfile) -> Result<Vec<u8>> {
+        match kind {
+            HelloKind::Minimal => self.build_minimal_client_hello(profile),
+            HelloKind::Extended => self.build_extended_client_hello(profile),
+            HelloKind::Versioned(version) => self.build_versioned_client_hello(version, profile),
+            HelloKind::Long => self.build_long_client_hello(profile),
+            HelloKind::InvalidSni => self.build_invalid_sni_client_hello(profile),
+        }
+    }
+
+    pub(super) fn build_minimal_client_hello(&self, profile: HelloProfile) -> Result<Vec<u8>> {
+        self.build_versioned_client_hello(VERSION_TLS_1_0, profile)
+    }
+
+    pub(super) fn build_extended_client_hello(&self, profile: HelloProfile) -> Result<Vec<u8>> {
+        let hostname = crate::utils::network::sni_hostname_for_target(
+            &self.target.hostname,
+            self.sni_hostname.as_deref(),
+        );
+        self.build_named_client_hello(hostname.as_deref(), profile)
+    }
+
+    pub(super) fn build_versioned_client_hello(
+        &self,
+        record_version: u16,
+        profile: HelloProfile,
+    ) -> Result<Vec<u8>> {
+        let mut buf = self.begin_client_hello(record_version);
+        self.write_randomized_hello_prefix(&mut buf, profile)?;
+        let mut extensions = BytesMut::new();
+        if profile == HelloProfile::Tls13 {
+            self.add_supported_groups_extension(&mut extensions)?;
+            self.add_signature_algorithms_extension(&mut extensions)?;
+            self.add_tls13_extensions(&mut extensions);
+        }
+        self.write_extensions(&mut buf, &extensions)?;
         self.finalize_client_hello(buf)
     }
 
-    pub(super) fn build_extended_client_hello(&self) -> Result<Vec<u8>> {
+    pub(super) fn build_long_client_hello(&self, profile: HelloProfile) -> Result<Vec<u8>> {
         let mut buf = self.begin_client_hello(VERSION_TLS_1_0);
-        self.write_randomized_hello_prefix(&mut buf, vec![0xc02f, 0xc030, 0x009c, 0x009d])?;
+        self.write_randomized_hello_prefix(&mut buf, profile)?;
 
         let mut extensions = BytesMut::new();
         if let Some(hostname) = crate::utils::network::sni_hostname_for_target(
@@ -25,34 +106,10 @@ impl IntoleranceTester {
         ) {
             self.add_sni_extension(&mut extensions, &hostname)?;
         }
-        self.add_supported_groups_extension(&mut extensions)?;
-        self.add_ec_point_formats_extension(&mut extensions);
-        self.add_signature_algorithms_extension(&mut extensions)?;
-
-        buf.put_u16(crate::protocols::tls_vector::u16_len(
-            extensions.len(),
-            "extensions",
-        )?);
-        buf.put_slice(&extensions);
-        self.finalize_client_hello(buf)
-    }
-
-    pub(super) fn build_versioned_client_hello(&self, record_version: u16) -> Result<Vec<u8>> {
-        let mut buf = self.begin_client_hello(record_version);
-        self.write_randomized_hello_prefix(&mut buf, vec![0xc02f, 0xc030])?;
-        self.finalize_client_hello(buf)
-    }
-
-    pub(super) fn build_long_client_hello(&self) -> Result<Vec<u8>> {
-        let mut buf = self.begin_client_hello(VERSION_TLS_1_0);
-        self.write_randomized_hello_prefix(&mut buf, vec![0xc02f, 0xc030, 0x009c, 0x009d])?;
-
-        let mut extensions = BytesMut::new();
-        if let Some(hostname) = crate::utils::network::sni_hostname_for_target(
-            &self.target.hostname,
-            self.sni_hostname.as_deref(),
-        ) {
-            self.add_sni_extension(&mut extensions, &hostname)?;
+        if profile == HelloProfile::Tls13 {
+            self.add_supported_groups_extension(&mut extensions)?;
+            self.add_signature_algorithms_extension(&mut extensions)?;
+            self.add_tls13_extensions(&mut extensions);
         }
 
         let current_size = buf.len() + 2 + extensions.len();
@@ -62,18 +119,14 @@ impl IntoleranceTester {
             100
         };
 
-        extensions.put_u16(0x0015);
+        extensions.put_u16(PADDING_EXTENSION);
         extensions.put_u16(crate::protocols::tls_vector::u16_len(
             padding_needed,
             "padding extension",
         )?);
         extensions.put_slice(&vec![0u8; padding_needed]);
 
-        buf.put_u16(crate::protocols::tls_vector::u16_len(
-            extensions.len(),
-            "extensions",
-        )?);
-        buf.put_slice(&extensions);
+        self.write_extensions(&mut buf, &extensions)?;
         self.finalize_client_hello(buf)
     }
 
@@ -81,22 +134,62 @@ impl IntoleranceTester {
     /// name the server cannot know, so an alert can only be caused by the name
     /// (a hello without groups/signature algorithms is refused by modern
     /// servers whatever its SNI says).
-    pub(super) fn build_invalid_sni_client_hello(&self) -> Result<Vec<u8>> {
+    pub(super) fn build_invalid_sni_client_hello(&self, profile: HelloProfile) -> Result<Vec<u8>> {
+        self.build_named_client_hello(Some("invalid.nonexistent.example.com"), profile)
+    }
+
+    fn build_named_client_hello(
+        &self,
+        hostname: Option<&str>,
+        profile: HelloProfile,
+    ) -> Result<Vec<u8>> {
         let mut buf = self.begin_client_hello(VERSION_TLS_1_0);
-        self.write_randomized_hello_prefix(&mut buf, vec![0xc02f, 0xc030, 0x009c, 0x009d])?;
+        self.write_randomized_hello_prefix(&mut buf, profile)?;
 
         let mut extensions = BytesMut::new();
-        self.add_sni_extension(&mut extensions, "invalid.nonexistent.example.com")?;
+        if let Some(hostname) = hostname {
+            self.add_sni_extension(&mut extensions, hostname)?;
+        }
         self.add_supported_groups_extension(&mut extensions)?;
         self.add_ec_point_formats_extension(&mut extensions);
         self.add_signature_algorithms_extension(&mut extensions)?;
+        if profile == HelloProfile::Tls13 {
+            self.add_tls13_extensions(&mut extensions);
+        }
 
+        self.write_extensions(&mut buf, &extensions)?;
+        self.finalize_client_hello(buf)
+    }
+
+    /// Write the extensions block; a hello with none omits the block entirely,
+    /// as an SSLv3-era client would.
+    fn write_extensions(&self, buf: &mut BytesMut, extensions: &BytesMut) -> Result<()> {
+        if extensions.is_empty() {
+            return Ok(());
+        }
         buf.put_u16(crate::protocols::tls_vector::u16_len(
             extensions.len(),
             "extensions",
         )?);
-        buf.put_slice(&extensions);
-        self.finalize_client_hello(buf)
+        buf.put_slice(extensions);
+        Ok(())
+    }
+
+    /// `supported_versions` (TLS 1.3, TLS 1.2) and an X25519 `key_share`.
+    fn add_tls13_extensions(&self, buf: &mut BytesMut) {
+        buf.put_u16(EXTENSION_SUPPORTED_VERSIONS);
+        buf.put_u16(5);
+        buf.put_u8(4);
+        buf.put_u16(VERSION_TLS_1_3);
+        buf.put_u16(VERSION_TLS_1_2);
+
+        let key: [u8; 32] = rand::random();
+        buf.put_u16(EXTENSION_KEY_SHARE);
+        buf.put_u16(38); // client_shares vector length + one entry
+        buf.put_u16(36); // one KeyShareEntry: group, length, key
+        buf.put_u16(X25519_GROUP);
+        buf.put_u16(32);
+        buf.put_slice(&key);
     }
 
     fn begin_client_hello(&self, record_version: u16) -> BytesMut {
@@ -111,12 +204,29 @@ impl IntoleranceTester {
         buf
     }
 
-    fn write_randomized_hello_prefix(&self, buf: &mut BytesMut, ciphers: Vec<u16>) -> Result<()> {
+    fn write_randomized_hello_prefix(
+        &self,
+        buf: &mut BytesMut,
+        profile: HelloProfile,
+    ) -> Result<()> {
+        let mut ciphers = Vec::with_capacity(TLS13_PROBE_CIPHERS.len() + TLS12_PROBE_CIPHERS.len());
+        if profile == HelloProfile::Tls13 {
+            ciphers.extend(TLS13_PROBE_CIPHERS);
+        }
+        ciphers.extend(TLS12_PROBE_CIPHERS);
         buf.put_u32(crate::protocols::timestamp_from_system_time(
             std::time::SystemTime::now(),
         ));
         buf.put_slice(&[0u8; 28]);
-        buf.put_u8(0);
+        // Session ID: TLS 1.3 middlebox compatibility mode sends 32 bytes;
+        // a TLS 1.2 offer sends none.
+        if profile == HelloProfile::Tls13 {
+            let session_id: [u8; 32] = rand::random();
+            buf.put_u8(32);
+            buf.put_slice(&session_id);
+        } else {
+            buf.put_u8(0);
+        }
 
         buf.put_u16(crate::protocols::tls_vector::u16_byte_len(
             ciphers.len(),
@@ -170,7 +280,7 @@ impl IntoleranceTester {
 
     pub(super) fn add_supported_groups_extension(&self, buf: &mut BytesMut) -> Result<()> {
         buf.put_u16(EXTENSION_SUPPORTED_GROUPS);
-        let curves = vec![0x0017, 0x0018, 0x0019];
+        let curves = PROBE_GROUPS;
         let curves_len =
             crate::protocols::tls_vector::u16_byte_len(curves.len(), "supported groups")?;
         buf.put_u16(curves_len + 2);
@@ -190,21 +300,14 @@ impl IntoleranceTester {
 
     pub(super) fn add_signature_algorithms_extension(&self, buf: &mut BytesMut) -> Result<()> {
         buf.put_u16(EXTENSION_SIGNATURE_ALGORITHMS);
-        let algorithms = vec![
-            (0x04, 0x01),
-            (0x05, 0x01),
-            (0x06, 0x01),
-            (0x04, 0x03),
-            (0x05, 0x03),
-        ];
+        let algorithms = PROBE_SIGNATURE_SCHEMES;
 
         let algorithms_len =
             crate::protocols::tls_vector::u16_byte_len(algorithms.len(), "signature algorithms")?;
         buf.put_u16(algorithms_len + 2);
         buf.put_u16(algorithms_len);
-        for (hash, sig) in algorithms {
-            buf.put_u8(hash);
-            buf.put_u8(sig);
+        for scheme in algorithms {
+            buf.put_u16(scheme);
         }
         Ok(())
     }

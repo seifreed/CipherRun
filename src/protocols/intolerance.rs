@@ -82,6 +82,7 @@ impl IntoleranceTester {
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
+    use super::client_hello::HelloProfile;
     use super::*;
     use crate::constants::{
         CONTENT_TYPE_HANDSHAKE, EXTENSION_EC_POINT_FORMATS, EXTENSION_SERVER_NAME,
@@ -199,7 +200,7 @@ mod tests {
     async fn test_build_minimal_client_hello() {
         let tester = example_tester();
         let hello = tester
-            .build_minimal_client_hello()
+            .build_minimal_client_hello(HelloProfile::Tls12)
             .expect("test assertion should succeed");
 
         assert_eq!(hello[0], 0x16);
@@ -226,14 +227,14 @@ mod tests {
     async fn test_build_extended_client_hello() {
         let tester = example_tester();
         let hello = tester
-            .build_extended_client_hello()
+            .build_extended_client_hello(HelloProfile::Tls12)
             .expect("test assertion should succeed");
 
         assert_eq!(hello[0], 0x16);
         assert_eq!(hello[5], 0x01);
 
         let minimal = tester
-            .build_minimal_client_hello()
+            .build_minimal_client_hello(HelloProfile::Tls12)
             .expect("test assertion should succeed");
         assert!(hello.len() > minimal.len());
     }
@@ -242,7 +243,7 @@ mod tests {
     async fn test_build_long_client_hello() {
         let tester = example_tester();
         let hello = tester
-            .build_long_client_hello()
+            .build_long_client_hello(HelloProfile::Tls12)
             .expect("test assertion should succeed");
 
         assert!(hello.len() > 256);
@@ -252,7 +253,7 @@ mod tests {
     async fn test_build_versioned_client_hello() {
         let tester = example_tester();
         let hello = tester
-            .build_versioned_client_hello(VERSION_TLS_1_0)
+            .build_versioned_client_hello(VERSION_TLS_1_0, HelloProfile::Tls12)
             .expect("test assertion should succeed");
 
         assert_eq!(hello[1], (VERSION_TLS_1_0 >> 8) as u8);
@@ -264,7 +265,7 @@ mod tests {
     async fn test_build_invalid_sni_client_hello() {
         let tester = example_tester();
         let hello = tester
-            .build_invalid_sni_client_hello()
+            .build_invalid_sni_client_hello(HelloProfile::Tls12)
             .expect("test assertion should succeed");
 
         assert_eq!(hello[0], CONTENT_TYPE_HANDSHAKE);
@@ -276,7 +277,7 @@ mod tests {
     fn test_minimal_client_hello_has_no_extensions() {
         let tester = example_tester();
         let hello = tester
-            .build_minimal_client_hello()
+            .build_minimal_client_hello(HelloProfile::Tls12)
             .expect("test assertion should succeed");
         let extensions = parse_client_hello_extensions(&hello);
         assert!(extensions.is_empty());
@@ -286,7 +287,7 @@ mod tests {
     fn test_extended_client_hello_includes_expected_extensions() {
         let tester = example_tester();
         let hello = tester
-            .build_extended_client_hello()
+            .build_extended_client_hello(HelloProfile::Tls12)
             .expect("test assertion should succeed");
         let types: Vec<u16> = parse_client_hello_extensions(&hello)
             .into_iter()
@@ -303,7 +304,7 @@ mod tests {
     fn test_long_client_hello_includes_padding_extension() {
         let tester = example_tester();
         let hello = tester
-            .build_long_client_hello()
+            .build_long_client_hello(HelloProfile::Tls12)
             .expect("test assertion should succeed");
         let types: Vec<u16> = parse_client_hello_extensions(&hello)
             .into_iter()
@@ -317,7 +318,7 @@ mod tests {
     fn test_client_hello_sni_and_large_padding_paths() {
         let tester = ip_literal_tester();
         let extended = tester
-            .build_extended_client_hello()
+            .build_extended_client_hello(HelloProfile::Tls12)
             .expect("ClientHello should build");
         assert!(
             parse_client_hello_extensions(&extended)
@@ -325,7 +326,7 @@ mod tests {
                 .all(|(extension, _)| *extension != EXTENSION_SERVER_NAME)
         );
         let long_without_sni = tester
-            .build_long_client_hello()
+            .build_long_client_hello(HelloProfile::Tls12)
             .expect("IP target ClientHello should build");
         assert!(
             parse_client_hello_extensions(&long_without_sni)
@@ -335,7 +336,7 @@ mod tests {
 
         let long = example_tester()
             .with_sni(Some("a".repeat(300)))
-            .build_long_client_hello()
+            .build_long_client_hello(HelloProfile::Tls12)
             .expect("long ClientHello should build");
         let padding = parse_client_hello_extensions(&long)
             .into_iter()
@@ -358,7 +359,7 @@ mod tests {
     #[test]
     fn test_extension_parser_stops_at_truncated_extension_data() {
         let mut hello = example_tester()
-            .build_extended_client_hello()
+            .build_extended_client_hello(HelloProfile::Tls12)
             .expect("ClientHello should build");
         let mut offset = 5 + 1 + 3 + 2 + 32;
         offset += 1 + hello[offset] as usize;
@@ -377,7 +378,7 @@ mod tests {
     fn test_invalid_sni_client_hello_contains_invalid_hostname() {
         let tester = example_tester();
         let hello = tester
-            .build_invalid_sni_client_hello()
+            .build_invalid_sni_client_hello(HelloProfile::Tls12)
             .expect("test assertion should succeed");
         let extensions = parse_client_hello_extensions(&hello);
         let sni = extensions

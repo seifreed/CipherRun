@@ -1106,6 +1106,21 @@ Authentication are scanned too. A server that answers with an RDP negotiation
 failure, or that only offers Standard RDP Security, reports its TLS results as
 inconclusive with the server's failure code.
 
+### TLS intolerance probes
+
+The intolerance probes (extension, record-version, long-ClientHello and
+unknown-SNI alert) compare a baseline ClientHello with a variant on separate
+connections. A check is only concluded when the server answers the baseline
+with a ServerHello: refusing the variant (alert, close or no answer) is
+reported as intolerance, accepting it as tolerance, and a refused baseline
+leaves the check inconclusive. The probes start with TLS 1.2 ClientHellos; when
+the server refuses that baseline (a TLS 1.3-only server answers
+`protocol_version`), the same comparison is repeated with TLS 1.3 ClientHellos
+(`supported_versions`, an X25519 `key_share` and the TLS 1.3 suites), so
+TLS 1.3-only servers get real answers instead of a clean result built on two
+refusals. The common-DH-prime check reports no issue for a server that refuses
+TLS 1.2, as it has no DHE suite.
+
 ### JSON Contract
 
 JSON output is versioned independently from the CLI. The canonical schema, compatibility policy, changelog, and fixtures are published in [`schemas/`](schemas/README.md).

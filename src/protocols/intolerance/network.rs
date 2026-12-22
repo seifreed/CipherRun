@@ -596,7 +596,9 @@ mod tests {
         let tester = IntoleranceTester::new(target).with_sni(Some("example.test".to_string()));
 
         let client_hello = tester
-            .build_invalid_sni_client_hello()
+            .build_invalid_sni_client_hello(
+                crate::protocols::intolerance::client_hello::HelloProfile::Tls12,
+            )
             .expect("hello should build");
         let err = tester
             .send_and_read_alert(&client_hello)
@@ -626,7 +628,9 @@ mod tests {
         let tester = IntoleranceTester::new(target).with_sni(Some("example.test".to_string()));
 
         let client_hello = tester
-            .build_invalid_sni_client_hello()
+            .build_invalid_sni_client_hello(
+                crate::protocols::intolerance::client_hello::HelloProfile::Tls12,
+            )
             .expect("hello should build");
         let err = tester
             .send_and_read_alert(&client_hello)
@@ -659,7 +663,9 @@ mod tests {
         let tester = IntoleranceTester::new(target).with_sni(Some("example.test".to_string()));
 
         let client_hello = tester
-            .build_invalid_sni_client_hello()
+            .build_invalid_sni_client_hello(
+                crate::protocols::intolerance::client_hello::HelloProfile::Tls12,
+            )
             .expect("hello should build");
         let err = tester
             .send_and_read_alert(&client_hello)
@@ -699,7 +705,9 @@ mod tests {
         let tester = IntoleranceTester::new(target).with_sni(Some("example.test".to_string()));
 
         let client_hello = tester
-            .build_invalid_sni_client_hello()
+            .build_invalid_sni_client_hello(
+                crate::protocols::intolerance::client_hello::HelloProfile::Tls12,
+            )
             .expect("hello should build");
         let alert = tester
             .send_and_read_alert(&client_hello)
