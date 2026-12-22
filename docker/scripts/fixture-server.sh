@@ -195,13 +195,18 @@ with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
     while True:
         connection, _ = server.accept()
         with connection:
-            connection.settimeout(3)
+            connection.settimeout(5)
             try:
                 connection.recv(16384)
                 connection.sendall(server_hello())
                 connection.recv(16384)
-                response = b"\x14\x03\x01\x00\x01\x01" if vulnerable else b"\x15\x03\x01\x00\x02\x02\x28"
-                connection.sendall(response)
+                if vulnerable:
+                    # OpenSSL < 1.0.1h accepts the premature CCS silently and
+                    # fails to decrypt the next record: bad_record_mac.
+                    connection.recv(16384)
+                    connection.sendall(b"\x15\x03\x01\x00\x02\x02\x14")
+                else:
+                    connection.sendall(b"\x15\x03\x01\x00\x02\x02\x0a")
             except (OSError, TimeoutError):
                 pass
 PY

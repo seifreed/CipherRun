@@ -120,8 +120,8 @@
     },
     {
       "name": "ccs-tls",
-      "positive": "Synthetic ServerHello accepts the premature ChangeCipherSpec record",
-      "negative": "Synthetic ServerHello responds to the premature record with an alert",
+      "positive": "Synthetic responder accepts the premature ChangeCipherSpec silently and answers the follow-up CCS with bad_record_mac",
+      "negative": "Synthetic responder answers the premature CCS with unexpected_message",
       "expected": "CR-TLS-CCS-INJECTION-001=confirmed_vulnerable",
       "false_positive_notes": "The fixture validates early CCS response classification only; it is not a vulnerable OpenSSL implementation.",
       "false_negative_notes": "The responder does not model key scheduling or a complete TLS handshake.",
@@ -129,8 +129,8 @@
     },
     {
       "name": "ccs-patched-tls",
-      "positive": "Synthetic ServerHello rejects the premature ChangeCipherSpec record",
-      "negative": "Synthetic ServerHello accepts the premature record",
+      "positive": "Synthetic responder answers the premature ChangeCipherSpec with unexpected_message",
+      "negative": "Synthetic responder accepts the premature CCS and fails to decrypt the next record",
       "expected": "CR-TLS-CCS-INJECTION-001=not_vulnerable",
       "false_positive_notes": "A clean early-CCS response does not cover unrelated TLS state-machine flaws.",
       "false_negative_notes": "Only the premature CCS response path is exercised.",

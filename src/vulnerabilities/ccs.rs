@@ -7,7 +7,7 @@
 use crate::Result;
 use crate::constants::{
     BUFFER_SIZE_MAX_WITH_OVERHEAD, CONTENT_TYPE_ALERT, CONTENT_TYPE_CHANGE_CIPHER_SPEC,
-    CONTENT_TYPE_HANDSHAKE, TLS_HANDSHAKE_TIMEOUT, VERSION_TLS_1_0,
+    CONTENT_TYPE_HANDSHAKE, TLS_HANDSHAKE_TIMEOUT,
 };
 use crate::utils::network::Target;
 use std::time::Duration;
@@ -112,12 +112,12 @@ impl CcsInjectionTester {
         {
             Ok(mut stream) => {
                 // Send TLS ClientHello
-                let client_hello = client_hello::minimal_tls10_rsa(self.sni().as_deref())?;
+                let client_hello = client_hello::broad_tls12(self.sni().as_deref())?;
                 stream.write_all(&client_hello).await?;
 
                 // Read ServerHello
                 let mut buffer = vec![0u8; BUFFER_SIZE_MAX_WITH_OVERHEAD];
-                let _n = match timeout(
+                let n = match timeout(
                     Duration::from_secs(3),
                     read_io::read_complete_tls_record(&mut stream, &mut buffer),
                 )
@@ -136,19 +136,33 @@ impl CcsInjectionTester {
                     }
                 };
 
-                // Send premature ChangeCipherSpec (before key exchange)
-                // Use the same TLS version as the ClientHello (TLS 1.0)
-                // CCS Injection affects TLS 1.0 and earlier where the CCS
-                // is processed before the handshake is complete
+                // Without a ServerHello no handshake is in progress, so the
+                // premature CCS proves nothing either way.
+                let Some(server_hello) = buffer.get(..n).filter(|record| {
+                    record.first() == Some(&CONTENT_TYPE_HANDSHAKE) && record.get(5) == Some(&0x02)
+                }) else {
+                    #[rustfmt::skip]
+                    tracing::debug!(event_name = "vulnerability.ccs.server_hello.unexpected", record_type = buffer.first().copied(), "CCS probe got no ServerHello");
+                    return Ok(TestStatus::HandshakeFailed);
+                };
+
+                // Send a premature ChangeCipherSpec (before key exchange) in a
+                // record of the negotiated version: the ServerHello's.
                 let ccs = vec![
                     CONTENT_TYPE_CHANGE_CIPHER_SPEC, // 0x14
-                    (VERSION_TLS_1_0 >> 8) as u8,    // 0x03 - TLS version major
-                    (VERSION_TLS_1_0 & 0xff) as u8,  // 0x01 - TLS version minor (TLS 1.0)
+                    server_hello[1],
+                    server_hello[2],
                     0x00,
                     0x01, // Length: 1 byte
                     0x01, // CCS message
                 ];
                 stream.write_all(&ccs).await?;
+                // A patched server answers the premature CCS with an
+                // unexpected_message alert at once. A vulnerable one accepts it
+                // silently and switches to keys derived from an empty master
+                // secret; a second CCS then fails decryption (bad_record_mac),
+                // which is the definitive signal (same method as testssl.sh).
+                let mut second_ccs_sent = false;
 
                 // Read responses after sending premature CCS.
                 // The server may still be sending handshake messages
@@ -206,20 +220,25 @@ impl CcsInjectionTester {
 
                                 if record_type == CONTENT_TYPE_ALERT {
                                     result = Some(
-                                        if accumulated.get(offset..).is_some_and(|record| {
+                                        match accumulated.get(offset..).filter(|record| {
                                             record_analysis::alert_is_complete(
                                                 record,
                                                 5 + record_len,
                                             )
                                         }) {
-                                            TestStatus::NotVulnerable
-                                        } else {
-                                            TestStatus::Inconclusive
+                                            Some(alert) => record_analysis::classify_alert(
+                                                alert[6],
+                                                second_ccs_sent,
+                                            ),
+                                            None => TestStatus::Inconclusive,
                                         },
                                     );
                                     break;
                                 } else if record_type == CONTENT_TYPE_CHANGE_CIPHER_SPEC {
-                                    result = Some(TestStatus::Vulnerable);
+                                    // A server CCS (session resumption, TLS 1.3
+                                    // compatibility mode) does not show that ours
+                                    // was accepted.
+                                    result = Some(TestStatus::Inconclusive);
                                     break;
                                 } else if record_type == CONTENT_TYPE_HANDSHAKE {
                                     // ServerHello(0x02), Certificate(0x0B),
@@ -265,6 +284,13 @@ impl CcsInjectionTester {
                         Ok(Ok(_)) => {
                             // Zero bytes — connection closed, not vulnerable
                             break Ok(TestStatus::NotVulnerable);
+                        }
+                        Err(_) if !second_ccs_sent => {
+                            // Silence after the premature CCS: send the second
+                            // CCS that a server which accepted the first one
+                            // cannot decrypt.
+                            stream.write_all(&ccs).await?;
+                            second_ccs_sent = true;
                         }
                         Ok(Err(_)) | Err(_) => {
                             // Timeout or error — inconclusive
@@ -408,13 +434,17 @@ mod tests {
 
     #[test]
     fn test_client_hello_build() {
-        let hello = client_hello::minimal_tls10_rsa(None).expect("ClientHello should build");
+        let hello =
+            client_hello::broad_tls12(Some("example.com")).expect("ClientHello should build");
 
         assert!(hello.len() > 40);
         assert_eq!(hello.first(), Some(&CONTENT_TYPE_HANDSHAKE)); // Handshake (0x16)
-        assert_eq!(hello.get(1), Some(&0x03));
-        assert_eq!(hello.get(2), Some(&0x01));
         assert_eq!(hello.get(5), Some(&HANDSHAKE_TYPE_CLIENT_HELLO)); // ClientHello (0x01)
+        // client_version TLS 1.2, so TLS 1.2-only servers answer with a ServerHello.
+        assert_eq!(hello.get(9..11), Some(&[0x03, 0x03][..]));
+        // ECDHE-RSA AES-GCM: ECDHE/AEAD-only servers must not refuse the probe.
+        let ciphers = crate::vulnerabilities::test_support::offered_cipher_suites(&hello);
+        assert!(ciphers.contains(&0xc02f));
     }
 
     #[test]
@@ -646,7 +676,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_ccs_injection_classifies_accepted_premature_ccs_as_vulnerable() {
+    async fn test_ccs_injection_server_ccs_is_not_proof_of_acceptance() {
+        // Servers send their own CCS when resuming a session or in TLS 1.3
+        // compatibility mode; it says nothing about the injected one.
         let (addr, server) = ccs_response_server(&[0x14, 0x03, 0x03, 0x00, 0x01, 0x01]).await;
         let result = CcsInjectionTester::new(localhost_target(addr.port()))
             .test()
@@ -654,8 +686,97 @@ mod tests {
             .unwrap();
         server.await.unwrap();
 
-        assert!(matches!(result.status, TestStatus::Vulnerable));
+        assert_eq!(result.status, TestStatus::Inconclusive);
+        assert!(!result.vulnerable);
+    }
+
+    /// Server that accepts the premature CCS silently (OpenSSL < 1.0.1h) and
+    /// answers the next CCS, which it cannot decrypt, with `second_answer`.
+    async fn ccs_second_answer_server(
+        second_answer: &'static [u8],
+    ) -> (std::net::SocketAddr, tokio::task::JoinHandle<Vec<u8>>) {
+        let listener = TokioTcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buffer = vec![0; BUFFER_SIZE_MAX_WITH_OVERHEAD];
+            read_io::read_complete_tls_record(&mut socket, &mut buffer)
+                .await
+                .expect("ClientHello should be read");
+            socket
+                .write_all(&[0x16, 0x03, 0x01, 0x00, 0x04, 0x02, 0x00, 0x00, 0x00])
+                .await
+                .expect("ServerHello should be sent");
+            let first = read_io::read_complete_tls_record(&mut socket, &mut buffer)
+                .await
+                .expect("premature CCS should be read");
+            let first_ccs = buffer[..first].to_vec();
+            read_io::read_complete_tls_record(&mut socket, &mut buffer)
+                .await
+                .expect("second CCS should be read");
+            socket
+                .write_all(second_answer)
+                .await
+                .expect("answer to the second CCS should be sent");
+            first_ccs
+        });
+        (addr, server)
+    }
+
+    #[tokio::test]
+    async fn test_ccs_injection_detects_silently_accepted_ccs_by_bad_record_mac() {
+        let (addr, server) =
+            ccs_second_answer_server(&[0x15, 0x03, 0x01, 0x00, 0x02, 0x02, 0x14]).await;
+        let result = CcsInjectionTester::new(localhost_target(addr.port()))
+            .test()
+            .await
+            .unwrap();
+        let first_ccs = server.await.unwrap();
+
+        assert_eq!(result.status, TestStatus::Vulnerable);
         assert!(result.vulnerable);
+        // The CCS record carries the version the ServerHello negotiated.
+        assert_eq!(first_ccs, [0x14, 0x03, 0x01, 0x00, 0x01, 0x01]);
+    }
+
+    #[tokio::test]
+    async fn test_ccs_injection_unexpected_message_to_second_ccs_is_not_vulnerable() {
+        let (addr, server) =
+            ccs_second_answer_server(&[0x15, 0x03, 0x01, 0x00, 0x02, 0x02, 0x0a]).await;
+        let result = CcsInjectionTester::new(localhost_target(addr.port()))
+            .test()
+            .await
+            .unwrap();
+        server.await.unwrap();
+
+        assert_eq!(result.status, TestStatus::NotVulnerable);
+    }
+
+    #[tokio::test]
+    async fn test_ccs_injection_without_server_hello_is_handshake_failure() {
+        // e.g. a protocol_version alert: no handshake ran, so the CCS answer
+        // proves nothing (it used to be reported as not vulnerable).
+        let listener = TokioTcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buffer = vec![0; BUFFER_SIZE_MAX_WITH_OVERHEAD];
+            read_io::read_complete_tls_record(&mut socket, &mut buffer)
+                .await
+                .expect("ClientHello should be read");
+            socket
+                .write_all(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x46])
+                .await
+                .expect("alert should be sent");
+        });
+        let result = CcsInjectionTester::new(localhost_target(addr.port()))
+            .test()
+            .await
+            .unwrap();
+        server.await.unwrap();
+
+        assert_eq!(result.status, TestStatus::HandshakeFailed);
+        assert!(!result.vulnerable);
     }
 
     #[tokio::test]
@@ -740,6 +861,10 @@ mod tests {
             let mut buf = [0u8; 4096];
             let _ = socket.read(&mut buf).await.unwrap();
 
+            socket
+                .write_all(&[0x16, 0x03, 0x03, 0x00, 0x04, 0x02, 0x00, 0x00, 0x00])
+                .await
+                .unwrap();
             let record = [0x16, 0x03, 0x03, 0x00, 0x04, 0x0e, 0x00, 0x00, 0x00];
             for _ in 0..16 {
                 socket.write_all(&record).await.unwrap();
