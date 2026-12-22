@@ -4,14 +4,19 @@ impl<'a> ScannerFormatter<'a> {
     pub fn display_alpn_results(&self, alpn_report: &AlpnReport) {
         self.print_section("ALPN Protocol Negotiation:", 50);
 
-        if alpn_report.alpn_enabled {
-            println!("  {} ALPN is enabled", "Y".green().bold());
-            self.display_alpn_protocols(alpn_report);
-        } else {
-            println!(
+        match alpn_support(alpn_report) {
+            Some(true) => {
+                println!("  {} ALPN is enabled", "Y".green().bold());
+                self.display_alpn_protocols(alpn_report);
+            }
+            Some(false) => println!(
                 "  {} ALPN is not enabled or no protocols supported",
                 "X".red()
-            );
+            ),
+            None => println!(
+                "  {} ALPN support inconclusive (no ALPN probe completed)",
+                "?".yellow().bold()
+            ),
         }
 
         self.display_alpn_recommendations(alpn_report);
@@ -48,10 +53,22 @@ impl<'a> ScannerFormatter<'a> {
     }
 }
 
+/// Whether ALPN is supported: `None` when no protocol was negotiated and no
+/// ALPN probe completed, which is not the same as a server without ALPN.
+fn alpn_support(report: &AlpnReport) -> Option<bool> {
+    if report.alpn_enabled {
+        Some(true)
+    } else if report.alpn_result.inconclusive {
+        None
+    } else {
+        Some(false)
+    }
+}
+
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
-    use super::ScannerFormatter;
+    use super::{ScannerFormatter, alpn_support};
     use crate::cli::Args;
     use crate::protocols::alpn::{AlpnReport, AlpnResult};
 
@@ -103,5 +120,33 @@ mod tests {
             true,
             vec!["Enable HTTP/2 and HTTP/3"],
         ));
+    }
+
+    #[test]
+    fn inconclusive_alpn_probe_is_not_reported_as_alpn_disabled() {
+        colored::control::set_override(false);
+        let mut inconclusive = report(false, Vec::new(), None, false, false, Vec::new());
+        inconclusive.alpn_result.inconclusive = true;
+        inconclusive.inconclusive = true;
+
+        assert_eq!(alpn_support(&inconclusive), None);
+        assert_eq!(
+            alpn_support(&report(false, Vec::new(), None, false, false, Vec::new())),
+            Some(false)
+        );
+        assert_eq!(
+            alpn_support(&report(
+                true,
+                vec!["h2"],
+                Some("h2"),
+                true,
+                false,
+                Vec::new()
+            )),
+            Some(true)
+        );
+
+        let args = Args::default();
+        ScannerFormatter::new(&args).display_alpn_results(&inconclusive);
     }
 }

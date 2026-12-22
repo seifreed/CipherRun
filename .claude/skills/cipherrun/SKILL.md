@@ -288,7 +288,10 @@ option took effect.
 - **Inconclusive is a real answer.** Remote timing oracles (Lucky13, POODLE
   variants, ROBOT timing) stay Inconclusive on purpose, and inconclusive findings
   never lower the grade. In TLS 1.3, heartbeat is Inconclusive (it travels
-  encrypted) and secure renegotiation is not applicable. Insecure renegotiation
+  encrypted) and secure renegotiation is not applicable. When no ALPN,
+  signature-algorithm or client-CA probe completes, the terminal says
+  "inconclusive" (`inconclusive: true` in JSON), not "ALPN not enabled",
+  "not supported" or "does not require client authentication". Insecure renegotiation
   is Vulnerable only when the server completes a legacy renegotiation;
   "RFC 5746 not supported" plus refused/ignored is not vulnerable. Client-initiated
   renegotiation (CVE-2011-1473) is its own finding (`CR-TLS-CLIENT-RENEGOTIATION-001`,

@@ -6,6 +6,14 @@ impl<'a> ScannerFormatter<'a> {
     pub fn display_signature_results(&self, results: &SignatureEnumerationResult) {
         self.print_section("Signature Algorithms:", 50);
 
+        // No probe completed: every algorithm is "not supported" only because
+        // nothing was learned, so say so instead of listing them as refused.
+        if results.inconclusive {
+            println!("  Status:    {}", "Inconclusive".yellow().bold());
+            println!("  Details:   no signature-algorithm probe completed");
+            return;
+        }
+
         let supported: Vec<_> = results.algorithms.iter().filter(|a| a.supported).collect();
         let total = results.algorithms.len();
 
@@ -114,6 +122,14 @@ mod tests {
                 },
             ],
             inconclusive: false,
+        });
+        formatter.display_signature_results(&SignatureEnumerationResult {
+            algorithms: vec![SignatureAlgorithm {
+                name: "rsa_pkcs1_sha256".to_string(),
+                iana_value: 0x0401,
+                supported: false,
+            }],
+            inconclusive: true,
         });
 
         formatter.display_group_results(&GroupEnumerationResult {
