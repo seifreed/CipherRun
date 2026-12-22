@@ -120,7 +120,9 @@ fn dane_status(status: DaneStatus) -> String {
         | DaneStatus::Indeterminate
         | DaneStatus::MxInsecure
         | DaneStatus::MxIndeterminate
-        | DaneStatus::AnchorNotPresented => status.label().yellow().to_string(),
+        | DaneStatus::AnchorNotPresented
+        | DaneStatus::AddressInsecure
+        | DaneStatus::AddressIndeterminate => status.label().yellow().to_string(),
         _ => status.label().red().to_string(),
     }
 }

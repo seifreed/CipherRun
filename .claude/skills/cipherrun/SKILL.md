@@ -169,7 +169,9 @@ no_match/chain_not_verified/name_mismatch/anchor_not_presented); status
 `anchor_not_presented` = digest of an unsent anchor, UNVERIFIED not a
 mismatch; PKIX 0/1, unknown params or wrong digest length (SHA-256 != 32 B,
 SHA-512 != 64 B) = unusable/ignored (all unusable => `no_usable_records`). `mx_dnssec`:
-MX RRset not secure => `mx_insecure`/`mx_bogus`/`mx_indeterminate` (DANE n/a).
+MX RRset not secure => `mx_insecure`/`mx_bogus`/`mx_indeterminate` (DANE n/a);
+MX host A/AAAA not secure => `address_insecure` (DANE n/a, TLSA unchecked, not a
+mismatch)/`address_bogus`/`address_indeterminate`.
 CSV/HTML/XML MX exports include MTA-STS/TLS-RPT/DANE tables.
 Matching needs the cert phase (default scan or `--show-certificates`; `-p`
 alone = `certificate_unavailable`). System resolver stripping DNSSEC =

@@ -45,6 +45,14 @@ pub enum DaneStatus {
     /// server did not send and only carries its digest, so the chain
     /// cannot be checked against it (RFC 7671 §5.2.2).
     AnchorNotPresented,
+    /// The MX host's address records are not DNSSEC-signed: DANE does not
+    /// apply and the TLSA records are informational (RFC 7672 §2.2.2).
+    AddressInsecure,
+    /// The MX host's address records failed DNSSEC validation.
+    AddressBogus,
+    /// The DNSSEC status of the MX host's address records could not be
+    /// determined from here, so whether DANE applies is unknown.
+    AddressIndeterminate,
 }
 
 impl DaneStatus {
@@ -65,6 +73,11 @@ impl DaneStatus {
             Self::AnchorNotPresented => {
                 "unverified (DANE-TA anchor not sent by the server, TLSA holds only its digest)"
             }
+            Self::AddressInsecure => {
+                "DANE not applicable: MX address records are not DNSSEC-signed"
+            }
+            Self::AddressBogus => "DNSSEC BOGUS (MX address records failed validation)",
+            Self::AddressIndeterminate => "indeterminate (MX address DNSSEC status unknown)",
         }
     }
 
@@ -83,6 +96,9 @@ impl DaneStatus {
             Self::MxBogus => "mx_bogus",
             Self::MxIndeterminate => "mx_indeterminate",
             Self::AnchorNotPresented => "anchor_not_presented",
+            Self::AddressInsecure => "address_insecure",
+            Self::AddressBogus => "address_bogus",
+            Self::AddressIndeterminate => "address_indeterminate",
         }
     }
 }
@@ -344,8 +360,12 @@ pub async fn assess_mx(
         Ok(answer) if answer.records.is_empty() => {}
         Ok(answer) => {
             report.tlsa_dnssec = Some(answer.dnssec.label().to_string());
-            report.address_dnssec = Some(dns.address_dnssec(mx_host).await.label().to_string());
-            let secure = answer.dnssec == DnssecValidation::Secure;
+            let address = dns.address_dnssec(mx_host).await;
+            report.address_dnssec = Some(address.label().to_string());
+            // RFC 7672 §2.2.2: TLSA is only used when the address records
+            // are secure too; otherwise the records are informational.
+            let secure =
+                answer.dnssec == DnssecValidation::Secure && address == DnssecValidation::Secure;
             let chain = chain.filter(|chain| !chain.is_empty());
             report.records = answer
                 .records
@@ -356,7 +376,8 @@ pub async fn assess_mx(
             report
                 .records
                 .sort_by_key(|r| (r.usage, r.selector, r.matching_type, r.data.clone()));
-            report.status = status_for(answer.dnssec, &report.records, chain.is_some());
+            let status = status_for(answer.dnssec, &report.records, chain.is_some());
+            report.status = apply_address_dnssec(status, address);
         }
     }
     let status = report.status.code();
@@ -365,18 +386,48 @@ pub async fn assess_mx(
     report
 }
 
-/// Apply the DNSSEC status of the domain's MX RRset (RFC 7672 §2.2.1):
-/// DANE only applies when the MX lookup is secure, so a verdict that
-/// assumed it applied is downgraded. TLSA-level failures are kept.
-pub fn apply_mx_dnssec(report: &mut DaneMxReport, mx: DnssecValidation) {
-    let applies = matches!(
-        report.status,
+/// A verdict that assumed DANE applies to the MX host (the TLSA RRset is
+/// secure).
+fn assumes_dane_applies(status: DaneStatus) -> bool {
+    matches!(
+        status,
         DaneStatus::Valid
             | DaneStatus::Mismatch
             | DaneStatus::NoUsableRecords
             | DaneStatus::CertificateUnavailable
             | DaneStatus::AnchorNotPresented
-    );
+    )
+}
+
+/// Apply the DNSSEC status of the MX host's address records (RFC 7672
+/// §2.2.2): an SMTP client only uses TLSA when they are secure, so a
+/// verdict that assumed DANE applied is replaced. A resolver that does not
+/// pass DNSSEC yields `Indeterminate`, never `Insecure`.
+fn apply_address_dnssec(status: DaneStatus, address: DnssecValidation) -> DaneStatus {
+    match address {
+        _ if !assumes_dane_applies(status) => status,
+        DnssecValidation::Secure => status,
+        DnssecValidation::Insecure => DaneStatus::AddressInsecure,
+        DnssecValidation::Bogus => DaneStatus::AddressBogus,
+        DnssecValidation::Indeterminate | DnssecValidation::NotPerformed => {
+            DaneStatus::AddressIndeterminate
+        }
+    }
+}
+
+/// Apply the DNSSEC status of the domain's MX RRset (RFC 7672 §2.2.1):
+/// DANE only applies when the MX lookup is secure, so a verdict that
+/// assumed it applied is downgraded. The MX lookup comes before the address
+/// lookup, so it also overrides address-level verdicts. TLSA-level failures
+/// are kept.
+pub fn apply_mx_dnssec(report: &mut DaneMxReport, mx: DnssecValidation) {
+    let applies = assumes_dane_applies(report.status)
+        || matches!(
+            report.status,
+            DaneStatus::AddressInsecure
+                | DaneStatus::AddressBogus
+                | DaneStatus::AddressIndeterminate
+        );
     report.status = match mx {
         _ if !applies => report.status,
         DnssecValidation::Secure => report.status,
@@ -757,7 +808,59 @@ mod tests {
         assert_eq!(gated(Insecure, &tlsa_bogus), DaneStatus::Bogus);
         let none = assess_with(vec![], Secure, None).await;
         assert_eq!(gated(Insecure, &none), DaneStatus::NotPublished);
-        assert_eq!(FakeTlsa(Err(String::new())).mx_dnssec("d").await, Secure);
+        assert_eq!(
+            FakeTlsa(Err(String::new()), Secure).mx_dnssec("d").await,
+            Secure
+        );
+    }
+
+    #[tokio::test]
+    async fn address_dnssec_gates_dane() {
+        let c = chain();
+        let full = vec![c.leaf.clone(), c.ca.clone()];
+        let good = record(3, 1, 1, sha256(&spki(&c.leaf)));
+        let bad = record(3, 1, 1, vec![0; 32]);
+        use DnssecValidation::*;
+        // RFC 7672 §2.2.2: unsigned address records mean DANE does not
+        // apply, so a non-matching TLSA set is not a mismatch and the
+        // records are listed unchecked.
+        let insecure = assess_with_address(vec![bad.clone()], Secure, Insecure, Some(&full)).await;
+        assert_eq!(insecure.status, DaneStatus::AddressInsecure);
+        assert_eq!(insecure.status.code(), "address_insecure");
+        assert_eq!(insecure.address_dnssec.as_deref(), Some(Insecure.label()));
+        assert_eq!(insecure.records[0].matched, None);
+        assert_eq!(insecure.records[0].failure, None);
+        let not_valid =
+            assess_with_address(vec![good.clone()], Secure, Insecure, Some(&full)).await;
+        assert_eq!(not_valid.status, DaneStatus::AddressInsecure);
+        let bogus = assess_with_address(vec![bad.clone()], Secure, Bogus, Some(&full)).await;
+        assert_eq!(bogus.status, DaneStatus::AddressBogus);
+        // No evidence either way is indeterminate, never insecure.
+        for unknown in [Indeterminate, NotPerformed] {
+            let report = assess_with_address(vec![bad.clone()], Secure, unknown, Some(&full)).await;
+            assert_eq!(report.status, DaneStatus::AddressIndeterminate);
+        }
+        // TLSA-level verdicts are kept.
+        let tlsa_insecure = assess_with_address(vec![bad.clone()], Insecure, Insecure, None).await;
+        assert_eq!(tlsa_insecure.status, DaneStatus::Insecure);
+        let tlsa_unknown = assess_with_address(vec![bad], Indeterminate, Indeterminate, None).await;
+        assert_eq!(tlsa_unknown.status, DaneStatus::Indeterminate);
+        // Secure addresses leave the verdict alone.
+        let valid = assess_with_address(vec![good], Secure, Secure, Some(&full)).await;
+        assert_eq!(valid.status, DaneStatus::Valid);
+        // The MX gate comes first and overrides the address gate.
+        for (address, report) in [(Insecure, &insecure), (Bogus, &bogus)] {
+            let mut gated = report.clone();
+            apply_mx_dnssec(&mut gated, Insecure);
+            assert_eq!(gated.status, DaneStatus::MxInsecure, "{address:?}");
+            let mut kept = report.clone();
+            apply_mx_dnssec(&mut kept, Secure);
+            assert_eq!(kept.status, report.status);
+        }
+        let mut unknown = insecure.clone();
+        unknown.status = DaneStatus::AddressIndeterminate;
+        apply_mx_dnssec(&mut unknown, Bogus);
+        assert_eq!(unknown.status, DaneStatus::MxBogus);
     }
 
     #[test]
@@ -781,6 +884,9 @@ mod tests {
             DaneStatus::MxBogus,
             DaneStatus::MxIndeterminate,
             DaneStatus::AnchorNotPresented,
+            DaneStatus::AddressInsecure,
+            DaneStatus::AddressBogus,
+            DaneStatus::AddressIndeterminate,
         ] {
             assert!(!status.label().is_empty());
             let json = serde_json::to_value(status).unwrap();
@@ -789,7 +895,7 @@ mod tests {
         assert_eq!(tlsa_name("mx.example.test."), "_25._tcp.mx.example.test");
     }
 
-    struct FakeTlsa(Result<TlsaAnswer, String>);
+    struct FakeTlsa(Result<TlsaAnswer, String>, DnssecValidation);
 
     #[async_trait]
     impl MailDnsSource for FakeTlsa {
@@ -800,7 +906,7 @@ mod tests {
             Ok(Vec::new())
         }
         async fn address_dnssec(&self, _name: &str) -> DnssecValidation {
-            DnssecValidation::Secure
+            self.1
         }
         async fn tlsa(&self, _name: &str) -> Result<TlsaAnswer, String> {
             self.0.clone()
@@ -815,7 +921,16 @@ mod tests {
         dnssec: DnssecValidation,
         chain: Option<&[Vec<u8>]>,
     ) -> DaneMxReport {
-        let dns = FakeTlsa(Ok(TlsaAnswer { records, dnssec }));
+        assess_with_address(records, dnssec, DnssecValidation::Secure, chain).await
+    }
+
+    async fn assess_with_address(
+        records: Vec<TlsaRecord>,
+        dnssec: DnssecValidation,
+        address: DnssecValidation,
+        chain: Option<&[Vec<u8>]>,
+    ) -> DaneMxReport {
+        let dns = FakeTlsa(Ok(TlsaAnswer { records, dnssec }), address);
         assess_mx(&dns, "example.test", "mx.example.test", chain).await
     }
 
@@ -891,7 +1006,7 @@ mod tests {
         assert!(none.tlsa_dnssec.is_none());
 
         let failed = assess_mx(
-            &FakeTlsa(Err("servfail".into())),
+            &FakeTlsa(Err("servfail".into()), DnssecValidation::Secure),
             "example.test",
             "mx.example.test",
             None,

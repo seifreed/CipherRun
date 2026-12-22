@@ -1053,7 +1053,12 @@ table and a per-MX DANE table, and `--xml` a `<mail_security>` section:
   names an anchor the server did not send, so the result is unverified, not a
   mismatch), or, when the TLSA verdict assumed DANE applied but the MX
   RRset is not secure, `mx_insecure` (DANE does not apply), `mx_bogus` or
-  `mx_indeterminate`. A resolver that strips DNSSEC (the root zone does not
+  `mx_indeterminate`. The MX host's address records must be DNSSEC-secure
+  too (RFC 7672 §2.2.2): otherwise the status is `address_insecure` (DANE
+  not applicable: the TLSA records are listed but not checked, so no
+  mismatch is reported), `address_bogus` or `address_indeterminate` (no
+  DNSSEC evidence either way). The MX gate comes first and overrides it.
+  A resolver that strips DNSSEC (the root zone does not
   validate either) gives `indeterminate`, not `insecure`; try
   `--resolvers 1.1.1.1`.
 

@@ -616,7 +616,7 @@ impl CipherRunSchema {
                         "properties": {
                             "hostname": { "type": "string" },
                             "tlsa_name": { "type": "string" },
-                            "status": { "type": "string", "enum": ["not_published", "valid", "mismatch", "no_usable_records", "insecure", "bogus", "indeterminate", "certificate_unavailable", "dns_error", "mx_insecure", "mx_bogus", "mx_indeterminate", "anchor_not_presented"] },
+                            "status": { "type": "string", "enum": ["not_published", "valid", "mismatch", "no_usable_records", "insecure", "bogus", "indeterminate", "certificate_unavailable", "dns_error", "mx_insecure", "mx_bogus", "mx_indeterminate", "anchor_not_presented", "address_insecure", "address_bogus", "address_indeterminate"] },
                             "tlsa_dnssec": dnssec,
                             "address_dnssec": dnssec,
                             "error_code": { "type": ["string", "null"] },
@@ -939,6 +939,9 @@ mod tests {
             assert!(dane_enum.contains(&serde_json::to_value(status).expect("status")));
         }
         let sts_enum = mail["properties"]["mta_sts"]["properties"]["status"]["enum"]
+            DaneStatus::AddressInsecure,
+            DaneStatus::AddressBogus,
+            DaneStatus::AddressIndeterminate,
             .as_array()
             .expect("enum");
         for status in [
