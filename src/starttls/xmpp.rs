@@ -44,34 +44,76 @@ impl XmppNegotiator {
         )
     }
 
+    /// Whether `response` holds a start tag whose local name is `tag`, with
+    /// or without a namespace prefix (`<starttls`, `<tls:starttls`).
     fn contains_xml_start_tag(response: &str, tag: &str) -> bool {
-        Self::contains_xml_tag(response, &format!("<{tag}"), true)
+        Self::xml_start_tags(response).any(|(_, qname)| Self::local_name(qname) == tag)
+    }
+
+    /// Start tags outside comments, as `(index of '<', qualified name)`.
+    /// A name cut off at the end of the buffer is still reported.
+    fn xml_start_tags(response: &str) -> impl Iterator<Item = (usize, &str)> {
+        response
+            .match_indices('<')
+            .filter_map(move |(tag_start, _)| {
+                let rest = &response[tag_start + 1..];
+                let name_len = rest
+                    .find(|c: char| c.is_ascii_whitespace() || c == '/' || c == '>')
+                    .unwrap_or(rest.len());
+                let qname = &rest[..name_len];
+                let is_element = qname
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_alphabetic() || c == '_');
+                (is_element && !Self::is_inside_xml_comment(response, tag_start))
+                    .then_some((tag_start, qname))
+            })
+    }
+
+    fn local_name(qname: &str) -> &str {
+        qname.rsplit_once(':').map_or(qname, |(_, local)| local)
+    }
+
+    /// Length of a start tag's remainder up to and including its closing
+    /// `>`, skipping `>` inside quoted attribute values. `None` while the tag
+    /// is still incomplete.
+    fn start_tag_remainder_len(rest: &str) -> Option<usize> {
+        let mut quote = None;
+        for (index, c) in rest.char_indices() {
+            match quote {
+                Some(open) if c == open => quote = None,
+                Some(_) => {}
+                None if c == '"' || c == '\'' => quote = Some(c),
+                None if c == '>' => return Some(index + 1),
+                None => {}
+            }
+        }
+        None
+    }
+
+    /// Whether `response` holds a complete `<stream:features>` element (any
+    /// prefix, or the default namespace): either self-closing, such as an
+    /// empty `<stream:features/>`, or closed by its matching end tag.
+    fn stream_features_complete(response: &str) -> bool {
+        let Some((tag_start, qname)) =
+            Self::xml_start_tags(response).find(|(_, qname)| Self::local_name(qname) == "features")
+        else {
+            return false;
+        };
+        let name_end = tag_start + 1 + qname.len();
+        let Some(remainder) = Self::start_tag_remainder_len(&response[name_end..]) else {
+            return false;
+        };
+        let after_start_tag = name_end + remainder;
+        response[..after_start_tag].ends_with("/>")
+            || Self::contains_xml_end_tag(&response[after_start_tag..], qname)
     }
 
     fn contains_xml_end_tag(response: &str, tag: &str) -> bool {
-        Self::contains_xml_tag(response, &format!("</{tag}>"), false)
-    }
-
-    fn contains_xml_tag(response: &str, needle: &str, require_start_tag_delimiter: bool) -> bool {
-        let mut search_from = 0;
-
-        while let Some(pos) = response[search_from..].find(needle) {
-            let tag_start = search_from + pos;
-            let after_tag = tag_start + needle.len();
-            let delimited = !require_start_tag_delimiter
-                || matches!(
-                    response.as_bytes().get(after_tag).copied(),
-                    None | Some(b' ' | b'\t' | b'\r' | b'\n' | b'/' | b'>')
-                );
-
-            if delimited && !Self::is_inside_xml_comment(response, tag_start) {
-                return true;
-            }
-
-            search_from = after_tag;
-        }
-
-        false
+        let needle = format!("</{tag}>");
+        response
+            .match_indices(&needle)
+            .any(|(tag_start, _)| !Self::is_inside_xml_comment(response, tag_start))
     }
 
     fn is_inside_xml_comment(response: &str, index: usize) -> bool {
@@ -96,8 +138,8 @@ impl XmppNegotiator {
         }
     }
 
-    /// Read until we find a specific XML tag
-    async fn read_until_tag<S>(stream: &mut S, tag: &str) -> Result<String>
+    /// Read until the server's stream features element is complete.
+    async fn read_stream_features<S>(stream: &mut S) -> Result<String>
     where
         S: AsyncRead + Unpin,
     {
@@ -124,11 +166,7 @@ impl XmppNegotiator {
                 continue;
             };
 
-            if let Some(tag_name) = tag.strip_prefix("</").and_then(|tag| tag.strip_suffix('>')) {
-                if Self::contains_xml_end_tag(response, tag_name) {
-                    return Ok(response.to_string());
-                }
-            } else if response.contains(tag) {
+            if Self::stream_features_complete(response) {
                 return Ok(response.to_string());
             }
         }
@@ -179,7 +217,7 @@ impl StarttlsNegotiator for XmppNegotiator {
         stream.flush().await?;
 
         // 2. Read server stream features
-        let response = Self::read_until_tag(stream, "</stream:features>").await?;
+        let response = Self::read_stream_features(stream).await?;
 
         // Check if STARTTLS is offered
         if !Self::contains_xml_start_tag(&response, "starttls") {
@@ -335,7 +373,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_read_until_tag_success() {
+    async fn test_read_stream_features_success() {
         let (mut client, mut server) = tokio::io::duplex(1024);
         let writer = tokio::spawn(async move {
             server
@@ -344,7 +382,7 @@ mod tests {
                 .unwrap();
         });
 
-        let result = XmppNegotiator::read_until_tag(&mut client, "</stream:features>")
+        let result = XmppNegotiator::read_stream_features(&mut client)
             .await
             .unwrap();
         assert!(result.contains("</stream:features>"));
@@ -353,32 +391,32 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_read_until_tag_accepts_a_start_tag_match() {
+    async fn test_read_stream_features_accepts_a_start_tag_match() {
         let (mut client, mut server) = tokio::io::duplex(64);
         let writer = tokio::spawn(async move {
-            server.write_all(b"<stream:features>").await.unwrap();
+            server.write_all(b"<stream:features/>").await.unwrap();
         });
 
-        let result = XmppNegotiator::read_until_tag(&mut client, "<stream:features")
+        let result = XmppNegotiator::read_stream_features(&mut client)
             .await
             .unwrap();
-        assert_eq!(result, "<stream:features>");
+        assert_eq!(result, "<stream:features/>");
         writer.await.unwrap();
     }
 
     #[tokio::test]
-    async fn test_read_until_tag_waits_for_a_split_start_tag_match() {
-        let mut reader = OneByteReader::new(b"<stream:features>");
+    async fn test_read_stream_features_waits_for_a_split_start_tag_match() {
+        let mut reader = OneByteReader::new(b"<stream:features/>");
 
-        let response = XmppNegotiator::read_until_tag(&mut reader, "<stream:features>")
+        let response = XmppNegotiator::read_stream_features(&mut reader)
             .await
             .expect("the reader should wait until the full start tag is present");
 
-        assert_eq!(response, "<stream:features>");
+        assert_eq!(response, "<stream:features/>");
     }
 
     #[tokio::test]
-    async fn test_read_until_tag_ignores_tag_inside_comment() {
+    async fn test_read_stream_features_ignores_tag_inside_comment() {
         let (mut client, mut server) = tokio::io::duplex(1024);
         let writer = tokio::spawn(async move {
             server
@@ -391,7 +429,7 @@ mod tests {
                 .unwrap();
         });
 
-        let result = XmppNegotiator::read_until_tag(&mut client, "</stream:features>")
+        let result = XmppNegotiator::read_stream_features(&mut client)
             .await
             .unwrap();
         assert!(result.contains("<starttls/>"));
@@ -400,24 +438,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_read_until_tag_connection_closed() {
+    async fn test_read_stream_features_connection_closed() {
         let (mut client, server) = tokio::io::duplex(16);
         drop(server);
 
-        let err = XmppNegotiator::read_until_tag(&mut client, "</stream:features>")
+        let err = XmppNegotiator::read_stream_features(&mut client)
             .await
             .unwrap_err();
         assert!(format!("{err}").contains("Connection closed"));
     }
 
     #[tokio::test]
-    async fn test_read_until_tag_rejects_invalid_utf8() {
+    async fn test_read_stream_features_rejects_invalid_utf8() {
         let (mut client, mut server) = tokio::io::duplex(64);
         let writer = tokio::spawn(async move {
             server.write_all(b"<stream:features>\xff").await.unwrap();
         });
 
-        let err = XmppNegotiator::read_until_tag(&mut client, "</stream:features>")
+        let err = XmppNegotiator::read_stream_features(&mut client)
             .await
             .unwrap_err();
 
@@ -428,7 +466,7 @@ mod tests {
     #[tokio::test]
     async fn test_read_errors_propagate_from_both_response_readers() {
         let mut tag_reader = FailingReader;
-        let tag_error = XmppNegotiator::read_until_tag(&mut tag_reader, "</features>")
+        let tag_error = XmppNegotiator::read_stream_features(&mut tag_reader)
             .await
             .expect_err("read errors should propagate while looking for an XML tag");
         assert!(tag_error.to_string().contains("fixture read failure"));
@@ -441,10 +479,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_read_until_tag_accepts_split_utf8_character() {
+    async fn test_read_stream_features_accepts_split_utf8_character() {
         let mut client = OneByteReader::new(b"<stream:features>\xc3\xa9</stream:features>");
 
-        let response = XmppNegotiator::read_until_tag(&mut client, "</stream:features>")
+        let response = XmppNegotiator::read_stream_features(&mut client)
             .await
             .expect("split UTF-8 should decode after the next read");
 
@@ -452,14 +490,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_read_until_tag_too_large() {
+    async fn test_read_stream_features_too_large() {
         let (mut client, mut server) = tokio::io::duplex(65536);
         let writer = tokio::spawn(async move {
             let payload = vec![b'a'; 70000];
             let _ = server.write_all(&payload).await;
         });
 
-        let err = XmppNegotiator::read_until_tag(&mut client, "</stream:features>")
+        let err = XmppNegotiator::read_stream_features(&mut client)
             .await
             .unwrap_err();
         assert!(format!("{err}").contains("Response too large"));
@@ -468,12 +506,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_read_until_tag_rejects_oversized_response_before_valid_tag() {
+    async fn test_read_stream_features_rejects_oversized_response_before_valid_tag() {
         let mut payload = vec![b'a'; MAX_XMPP_RESPONSE_LEN + 1];
         payload.extend_from_slice(b"</stream:features>");
         let mut client = std::io::Cursor::new(payload);
 
-        let err = XmppNegotiator::read_until_tag(&mut client, "</stream:features>")
+        let err = XmppNegotiator::read_stream_features(&mut client)
             .await
             .unwrap_err();
 
@@ -525,21 +563,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_read_until_tag_handles_single_byte_stream_delivery() {
+    async fn test_read_stream_features_handles_single_byte_stream_delivery() {
         // A one-byte duplex buffer forces one read per byte, so the reader
         // sees both an incomplete UTF-8 prefix and non-matching partial data.
         let (mut client, mut server) = tokio::io::duplex(1);
         let writer = tokio::spawn(async move {
             server
-                .write_all("\u{00e9}<stream:features>".as_bytes())
+                .write_all("\u{00e9}<stream:features/>".as_bytes())
                 .await
                 .expect("fixture write");
         });
 
-        let response = XmppNegotiator::read_until_tag(&mut client, "<stream:features>")
+        let response = XmppNegotiator::read_stream_features(&mut client)
             .await
             .expect("start tag should be found after byte-wise delivery");
-        assert_eq!(response, "\u{00e9}<stream:features>");
+        assert_eq!(response, "\u{00e9}<stream:features/>");
 
         writer.await.unwrap();
     }
@@ -598,5 +636,96 @@ mod tests {
         )
         .await;
         assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_stream_features_complete_variants() {
+        let complete = [
+            "<stream:features/>",
+            "<stream:features />",
+            "<stream:features></stream:features>",
+            "<?xml version='1.0'?><stream:stream xmlns:stream='http://etherx.jabber.org/streams'><stream:features/>",
+            "<features xmlns='http://etherx.jabber.org/streams'/>",
+            "<str:features><tls:starttls xmlns:tls='urn:ietf:params:xml:ns:xmpp-tls'/></str:features>",
+            "<stream:features a='x>y'/>",
+            "<stream:features a=\"/>\"></stream:features>",
+        ];
+        for response in complete {
+            assert!(
+                XmppNegotiator::stream_features_complete(response),
+                "{response} should be complete"
+            );
+        }
+        let incomplete = [
+            "",
+            "<stream:stream>",
+            "<stream:features",
+            "<stream:features a='/>",
+            "<stream:features>",
+            "<stream:features><starttls/>",
+            "<stream:features></str:features>",
+            "<stream:features><!-- </stream:features> -->",
+            "<!-- <stream:features/> -->",
+            "<stream:features-extra/>",
+        ];
+        for response in incomplete {
+            assert!(
+                !XmppNegotiator::stream_features_complete(response),
+                "{response} should be incomplete"
+            );
+        }
+    }
+
+    #[test]
+    fn test_contains_xml_start_tag_accepts_namespace_prefix() {
+        assert!(XmppNegotiator::contains_xml_start_tag(
+            "<tls:starttls xmlns:tls='urn:ietf:params:xml:ns:xmpp-tls'/>",
+            "starttls"
+        ));
+        assert!(!XmppNegotiator::contains_xml_start_tag(
+            "</starttls><?starttls?>",
+            "starttls"
+        ));
+    }
+
+    async fn negotiate_xmpp_features(features: &'static [u8]) -> Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buffer = vec![0u8; 2048];
+            let _ = stream.read(&mut buffer).await.unwrap();
+            stream.write_all(features).await.unwrap();
+            // Keep the stream open, as a real server does, so a negotiator
+            // still waiting for more features would hit the timeout below.
+            let _ = stream.read(&mut buffer).await;
+        });
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            XmppNegotiator::new("example.com".to_string(), false).negotiate_starttls(&mut client),
+        )
+        .await
+        .expect("features without STARTTLS must be reported without waiting for a timeout");
+        drop(client);
+        server.await.unwrap();
+        result
+    }
+
+    #[tokio::test]
+    async fn test_xmpp_reports_missing_starttls_for_empty_features() {
+        for features in [
+            &b"<?xml version='1.0'?><stream:stream xmlns:stream='http://etherx.jabber.org/streams' version='1.0'><stream:features/>"[..],
+            b"<stream:stream><stream:features></stream:features>",
+            b"<stream:stream><features xmlns='http://etherx.jabber.org/streams'/>",
+        ] {
+            let error = negotiate_xmpp_features(features)
+                .await
+                .expect_err("features without starttls must fail");
+            assert!(
+                error.to_string().contains("does not offer STARTTLS"),
+                "got: {error}"
+            );
+        }
     }
 }
