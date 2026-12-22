@@ -401,7 +401,8 @@ impl MassScanner {
 
         let mut section = format!("{}\n", "SSL Labs Grade Distribution:".bold());
         let mut grades: Vec<_> = grade_counts.iter().collect();
-        grades.sort_by(|a, b| b.1.cmp(a.1));
+        // Most frequent first; equal counts by grade so the order is stable.
+        grades.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
         for (grade, count) in grades {
             section.push_str(&format!("  {}: {}\n", grade, count));
         }
@@ -923,6 +924,22 @@ mod tests {
             vec!["192.0.2.1:443".to_string(), "192.0.2.1:443".to_string()],
         );
         assert_eq!(scanner.targets, vec!["192.0.2.1:443"]);
+    }
+
+    #[test]
+    fn grade_distribution_orders_equal_counts_by_grade() {
+        let results: Vec<_> = [Grade::B, Grade::A, Grade::C, Grade::A]
+            .into_iter()
+            .map(|grade| {
+                (
+                    "host.example:443".to_string(),
+                    Ok(build_scan_with_rating(grade, 80, true)),
+                )
+            })
+            .collect();
+        let section = MassScanner::format_grade_distribution(&results);
+        let lines: Vec<_> = section.lines().skip(1).filter(|l| !l.is_empty()).collect();
+        assert_eq!(lines, vec!["  A: 2", "  B: 1", "  C: 1"]);
     }
 
     #[test]
