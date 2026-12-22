@@ -387,10 +387,21 @@ pub async fn websocket_handler(
             let Some(ticket) = ticket else {
                 return ApiError::Unauthorized("Missing stream ticket".to_string()).into_response();
             };
-            match state.stream_tickets.consume(&ticket, &scan_id).await {
+            let auth = match state.stream_tickets.consume(&ticket, &scan_id).await {
                 Ok(auth) => auth,
                 Err(error) => return error.into_response(),
+            };
+            // A ticket outlives neither the revocation nor the expiry of the
+            // credential that requested it.
+            if !state.credential_store.is_key_usable(&auth.key_id).await {
+                #[rustfmt::skip]
+                tracing::warn!(event_name = "security.stream_ticket.rejected", reason = "credential_unusable", outcome = "denied", "Stream ticket refused: its credential was revoked or expired");
+                return ApiError::Unauthorized(
+                    "Stream ticket credential is no longer valid".to_string(),
+                )
+                .into_response();
             }
+            auth
         }
     };
     match scan_adapter::get_scan(state.job_queue.as_ref(), &scan_id).await {
@@ -1509,9 +1520,51 @@ mod tests {
         (format!("ws://{}/api/v1/scan", addr), shutdown_tx)
     }
 
+    async fn register_ticket_credential(state: &AppState, key_id: &str, permission: Permission) {
+        state
+            .credential_store
+            .insert(crate::api::config::ApiCredential::from_secret(
+                key_id.to_string(),
+                &format!("{key_id}-secret-value"),
+                format!("{key_id}-principal"),
+                None,
+                permission,
+            ))
+            .await
+            .expect("test credential should register");
+    }
+
+    #[tokio::test]
+    async fn test_websocket_ticket_of_a_revoked_credential_is_refused() {
+        let state = build_state();
+        register_ticket_credential(&state, "test-key", Permission::User).await;
+        let mut job = ScanJob::new("example.com:443".to_string(), ScanOptions::full(), None);
+        job.principal_id = "test-principal".to_string();
+        let scan_id = job.id.clone();
+        state.job_queue.enqueue(job).await.unwrap();
+        let (ticket, _) = state
+            .stream_tickets
+            .issue(&scan_id, &test_auth().0)
+            .await
+            .unwrap();
+        state.credential_store.revoke("test-key").await.unwrap();
+        let (base_url, shutdown) = start_ticket_ws_test_server(state).await;
+
+        let error = connect_async(format!("{base_url}/{scan_id}/stream?ticket={ticket}"))
+            .await
+            .expect_err("a ticket must not outlive its revoked credential");
+        match error {
+            WsError::Http(response) => assert_eq!(response.status(), StatusCode::UNAUTHORIZED),
+            other => panic!("unexpected websocket error: {other}"),
+        }
+
+        let _ = shutdown.send(());
+    }
+
     #[tokio::test]
     async fn test_websocket_ticket_is_accepted_once() {
         let state = build_state();
+        register_ticket_credential(&state, "test-key", Permission::User).await;
         let mut job = ScanJob::new("example.com:443".to_string(), ScanOptions::full(), None);
         job.principal_id = "test-principal".to_string();
         let scan_id = job.id.clone();
@@ -1540,6 +1593,7 @@ mod tests {
     #[tokio::test]
     async fn test_websocket_admin_ticket_streams_another_principals_scan() {
         let state = build_state();
+        register_ticket_credential(&state, "admin-key", Permission::Admin).await;
         let mut job = ScanJob::new("example.com:443".to_string(), ScanOptions::full(), None);
         job.principal_id = "scan-owner".to_string();
         let scan_id = job.id.clone();

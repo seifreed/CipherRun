@@ -165,6 +165,25 @@ impl ApiCredentialStore {
         self.config.read().await.authenticate_key(key)
     }
 
+    /// Whether the credential `key_id` can still authenticate: it exists, is
+    /// active and has not expired. Used to refuse one-use stream tickets that
+    /// were issued before their credential was revoked or expired.
+    pub async fn is_key_usable(&self, key_id: &str) -> bool {
+        let config = self.config.read().await;
+        let now = chrono::Utc::now();
+        config
+            .api_keys
+            .keys()
+            .any(|secret| self::key_id(secret) == key_id)
+            || config.credentials.iter().any(|credential| {
+                credential.key_id == key_id
+                    && credential.active
+                    && credential
+                        .expires_at
+                        .is_none_or(|expires_at| expires_at > now)
+            })
+    }
+
     pub async fn list(&self) -> Vec<ApiCredential> {
         self.config.read().await.credentials.clone()
     }
@@ -1662,6 +1681,37 @@ enable_swagger = true
         let admin_store = ApiCredentialStore::new(&admin_config);
         assert!(admin_store.revoke("only-admin").await.is_err());
         assert!(admin_store.authenticate_key("admin-secret").await.is_some());
+    }
+
+    #[tokio::test]
+    async fn runtime_store_reports_which_keys_can_still_authenticate() {
+        let mut config = ApiConfig::default();
+        config.api_keys.clear();
+        config.add_key("legacy-secret".to_string(), Permission::User);
+        config.credentials.push(ApiCredential::from_secret(
+            "live".to_string(),
+            "live-secret",
+            "alice".to_string(),
+            None,
+            Permission::User,
+        ));
+        let mut expired = ApiCredential::from_secret(
+            "expired".to_string(),
+            "expired-secret",
+            "bob".to_string(),
+            None,
+            Permission::User,
+        );
+        expired.expires_at = Some(chrono::Utc::now() - chrono::Duration::hours(1));
+        config.credentials.push(expired);
+        let store = ApiCredentialStore::new(&config);
+
+        assert!(store.is_key_usable(&key_id("legacy-secret")).await);
+        assert!(store.is_key_usable("live").await);
+        assert!(!store.is_key_usable("expired").await);
+        assert!(!store.is_key_usable("missing").await);
+        store.revoke("live").await.expect("user key can be revoked");
+        assert!(!store.is_key_usable("live").await);
     }
 
     #[tokio::test]
