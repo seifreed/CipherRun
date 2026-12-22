@@ -1,50 +1,17 @@
-/// Result of insecure renegotiation detection.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum InsecureRenegotiationResult {
-    /// Server appears vulnerable to insecure renegotiation.
-    Detected,
-    /// Server responded without renegotiation_info extension; manual
-    /// verification is needed to determine if CVE-2009-3555 applies.
-    Inconclusive,
-    /// Server properly rejected or has secure renegotiation.
-    NotDetected,
-}
-
-impl InsecureRenegotiationResult {
-    pub(super) fn merge(self, next: Self) -> Self {
-        match (self, next) {
-            (Self::Detected, _) | (_, Self::Detected) => Self::Detected,
-            (Self::Inconclusive, _) | (_, Self::Inconclusive) => Self::Inconclusive,
-            _ => Self::NotDetected,
-        }
-    }
-}
+pub use super::client_initiated::RenegotiationAttempt;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum RenegotiationSupport {
+    /// The server signals RFC 5746 secure renegotiation.
     SecureRenegotiation,
+    /// No RFC 5746 support and the server performed an insecure
+    /// client-initiated renegotiation (CVE-2009-3555).
     InsecureRenegotiation,
-    ClientInitiatedDisabled,
+    /// No RFC 5746 support; the server did not perform an insecure
+    /// renegotiation (or that could not be determined, see `inconclusive`).
     NotSupported,
+    /// The RFC 5746 probe itself did not complete.
     Inconclusive,
-}
-
-impl RenegotiationSupport {
-    pub(super) fn merge(self, next: Self) -> Self {
-        match (self, next) {
-            (Self::SecureRenegotiation, _) | (_, Self::SecureRenegotiation) => {
-                Self::SecureRenegotiation
-            }
-            (Self::InsecureRenegotiation, _) | (_, Self::InsecureRenegotiation) => {
-                Self::InsecureRenegotiation
-            }
-            (Self::Inconclusive, _) | (_, Self::Inconclusive) => Self::Inconclusive,
-            (Self::ClientInitiatedDisabled, _) | (_, Self::ClientInitiatedDisabled) => {
-                Self::ClientInitiatedDisabled
-            }
-            _ => Self::NotSupported,
-        }
-    }
 }
 
 pub(super) fn merge_secure_extension_probe(
@@ -63,6 +30,9 @@ pub(super) fn merge_secure_extension_probe(
 pub struct RenegotiationTestResult {
     pub support: RenegotiationSupport,
     pub secure_extension: bool,
+    /// Outcome of the client-initiated renegotiation attempt (insecure when
+    /// RFC 5746 is missing, secure otherwise); `None` when not attempted.
+    pub client_initiated: Option<RenegotiationAttempt>,
     pub vulnerable: bool,
     pub inconclusive: bool,
     /// Indicates the test result is inconclusive and requires manual verification.
@@ -73,64 +43,7 @@ pub struct RenegotiationTestResult {
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
-    use super::{
-        InsecureRenegotiationResult as Insecure, RenegotiationSupport as Support,
-        merge_secure_extension_probe,
-    };
-
-    #[test]
-    fn insecure_renegotiation_merge_preserves_the_most_severe_result() {
-        let outcomes = [
-            Insecure::Detected,
-            Insecure::Inconclusive,
-            Insecure::NotDetected,
-        ];
-        for current in outcomes {
-            for next in outcomes {
-                let expected = if current == Insecure::Detected || next == Insecure::Detected {
-                    Insecure::Detected
-                } else if current == Insecure::Inconclusive || next == Insecure::Inconclusive {
-                    Insecure::Inconclusive
-                } else {
-                    Insecure::NotDetected
-                };
-                assert_eq!(current.merge(next), expected);
-            }
-        }
-    }
-
-    #[test]
-    fn support_merge_uses_the_documented_precedence() {
-        let outcomes = [
-            Support::SecureRenegotiation,
-            Support::InsecureRenegotiation,
-            Support::Inconclusive,
-            Support::ClientInitiatedDisabled,
-            Support::NotSupported,
-        ];
-        for current in outcomes {
-            for next in outcomes {
-                let expected = if current == Support::SecureRenegotiation
-                    || next == Support::SecureRenegotiation
-                {
-                    Support::SecureRenegotiation
-                } else if current == Support::InsecureRenegotiation
-                    || next == Support::InsecureRenegotiation
-                {
-                    Support::InsecureRenegotiation
-                } else if current == Support::Inconclusive || next == Support::Inconclusive {
-                    Support::Inconclusive
-                } else if current == Support::ClientInitiatedDisabled
-                    || next == Support::ClientInitiatedDisabled
-                {
-                    Support::ClientInitiatedDisabled
-                } else {
-                    Support::NotSupported
-                };
-                assert_eq!(current.merge(next), expected);
-            }
-        }
-    }
+    use super::merge_secure_extension_probe;
 
     #[test]
     fn secure_extension_merge_prioritizes_positive_then_unknown() {

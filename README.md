@@ -551,6 +551,15 @@ SSL 3.0, TLS 1.0 and TLS 1.1 when any address accepts them (TLS 1.2/1.3 still
 need every address). The certificate shown is the chain most addresses serve,
 but the grade is computed with every distinct chain served and the worst one
 wins, so an expired certificate left on one address grades `T`.
+Renegotiation is tested on a real TLS 1.2 session: a server that sends no
+`renegotiation_info` (RFC 5746) is reported as "secure renegotiation not
+supported", and CipherRun then requests a renegotiation with legacy
+renegotiation allowed; only a server that completes it is Vulnerable to insecure
+renegotiation (CVE-2009-3555). Servers that refuse or ignore the request are not
+vulnerable, and a failed session is Inconclusive. On RFC 5746 servers the same
+attempt runs three times and the result reports whether client-initiated
+renegotiation is accepted (CVE-2011-1473, a DoS-amplification warning that does
+not change the grade), refused, ignored or rate-limited.
 Confirmed vulnerabilities follow the SSL Labs rating guide: Heartbleed, CCS
 injection (CVE-2014-0224), Ticketbleed, ROBOT, DROWN, POODLE TLS,
 CVE-2016-2107, Zombie POODLE, GOLDENDOODLE, Sleeping POODLE, the 0-length

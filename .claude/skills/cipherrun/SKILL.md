@@ -279,7 +279,11 @@ true` in the API config admits loopback IP literals for local testing only.
 - **Inconclusive is a real answer.** Remote timing oracles (Lucky13, POODLE
   variants, ROBOT timing) stay Inconclusive on purpose, and inconclusive findings
   never lower the grade. In TLS 1.3, heartbeat is Inconclusive (it travels
-  encrypted) and secure renegotiation is not applicable. Winshock (MS14-066) is
+  encrypted) and secure renegotiation is not applicable. Insecure renegotiation
+  is Vulnerable only when the server completes a legacy renegotiation;
+  "RFC 5746 not supported" plus refused/ignored is not vulnerable. Client-initiated
+  renegotiation accepted (CVE-2011-1473) appears in the renegotiation details on
+  RFC 5746 servers and is a warning only (no grade change). Winshock (MS14-066) is
   never Vulnerable: it is Not vulnerable only on TLS 1.3, a non-Schannel suite
   or accepted MS14-066 AES-GCM suites (0x9C-0x9F), otherwise Inconclusive.
   `--test-all-ips` also runs the POODLE padding-oracle probes on every IP

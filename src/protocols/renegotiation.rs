@@ -3,19 +3,21 @@
 // CVE-2009-3555 (insecure renegotiation vulnerability)
 
 use crate::Result;
-use crate::constants::{CONTENT_TYPE_HANDSHAKE, DEFAULT_READ_TIMEOUT, SHORT_TIMEOUT};
+use crate::constants::{DEFAULT_READ_TIMEOUT, SHORT_TIMEOUT};
 use crate::utils::network::Target;
 use tokio::io::AsyncWriteExt;
 use tokio::time::timeout;
 
 mod bytes;
 mod client_hello;
+mod client_initiated;
 mod model;
 mod record;
 mod result_analysis;
 mod server_hello;
 
-pub use model::{InsecureRenegotiationResult, RenegotiationSupport, RenegotiationTestResult};
+pub use client_initiated::RENEGOTIATION_ATTEMPTS;
+pub use model::{RenegotiationAttempt, RenegotiationSupport, RenegotiationTestResult};
 
 /// Renegotiation tester
 pub struct RenegotiationTester<'a> {
@@ -97,207 +99,57 @@ impl<'a> RenegotiationTester<'a> {
 
     /// Test renegotiation support
     pub async fn test(&self) -> Result<RenegotiationTestResult> {
-        // Test for secure renegotiation extension (RFC 5746)
-        let secure_extension_probe = self.test_secure_renegotiation_extension().await?;
-
-        // Test for insecure renegotiation (CVE-2009-3555)
-        let insecure_result = self.test_insecure_renegotiation().await?;
-
-        if secure_extension_probe.is_none() {
-            return Ok(result_analysis::failed_secure_extension_probe(
-                insecure_result,
-            ));
+        match self.test_secure_renegotiation_extension().await? {
+            None => Ok(result_analysis::failed_secure_extension_probe()),
+            // RFC 5746 server: does it accept client-initiated (secure)
+            // renegotiation at all? (CVE-2011-1473, warning only)
+            Some(true) => Ok(result_analysis::secure_result(
+                self.attempt_renegotiation(false).await?,
+            )),
+            // No RFC 5746: does it actually perform an insecure
+            // renegotiation? (CVE-2009-3555)
+            Some(false) => Ok(result_analysis::insecure_result(
+                self.attempt_renegotiation(true).await?,
+            )),
         }
+    }
 
-        let secure_extension = secure_extension_probe.unwrap_or(false);
+    async fn attempt_renegotiation(&self, allow_legacy: bool) -> Result<RenegotiationAttempt> {
+        let mut result: Option<RenegotiationAttempt> = None;
+        for addr in self.probe_addrs()? {
+            let next = self.attempt_renegotiation_addr(addr, allow_legacy).await?;
+            result = Some(result.map_or(next, |current| current.merge(next)));
+        }
+        let outcome = result.unwrap_or(RenegotiationAttempt::Inconclusive);
+        tracing::info!(event_name = "protocol.renegotiation.attempt", allow_legacy, outcome = ?outcome, "Client-initiated renegotiation attempt finished");
+        Ok(outcome)
+    }
 
-        // Determine support level
-        let support = if secure_extension {
-            RenegotiationSupport::SecureRenegotiation
-        } else {
-            // secure_extension is false: server didn't echo RFC 5746 in ServerHello.
-            // test_renegotiation_support() uses OpenSSL (which always includes RFC 5746)
-            // and returns SecureRenegotiation whenever TLS works — but a successful TLS
-            // handshake here doesn't imply the server truly supports RFC 5746 (we already
-            // know it didn't echo the extension). Cap SecureRenegotiation to NotSupported.
-            result_analysis::support_without_secure_extension(
-                insecure_result,
-                self.test_renegotiation_support().await?,
-            )
+    async fn attempt_renegotiation_addr(
+        &self,
+        addr: std::net::SocketAddr,
+        allow_legacy: bool,
+    ) -> Result<RenegotiationAttempt> {
+        let stream = match self.starttls_connect(addr, DEFAULT_READ_TIMEOUT).await {
+            Ok(stream) => stream,
+            Err(err) => {
+                tracing::warn!(event_name = "protocol.renegotiation.connect_failed", outcome = "inconclusive", error = %err, "Connection for the renegotiation attempt failed");
+                return Ok(RenegotiationAttempt::Inconclusive);
+            }
         };
-
-        Ok(result_analysis::final_result(
-            support,
-            secure_extension,
-            insecure_result,
-        ))
+        let std_stream =
+            crate::utils::network::into_blocking_std_stream(stream, DEFAULT_READ_TIMEOUT)?;
+        let (hostname, use_sni) = crate::utils::network::openssl_hostname_and_sni(
+            &self.target.hostname,
+            self.sni_hostname.as_deref(),
+        );
+        crate::utils::task::spawn_blocking_with_current_span(move || {
+            client_initiated::attempt(std_stream, &hostname, use_sni, allow_legacy)
+        })
+        .await
+        .map_err(map_renegotiation_task_error)?
     }
 
-    /// Test renegotiation support
-    ///
-    /// Note: This tests if the server supports renegotiation at all.
-    /// To detect INSECURE renegotiation (CVE-2009-3555), we need to check
-    /// if the server accepts connections WITHOUT the renegotiation_info extension.
-    ///
-    /// The current implementation uses OpenSSL's SslConnector which ALWAYS
-    /// includes the renegotiation_info extension (RFC 5746). This means
-    /// we can only detect:
-    /// - SecureRenegotiation: Server accepts connection with RFC 5746
-    /// - NotSupported: Connection fails
-    ///
-    /// To detect InsecureRenegotiation, we would need to:
-    /// 1. Send ClientHello WITHOUT renegotiation_info extension
-    /// 2. See if server accepts (vulnerable) or rejects (secure)
-    ///
-    /// This is implemented in test_insecure_renegotiation() below.
-    async fn test_renegotiation_support(&self) -> Result<RenegotiationSupport> {
-        let mut result = RenegotiationSupport::NotSupported;
-        for addr in self.probe_addrs()? {
-            result = result.merge(self.test_renegotiation_support_addr(addr).await?);
-            if matches!(
-                result,
-                RenegotiationSupport::SecureRenegotiation
-                    | RenegotiationSupport::InsecureRenegotiation
-            ) {
-                break;
-            }
-        }
-        Ok(result)
-    }
-
-    async fn test_renegotiation_support_addr(
-        &self,
-        addr: std::net::SocketAddr,
-    ) -> Result<RenegotiationSupport> {
-        use openssl::ssl::{SslConnector, SslMethod, SslVerifyMode};
-        match self.starttls_connect(addr, DEFAULT_READ_TIMEOUT).await {
-            Ok(stream) => {
-                let std_stream =
-                    crate::utils::network::into_blocking_std_stream(stream, DEFAULT_READ_TIMEOUT)?;
-
-                let (hostname, use_sni) = crate::utils::network::openssl_hostname_and_sni(
-                    &self.target.hostname,
-                    self.sni_hostname.as_deref(),
-                );
-                crate::utils::task::spawn_blocking_with_current_span(
-                    move || -> Result<RenegotiationSupport> {
-                        let mut builder = SslConnector::builder(SslMethod::tls())?;
-                        // Certificate validity is irrelevant to RFC 5746 secure
-                        // renegotiation support; a verifying connector would fail the
-                        // handshake at cert validation on bad-cert hosts and falsely
-                        // report NotSupported.
-                        builder.set_verify(SslVerifyMode::NONE);
-
-                        let connector = builder.build();
-
-                        match connector
-                            .configure()?
-                            .use_server_name_indication(use_sni)
-                            .connect(&hostname, std_stream)
-                        {
-                            Ok(_ssl_stream) => {
-                                // OpenSSL client with RFC 5746 connected successfully
-                                // Server supports secure renegotiation
-                                Ok(RenegotiationSupport::SecureRenegotiation)
-                            }
-                            Err(err) => {
-                                if crate::utils::network::is_transport_anomaly_error(
-                                    &err.to_string(),
-                                ) {
-                                    Ok(RenegotiationSupport::Inconclusive)
-                                } else {
-                                    Ok(RenegotiationSupport::NotSupported)
-                                }
-                            }
-                        }
-                    },
-                )
-                .await
-                .map_err(map_renegotiation_task_error)?
-            }
-            _ => Ok(RenegotiationSupport::Inconclusive),
-        }
-    }
-
-    /// Test for insecure renegotiation (CVE-2009-3555)
-    ///
-    /// Send ClientHello WITHOUT renegotiation_info extension.
-    /// If server accepts, it may be vulnerable to insecure renegotiation.
-    ///
-    /// Returns:
-    /// - `Detected`: Server confirmed vulnerable (rare - would require completing handshake and renegotiating)
-    /// - `Inconclusive`: Server responded without renegotiation_info extension - manual verification needed
-    /// - `NotDetected`: Server has secure renegotiation or doesn't support renegotiation
-    async fn test_insecure_renegotiation(&self) -> Result<InsecureRenegotiationResult> {
-        let mut result = InsecureRenegotiationResult::NotDetected;
-        for addr in self.probe_addrs()? {
-            result = result.merge(self.test_insecure_renegotiation_addr(addr).await?);
-        }
-        Ok(result)
-    }
-
-    async fn test_insecure_renegotiation_addr(
-        &self,
-        addr: std::net::SocketAddr,
-    ) -> Result<InsecureRenegotiationResult> {
-        match self.starttls_connect(addr, DEFAULT_READ_TIMEOUT).await {
-            Ok(mut stream) => {
-                // Send ClientHello WITHOUT renegotiation_info extension
-                let client_hello = client_hello::without_renegotiation_info(self.sni().as_deref())?;
-                stream.write_all(&client_hello).await?;
-
-                // Read ServerHello as a complete TLS record before parsing.
-                match timeout(SHORT_TIMEOUT, record::read_tls_record(&mut stream)).await {
-                    Ok(Ok(Some(response))) => {
-                        // Check if server responded with a valid ServerHello
-                        // If server responds but WITHOUT renegotiation_info,
-                        // it may be vulnerable
-                        if response.first() == Some(&CONTENT_TYPE_HANDSHAKE) && response.len() > 5 {
-                            // Check if server's ServerHello includes renegotiation_info
-                            let has_reneg_info =
-                                match server_hello::has_renegotiation_info_extension(&response) {
-                                    Ok(value) => value,
-                                    Err(_) => return Ok(InsecureRenegotiationResult::Inconclusive),
-                                };
-
-                            // Detection analysis:
-                            // - Server sends ServerHello WITHOUT renegotiation_info extension:
-                            //   This COULD indicate insecure renegotiation support, but it's NOT
-                            //   conclusive proof of CVE-2009-3555 vulnerability.
-                            //
-                            // - To fully confirm insecure renegotiation vulnerability, we would need to:
-                            //   1. Complete the initial handshake without RFC 5746 extension
-                            //   2. Attempt a renegotiation request
-                            //   3. Observe if server accepts it (vulnerable) or rejects (secure)
-                            //
-                            // - Current detection is a heuristic that produces false positives:
-                            //   Many modern servers simply don't support renegotiation at all.
-                            //
-                            // Result interpretation:
-                            // - When extension is missing, return Inconclusive to indicate manual verification needed
-                            // - The secure_renegotiation_extension test provides RFC 5746 compliance info.
-                            if has_reneg_info {
-                                Ok(InsecureRenegotiationResult::NotDetected)
-                            } else {
-                                // Server responded without renegotiation_info. This is
-                                // inconclusive: it may indicate vulnerability or simply no
-                                // renegotiation support, so recommend manual verification.
-                                #[rustfmt::skip]
-                                tracing::warn!(event_name = "protocol.renegotiation.inconclusive", reason = "renegotiation_info_missing", outcome = "inconclusive", "Server response lacked renegotiation_info");
-                                Ok(InsecureRenegotiationResult::Inconclusive)
-                            }
-                        } else {
-                            Ok(InsecureRenegotiationResult::Inconclusive)
-                        }
-                    }
-                    _ => Ok(InsecureRenegotiationResult::Inconclusive),
-                }
-            }
-            _ => Ok(InsecureRenegotiationResult::Inconclusive),
-        }
-    }
-
-    /// Test for secure renegotiation extension (RFC 5746)
     async fn test_secure_renegotiation_extension(&self) -> Result<Option<bool>> {
         let mut result = Some(false);
         for addr in self.probe_addrs()? {
@@ -397,20 +249,6 @@ mod tests {
         assert_eq!(all.len(), 2);
     }
 
-    #[test]
-    fn test_renegotiation_merges_preserve_uncertainty() {
-        assert_eq!(model::merge_secure_extension_probe(Some(false), None), None);
-        assert_eq!(
-            InsecureRenegotiationResult::NotDetected
-                .merge(InsecureRenegotiationResult::Inconclusive),
-            InsecureRenegotiationResult::Inconclusive
-        );
-        assert_eq!(
-            RenegotiationSupport::NotSupported.merge(RenegotiationSupport::Inconclusive),
-            RenegotiationSupport::Inconclusive
-        );
-    }
-
     fn patch_test_server_hello_lengths(response: &mut [u8]) {
         let rec_len = u16::try_from(response.len() - 5)
             .expect("test ServerHello record length must fit in u16");
@@ -451,50 +289,6 @@ mod tests {
     fn assert_renegotiation_info_error_contains(response: &[u8], expected: &str) {
         let err = server_hello::has_renegotiation_info_extension(response).expect_err(expected);
         assert!(err.to_string().contains(expected), "{err}");
-    }
-
-    #[test]
-    fn test_renegotiation_result() {
-        let result = RenegotiationTestResult {
-            support: RenegotiationSupport::SecureRenegotiation,
-            secure_extension: true,
-            vulnerable: false,
-            inconclusive: false,
-            needs_verification: false,
-            details: "Test".to_string(),
-        };
-        assert!(!result.vulnerable);
-        assert!(result.secure_extension);
-        assert!(!result.needs_verification);
-    }
-
-    #[test]
-    fn test_renegotiation_result_insecure_details() {
-        let result = RenegotiationTestResult {
-            support: RenegotiationSupport::InsecureRenegotiation,
-            secure_extension: false,
-            vulnerable: true,
-            inconclusive: false,
-            needs_verification: false,
-            details: "VULNERABLE: Insecure renegotiation enabled".to_string(),
-        };
-        assert!(result.vulnerable);
-        assert!(result.details.contains("VULNERABLE"));
-        assert!(!result.needs_verification);
-    }
-
-    #[test]
-    fn test_renegotiation_result_needs_verification() {
-        let result = RenegotiationTestResult {
-            support: RenegotiationSupport::NotSupported,
-            secure_extension: false,
-            vulnerable: false,
-            inconclusive: true,
-            needs_verification: true,
-            details: "Server does not include renegotiation_info extension".to_string(),
-        };
-        assert!(!result.vulnerable);
-        assert!(result.needs_verification);
     }
 
     #[tokio::test]
@@ -570,244 +364,7 @@ mod tests {
         assert!(!result.inconclusive);
     }
 
-    #[tokio::test]
-    async fn test_missing_secure_extension_uses_fallback_renegotiation_probe() {
-        use tracing::instrument::WithSubscriber;
-
-        let listener = TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("test listener should bind");
-        let addr = listener
-            .local_addr()
-            .expect("test listener should have an address");
-        let server = tokio::spawn(async move {
-            for _ in 0..2 {
-                let (mut socket, _) = listener
-                    .accept()
-                    .await
-                    .expect("raw renegotiation probe should connect");
-                record::read_tls_record(&mut socket)
-                    .await
-                    .expect("client hello record should be readable")
-                    .expect("client hello record should be complete");
-                socket
-                    .write_all(&test_server_hello(&[]))
-                    .await
-                    .expect("server hello without RFC 5746 extension should be sent");
-            }
-
-            let (mut socket, _) = listener
-                .accept()
-                .await
-                .expect("OpenSSL fallback probe should connect");
-            let _ = record::read_tls_record(&mut socket)
-                .await
-                .expect("fallback ClientHello record should be readable");
-            socket
-                .write_all(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28])
-                .await
-                .expect("fallback probe should receive a fatal TLS alert");
-        });
-        let target = example_com_loopback_target(addr.port());
-
-        let subscriber = tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::WARN)
-            .finish();
-        let result = RenegotiationTester::new(&target)
-            .test()
-            .with_subscriber(subscriber)
-            .await
-            .expect("missing RFC 5746 extension should produce a classified result");
-        server
-            .await
-            .expect("loopback peer should finish all three probes");
-
-        assert!(!result.secure_extension);
-        assert!(!result.vulnerable);
-        assert!(result.inconclusive);
-        assert!(result.needs_verification);
-    }
-
     #[cfg_attr(windows, ignore = "transport error classification differs on Windows")]
-    #[tokio::test]
-    async fn test_renegotiation_support_transport_anomaly_is_inconclusive() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("test assertion should succeed");
-        let addr = listener
-            .local_addr()
-            .expect("test assertion should succeed");
-        tokio::spawn(async move {
-            if let Ok((socket, _)) = listener.accept().await {
-                drop(socket);
-            }
-        });
-
-        let target = example_com_loopback_target(addr.port());
-
-        let tester = RenegotiationTester::new(&target);
-        let support = tester
-            .test_renegotiation_support()
-            .await
-            .expect("test assertion should succeed");
-
-        assert_eq!(support, RenegotiationSupport::Inconclusive);
-    }
-
-    #[tokio::test]
-    async fn test_renegotiation_support_returns_inconclusive_when_connect_fails() {
-        let listener = TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("test listener should bind");
-        let address = listener
-            .local_addr()
-            .expect("test listener should have an address");
-        drop(listener);
-
-        let target = example_com_loopback_target(address.port());
-        let support = RenegotiationTester::new(&target)
-            .test_renegotiation_support()
-            .await
-            .expect("connection failure should be classified");
-
-        assert_eq!(support, RenegotiationSupport::Inconclusive);
-    }
-
-    #[tokio::test]
-    async fn test_renegotiation_support_stops_after_a_secure_tls_handshake() {
-        crate::utils::insecure_tls::ensure_ring_provider();
-        let certificate = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
-            .expect("test certificate should be generated");
-        let key = rustls_pki_types::PrivateKeyDer::Pkcs8(
-            rustls_pki_types::PrivatePkcs8KeyDer::from(certificate.signing_key.serialize_der()),
-        );
-        let config = rustls::ServerConfig::builder()
-            .with_no_client_auth()
-            .with_single_cert(vec![certificate.cert.der().clone()], key)
-            .expect("test TLS server configuration should be valid");
-        let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(config));
-        let listener = TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("test listener should bind");
-        let address = listener
-            .local_addr()
-            .expect("test listener should have an address");
-        let server = tokio::spawn(async move {
-            let (stream, _) = listener
-                .accept()
-                .await
-                .expect("OpenSSL probe should connect");
-            acceptor
-                .accept(stream)
-                .await
-                .expect("OpenSSL probe should complete TLS");
-        });
-        let target = example_com_loopback_target(address.port());
-
-        let support = RenegotiationTester::new(&target)
-            .test_renegotiation_support()
-            .await
-            .expect("successful TLS should support secure renegotiation");
-        server.await.expect("TLS test server should finish");
-
-        assert_eq!(support, RenegotiationSupport::SecureRenegotiation);
-    }
-
-    #[tokio::test]
-    async fn malformed_server_hello_makes_insecure_renegotiation_inconclusive() {
-        let listener = TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("test listener should bind");
-        let address = listener
-            .local_addr()
-            .expect("test listener should have an address");
-        let server = tokio::spawn(async move {
-            let (mut socket, _) = listener
-                .accept()
-                .await
-                .expect("renegotiation probe should connect");
-            record::read_tls_record(&mut socket)
-                .await
-                .expect("ClientHello should be readable");
-            socket
-                .write_all(&test_server_hello(&[0x00, 0x05, 0xaa]))
-                .await
-                .expect("malformed ServerHello should be sent");
-        });
-        let target = example_com_loopback_target(address.port());
-        let result = RenegotiationTester::new(&target)
-            .test_insecure_renegotiation_addr(address)
-            .await
-            .expect("malformed peer response should be classified");
-        server.await.expect("test server should finish");
-
-        assert_eq!(result, InsecureRenegotiationResult::Inconclusive);
-    }
-
-    #[tokio::test]
-    async fn secure_server_hello_completes_the_insecure_probe_without_a_finding() {
-        let listener = TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("test listener should bind");
-        let address = listener
-            .local_addr()
-            .expect("test listener should have an address");
-        let server = tokio::spawn(async move {
-            let (mut socket, _) = listener
-                .accept()
-                .await
-                .expect("renegotiation probe should connect");
-            record::read_tls_record(&mut socket)
-                .await
-                .expect("ClientHello should be readable");
-            socket
-                .write_all(&test_server_hello(&[0xff, 0x01, 0x00, 0x01, 0x00]))
-                .await
-                .expect("secure ServerHello should be sent");
-        });
-        let target = example_com_loopback_target(address.port());
-
-        let result = RenegotiationTester::new(&target)
-            .test_insecure_renegotiation_addr(address)
-            .await
-            .expect("secure ServerHello should be classified");
-        server.await.expect("test server should finish");
-
-        assert_eq!(result, InsecureRenegotiationResult::NotDetected);
-    }
-
-    #[tokio::test]
-    async fn alert_instead_of_server_hello_is_inconclusive() {
-        let listener = TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("test listener should bind");
-        let address = listener
-            .local_addr()
-            .expect("test listener should have an address");
-        let server = tokio::spawn(async move {
-            let (mut socket, _) = listener
-                .accept()
-                .await
-                .expect("renegotiation probe should connect");
-            record::read_tls_record(&mut socket)
-                .await
-                .expect("ClientHello should be readable");
-            socket
-                .write_all(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28])
-                .await
-                .expect("TLS alert should be sent");
-        });
-        let target = example_com_loopback_target(address.port());
-
-        let result = RenegotiationTester::new(&target)
-            .test_insecure_renegotiation_addr(address)
-            .await
-            .expect("alert response should be classified");
-        server.await.expect("test server should finish");
-
-        assert_eq!(result, InsecureRenegotiationResult::Inconclusive);
-    }
-
     #[test]
     fn test_client_hello_with_renegotiation_info() {
         let hello = client_hello::with_renegotiation_info(None).unwrap();
@@ -977,15 +534,6 @@ mod tests {
                 .write_all(&malformed)
                 .await
                 .expect("write malformed");
-
-            let (mut socket2, _) = listener.accept().await.expect("accept second");
-            let _ = socket2.read(&mut buf).await.expect("read second hello");
-
-            let response = test_server_hello(&[]);
-            socket2
-                .write_all(&response)
-                .await
-                .expect("write server hello");
         });
 
         let target = Target::with_ips(

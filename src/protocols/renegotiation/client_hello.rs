@@ -14,10 +14,6 @@ pub(super) fn with_renegotiation_info(sni: Option<&str>) -> crate::Result<Vec<u8
     build(true, sni)
 }
 
-pub(super) fn without_renegotiation_info(sni: Option<&str>) -> crate::Result<Vec<u8>> {
-    build(false, sni)
-}
-
 fn build(include_renegotiation_info: bool, sni: Option<&str>) -> crate::Result<Vec<u8>> {
     if sni.is_some_and(|host| host.len() > MAX_SNI_LEN) {
         return Err(crate::TlsError::InvalidInput {
@@ -123,7 +119,7 @@ mod tests {
     fn probes_reach_ecdsa_and_ecdhe_only_servers() {
         for hello in [
             with_renegotiation_info(None).unwrap(),
-            without_renegotiation_info(None).unwrap(),
+            build(false, None).unwrap(),
         ] {
             let ciphers = crate::vulnerabilities::test_support::offered_cipher_suites(&hello);
             assert!(ciphers.contains(&0xc02b), "ECDHE-ECDSA suite missing");
@@ -137,7 +133,7 @@ mod tests {
     #[test]
     fn renegotiation_info_extension_is_optional() {
         let with_ext = with_renegotiation_info(None).unwrap();
-        let without_ext = without_renegotiation_info(None).unwrap();
+        let without_ext = build(false, None).unwrap();
 
         assert!(with_ext.windows(2).any(|w| w == [0xff, 0x01]));
         assert!(!without_ext.windows(2).any(|w| w == [0xff, 0x01]));
@@ -149,7 +145,7 @@ mod tests {
 
         for hello in [
             with_renegotiation_info(Some("vhost.example.test")).unwrap(),
-            without_renegotiation_info(Some("vhost.example.test")).unwrap(),
+            build(false, Some("vhost.example.test")).unwrap(),
         ] {
             assert_eq!(
                 client_hello_sni(&hello).as_deref(),
