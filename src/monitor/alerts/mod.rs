@@ -249,13 +249,16 @@ impl AlertType {
                 format!("cert-change-{}", severity)
             }
             AlertType::ExpiryWarning { days_remaining } => {
-                // Group by urgency bracket so "7 days" and "6 days" dedup together
-                let bracket = if *days_remaining <= 1 {
-                    "critical"
-                } else if *days_remaining <= 7 {
-                    "week"
-                } else {
-                    "warning"
+                // One band per alert threshold (30/14/7/1 days) plus expiry, so
+                // "7 days" and "6 days" dedup together but crossing into the
+                // next threshold, or expiring, is a new alert within the window.
+                let bracket = match *days_remaining {
+                    ..0 => "expired",
+                    0..=1 => "1d",
+                    2..=7 => "7d",
+                    8..=14 => "14d",
+                    15..=30 => "30d",
+                    _ => "later",
                 };
                 format!("expiry-{}", bracket)
             }
@@ -482,7 +485,7 @@ mod tests_extra {
         let alert = Alert::expiry_warning("example.com".to_string(), 3, details);
 
         assert_eq!(alert.severity, ChangeSeverity::High);
-        assert_eq!(alert.dedup_key(), "example.com:expiry-week");
+        assert_eq!(alert.dedup_key(), "example.com:expiry-7d");
         matches!(alert.alert_type, AlertType::ExpiryWarning { .. });
     }
 
@@ -1163,6 +1166,45 @@ mod tests {
 
         let alert30 = Alert::expiry_warning("example.com".to_string(), 30, details);
         assert_eq!(alert30.severity, ChangeSeverity::Low);
+    }
+
+    #[tokio::test]
+    async fn expiry_dedup_lets_each_threshold_crossing_through() {
+        let manager = AlertManager::new(24).expect("valid dedup window");
+        let details = AlertDetails {
+            certificate_serial: None,
+            certificate_issuer: None,
+            certificate_expiry: None,
+            previous_serial: None,
+            scan_time: Utc::now(),
+        };
+        let alert = |days| Alert::expiry_warning("example.com".to_string(), days, details.clone());
+
+        // A certificate counting down within one dedup window: the 30-day,
+        // 14-day, 7-day and 1-day thresholds and the expiry itself are each
+        // a new alert, while repeats inside one band stay suppressed.
+        for (days, duplicate) in [
+            (45, false),
+            (31, true),
+            (30, false),
+            (15, true),
+            (14, false),
+            (8, true),
+            (7, false),
+            (2, true),
+            (1, false),
+            (0, true),
+            (-1, false),
+            (-3, true),
+        ] {
+            let alert = alert(days);
+            assert_eq!(
+                manager.is_duplicate(&alert).await,
+                duplicate,
+                "{days} days remaining"
+            );
+            manager.record_dispatch(&alert).await;
+        }
     }
 
     #[tokio::test]

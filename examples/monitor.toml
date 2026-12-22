@@ -24,6 +24,8 @@ on_certificate_change = true  # Alert on any certificate change
 # Alert deduplication settings
 [monitor.deduplication]
 window_hours = 24   # Don't send same alert within 24 hours
+# Expiry alerts dedup per threshold band (30/14/7/1 days, expired), so each
+# threshold crossing and the expiry itself still alert inside the window.
 
 # Email alerts configuration
 [monitor.alerts.email]
