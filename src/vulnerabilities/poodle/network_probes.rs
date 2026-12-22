@@ -12,6 +12,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::time::{Instant, timeout};
 
 use super::record_builder;
+use super::zero_length::{ZeroLengthReaction, ZeroLengthSuites};
 use super::{MalformedRecordType, ServerResponse};
 
 /// Per-scan connection parameters every POODLE probe honours.
@@ -59,6 +60,16 @@ pub(super) trait ProbeBackend: Send + Sync {
         record_type: MalformedRecordType,
         options: ProbeOptions<'_>,
     ) -> Result<f64>;
+
+    /// Send one encrypted zero-length CBC record (CVE-2019-1559 probe);
+    /// `Ok(None)` when none of `suites` could be negotiated.
+    async fn zero_length_record_reaction(
+        &self,
+        target: &Target,
+        valid_padding: bool,
+        suites: ZeroLengthSuites,
+        options: ProbeOptions<'_>,
+    ) -> Result<Option<ZeroLengthReaction>>;
 }
 
 pub(super) struct NetworkProbeBackend;
@@ -129,6 +140,24 @@ impl ProbeBackend for NetworkProbeBackend {
         options: ProbeOptions<'_>,
     ) -> Result<f64> {
         measure_response_time(target, record_type, options).await
+    }
+
+    async fn zero_length_record_reaction(
+        &self,
+        target: &Target,
+        valid_padding: bool,
+        suites: ZeroLengthSuites,
+        options: ProbeOptions<'_>,
+    ) -> Result<Option<ZeroLengthReaction>> {
+        let window = super::zero_length::CLOSE_WINDOW;
+        super::zero_length::zero_length_record_reaction(
+            target,
+            valid_padding,
+            suites,
+            options,
+            window,
+        )
+        .await
     }
 }
 
@@ -270,7 +299,6 @@ pub(super) async fn send_malformed_record(
                     connection_accepted: false,
                     alert_type: None,
                     response_time_ms: 0.0,
-                    shows_differential_behavior: false,
                 });
             }
 
@@ -300,14 +328,12 @@ pub(super) async fn send_malformed_record(
                 connection_accepted: true,
                 alert_type,
                 response_time_ms: start_time.elapsed().as_secs_f64() * 1000.0,
-                shows_differential_behavior: alert_type.is_some(),
             })
         }
         _ => Ok(ServerResponse {
             connection_accepted: false,
             alert_type: None,
             response_time_ms: 0.0,
-            shows_differential_behavior: false,
         }),
     }
 }
@@ -546,7 +572,7 @@ mod tests {
 
         let error = send_malformed_record(
             &target,
-            MalformedRecordType::InvalidPaddingValidMac,
+            MalformedRecordType::ValidMacOnly,
             ProbeOptions::default(),
         )
         .await
@@ -558,7 +584,7 @@ mod tests {
         let error = backend
             .send_malformed_record(
                 &target,
-                MalformedRecordType::InvalidPaddingValidMac,
+                MalformedRecordType::ValidMacOnly,
                 ProbeOptions::default(),
             )
             .await
@@ -568,7 +594,7 @@ mod tests {
         let error = backend
             .measure_response_time(
                 &target,
-                MalformedRecordType::InvalidPaddingValidMac,
+                MalformedRecordType::ValidMacOnly,
                 ProbeOptions::default(),
             )
             .await
@@ -803,7 +829,7 @@ mod tests {
 
         let response = send_malformed_record(
             &target,
-            MalformedRecordType::InvalidPaddingValidMac,
+            MalformedRecordType::ValidMacOnly,
             ProbeOptions::default(),
         )
         .await
@@ -812,11 +838,10 @@ mod tests {
         assert!(!response.connection_accepted);
         assert_eq!(response.alert_type, None);
         assert_eq!(response.response_time_ms, 0.0);
-        assert!(!response.shows_differential_behavior);
         assert_eq!(
             measure_response_time(
                 &target,
-                MalformedRecordType::InvalidPaddingValidMac,
+                MalformedRecordType::ValidMacOnly,
                 ProbeOptions::default(),
             )
             .await
@@ -856,7 +881,7 @@ mod tests {
 
         let response = send_malformed_record(
             &target,
-            MalformedRecordType::InvalidPaddingValidMac,
+            MalformedRecordType::ValidMacOnly,
             ProbeOptions::default(),
         )
         .await
@@ -865,7 +890,6 @@ mod tests {
 
         assert!(response.connection_accepted);
         assert_eq!(response.alert_type, Some(0x46));
-        assert!(response.shows_differential_behavior);
         assert!(response.response_time_ms.is_finite());
     }
 
@@ -895,7 +919,7 @@ mod tests {
 
         let response = send_malformed_record(
             &target,
-            MalformedRecordType::InvalidPaddingValidMac,
+            MalformedRecordType::ValidMacOnly,
             ProbeOptions::default(),
         )
         .await
@@ -904,7 +928,6 @@ mod tests {
 
         assert!(response.connection_accepted);
         assert_eq!(response.alert_type, None);
-        assert!(!response.shows_differential_behavior);
     }
 
     #[tokio::test]
@@ -924,7 +947,7 @@ mod tests {
 
         let response = send_malformed_record(
             &target,
-            MalformedRecordType::InvalidPaddingValidMac,
+            MalformedRecordType::ValidMacOnly,
             ProbeOptions::default(),
         )
         .await
@@ -934,7 +957,6 @@ mod tests {
         assert!(!response.connection_accepted);
         assert_eq!(response.alert_type, None);
         assert_eq!(response.response_time_ms, 0.0);
-        assert!(!response.shows_differential_behavior);
     }
 
     #[tokio::test]
@@ -944,7 +966,7 @@ mod tests {
         let (addr, captured) = spawn_sni_capture().await;
         let response = send_malformed_record(
             &sni_capture_target(addr),
-            MalformedRecordType::InvalidPaddingValidMac,
+            MalformedRecordType::ValidMacOnly,
             ProbeOptions {
                 sni_hostname: Some("vhost.example.test"),
                 ..ProbeOptions::default()
@@ -964,7 +986,7 @@ mod tests {
         let (addr, captured) = spawn_sni_capture().await;
         send_malformed_record(
             &sni_capture_target(addr),
-            MalformedRecordType::InvalidPaddingValidMac,
+            MalformedRecordType::ValidMacOnly,
             ProbeOptions::default(),
         )
         .await

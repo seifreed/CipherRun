@@ -122,7 +122,6 @@ mod tests {
             connection_accepted: true,
             alert_type: alert,
             response_time_ms: time_ms,
-            shows_differential_behavior: false,
         }
     }
 

@@ -119,7 +119,7 @@ jq -e '.vulnerabilities[] | select(.finding_id == "CR-TLS-POODLE-001" and .statu
     "${output_dir}/openssl-1-0-1c-ssl3.cipherrun.json" >/dev/null
 jq -e '.vulnerabilities[] | select(.finding_id == "CR-TLS-POODLE-001" and .status == "not_vulnerable")' \
     "${output_dir}/openssl-1-1-1m-poodle-control.cipherrun.json" >/dev/null
-jq -e '.vulnerabilities[] | select(.finding_id == "CR-TLS-OPENSSL-ZERO-LENGTH-001" and .status == "inconclusive")' \
+jq -e '.vulnerabilities[] | select(.finding_id == "CR-TLS-OPENSSL-ZERO-LENGTH-001" and .status == "not_vulnerable")' \
     "${output_dir}/openssl-1-0-1c-ssl3.cipherrun.json" >/dev/null
 jq -e '.vulnerabilities[] | select(.finding_id == "CR-TLS-OPENSSL-ZERO-LENGTH-001" and .status == "not_vulnerable")' \
     "${output_dir}/openssl-1-1-1m-poodle-control.cipherrun.json" >/dev/null

@@ -14,6 +14,8 @@
 // 5. Sleeping POODLE - Timing-based padding oracle
 // 6. OpenSSL 0-Length - CVE-2019-1559 - Zero-length record padding oracle
 //
+// The 0-Length check completes a real handshake and sends encrypted records
+// (zero_length.rs); the other response oracles use the record builder.
 // Detection methodology based on Tripwire padcheck and SSL Labs approach:
 // Send deliberately malformed TLS records with different padding/MAC combinations
 // and analyze server responses for observable differences (padding oracles).
@@ -22,6 +24,7 @@ mod network_probes;
 mod oracle_detection;
 mod record_builder;
 mod result;
+mod zero_length;
 
 use crate::Result;
 use crate::utils::network::Target;
@@ -30,6 +33,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 pub use result::{PoodleTestResult, PoodleVariant, PoodleVariantResult, TimingData};
+use zero_length::{ZeroLengthReaction, ZeroLengthSuites};
 
 /// POODLE vulnerability tester
 pub struct PoodleTester<'a> {
@@ -224,8 +228,8 @@ impl<'a> PoodleTester<'a> {
         self.test_response_oracle_variant(
             target,
             PoodleVariant::ZombiePoodle,
-            MalformedRecordType::InvalidPaddingValidMac,
-            MalformedRecordType::InvalidPaddingInvalidMac,
+            MalformedRecordType::ValidMacOnly,
+            MalformedRecordType::BothInvalid,
             "Vulnerable to Zombie POODLE - Observable MAC validity oracle detected",
             "Not vulnerable to Zombie POODLE - No observable MAC oracle",
         )
@@ -237,8 +241,8 @@ impl<'a> PoodleTester<'a> {
         self.test_response_oracle_variant(
             target,
             PoodleVariant::GoldenDoodle,
-            MalformedRecordType::ValidPaddingInvalidMac,
-            MalformedRecordType::InvalidPaddingInvalidMac,
+            MalformedRecordType::ValidPaddingOnly,
+            MalformedRecordType::BothInvalid,
             "Vulnerable to GOLDENDOODLE - Padding oracle detected via error differentiation",
             "Not vulnerable to GOLDENDOODLE - No padding oracle detected",
         )
@@ -270,18 +274,23 @@ impl<'a> PoodleTester<'a> {
         let mut responses_a = Vec::new();
         let mut responses_b = Vec::new();
 
+        // Only responses from connections that reached the malformed record
+        // count as samples; failed connections would look like identical
+        // silent answers and fake a "no oracle" verdict.
         for _ in 0..ITERATIONS {
             responses_a.extend(
                 self.probe_backend
                     .send_malformed_record(target, record_type_a, self.probe_options())
                     .await
-                    .ok(),
+                    .ok()
+                    .filter(|response| response.connection_accepted),
             );
             responses_b.extend(
                 self.probe_backend
                     .send_malformed_record(target, record_type_b, self.probe_options())
                     .await
-                    .ok(),
+                    .ok()
+                    .filter(|response| response.connection_accepted),
             );
         }
 
@@ -358,7 +367,7 @@ impl<'a> PoodleTester<'a> {
                 .probe_backend
                 .measure_response_time(
                     target,
-                    MalformedRecordType::ValidPaddingInvalidMac,
+                    MalformedRecordType::ValidPaddingOnly,
                     self.probe_options(),
                 )
                 .await
@@ -367,7 +376,7 @@ impl<'a> PoodleTester<'a> {
                 .probe_backend
                 .measure_response_time(
                     target,
-                    MalformedRecordType::InvalidPaddingInvalidMac,
+                    MalformedRecordType::BothInvalid,
                     self.probe_options(),
                 )
                 .await
@@ -507,10 +516,11 @@ impl<'a> PoodleTester<'a> {
 
     /// Test for the OpenSSL 0-Length padding oracle (CVE-2019-1559).
     ///
-    /// OpenSSL 1.0.2 before 1.0.2r answers a 0-byte record with invalid
-    /// padding differently from one with an invalid MAC, over TLS 1.0-1.2 CBC
-    /// with non-stitched suites (the SSL Labs "OpenSSL 0-Length" test). It is
-    /// not an SSL 3.0 flaw, so only CBC support over TLS gates it.
+    /// OpenSSL 1.0.2 before 1.0.2r, used by an application that calls
+    /// `SSL_shutdown()` twice after a protocol error, keeps the connection
+    /// open after rejecting a zero-length CBC record with valid padding and
+    /// closes it at once when the padding is invalid (see `zero_length.rs`).
+    /// Each round sends both records on fresh, fully handshaken connections.
     async fn test_openssl_0length(&self, target: &Target) -> Result<PoodleVariantResult> {
         match self
             .probe_backend
@@ -526,53 +536,48 @@ impl<'a> PoodleTester<'a> {
             None => return Ok(Self::cbc_inconclusive_result(PoodleVariant::OpenSsl0Length)),
         }
 
-        // CBC is offered. Send a zero-length record and treat only an abnormal
-        // reaction (the probe failing to complete) as a signal — normal
-        // acceptance is not the flaw. Confirming the oracle needs encrypted
-        // 0-byte records with bad padding versus bad MAC and a server that
-        // reacts differently to them, which this unauthenticated probe cannot
-        // produce, so the result stays inconclusive.
-        const ITERATIONS: usize = 3;
-        let mut probe_anomalies = 0;
-        let mut probe_failures = 0;
-        for _ in 0..ITERATIONS {
-            match self
-                .probe_backend
-                .send_malformed_record(
-                    target,
-                    MalformedRecordType::ZeroLengthFragment,
-                    self.probe_options(),
-                )
-                .await
-            {
-                Ok(response)
-                    if !response.connection_accepted || response.shows_differential_behavior =>
-                {
-                    probe_anomalies += 1
-                }
-                Ok(_) => {}
-                // A failed probe is no evidence either way: it is counted
-                // apart from the clean answers and keeps the check inconclusive.
-                Err(error) => {
-                    probe_failures += 1;
-                    log_zero_length_probe_failure(&error);
+        let mut suites = ZeroLengthSuites::Sha384;
+        let mut rounds = Vec::with_capacity(ZERO_LENGTH_ROUNDS);
+        for _ in 0..ZERO_LENGTH_ROUNDS {
+            let valid = self.zero_length_reaction(target, true, &mut suites).await;
+            let invalid = self.zero_length_reaction(target, false, &mut suites).await;
+            match (valid, invalid) {
+                (Ok(valid), Ok(invalid)) => rounds.push((valid, invalid)),
+                (Err(reason), _) | (_, Err(reason)) => {
+                    return Ok(zero_length_inconclusive(reason));
                 }
             }
         }
+        Ok(zero_length_result(&rounds))
+    }
 
-        Ok(PoodleVariantResult {
-            variant: PoodleVariant::OpenSsl0Length,
-            vulnerable: false,
-            inconclusive: true,
-            details: format!(
-                "OpenSSL 0-Length (CVE-2019-1559) inconclusive - TLS CBC suites are offered; \
-                 confirming the zero-length padding oracle needs encrypted records with bad padding \
-                 versus bad MAC, which this probe cannot send ({}/{} probes saw an abnormal reaction, \
-                 {} failed). Affects OpenSSL 1.0.2 before 1.0.2r; prefer AEAD suites.",
-                probe_anomalies, ITERATIONS, probe_failures
-            ),
-            timing_data: None,
-        })
+    /// One zero-length probe, falling back from the SHA-384 suites to any
+    /// AES-CBC suite when the server negotiates none of them.
+    async fn zero_length_reaction(
+        &self,
+        target: &Target,
+        valid_padding: bool,
+        suites: &mut ZeroLengthSuites,
+    ) -> std::result::Result<ZeroLengthReaction, String> {
+        loop {
+            let outcome = self
+                .probe_backend
+                .zero_length_record_reaction(target, valid_padding, *suites, self.probe_options())
+                .await;
+            match outcome {
+                Ok(Some(reaction)) => return Ok(reaction),
+                Ok(None) if *suites == ZeroLengthSuites::Sha384 => {
+                    *suites = ZeroLengthSuites::AnyAesCbc;
+                }
+                Ok(None) => {
+                    return Err("no AES-CBC suite could be negotiated over TLS 1.1/1.2".to_string());
+                }
+                Err(error) => {
+                    log_zero_length_probe_failed(&error);
+                    return Err(format!("a probe connection failed: {error}"));
+                }
+            }
+        }
     }
 
     fn cbc_not_supported_result(variant: PoodleVariant) -> PoodleVariantResult {
@@ -597,10 +602,75 @@ impl<'a> PoodleTester<'a> {
     }
 }
 
+/// Rounds of (valid padding, invalid padding) probes per verdict.
+const ZERO_LENGTH_ROUNDS: usize = 3;
+
 /// Record a zero-length record probe that could not complete.
-fn log_zero_length_probe_failure(error: &crate::TlsError) {
+fn log_zero_length_probe_failed(error: &crate::TlsError) {
     #[rustfmt::skip]
     tracing::debug!(event_name = "vulnerability.poodle.openssl_0length.probe_failed", error_code = error.observability_code(), outcome = "inconclusive", "OpenSSL 0-Length zero-length record probe failed");
+}
+
+fn zero_length_inconclusive(reason: String) -> PoodleVariantResult {
+    PoodleVariantResult {
+        variant: PoodleVariant::OpenSsl0Length,
+        vulnerable: false,
+        inconclusive: true,
+        details: format!("OpenSSL 0-Length (CVE-2019-1559) inconclusive - {reason}"),
+        timing_data: None,
+    }
+}
+
+/// Verdict from (valid padding, invalid padding) reactions: vulnerable only
+/// when every round shows the CVE-2019-1559 signature (both records rejected
+/// with an alert, the connection left open for valid padding and closed for
+/// invalid padding); not vulnerable when the two records always get the same
+/// reaction; inconclusive otherwise.
+fn zero_length_result(rounds: &[(ZeroLengthReaction, ZeroLengthReaction)]) -> PoodleVariantResult {
+    let signature = rounds.iter().filter(|(valid, invalid)| {
+        valid.alerted && invalid.alerted && !valid.closed && invalid.closed
+    });
+    let identical = rounds.iter().filter(|(valid, invalid)| valid == invalid);
+    let (signature, identical) = (signature.count(), identical.count());
+    let total = rounds.len();
+    let (vulnerable, inconclusive, details) = if signature == total {
+        (
+            true,
+            false,
+            format!(
+                "Vulnerable to OpenSSL 0-Length (CVE-2019-1559) - in {total}/{total} rounds the server rejected a zero-length CBC record but kept the connection open when its padding was valid and closed it when the padding was invalid (OpenSSL 1.0.2 before 1.0.2r); upgrade OpenSSL and prefer AEAD suites"
+            ),
+        )
+    } else if identical == total {
+        (
+            false,
+            false,
+            format!(
+                "Not vulnerable to OpenSSL 0-Length (CVE-2019-1559) - zero-length CBC records with valid and invalid padding got the same reaction in {total}/{total} rounds"
+            ),
+        )
+    } else {
+        (
+            false,
+            true,
+            format!(
+                "OpenSSL 0-Length (CVE-2019-1559) inconclusive - inconsistent reactions ({signature}/{total} rounds matched the oracle signature, {identical}/{total} were identical)"
+            ),
+        )
+    };
+    log_zero_length_verdict(vulnerable, inconclusive, signature, identical);
+    PoodleVariantResult {
+        variant: PoodleVariant::OpenSsl0Length,
+        vulnerable,
+        inconclusive,
+        details,
+        timing_data: None,
+    }
+}
+
+fn log_zero_length_verdict(vulnerable: bool, inconclusive: bool, matched: usize, same: usize) {
+    #[rustfmt::skip]
+    tracing::info!(event_name = "vulnerability.poodle.openssl_0length.verdict", vulnerable, inconclusive, matched, same, "OpenSSL 0-Length verdict");
 }
 
 // ── Internal types ──────────────────────────────────────────────────────────
@@ -608,10 +678,12 @@ fn log_zero_length_probe_failure(error: &crate::TlsError) {
 /// Types of malformed TLS records for oracle detection
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum MalformedRecordType {
-    InvalidPaddingValidMac,
-    ValidPaddingInvalidMac,
-    InvalidPaddingInvalidMac,
-    ZeroLengthFragment,
+    /// Invalid padding, valid MAC.
+    ValidMacOnly,
+    /// Valid padding, invalid MAC.
+    ValidPaddingOnly,
+    /// Invalid padding and invalid MAC.
+    BothInvalid,
 }
 
 /// Server response to malformed record
@@ -620,7 +692,6 @@ pub(crate) struct ServerResponse {
     pub connection_accepted: bool,
     pub alert_type: Option<u8>,
     pub response_time_ms: f64,
-    pub shows_differential_behavior: bool,
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]

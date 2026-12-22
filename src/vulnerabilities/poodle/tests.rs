@@ -7,8 +7,41 @@ struct ScriptedProbeBackend {
     ssl3_supported: Option<bool>,
     cbc_connection: Option<bool>,
     cbc_supported: Option<bool>,
-    abnormal_zero_length_response: bool,
     fail_probes: bool,
+    /// Report every malformed-record connection as not accepted.
+    refuse_records: bool,
+    zero_length: ZeroLengthScript,
+    zero_length_calls: std::sync::atomic::AtomicUsize,
+}
+
+/// Scripted reaction to the `call`-th zero-length probe.
+type ZeroLengthScript = fn(bool, ZeroLengthSuites, usize) -> Result<Option<ZeroLengthReaction>>;
+
+const ALERT_CLOSE: ZeroLengthReaction = ZeroLengthReaction {
+    alerted: true,
+    closed: true,
+};
+const ALERT_OPEN: ZeroLengthReaction = ZeroLengthReaction {
+    alerted: true,
+    closed: false,
+};
+
+/// A patched server: both records rejected, connection closed.
+fn identical_reactions(
+    _: bool,
+    _: ZeroLengthSuites,
+    _: usize,
+) -> Result<Option<ZeroLengthReaction>> {
+    Ok(Some(ALERT_CLOSE))
+}
+
+/// CVE-2019-1559: valid padding leaves the connection open.
+fn oracle_reactions(
+    valid: bool,
+    _: ZeroLengthSuites,
+    _: usize,
+) -> Result<Option<ZeroLengthReaction>> {
+    Ok(Some(if valid { ALERT_OPEN } else { ALERT_CLOSE }))
 }
 
 #[async_trait::async_trait]
@@ -50,16 +83,13 @@ impl network_probes::ProbeBackend for ScriptedProbeBackend {
         }
         Ok(ServerResponse {
             alert_type: match record_type {
-                MalformedRecordType::InvalidPaddingInvalidMac => None,
-                MalformedRecordType::InvalidPaddingValidMac
-                | MalformedRecordType::ValidPaddingInvalidMac => Some(20),
-                MalformedRecordType::ZeroLengthFragment => None,
+                MalformedRecordType::BothInvalid => None,
+                MalformedRecordType::ValidMacOnly | MalformedRecordType::ValidPaddingOnly => {
+                    Some(20)
+                }
             },
             response_time_ms: 1.0,
-            shows_differential_behavior: self.abnormal_zero_length_response
-                && matches!(record_type, MalformedRecordType::ZeroLengthFragment),
-            connection_accepted: !(self.abnormal_zero_length_response
-                && matches!(record_type, MalformedRecordType::ZeroLengthFragment)),
+            connection_accepted: !self.refuse_records,
         })
     }
 
@@ -75,10 +105,52 @@ impl network_probes::ProbeBackend for ScriptedProbeBackend {
             });
         }
         Ok(match record_type {
-            MalformedRecordType::ValidPaddingInvalidMac => 100.0,
+            MalformedRecordType::ValidPaddingOnly => 100.0,
             _ => 1.0,
         })
     }
+
+    async fn zero_length_record_reaction(
+        &self,
+        _target: &Target,
+        valid_padding: bool,
+        suites: ZeroLengthSuites,
+        _options: network_probes::ProbeOptions<'_>,
+    ) -> Result<Option<ZeroLengthReaction>> {
+        let call = self
+            .zero_length_calls
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        (self.zero_length)(valid_padding, suites, call)
+    }
+}
+
+/// Run `f` under a DEBUG JSON subscriber and return what it logged.
+pub(super) fn capture_logs(f: impl FnOnce()) -> String {
+    #[derive(Clone)]
+    struct Buffer(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Buffer {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Buffer {
+        type Writer = Self;
+        fn make_writer(&'a self) -> Self {
+            self.clone()
+        }
+    }
+    let output = Buffer(Default::default());
+    let subscriber = tracing_subscriber::fmt()
+        .json()
+        .with_max_level(tracing::Level::DEBUG)
+        .with_writer(output.clone())
+        .finish();
+    crate::test_tracing::with_subscriber(subscriber, f);
+    String::from_utf8(output.0.lock().unwrap().clone()).unwrap()
 }
 
 fn scripted_tester(
@@ -91,8 +163,22 @@ fn scripted_tester(
         ssl3_supported,
         cbc_connection,
         cbc_supported,
-        abnormal_zero_length_response: false,
         fail_probes: false,
+        refuse_records: false,
+        zero_length: identical_reactions,
+        zero_length_calls: Default::default(),
+    }))
+}
+
+fn zero_length_tester(target: &Target, zero_length: ZeroLengthScript) -> PoodleTester<'_> {
+    PoodleTester::new(target).with_probe_backend(Arc::new(ScriptedProbeBackend {
+        ssl3_supported: Some(false),
+        cbc_connection: Some(true),
+        cbc_supported: Some(true),
+        fail_probes: false,
+        refuse_records: false,
+        zero_length,
+        zero_length_calls: Default::default(),
     }))
 }
 
@@ -100,7 +186,6 @@ fn server_responses(
     connection_accepted: bool,
     alert_type: Option<u8>,
     response_times_ms: &[f64],
-    shows_differential_behavior: bool,
 ) -> Vec<ServerResponse> {
     response_times_ms
         .iter()
@@ -108,7 +193,6 @@ fn server_responses(
             connection_accepted,
             alert_type,
             response_time_ms,
-            shows_differential_behavior,
         })
         .collect()
 }
@@ -246,8 +330,8 @@ fn test_cbc_probe_not_supported_result() {
 
 #[test]
 fn response_oracle_result_covers_vulnerable_safe_and_insufficient_samples() {
-    let vulnerable_a = server_responses(true, Some(20), &[5.0, 5.0, 5.0], true);
-    let vulnerable_b = server_responses(true, None, &[5.0, 5.0, 5.0], false);
+    let vulnerable_a = server_responses(true, Some(20), &[5.0, 5.0, 5.0]);
+    let vulnerable_b = server_responses(true, None, &[5.0, 5.0, 5.0]);
     let vulnerable = PoodleTester::response_oracle_result(
         PoodleVariant::ZombiePoodle,
         &vulnerable_a,
@@ -270,8 +354,8 @@ fn response_oracle_result_covers_vulnerable_safe_and_insufficient_samples() {
     assert!(insufficient.inconclusive);
     assert!(insufficient.details.contains("insufficient probe samples"));
 
-    let same_a = server_responses(true, Some(20), &[5.0, 5.0, 5.0], true);
-    let same_b = server_responses(true, Some(20), &[5.0, 5.0, 5.0], true);
+    let same_a = server_responses(true, Some(20), &[5.0, 5.0, 5.0]);
+    let same_b = server_responses(true, Some(20), &[5.0, 5.0, 5.0]);
     let safe = PoodleTester::response_oracle_result(
         PoodleVariant::GoldenDoodle,
         &same_a,
@@ -355,8 +439,10 @@ async fn test_openssl_zero_length_is_gated_on_tls_cbc_not_ssl3() {
         .await
         .unwrap();
     assert_eq!(tls_only_cbc.variant, PoodleVariant::OpenSsl0Length);
-    assert!(tls_only_cbc.inconclusive && !tls_only_cbc.vulnerable);
+    // SSL 3.0 is off, yet the TLS CBC records are still sent.
+    assert!(!tls_only_cbc.inconclusive && !tls_only_cbc.vulnerable);
     assert!(tls_only_cbc.details.contains("CVE-2019-1559"));
+    assert!(tls_only_cbc.details.contains("same reaction"));
 
     let no_cbc = scripted_tester(&target, Some(true), Some(false), Some(false))
         .test_openssl_0length(&target)
@@ -391,13 +477,13 @@ async fn test_all_variants_exercises_deterministic_response_and_timing_probes() 
         "remote timing evidence must remain inconclusive"
     );
     assert!(
-        result.variants[5].inconclusive,
-        "the zero-length probe cannot confirm memory disclosure"
+        !result.variants[5].vulnerable && !result.variants[5].inconclusive,
+        "identical zero-length reactions mean not vulnerable"
     );
 }
 
 #[tokio::test(start_paused = true)]
-async fn test_basic_tls_poodle_path_and_zero_length_anomalies() {
+async fn test_basic_tls_poodle_path() {
     let target = example_com_loopback_target(443);
     let tester = scripted_tester(&target, Some(true), Some(true), Some(true));
     let basic_result = tester
@@ -405,25 +491,158 @@ async fn test_basic_tls_poodle_path_and_zero_length_anomalies() {
         .await
         .expect("scripted basic test should pass");
     assert_eq!(basic_result.tls_poodle, Some(true));
+}
 
-    let anomaly_tester =
-        PoodleTester::new(&target).with_probe_backend(Arc::new(ScriptedProbeBackend {
-            ssl3_supported: Some(true),
-            cbc_connection: Some(true),
-            cbc_supported: Some(true),
-            abnormal_zero_length_response: true,
-            fail_probes: false,
-        }));
-    let zero_length = anomaly_tester
+/// Regression: every CBC server was reported inconclusive because the probe
+/// could not send encrypted zero-length records. The oracle signature
+/// (valid padding keeps the connection open, invalid padding closes it) in
+/// every round is now reported as vulnerable.
+#[tokio::test]
+async fn zero_length_oracle_signature_is_vulnerable() {
+    let target = example_com_loopback_target(443);
+    let result = zero_length_tester(&target, oracle_reactions)
         .test_openssl_0length(&target)
         .await
-        .expect("abnormal zero-length responses should be classified");
-    assert!(zero_length.inconclusive);
+        .unwrap();
+    assert!(result.vulnerable && !result.inconclusive);
+    assert!(result.details.contains("3/3 rounds"), "{}", result.details);
+}
+
+#[tokio::test]
+async fn zero_length_identical_reactions_are_not_vulnerable() {
+    let target = example_com_loopback_target(443);
+    let result = zero_length_tester(&target, identical_reactions)
+        .test_openssl_0length(&target)
+        .await
+        .unwrap();
+    assert!(!result.vulnerable && !result.inconclusive);
     assert!(
-        zero_length
-            .details
-            .contains("3/3 probes saw an abnormal reaction")
+        result.details.contains("same reaction"),
+        "{}",
+        result.details
     );
+}
+
+#[tokio::test]
+async fn zero_length_inconsistent_reactions_are_inconclusive() {
+    // The oracle signature in the first round only.
+    fn first_round_oracle(
+        valid: bool,
+        suites: ZeroLengthSuites,
+        call: usize,
+    ) -> Result<Option<ZeroLengthReaction>> {
+        match call {
+            0 | 1 => oracle_reactions(valid, suites, call),
+            _ => identical_reactions(valid, suites, call),
+        }
+    }
+    let target = example_com_loopback_target(443);
+    let result = zero_length_tester(&target, first_round_oracle)
+        .test_openssl_0length(&target)
+        .await
+        .unwrap();
+    assert!(!result.vulnerable && result.inconclusive);
+    assert!(
+        result.details.contains("1/3 rounds matched"),
+        "{}",
+        result.details
+    );
+}
+
+#[tokio::test]
+async fn zero_length_falls_back_from_sha384_to_any_aes_cbc() {
+    fn sha384_unsupported(
+        valid: bool,
+        suites: ZeroLengthSuites,
+        call: usize,
+    ) -> Result<Option<ZeroLengthReaction>> {
+        match suites {
+            ZeroLengthSuites::Sha384 => Ok(None),
+            ZeroLengthSuites::AnyAesCbc => oracle_reactions(valid, suites, call),
+        }
+    }
+    let target = example_com_loopback_target(443);
+    let result = zero_length_tester(&target, sha384_unsupported)
+        .test_openssl_0length(&target)
+        .await
+        .unwrap();
+    assert!(result.vulnerable, "{}", result.details);
+}
+
+#[tokio::test]
+async fn zero_length_without_aes_cbc_suite_is_inconclusive() {
+    fn no_suite(_: bool, _: ZeroLengthSuites, _: usize) -> Result<Option<ZeroLengthReaction>> {
+        Ok(None)
+    }
+    let target = example_com_loopback_target(443);
+    let result = zero_length_tester(&target, no_suite)
+        .test_openssl_0length(&target)
+        .await
+        .unwrap();
+    assert!(!result.vulnerable && result.inconclusive);
+    assert!(
+        result.details.contains("no AES-CBC suite"),
+        "{}",
+        result.details
+    );
+}
+
+#[test]
+fn zero_length_probe_failure_is_logged_and_inconclusive() {
+    fn fails_on_invalid(
+        valid: bool,
+        _: ZeroLengthSuites,
+        _: usize,
+    ) -> Result<Option<ZeroLengthReaction>> {
+        match valid {
+            true => Ok(Some(ALERT_CLOSE)),
+            false => Err(crate::TlsError::Other("scripted reset".to_string())),
+        }
+    }
+    let target = example_com_loopback_target(443);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let mut result = None;
+    let logs = capture_logs(|| {
+        result = Some(
+            runtime
+                .block_on(
+                    zero_length_tester(&target, fails_on_invalid).test_openssl_0length(&target),
+                )
+                .unwrap(),
+        );
+    });
+    let result = result.unwrap();
+    assert!(!result.vulnerable && result.inconclusive);
+    assert!(
+        result.details.contains("scripted reset"),
+        "{}",
+        result.details
+    );
+    assert!(
+        logs.contains("vulnerability.poodle.openssl_0length.probe_failed"),
+        "{logs}"
+    );
+    assert!(logs.contains("\"error_code\":\"other\""), "{logs}");
+    assert!(
+        !logs.contains("scripted reset"),
+        "raw error text must not be logged: {logs}"
+    );
+    assert!(
+        !logs.contains("vulnerability.poodle.openssl_0length.verdict"),
+        "{logs}"
+    );
+
+    // A completed verdict is logged too.
+    let logs = capture_logs(|| {
+        zero_length_result(&[(ALERT_OPEN, ALERT_CLOSE)]);
+    });
+    assert!(
+        logs.contains("vulnerability.poodle.openssl_0length.verdict"),
+        "{logs}"
+    );
+    assert!(logs.contains("\"vulnerable\":true"), "{logs}");
 }
 
 #[tokio::test]
@@ -462,8 +681,10 @@ async fn failed_individual_probes_leave_response_and_timing_checks_inconclusive(
         ssl3_supported: Some(true),
         cbc_connection: Some(true),
         cbc_supported: Some(true),
-        abnormal_zero_length_response: false,
         fail_probes: true,
+        refuse_records: false,
+        zero_length: identical_reactions,
+        zero_length_calls: Default::default(),
     }));
 
     let response_oracle = tester
@@ -479,85 +700,28 @@ async fn failed_individual_probes_leave_response_and_timing_checks_inconclusive(
     assert!(timing_oracle.inconclusive);
 }
 
-#[derive(Clone)]
-struct LogBuffer(Arc<std::sync::Mutex<Vec<u8>>>);
-
-impl std::io::Write for LogBuffer {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogBuffer {
-    type Writer = Self;
-
-    fn make_writer(&'a self) -> Self::Writer {
-        self.clone()
-    }
-}
-
-/// Regression: failed zero-length record probes were dropped by a catch-all
-/// arm, so "0/3 probes saw an abnormal reaction" read like three clean
-/// answers. They are now logged and counted apart, and the check stays
-/// inconclusive.
+/// Regression: connections that never reached the malformed record were
+/// counted as identical silent answers, so a server refusing every probe
+/// connection was reported "not vulnerable" to Zombie POODLE/GOLDENDOODLE.
 #[tokio::test]
-async fn failed_zero_length_probes_are_logged_and_stay_inconclusive() {
-    use tracing::instrument::WithSubscriber;
-
+async fn refused_record_connections_leave_response_oracles_inconclusive() {
     let target = example_com_loopback_target(443);
     let tester = PoodleTester::new(&target).with_probe_backend(Arc::new(ScriptedProbeBackend {
         ssl3_supported: Some(false),
         cbc_connection: Some(true),
         cbc_supported: Some(true),
-        abnormal_zero_length_response: false,
-        fail_probes: true,
+        fail_probes: false,
+        refuse_records: true,
+        zero_length: identical_reactions,
+        zero_length_calls: Default::default(),
     }));
-    let logs = LogBuffer(Arc::new(std::sync::Mutex::new(Vec::new())));
-    let subscriber = tracing_subscriber::fmt()
-        .json()
-        .without_time()
-        .with_max_level(tracing::Level::DEBUG)
-        .with_writer(logs.clone())
-        .finish();
-
-    let zero_length = tester
-        .test_openssl_0length(&target)
-        .with_subscriber(crate::test_tracing::dispatch(subscriber))
-        .await
-        .expect("failed zero-length probes are tolerated");
-
-    assert!(!zero_length.vulnerable);
-    assert!(zero_length.inconclusive);
+    let golden = tester.test_goldendoodle(&target).await.unwrap();
+    assert!(golden.inconclusive && !golden.vulnerable);
     assert!(
-        zero_length
-            .details
-            .contains("0/3 probes saw an abnormal reaction, 3 failed"),
+        golden.details.contains("valid: 0, invalid: 0"),
         "{}",
-        zero_length.details
+        golden.details
     );
-    let output = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
-    let failures: Vec<serde_json::Value> = output
-        .lines()
-        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-        .filter(|event| {
-            event["fields"]["event_name"] == "vulnerability.poodle.openssl_0length.probe_failed"
-        })
-        .collect();
-    assert_eq!(failures.len(), 3, "{output}");
-    for event in &failures {
-        assert_eq!(event["level"], "DEBUG");
-        assert_eq!(event["fields"]["error_code"], "invalid_input");
-        assert_eq!(event["fields"]["outcome"], "inconclusive");
-        assert!(
-            !event.to_string().contains("scripted probe failure"),
-            "{event}"
-        );
-    }
 }
 
 #[test]
@@ -588,12 +752,6 @@ fn test_malformed_record_building() {
     // Verify padding is valid (all bytes same)
     let padding = &record[record.len() - 7..];
     assert!(padding.iter().all(|&b| b == 0x06), "Padding should be 0x06");
-
-    // Test zero-length record
-    let record = record_builder::build_zero_length_record();
-    assert_eq!(record.len(), 5);
-    assert_eq!(record[3], 0x00);
-    assert_eq!(record[4], 0x00);
 }
 
 #[test]
@@ -649,23 +807,21 @@ fn test_build_record_invalid_padding_invalid_mac() {
 
 #[test]
 fn test_build_malformed_record_dispatch() {
-    let a = record_builder::build_malformed_record(MalformedRecordType::InvalidPaddingValidMac);
-    let b = record_builder::build_malformed_record(MalformedRecordType::ValidPaddingInvalidMac);
-    let c = record_builder::build_malformed_record(MalformedRecordType::InvalidPaddingInvalidMac);
-    let d = record_builder::build_malformed_record(MalformedRecordType::ZeroLengthFragment);
+    let a = record_builder::build_malformed_record(MalformedRecordType::ValidMacOnly);
+    let b = record_builder::build_malformed_record(MalformedRecordType::ValidPaddingOnly);
+    let c = record_builder::build_malformed_record(MalformedRecordType::BothInvalid);
 
-    assert!(a.len() > d.len());
-    assert!(b.len() > d.len());
-    assert!(c.len() > d.len());
-    assert_eq!(d.len(), 5);
+    assert_eq!(a[4], 0x37);
+    assert_eq!(b[4], 0x37);
+    assert_eq!(c[4], 0x37);
 }
 
 #[test]
 fn test_detect_response_oracle_alert_difference() {
     // A genuine oracle: both record types reliably alert, but with a
     // consistently different alert type across all samples.
-    let responses_a = server_responses(true, Some(20), &[5.0, 5.0, 5.0], true);
-    let responses_b = server_responses(true, Some(40), &[5.0, 5.0, 5.0], true);
+    let responses_a = server_responses(true, Some(20), &[5.0, 5.0, 5.0]);
+    let responses_b = server_responses(true, Some(40), &[5.0, 5.0, 5.0]);
 
     assert!(oracle_detection::detect_response_oracle(
         &responses_a,
@@ -675,10 +831,10 @@ fn test_detect_response_oracle_alert_difference() {
 
 #[test]
 fn test_detect_response_oracle_timing_difference() {
-    let responses_a = server_responses(true, None, &[1.0, 1.5, 1.2], false);
+    let responses_a = server_responses(true, None, &[1.0, 1.5, 1.2]);
     // Stricter threshold (>3*stddev + 50ms): use a clearly large, low-variance
     // timing gap that survives the jitter guard.
-    let responses_b = server_responses(true, None, &[150.0, 152.0, 151.0], false);
+    let responses_b = server_responses(true, None, &[150.0, 152.0, 151.0]);
 
     assert!(oracle_detection::detect_response_oracle(
         &responses_a,
@@ -687,16 +843,9 @@ fn test_detect_response_oracle_timing_difference() {
 }
 
 #[test]
-fn test_build_malformed_record_selector() {
-    let record = record_builder::build_malformed_record(MalformedRecordType::ZeroLengthFragment);
-    assert_eq!(record.len(), 5);
-    assert_eq!(record[0], CONTENT_TYPE_APPLICATION_DATA);
-}
-
-#[test]
 fn test_detect_response_oracle_no_difference() {
-    let responses_a = server_responses(false, Some(40), &[5.0, 6.0], false);
-    let responses_b = server_responses(false, Some(40), &[5.5, 5.2], false);
+    let responses_a = server_responses(false, Some(40), &[5.0, 6.0]);
+    let responses_b = server_responses(false, Some(40), &[5.5, 5.2]);
 
     assert!(!oracle_detection::detect_response_oracle(
         &responses_a,
@@ -718,10 +867,6 @@ fn test_record_construction_variants() {
     let unique_padding: std::collections::HashSet<u8> =
         invalid[invalid.len() - 7..].iter().copied().collect();
     assert!(unique_padding.len() > 1);
-
-    let zero = record_builder::build_zero_length_record();
-    assert_eq!(zero.len(), 5);
-    assert_eq!(zero[0], CONTENT_TYPE_APPLICATION_DATA);
 }
 
 #[tokio::test]

@@ -27,10 +27,9 @@ pub(super) fn build_client_hello_cbc(sni: Option<&str>) -> Result<Vec<u8>> {
 /// Build malformed TLS record based on type
 pub(super) fn build_malformed_record(record_type: MalformedRecordType) -> Vec<u8> {
     match record_type {
-        MalformedRecordType::InvalidPaddingValidMac => build_record_invalid_padding_valid_mac(),
-        MalformedRecordType::ValidPaddingInvalidMac => build_record_valid_padding_invalid_mac(),
-        MalformedRecordType::InvalidPaddingInvalidMac => build_record_invalid_padding_invalid_mac(),
-        MalformedRecordType::ZeroLengthFragment => build_zero_length_record(),
+        MalformedRecordType::ValidMacOnly => build_record_invalid_padding_valid_mac(),
+        MalformedRecordType::ValidPaddingOnly => build_record_valid_padding_invalid_mac(),
+        MalformedRecordType::BothInvalid => build_record_invalid_padding_invalid_mac(),
     }
 }
 
@@ -84,11 +83,6 @@ pub(super) fn build_record_invalid_padding_invalid_mac() -> Vec<u8> {
     }
 
     record
-}
-
-/// Build zero-length TLS fragment
-pub(super) fn build_zero_length_record() -> Vec<u8> {
-    tls_app_data_header(0x00) // 0 bytes payload
 }
 
 /// Construct the common TLS Application Data record header

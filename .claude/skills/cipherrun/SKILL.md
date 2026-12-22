@@ -346,8 +346,12 @@ API policy IDs are per tenant (two tenants can both own `pci`); admins add
   or accepted MS14-066 AES-GCM suites (0x9C-0x9F), otherwise Inconclusive.
   Like every check, the POODLE padding-oracle probes run once per resolved
   address (one scan per IP, merged worst-case), with or without `--test-all-ips`. OpenSSL 0-Length is
-  CVE-2019-1559 (TLS CBC zero-length padding oracle, not SSL 3.0): any server
-  offering TLS CBC suites gets Inconclusive, since the probe cannot confirm it.
+  CVE-2019-1559 (TLS CBC zero-length padding oracle, not SSL 3.0), tested with
+  encrypted valid/invalid-padding records over a real TLS 1.1/1.2 AES-CBC
+  session: Vulnerable only when valid padding keeps the connection open and
+  invalid padding closes it in 3/3 rounds (needs an app that calls
+  SSL_shutdown twice, e.g. not `openssl s_server`); TLS-1.0-only CBC is
+  Inconclusive. Adds up to ~20 s on servers that never close.
   CCS injection needs a ServerHello before injecting and STARTTLS injection a
   completed TLS handshake after STARTTLS; without them the check is
   Inconclusive, not clean. Ticketbleed "not applicable" means a full TLS 1.2

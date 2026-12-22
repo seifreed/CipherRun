@@ -25,9 +25,9 @@
       "name": "openssl-1-0-1c-ssl3-poodle",
       "image": "docker.io/vulhub/openssl@sha256:3cf76769b6e33f45479e8bacd70d7c5c2bd8b8c4d5428ae3f613b1145a4a1c47",
       "version": "OpenSSL 1.0.1c",
-      "expected": "SSLv3 and TLS 1.0 negotiation with AES128-SHA; CR-TLS-POODLE-001=confirmed_vulnerable; CR-TLS-OPENSSL-ZERO-LENGTH-001=inconclusive",
+      "expected": "SSLv3 and TLS 1.0 negotiation with AES128-SHA; CR-TLS-POODLE-001=confirmed_vulnerable; CR-TLS-OPENSSL-ZERO-LENGTH-001=not_vulnerable",
       "transcript": "results/external-fixture/openssl-1-0-1c-ssl3.txt",
-      "false_positive_notes": "The result confirms SSLv3 negotiation and the configured POODLE downgrade prerequisite; the 0-Length (CVE-2019-1559) result remains inconclusive because the probe cannot send the encrypted zero-length records the padding oracle needs.",
+      "false_positive_notes": "The result confirms SSLv3 negotiation and the configured POODLE downgrade prerequisite; the 0-Length (CVE-2019-1559) result is not vulnerable because openssl s_server never calls SSL_shutdown() after a fatal error, so valid- and invalid-padding zero-length records both close the connection; the oracle needs an application that shuts down twice.",
       "false_negative_notes": "The fixture does not exercise application traffic, browser behavior, or timing/oracle classification.",
       "safety": "active-safe-legacy-negotiation"
     },

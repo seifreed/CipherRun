@@ -923,9 +923,17 @@ vulnerable if any address is, and inconclusive when any address is
 inconclusive and none is vulnerable.
 OpenSSL 0-Length is CVE-2019-1559 (the zero-length record padding oracle in
 OpenSSL 1.0.2 before 1.0.2r, as SSL Labs names it), not the SSL 3.0-only
-CVE-2011-4576: it is checked whenever TLS 1.0-1.2 CBC suites are offered, and
-because the probe cannot send the encrypted bad-padding/bad-MAC record pair the
-oracle needs, a CBC server gets Inconclusive (no CBC suite: not vulnerable).
+CVE-2011-4576. When TLS CBC suites are offered, CipherRun completes real TLS
+1.1/1.2 handshakes with an AES-CBC suite (SHA-384 suites first, as they are
+never stitched), derives the client write key from the master secret, and sends
+an encrypted record holding only a wrong MAC plus padding, once with valid and
+once with invalid padding. An affected server (OpenSSL 1.0.2 before 1.0.2r in an
+application that calls `SSL_shutdown()` twice after an error) keeps the
+connection open after the valid-padding record and closes it after the invalid
+one; that pattern in all 3 rounds is Vulnerable, the same reaction in all rounds
+is Not vulnerable, and mixed reactions, failed connections or no AES-CBC suite
+over TLS 1.1/1.2 are Inconclusive (no CBC suite: not vulnerable). Each probe
+waits up to 3 s for the server to close.
 Padding Oracle 2016 checks report an inconclusive finding when the closed target
 cannot accept TCP connections.
 The TLS 1.2 protocol probe is also exercised against a local server with

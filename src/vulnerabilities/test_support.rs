@@ -170,12 +170,45 @@ pub(crate) async fn spawn_smtp_starttls_sni_capture() -> (
 
 /// TLS 1.2 OpenSSL acceptor with a fresh self-signed P-256 certificate.
 pub(crate) fn tls12_acceptor(issue_tickets: bool) -> openssl::ssl::SslAcceptor {
+    use openssl::ssl::{SslAcceptor, SslMethod, SslOptions, SslVersion};
+
+    let mut acceptor = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls()).unwrap();
+    set_self_signed_p256_identity(&mut acceptor);
+    acceptor
+        .set_max_proto_version(Some(SslVersion::TLS1_2))
+        .unwrap();
+    if !issue_tickets {
+        acceptor.set_options(SslOptions::NO_TICKET);
+    }
+    acceptor.build()
+}
+
+/// OpenSSL acceptor limited to `max_version` and `cipher_list`, with legacy
+/// suites allowed (security level 0) and a fresh self-signed P-256 certificate.
+pub(crate) fn legacy_cipher_acceptor(
+    max_version: openssl::ssl::SslVersion,
+    cipher_list: &str,
+) -> openssl::ssl::SslAcceptor {
+    use openssl::ssl::{SslAcceptor, SslMethod, SslOptions, SslVersion};
+
+    let mut acceptor = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls()).unwrap();
+    set_self_signed_p256_identity(&mut acceptor);
+    acceptor.set_security_level(0);
+    acceptor.clear_options(SslOptions::NO_TLSV1 | SslOptions::NO_TLSV1_1);
+    acceptor
+        .set_min_proto_version(Some(SslVersion::TLS1))
+        .unwrap();
+    acceptor.set_max_proto_version(Some(max_version)).unwrap();
+    acceptor.set_cipher_list(cipher_list).unwrap();
+    acceptor.build()
+}
+
+fn set_self_signed_p256_identity(acceptor: &mut openssl::ssl::SslAcceptorBuilder) {
     use openssl::asn1::Asn1Time;
     use openssl::ec::{EcGroup, EcKey};
     use openssl::hash::MessageDigest;
     use openssl::nid::Nid;
     use openssl::pkey::PKey;
-    use openssl::ssl::{SslAcceptor, SslMethod, SslOptions, SslVersion};
     use openssl::x509::{X509Builder, X509NameBuilder};
 
     let group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).unwrap();
@@ -193,15 +226,6 @@ pub(crate) fn tls12_acceptor(issue_tickets: bool) -> openssl::ssl::SslAcceptor {
     cert.set_not_after(&Asn1Time::days_from_now(1).unwrap())
         .unwrap();
     cert.sign(&key, MessageDigest::sha256()).unwrap();
-
-    let mut acceptor = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls()).unwrap();
     acceptor.set_private_key(&key).unwrap();
     acceptor.set_certificate(&cert.build()).unwrap();
-    acceptor
-        .set_max_proto_version(Some(SslVersion::TLS1_2))
-        .unwrap();
-    if !issue_tickets {
-        acceptor.set_options(SslOptions::NO_TICKET);
-    }
-    acceptor.build()
 }
