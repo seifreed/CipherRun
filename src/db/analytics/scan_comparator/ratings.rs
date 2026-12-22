@@ -184,7 +184,6 @@ impl ScanComparator {
 mod tests {
     use super::*;
     use crate::db::CipherRunDatabase;
-    use crate::db::connection::DatabasePool;
     use std::sync::Arc;
 
     #[cfg(feature = "db-postgres")]

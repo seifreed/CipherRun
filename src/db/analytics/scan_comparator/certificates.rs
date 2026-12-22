@@ -248,7 +248,6 @@ mod tests {
     use crate::db::BindValue;
     use crate::db::analytics::test_support::{insert_scan, setup_db};
     use chrono::{TimeZone, Utc};
-    use std::sync::Arc;
 
     async fn insert_certificate(
         db: &crate::db::CipherRunDatabase,
@@ -575,7 +574,7 @@ mod tests {
             .expect("leaf certificate should be linked to its scan");
         }
 
-        let database = Arc::new(crate::db::CipherRunDatabase::from_pool(
+        let database = std::sync::Arc::new(crate::db::CipherRunDatabase::from_pool(
             DatabasePool::Postgres(pool.clone()),
         ));
         let comparator = ScanComparator::new(database);

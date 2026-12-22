@@ -1,4 +1,4 @@
-#![cfg(unix)]
+#![cfg(all(unix, feature = "api"))]
 
 use std::{
     fs::File,

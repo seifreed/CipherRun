@@ -267,8 +267,9 @@ The DNSSEC result does not change the PQC score. DNSSEC belongs to the hostname,
 not to an address, so a multi-IP scan looks the zone up once and every IP (and
 the aggregated result) carries the same DNSSEC verdict.
 
-The reduced feature matrix is checked in CI with `--no-default-features`,
-`monitoring`, `ct,pqc`, both database backends, and `--all-features` builds.
+The reduced feature matrix is checked in CI (library, binaries and tests) with
+`--no-default-features` alone and with each of `api`, `monitoring`, `ct,pqc`,
+`rustls`, `openssl-legacy` and both database backends, plus `--all-features`.
 Linux CI also runs PostgreSQL repository and coverage tests against the latest
 PostgreSQL image (`postgres:latest`; currently 19.0), matching the newest active
 release reported by `eol-cli` and following future major and patch updates.

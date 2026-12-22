@@ -893,9 +893,11 @@ webhook_url = "https://user:pass@outlook.office.com/webhook/TEST"
             headers: HashMap::new(),
         });
 
-        let mut expected = vec!["slack", "teams", "pagerduty", "webhook"];
-        #[cfg(feature = "email")]
-        expected.insert(0, "email");
+        let mut expected = Vec::new();
+        if cfg!(feature = "email") {
+            expected.push("email");
+        }
+        expected.extend(["slack", "teams", "pagerduty", "webhook"]);
         assert_eq!(config.enabled_channels(), expected);
     }
 

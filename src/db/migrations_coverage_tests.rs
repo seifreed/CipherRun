@@ -1,5 +1,9 @@
-use super::{migration_entry_path, revert_migration_from};
+use super::migration_entry_path;
+#[cfg(feature = "db-postgres")]
+use super::revert_migration_from;
+#[cfg(feature = "db-postgres")]
 use crate::db::DatabasePool;
+#[cfg(feature = "db-postgres")]
 use std::path::Path;
 
 #[test]

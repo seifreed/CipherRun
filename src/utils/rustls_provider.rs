@@ -14,20 +14,24 @@ impl std::fmt::Display for ProviderInstallError {
 
 impl std::error::Error for ProviderInstallError {}
 
-pub fn install_default() -> Result<(), ProviderInstallError> {
+/// The crypto provider selected for this build: `ring` with the `rustls`
+/// feature, rustls' default `aws-lc-rs` provider otherwise.
+pub(crate) fn default_provider() -> rustls::crypto::CryptoProvider {
     #[cfg(feature = "rustls")]
     {
         rustls::crypto::ring::default_provider()
-            .install_default()
-            .map_err(|_| ProviderInstallError)
     }
 
     #[cfg(not(feature = "rustls"))]
     {
         rustls::crypto::aws_lc_rs::default_provider()
-            .install_default()
-            .map_err(|_| ProviderInstallError)
     }
+}
+
+pub fn install_default() -> Result<(), ProviderInstallError> {
+    default_provider()
+        .install_default()
+        .map_err(|_| ProviderInstallError)
 }
 
 /// Cipher-suite constants of the selected provider (used by tests only).

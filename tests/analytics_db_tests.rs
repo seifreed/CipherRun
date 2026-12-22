@@ -8,8 +8,7 @@ use cipherrun::db::analytics::{
     ChangeEvent, ChangeSeverity, ChangeTracker, ChangeType, DashboardGenerator, ScanComparator,
 };
 use cipherrun::db::{
-    BindValue, CipherRunDatabase, DatabasePool, get_certificate_inventory,
-    list_certificate_inventory,
+    BindValue, CipherRunDatabase, get_certificate_inventory, list_certificate_inventory,
 };
 use std::sync::Arc;
 
@@ -2651,9 +2650,9 @@ async fn dashboard_generator_executes_postgres_distribution_queries() {
             .expect("dashboard table should be created");
     }
 
-    let database = Arc::new(CipherRunDatabase::from_pool(DatabasePool::Postgres(
-        pool.clone(),
-    )));
+    let database = Arc::new(CipherRunDatabase::from_pool(
+        cipherrun::db::DatabasePool::Postgres(pool.clone()),
+    ));
     let scan = insert_scan(
         &database,
         "dashboard-postgres.test",

@@ -1,3 +1,5 @@
+#![cfg(feature = "monitoring")]
+
 use async_trait::async_trait;
 use cipherrun::TlsError;
 use cipherrun::monitor::alerts::{Alert, AlertChannel, AlertManager};

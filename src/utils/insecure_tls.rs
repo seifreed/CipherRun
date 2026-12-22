@@ -94,19 +94,9 @@ pub(crate) const ML_DSA_SCHEMES: [rustls::SignatureScheme; 3] = [
 
 /// Signature schemes the bundled crypto provider can verify.
 fn provider_verify_schemes() -> Vec<rustls::SignatureScheme> {
-    #[cfg(feature = "rustls")]
-    {
-        rustls::crypto::ring::default_provider()
-            .signature_verification_algorithms
-            .supported_schemes()
-    }
-
-    #[cfg(not(feature = "rustls"))]
-    {
-        rustls::crypto::aws_lc_rs::default_provider()
-            .signature_verification_algorithms
-            .supported_schemes()
-    }
+    super::rustls_provider::default_provider()
+        .signature_verification_algorithms
+        .supported_schemes()
 }
 
 /// The provider's schemes followed by any ML-DSA scheme it lacks.

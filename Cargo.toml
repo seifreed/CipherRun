@@ -210,6 +210,10 @@ http = "1"
 # Enable tokio's test-util (virtual time: pause/advance/start_paused) for tests only.
 tokio = { version = "1.52", features = ["test-util"] }
 tokio-tungstenite = "0.29"
+# Loopback HTTP fixtures in unit tests; also needed when the `api` feature is off.
+axum = "0.8.9"
+# Unique PostgreSQL test schema names; also needed when the `api` feature is off.
+uuid = { version = "1.23", features = ["v4"] }
 
 # Kani formal verification
 # Configuration for running `cargo kani` proofs

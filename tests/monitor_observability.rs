@@ -1,3 +1,5 @@
+#![cfg(feature = "monitoring")]
+
 use cipherrun::monitor::{MonitorConfig, MonitorDaemon};
 use std::io::Write;
 use std::sync::{Arc, Mutex};

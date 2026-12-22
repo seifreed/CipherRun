@@ -1,3 +1,5 @@
+#![cfg(feature = "api")]
+
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 use tracing::{Instrument, instrument::WithSubscriber};

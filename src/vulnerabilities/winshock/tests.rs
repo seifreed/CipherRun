@@ -18,7 +18,7 @@ async fn spawn_rustls_server(
     let port = listener.local_addr().expect("listener address").port();
     let generated = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
         .expect("test certificate should generate");
-    let mut provider = rustls::crypto::ring::default_provider();
+    let mut provider = crate::utils::rustls_provider::default_provider();
     provider.cipher_suites.retain(|suite| keep(suite.suite()));
     let server_config = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
         .with_protocol_versions(versions)

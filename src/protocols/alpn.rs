@@ -608,7 +608,7 @@ mod tests {
             rustls_pki_types::PrivatePkcs8KeyDer::from(certificate.signing_key.serialize_der()),
         );
         let mut tls_config = rustls::ServerConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
+            crate::utils::rustls_provider::default_provider(),
         ))
         .with_protocol_versions(&[&rustls::version::TLS13])
         .expect("TLS 1.3 should be available")

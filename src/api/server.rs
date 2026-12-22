@@ -104,10 +104,7 @@ fn load_api_tls_config(
     key_file: &std::path::Path,
     client_ca_file: Option<&std::path::Path>,
 ) -> Result<rustls::ServerConfig> {
-    #[cfg(feature = "rustls")]
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    #[cfg(not(feature = "rustls"))]
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let provider = Arc::new(crate::utils::rustls_provider::default_provider());
     load_api_tls_config_with_provider(cert_file, key_file, client_ca_file, provider)
 }
 
@@ -651,7 +648,7 @@ mod tests {
     fn api_tls_config_rejects_provider_without_compatible_cipher_suites() {
         let directory = tempfile::tempdir().expect("test directory should be created");
         let (cert_path, key_path, _) = write_test_tls_pair(directory.path(), "empty-provider");
-        let mut provider = rustls::crypto::ring::default_provider();
+        let mut provider = crate::utils::rustls_provider::default_provider();
         provider.cipher_suites.clear();
 
         let error =
@@ -669,7 +666,7 @@ mod tests {
     fn api_tls_client_verifier_rejects_empty_trust_roots() {
         let error = build_api_client_cert_verifier(
             rustls::RootCertStore::empty(),
-            Arc::new(rustls::crypto::ring::default_provider()),
+            Arc::new(crate::utils::rustls_provider::default_provider()),
         )
         .expect_err("an empty trust store cannot build a client verifier");
 
@@ -746,7 +743,7 @@ mod tests {
             .expect("test certificate should be trusted by the client");
         let connector = tokio_rustls::TlsConnector::from(Arc::new(
             rustls::ClientConfig::builder_with_provider(Arc::new(
-                rustls::crypto::ring::default_provider(),
+                crate::utils::rustls_provider::default_provider(),
             ))
             .with_safe_default_protocol_versions()
             .expect("test TLS protocol versions should be supported")
@@ -1130,7 +1127,7 @@ mod tests {
             .expect("test certificate should be trusted by the client");
         let connector = tokio_rustls::TlsConnector::from(Arc::new(
             rustls::ClientConfig::builder_with_provider(Arc::new(
-                rustls::crypto::ring::default_provider(),
+                crate::utils::rustls_provider::default_provider(),
             ))
             .with_safe_default_protocol_versions()
             .expect("test TLS protocol versions should be supported")

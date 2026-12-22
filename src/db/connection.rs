@@ -691,7 +691,6 @@ impl DatabasePool {
     }
 }
 
-#[cfg(feature = "db-postgres")]
 fn decode_top_domain_count(
     result: std::result::Result<i64, sqlx::Error>,
     owner_scoped: bool,
@@ -710,7 +709,6 @@ fn elapsed_millis_to_u64(millis: u128) -> u64 {
     u64::try_from(millis).unwrap_or(u64::MAX)
 }
 
-#[cfg(feature = "db-postgres")]
 fn postgres_connect_options(
     connection_string: &str,
 ) -> crate::Result<sqlx::postgres::PgConnectOptions> {
@@ -777,7 +775,7 @@ impl BindValue {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(any(feature = "db-sqlite", feature = "db-postgres"))]
+    #[cfg(feature = "db-sqlite")]
     use std::path::PathBuf;
     #[cfg(feature = "db-postgres")]
     use std::{
