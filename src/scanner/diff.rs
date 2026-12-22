@@ -18,6 +18,15 @@ pub struct FindingChange {
     pub current_severity: Option<String>,
 }
 
+/// A certificate property that differs between two scans, e.g. the chain
+/// becoming untrusted or a renewed intermediate behind the same leaf.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CertificateChange {
+    pub field: String,
+    pub previous: Option<String>,
+    pub current: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RatingSnapshot {
     pub grade: String,
@@ -32,6 +41,7 @@ pub struct ScanDiff {
     pub findings: Vec<FindingChange>,
     pub previous_certificate_fingerprint: Option<String>,
     pub current_certificate_fingerprint: Option<String>,
+    pub certificate_changes: Vec<CertificateChange>,
     pub previous_rating: Option<RatingSnapshot>,
     pub current_rating: Option<RatingSnapshot>,
 }
@@ -54,6 +64,7 @@ impl ScanDiff {
             findings: finding_changes(previous, current),
             previous_certificate_fingerprint: certificate_fingerprint(previous),
             current_certificate_fingerprint: certificate_fingerprint(current),
+            certificate_changes: certificate_changes(previous, current),
             previous_rating: rating(previous),
             current_rating: rating(current),
         })
@@ -66,6 +77,7 @@ impl ScanDiff {
             || !self.ciphers.removed.is_empty()
             || !self.findings.is_empty()
             || self.previous_certificate_fingerprint != self.current_certificate_fingerprint
+            || !self.certificate_changes.is_empty()
             || self.previous_rating != self.current_rating
     }
 
@@ -89,6 +101,14 @@ impl ScanDiff {
         }
         if self.previous_certificate_fingerprint != self.current_certificate_fingerprint {
             lines.push("Certificate fingerprint changed".to_string());
+        }
+        for change in &self.certificate_changes {
+            lines.push(format!(
+                "Certificate {}: {} -> {}",
+                change.field,
+                change.previous.as_deref().unwrap_or("missing"),
+                change.current.as_deref().unwrap_or("missing")
+            ));
         }
         if self.previous_rating != self.current_rating {
             lines.push(format!(
@@ -166,6 +186,86 @@ fn certificate_fingerprint(results: &ScanResults) -> Option<String> {
         .as_ref()
         .and_then(|certificate| certificate.chain.leaf())
         .and_then(|leaf| leaf.fingerprint_sha256.clone())
+}
+
+/// Security-relevant certificate state other than the leaf fingerprint:
+/// validation verdicts, issue types, the full chain, revocation and
+/// per-platform trust. Issue descriptions are left out because they embed
+/// run-dependent text such as "expires in N days".
+fn certificate_snapshot(results: &ScanResults) -> BTreeMap<&'static str, String> {
+    let Some(certificate) = results.certificate_chain.as_ref() else {
+        return BTreeMap::new();
+    };
+    let validation = &certificate.validation;
+    let mut snapshot = BTreeMap::from([
+        ("valid", validation.valid.to_string()),
+        (
+            "trust_chain_valid",
+            validation.trust_chain_valid.to_string(),
+        ),
+        ("hostname_match", validation.hostname_match.to_string()),
+        ("not_expired", validation.not_expired.to_string()),
+        ("signature_valid", validation.signature_valid.to_string()),
+        (
+            "issues",
+            validation
+                .issues
+                .iter()
+                .map(|issue| format!("{:?}", issue.issue_type))
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect::<Vec<_>>()
+                .join(","),
+        ),
+        (
+            "chain",
+            certificate
+                .chain
+                .certificates
+                .iter()
+                .map(|cert| cert.fingerprint_sha256.as_deref().unwrap_or("unknown"))
+                .collect::<Vec<_>>()
+                .join(","),
+        ),
+    ]);
+    if let Some(trusted_ca) = &validation.trusted_ca {
+        snapshot.insert("trusted_ca", trusted_ca.clone());
+    }
+    if let Some(revocation) = &certificate.revocation {
+        snapshot.insert("revocation", format!("{:?}", revocation.status));
+    }
+    if let Some(platform_trust) = &validation.platform_trust {
+        snapshot.insert(
+            "platform_trust",
+            platform_trust
+                .platform_status
+                .iter()
+                .map(|(platform, status)| format!("{platform:?}={}", status.trusted))
+                .collect::<Vec<_>>()
+                .join(","),
+        );
+    }
+    snapshot
+}
+
+fn certificate_changes(previous: &ScanResults, current: &ScanResults) -> Vec<CertificateChange> {
+    let previous = certificate_snapshot(previous);
+    let current = certificate_snapshot(current);
+    previous
+        .keys()
+        .chain(current.keys())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .filter_map(|field| {
+            let before = previous.get(field);
+            let after = current.get(field);
+            (before != after).then(|| CertificateChange {
+                field: field.to_string(),
+                previous: before.cloned(),
+                current: after.cloned(),
+            })
+        })
+        .collect()
 }
 
 fn rating(results: &ScanResults) -> Option<RatingSnapshot> {
@@ -431,6 +531,124 @@ mod tests {
         assert!(rendered.contains("Finding CR-TLS-HEARTBLEED-001:"));
         assert!(rendered.contains("Certificate fingerprint changed"));
         assert!(rendered.contains("Rating: A (95) -> B (75)"));
+    }
+
+    #[test]
+    fn compare_reports_certificate_validation_drift_with_same_leaf() {
+        use crate::certificates::revocation::{
+            RevocationMethod, RevocationResult, RevocationStatus,
+        };
+        use crate::certificates::trust_stores::{
+            PlatformTrustStatus, TrustStore, TrustValidationResult, ValidationDetails,
+        };
+        use crate::certificates::validator::{IssueSeverity, IssueType, ValidationIssue};
+        use std::collections::BTreeMap;
+
+        let previous = ScanResults {
+            target: "example.com:443".to_string(),
+            certificate_chain: Some(test_certificate("same-leaf")),
+            ..Default::default()
+        };
+        let mut certificate = test_certificate("same-leaf");
+        certificate.chain.certificates.push(CertificateInfo {
+            fingerprint_sha256: Some("new-intermediate".to_string()),
+            ..Default::default()
+        });
+        certificate.validation.valid = false;
+        certificate.validation.not_expired = false;
+        certificate.validation.trusted_ca = Some("Example Root".to_string());
+        certificate.validation.issues.push(ValidationIssue {
+            severity: IssueSeverity::Critical,
+            issue_type: IssueType::Expired,
+            description: "expired".to_string(),
+        });
+        certificate.revocation = Some(RevocationResult {
+            status: RevocationStatus::Revoked,
+            method: RevocationMethod::OCSP,
+            details: "revoked".to_string(),
+            ocsp_stapling: false,
+            ocsp_stapling_details: None,
+            must_staple: false,
+        });
+        certificate.validation.platform_trust = Some(TrustValidationResult {
+            platform_status: BTreeMap::from([(
+                TrustStore::Mozilla,
+                PlatformTrustStatus {
+                    platform: TrustStore::Mozilla,
+                    trusted: false,
+                    trusted_root: None,
+                    message: "untrusted".to_string(),
+                    details: ValidationDetails {
+                        chain_verified: false,
+                        root_in_store: false,
+                        signatures_valid: false,
+                        trust_anchor: None,
+                    },
+                },
+            )]),
+            overall_trusted: false,
+            trusted_count: 0,
+            total_platforms: 1,
+            per_certificate: Vec::new(),
+        });
+        let current = ScanResults {
+            target: previous.target.clone(),
+            certificate_chain: Some(certificate),
+            ..Default::default()
+        };
+
+        let diff = ScanDiff::compare(&previous, &current).unwrap();
+        assert_eq!(
+            diff.previous_certificate_fingerprint,
+            diff.current_certificate_fingerprint
+        );
+        assert!(diff.has_changes());
+        let fields: Vec<&str> = diff
+            .certificate_changes
+            .iter()
+            .map(|change| change.field.as_str())
+            .collect();
+        assert_eq!(
+            fields,
+            [
+                "chain",
+                "issues",
+                "not_expired",
+                "platform_trust",
+                "revocation",
+                "trusted_ca",
+                "valid"
+            ]
+        );
+
+        let rendered = diff.to_terminal();
+        assert!(!rendered.contains("Certificate fingerprint changed"));
+        assert!(rendered.contains("Certificate valid: true -> false"));
+        assert!(rendered.contains("Certificate not_expired: true -> false"));
+        assert!(rendered.contains("Certificate issues:  -> Expired"));
+        assert!(rendered.contains("Certificate chain: same-leaf -> same-leaf,new-intermediate"));
+        assert!(rendered.contains("Certificate revocation: missing -> Revoked"));
+        assert!(rendered.contains("Certificate platform_trust: missing -> Mozilla=false"));
+
+        let reverted = ScanDiff::compare(&current, &current).unwrap();
+        assert!(reverted.certificate_changes.is_empty());
+        assert!(!reverted.has_changes());
+
+        let removed = ScanDiff::compare(
+            &previous,
+            &ScanResults {
+                target: previous.target.clone(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(removed.certificate_changes.len(), 7);
+        assert!(
+            removed
+                .certificate_changes
+                .iter()
+                .all(|change| change.current.is_none())
+        );
     }
 
     #[test]

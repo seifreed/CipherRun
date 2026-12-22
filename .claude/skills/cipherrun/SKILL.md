@@ -204,7 +204,7 @@ Exit codes:
 
 | Command | What it does |
 |---|---|
-| `cipherrun diff old.json new.json [--json]` | Compares two scans |
+| `cipherrun diff old.json new.json [--json]` | Compares two scans (protocols, ciphers, findings, rating, leaf fingerprint, and certificate validation/chain/revocation/trust changes even with the same leaf) |
 | `cipherrun remediate scan.json --format nginx\|apache\|haproxy\|envoy\|caddy` | Prints hardening snippets; never changes a running service |
 | `cipherrun schema [-o file]` | Exports the JSON schema |
 | `cipherrun pqc --ssh/--vpn/--code` | Offline PQC audit of config files and source code |
