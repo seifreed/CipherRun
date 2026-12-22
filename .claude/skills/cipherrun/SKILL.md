@@ -20,7 +20,7 @@ scanning so another build does not replace it mid-run.
 ```bash
 cipherrun example.com                  # host (port 443)
 cipherrun example.com:8443             # host:port
-cipherrun https://example.com/path     # URL
+cipherrun https://example.com:8443     # http(s) URL: scheme, host, port only (a path, query or credentials are rejected)
 cipherrun -f targets.txt               # mass scan, one target per line (repeats scanned once)
 cipherrun -f targets.txt --parallel --max-parallel 5   # concurrent (--max-parallel needs --parallel)
 cipherrun --cidr 192.0.2.0/28          # every address in a range
