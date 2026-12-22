@@ -185,7 +185,43 @@ impl ChangeTracker {
         limit: i64,
     ) -> crate::Result<Vec<ChangeEvent>> {
         let scans = self.db.get_scan_history(hostname, port, limit).await?;
+        self.detect_changes_across(&scans).await
+    }
 
+    /// Detect changes first observed by a scan in the last `days` days.
+    ///
+    /// The newest scan before the window is kept as the baseline, so a change
+    /// seen by the first scan inside the window is reported, while changes
+    /// recorded before the window are not.
+    #[tracing::instrument(
+        level = "debug",
+        skip_all,
+        fields(
+            event_name = "database.operation",
+            operation = "change_tracker.detect_days"
+        )
+    )]
+    pub async fn detect_changes_in_last_days(
+        &self,
+        hostname: &str,
+        port: u16,
+        days: i64,
+    ) -> crate::Result<Vec<ChangeEvent>> {
+        let since = super::trend_analyzer::cutoff_days_ago(days)?;
+        let in_window = self
+            .db
+            .get_scan_history_since(hostname, port, since)
+            .await?;
+        let with_baseline = in_window.len() as i64 + 1;
+        let scans = self
+            .db
+            .get_scan_history(hostname, port, with_baseline)
+            .await?;
+        self.detect_changes_across(&scans).await
+    }
+
+    /// Compare consecutive scans of a newest-first history.
+    async fn detect_changes_across(&self, scans: &[ScanRecord]) -> crate::Result<Vec<ChangeEvent>> {
         // Need at least 2 scans to compare
         if scans.len() < 2 {
             return Ok(Vec::new());
@@ -739,6 +775,85 @@ mod tests {
                 )
             ),
             Ordering::Less
+        );
+    }
+
+    #[tokio::test]
+    async fn detect_changes_in_last_days_reports_only_changes_inside_the_window() {
+        let db = setup_db("change-tracker-days").await;
+        let tracker = ChangeTracker::new(db.clone());
+        let now = Utc::now();
+        let ancient = insert_scan(
+            &db,
+            "days.example",
+            443,
+            now - chrono::Duration::days(10),
+            None,
+            None,
+        )
+        .await;
+        let older = insert_scan(
+            &db,
+            "days.example",
+            443,
+            now - chrono::Duration::days(5),
+            None,
+            None,
+        )
+        .await;
+        let recent = insert_scan(
+            &db,
+            "days.example",
+            443,
+            now - chrono::Duration::hours(1),
+            None,
+            None,
+        )
+        .await;
+        insert_protocol(&db, ancient, "TLS 1.0", true, true).await;
+        insert_protocol(&db, older, "TLS 1.2", true, true).await;
+        insert_protocol(&db, recent, "TLS 1.3", true, true).await;
+        let descriptions = |changes: Vec<ChangeEvent>| {
+            changes
+                .into_iter()
+                .map(|change| change.description)
+                .filter(|description| description.starts_with("Protocol "))
+                .collect::<BTreeSet<_>>()
+        };
+
+        // Three days back only the change seen by the newest scan is in range;
+        // the scan count (3) must not be read as a scan limit.
+        let last_three_days = tracker
+            .detect_changes_in_last_days("days.example", 443, 3)
+            .await
+            .expect("window history should compare");
+        assert_eq!(
+            descriptions(last_three_days),
+            BTreeSet::from([
+                "Protocol added: TLS 1.3".to_string(),
+                "Protocol removed: TLS 1.2".to_string()
+            ])
+        );
+
+        // Seven days back the pre-window scan is the baseline of the first change.
+        let last_week = tracker
+            .detect_changes_in_last_days("days.example", 443, 7)
+            .await
+            .expect("window history should compare");
+        assert_eq!(descriptions(last_week).len(), 4);
+
+        assert!(
+            tracker
+                .detect_changes_in_last_days("days.example", 443, 0)
+                .await
+                .is_err()
+        );
+        assert!(
+            tracker
+                .detect_changes_in_last_days("quiet.example", 443, 3)
+                .await
+                .expect("no history is a valid result")
+                .is_empty()
         );
     }
 

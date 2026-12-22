@@ -106,7 +106,7 @@ impl AnalyticsCommand {
         let db = self.open_database().await?;
         let tracker = ChangeTracker::new(db);
         let changes = tracker
-            .detect_changes(&input.hostname, input.port, input.days)
+            .detect_changes_in_last_days(&input.hostname, input.port, input.days)
             .await?;
 
         if self.prefers_json_output() {
