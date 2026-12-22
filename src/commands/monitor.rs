@@ -62,9 +62,16 @@ impl MonitorCommand {
         info!(event_name = "monitor.alert_test.started", "Testing alert channels");
         let daemon = MonitorDaemon::new(monitor_config).await?;
         let results = daemon.test_alerts().await;
+        // A failed channel is an operational failure, so scripts and service
+        // pre-start checks can rely on the exit code, not on parsing output.
+        let exit = if results.iter().any(|(_, result)| result.is_err()) {
+            CommandExit::failure(CommandExit::OPERATIONAL_FAILURE)
+        } else {
+            CommandExit::success()
+        };
         self.print_alert_test_results(results);
 
-        Ok(CommandExit::success())
+        Ok(exit)
     }
 
     async fn load_domains_from_file(&self, daemon: &crate::monitor::MonitorDaemon) -> Result<()> {
@@ -277,10 +284,33 @@ mod tests {
         let mut args = Args::default();
         args.monitoring.test_alert = true;
 
-        MonitorCommand::new(args)
+        let exit = MonitorCommand::new(args)
             .execute()
             .await
             .expect("testing an empty alert configuration should succeed");
+        assert!(exit.is_success());
+    }
+
+    #[tokio::test]
+    async fn test_alert_mode_exits_with_operational_failure_when_a_channel_fails() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed_port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let mut config = crate::monitor::MonitorConfig::default();
+        config.monitor.alerts.webhook = Some(crate::monitor::config::WebhookConfig {
+            enabled: true,
+            url: format!("http://127.0.0.1:{closed_port}/alerts"),
+            headers: Default::default(),
+        });
+        let mut args = Args::default();
+        args.monitoring.test_alert = true;
+
+        let exit = MonitorCommand::new(args)
+            .handle_test_alerts(config)
+            .await
+            .expect("a failed channel is reported, not raised");
+
+        assert_eq!(exit.code(), CommandExit::OPERATIONAL_FAILURE);
     }
 
     #[tokio::test]

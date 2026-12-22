@@ -1743,7 +1743,8 @@ DNSSEC, plus the sibling hosts from `--discover-hosts`. In CSV each table is a
 measured are left out.
 
 Exit codes are stable for automation: `0` success, `1` operational/partial-scan
-failure, `2` confirmed finding at the `--fail-on` threshold, and `3` failed
+failure (including any alert channel that fails `--test-alert`), `2`
+confirmed finding at the `--fail-on` threshold, and `3` failed
 policy or mapped compliance checks. `4` reports drift from `diff` or a baseline.
 Drift covers protocols, cipher suites, findings, the rating and the
 certificate: a new leaf fingerprint, and also, for the same leaf, a change in

@@ -215,7 +215,7 @@ Exit codes:
 | Code | Meaning |
 |---|---|
 | 0 | Success |
-| 1 | Operational failure or partial scan failure |
+| 1 | Operational failure or partial scan failure (also: a channel failed `--test-alert`) |
 | 2 | Confirmed finding at the `--fail-on` threshold |
 | 3 | Policy or compliance failure (`--policy … --enforce`, `--compliance`) |
 | 4 | Drift (`cipherrun diff A B`, `--baseline`) |
