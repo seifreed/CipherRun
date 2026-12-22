@@ -791,6 +791,37 @@
                     "type": "string"
                   },
                   "type": "array"
+                },
+                "logs": {
+                  "description": "The logs of log_ids, in the same order, named from the bundled CT log list (Google's v3 all-logs list); operator and description are null for a log the list lacks",
+                  "items": {
+                    "properties": {
+                      "description": {
+                        "description": "Log description, e.g. Google Argon2026h1",
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "log_id": {
+                        "type": "string"
+                      },
+                      "operator": {
+                        "description": "Log operator, e.g. Google",
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "log_id",
+                      "operator",
+                      "description"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
                 }
               },
               "type": "object"
@@ -806,6 +837,37 @@
                   "description": "Base64 log IDs (SHA-256 of the log public key) of the v1 SCTs",
                   "items": {
                     "type": "string"
+                  },
+                  "type": "array"
+                },
+                "logs": {
+                  "description": "The logs of log_ids, in the same order, named from the bundled CT log list (Google's v3 all-logs list); operator and description are null for a log the list lacks",
+                  "items": {
+                    "properties": {
+                      "description": {
+                        "description": "Log description, e.g. Google Argon2026h1",
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "log_id": {
+                        "type": "string"
+                      },
+                      "operator": {
+                        "description": "Log operator, e.g. Google",
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "log_id",
+                      "operator",
+                      "description"
+                    ],
+                    "type": "object"
                   },
                   "type": "array"
                 }
@@ -826,6 +888,37 @@
                   "description": "Base64 log IDs (SHA-256 of the log public key) of the v1 SCTs",
                   "items": {
                     "type": "string"
+                  },
+                  "type": "array"
+                },
+                "logs": {
+                  "description": "The logs of log_ids, in the same order, named from the bundled CT log list (Google's v3 all-logs list); operator and description are null for a log the list lacks",
+                  "items": {
+                    "properties": {
+                      "description": {
+                        "description": "Log description, e.g. Google Argon2026h1",
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "log_id": {
+                        "type": "string"
+                      },
+                      "operator": {
+                        "description": "Log operator, e.g. Google",
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "log_id",
+                      "operator",
+                      "description"
+                    ],
+                    "type": "object"
                   },
                   "type": "array"
                 }

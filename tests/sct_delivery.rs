@@ -185,7 +185,24 @@ async fn scan_counts_scts_from_the_certificate_tls_extension_and_stapled_ocsp() 
             log_id.as_str(),
             "{channel}"
         );
+        // A log the bundled CT log list lacks keeps its bare ID.
+        assert_eq!(
+            delivery[channel]["logs"][0],
+            serde_json::json!({ "log_id": log_id, "operator": null, "description": null }),
+            "{channel}"
+        );
     }
+    let unknown =
+        |byte: u8| base64::Engine::encode(&base64::engine::general_purpose::STANDARD, [byte; 32]);
+    assert!(
+        stdout.contains(&format!(
+            "SCT Logs:           {}, {}, {}",
+            unknown(0x0a),
+            unknown(0x0c),
+            unknown(0x0d)
+        )),
+        "{stdout}"
+    );
     assert_eq!(
         certificate_chain["chain"]["certificates"][0]["certificate_transparency"],
         "Yes (certificate, TLS extension, OCSP)"

@@ -611,6 +611,7 @@ mod tests {
                     embedded: crate::certificates::ct::SctSource {
                         count: 1,
                         log_ids: vec!["bG9n".to_string()],
+                        ..Default::default()
                     },
                     tls_extension: Some(Default::default()),
                     ocsp_response: None,

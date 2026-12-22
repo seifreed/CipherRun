@@ -34,6 +34,9 @@ impl<'a> ScannerFormatter<'a> {
         }
         if let Some(sct_delivery) = &result.sct_delivery {
             println!("  SCT Sources:        {}", sct_delivery.sources_line());
+            if let Some(logs) = sct_delivery.logs_line() {
+                println!("  SCT Logs:           {logs}");
+            }
         }
 
         self.display_chain_summary(&result.chain, &result.validation);

@@ -1,0 +1,2896 @@
+{
+  "is_all_logs": true,
+  "version": "101.7",
+  "log_list_timestamp": "2026-12-22T13:45:26Z",
+  "operators": [
+    {
+      "name": "Google",
+      "email": [
+        "google-ct-logs@googlegroups.com"
+      ],
+      "logs": [
+        {
+          "name": "google_argon2026h1",
+          "description": "Google Argon2026h1",
+          "log_id": "DleUvPOuqT4zGyyZB7P3kN+bwj1xMiXdIaklrGHFTiE=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEB/we6GOO/xwxivy4HhkrYFAAPo6e2nc346Wo2o2U+GvoPWSPJz91s/xrEvA3Bk9kWHUUXVZS5morFEzsgdHqPg==",
+          "url": "https://ct.googleapis.com/logs/us1/argon2026h1/",
+          "mmd": 86400,
+          "state": {
+            "rejected": {
+              "timestamp": "2026-07-09T13:40:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2026-01-01T00:00:00Z",
+            "end_exclusive": "2026-07-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "google_argon2026h2",
+          "description": "Google Argon2026h2",
+          "log_id": "1219ENGn9XfCx+lf1wC/+YLJM1pl4dCzAXMXwMjFaXc=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEKjpni/66DIYrSlGK6Rf+e6F2c/28ZUvDJ79N81+gyimAESAyeNZ++TRgjHWg9TVQnKHTSU0T1TtqDupFnSQTIg==",
+          "url": "https://ct.googleapis.com/logs/us1/argon2026h2/",
+          "mmd": 86400,
+          "state": {
+            "readonly": {
+              "timestamp": "2026-11-13T17:30:00Z",
+              "final_tree_head": {
+                "sha256_root_hash": "y/1N4/rB/Ziykeo4ouNW+YI1fByDVKL8XmJXZNTerzU=",
+                "tree_size": 3501950757
+              }
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2026-07-01T00:00:00Z",
+            "end_exclusive": "2027-01-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "google_argon2027h1",
+          "description": "Google Argon2027h1",
+          "log_id": "1tWNqdAXU/NqSqDHV0kCr+vH3CzTjNn3ZMgMiRkenwI=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEKHRm0H/zUaFA6Idz5cGvGO3tCPQyfGMgJmVBOPyKAP6mGM1IiNXi4CLomOUyYj0YN74p+eGVApFMsM4h/jzCsA==",
+          "url": "https://ct.googleapis.com/logs/us1/argon2027h1/",
+          "mmd": 86400,
+          "state": {
+            "readonly": {
+              "timestamp": "2026-11-13T17:30:00Z",
+              "final_tree_head": {
+                "sha256_root_hash": "X5UqMJVBWmftbNrjJR5B8fTQdsVUUWra4fepY7mufWQ=",
+                "tree_size": 1003958630
+              }
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2027-01-01T00:00:00Z",
+            "end_exclusive": "2027-07-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "google_xenon2026h1",
+          "description": "Google Xenon2026h1",
+          "log_id": "lpdkv1VYl633Q4doNwhCd+nwOtX2pPM2bkakPw/KqcY=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEOh/Iu87VkEc0ysoBBCchHOIpPZK7kUXHWj6l1PIS5ujmQ7rze8I4r/wjigVW6wMKMMxjbNk8vvV7lLqU07+ITA==",
+          "url": "https://ct.googleapis.com/logs/eu1/xenon2026h1/",
+          "mmd": 86400,
+          "state": {
+            "rejected": {
+              "timestamp": "2026-07-09T13:40:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2026-01-01T00:00:00Z",
+            "end_exclusive": "2026-07-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "google_xenon2026h2",
+          "description": "Google Xenon2026h2",
+          "log_id": "2AlVO5RPev/IFhlvlE+Fq7D4/F6HVSYPFdEucrtFSxQ=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE5Xd4lXEos5XJpcx6TOgyA5Z7/C4duaTbQ6C9aXL5Rbqaw+mW1XDnDX7JlRUninIwZYZDU9wRRBhJmCVopzwFvw==",
+          "url": "https://ct.googleapis.com/logs/eu1/xenon2026h2/",
+          "mmd": 86400,
+          "state": {
+            "readonly": {
+              "timestamp": "2026-11-13T17:30:00Z",
+              "final_tree_head": {
+                "sha256_root_hash": "zWDZb2hACBCOUQKsQ9lmrhA1/71XWyFWNR4F2bH+s9A=",
+                "tree_size": 3037394949
+              }
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2026-07-01T00:00:00Z",
+            "end_exclusive": "2027-01-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "google_xenon2027h1",
+          "description": "Google Xenon2027h1",
+          "log_id": "RMK9DOkUDmSlyUoBkwpaobs1lw4A7hEWiWgqHETXtWY=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE/6WcA4VRSljIfTdY48+pFRLLtLrmTb88cGDdl8Gv3E2LduG4jgJ3AK5iNMFGhpbRRLi5B3rPlBaXVywuR5IFDg==",
+          "url": "https://ct.googleapis.com/logs/eu1/xenon2027h1/",
+          "mmd": 86400,
+          "state": {
+            "readonly": {
+              "timestamp": "2026-11-13T17:30:00Z",
+              "final_tree_head": {
+                "sha256_root_hash": "mHWBORYgVpDCPUoNzH+wXh+YW8hgN5DnENseKxJdL9o=",
+                "tree_size": 844984485
+              }
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2027-01-01T00:00:00Z",
+            "end_exclusive": "2027-07-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "google_submariner",
+          "description": "Google Submariner",
+          "log_id": "qJnYeAySkKr0YvMYgMz71SRR6XDQ+/WR73Ww2ZtkVoE=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEOfifIGLUV1Voou9JLfA5LZreRLSUMOCeeic8q3Dw0fpRkGMWV0Gtq20fgHQweQJeLVmEByQj9p81uIW4QkWkTw==",
+          "url": "https://ct.googleapis.com/submariner/",
+          "mmd": 86400
+        },
+        {
+          "name": "google_daedalus",
+          "description": "Google Daedalus",
+          "log_id": "HQJLjrFJizRN/YfqPvwJlvdQbyNdHUlwYaR3PEOcJfs=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEbgwcuu4rakGFYB17fqsILPwMCqUIsz7VcCTRbR0ttrfzizbcI02VYxK75IaNzOnR7qFAot8LowYKMMqNrKQpVg==",
+          "url": "https://ct.googleapis.com/daedalus/",
+          "mmd": 604800
+        },
+        {
+          "name": "google_testtube",
+          "description": "Google Testtube",
+          "log_id": "sMyD5aX5fWuvfAnMKEkEhyrH6IsTLGNQt8b9JuFsbHc=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEw8i8S7qiGEs9NXv0ZJFh6uuOmR2Q7dPprzk9XNNGkUXjzqx2SDvRfiwKYwBljfWujozHESVPQyydGaHhkaSz/g==",
+          "url": "https://ct.googleapis.com/testtube/",
+          "mmd": 86400,
+          "log_type": "test"
+        },
+        {
+          "name": "google_crucible",
+          "description": "Google Crucible",
+          "log_id": "w78Dp+HKiEHGB7rj/0Jw/KXsRbGG675OLPP8d4Yw9fY=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEKATl2B3SAbxyzGOfNRB+AytNTGvdF/FFY6HzWb+/HPE4lJ37vx2nEm99KYUy9SoNzF5VyTwCQG5nL/c5Q77yQQ==",
+          "url": "https://ct.googleapis.com/logs/crucible/",
+          "mmd": 86400,
+          "log_type": "test"
+        },
+        {
+          "name": "google_solera2026h1",
+          "description": "Google Solera2026h1",
+          "log_id": "yEuQege+qimmFMJFhLej9mJDlGh7Jf5ig4tx7EIq0vk=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEGIEKGwhsBrD0dHERCo7HCeFvQiia/GOTd27XqCh6zDQhrtgaeeHiwGXcc77eyUv9EW65FuR4iLQ5TqSYRl6hpQ==",
+          "url": "https://ct.googleapis.com/logs/eu1/solera2026h1/",
+          "mmd": 86400,
+          "temporal_interval": {
+            "start_inclusive": "2026-01-01T00:00:00Z",
+            "end_exclusive": "2026-07-01T00:00:00Z"
+          },
+          "log_type": "test"
+        },
+        {
+          "name": "google_solera2026h2",
+          "description": "Google Solera2026h2",
+          "log_id": "YukAYASjB5VadUS01YSpYmjKHW5Fha3wkW3+X9wfBNs=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE4kP79ikDxwWHe9xBgN+DMaC5Wc0x9khy7TWGFkvDN0ift3Ens1AsuN20BCJrTN9t8eo86H+wwdUOxz6IQbkg6Q==",
+          "url": "https://ct.googleapis.com/logs/eu1/solera2026h2/",
+          "mmd": 86400,
+          "temporal_interval": {
+            "start_inclusive": "2026-07-01T00:00:00Z",
+            "end_exclusive": "2027-01-01T00:00:00Z"
+          },
+          "log_type": "test"
+        },
+        {
+          "name": "google_solera2027h1",
+          "description": "Google Solera2027h1",
+          "log_id": "PeSSqJiTrXBeeEbtIdSNyvutE56mTtHjSfkAsKLNpeI=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEKLDCw61qHAIp9mt8+QBx92gqIAhp3QhqS6h+bogJAe/FwaCSxMyb2H5xAO2SArXJnzm5vdBGifOcS5SXRZMP9Q==",
+          "url": "https://ct.googleapis.com/logs/eu1/solera2027h1/",
+          "mmd": 86400,
+          "temporal_interval": {
+            "start_inclusive": "2027-01-01T00:00:00Z",
+            "end_exclusive": "2027-07-01T00:00:00Z"
+          },
+          "log_type": "test"
+        }
+      ],
+      "tiled_logs": [
+        {
+          "name": "google_parcelyard2026h2",
+          "description": "Google ParcelYard2026h2",
+          "log_id": "utuIpG+cr6QJDoLlk1bbbni0pT9YLbCBl5UkLym2jJg=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEP2H56bHx6pPm5mCku6PFpeRuA5Ux0gs8iwXIVhvVdbojs0pPwZqLtlIEoJNbjxMEePTYo/qDW85AjhMJITlavA==",
+          "submission_url": "https://parcelyard2026h2.prod.certificate.transparency.goog/",
+          "monitoring_url": "https://storage.googleapis.com/parcelyard2026h2.prod.certificate.transparency.goog/",
+          "mmd": 60,
+          "state": {
+            "usable": {
+              "timestamp": "2026-08-31T13:50:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2026-07-01T00:00:00Z",
+            "end_exclusive": "2027-01-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "google_parcelyard2027h1",
+          "description": "Google ParcelYard2027h1",
+          "log_id": "HIl0B+YBCgEpO7Z439ejaM6xjMpSHcyk04bkoy5bXQQ=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEX7i7gYwmBxpiLXAlM/VLk4BFzspJRmZA86iReO7NVRlwGL1KWb/Dv5DRXJNBZd+9uREkNUTee5yBy2dRdRGa0w==",
+          "submission_url": "https://parcelyard2027h1.prod.certificate.transparency.goog/",
+          "monitoring_url": "https://storage.googleapis.com/parcelyard2027h1.prod.certificate.transparency.goog/",
+          "mmd": 60,
+          "state": {
+            "usable": {
+              "timestamp": "2026-08-31T13:50:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2027-01-01T00:00:00Z",
+            "end_exclusive": "2027-07-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "google_parcelyard2027h2",
+          "description": "Google ParcelYard2027h2",
+          "log_id": "aYS3IzyydLLRRn2l4EDXH+upCiHniGU3Srn5vPhocjc=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE+CTFsoroxXi53eLT+x2T4gsMKOcqzYEhqSLjyF6uVfdgF8yBeyA2cDWsu6nmhKGhqyoohwLh3PPgXdltfPP3BA==",
+          "submission_url": "https://parcelyard2027h2.prod.certificate.transparency.goog/",
+          "monitoring_url": "https://storage.googleapis.com/parcelyard2027h2.prod.certificate.transparency.goog/",
+          "mmd": 60,
+          "state": {
+            "usable": {
+              "timestamp": "2026-08-31T13:50:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2027-07-01T00:00:00Z",
+            "end_exclusive": "2028-01-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "google_plumbersarms2026h2",
+          "description": "Google PlumbersArms2026h2",
+          "log_id": "IPBfqqOkkvxqwUjMM6ICNhhrSfqpfmuzkk+yXsNrHDU=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAERcKG6mGyrCTtzkWBNT51LFFsM1lZ3ZPSIoXgVilDtnY0dyhwKSX7jomkXvdyqWr8DOP3HA6I6kzmREX5wpUvug==",
+          "submission_url": "https://plumbersarms2026h2.prod.certificate.transparency.goog/",
+          "monitoring_url": "https://storage.googleapis.com/plumbersarms2026h2.prod.certificate.transparency.goog/",
+          "mmd": 60,
+          "state": {
+            "usable": {
+              "timestamp": "2026-08-31T13:50:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2026-07-01T00:00:00Z",
+            "end_exclusive": "2027-01-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "google_plumbersarms2027h1",
+          "description": "Google PlumbersArms2027h1",
+          "log_id": "X/nA+6QtrHjOZELrGazggaKb1OL7U68MYzB55QWCBMk=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEAKYYdjIeQwDP0RIY9mhAVntX5s2ObMc2F6u8cELSbhvavljWD/OesJZHUtqQjBXE5Ekbpiq6nchmaVnEHHpJmw==",
+          "submission_url": "https://plumbersarms2027h1.prod.certificate.transparency.goog/",
+          "monitoring_url": "https://storage.googleapis.com/plumbersarms2027h1.prod.certificate.transparency.goog/",
+          "mmd": 60,
+          "state": {
+            "usable": {
+              "timestamp": "2026-08-31T13:50:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2027-01-01T00:00:00Z",
+            "end_exclusive": "2027-07-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "google_plumbersarms2027h2",
+          "description": "Google PlumbersArms2027h2",
+          "log_id": "M3qex8rmqQSLdS8tk65+SyqQLSG0lxKdg+J5x1PJL4w=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEHCu5hooSXlk8FAiSkoWiZJ5G9GzCiJhj3eoJ9p3F3ZzV2QgcgxWWI9f75vnFgygju+baK11dsf3bXHAo/+TL/Q==",
+          "submission_url": "https://plumbersarms2027h2.prod.certificate.transparency.goog/",
+          "monitoring_url": "https://storage.googleapis.com/plumbersarms2027h2.prod.certificate.transparency.goog/",
+          "mmd": 60,
+          "state": {
+            "usable": {
+              "timestamp": "2026-08-31T13:50:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2027-07-01T00:00:00Z",
+            "end_exclusive": "2028-01-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "google_arche2026h1",
+          "description": "Google Arche2026h1",
+          "log_id": "J+sqNJffaHpkC2Q4TkhW/Nyj6H+NzWbzTtbxvkKB7fw=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEZ+3YKoZTMruov4cmlImbk4MckBNzEdCyMuHlwGgJ8BUrzFLlR5U0619xDDXIXespkpBgCNVQAkhMTTXakM6KMg==",
+          "submission_url": "https://arche2026h1.staging.ct.transparency.dev/",
+          "monitoring_url": "https://storage.googleapis.com/static-ct-staging-arche2026h1-bucket/",
+          "mmd": 60,
+          "temporal_interval": {
+            "start_inclusive": "2026-01-01T00:00:00Z",
+            "end_exclusive": "2026-07-01T00:00:00Z"
+          },
+          "log_type": "monitoring_only"
+        },
+        {
+          "name": "google_coachandhorses2026h1",
+          "description": "Google CoachAndHorses2026h1",
+          "log_id": "Ida8pGWG3oR5BIvzeNP2lqX0zFFs73zy2H/15xN0Ht0=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAECHOhXfvYgTcu+Fnl7M7niFj3FgqWlQpXUSWUDw2KAaJXvhGxdJTtmyciN5rWTiDtpeNENVmsUTHFS4XQgeRE0g==",
+          "submission_url": "https://coachandhorses2026h1.staging.certificate.transparency.goog/",
+          "monitoring_url": "https://storage.googleapis.com/coachandhorses2026h1.staging.certificate.transparency.goog/",
+          "mmd": 60,
+          "temporal_interval": {
+            "start_inclusive": "2026-01-01T00:00:00Z",
+            "end_exclusive": "2026-07-01T00:00:00Z"
+          },
+          "log_type": "monitoring_only"
+        },
+        {
+          "name": "google_coachandhorses2026h2",
+          "description": "Google CoachAndHorses2026h2",
+          "log_id": "Xk+hRjqD27R5prdS05bhyQxjDbDZ9sDelTzC7dZPUKM=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE4yJ0Wz+EaKTI1Ae2PXKMk1VYjy9bt6YhcYM8p+gLq47ETwSgjx925dLf7jGjUEiVT/Q2bN2q8R6m2bMI09tL7Q==",
+          "submission_url": "https://coachandhorses2026h2.staging.certificate.transparency.goog/",
+          "monitoring_url": "https://storage.googleapis.com/coachandhorses2026h2.staging.certificate.transparency.goog/",
+          "mmd": 60,
+          "temporal_interval": {
+            "start_inclusive": "2026-07-01T00:00:00Z",
+            "end_exclusive": "2027-01-01T00:00:00Z"
+          },
+          "log_type": "monitoring_only"
+        },
+        {
+          "name": "google_coachandhorses2027h1",
+          "description": "Google CoachAndHorses2027h1",
+          "log_id": "atJoPkfo0oBkkUI/1kQCGiJuzbhhm+1acN9ps2hPqi0=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEYRzG+Eugt1AOXUT9UpX1K71DCd9zOhVqjQ/DPDfqaIl/3UIrz4Gm1sFaNhcv9SqbMg7Imj+NbN6DR09mcmh8lQ==",
+          "submission_url": "https://coachandhorses2027h1.staging.certificate.transparency.goog/",
+          "monitoring_url": "https://storage.googleapis.com/coachandhorses2027h1.staging.certificate.transparency.goog/",
+          "mmd": 60,
+          "temporal_interval": {
+            "start_inclusive": "2027-01-01T00:00:00Z",
+            "end_exclusive": "2027-07-01T00:00:00Z"
+          },
+          "log_type": "monitoring_only"
+        },
+        {
+          "name": "google_coachandhorses2027h2",
+          "description": "Google CoachAndHorses2027h2",
+          "log_id": "7PBUNaSTKW0Kvz7J0JbyGycBLEcaHoPngTZnpglSvqY=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEc3Si5lBbzwec+dc+rf1kzMt6SmTjlzEXJe0YH7tbHCKhOiggbxL/q/Hime2H/FxjcBspBQCwAv0ocWJMA6ghyA==",
+          "submission_url": "https://coachandhorses2027h2.staging.certificate.transparency.goog/",
+          "monitoring_url": "https://storage.googleapis.com/coachandhorses2027h2.staging.certificate.transparency.goog/",
+          "mmd": 60,
+          "temporal_interval": {
+            "start_inclusive": "2027-07-01T00:00:00Z",
+            "end_exclusive": "2028-01-01T00:00:00Z"
+          },
+          "log_type": "monitoring_only"
+        }
+      ]
+    },
+    {
+      "name": "Cloudflare",
+      "email": [
+        "ct-logs@cloudflare.com"
+      ],
+      "logs": [
+        {
+          "name": "cloudflare_nimbus2026",
+          "description": "Cloudflare Nimbus2026",
+          "log_id": "yzj3FYl8hKFEX1vB3fvJbvKaWc1HCmkFhbDLFMMUWOc=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE2FxhT6xq0iCATopC9gStS9SxHHmOKTLeaVNZ661488Aq8tARXQV+6+jB0983v5FkRm4OJxPqu29GJ1iG70Ahow==",
+          "url": "https://ct.cloudflare.com/logs/nimbus2026/",
+          "mmd": 86400,
+          "state": {
+            "usable": {
+              "timestamp": "2024-11-08T18:00:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2026-01-01T00:00:00Z",
+            "end_exclusive": "2027-01-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "cloudflare_nimbus2027",
+          "description": "Cloudflare Nimbus2027",
+          "log_id": "TGPcmOWcHauI9h6KPd6uj6tEozd7X5uUw/uhnPzBviY=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEYjd/jE0EoAhNBbfcNhrTb7F0x10KZK8r2SDjx1GdjJ75hJrHx2OCQ+BXRjXi+czoREN1u0j9cWl8d6OoPMPogQ==",
+          "url": "https://ct.cloudflare.com/logs/nimbus2027/",
+          "mmd": 86400,
+          "state": {
+            "usable": {
+              "timestamp": "2025-11-15T00:00:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2027-01-01T00:00:00Z",
+            "end_exclusive": "2028-01-01T00:00:00Z"
+          }
+        }
+      ],
+      "tiled_logs": []
+    },
+    {
+      "name": "DigiCert",
+      "email": [
+        "ctops@digicert.com"
+      ],
+      "logs": [
+        {
+          "name": "digicert_wyvern2026h1",
+          "description": "DigiCert Wyvern2026h1",
+          "log_id": "ZBHEbKQS7KeJHKICLgC8q08oB9QeNSer6v7VA8l9zfA=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE7Lw0OeKajbeZepHxBXJS2pOJXToHi5ntgKUW2nMhIOuGlofFxtkXum65TBNY1dGD+HrfHge8Fc3ASs0qMXEHVQ==",
+          "url": "https://wyvern.ct.digicert.com/2026h1/",
+          "mmd": 86400,
+          "state": {
+            "rejected": {
+              "timestamp": "2026-07-09T13:40:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2026-01-01T00:00:00Z",
+            "end_exclusive": "2026-07-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "digicert_wyvern2026h2",
+          "description": "DigiCert Wyvern2026h2",
+          "log_id": "wjF+V0UZo0XufzjespBB68fCIVoiv3/Vta12mtkOUs0=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEenPbSvLeT+zhFBu+pqk8IbhFEs16iCaRIFb1STLDdWzL6XwTdTWcbOzxMTzB3puME5K3rT0PoZyPSM50JxgjmQ==",
+          "url": "https://wyvern.ct.digicert.com/2026h2/",
+          "mmd": 86400,
+          "state": {
+            "usable": {
+              "timestamp": "2024-11-08T00:00:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2026-07-01T00:00:00Z",
+            "end_exclusive": "2027-01-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "digicert_wyvern2027h1",
+          "description": "DigiCert Wyvern2027h1",
+          "log_id": "ABpdGhwtk3W2SFV4+C9xoa5u7zl9KXyK4xV7yt7hoB4=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEastxYj1mntGuyv74k4f+yaIx+ZEzlSJ+iVTYWlw8SpSKJ4TfxYWuBhnETlhpyG/5seJn0mOSnVgXsZ1JRflI7g==",
+          "url": "https://wyvern.ct.digicert.com/2027h1/",
+          "mmd": 86400,
+          "state": {
+            "usable": {
+              "timestamp": "2025-12-20T18:00:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2027-01-01T00:00:00Z",
+            "end_exclusive": "2027-07-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "digicert_wyvern2027h2",
+          "description": "DigiCert Wyvern2027h2",
+          "log_id": "N6oHzCFvLm2RnHCdJNj3MbAPKxR8YhzAkaX6GoTYFt0=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEuOg8hcgaYT/MShxpag2Hige0zsLzz8vOLZXp6faCdzM+Mn/njyU9ROAuwDxuu88/Grxn46kmehdOKVDFexbdSg==",
+          "url": "https://wyvern.ct.digicert.com/2027h2/",
+          "mmd": 86400,
+          "state": {
+            "usable": {
+              "timestamp": "2025-12-20T18:00:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2027-07-01T00:00:00Z",
+            "end_exclusive": "2028-01-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "digicert_sphinx2026h1",
+          "description": "DigiCert Sphinx2026h1",
+          "log_id": "SZybad4dfOz8Nt7Nh2SmuFuvCoeAGdFVUvvp6ynd+MM=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEq4S++DyHokIlmmacritS51r5IRsZA6UH4kYLH4pefGyu/xl3huh7/O5rNk/yvMOeBQKaCAG1SSM1xNNQK1Hp9A==",
+          "url": "https://sphinx.ct.digicert.com/2026h1/",
+          "mmd": 86400,
+          "state": {
+            "rejected": {
+              "timestamp": "2026-07-09T13:40:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2026-01-01T00:00:00Z",
+            "end_exclusive": "2026-07-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "digicert_sphinx2026h2",
+          "description": "DigiCert Sphinx2026h2",
+          "log_id": "lE5Dh/rswe+B8xkkJqgYZQHH0184AgE/cmd9VTcuGdg=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEquD0JkRQT/2inuaA4HC1sc6UpfiXgURVQmQcInmnZFnTiZMhZvsJgWAfYlU0OIykOC6slQzr7U9kvEVC9wZ6zQ==",
+          "url": "https://sphinx.ct.digicert.com/2026h2/",
+          "mmd": 86400,
+          "state": {
+            "usable": {
+              "timestamp": "2024-11-08T00:00:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2026-07-01T00:00:00Z",
+            "end_exclusive": "2027-01-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "digicert_sphinx2027h1",
+          "description": "DigiCert Sphinx2027h1",
+          "log_id": "RqI5Z8YNtkaHxm89+ZmUdpOmphEghFfVVefj0KHZtkY=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEvirIq1XPwgwG7BnbMh2zoUbEt+T8z8XAtg9lo8jma+aaTQl8iVCypUFXtLpt4/SHaoUzbvcjDX/6B1IbL3OoIQ==",
+          "url": "https://sphinx.ct.digicert.com/2027h1/",
+          "mmd": 86400,
+          "state": {
+            "usable": {
+              "timestamp": "2025-12-20T18:00:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2027-01-01T00:00:00Z",
+            "end_exclusive": "2027-07-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "digicert_sphinx2027h2",
+          "description": "DigiCert Sphinx2027h2",
+          "log_id": "H7D4qS2K3aEhd2wF4qouFbrLxitlOTaVV2qqtS4R0R0=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEUCe23M889mAsUVeTTBcNsAmP374ZWQboLdR8RdGwM3VZ6P/sDwhrL7wK4zrXPh3HwLDDLxDjvRBeivUSbpZSwA==",
+          "url": "https://sphinx.ct.digicert.com/2027h2/",
+          "mmd": 86400,
+          "state": {
+            "usable": {
+              "timestamp": "2025-12-20T18:00:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2027-07-01T00:00:00Z",
+            "end_exclusive": "2028-01-01T00:00:00Z"
+          }
+        }
+      ],
+      "tiled_logs": []
+    },
+    {
+      "name": "Sectigo",
+      "email": [
+        "ctops@sectigo.com"
+      ],
+      "logs": [
+        {
+          "name": "sectigo_mammoth2026h1",
+          "description": "Sectigo Mammoth2026h1",
+          "log_id": "JS+Uwisp6W6fQRpyBytpXFtS/5epDSVAu/zcUexN7gs=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEnssMilHMiuILzoXmr00x2xtqTP2weWuZl8Bd+25FUB1iqsafm2sFPaKrK12Im1Ao4p5YpaX6+eP6FSXjFBMyxA==",
+          "url": "https://mammoth2026h1.ct.sectigo.com/",
+          "mmd": 86400,
+          "state": {
+            "rejected": {
+              "timestamp": "2026-07-09T13:40:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2026-01-01T00:00:00Z",
+            "end_exclusive": "2026-07-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "sectigo_mammoth2026h2",
+          "description": "Sectigo Mammoth2026h2",
+          "log_id": "lLHBirDQV8R74KwEDh8svI3DdXJ7yVHyClJhJoY7pzw=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE7INh8te0u+TkO+vIY3WYz2GQYxQ9XyLfdLpQp1ibaX3mY4lt2ddRhD/4AtjI/8KXceV+J/VysY8kJ1cKDXTAtg==",
+          "url": "https://mammoth2026h2.ct.sectigo.com/",
+          "mmd": 86400,
+          "state": {
+            "readonly": {
+              "timestamp": "2025-09-18T17:20:00Z",
+              "final_tree_head": {
+                "sha256_root_hash": "vJHecZC18lG3qp9lV2jZoi+7nkPHQx2SmM4VWglNsIk=",
+                "tree_size": 57634084
+              }
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2026-07-01T00:00:00Z",
+            "end_exclusive": "2027-01-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "sectigo_sabre2026h1",
+          "description": "Sectigo Sabre2026h1",
+          "log_id": "VmzVo3a+g9/jQrZ1xJwjJJinabrDgsurSaOHfZqzLQE=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEhCa8Nr3YjTyHnuAQr82U2de5UYA0fvdYXHPq6wmTuBB7kJx9x82WQ+1TbpUhRmdR8N62yZ6q4oBtziWBNNdqYA==",
+          "url": "https://sabre2026h1.ct.sectigo.com/",
+          "mmd": 86400,
+          "state": {
+            "rejected": {
+              "timestamp": "2026-07-09T13:40:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2026-01-01T00:00:00Z",
+            "end_exclusive": "2026-07-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "sectigo_sabre2026h2",
+          "description": "Sectigo Sabre2026h2",
+          "log_id": "H1bRq5RwSkHdP+r99GmTVTAsFDG/5hNGCJ//rnldzC8=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEzjXK7DkHgtp3J4bk8n7F3Djym6mrjKfA7YMePmobwPCVVroyM0x1fAkH6eE+ZTVj8Em+ctGqna99CMS0jVk9cw==",
+          "url": "https://sabre2026h2.ct.sectigo.com/",
+          "mmd": 86400,
+          "state": {
+            "readonly": {
+              "timestamp": "2025-09-18T17:20:00Z",
+              "final_tree_head": {
+                "sha256_root_hash": "2H+fkyQkapPtDSgCZVAHUD6GShHJn0C/f0TPS1U3GcE=",
+                "tree_size": 68732793
+              }
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2026-07-01T00:00:00Z",
+            "end_exclusive": "2027-01-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "sectigo_elephant2026h1",
+          "description": "Sectigo Elephant2026h1",
+          "log_id": "0W6ppWgHfmY1oD83pd28A6U8QRIU1IgY9ekxsyPLlQQ=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEU0lqnPHoXuU9Fc9dJv1HQZCvssJfvxLsirwVQ/fkFyUqeu4inwPKikeT4DGyyWWH4NR/DCJa2bAumHrXJdAcaQ==",
+          "url": "https://elephant2026h1.ct.sectigo.com/",
+          "mmd": 86400,
+          "state": {
+            "rejected": {
+              "timestamp": "2026-07-09T13:40:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2026-01-01T00:00:00Z",
+            "end_exclusive": "2026-07-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "sectigo_elephant2026h2",
+          "description": "Sectigo Elephant2026h2",
+          "log_id": "r2eIO1ewTt2Pptl+9i6o64EKx3Fg8CReVdYML+eFhzo=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEO/t4Uwkoou78zkCchh9tfAKbIUJmbOoUAb8szD8StnnHFKAVY5kq1Ljs8YD7CfzdD7xcVjmQYpbtNUhxRMRtmA==",
+          "url": "https://elephant2026h2.ct.sectigo.com/",
+          "mmd": 86400,
+          "state": {
+            "usable": {
+              "timestamp": "2025-07-22T01:33:20Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2026-07-01T00:00:00Z",
+            "end_exclusive": "2027-01-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "sectigo_elephant2027h1",
+          "description": "Sectigo Elephant2027h1",
+          "log_id": "YEyar3p/d18B1Ab8kg3ImesLHH34yVIb+voXdzuXi8k=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE4fu36JygUwaaVO+ddWJ97FJZlA5SjPLmT+RHwg0pavkIrbT1b5LNQrsaEw0CoGraf7BkzKZf7PC8gYAScw2woA==",
+          "url": "https://elephant2027h1.ct.sectigo.com/",
+          "mmd": 86400,
+          "state": {
+            "usable": {
+              "timestamp": "2025-07-22T01:33:20Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2027-01-01T00:00:00Z",
+            "end_exclusive": "2027-07-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "sectigo_elephant2027h2",
+          "description": "Sectigo Elephant2027h2",
+          "log_id": "okkM3NuOM6QAMhdg1tTVGiA2GR6nfZaL4mqKAPb///c=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAECTPhpJnRFroRRpP/1DdAns+PrnmUywtqIV+EeL4Jg8zKouoW7kuAkYo+kZeoHtyK7CBhflIlMk7T2Qrn4w/t8g==",
+          "url": "https://elephant2027h2.ct.sectigo.com/",
+          "mmd": 86400,
+          "state": {
+            "usable": {
+              "timestamp": "2025-07-22T01:33:20Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2027-07-01T00:00:00Z",
+            "end_exclusive": "2028-01-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "sectigo_tiger2026h1",
+          "description": "Sectigo Tiger2026h1",
+          "log_id": "FoMtq/CpJQ8P8DqlRf/Iv8gj0IdL9gQpJ/jnHzMT9fo=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE73eDJyszDbzsWcgI0nbtU0+y11gQWjNjS/RSO5P4hOSFE+pPrDCtfNPHe6dq7/XQYwOFt9Feb8TwQW+mqXN5xg==",
+          "url": "https://tiger2026h1.ct.sectigo.com/",
+          "mmd": 86400,
+          "state": {
+            "rejected": {
+              "timestamp": "2026-07-09T13:40:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2026-01-01T00:00:00Z",
+            "end_exclusive": "2026-07-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "sectigo_tiger2026h2",
+          "description": "Sectigo Tiger2026h2",
+          "log_id": "yKPEf8ezrbk1awE/anoSbeM6TkOlxkb5l605dZkdz5o=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEfJFUD/FRkonvZIA9ZT1J3yvA4EpSp3innbIVpMTDR1oCe5vguapheQ7wYiWaCES1EL1B+2BEC+P5bUfwF44lnA==",
+          "url": "https://tiger2026h2.ct.sectigo.com/",
+          "mmd": 86400,
+          "state": {
+            "usable": {
+              "timestamp": "2025-09-18T23:00:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2026-07-01T00:00:00Z",
+            "end_exclusive": "2027-01-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "sectigo_tiger2027h1",
+          "description": "Sectigo Tiger2027h1",
+          "log_id": "HJ9oLOn68EVpUPgbloqH3dsyENhM5siy44JSSsTPWZ8=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEmMQofpsDjCVYzF4jXdFWM/ioYBJIPcsQQrNAHE6v4lOsADoI+/jN1lph8x4K3NgnXDXwmyJcFwRYgVOBMhaYhA==",
+          "url": "https://tiger2027h1.ct.sectigo.com/",
+          "mmd": 86400,
+          "state": {
+            "usable": {
+              "timestamp": "2025-09-18T23:00:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2027-01-01T00:00:00Z",
+            "end_exclusive": "2027-07-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "sectigo_tiger2027h2",
+          "description": "Sectigo Tiger2027h2",
+          "log_id": "A4AqwmL24F4D+Lxve5hRMk/Xaj31t1lRdeIi+46b1fY=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEb0AgkemhsPmYe1goCSy5ncf2lG9vtK6f+SzODKJMYEgPOT+z93cUEKM1EaTuo09rozfdqhjeihIl25y9A3JhyQ==",
+          "url": "https://tiger2027h2.ct.sectigo.com/",
+          "mmd": 86400,
+          "state": {
+            "usable": {
+              "timestamp": "2025-09-18T23:00:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2027-07-01T00:00:00Z",
+            "end_exclusive": "2028-01-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "sectigo_dumbo",
+          "description": "Sectigo Dumbo",
+          "log_id": "YaNdw5gGGypZW/40RomVGPD+rBSwG+Aqk78FIUY6nb0=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEpb+NLT3zUoc4PAWOpxkkvEH24RKv0dn5QanhKK8Ap7ORfcMxhdWX6h21ZppbyVQ+6hA/pkXNBBGyEpi16VyAQA==",
+          "url": "https://dumbo.ctlabs.sectigo.com/",
+          "mmd": 86400,
+          "log_type": "test"
+        },
+        {
+          "name": "sectigo_tigger2026",
+          "description": "Sectigo Tigger2026",
+          "log_id": "vjHTZYjf2AXIbTUgKYSsyapEruOECAufz0LryHNV5Js=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEdh/cBL5t5uz1BRtpazOxuJfUTAQEwo/MtjyzdJqeFETFdjBKJxbOcQcQAhFrp7Ef1Zv998p0V2Rj9lloFDt9YA==",
+          "url": "https://tigger2026.ctlabs.sectigo.com/",
+          "mmd": 86400,
+          "temporal_interval": {
+            "start_inclusive": "2026-01-01T00:00:00Z",
+            "end_exclusive": "2027-01-01T00:00:00Z"
+          },
+          "log_type": "test"
+        },
+        {
+          "name": "sectigo_tigger2027",
+          "description": "Sectigo Tigger2027",
+          "log_id": "+mMSdJrcyBmVTj7zAR1CZ3aI1Ecc/vY1P4kdyHwSrNQ=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEtgd6K1O2eC+m8NHQwud/88kVUvRlY6R74OadAamS8203Y/EhLtX7clvh/VLbDD7Je+lbNe29R8WgTlT2E4Q0Ow==",
+          "url": "https://tigger2027.ctlabs.sectigo.com/",
+          "mmd": 86400,
+          "temporal_interval": {
+            "start_inclusive": "2027-01-01T00:00:00Z",
+            "end_exclusive": "2028-01-01T00:00:00Z"
+          },
+          "log_type": "test"
+        }
+      ],
+      "tiled_logs": [
+        {
+          "name": "sectigo_monument2027h1",
+          "description": "Sectigo Monument2027h1",
+          "log_id": "lU+RNjI2rVhXzDYVRyLcQOf5ugowsOdS+/DHSylmVrg=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE35R0yxGn1SeQHYGCO82O4hAP5Ace6KRMyVY1karr/hWvO8KEm+EWYbk2xrWnlVsyeeBPsR/nOZFoXgbSs1EKQg==",
+          "submission_url": "https://monument2027h1.sub.ct.sectigo.com/",
+          "monitoring_url": "https://monument2027h1.mon.ct.sectigo.com/",
+          "mmd": 60,
+          "state": {
+            "qualified": {
+              "timestamp": "2026-10-14T13:50:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2027-01-01T00:00:00Z",
+            "end_exclusive": "2027-07-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "sectigo_monument2027h2",
+          "description": "Sectigo Monument2027h2",
+          "log_id": "tvzC6p+E49qX4wl/sfIW6R/w154KB0QDJbBvlPXmU8U=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEzAWvoYfHsDXwXaxHUTOAOYx+vESfGpSKTYPUwwDYIwKe1g4lsEmoMwlFJNP2wC8M3g721r663BQaU7I5tKa5jw==",
+          "submission_url": "https://monument2027h2.sub.ct.sectigo.com/",
+          "monitoring_url": "https://monument2027h2.mon.ct.sectigo.com/",
+          "mmd": 60,
+          "state": {
+            "qualified": {
+              "timestamp": "2026-10-14T13:50:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2027-07-01T00:00:00Z",
+            "end_exclusive": "2028-01-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "sectigo_monument2028h1",
+          "description": "Sectigo Monument2028h1",
+          "log_id": "Mk28xZLuH+bg6aYx4WURJaunVGze9l0TxxGtWhs4aqk=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE91RAoG4RS78L2dnlvN9uR7kSdPglMOYAR1Bwbh7p5Dv2yehL3OF/EiSyHCU9SaP846hR7XMNSYMIO4uYCloGgQ==",
+          "submission_url": "https://monument2028h1.sub.ct.sectigo.com/",
+          "monitoring_url": "https://monument2028h1.mon.ct.sectigo.com/",
+          "mmd": 60,
+          "state": {
+            "qualified": {
+              "timestamp": "2026-10-14T13:50:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2028-01-01T00:00:00Z",
+            "end_exclusive": "2028-07-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "sectigo_monument2028h2",
+          "description": "Sectigo Monument2028h2",
+          "log_id": "bHsR9YaIq7BLUlT3PyIbVVjgvpNRI3MlcGGfeugsbBA=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEI7iVUCkAaGP0gSWSox44MjTOQ5mngbn7cq9zS0Q3/+lMi3LNQ5J/yA8szRlS7HdkdnvfP4QFh4XMIbeCiYapYw==",
+          "submission_url": "https://monument2028h2.sub.ct.sectigo.com/",
+          "monitoring_url": "https://monument2028h2.mon.ct.sectigo.com/",
+          "mmd": 60,
+          "state": {
+            "qualified": {
+              "timestamp": "2026-10-14T13:50:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2028-07-01T00:00:00Z",
+            "end_exclusive": "2029-01-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "sectigo_statue2027h1",
+          "description": "Sectigo Statue2027h1",
+          "log_id": "k0C4iKejzC796l4cBupj6U7f6w4VXgIIZFIAYZlMotE=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEFiK9nBjtUDiFSLvuKxotVbJ2aX2ldnNhEa1KGSMfF1D3IDe/rFp6cbGJIPkLzwv8SZbXKbNbcz51kL1Wmukjrg==",
+          "submission_url": "https://statue2027h1.sub.ct.sectigo.com/",
+          "monitoring_url": "https://statue2027h1.mon.ct.sectigo.com/",
+          "mmd": 60,
+          "state": {
+            "qualified": {
+              "timestamp": "2026-10-14T13:50:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2027-01-01T00:00:00Z",
+            "end_exclusive": "2027-07-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "sectigo_statue2027h2",
+          "description": "Sectigo Statue2027h2",
+          "log_id": "V+RgJ5TwE01vJbkN3nyKr9cuefY8ogzD9dFPs4lFv1U=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEn+NsNAQqvjgRLZOhS78P8JsdDwMXsASG3ZO1gqeH3dAu7MojoOV4gEZVnFtfO4KPc8pw632rpKsi2edP6rtjxg==",
+          "submission_url": "https://statue2027h2.sub.ct.sectigo.com/",
+          "monitoring_url": "https://statue2027h2.mon.ct.sectigo.com/",
+          "mmd": 60,
+          "state": {
+            "qualified": {
+              "timestamp": "2026-10-14T13:50:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2027-07-01T00:00:00Z",
+            "end_exclusive": "2028-01-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "sectigo_statue2028h1",
+          "description": "Sectigo Statue2028h1",
+          "log_id": "/Cvx3M57P/mNzO4pdqi0IuiOCa6pt5mhesjSWzqR+MA=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEffgZsTRT+6CoRLKvp2VwyZbkyvkf8HLcP6VirHDuMAvQ9jKleGpJ/XhA2ycs2DNcMyFnraw02UOVjqHVATKKBQ==",
+          "submission_url": "https://statue2028h1.sub.ct.sectigo.com/",
+          "monitoring_url": "https://statue2028h1.mon.ct.sectigo.com/",
+          "mmd": 60,
+          "state": {
+            "qualified": {
+              "timestamp": "2026-10-14T13:50:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2028-01-01T00:00:00Z",
+            "end_exclusive": "2028-07-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "sectigo_statue2028h2",
+          "description": "Sectigo Statue2028h2",
+          "log_id": "Zw/v+c0tZeC4UfTSi9vY+BdtNeIL3fhbQhT74s+jXiM=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAENWGrBZrsi2C7vFdCeHyMu5wMDcs1DavVuy9ngm2zhXPrvO4e+uEouxgsHsan4P3OkKC5RoYolyxRaOmuC0ys5w==",
+          "submission_url": "https://statue2028h2.sub.ct.sectigo.com/",
+          "monitoring_url": "https://statue2028h2.mon.ct.sectigo.com/",
+          "mmd": 60,
+          "state": {
+            "qualified": {
+              "timestamp": "2026-10-14T13:50:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2028-07-01T00:00:00Z",
+            "end_exclusive": "2029-01-01T00:00:00Z"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Let's Encrypt",
+      "email": [
+        "sre@letsencrypt.org"
+      ],
+      "logs": [
+        {
+          "name": "letsencrypt_oak2026h1",
+          "description": "Let's Encrypt Oak2026h1",
+          "log_id": "GYbUxyiqb/66A294Kk0BkarOLXIxD67OXXBBLSVMx9Q=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEmdRhcCL6d5MNs8eAliJRvyV5sQFC6UF7iwzHsmVaifT64gJG1IrHzBAHESdFSJAjQN56TYky+9cK616MovH2SQ==",
+          "url": "https://oak.ct.letsencrypt.org/2026h1/",
+          "mmd": 86400,
+          "state": {
+            "rejected": {
+              "timestamp": "2026-07-27T13:40:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2025-12-20T00:00:00Z",
+            "end_exclusive": "2026-07-20T00:00:00Z"
+          }
+        },
+        {
+          "name": "letsencrypt_oak2026h2",
+          "description": "Let's Encrypt Oak2026h2",
+          "log_id": "rKswcGzr7IQx9BPS9JFfER5CJEOx8qaMTzwrO6ceAsM=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEanCds5bj7IU2lcNPnIvZfMnVkSmu69aH3AS8O/Y0D/bbCPdSqYjvuz9Z1tT29PxcqYxf+w1g5CwPFuwqsm3rFQ==",
+          "url": "https://oak.ct.letsencrypt.org/2026h2/",
+          "mmd": 86400,
+          "state": {
+            "retired": {
+              "timestamp": "2026-02-28T00:00:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2026-06-20T00:00:00Z",
+            "end_exclusive": "2027-01-20T00:00:00Z"
+          }
+        }
+      ],
+      "tiled_logs": [
+        {
+          "name": "letsencrypt_twig2026h1",
+          "description": "Let's Encrypt Twig2026h1",
+          "log_id": "WUSCTUXhQ2fKUHvFtaSmfyox7je4S+Qnx6+LKKVk0Ss=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE5xh2NJZD3AYbBgaMlzB/xrD2MDHNQPbm0SUzhXI+cMAcCknQoL1CA38su6Gi1TtXOGr+ntegPTWCf5SNILWSmQ==",
+          "submission_url": "https://log.twig.ct.letsencrypt.org/2026h1/",
+          "monitoring_url": "https://mon.twig.ct.letsencrypt.org/2026h1/",
+          "mmd": 60,
+          "temporal_interval": {
+            "start_inclusive": "2025-12-16T00:00:00Z",
+            "end_exclusive": "2026-06-16T00:00:00Z"
+          },
+          "log_type": "test"
+        },
+        {
+          "name": "letsencrypt_twig2026h2",
+          "description": "Let's Encrypt Twig2026h2",
+          "log_id": "xn2BnpPBLPrrX2WgTQja4wqOXCf7fRUc73xH4tXLHe0=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEKM7Fje9bHCZbaJj65sHgw1FBDjLwD5rgUawPYMz4U3u4+g2S6XOWcr5h2NtmGOgore78IpDsg/jsXh+FyeibUg==",
+          "submission_url": "https://log.twig.ct.letsencrypt.org/2026h2/",
+          "monitoring_url": "https://mon.twig.ct.letsencrypt.org/2026h2/",
+          "mmd": 60,
+          "temporal_interval": {
+            "start_inclusive": "2026-06-16T00:00:00Z",
+            "end_exclusive": "2026-12-15T00:00:00Z"
+          },
+          "log_type": "test"
+        },
+        {
+          "name": "letsencrypt_twig2027h1",
+          "description": "Let's Encrypt Twig2027h1",
+          "log_id": "MIQn6dbJsGQ5/rsS4QFNbqJ2NlTgQ19Z48RWY2ZbuOo=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEGHGl4ihlmfbfwJyONqNpBaLsRNnInohynCns6HTZeWRGZ3WLGA8VhbUJhlY2oAHH93mtoU+Pvtj/3MD4OqEJ5w==",
+          "submission_url": "https://log.twig.ct.letsencrypt.org/2027h1/",
+          "monitoring_url": "https://mon.twig.ct.letsencrypt.org/2027h1/",
+          "mmd": 60,
+          "temporal_interval": {
+            "start_inclusive": "2026-12-15T00:00:00Z",
+            "end_exclusive": "2027-06-16T00:00:00Z"
+          },
+          "log_type": "test"
+        },
+        {
+          "name": "letsencrypt_twig2027h2",
+          "description": "Let's Encrypt Twig2027h2",
+          "log_id": "0UNvAl0dnyOdvMGLuf+ksRm5lU1hDIPr7KA1oVaWvYE=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEr7GDfmQg4jsIQ7XjMicNTYLHdQKbkjhchr4QoXVEGa5lpl4ob0ObW2sDxcvAFLDQThX76XPd+BVBU6lDscD0uQ==",
+          "submission_url": "https://log.twig.ct.letsencrypt.org/2027h2/",
+          "monitoring_url": "https://mon.twig.ct.letsencrypt.org/2027h2/",
+          "mmd": 60,
+          "temporal_interval": {
+            "start_inclusive": "2027-06-16T00:00:00Z",
+            "end_exclusive": "2027-12-14T00:00:00Z"
+          },
+          "log_type": "test"
+        },
+        {
+          "name": "letsencrypt_sycamore2026h1",
+          "description": "Let's Encrypt Sycamore2026h1",
+          "log_id": "pcl4kl1XRheChw3YiWYLXFVki30AQPLsB2hR0YhpGfc=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEfEEe0JZknA91/c6eNl1aexgeKzuGQUMvRCXPXg9L227O5I4Pi++Abcpq6qxlVUKPYafAJelAnMfGzv3lHCc8gA==",
+          "submission_url": "https://log.sycamore.ct.letsencrypt.org/2026h1/",
+          "monitoring_url": "https://mon.sycamore.ct.letsencrypt.org/2026h1/",
+          "mmd": 60,
+          "state": {
+            "rejected": {
+              "timestamp": "2026-06-25T13:40:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2025-12-18T00:00:00Z",
+            "end_exclusive": "2026-06-18T00:00:00Z"
+          }
+        },
+        {
+          "name": "letsencrypt_sycamore2026h2",
+          "description": "Let's Encrypt Sycamore2026h2",
+          "log_id": "bP5QGUOoXqkWvFLRM+TcyR7xQRx9JYQg0XOAnhgY6zo=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEwR1FtiiMbpvxR+sIeiZ5JSCIDIdTAPh7OrpdchcrCcyNVDvNUq358pqJx2qdyrOI+EjGxZ7UiPcN3bL3Q99FqA==",
+          "submission_url": "https://log.sycamore.ct.letsencrypt.org/2026h2/",
+          "monitoring_url": "https://mon.sycamore.ct.letsencrypt.org/2026h2/",
+          "mmd": 60,
+          "state": {
+            "usable": {
+              "timestamp": "2025-11-27T03:00:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2026-06-18T00:00:00Z",
+            "end_exclusive": "2026-12-17T00:00:00Z"
+          }
+        },
+        {
+          "name": "letsencrypt_sycamore2027h1",
+          "description": "Let's Encrypt Sycamore2027h1",
+          "log_id": "jspHC6zeavOiBrCkeoS3Rv4fxr+VPiXmm07kAkjzxug=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEWrGdYyZYB7teCS4K/oKIsbV0yVBSgjlOwO22OOCoA6Y252QhFzC8Wg7oVXVKqfkWaSaM/n+3pfCBf4BAkpdx8g==",
+          "submission_url": "https://log.sycamore.ct.letsencrypt.org/2027h1/",
+          "monitoring_url": "https://mon.sycamore.ct.letsencrypt.org/2027h1/",
+          "mmd": 60,
+          "state": {
+            "usable": {
+              "timestamp": "2025-11-27T03:00:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2026-12-17T00:00:00Z",
+            "end_exclusive": "2027-06-18T00:00:00Z"
+          }
+        },
+        {
+          "name": "letsencrypt_sycamore2027h2",
+          "description": "Let's Encrypt Sycamore2027h2",
+          "log_id": "5eNiR9ku9K2jhYO1NZHbcp/C8ArktnRRdNPd/GqiU4g=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEK+2zy2UWRMIyC2jU46+rj8UsyMjLsQIr1Y/6ClbdpWGthUb8y3Maf4zfAZTWW+AH9wAWPLRL5vmtz7Zkh2f2nA==",
+          "submission_url": "https://log.sycamore.ct.letsencrypt.org/2027h2/",
+          "monitoring_url": "https://mon.sycamore.ct.letsencrypt.org/2027h2/",
+          "mmd": 60,
+          "state": {
+            "usable": {
+              "timestamp": "2025-11-27T03:00:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2027-06-18T00:00:00Z",
+            "end_exclusive": "2027-12-16T00:00:00Z"
+          }
+        },
+        {
+          "name": "letsencrypt_willow2026h1",
+          "description": "Let's Encrypt Willow2026h1",
+          "log_id": "4yON8o2iiOCq4Kzw+pDJhfC2v/XSpSewAfwcRFjEtug=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEtpFyulwgy1+u+wYQ37lbV+HsPFNYoi4sy6dZP662N/Z/usdNi4+Q3RLES1RY2PNk7zL/7VPSn3JERMPu/s4e4A==",
+          "submission_url": "https://log.willow.ct.letsencrypt.org/2026h1/",
+          "monitoring_url": "https://mon.willow.ct.letsencrypt.org/2026h1/",
+          "mmd": 60,
+          "state": {
+            "rejected": {
+              "timestamp": "2026-06-25T13:40:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2025-12-17T00:00:00Z",
+            "end_exclusive": "2026-06-17T00:00:00Z"
+          }
+        },
+        {
+          "name": "letsencrypt_willow2026h2",
+          "description": "Let's Encrypt Willow2026h2",
+          "log_id": "qCbL4wrGNRJGUz/gZfFPGdluGQgTxB3ZbXkAsxI8VSc=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEp8wH8R6zfM+UhsQq5un+lPdNTDkzcgkWLi1DwyqU6T00mtP5/CuGjvpw4mIz89I6KV5ZvhRHt5ZTF6qe24pqiA==",
+          "submission_url": "https://log.willow.ct.letsencrypt.org/2026h2/",
+          "monitoring_url": "https://mon.willow.ct.letsencrypt.org/2026h2/",
+          "mmd": 60,
+          "state": {
+            "usable": {
+              "timestamp": "2025-11-27T03:00:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2026-06-17T00:00:00Z",
+            "end_exclusive": "2026-12-16T00:00:00Z"
+          }
+        },
+        {
+          "name": "letsencrypt_willow2027h1",
+          "description": "Let's Encrypt Willow2027h1",
+          "log_id": "ooEAGHNOF24dR+CVQPOBulRml81jqENQcW64CU7a8Q0=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEzsMKtojO0BVB4t59lVyAhxtqObVA+wId5BpJGA8pZrw5GTjzuhpvLu/heQGi0hHCeislkDe34N/2D0SwEUBE0w==",
+          "submission_url": "https://log.willow.ct.letsencrypt.org/2027h1/",
+          "monitoring_url": "https://mon.willow.ct.letsencrypt.org/2027h1/",
+          "mmd": 60,
+          "state": {
+            "usable": {
+              "timestamp": "2025-11-27T03:00:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2026-12-16T00:00:00Z",
+            "end_exclusive": "2027-06-17T00:00:00Z"
+          }
+        },
+        {
+          "name": "letsencrypt_willow2027h2",
+          "description": "Let's Encrypt Willow2027h2",
+          "log_id": "ppWirZJtb5lujvxJAUJX2LvwRqfWJYm4jcLXh2x45S8=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEYbMDg0qQEEYjsTttdDlouTKhg3fRiMJYNE+Epr/2bXyeQdQOHKQNKv5sbIKxjtE/5Vqo9YjQbnaOeH4Wm4PhdQ==",
+          "submission_url": "https://log.willow.ct.letsencrypt.org/2027h2/",
+          "monitoring_url": "https://mon.willow.ct.letsencrypt.org/2027h2/",
+          "mmd": 60,
+          "state": {
+            "usable": {
+              "timestamp": "2025-11-27T03:00:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2027-06-17T00:00:00Z",
+            "end_exclusive": "2027-12-15T00:00:00Z"
+          }
+        },
+        {
+          "name": "letsencrypt_sycamore2028h1",
+          "description": "Let's Encrypt Sycamore2028h1",
+          "log_id": "G3i5n/pJwlzEUFl1q/10eRTf3fp7/dOdKjW5WQStPog=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEaQnfbBFBTK5HQP/VclILJBM+XaMfpGxuel793+IkpNv2DmHR55rR1t61qHp7DOvQq5gciEnkbTsWYPW9nii66g==",
+          "submission_url": "https://log.sycamore.ct.letsencrypt.org/2028h1/",
+          "monitoring_url": "https://mon.sycamore.ct.letsencrypt.org/2028h1/",
+          "mmd": 60,
+          "state": {
+            "qualified": {
+              "timestamp": "2026-10-14T13:50:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2027-12-16T00:00:00Z",
+            "end_exclusive": "2028-06-14T00:00:00Z"
+          }
+        },
+        {
+          "name": "letsencrypt_sycamore2028h2",
+          "description": "Let's Encrypt Sycamore2028h2",
+          "log_id": "d+CXC8fTD+AkXF2y76h1TAjrOpDdwSu11U7iiv4neHA=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAExL5FIuf80L4x6aTRFesgGQ+yrIvN5yNxaK71YLp83Y4+U36M0oYKLct3nn2OffTQDqrLPCx9GJeUwHAXlwgPHw==",
+          "submission_url": "https://log.sycamore.ct.letsencrypt.org/2028h2/",
+          "monitoring_url": "https://mon.sycamore.ct.letsencrypt.org/2028h2/",
+          "mmd": 60,
+          "state": {
+            "qualified": {
+              "timestamp": "2026-10-14T13:50:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2028-06-14T00:00:00Z",
+            "end_exclusive": "2028-12-20T00:00:00Z"
+          }
+        },
+        {
+          "name": "letsencrypt_willow2028h1",
+          "description": "Let's Encrypt Willow2028h1",
+          "log_id": "caQ99zUpUI88YXJqTPeP+cknbMBSwvd3Zql1T9QKkMM=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAENShXFppi9EOLfbZl/UeDbhMd20q28ZwfzBvZ5dxg05YwU2IlVRdUkzSDXHDw2n8S3AGjbEm7DeCwLdyrIWG09w==",
+          "submission_url": "https://log.willow.ct.letsencrypt.org/2028h1/",
+          "monitoring_url": "https://mon.willow.ct.letsencrypt.org/2028h1/",
+          "mmd": 60,
+          "state": {
+            "qualified": {
+              "timestamp": "2026-10-14T13:50:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2027-12-15T00:00:00Z",
+            "end_exclusive": "2028-06-15T00:00:00Z"
+          }
+        },
+        {
+          "name": "letsencrypt_willow2028h2",
+          "description": "Let's Encrypt Willow2028h2",
+          "log_id": "vey1qmLph0NZ/U7NvnDZ8G8+j71Fo6xrycKFEbx0wJw=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEnNwidB8P8uuMA2j+jT21aysX+4S1UcJTVvQdM+hfG/BUlJF43iCU6kUudwSgdL2cglVvlv8d+tVlqLkcTPn4tA==",
+          "submission_url": "https://log.willow.ct.letsencrypt.org/2028h2/",
+          "monitoring_url": "https://mon.willow.ct.letsencrypt.org/2028h2/",
+          "mmd": 60,
+          "state": {
+            "qualified": {
+              "timestamp": "2026-10-14T13:50:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2028-06-15T00:00:00Z",
+            "end_exclusive": "2028-12-21T00:00:00Z"
+          }
+        },
+        {
+          "name": "letsencrypt_twig2028h1",
+          "description": "Let's Encrypt Twig2028h1",
+          "log_id": "SGuYP1B0Yz0uwvx1b+RG84ybuU+PCLpdtIb+PWTYUXk=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEOETgISLbYZr6JXUIQwca5xUC/RHNbf2p16YfsBnJasnFWQ1K8E6hWm/SXdpqTSn04gpihiRcPwxruGrRrPo9EA==",
+          "submission_url": "https://log.twig.ct.letsencrypt.org/2028h1/",
+          "monitoring_url": "https://mon.twig.ct.letsencrypt.org/2028h1/",
+          "mmd": 60,
+          "temporal_interval": {
+            "start_inclusive": "2027-12-14T00:00:00Z",
+            "end_exclusive": "2028-06-13T00:00:00Z"
+          },
+          "log_type": "test"
+        },
+        {
+          "name": "letsencrypt_twig2028h2",
+          "description": "Let's Encrypt Twig2028h2",
+          "log_id": "TK5t0Fot3KD8SwUWYDUwEITH/9ksbzAfpQ3h06QaiLo=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEPHuxhH0LSfU5ildQkc3Ble56eJKWm3Y/q0n4Ou3UiayUv911PVK2r/s+hqX1IhuMoCa7hlttsbS12rBkre4ZYA==",
+          "submission_url": "https://log.twig.ct.letsencrypt.org/2028h2/",
+          "monitoring_url": "https://mon.twig.ct.letsencrypt.org/2028h2/",
+          "mmd": 60,
+          "temporal_interval": {
+            "start_inclusive": "2028-06-13T00:00:00Z",
+            "end_exclusive": "2028-12-19T00:00:00Z"
+          },
+          "log_type": "test"
+        }
+      ]
+    },
+    {
+      "name": "TrustAsia",
+      "email": [
+        "trustasia-ct-logs@trustasia.com"
+      ],
+      "logs": [
+        {
+          "name": "trustasia_log2026a",
+          "description": "TrustAsia log2026a",
+          "log_id": "dNudWPfUfp39eHoWKpkcGM9pjafHKZGMmhiwRQ26RLw=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEp056yaYH+f907JjLSeEAJLNZLoP9wHA1M0xjynSDwDxbU0B8MR81pF8P5O5PiRfoWy7FrAAFyXY3RZcDFf9gWQ==",
+          "url": "https://ct2026-a.trustasia.com/log2026a/",
+          "mmd": 86400,
+          "state": {
+            "usable": {
+              "timestamp": "2024-09-20T00:00:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2025-12-24T00:00:00Z",
+            "end_exclusive": "2027-01-08T00:00:00Z"
+          }
+        },
+        {
+          "name": "trustasia_log2026b",
+          "description": "TrustAsia log2026b",
+          "log_id": "Jbfv3qETAZPtkweXcKoyKiZiDeNayKp8dRl94LGp4GU=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEDxKMqebj7GLu31jIUOYmcHYQtwQ5s6f4THM7wzhaEgBM4NoOFopFMgoxqiLHnX0FU8eelOqbV0a/T6R++9/6hQ==",
+          "url": "https://ct2026-b.trustasia.com/log2026b/",
+          "mmd": 86400,
+          "state": {
+            "usable": {
+              "timestamp": "2024-09-20T00:00:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2025-12-24T00:00:00Z",
+            "end_exclusive": "2027-01-08T00:00:00Z"
+          }
+        },
+        {
+          "name": "trustasia_hetu2027",
+          "description": "TrustAsia HETU2027",
+          "log_id": "7drrgVxjITRJtHvlB3kFq9DZMUfCesUUazvFjkPptsc=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE14jG8D9suqIVWPtTNOL33uXKZ4mUnnOMrIwOWeZU7GtoDRCWIXfy/9/SC8lTAbtP2NOP4wjIufAk6f64sY4DWg==",
+          "url": "https://hetu2027.trustasia.com/hetu2027/",
+          "mmd": 86400,
+          "state": {
+            "usable": {
+              "timestamp": "2025-12-28T00:30:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2026-12-25T00:00:00Z",
+            "end_exclusive": "2028-01-08T00:00:00Z"
+          }
+        }
+      ],
+      "tiled_logs": [
+        {
+          "name": "trustasia_luoshu2027",
+          "description": "TrustAsia Luoshu2027",
+          "log_id": "VzRIzG4dLA3JS2nyh9Hv5IPHolxQxTILuzrep29usEE=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEumSYzy6dUQlwTckPzKMKApMRinqxHIBlLfmrvx1SdMH1RTACi1wb1V18ss8YjlaC7Pch2OQa8OfRevub4Y9BDQ==",
+          "submission_url": "https://luoshu2027.trustasia.com/luoshu2027/",
+          "monitoring_url": "https://luoshu2027.trustasia.com/luoshu2027/",
+          "mmd": 60,
+          "state": {
+            "usable": {
+              "timestamp": "2026-02-11T18:30:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2026-12-24T00:00:00Z",
+            "end_exclusive": "2028-01-08T00:00:00Z"
+          }
+        },
+        {
+          "name": "trustasia_luoshu2028h1",
+          "description": "TrustAsia Luoshu2028h1",
+          "log_id": "cd1QREFkibQDp3c0FPKGnt4CnXEI84DXfoJshKW/fls=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEJkPBruid0R0HTLOABc0k17KKS1ZLZQVtlE7qsuauDs+khqu9M4BygSjziUlvQLdAonmbOr3wIDJK1JkBBRhGxA==",
+          "submission_url": "https://luoshu2028h1.trustasia.com/luoshu2028h1/",
+          "monitoring_url": "https://tile-luoshu2028h1.trustasia.com/luoshu2028h1/",
+          "mmd": 60,
+          "state": {
+            "qualified": {
+              "timestamp": "2026-11-03T13:40:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2027-12-24T00:00:00Z",
+            "end_exclusive": "2028-07-08T00:00:00Z"
+          }
+        },
+        {
+          "name": "trustasia_luoshu2028h2",
+          "description": "TrustAsia Luoshu2028h2",
+          "log_id": "jap0vUvSSHaUVxo2MsA8HZSVk3N5615qDROINcMzR8k=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEWRv8wFzS8rpjgT7uAby2nouThLq8QIPdtvY9E3BiJq0V8lmnB9QkoFrNYMssyvznPnfOkz76UNeYjKKszivytQ==",
+          "submission_url": "https://luoshu2028h2.trustasia.com/luoshu2028h2/",
+          "monitoring_url": "https://tile-luoshu2028h2.trustasia.com/luoshu2028h2/",
+          "mmd": 60,
+          "state": {
+            "qualified": {
+              "timestamp": "2026-11-03T13:40:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2028-06-24T00:00:00Z",
+            "end_exclusive": "2029-01-08T00:00:00Z"
+          }
+        },
+        {
+          "name": "trustasia_taiji2028h1",
+          "description": "TrustAsia Taiji2028h1",
+          "log_id": "zVMsH8M+555WnWLXjKJmKkfeR5AsQ2zq+JS5GDG0BXw=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEGEE4GWDYuEedkPT1yrYUcEP3dxuABreEhr/OfwHDBO/V3l3fmzp139HwtwukZRWJUdxNBeUYJTEqHAsDGEvfFQ==",
+          "submission_url": "https://taiji2028h1.trustasia.com/taiji2028h1/",
+          "monitoring_url": "https://tile-taiji2028h1.trustasia.com/taiji2028h1/",
+          "mmd": 60,
+          "state": {
+            "qualified": {
+              "timestamp": "2026-11-03T13:40:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2027-12-24T00:00:00Z",
+            "end_exclusive": "2028-07-08T00:00:00Z"
+          }
+        },
+        {
+          "name": "trustasia_taiji2028h2",
+          "description": "TrustAsia Taiji2028h2",
+          "log_id": "0J1XydPITy4G3x5te1QjepibtE1vlbKeTR/dmG3ySq4=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE/fyzIWC9TdHeK/NixOIGN+ZyNMk6dHqKqjlbaGnUztxlzYH0bbH5AtnbwTO77NSMpVBCt6rY8geRiCr1tp6yyQ==",
+          "submission_url": "https://taiji2028h2.trustasia.com/taiji2028h2/",
+          "monitoring_url": "https://tile-taiji2028h2.trustasia.com/taiji2028h2/",
+          "mmd": 60,
+          "state": {
+            "qualified": {
+              "timestamp": "2026-11-03T13:40:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2028-06-24T00:00:00Z",
+            "end_exclusive": "2029-01-08T00:00:00Z"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Geomys",
+      "email": [
+        "ct@geomys.org"
+      ],
+      "logs": [
+        {
+          "name": "geomys_bogus6962",
+          "description": "Bogus placeholder log to unbreak misbehaving CT libraries",
+          "log_id": "LtakTeuPDIZGZ3acTt0EH4QjZ1X6OqymNNCTXfzVmnA=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEj4lCAxWCY6SzIthkqZhwiUVzcK62i6Fc+/YS0WHaN6jjO1ITUFuu8beOiU9PdeNmdalZcC3iWovAfApvXS33Nw==",
+          "url": "https://ct.example.com/bogus/",
+          "mmd": 86400,
+          "state": {
+            "retired": {
+              "timestamp": "2025-06-21T07:00:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2020-01-01T08:00:00Z",
+            "end_exclusive": "2020-01-02T08:00:00Z"
+          }
+        }
+      ],
+      "tiled_logs": [
+        {
+          "name": "geomys_tuscolo2026h1",
+          "description": "Geomys Tuscolo2026h1",
+          "log_id": "cX6V88I4im2x44RJPTHhWqliCHYtQgDgBQzQZ7WmYeI=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEflxzMg2Ajjg7h1+ZIvQ9LV6yFvdj6uRi9YbvtRnSCgS2SamkH56WcPRaBTRYARPDIr5JwLqgJAVA/NvDxdJXOw==",
+          "submission_url": "https://tuscolo2026h1.sunlight.geomys.org/",
+          "monitoring_url": "https://tuscolo2026h1.skylight.geomys.org/",
+          "mmd": 60,
+          "state": {
+            "rejected": {
+              "timestamp": "2026-07-09T13:40:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2026-01-01T00:00:00Z",
+            "end_exclusive": "2026-07-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "geomys_tuscolo2026h2",
+          "description": "Geomys Tuscolo2026h2",
+          "log_id": "Rq+GPTs+5Z+ld96oJF02sNntIqIj9GF3QSKUUu6VUF8=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEaA6P0i7JTsd9XfzF1/76avRWA3XXI4NStsFO/aFtBp6SY7olDEMiPSFSxGzFQjKA1r9vgG/oFQwurlWMy9FQNw==",
+          "submission_url": "https://tuscolo2026h2.sunlight.geomys.org/",
+          "monitoring_url": "https://tuscolo2026h2.skylight.geomys.org/",
+          "mmd": 60,
+          "state": {
+            "usable": {
+              "timestamp": "2025-08-31T07:00:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2026-07-01T00:00:00Z",
+            "end_exclusive": "2027-01-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "geomys_tuscolo2027h1",
+          "description": "Geomys Tuscolo2027h1",
+          "log_id": "WW5sM4aUsllyolbIoOjdkEp26Ag92oc7AQg4KBQ87lk=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEOYwwGoaNpZ/SQW0VNGICP7wGRQsSeEowTRl4DPSdPjSkO/+ouvFH78I8sQTR3FWPZDScALbclBqnqL0ptY8beA==",
+          "submission_url": "https://tuscolo2027h1.sunlight.geomys.org/",
+          "monitoring_url": "https://tuscolo2027h1.skylight.geomys.org/",
+          "mmd": 60,
+          "state": {
+            "usable": {
+              "timestamp": "2025-10-08T21:00:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2027-01-01T00:00:00Z",
+            "end_exclusive": "2027-07-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "geomys_tuscolo2027h2",
+          "description": "Geomys Tuscolo2027h2",
+          "log_id": "1d5V7roItgyf/BjFE75qYLoARga8WVuWu0T2LMV9Ofo=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEIAz2gOD7wIptaiLTnmR4k7AQwp5kFmqmGHY/8JmMJxaSHyAipoFA/YSBCTX7ZowxIkSKpZYGlqLtdLVcLWDS5w==",
+          "submission_url": "https://tuscolo2027h2.sunlight.geomys.org/",
+          "monitoring_url": "https://tuscolo2027h2.skylight.geomys.org/",
+          "mmd": 60,
+          "state": {
+            "usable": {
+              "timestamp": "2025-10-08T21:00:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2027-07-01T00:00:00Z",
+            "end_exclusive": "2028-01-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "geomys_navigli2026h1",
+          "description": "Geomys Navigli2026h1",
+          "log_id": "gs3NR5535F0UrWkDiCxBE/yBwhITvsKz2U6dx82Azf4=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEh/xU5f2JBQfU/9jb1aUb06VChY/y+g9VCqiJ+rElEu81HMIj/1jvLzaXl/wYJFSVhtJhl4xeIMBOcltC/t7YTg==",
+          "submission_url": "https://navigli2026h1.sunlight.geomys.org/",
+          "monitoring_url": "https://navigli2026h1.skylight.geomys.org/",
+          "mmd": 60,
+          "temporal_interval": {
+            "start_inclusive": "2026-01-01T00:00:00Z",
+            "end_exclusive": "2026-07-01T00:00:00Z"
+          },
+          "log_type": "test"
+        },
+        {
+          "name": "geomys_navigli2026h2",
+          "description": "Geomys Navigli2026h2",
+          "log_id": "JKaah8LdWC3VArJRfww4J/MLTqhKJBO1U+b78YzxX+8=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE35uLGxEy/DbYDRg6/078qvcc2D0GyS8Iu8xG1CU8Ab133mXVcYtUJL5XlKP8768znap35cwzLbQUgYsmBIOs3Q==",
+          "submission_url": "https://navigli2026h2.sunlight.geomys.org/",
+          "monitoring_url": "https://navigli2026h2.skylight.geomys.org/",
+          "mmd": 60,
+          "temporal_interval": {
+            "start_inclusive": "2026-07-01T00:00:00Z",
+            "end_exclusive": "2027-01-01T00:00:00Z"
+          },
+          "log_type": "test"
+        },
+        {
+          "name": "geomys_navigli2027h1",
+          "description": "Geomys Navigli2027h1",
+          "log_id": "2tZHUVKWGUn6T3McZw6F5eS3TgaIGWBT8Rha1ySUGtM=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEhBvjicdGxE1X4PDDFXT08IUoMvHZ8716jPiw0F5xG+4Q7SO3La7uDlEeEzkek0ZlqAfKcrBg/Zp2noofn5/jAw==",
+          "submission_url": "https://navigli2027h1.sunlight.geomys.org/",
+          "monitoring_url": "https://navigli2027h1.skylight.geomys.org/",
+          "mmd": 60,
+          "temporal_interval": {
+            "start_inclusive": "2027-01-01T00:00:00Z",
+            "end_exclusive": "2027-07-01T00:00:00Z"
+          },
+          "log_type": "test"
+        },
+        {
+          "name": "geomys_navigli2027h2",
+          "description": "Geomys Navigli2027h2",
+          "log_id": "z14MRaO4fEHLthgI+OCQulvrTdMmwUBN/7at+Y4WaRY=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE/X+10fVaeUuD/AambYvE2n40zMehkN2tM8NB+aYaUOYp6TWWWE7NCErYDehUQdiZ9vhMLR5X9zUWOPTm7PZVXQ==",
+          "submission_url": "https://navigli2027h2.sunlight.geomys.org/",
+          "monitoring_url": "https://navigli2027h2.skylight.geomys.org/",
+          "mmd": 60,
+          "temporal_interval": {
+            "start_inclusive": "2027-07-01T00:00:00Z",
+            "end_exclusive": "2028-01-01T00:00:00Z"
+          },
+          "log_type": "test"
+        },
+        {
+          "name": "geomys_navigli2028h1",
+          "description": "Geomys Navigli2028h1",
+          "log_id": "ncndbdJMX4YFu8W6TiQLEVOh0CXAkq/NLwKJI4Ne6DA=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEWzg2K3xKGP8OkqdRW6fAwBL6dDluyCtNk8u9zuJcRJPTJJoM5WlrIpORLExHZOVLWojJcEsVUZg1mg53t2QIag==",
+          "submission_url": "https://navigli2028h1.sunlight.geomys.org/",
+          "monitoring_url": "https://navigli2028h1.skylight.geomys.org/",
+          "mmd": 60,
+          "temporal_interval": {
+            "start_inclusive": "2028-01-01T00:00:00Z",
+            "end_exclusive": "2028-07-01T00:00:00Z"
+          },
+          "log_type": "test"
+        },
+        {
+          "name": "geomys_navigli2028h2",
+          "description": "Geomys Navigli2028h2",
+          "log_id": "93DB4t7xgrZN1YvmEPBzobPLmvUmpb4ZD9xm8+8ZyfM=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEH+NdiIi/aITbPgiLHMxczExSuy6DDUE1SNkvEa8xD3FI5fSgLV7s0qCXgww9SH0VoHbN1P8UwTurkK0hEDnyxQ==",
+          "submission_url": "https://navigli2028h2.sunlight.geomys.org/",
+          "monitoring_url": "https://navigli2028h2.skylight.geomys.org/",
+          "mmd": 60,
+          "temporal_interval": {
+            "start_inclusive": "2028-07-01T00:00:00Z",
+            "end_exclusive": "2029-01-01T00:00:00Z"
+          },
+          "log_type": "test"
+        },
+        {
+          "name": "geomys_loreto2026h2",
+          "description": "Geomys Loreto2026h2",
+          "log_id": "ab9A2UVnJS4BlP6nBRtUEuFQXNoa4jl9v9Bs8xHlT0M=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEma/X8gFLvrdCvDdkgYCdPK5PPLpvsMCkpmQSb/kWN8dmvwdqsBZ7uCeZ4cROJN9Lq8+kK5l71D0Dhr3gfpHAWQ==",
+          "submission_url": "https://loreto2026h2.sunlight.geomys.org/",
+          "monitoring_url": "https://loreto2026h2.skylight.geomys.org/",
+          "mmd": 60,
+          "temporal_interval": {
+            "start_inclusive": "2026-07-01T00:00:00Z",
+            "end_exclusive": "2027-01-01T00:00:00Z"
+          },
+          "log_type": "test"
+        },
+        {
+          "name": "geomys_loreto2027h1",
+          "description": "Geomys Loreto2027h1",
+          "log_id": "Xc5PR+HukOBBmC4hu8AaRBkJ6RSgrPqZvmR14ehS5G0=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAERt6nJkLQjMtWAPu6MQbRv3CBHsZ7mdzLDrtwf3+gGAi35sm9KVI7EOo290+btG826UbBgPxaKkaxqKn2eziJDQ==",
+          "submission_url": "https://loreto2027h1.sunlight.geomys.org/",
+          "monitoring_url": "https://loreto2027h1.skylight.geomys.org/",
+          "mmd": 60,
+          "temporal_interval": {
+            "start_inclusive": "2027-01-01T00:00:00Z",
+            "end_exclusive": "2027-07-01T00:00:00Z"
+          },
+          "log_type": "test"
+        },
+        {
+          "name": "geomys_loreto2027h2",
+          "description": "Geomys Loreto2027h2",
+          "log_id": "l+Nn1Cj4+eN9t44Wr6OSchVVqFNB/A6p0VP+a1k1CfI=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE7YvrT5X933YQ5QfDT5ieUVccNxZ5Mh63fisDjlQLfhhIae1ngDsaypgQwvsdkDjoXwy3M3DHDzFU5JJPDyzV0w==",
+          "submission_url": "https://loreto2027h2.sunlight.geomys.org/",
+          "monitoring_url": "https://loreto2027h2.skylight.geomys.org/",
+          "mmd": 60,
+          "temporal_interval": {
+            "start_inclusive": "2027-07-01T00:00:00Z",
+            "end_exclusive": "2028-01-01T00:00:00Z"
+          },
+          "log_type": "test"
+        },
+        {
+          "name": "geomys_loreto2028h1",
+          "description": "Geomys Loreto2028h1",
+          "log_id": "hIoVJRlQTOJ9Um/iv2HiW6+cat2TxpYrvfyjYhwql0g=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE2Ney/nDA+O9+7RW9Is+dyI0Ij6NYSQhZ6F/KOlVQ/pIgcujprZMAuENLaDQvCLM/vK/JpDkV/PduZ2cOKqGgcw==",
+          "submission_url": "https://loreto2028h1.sunlight.geomys.org/",
+          "monitoring_url": "https://loreto2028h1.skylight.geomys.org/",
+          "mmd": 60,
+          "temporal_interval": {
+            "start_inclusive": "2028-01-01T00:00:00Z",
+            "end_exclusive": "2028-07-01T00:00:00Z"
+          },
+          "log_type": "test"
+        },
+        {
+          "name": "geomys_loreto2028h2",
+          "description": "Geomys Loreto2028h2",
+          "log_id": "GzfGp/3fuQOhKYceQv77lq/tuLv+1CcQfWOvgK8NXiA=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEO7Eab1Wrna/09SfplminqQMr8Ar6OFB+vDqJMhLTyd43Alg0bKwqofQJRm/Ue9efX+9HvBcL0CTiMSmJwWj6Uw==",
+          "submission_url": "https://loreto2028h2.sunlight.geomys.org/",
+          "monitoring_url": "https://loreto2028h2.skylight.geomys.org/",
+          "mmd": 60,
+          "temporal_interval": {
+            "start_inclusive": "2028-07-01T00:00:00Z",
+            "end_exclusive": "2029-01-01T00:00:00Z"
+          },
+          "log_type": "test"
+        },
+        {
+          "name": "geomys_tuscolo2028h1",
+          "description": "Geomys Tuscolo2028h1",
+          "log_id": "TefD7+U3ZpoMsB44OPqv3PCMmoBWM55wK1iVm9FxiS4=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEoCrY9Jw/QWI36H+7Y8UlXfNOxk2Atg3H3nXSqLKz52sV4RV9ERRq/IjD4uSP/k5xCT+4nHCjAL8kRjGUeslejw==",
+          "submission_url": "https://tuscolo2028h1.sunlight.geomys.org/",
+          "monitoring_url": "https://tuscolo2028h1.skylight.geomys.org/",
+          "mmd": 60,
+          "state": {
+            "usable": {
+              "timestamp": "2026-11-19T13:50:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2028-01-01T00:00:00Z",
+            "end_exclusive": "2028-07-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "geomys_tuscolo2028h2",
+          "description": "Geomys Tuscolo2028h2",
+          "log_id": "A18eYQnn44YBqbhkHlfl9aePeIcnUy/PQlPx68mqDzk=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEFvXbrz+N3iRcf4pomNlyVokxas/fGQu1DqxIbZ9M34w9W98lDao2v6qV7mRDDDcoh2kSfyAe6GxLuBMrmRPEMg==",
+          "submission_url": "https://tuscolo2028h2.sunlight.geomys.org/",
+          "monitoring_url": "https://tuscolo2028h2.skylight.geomys.org/",
+          "mmd": 60,
+          "state": {
+            "usable": {
+              "timestamp": "2026-11-19T13:50:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2028-07-01T00:00:00Z",
+            "end_exclusive": "2029-01-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "geomys_trastevere2026h2",
+          "description": "Geomys Trastevere2026h2",
+          "log_id": "yMaDuhp5vKPNGyZsbZ6MzSf0hFEMerHyV59nUhBYOgM=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEEzFcfnR+P+xG2TA2LWjhkeMcQMTU62r6koepINb7hwcl/hitPLeUzD3vRDpNyvq+9Vrci1FEmctYDWH+iZ2hww==",
+          "submission_url": "https://trastevere2026h2.sunlight.geomys.org/",
+          "monitoring_url": "https://trastevere2026h2.skylight.geomys.org/",
+          "mmd": 60,
+          "state": {
+            "usable": {
+              "timestamp": "2026-11-19T13:50:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2026-07-01T00:00:00Z",
+            "end_exclusive": "2027-01-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "geomys_trastevere2027h1",
+          "description": "Geomys Trastevere2027h1",
+          "log_id": "F23RQr8KrLyBjUUTu9zDCtteWTJiU5KLmtfLdg/247k=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEcGYiRUG5f1qpqGWsFjfXZZT5NqkWVUJdtRSsWyhKOXXryyIIlfsUtKhmqJSPJhkxS9U1hgPQZ5dzXDA5x/5pYA==",
+          "submission_url": "https://trastevere2027h1.sunlight.geomys.org/",
+          "monitoring_url": "https://trastevere2027h1.skylight.geomys.org/",
+          "mmd": 60,
+          "state": {
+            "usable": {
+              "timestamp": "2026-11-19T13:50:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2027-01-01T00:00:00Z",
+            "end_exclusive": "2027-07-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "geomys_trastevere2027h2",
+          "description": "Geomys Trastevere2027h2",
+          "log_id": "dZIIKK86Y1XymO0JfjR1dfm5hDwR4TkfV0QpnxyujO4=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEJPGejk3XdRtqgzqM5SJPvN9Y6CpSincXJAFPzR4+/hP6KuWhmeL1GVCnbYJ2hFS94pE8k7feYNGB6tuYkvXw2Q==",
+          "submission_url": "https://trastevere2027h2.sunlight.geomys.org/",
+          "monitoring_url": "https://trastevere2027h2.skylight.geomys.org/",
+          "mmd": 60,
+          "state": {
+            "usable": {
+              "timestamp": "2026-11-19T13:50:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2027-07-01T00:00:00Z",
+            "end_exclusive": "2028-01-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "geomys_trastevere2028h1",
+          "description": "Geomys Trastevere2028h1",
+          "log_id": "j5ct6c9T2eqhZDHY6vWLWGZ8/QysT5c0VLGZaVHvlYc=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE05RdO9dxuePFpoo+c/h8Aj9iOsl3dRzRJarigJiLWXEtm9JV9n0rs9M/fDVSSwGEh2p9PUO8RR1+6Bt77v2iLQ==",
+          "submission_url": "https://trastevere2028h1.sunlight.geomys.org/",
+          "monitoring_url": "https://trastevere2028h1.skylight.geomys.org/",
+          "mmd": 60,
+          "state": {
+            "usable": {
+              "timestamp": "2026-11-19T13:50:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2028-01-01T00:00:00Z",
+            "end_exclusive": "2028-07-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "geomys_trastevere2028h2",
+          "description": "Geomys Trastevere2028h2",
+          "log_id": "y6VZ4BSDyZ+U7N2er0ezmWM1bZ/1wShe6un50SqgTMc=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEB4h5MMLSgZuO0R2uMCvA/5WYIvsiYMcYLviqSqL6RNnpOnXiGlz49iWeo7n0R+v9CUj0Clv2In5EwnHwGK2/Tw==",
+          "submission_url": "https://trastevere2028h2.sunlight.geomys.org/",
+          "monitoring_url": "https://trastevere2028h2.skylight.geomys.org/",
+          "mmd": 60,
+          "state": {
+            "usable": {
+              "timestamp": "2026-11-19T13:50:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2028-07-01T00:00:00Z",
+            "end_exclusive": "2029-01-01T00:00:00Z"
+          }
+        }
+      ]
+    },
+    {
+      "name": "IPng Networks",
+      "email": [
+        "ct-ops@ipng.ch"
+      ],
+      "logs": [
+        {
+          "name": "ipng_bogus6962",
+          "description": "Bogus RFC6962 log to avoid breaking misbehaving CT libraries",
+          "log_id": "0vxlL6X5tzi4N1X6XrFfC0UlP06Po7m2T9TeVmLRhwg=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAELzNWh+BsAk0HnEEE7Zk1bAhdH1SM5udo1+CTF6LGcL6AVVIXSuOF95/Wg0qLZV491QbrNRg06mM6KwEzDXXtqg==",
+          "url": "https://ct.example.com/bogus/ipng/",
+          "mmd": 86400,
+          "state": {
+            "retired": {
+              "timestamp": "2025-06-21T07:00:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2020-01-01T08:00:00Z",
+            "end_exclusive": "2020-01-02T08:00:00Z"
+          }
+        }
+      ],
+      "tiled_logs": [
+        {
+          "name": "ipng_rennet2026h1",
+          "description": "IPng Networks Rennet2026h1",
+          "log_id": "IPng7N+kfJEgOWLvg8kCWPeQbZ03SYvh/9hJVBcyCyA=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEjjELwgGMea6d7YAOP1h1Q3z5IGFOFV/kmbT0qdRgMbhQCYZdDU/fObbHf7dPEGjlg/XbBCnmHJKJySK85tzC2w==",
+          "submission_url": "https://rennet2026h1.log.ct.ipng.ch/",
+          "monitoring_url": "https://rennet2026h1.mon.ct.ipng.ch/",
+          "mmd": 60,
+          "temporal_interval": {
+            "start_inclusive": "2026-01-01T00:00:00Z",
+            "end_exclusive": "2026-07-01T00:00:00Z"
+          },
+          "log_type": "monitoring_only"
+        },
+        {
+          "name": "ipng_rennet2026h2",
+          "description": "IPng Networks Rennet2026h2",
+          "log_id": "IPngiezr0NlfrYnreI+2QK/E2J+7QNyCETQxnDW/CNo=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEDjJrRh/NjSFYybFPOmilmqVHySfQ4a8ctJKYhWDuRLBLNLwy2PXxqVWwQStfjHXv0JofEAC00Xfrbd4aVz/7Bw==",
+          "submission_url": "https://rennet2026h2.log.ct.ipng.ch/",
+          "monitoring_url": "https://rennet2026h2.mon.ct.ipng.ch/",
+          "mmd": 60,
+          "temporal_interval": {
+            "start_inclusive": "2026-07-01T00:00:00Z",
+            "end_exclusive": "2027-01-01T00:00:00Z"
+          },
+          "log_type": "test"
+        },
+        {
+          "name": "ipng_rennet2027h1",
+          "description": "IPng Networks Rennet2027h1",
+          "log_id": "IPngmrbD1ZzKxMv9sDFnjmgsvhhIV4z/L8d05K0vULE=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAErtwy8ljIL7OS99Fq0QMnXkep69geGFwjlex7/Wrii2cT+SCFl7Nw8JIAZTp24a5+RDrfoETMtUrkELVgmVeCVA==",
+          "submission_url": "https://rennet2027h1.log.ct.ipng.ch/",
+          "monitoring_url": "https://rennet2027h1.mon.ct.ipng.ch/",
+          "mmd": 60,
+          "temporal_interval": {
+            "start_inclusive": "2027-01-01T00:00:00Z",
+            "end_exclusive": "2027-07-01T00:00:00Z"
+          },
+          "log_type": "test"
+        },
+        {
+          "name": "ipng_rennet2027h2",
+          "description": "IPng Networks Rennet2027h2",
+          "log_id": "IPngONeE+PfIWiV4c8W5xL8kvQJlq9F3lPXT32yFW6s=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEi6aOJ3BVylIR4qc3UHBMON1VrUUTJSx2RrLUAf8Fo3/KImSvQuEZKrQSanLqsvvox8ExlLK5mPetb8JCS/0TYA==",
+          "submission_url": "https://rennet2027h2.log.ct.ipng.ch/",
+          "monitoring_url": "https://rennet2027h2.mon.ct.ipng.ch/",
+          "mmd": 60,
+          "temporal_interval": {
+            "start_inclusive": "2027-07-01T00:00:00Z",
+            "end_exclusive": "2028-01-01T00:00:00Z"
+          },
+          "log_type": "test"
+        },
+        {
+          "name": "ipng_lipase2026h1",
+          "description": "IPng Networks Lipase2026h1",
+          "log_id": "b8whyKsJkXnvusRMwpnQ7EENf77I4306CVV2zZ9jxgg=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAErPjPlZYd4uo5aH/eIfHevbWqGHIiQIb7CXg0OszD+a0jbGERdUrnBP8afGBq6ey4/vDgI9aqqGiCmT9YGb1x4A==",
+          "submission_url": "https://lipase2026h1.log.ct.ipng.ch/",
+          "monitoring_url": "https://lipase2026h1.mon.ct.ipng.ch/",
+          "mmd": 60,
+          "temporal_interval": {
+            "start_inclusive": "2026-01-01T00:00:00Z",
+            "end_exclusive": "2026-07-01T00:00:00Z"
+          },
+          "log_type": "monitoring_only"
+        },
+        {
+          "name": "ipng_lipase2026h2",
+          "description": "IPng Networks Lipase2026h2",
+          "log_id": "wrITHXl+UNevVCq6lNe/gvkblit8VSpx1d6TA3oaZHo=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEzbuyo3fveONSA2O1SGsO+FH+H3nKfkOBGeDYAUwvP9xVt4leZF5ATRrvyAq6fh1ryXrq3KpIGjVkZxetF4c3QQ==",
+          "submission_url": "https://lipase2026h2.log.ct.ipng.ch/",
+          "monitoring_url": "https://lipase2026h2.mon.ct.ipng.ch/",
+          "mmd": 60,
+          "temporal_interval": {
+            "start_inclusive": "2026-07-01T00:00:00Z",
+            "end_exclusive": "2027-01-01T00:00:00Z"
+          },
+          "log_type": "test"
+        },
+        {
+          "name": "ipng_lipase2027h1",
+          "description": "IPng Networks Lipase2027h1",
+          "log_id": "lobDwHKqsHMHbjlGc7fpkBd6BWGOonZNS6ZQqQ6eCMw=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEk3QA2r+4a13klobghHrz4PYkYfvCFDw3sIYwtnLjQMRij9jFucMgoCca5KOv42tJh6JJpYt2JjG8I28AxlLk3g==",
+          "submission_url": "https://lipase2027h1.log.ct.ipng.ch/",
+          "monitoring_url": "https://lipase2027h1.mon.ct.ipng.ch/",
+          "mmd": 60,
+          "temporal_interval": {
+            "start_inclusive": "2027-01-01T00:00:00Z",
+            "end_exclusive": "2027-07-01T00:00:00Z"
+          },
+          "log_type": "test"
+        },
+        {
+          "name": "ipng_lipase2027h2",
+          "description": "IPng Networks Lipase2027h2",
+          "log_id": "vDvULt2EjVnlRf/XkJcMGs3KpHmmbmmVMI49ZsSR/kA=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE1aNm1Y4mLoC1AiEtf9PebaUapA5jA0sEoNV8KmNgMEjdAvHXJRONdqVKD5e0rlLIc2UlZMwe5Qi3b+dtiPlCeA==",
+          "submission_url": "https://lipase2027h2.log.ct.ipng.ch/",
+          "monitoring_url": "https://lipase2027h2.mon.ct.ipng.ch/",
+          "mmd": 60,
+          "temporal_interval": {
+            "start_inclusive": "2027-07-01T00:00:00Z",
+            "end_exclusive": "2028-01-01T00:00:00Z"
+          },
+          "log_type": "test"
+        },
+        {
+          "name": "ipng_halloumi2026h1",
+          "description": "IPng Networks Halloumi2026h1",
+          "log_id": "fz035/iSPY5xZb6w0+q+5yoivkbAy4TEFtTkuYJky8I=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEzdcnGwRjm2ZoA68JFZKfoM4cOPPG2fr0iR72p3XanznOlw57HJ9RlYRNt75gIMIKgB1r0dxY5Jojq1m8uobYjg==",
+          "submission_url": "https://halloumi2026h1.log.ct.ipng.ch/",
+          "monitoring_url": "https://halloumi2026h1.mon.ct.ipng.ch/",
+          "mmd": 60,
+          "state": {
+            "rejected": {
+              "timestamp": "2026-07-09T13:40:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2026-01-01T00:00:00Z",
+            "end_exclusive": "2026-07-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "ipng_halloumi2026h2a",
+          "description": "IPng Networks Halloumi2026h2a",
+          "log_id": "JuNkblhpISO8ND9HJDWbN5LNJFqI2BXTkzP9mRirRyM=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEiGh4zMsdukTgrdk9iPIwz9OfU9TQVi4Mxufpmnlrzv3ivJcxVhrST4XQSeQoF5LlFVIU6PL4IzrYl12BUWn9rQ==",
+          "submission_url": "https://halloumi2026h2a.log.ct.ipng.ch/",
+          "monitoring_url": "https://halloumi2026h2a.mon.ct.ipng.ch/",
+          "mmd": 60,
+          "state": {
+            "usable": {
+              "timestamp": "2026-01-01T07:30:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2026-07-01T00:00:00Z",
+            "end_exclusive": "2027-01-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "ipng_halloumi2027h1",
+          "description": "IPng Networks Halloumi2027h1",
+          "log_id": "ROgi/CurDpLu0On61pZkYCd20Bdg4IkFCckjobA/w38=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEw5SUl2yfd5TFSqUGv7A+I5+TpLe+zEccmtWVQakQQtOHYKqH8TbycalFx5xaqE5PU4NEwwnAJ9FWeT/6QaovZw==",
+          "submission_url": "https://halloumi2027h1.log.ct.ipng.ch/",
+          "monitoring_url": "https://halloumi2027h1.mon.ct.ipng.ch/",
+          "mmd": 60,
+          "state": {
+            "usable": {
+              "timestamp": "2025-12-17T18:30:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2027-01-01T00:00:00Z",
+            "end_exclusive": "2027-07-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "ipng_halloumi2027h2",
+          "description": "IPng Networks Halloumi2027h2",
+          "log_id": "CRV/Yy1Gx/dtlSZUk7wPALOVrF2zorJr+wQ9ukrGOJM=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAErmKbFkPG7QfQUARhbIik8vVbIkXhK+YMB6TvLZkyhnzv7wedn+l7VChqovZHKOQXmZEd4B+3ljovIpQz2HmyHA==",
+          "submission_url": "https://halloumi2027h2.log.ct.ipng.ch/",
+          "monitoring_url": "https://halloumi2027h2.mon.ct.ipng.ch/",
+          "mmd": 60,
+          "state": {
+            "usable": {
+              "timestamp": "2025-12-17T18:30:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2027-07-01T00:00:00Z",
+            "end_exclusive": "2028-01-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "ipng_gouda2026h1",
+          "description": "IPng Networks Gouda2026h1",
+          "log_id": "GoudaUpXmMiZoMqIvfSPwLRWYMzDYA0fcfRp/8fRrKM=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAER6wvqVwhf5isuCtwSfNjTOrqwZg0vZuIMP7xk8fPmJfaFZCte1ptQiqNhRMCtqIgJvDcJyjkGVI8i44vxL877A==",
+          "submission_url": "https://gouda2026h1.log.ct.ipng.ch/",
+          "monitoring_url": "https://gouda2026h1.mon.ct.ipng.ch/",
+          "mmd": 60,
+          "state": {
+            "rejected": {
+              "timestamp": "2026-07-09T13:40:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2026-01-01T00:00:00Z",
+            "end_exclusive": "2026-07-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "ipng_gouda2026h2",
+          "description": "IPng Networks Gouda2026h2",
+          "log_id": "Goudaw/+v4G0eTnG0jEKhtbRAtTwRuIYLJ3jX14mJe8=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEjayczmhUMNftWy6VjvYXcTUEpvL8LIAKcYcxrxx5xxQGZEVvhnZeCnXVlsMWhq1h9J55eZfQWM/dqIr6GmoN9Q==",
+          "submission_url": "https://gouda2026h2.log.ct.ipng.ch/",
+          "monitoring_url": "https://gouda2026h2.mon.ct.ipng.ch/",
+          "mmd": 60,
+          "state": {
+            "usable": {
+              "timestamp": "2025-11-27T03:00:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2026-07-01T00:00:00Z",
+            "end_exclusive": "2027-01-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "ipng_gouda2027h1",
+          "description": "IPng Networks Gouda2027h1",
+          "log_id": "Gouda43XkdHNBUnttgNV1ga2T60w23H+eI8Px8j7xLE=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEOh11B2aRT9BiTqo+6kvQ7cSGf819Ait+jGc6AuHlGUXxWCX1YCQ9OFNnr6MUKStyw4sVin5FCvtbke1mctl3gQ==",
+          "submission_url": "https://gouda2027h1.log.ct.ipng.ch/",
+          "monitoring_url": "https://gouda2027h1.mon.ct.ipng.ch/",
+          "mmd": 60,
+          "state": {
+            "usable": {
+              "timestamp": "2025-11-27T03:00:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2027-01-01T00:00:00Z",
+            "end_exclusive": "2027-07-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "ipng_gouda2027h2",
+          "description": "IPng Networks Gouda2027h2",
+          "log_id": "GoudaVNi2GSSp7niI2BuNOzp4xC6NPuTBXhdKc5XV+s=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEPuxPH20sSqUzHGllZceceFvyoSffwBWgX4LKd8wk3A3ayZuwwh2pDuEOsimMxLXFh0IUYz73a9I7kxkUqM+N8w==",
+          "submission_url": "https://gouda2027h2.log.ct.ipng.ch/",
+          "monitoring_url": "https://gouda2027h2.mon.ct.ipng.ch/",
+          "mmd": 60,
+          "state": {
+            "usable": {
+              "timestamp": "2025-11-27T03:00:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2027-07-01T00:00:00Z",
+            "end_exclusive": "2028-01-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "ipng_gouda2028h1",
+          "description": "IPng Networks Gouda2028h1",
+          "log_id": "EgXQJVrBiTyuVBBwPE8Sc/yXAOErWEp/gGrcVVWAwLE=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE5mgCmJbPo4B+gxJf8U94HykKo0cBsGsqnSu/ycQ61WGS6b/XL2StiN28YF8/8I4GmLQBDUkz1sTOG4syBcKYMw==",
+          "submission_url": "https://gouda2028h1.log.ct.ipng.ch/",
+          "monitoring_url": "https://gouda2028h1.mon.ct.ipng.ch/",
+          "mmd": 60,
+          "state": {
+            "usable": {
+              "timestamp": "2026-11-19T13:50:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2028-01-01T00:00:00Z",
+            "end_exclusive": "2028-07-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "ipng_gouda2028h2",
+          "description": "IPng Networks Gouda2028h2",
+          "log_id": "ANXCUqZpzf6O0sgXpi5M/O2SyHSR7pccmv3bUoh4hag=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAENtjPyH/uZmZuu4RQSJU0p+unP9ZZKv/Z4MLpQhdbiFGgUBIgBr6urLPCIzSFZuM4HhgnnwiI4aS7Wpi0kMEoNw==",
+          "submission_url": "https://gouda2028h2.log.ct.ipng.ch/",
+          "monitoring_url": "https://gouda2028h2.mon.ct.ipng.ch/",
+          "mmd": 60,
+          "state": {
+            "usable": {
+              "timestamp": "2026-11-19T13:50:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2028-07-01T00:00:00Z",
+            "end_exclusive": "2029-01-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "ipng_halloumi2028h1",
+          "description": "IPng Networks Halloumi2028h1",
+          "log_id": "6+a9C+qJOkTtPzg+2/4QzZnxhphufXsmsBqEMk57934=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEQVDEFJcCWS8jtF8M3uMfghI3wMo6VwH2Cpf/9P1x9/sv7aV8WSnrw7pq0EW1njmLo/6FBoCWHLpqoGKmBZKDVg==",
+          "submission_url": "https://halloumi2028h1.log.ct.ipng.ch/",
+          "monitoring_url": "https://halloumi2028h1.mon.ct.ipng.ch/",
+          "mmd": 60,
+          "state": {
+            "usable": {
+              "timestamp": "2026-11-19T13:50:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2028-01-01T00:00:00Z",
+            "end_exclusive": "2028-07-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "ipng_halloumi2028h2",
+          "description": "IPng Networks Halloumi2028h2",
+          "log_id": "ALNWz93lJLRlXUxjZTxSUMQ04goEhRA5uv1kzlyFq2s=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEEZvv84G/hcMbLeIokkLkT0JPzRkdV5VvAXpWGYJGwwETCO447iGSZScyW0ROuNbvsotXYjs02ADpW+6OTD0hXg==",
+          "submission_url": "https://halloumi2028h2.log.ct.ipng.ch/",
+          "monitoring_url": "https://halloumi2028h2.mon.ct.ipng.ch/",
+          "mmd": 60,
+          "state": {
+            "usable": {
+              "timestamp": "2026-11-19T13:50:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2028-07-01T00:00:00Z",
+            "end_exclusive": "2029-01-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "ipng_rennet2028h1",
+          "description": "IPng Networks Rennet2028h1",
+          "log_id": "ntVPNfWuYK1M41RHtpzSBwkuD3+h7AirxuMMQetk+Jc=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAErTXHRCxT39oYZ6+8AP6P36ZrEDCo4RjgMcFbdFC1/NXqUlhBxnlT0P0+xswd61GFhXpUU506ZdzV6oaMgk6oJQ==",
+          "submission_url": "https://rennet2028h1.log.ct.ipng.ch/",
+          "monitoring_url": "https://rennet2028h1.mon.ct.ipng.ch/",
+          "mmd": 60,
+          "temporal_interval": {
+            "start_inclusive": "2028-01-01T00:00:00Z",
+            "end_exclusive": "2028-07-01T00:00:00Z"
+          },
+          "log_type": "test"
+        },
+        {
+          "name": "ipng_rennet2028h2",
+          "description": "IPng Networks Rennet2028h2",
+          "log_id": "gTnHyZSW085X/B39piatOjatx5ytziHfvPIB6FkcRWQ=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEgCHfJO2CZQCDOpjyZdQFsjj3gYYjYAwR2qvVlWusW88uFxvYGgqrWNCWXUPbOOFf24GRGrak6NeGEPq4IBW6EQ==",
+          "submission_url": "https://rennet2028h2.log.ct.ipng.ch/",
+          "monitoring_url": "https://rennet2028h2.mon.ct.ipng.ch/",
+          "mmd": 60,
+          "temporal_interval": {
+            "start_inclusive": "2028-07-01T00:00:00Z",
+            "end_exclusive": "2029-01-01T00:00:00Z"
+          },
+          "log_type": "test"
+        },
+        {
+          "name": "ipng_lipase2028h1",
+          "description": "IPng Networks Lipase2028h1",
+          "log_id": "sbQYsbamb7ODsHtgVE2SJjxWflCcg43k5iDWwSBnXLw=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEXyNhBrrDAZHX2lHjLjs8sEPs9o+MG6b+v4VRWmBqs6Iw1VkBfh/9XA7rK8tt5uhv93cRV1of7Q91whkwye8JZQ==",
+          "submission_url": "https://lipase2028h1.log.ct.ipng.ch/",
+          "monitoring_url": "https://lipase2028h1.mon.ct.ipng.ch/",
+          "mmd": 60,
+          "temporal_interval": {
+            "start_inclusive": "2028-01-01T00:00:00Z",
+            "end_exclusive": "2028-07-01T00:00:00Z"
+          },
+          "log_type": "test"
+        },
+        {
+          "name": "ipng_lipase2028h2",
+          "description": "IPng Networks Lipase2028h2",
+          "log_id": "2nxn6X3UVyCdoBFZkSX0qARqTVyzjEwJouYV0iD6Nvo=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE4jCaz3K7lexB3bSze73pg+l3QMoXdLwLaBa33hKv5aTb0FtIdLGIZNgUgfTi4JWgZyRRDyFtis4zomgACAjF5g==",
+          "submission_url": "https://lipase2028h2.log.ct.ipng.ch/",
+          "monitoring_url": "https://lipase2028h2.mon.ct.ipng.ch/",
+          "mmd": 60,
+          "temporal_interval": {
+            "start_inclusive": "2028-07-01T00:00:00Z",
+            "end_exclusive": "2029-01-01T00:00:00Z"
+          },
+          "log_type": "test"
+        }
+      ]
+    },
+    {
+      "name": "Microsec",
+      "email": [
+        "ct-log-op@microsec.hu"
+      ],
+      "logs": [],
+      "tiled_logs": [
+        {
+          "name": "microsec_eszigno2026h2",
+          "description": "Microsec Eszigno2026h2",
+          "log_id": "KNPGjqGDY293g5DLHjiKzpOgTpFpnQdXNunGFtEf4Gc=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEvBcE01QW9mpuRViHPCs6zNADkGj+nIM9hHSdqBlWPNIOZDr9Zb9hhUTB/9W5eqRlfynSmrnl1AKTPF836w3J6g==",
+          "submission_url": "https://eszigno2026h2.log.ct.e-szigno.hu/",
+          "monitoring_url": "https://eszigno2026h2.mon.ct.e-szigno.hu/",
+          "mmd": 60,
+          "state": {
+            "usable": {
+              "timestamp": "2026-12-03T13:50:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2026-07-01T00:00:00Z",
+            "end_exclusive": "2027-01-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "microsec_eszigno2027h1",
+          "description": "Microsec Eszigno2027h1",
+          "log_id": "eBAmYgxXrnCeBgs/iwSfqrh6aXhhDP+YpDWqAgNwe9k=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEhuG9m7D8nlSquWGaAF0NXc0ClYZYpEipNa/NeThGlber9tzMoHLRQXncwNBBqcxbXOannRTI/+utdT7wP9S7Jw==",
+          "submission_url": "https://eszigno2027h1.log.ct.e-szigno.hu/",
+          "monitoring_url": "https://eszigno2027h1.mon.ct.e-szigno.hu/",
+          "mmd": 60,
+          "state": {
+            "usable": {
+              "timestamp": "2026-12-03T13:50:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2027-01-01T00:00:00Z",
+            "end_exclusive": "2027-07-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "microsec_eszigno2027h2",
+          "description": "Microsec Eszigno2027h2",
+          "log_id": "GrnppF/Ct4QLH+fciv7lRpXau5p8I9NfpTclu4k6md0=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE/XDM4otADNamGuQ1qjcAy+VMdPw75EQtjCEZTBnmJy5QhzHpPReQjYGrLhKuWGXlQJ2AxeVl6/0vm/aRcpsBlg==",
+          "submission_url": "https://eszigno2027h2.log.ct.e-szigno.hu/",
+          "monitoring_url": "https://eszigno2027h2.mon.ct.e-szigno.hu/",
+          "mmd": 60,
+          "state": {
+            "usable": {
+              "timestamp": "2026-12-03T13:50:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2027-07-01T00:00:00Z",
+            "end_exclusive": "2028-01-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "microsec_eszigno2028h1",
+          "description": "Microsec Eszigno2028h1",
+          "log_id": "bdyd6YsZgQp1oXcR+tZVoOVbdYzpKkXZg27d9PznIBM=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEaYdzBFWDI3Mf74StObgh3wImAflYLO9aM62xwivJX5pAAXfMEEfImBihn/IfkknTuKOIqeHfxVd/sCAfiN5CLQ==",
+          "submission_url": "https://eszigno2028h1.log.ct.e-szigno.hu/",
+          "monitoring_url": "https://eszigno2028h1.mon.ct.e-szigno.hu/",
+          "mmd": 60,
+          "state": {
+            "usable": {
+              "timestamp": "2026-12-03T13:50:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2028-01-01T00:00:00Z",
+            "end_exclusive": "2028-07-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "microsec_eszigno2028h2",
+          "description": "Microsec Eszigno2028h2",
+          "log_id": "2iKjSO8buzFuV+ARSkqcdAe1DxOmJTk9JtLe4joj4hY=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEFNithqA5EW7rjf1HswV8jLvzqWZeA4kM4UMvR8PMrOtY6izw7fO159pjewHRu36fEsbcjUf/q2ujFbnpJavWaQ==",
+          "submission_url": "https://eszigno2028h2.log.ct.e-szigno.hu/",
+          "monitoring_url": "https://eszigno2028h2.mon.ct.e-szigno.hu/",
+          "mmd": 60,
+          "state": {
+            "usable": {
+              "timestamp": "2026-12-03T13:50:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2028-07-01T00:00:00Z",
+            "end_exclusive": "2029-01-01T00:00:00Z"
+          }
+        }
+      ]
+    },
+    {
+      "name": "GoDaddy",
+      "email": [
+        "ctlog@godaddy.com"
+      ],
+      "logs": [],
+      "tiled_logs": [
+        {
+          "name": "godaddy_aquamarine2026h2",
+          "description": "GoDaddy Aquamarine2026h2",
+          "log_id": "6jAGlJ1CunsD2FCB4yYsua5xil5vUDT3ePE4BU6CdFw=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEMTyKhqKtqQBhdnxqQIiyXSX4/Zm4ejW8LrvCxxXLJ8UrchT0A7ZeXnc8vZEVV5oeelR0wOKLtDPLDh6nshBHcw==",
+          "submission_url": "https://ct-log-api.godaddy.com/aquamarine2026h2/",
+          "monitoring_url": "https://ct-log-api.godaddy.com/aquamarine2026h2/",
+          "mmd": 60,
+          "state": {
+            "usable": {
+              "timestamp": "2026-12-10T13:50:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2026-07-01T00:00:00Z",
+            "end_exclusive": "2027-01-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "godaddy_aquamarine2027h1",
+          "description": "GoDaddy Aquamarine2027h1",
+          "log_id": "/cLoBbiE8/CzcwbEliJzk9OExUIiB/1Aj+4CBc6jVhY=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEDMQ0K5rmCd7krvHQytXOSmsQqRcDZRnbo6brb2ctD4QKL+XQr0CGU47OfQ2q08zRtKRiXZ6SDGKKHamcpL9t+Q==",
+          "submission_url": "https://ct-log-api.godaddy.com/aquamarine2027h1/",
+          "monitoring_url": "https://ct-log-api.godaddy.com/aquamarine2027h1/",
+          "mmd": 60,
+          "state": {
+            "usable": {
+              "timestamp": "2026-12-10T13:50:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2027-01-01T00:00:00Z",
+            "end_exclusive": "2027-07-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "godaddy_aquamarine2027h2",
+          "description": "GoDaddy Aquamarine2027h2",
+          "log_id": "8LDBho1KJqIqj/7ghUOplCvvi7u69tYBqyHdvnFJ/68=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEQ54z+CumfMd4Ts18GjnllfUZoCjFFYQUGAeQ1KkuX7eNdxNEPyjXJrMaqRr5F6lYtT6XFkAohz/fkguaIhU51w==",
+          "submission_url": "https://ct-log-api.godaddy.com/aquamarine2027h2/",
+          "monitoring_url": "https://ct-log-api.godaddy.com/aquamarine2027h2/",
+          "mmd": 60,
+          "state": {
+            "usable": {
+              "timestamp": "2026-12-10T13:50:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2027-07-01T00:00:00Z",
+            "end_exclusive": "2028-01-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "godaddy_aquamarine2028h1",
+          "description": "GoDaddy Aquamarine2028h1",
+          "log_id": "Nh2PNG9+2gYj4hlfNqqVGKiHKCEzvpzppruUJGPrTaY=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAELFHjZjQhWW0TDbKFi9smkN42jZIkWW94f0tCpbJkxYLqKeZGxWr9xHl/BMDvqSseBwOrkXUOnXkzenI7tJli+Q==",
+          "submission_url": "https://ct-log-api.godaddy.com/aquamarine2028h1/",
+          "monitoring_url": "https://ct-log-api.godaddy.com/aquamarine2028h1/",
+          "mmd": 60,
+          "state": {
+            "usable": {
+              "timestamp": "2026-12-10T13:50:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2028-01-01T00:00:00Z",
+            "end_exclusive": "2028-07-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "godaddy_aquamarine2028h2",
+          "description": "GoDaddy Aquamarine2028h2",
+          "log_id": "/jwyxS3R1tXbsRUdYe6iH5EhBfIZa1UNh/as89aPnFM=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEOZA5sbbVjTlj60DpI6u9AKO/79QvNB7mIq/det2cLZnhV9N4pygpZ1rArRxzn80Y4ydFh+bKOqk7gWnrYfDuqA==",
+          "submission_url": "https://ct-log-api.godaddy.com/aquamarine2028h2/",
+          "monitoring_url": "https://ct-log-api.godaddy.com/aquamarine2028h2/",
+          "mmd": 60,
+          "state": {
+            "usable": {
+              "timestamp": "2026-12-10T13:50:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2028-07-01T00:00:00Z",
+            "end_exclusive": "2029-01-01T00:00:00Z"
+          }
+        }
+      ]
+    },
+    {
+      "name": "HARICA",
+      "email": [
+        "ct-log-ops@harica.gr"
+      ],
+      "logs": [],
+      "tiled_logs": [
+        {
+          "name": "harica_selene2027h1",
+          "description": "HARICA Selene2027h1",
+          "log_id": "g92PTAqC4jctZFmPZBgRxF27h4JAz96XF7b9cOQAZ4c=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEp31CH7O1ZoSn90SXs7AxRbijXxYlV8UDMS0Q/zBGafU2yHlDzhGcoauEjpmjvH45TF7IamA8EVe4NjAaXWdAnw==",
+          "submission_url": "https://selene.ct.harica.eu/selene2027h1/",
+          "monitoring_url": "https://selene.mon.ct.harica.eu/selene2027h1/",
+          "mmd": 60,
+          "state": {
+            "qualified": {
+              "timestamp": "2026-10-13T13:55:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2027-01-01T00:00:00Z",
+            "end_exclusive": "2027-07-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "harica_selene2027h2",
+          "description": "HARICA Selene2027h2",
+          "log_id": "sYdPqlxcQTingZPPo7kk2ImvyDNpOcfp+q0JVhrGpV4=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEzkHK2i2jO3Js7SToO7tc8d8qlxszbTjxt0wnnASCU+tIqKJLBJjmagsZsCGX7XrEK3mboD3p4Du7Viut6VcMGw==",
+          "submission_url": "https://selene.ct.harica.eu/selene2027h2/",
+          "monitoring_url": "https://selene.mon.ct.harica.eu/selene2027h2/",
+          "mmd": 60,
+          "state": {
+            "qualified": {
+              "timestamp": "2026-10-13T13:55:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2027-07-01T00:00:00Z",
+            "end_exclusive": "2028-01-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "harica_selene2028h1",
+          "description": "HARICA Selene2028h1",
+          "log_id": "GZ9TRtShpGoaPdygptJx/Taqms3LslRJmOM+dVHZi8k=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEGJlHidjMrZ5jsmI9rU6INoPHv7FJ6NxlueXO8+p3e7EcTRj6uR2r2tjVKZyMdFM7zPT3QjPgi4jgM/fwtr5DKw==",
+          "submission_url": "https://selene.ct.harica.eu/selene2028h1/",
+          "monitoring_url": "https://selene.mon.ct.harica.eu/selene2028h1/",
+          "mmd": 60,
+          "state": {
+            "qualified": {
+              "timestamp": "2026-10-13T13:55:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2028-01-01T00:00:00Z",
+            "end_exclusive": "2028-07-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "harica_selene2028h2",
+          "description": "HARICA Selene2028h2",
+          "log_id": "+ZgQ1evkfhzxtCH/beNb+MHsluJeBNv8dW9r5FxlXMo=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEhv69aIT5VqkDal/4d7ah2Wl7eTJxB5eDkPybJgLXuIwgPrxmVMocOPc7s0q1wX87wKWimGNUBf8HvarCUVuhPQ==",
+          "submission_url": "https://selene.ct.harica.eu/selene2028h2/",
+          "monitoring_url": "https://selene.mon.ct.harica.eu/selene2028h2/",
+          "mmd": 60,
+          "state": {
+            "qualified": {
+              "timestamp": "2026-10-13T13:55:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2028-07-01T00:00:00Z",
+            "end_exclusive": "2029-01-01T00:00:00Z"
+          }
+        }
+      ]
+    },
+    {
+      "name": "SwissSign",
+      "email": [
+        "ct@swisssign.com"
+      ],
+      "logs": [],
+      "tiled_logs": [
+        {
+          "name": "swisssign_eiger2027h1",
+          "description": "SwissSign Eiger2027h1",
+          "log_id": "iYkoUO1DUrb7LXPct1kWBfF6kEY7AqR4tbszkSMz/Yk=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE981YfiP6WiTQq/cDJoqwgLTp2eYxEIw6yI0eDOYc0iK+Z0jWIU+QIEj5sfelLAjuieArUKULxdqO8mL/ANjFMw==",
+          "submission_url": "https://log.eiger2027h1.ct.swisssign.com/",
+          "monitoring_url": "https://mon.eiger2027h1.ct.swisssign.com/",
+          "mmd": 60,
+          "state": {
+            "pending": {
+              "timestamp": "2026-11-03T13:38:43Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2027-01-01T00:00:00Z",
+            "end_exclusive": "2027-07-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "swisssign_eiger2027h2",
+          "description": "SwissSign Eiger2027h2",
+          "log_id": "E9oVjpw1DnEXxwhWHDcj6cCOGuM31yX9CpBTiKCqlMM=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEseoty7VDT5a3mrSwJIFOYc2OmaTHatrV/z4d8Zx/BAkkWY8FtRoqaiX4XchnBQbpXle/EqMbY34FqSqqhUqRXw==",
+          "submission_url": "https://log.eiger2027h2.ct.swisssign.com/",
+          "monitoring_url": "https://mon.eiger2027h2.ct.swisssign.com/",
+          "mmd": 60,
+          "state": {
+            "pending": {
+              "timestamp": "2026-11-03T13:38:43Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2027-07-01T00:00:00Z",
+            "end_exclusive": "2028-01-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "swisssign_eiger2028h1",
+          "description": "SwissSign Eiger2028h1",
+          "log_id": "RudQRiNTeZ0Kf8pyIyQIIRfLA/pVUIaFAMnyDfxLxhQ=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEf7UIwXnU0/meh9RBt+IQai2XZwsbnk4XdL8DUvNQrL5Hpoj0VfrW3KN2H3/UgksaoAPevnH6Wu22nONelMm/gw==",
+          "submission_url": "https://log.eiger2028h1.ct.swisssign.com/",
+          "monitoring_url": "https://mon.eiger2028h1.ct.swisssign.com/",
+          "mmd": 60,
+          "state": {
+            "pending": {
+              "timestamp": "2026-11-03T13:38:43Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2028-01-01T00:00:00Z",
+            "end_exclusive": "2028-07-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "swisssign_eiger2028h2",
+          "description": "SwissSign Eiger2028h2",
+          "log_id": "5vFt0YKT55bFJiISUDGmaMo1duvw5LkikOFnPtKmD+Y=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEa2tAPv1h3B7Cs52rn9lYSq6Qb+Vkts2gmrq9AJdRNL/YnTXZR2bq7QDrUOFlrXg8Vgw6DYjFgkbg4ukquEyODg==",
+          "submission_url": "https://log.eiger2028h2.ct.swisssign.com/",
+          "monitoring_url": "https://mon.eiger2028h2.ct.swisssign.com/",
+          "mmd": 60,
+          "state": {
+            "pending": {
+              "timestamp": "2026-11-03T13:38:43Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2028-07-01T00:00:00Z",
+            "end_exclusive": "2029-01-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "swisssign_rotstock2026h2",
+          "description": "SwissSign Rotstock2026h2",
+          "log_id": "uDSCh5eGQjf1gjcBJfSaO58LtsNqdSymUcTmEWgQs2g=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEA3FUsfuobm8jPt+GarN/22buEdYKOFFxkkzee0zYvtE/cAGKMhUDtluxLmbvMpdO13i8QPam0aZhR19PTKi5gQ==",
+          "submission_url": "https://log.rotstock2026h2.pre.ct.swisssign.com/",
+          "monitoring_url": "https://mon.rotstock2026h2.pre.ct.swisssign.com/",
+          "mmd": 60,
+          "temporal_interval": {
+            "start_inclusive": "2026-07-01T00:00:00Z",
+            "end_exclusive": "2027-01-01T00:00:00Z"
+          },
+          "log_type": "test"
+        },
+        {
+          "name": "swisssign_rotstock2027h1",
+          "description": "SwissSign Rotstock2027h1",
+          "log_id": "zu9aBkcpYW748y4L745CnIb3JvI3FAA7CBVRbBxzLDY=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEa0q1R1BQx2ttlmirBF5BcjCcVv6t95va87r2+oUL1DUfvLO/oitjKu+yAhsVlPS+SM9hUJo0IU9oqqRNJ+0h4Q==",
+          "submission_url": "https://log.rotstock2027h1.pre.ct.swisssign.com/",
+          "monitoring_url": "https://mon.rotstock2027h1.pre.ct.swisssign.com/",
+          "mmd": 60,
+          "temporal_interval": {
+            "start_inclusive": "2027-01-01T00:00:00Z",
+            "end_exclusive": "2027-07-01T00:00:00Z"
+          },
+          "log_type": "test"
+        },
+        {
+          "name": "swisssign_rotstock2027h2",
+          "description": "SwissSign Rotstock2027h2",
+          "log_id": "G2FggXHWO2z9AByFQJAKs8oXZSeNgVRtr43W9ofXq5c=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEBn1ZHGP/WfEm8Y2xvyzqaHXAYmJDL+DSTcD6m3Q2BdpstdqGLfTE6PruxbvvhDQhIcnU45eci17DDCjO9ZT2oQ==",
+          "submission_url": "https://log.rotstock2027h2.pre.ct.swisssign.com/",
+          "monitoring_url": "https://mon.rotstock2027h2.pre.ct.swisssign.com/",
+          "mmd": 60,
+          "temporal_interval": {
+            "start_inclusive": "2027-07-01T00:00:00Z",
+            "end_exclusive": "2028-01-01T00:00:00Z"
+          },
+          "log_type": "test"
+        }
+      ]
+    },
+    {
+      "name": "SHECA",
+      "email": [
+        "sheca-ct@sheca.com"
+      ],
+      "logs": [],
+      "tiled_logs": [
+        {
+          "name": "sheca_hongkou2027h1",
+          "description": "SHECA Hongkou2027h1",
+          "log_id": "/6sV+04gOrNi7YekbpOjxEN0g7eWMLB4ZcY2qA4os04=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEzwbUgiGYvzBnQqaTLql29WmlZ6LZJ2Svv5Z+j0n2ITB3ZO4qILxdtSfyR+K/foDjjDOFeomWZ3DmTKexNWKgBw==",
+          "submission_url": "https://ct-2027h1-sunlight.sheca.com/",
+          "monitoring_url": "https://ct-2027h1-bucket.sheca.com/",
+          "mmd": 60,
+          "state": {
+            "rejected": {
+              "timestamp": "2026-11-17T19:00:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2027-01-01T00:00:00Z",
+            "end_exclusive": "2027-07-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "sheca_hongkou2027h2",
+          "description": "SHECA Hongkou2027h2",
+          "log_id": "4dKdGNWYRqtrkGI4apITCdTpLfH53HY9uCEBs7uuIdc=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEkVFqxc87Jbp+gh24G7/+9D4CfY3jiOgKM6958e732nkSdPXVkf+hecmjU+MzrnFGbgPrg16aucNxVok6ntBaaw==",
+          "submission_url": "https://ct-2027h2-sunlight.sheca.com/",
+          "monitoring_url": "https://ct-2027h2-bucket.sheca.com/",
+          "mmd": 60,
+          "state": {
+            "rejected": {
+              "timestamp": "2026-11-24T16:00:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2027-07-01T00:00:00Z",
+            "end_exclusive": "2028-01-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "sheca_pudong2028h1",
+          "description": "SHECA Pudong2028h1",
+          "log_id": "sDXT6fTaACkCGHHEW6UpidrdUb2Mnota0zrt0LP1xC0=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEa4TAYlRRZLhZTlvKkgG6vy8Ze1WPmenM3RnFF/UojCsWLG50UkGC/mhIVUURy6Kfx1PE/134+oH6sMHbh6AC3Q==",
+          "submission_url": "https://ct-2028h1-sunlight.sheca.com/",
+          "monitoring_url": "https://ct-2028h1-bucket.sheca.com/",
+          "mmd": 60,
+          "state": {
+            "rejected": {
+              "timestamp": "2026-11-24T16:00:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2028-01-01T00:00:00Z",
+            "end_exclusive": "2028-07-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "sheca_pudong2028h2",
+          "description": "SHECA Pudong2028h2",
+          "log_id": "6yfKv1JFhTd94npcCJdaCgAuI9K98ksx0URHxEzTYDM=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEo5psphUD2SnYs40GW7/32j3LbqxWIquEYecGqI7NaJaUndirrHmhBwd+3iQEw75PLsU8WLkzxH2UH6GM4z+3/A==",
+          "submission_url": "https://ct-2028h2-sunlight.sheca.com/",
+          "monitoring_url": "https://ct-2028h2-bucket.sheca.com/",
+          "mmd": 60,
+          "state": {
+            "rejected": {
+              "timestamp": "2026-11-24T16:00:00Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2028-07-01T00:00:00Z",
+            "end_exclusive": "2029-01-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "sheca_xuhui2027h1",
+          "description": "SHECA Xuhui2027h1",
+          "log_id": "+RCtkkjO+gbIYcBDpWtIXH0wPmCX8DpDwu+WRLbI4f0=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEzN5kvInXz9Kc+K94MGGymBuiZXDDJ+mM7WexWHQc4fvHLIRZ2fUdYHP04yW1I9ffRTbri1/hAUsmlOuUWisJWQ==",
+          "submission_url": "https://ct-2027h1-sunlight-v2.sheca.com/",
+          "monitoring_url": "https://ct-2027h1-bucket-v2.sheca.com/",
+          "mmd": 60,
+          "state": {
+            "pending": {
+              "timestamp": "2026-12-04T13:35:15Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2027-01-01T00:00:00Z",
+            "end_exclusive": "2027-07-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "sheca_xuhui2027h2",
+          "description": "SHECA Xuhui2027h2",
+          "log_id": "0M/eLFpfe4p5o4Ktgmjeipcfnz2VCxMKaLGGaMhwOCo=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEAlZ4njBMfR+/god6W9N/IArNB/J5BXPzsir/70EP2c1i6EncsIfBDQKOn+UD7esgyjRNTOQi86b4OgfsVD3NSQ==",
+          "submission_url": "https://ct-2027h2-sunlight-v2.sheca.com/",
+          "monitoring_url": "https://ct-2027h2-bucket-v2.sheca.com/",
+          "mmd": 60,
+          "state": {
+            "pending": {
+              "timestamp": "2026-12-04T13:35:15Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2027-07-01T00:00:00Z",
+            "end_exclusive": "2028-01-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "sheca_jingan2028h1",
+          "description": "SHECA Jingan2028h1",
+          "log_id": "i3TSu/f9SyQlbD4+zUdZTiUi76iW8s97Ekq3d5ImhzM=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEFpu/2lLldSPR12mjlnwXiAycagc6u8H53lMuLj7mnCFFnw8E+SLaVBiZ2lLQPeq4ECoRJQEHezYi+9DINjb6rw==",
+          "submission_url": "https://ct-2028h1-sunlight-v2.sheca.com/",
+          "monitoring_url": "https://ct-2028h1-bucket-v2.sheca.com/",
+          "mmd": 60,
+          "state": {
+            "pending": {
+              "timestamp": "2026-12-04T13:35:15Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2028-01-01T00:00:00Z",
+            "end_exclusive": "2028-07-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "sheca_jingan2028h2",
+          "description": "SHECA Jingan2028h2",
+          "log_id": "ciE4T7qC8VrsJqxN49ajavzCJDltgdsSwhR7fx3ICME=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEYfwR1z68zB47SH0AKPS7+hFFLfnvF1XMK5bh1H65Im/BXjOe5fMs2ZICbHTF8HKeVg4/brOZM7JFeSKsTtyORA==",
+          "submission_url": "https://ct-2028h2-sunlight-v2.sheca.com/",
+          "monitoring_url": "https://ct-2028h2-bucket-v2.sheca.com/",
+          "mmd": 60,
+          "state": {
+            "pending": {
+              "timestamp": "2026-12-04T13:35:15Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2028-07-01T00:00:00Z",
+            "end_exclusive": "2029-01-01T00:00:00Z"
+          }
+        }
+      ]
+    },
+    {
+      "name": "SSL.com",
+      "email": [
+        "ctlogs@ssl.com"
+      ],
+      "logs": [],
+      "tiled_logs": [
+        {
+          "name": "sslcom_apollo2027h1",
+          "description": "SSL.com Apollo2027h1",
+          "log_id": "bVLqboyjva5WKR2XpjBVWj1RTSOX0b7TBDE1kdclJz8=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEheHl9fk96mWRtpdnHJl9AuBX9JoCCCbCeNaieRvr2gedrBm6GkwFwR/l1xowqmh92Uh/J13p4whgNiNYI2ni9w==",
+          "submission_url": "https://log.apollo.ct.ssl.com/2027h1/",
+          "monitoring_url": "https://mon.apollo.ct.ssl.com/2027h1/",
+          "mmd": 60,
+          "state": {
+            "pending": {
+              "timestamp": "2026-12-01T13:42:17Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2027-01-01T00:00:00Z",
+            "end_exclusive": "2027-07-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "sslcom_apollo2027h2",
+          "description": "SSL.com Apollo2027h2",
+          "log_id": "Ub+Wl0hsGOo8dux9utzJxIvbrWyaN89zxMWtUWb/2gU=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEWksEJFuR9SQAulvRyoGynpq7Vidve53F0H33JnAyX5pro0oND6wAW9Nkn2kSY+deJmR/gm1Gg2n0OAVSs5vfsg==",
+          "submission_url": "https://log.apollo.ct.ssl.com/2027h2/",
+          "monitoring_url": "https://mon.apollo.ct.ssl.com/2027h2/",
+          "mmd": 60,
+          "state": {
+            "pending": {
+              "timestamp": "2026-12-01T13:42:17Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2027-07-01T00:00:00Z",
+            "end_exclusive": "2028-01-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "sslcom_apollo2028h1",
+          "description": "SSL.com Apollo2028h1",
+          "log_id": "RbLWUBLpjLFRPD6Qlm16X5G3wqnso3OO6GIER4BHjaU=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEOG/kpuR9Vqy5AsdFem8e31vn9xpgQZ8VsMlIjF7BnLIM+yR1dn1Z59MurXTQo/hKuoLcJ5rlmEGNqNyFPES7MQ==",
+          "submission_url": "https://log.apollo.ct.ssl.com/2028h1/",
+          "monitoring_url": "https://mon.apollo.ct.ssl.com/2028h1/",
+          "mmd": 60,
+          "state": {
+            "pending": {
+              "timestamp": "2026-12-01T13:42:17Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2028-01-01T00:00:00Z",
+            "end_exclusive": "2028-07-01T00:00:00Z"
+          }
+        },
+        {
+          "name": "sslcom_apollo2028h2",
+          "description": "SSL.com Apollo2028h2",
+          "log_id": "7UHICbnwnTEQRj4kGrXcpoOKtC8zO3b6BixxT5muFqo=",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEXxK5dQrpRvs67Ht4U/WPXDeEwUw6KlmjF7JxvIkbsFUjGghsGrrlVq3SD2F3SVxJFZAHNoVU7g2zz61ygzaPtg==",
+          "submission_url": "https://log.apollo.ct.ssl.com/2028h2/",
+          "monitoring_url": "https://mon.apollo.ct.ssl.com/2028h2/",
+          "mmd": 60,
+          "state": {
+            "pending": {
+              "timestamp": "2026-12-01T13:42:17Z"
+            }
+          },
+          "temporal_interval": {
+            "start_inclusive": "2028-07-01T00:00:00Z",
+            "end_exclusive": "2029-01-01T00:00:00Z"
+          }
+        }
+      ]
+    }
+  ]
+}

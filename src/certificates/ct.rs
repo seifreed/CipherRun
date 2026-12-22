@@ -16,6 +16,33 @@ const OCSP_SCT_OID_DER: &[u8] = &[0x2b, 0x06, 0x01, 0x04, 0x01, 0xd6, 0x79, 0x02
 /// Version byte plus log ID: the shortest SCT that names its log.
 const SCT_V1_LOG_ID_END: usize = 33;
 
+/// The CT log that issued an SCT, named from the bundled log list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SctLog {
+    /// Base64 log ID (SHA-256 of the log's public key)
+    pub log_id: String,
+    /// Log operator, e.g. "Google"; `None` for a log the bundled list lacks
+    pub operator: Option<String>,
+    /// Log description, e.g. "Google Argon2026h1"; `None` for an unknown log
+    pub description: Option<String>,
+}
+
+impl SctLog {
+    fn from_log_id(log_id: String) -> Self {
+        let known = crate::certificates::ct_log_list::lookup(&log_id);
+        Self {
+            operator: known.map(|log| log.operator.clone()),
+            description: known.map(|log| log.description.clone()),
+            log_id,
+        }
+    }
+
+    /// The log's description, or its base64 ID when the list lacks it.
+    pub fn name(&self) -> &str {
+        self.description.as_deref().unwrap_or(&self.log_id)
+    }
+}
+
 /// SCTs one delivery channel carried.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SctSource {
@@ -24,6 +51,10 @@ pub struct SctSource {
     /// Base64 log IDs (SHA-256 of each log's public key) of the v1 SCTs, in
     /// delivery order
     pub log_ids: Vec<String>,
+    /// The logs of `log_ids`, in the same order, with operator and
+    /// description from the bundled CT log list
+    #[serde(default)]
+    pub logs: Vec<SctLog>,
 }
 
 impl SctSource {
@@ -38,9 +69,9 @@ impl SctSource {
         for sct in sct_list_entries(sct_list)? {
             source.count += 1;
             if let (Some(0), Some(log_id)) = (sct.first(), sct.get(1..SCT_V1_LOG_ID_END)) {
-                source
-                    .log_ids
-                    .push(base64::engine::general_purpose::STANDARD.encode(log_id));
+                let log_id = base64::engine::general_purpose::STANDARD.encode(log_id);
+                source.logs.push(SctLog::from_log_id(log_id.clone()));
+                source.log_ids.push(log_id);
             }
         }
         Ok(source)
@@ -91,6 +122,23 @@ impl SctDeliveryReport {
             (true, true) => "No".to_string(),
             (true, false) => "No (TLS extension and OCSP not checked)".to_string(),
         }
+    }
+
+    /// The distinct logs of every channel's SCTs, named from the bundled
+    /// log list (base64 ID for unknown logs); `None` when there are none.
+    pub fn logs_line(&self) -> Option<String> {
+        let mut names: Vec<&str> = Vec::new();
+        for (_, source) in self.channels() {
+            for log in source
+                .map(|source| source.logs.as_slice())
+                .unwrap_or_default()
+            {
+                if !names.contains(&log.name()) {
+                    names.push(log.name());
+                }
+            }
+        }
+        (!names.is_empty()).then(|| names.join(", "))
     }
 
     /// Per-channel SCT counts, e.g. "certificate 2, TLS extension 0, OCSP not checked".
@@ -316,6 +364,7 @@ pub(crate) fn ocsp_response_scts(response: &[u8]) -> Result<SctSource> {
             let scts = SctSource::from_extension_value(value)?;
             source.count += scts.count;
             source.log_ids.extend(scts.log_ids);
+            source.logs.extend(scts.logs);
         }
     }
     Ok(source)
@@ -565,6 +614,39 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn sct_logs_are_named_from_the_bundled_list_and_listed_once() {
+        let argon = "DleUvPOuqT4zGyyZB7P3kN+bwj1xMiXdIaklrGHFTiE=";
+        let mut known = vec![0x00];
+        known.extend(
+            base64::engine::general_purpose::STANDARD
+                .decode(argon)
+                .unwrap(),
+        );
+        let source = SctSource::from_list(&sct_list(&[known.clone(), sct(0x11), known]))
+            .expect("list should parse");
+        assert_eq!(
+            source.logs[0],
+            SctLog {
+                log_id: argon.to_string(),
+                operator: Some("Google".to_string()),
+                description: Some("Google Argon2026h1".to_string()),
+            }
+        );
+        assert_eq!(source.logs[1].operator, None);
+        assert_eq!(source.logs[1].name(), log_id(0x11));
+        assert_eq!(source.logs.len(), source.log_ids.len());
+
+        let mut report = SctDeliveryReport::default();
+        assert_eq!(report.logs_line(), None);
+        report.ocsp_response = Some(SctSource::from_list(&sct_list(&[sct(0x22)])).unwrap());
+        report.embedded = source;
+        assert_eq!(
+            report.logs_line().as_deref(),
+            Some(format!("Google Argon2026h1, {}, {}", log_id(0x11), log_id(0x22)).as_str())
+        );
+    }
+
+    #[test]
     fn ocsp_response_scts_read_single_and_response_extensions() {
         let nonce = extension(
             &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x30, 0x01, 0x02],
@@ -578,6 +660,7 @@ pub(crate) mod tests {
         let source = ocsp_response_scts(&response).expect("response should parse");
         assert_eq!(source.count, 3);
         assert_eq!(source.log_ids, vec![log_id(1), log_id(2), log_id(3)]);
+        assert_eq!(source.logs.len(), 3);
 
         let plain = ocsp_response_scts(&ocsp_response(&[], &[])).expect("no extensions");
         assert_eq!(plain, SctSource::default());
@@ -635,11 +718,11 @@ pub(crate) mod tests {
         assert_eq!(report.summary(), "Yes (certificate)");
         report.tls_extension = Some(SctSource {
             count: 1,
-            log_ids: Vec::new(),
+            ..Default::default()
         });
         report.ocsp_response = Some(SctSource {
             count: 3,
-            log_ids: Vec::new(),
+            ..Default::default()
         });
         assert!(report.has_scts());
         assert_eq!(report.summary(), "Yes (certificate, TLS extension, OCSP)");

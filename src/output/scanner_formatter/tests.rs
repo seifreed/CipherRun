@@ -836,6 +836,20 @@ fn test_display_sections_smoke() {
         revocation: Some(revocation),
     };
     formatter.display_certificate_results(&cert_result);
+    // Later displays also print the "SCT Logs" line (Google Argon2026h1).
+    let argon = base64::Engine::decode(
+        &base64::engine::general_purpose::STANDARD,
+        "DleUvPOuqT4zGyyZB7P3kN+bwj1xMiXdIaklrGHFTiE=",
+    )
+    .expect("log ID decodes");
+    let mut sct_list = vec![0x00, 35, 0x00, 33, 0x00];
+    sct_list.extend_from_slice(&argon);
+    let embedded = crate::certificates::ct::SctSource::from_list(&sct_list).expect("SCT list");
+    assert_eq!(embedded.logs[0].name(), "Google Argon2026h1");
+    cert_result.sct_delivery = Some(crate::certificates::ct::SctDeliveryReport {
+        embedded,
+        ..Default::default()
+    });
 
     for status in [
         RevocationStatus::Good,

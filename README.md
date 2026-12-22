@@ -792,9 +792,12 @@ Certificate Transparency check: SCTs are counted from all three RFC 6962 §3.3
 channels (embedded in the certificate, the TLS extension, the stapled OCSP
 response), and the leaf's "Cert Transparency" reads `Yes (certificate, TLS
 extension, OCSP)` for whichever channels delivered one, as SSL Labs counts any
-channel. Per-channel counts and base64 log IDs are in
-`certificate_chain.sct_delivery` (JSON and XML); the terminal prints an
-"SCT Sources" line. Log names are not resolved (no log list is bundled).
+channel. Per-channel counts, base64 log IDs and the logs' operator and
+description are in `certificate_chain.sct_delivery` (JSON and XML); the
+terminal prints "SCT Sources" and "SCT Logs" lines. Log names come from a
+bundled snapshot of Google's v3 all-logs list (`data/ct_log_list.json`,
+refreshed by `scripts/update-ct-log-list.sh`); a log missing from it keeps its
+base64 ID and `null` operator/description.
 Servers that only offer TLS 1.3 fail that probe. Their SCT channels are then
 read from one OpenSSL handshake offering both extensions
 (`certificate.sct.probe`): in TLS 1.3 the SCT list and the stapled response

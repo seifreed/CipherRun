@@ -967,6 +967,19 @@ impl CipherRunSchema {
                     "type": "array",
                     "description": "Base64 log IDs (SHA-256 of the log public key) of the v1 SCTs",
                     "items": { "type": "string" }
+                },
+                "logs": {
+                    "type": "array",
+                    "description": "The logs of log_ids, in the same order, named from the bundled CT log list (Google's v3 all-logs list); operator and description are null for a log the list lacks",
+                    "items": {
+                        "type": "object",
+                        "required": ["log_id", "operator", "description"],
+                        "properties": {
+                            "log_id": { "type": "string" },
+                            "operator": { "type": ["string", "null"], "description": "Log operator, e.g. Google" },
+                            "description": { "type": ["string", "null"], "description": "Log description, e.g. Google Argon2026h1" }
+                        }
+                    }
                 }
             }
         })
@@ -1396,13 +1409,28 @@ mod tests {
 
     #[test]
     fn test_sct_delivery_schema_matches_serialized_report() {
-        use crate::certificates::ct::{SctDeliveryReport, SctSource};
+        use crate::certificates::ct::{SctDeliveryReport, SctLog, SctSource};
         let schema = CipherRunSchema::get_schema();
         let sct_delivery = &schema["properties"]["certificate_chain"]["properties"]["sct_delivery"];
+        let log = SctLog {
+            log_id: "bG9n".to_string(),
+            operator: Some("Op".to_string()),
+            description: None,
+        };
         let source = SctSource {
             count: 1,
             log_ids: vec!["bG9n".to_string()],
+            logs: vec![log.clone()],
         };
+        let log_schema = &sct_delivery["properties"]["embedded"]["properties"]["logs"]["items"];
+        for key in serde_json::to_value(&log)
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .keys()
+        {
+            assert!(log_schema["properties"].get(key).is_some(), "logs.{key}");
+        }
         let report = SctDeliveryReport {
             embedded: source.clone(),
             tls_extension: Some(source.clone()),
