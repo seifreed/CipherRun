@@ -1,7 +1,7 @@
 use crate::api::field_validation::{FieldValidationQuery, ValidatedJson};
 use crate::api::{
     config::{ApiCredential, Permission},
-    models::error::ApiError,
+    models::error::{ApiError, ApiErrorResponse},
     state::AppState,
 };
 use axum::{
@@ -77,6 +77,22 @@ fn map_store_error(error: crate::TlsError) -> ApiError {
         crate::TlsError::InvalidInput { message } => ApiError::BadRequest(message),
         crate::TlsError::ConfigError { message } => ApiError::Conflict(message),
         other => ApiError::internal_with_diagnostic("credential_store", other.observability_code()),
+    }
+}
+
+/// Credentials are never deleted (revocation only deactivates them), so an
+/// identifier absent here cannot appear before the store call that follows.
+async fn ensure_credential_exists(state: &AppState, key_id: &str) -> Result<(), ApiError> {
+    if state
+        .credential_store
+        .list()
+        .await
+        .iter()
+        .any(|credential| credential.key_id == key_id)
+    {
+        Ok(())
+    } else {
+        Err(ApiError::NotFound(format!("Credential {key_id} not found")))
     }
 }
 
@@ -175,7 +191,11 @@ pub async fn create_credential(
     tag = "credentials",
     params(("key_id" = String, Path, description = "Credential identifier"), FieldValidationQuery),
     request_body = RotateCredentialRequest,
-    responses((status = 200, description = "Credential rotated", body = CredentialSecretResponse)),
+    responses(
+        (status = 200, description = "Credential rotated", body = CredentialSecretResponse),
+        (status = 400, description = "Invalid expiry", body = ApiErrorResponse),
+        (status = 404, description = "Credential not found", body = ApiErrorResponse)
+    ),
     security(("api_key" = []))
 )]
 pub async fn rotate_credential(
@@ -184,6 +204,7 @@ pub async fn rotate_credential(
     Path(key_id): Path<String>,
     ValidatedJson(request): ValidatedJson<RotateCredentialRequest>,
 ) -> Result<Json<CredentialSecretResponse>, ApiError> {
+    ensure_credential_exists(&state, &key_id).await?;
     let Some(expires_at) = request.expires_at else {
         let secret = crate::api::config::generate_secure_api_key();
         let credential = state
@@ -221,7 +242,11 @@ pub async fn rotate_credential(
     path = "/api/v1/credentials/{key_id}/revoke",
     tag = "credentials",
     params(("key_id" = String, Path, description = "Credential identifier")),
-    responses((status = 200, description = "Credential revoked", body = CredentialView)),
+    responses(
+        (status = 200, description = "Credential revoked", body = CredentialView),
+        (status = 404, description = "Credential not found", body = ApiErrorResponse),
+        (status = 409, description = "Last active administrator credential", body = ApiErrorResponse)
+    ),
     security(("api_key" = []))
 )]
 pub async fn revoke_credential(
@@ -229,6 +254,7 @@ pub async fn revoke_credential(
     Extension(auth): Extension<crate::api::middleware::AuthExtension>,
     Path(key_id): Path<String>,
 ) -> Result<Json<CredentialView>, ApiError> {
+    ensure_credential_exists(&state, &key_id).await?;
     let credential = state
         .credential_store
         .revoke(&key_id)
@@ -331,8 +357,17 @@ mod tests {
         assert!(!error.to_string().contains("secret filesystem detail"));
     }
 
+    #[test]
+    fn invalid_store_input_maps_to_bad_request() {
+        let error = map_store_error(crate::TlsError::InvalidInput {
+            message: "expires_at must be after the rotation time".to_string(),
+        });
+
+        assert!(matches!(error, ApiError::BadRequest(_)));
+    }
+
     #[tokio::test]
-    async fn rotating_missing_credential_maps_store_errors_for_both_expiry_paths() {
+    async fn rotating_missing_credential_is_not_found_for_both_expiry_paths() {
         let state = build_test_state();
         let auth = || {
             Extension(AuthExtension {
@@ -353,7 +388,7 @@ mod tests {
             .await
             .expect_err("rotating a missing credential should fail");
 
-            assert!(matches!(error, ApiError::BadRequest(_)));
+            assert!(matches!(error, ApiError::NotFound(_)));
         }
     }
 
@@ -492,7 +527,7 @@ mod tests {
 
         assert!(matches!(
             revoke_credential(State(state), auth, Path("missing-key".to_string())).await,
-            Err(ApiError::BadRequest(_))
+            Err(ApiError::NotFound(_))
         ));
     }
 }

@@ -363,7 +363,8 @@ Administrators can rotate or revoke credentials without restarting the API:
 `POST /api/v1/credentials/{key_id}/revoke`. Create and rotate responses contain
 the new plaintext secret once; list and revoke responses contain metadata only.
 Changes are synchronously persisted to the owner-only API TOML file, and the
-last active administrator credential cannot be revoked.
+last active administrator credential cannot be revoked (409). Rotating or
+revoking an unknown `key_id` returns 404.
 
 `ReadOnly` credentials can only read existing scans. Anything that starts a
 scan needs at least `User`: `POST /api/v1/scan` and

@@ -370,5 +370,5 @@ async fn test_credential_routes_validate_input_and_expiration() {
         None,
     )
     .await;
-    assert_eq!(unknown_revoke_status, StatusCode::BAD_REQUEST);
+    assert_eq!(unknown_revoke_status, StatusCode::NOT_FOUND);
 }
