@@ -285,7 +285,8 @@ API policy IDs are per tenant (two tenants can both own `pci`); admins add
   cloudflare.com, github.com) or `inconclusive` (`error_code`). The TLS 1.3 row
   no longer changes with `--ech`. Accepted live: crypto.cloudflare.com, defo.ie.
   The HTTPS record is looked up for `--sni-name` when given, so
-  `<IP> --sni-name crypto.cloudflare.com --ech` works.
+  `<IP> --sni-name crypto.cloudflare.com --ech` works, and through
+  `--resolvers` when given.
 
 - **Delegated credentials (RFC 9345).** Every certificate-phase scan does one
   extra TLS 1.3 handshake offering them; `delegated_credential.status` is

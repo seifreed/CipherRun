@@ -11,7 +11,7 @@ use tokio::time::timeout;
 
 type EchLookupFuture<'a> = Pin<Box<dyn Future<Output = Result<Option<Vec<u8>>>> + Send + 'a>>;
 type EchAttemptFuture<'a> = Pin<Box<dyn Future<Output = EchAttempt> + Send + 'a>>;
-type EchLookup = for<'a> fn(&'a str) -> EchLookupFuture<'a>;
+type EchLookup = for<'a> fn(&'a str, &'a [String]) -> EchLookupFuture<'a>;
 type EchHandshake = for<'a> fn(&'a ProtocolTester, SocketAddr, &'a [u8]) -> EchAttemptFuture<'a>;
 
 impl ProtocolTester {
@@ -35,7 +35,7 @@ impl ProtocolTester {
         // The HTTPS record belongs to the name the client connects to, like a
         // browser's lookup of the origin: `--sni-name` when given (an IP
         // target names its virtual host only that way), else the target host.
-        let config_list = match lookup(self.tls_server_name()).await {
+        let config_list = match lookup(self.tls_server_name(), &self.dns_resolvers).await {
             Ok(Some(list)) => list,
             Ok(None) => return EchReport::new(EchStatus::NotPublished, Vec::new()),
             Err(error) => {
@@ -104,9 +104,10 @@ impl ProtocolTester {
     }
 }
 
-/// Production lookup: the `ech` parameter of the target's HTTPS record.
-fn published_config_lookup(hostname: &str) -> EchLookupFuture<'_> {
-    Box::pin(ech::published_config_list(hostname))
+/// Production lookup: the `ech` parameter of the target's HTTPS record,
+/// asked of the `--resolvers` servers when given.
+fn published_config_lookup<'a>(hostname: &'a str, resolvers: &'a [String]) -> EchLookupFuture<'a> {
+    Box::pin(ech::published_config_list(hostname, resolvers))
 }
 
 /// Production handshake: a real TLS connection offering ECH.
@@ -139,7 +140,7 @@ mod tests {
         .with_read_timeout(std::time::Duration::from_secs(2))
     }
 
-    fn published(_: &str) -> EchLookupFuture<'_> {
+    fn published<'a>(_: &'a str, _: &'a [String]) -> EchLookupFuture<'a> {
         Box::pin(async { Ok(Some(config_list(1, "public.example"))) })
     }
 
@@ -151,13 +152,13 @@ mod tests {
     async fn lookup_outcomes_decide_without_a_handshake() {
         let tester = tester(443);
         let report = tester
-            .probe_ech_with(|_| Box::pin(async { Ok(None) }), never_called)
+            .probe_ech_with(|_, _| Box::pin(async { Ok(None) }), never_called)
             .await;
         assert_eq!(report, EchReport::new(EchStatus::NotPublished, Vec::new()));
 
         let report = tester
             .probe_ech_with(
-                |_| Box::pin(async { Err(crate::TlsError::Other("dns".to_string())) }),
+                |_, _| Box::pin(async { Err(crate::TlsError::Other("dns".to_string())) }),
                 never_called,
             )
             .await;
@@ -165,7 +166,10 @@ mod tests {
         assert_eq!(report.error_code.as_deref(), Some("dns_lookup_failed"));
 
         let report = tester
-            .probe_ech_with(|_| Box::pin(async { Ok(Some(vec![0, 1])) }), never_called)
+            .probe_ech_with(
+                |_, _| Box::pin(async { Ok(Some(vec![0, 1])) }),
+                never_called,
+            )
             .await;
         assert_eq!(report.error_code.as_deref(), Some("invalid_ech_config"));
 
@@ -178,12 +182,15 @@ mod tests {
 
     #[tokio::test]
     async fn the_https_record_is_looked_up_for_the_sni_name() {
-        let tester = tester(443).with_sni(Some("sni.example".to_string()));
+        let tester = tester(443)
+            .with_sni(Some("sni.example".to_string()))
+            .with_dns_resolvers(vec!["192.0.2.53".to_string()]);
         let report = tester
             .probe_ech_with(
-                |name| {
+                |name, resolvers| {
                     Box::pin(async move {
                         assert_eq!(name, "sni.example");
+                        assert_eq!(resolvers, ["192.0.2.53"]);
                         Ok(None)
                     })
                 },

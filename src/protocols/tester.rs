@@ -34,6 +34,9 @@ pub struct ProtocolTester {
     pub(super) sni_hostname: Option<String>,
     pub(super) protocol_filter: Option<Vec<Protocol>>,
     pub(super) retry_config: Option<crate::utils::retry::RetryConfig>,
+    /// `--resolvers` servers for the DNS lookups the tester makes itself
+    /// (the `--ech` HTTPS record); empty means the system resolver.
+    pub(crate) dns_resolvers: Vec<String>,
 }
 
 impl ProtocolTester {
@@ -50,6 +53,7 @@ impl ProtocolTester {
             sni_hostname: None,
             protocol_filter: None,
             retry_config: None,
+            dns_resolvers: Vec::new(),
         }
     }
 
@@ -66,6 +70,7 @@ impl ProtocolTester {
             sni_hostname: None,
             protocol_filter: None,
             retry_config: None,
+            dns_resolvers: Vec::new(),
         }
     }
 
@@ -91,6 +96,11 @@ impl ProtocolTester {
 
     pub fn with_sni(mut self, sni: Option<String>) -> Self {
         self.sni_hostname = sni;
+        self
+    }
+
+    pub fn with_dns_resolvers(mut self, resolvers: Vec<String>) -> Self {
+        self.dns_resolvers = resolvers;
         self
     }
 

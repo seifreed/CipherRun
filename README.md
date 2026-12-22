@@ -1509,7 +1509,7 @@ HTML); the TLS 1.3 protocol row keeps describing TLS 1.3 alone.
 
 The report lists each published config (config ID, HPKE KEM, KDF/AEAD pairs,
 public name) and any `retry_configs` the server sent. The HTTPS record comes
-from the system resolver. A multi-IP scan reports the weakest address. The
+from the `--resolvers` servers when given, else from the system resolver. A multi-IP scan reports the weakest address. The
 scanner does not authenticate the outer handshake's certificate against the
 public name before retrying, unlike a browser.
 

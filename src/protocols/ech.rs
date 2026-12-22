@@ -146,9 +146,18 @@ pub(crate) fn negotiated_ech_status(
 }
 
 /// The `ECHConfigList` the target's HTTPS record publishes; `None` when it
-/// has no HTTPS record or the record has no `ech` parameter.
-pub async fn published_config_list(hostname: &str) -> Result<Option<Vec<u8>>> {
-    let resolver = crate::utils::network::build_system_resolver()?;
+/// has no HTTPS record or the record has no `ech` parameter. The record is
+/// asked of `resolvers` (`--resolvers`) when given, like every other lookup
+/// of the scan, else of the system resolver.
+pub async fn published_config_list(
+    hostname: &str,
+    resolvers: &[String],
+) -> Result<Option<Vec<u8>>> {
+    let resolver = if resolvers.is_empty() {
+        crate::utils::network::build_system_resolver()?
+    } else {
+        crate::utils::custom_resolvers::CustomResolver::new(resolvers.to_vec())?.build_resolver()?
+    };
     published_config_list_with_resolver(hostname, &resolver).await
 }
 
@@ -233,10 +242,10 @@ mod tests {
     }
 
     /// Loopback DNS server answering one query with `answer` (or `rcode`).
-    async fn resolver_answering(
+    async fn dns_server_answering(
         answer: Option<Record>,
         rcode: ResponseCode,
-    ) -> (TokioResolver, tokio::task::JoinHandle<()>) {
+    ) -> (u16, tokio::task::JoinHandle<()>) {
         let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
             .await
             .expect("loopback DNS socket should bind");
@@ -256,6 +265,15 @@ mod tests {
                 .await
                 .unwrap();
         });
+        (port, server)
+    }
+
+    /// A resolver asking only a [`dns_server_answering`] server.
+    async fn resolver_answering(
+        answer: Option<Record>,
+        rcode: ResponseCode,
+    ) -> (TokioResolver, tokio::task::JoinHandle<()>) {
+        let (port, server) = dns_server_answering(answer, rcode).await;
         let mut udp = ConnectionConfig::udp();
         udp.port = port;
         let config = ResolverConfig::from_parts(
@@ -298,6 +316,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_record_is_asked_of_the_given_resolvers() {
+        let list = config::config_list(1, "public.example");
+        let answer = Record::from_rdata(
+            Name::from_ascii("ech.example").unwrap(),
+            60,
+            RData::HTTPS(HTTPS(SVCB::new(
+                1,
+                Name::root(),
+                vec![ech_param(list.clone())],
+            ))),
+        );
+        let (port, server) = dns_server_answering(Some(answer), ResponseCode::NoError).await;
+        let published = published_config_list("ech.example", &[format!("127.0.0.1:{port}")])
+            .await
+            .expect("the --resolvers server should answer");
+        server.await.expect("loopback DNS server should respond");
+        assert_eq!(published, Some(list));
+
+        let error = published_config_list("ech.example", &["not-an-ip".to_string()])
+            .await
+            .expect_err("an invalid --resolvers entry is an error");
+        assert!(error.to_string().contains("not-an-ip"));
+    }
+
+    #[tokio::test]
     async fn a_name_without_https_records_is_not_published() {
         let (resolver, server) = resolver_answering(None, ResponseCode::NXDomain).await;
         let published = published_config_list_with_resolver("none.example", &resolver)
@@ -321,7 +364,7 @@ mod tests {
     async fn invalid_hostname_is_reported_as_a_lookup_error() {
         let result = tokio::time::timeout(
             std::time::Duration::from_secs(2),
-            published_config_list("\0"),
+            published_config_list("\0", &[]),
         )
         .await
         .expect("invalid DNS name should fail without waiting on the network");

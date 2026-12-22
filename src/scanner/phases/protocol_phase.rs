@@ -95,6 +95,9 @@ impl ProtocolPhase {
             tester = tester.with_sni(Some(sni.clone()));
         }
 
+        // The --ech HTTPS record lookup asks the same resolvers as the target.
+        tester = tester.with_dns_resolvers(context.args.network.resolvers.clone());
+
         // Set protocol filter when specific protocols were requested.
         tester.with_protocol_filter(context.args.protocols_to_test())
     }
@@ -204,6 +207,7 @@ mod tests {
         args.scan.proto.tls12 = true;
         args.connection.max_retries = 2;
         args.connection.no_retry = false;
+        args.network.resolvers = vec!["192.0.2.53".to_string()];
 
         let mut context = test_scan_context(args);
         context.mtls_config = Some(crate::utils::mtls::MtlsConfig {
@@ -213,7 +217,9 @@ mod tests {
             ),
         });
         let phase = ProtocolPhase::new();
-        let _tester = phase.configure_tester(&context);
+        let tester = phase.configure_tester(&context);
+        // --ech looks its HTTPS record up through --resolvers.
+        assert_eq!(tester.dns_resolvers, ["192.0.2.53"]);
     }
 
     #[tokio::test]
