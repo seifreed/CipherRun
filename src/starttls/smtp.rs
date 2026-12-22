@@ -189,6 +189,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_smtp_rate_limited_starttls_reports_sanitized_server_reply() {
+        // Postfix smtpd_client_new_tls_session_rate_limit refuses STARTTLS
+        // with 454. The reply is quoted in warnings: no CRLF, no raw escapes.
+        let err = negotiate_with_smtp_server(
+            b"220 mx ESMTP Postfix\r\n",
+            b"250-mx\r\n250 STARTTLS\r\n",
+            Some(b"454 4.7.0 Error: too many new TLS sessions \x1b[31mx\r\n"),
+        )
+        .await
+        .expect_err("454 must fail the negotiation");
+        let message = err.to_string();
+        assert!(
+            message.contains("Expected 220, got 454: 454 4.7.0 Error: too many new TLS sessions")
+        );
+        assert!(message.contains("\\u{1b}[31mx"), "{message:?}");
+        assert!(!message.contains('\x1b') && !message.contains('\r') && !message.contains('\n'));
+    }
+
+    #[tokio::test]
     async fn test_smtp_does_not_treat_nostarttls_as_starttls_capability() {
         let err = negotiate_with_smtp_server(
             b"220 ready\r\n",

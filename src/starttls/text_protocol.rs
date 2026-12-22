@@ -393,6 +393,22 @@ fn line_starts_with_delimited_prefix(line: &str, prefix: &str) -> bool {
             .is_none_or(u8::is_ascii_whitespace)
 }
 
+/// A server reply quoted in an error ends up in warnings and terminal
+/// output: drop the line ending and escape control characters so a reply
+/// cannot inject terminal escape sequences or break the line.
+fn reply_for_display(line: &str) -> String {
+    line.trim_end_matches(['\r', '\n'])
+        .chars()
+        .flat_map(|c| {
+            if c.is_control() {
+                c.escape_default().collect::<Vec<_>>()
+            } else {
+                vec![c]
+            }
+        })
+        .collect()
+}
+
 async fn validate_success(
     config: &TextProtocolConfig,
     reader: &mut BufReader<&mut TcpStream>,
@@ -403,7 +419,7 @@ async fn validate_success(
             if !line_starts_with_delimited_prefix(&line, prefix) {
                 return Err(TlsError::StarttlsError {
                     protocol: config.protocol_name.to_string(),
-                    details: format!("STARTTLS failed: {}", line),
+                    details: format!("STARTTLS failed: {}", reply_for_display(&line)),
                 });
             }
         }
@@ -412,7 +428,12 @@ async fn validate_success(
             if code != *expected {
                 return Err(TlsError::StarttlsError {
                     protocol: config.protocol_name.to_string(),
-                    details: format!("Expected {}, got {}: {}", expected, code, response),
+                    details: format!(
+                        "Expected {}, got {}: {}",
+                        expected,
+                        code,
+                        reply_for_display(&response)
+                    ),
                 });
             }
         }
