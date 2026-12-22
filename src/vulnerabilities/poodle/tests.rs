@@ -128,10 +128,7 @@ fn test_poodle_variant_names() {
     assert_eq!(PoodleVariant::ZombiePoodle.name(), "Zombie POODLE");
     assert_eq!(PoodleVariant::GoldenDoodle.name(), "GOLDENDOODLE");
     assert_eq!(PoodleVariant::SleepingPoodle.name(), "Sleeping POODLE");
-    assert_eq!(
-        PoodleVariant::OpenSsl0Length.name(),
-        "OpenSSL 0-Length Fragment"
-    );
+    assert_eq!(PoodleVariant::OpenSsl0Length.name(), "OpenSSL 0-Length");
 }
 
 #[test]
@@ -141,7 +138,7 @@ fn test_poodle_variant_cves() {
     assert_eq!(PoodleVariant::ZombiePoodle.cve(), "CVE-2019-5592");
     assert_eq!(PoodleVariant::GoldenDoodle.cve(), "CVE-2019-5592");
     assert_eq!(PoodleVariant::SleepingPoodle.cve(), "CVE-2019-5592");
-    assert_eq!(PoodleVariant::OpenSsl0Length.cve(), "CVE-2011-4576");
+    assert_eq!(PoodleVariant::OpenSsl0Length.cve(), "CVE-2019-1559");
 }
 
 #[test]
@@ -346,23 +343,26 @@ fn sleeping_poodle_analysis_covers_collection_and_statistical_outcomes() {
     );
 }
 
-#[tokio::test]
-async fn test_openssl_zero_length_early_outcomes_do_not_probe_the_network() {
+/// Regression: the 0-Length check was gated on SSL 3.0 (the scope of
+/// CVE-2011-4576), so a TLS-only CBC server was reported not vulnerable to
+/// CVE-2019-1559, which affects TLS 1.0-1.2 CBC suites.
+#[tokio::test(start_paused = true)]
+async fn test_openssl_zero_length_is_gated_on_tls_cbc_not_ssl3() {
     let target = example_com_loopback_target(443);
-    let tester = PoodleTester::new(&target);
 
-    let unsupported = tester
-        .test_openssl_0length(&target, Some(false))
+    let tls_only_cbc = scripted_tester(&target, Some(false), Some(true), Some(true))
+        .test_openssl_0length(&target)
         .await
         .unwrap();
-    assert_eq!(unsupported.variant, PoodleVariant::OpenSsl0Length);
-    assert!(!unsupported.inconclusive);
-    assert!(!unsupported.vulnerable);
+    assert_eq!(tls_only_cbc.variant, PoodleVariant::OpenSsl0Length);
+    assert!(tls_only_cbc.inconclusive && !tls_only_cbc.vulnerable);
+    assert!(tls_only_cbc.details.contains("CVE-2019-1559"));
 
-    let unknown = tester.test_openssl_0length(&target, None).await.unwrap();
-    assert_eq!(unknown.variant, PoodleVariant::OpenSsl0Length);
-    assert!(unknown.inconclusive);
-    assert!(!unknown.vulnerable);
+    let no_cbc = scripted_tester(&target, Some(true), Some(false), Some(false))
+        .test_openssl_0length(&target)
+        .await
+        .unwrap();
+    assert!(!no_cbc.inconclusive && !no_cbc.vulnerable);
 }
 
 #[tokio::test(start_paused = true)]
@@ -415,7 +415,7 @@ async fn test_basic_tls_poodle_path_and_zero_length_anomalies() {
             fail_probes: false,
         }));
     let zero_length = anomaly_tester
-        .test_openssl_0length(&target, Some(true))
+        .test_openssl_0length(&target)
         .await
         .expect("abnormal zero-length responses should be classified");
     assert!(zero_length.inconclusive);
@@ -447,7 +447,7 @@ async fn test_variant_probe_outcomes_cover_unsupported_and_inconclusive_cbc() {
         assert_eq!(timing_oracle.inconclusive, cbc_supported.is_none());
 
         let zero_length = tester
-            .test_openssl_0length(&target, Some(true))
+            .test_openssl_0length(&target)
             .await
             .expect("CBC outcome should be returned");
         assert!(!zero_length.vulnerable);

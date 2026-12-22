@@ -326,7 +326,9 @@ option took effect.
   never Vulnerable: it is Not vulnerable only on TLS 1.3, a non-Schannel suite
   or accepted MS14-066 AES-GCM suites (0x9C-0x9F), otherwise Inconclusive.
   `--test-all-ips` also runs the POODLE padding-oracle probes on every IP
-  (vulnerable if any IP is; details name the IP).
+  (vulnerable if any IP is; details name the IP). OpenSSL 0-Length is
+  CVE-2019-1559 (TLS CBC zero-length padding oracle, not SSL 3.0): any server
+  offering TLS CBC suites gets Inconclusive, since the probe cannot confirm it.
   CCS injection needs a ServerHello before injecting and STARTTLS injection a
   completed TLS handshake after STARTTLS; without them the check is
   Inconclusive, not clean. Ticketbleed "not applicable" means a full TLS 1.2

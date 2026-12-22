@@ -27,7 +27,7 @@
       "version": "OpenSSL 1.0.1c",
       "expected": "SSLv3 and TLS 1.0 negotiation with AES128-SHA; CR-TLS-POODLE-001=confirmed_vulnerable; CR-TLS-OPENSSL-ZERO-LENGTH-001=inconclusive",
       "transcript": "results/external-fixture/openssl-1-0-1c-ssl3.txt",
-      "false_positive_notes": "The result confirms SSLv3 negotiation and the configured POODLE downgrade prerequisite; the 0-Length result remains inconclusive because no memory disclosure is observed.",
+      "false_positive_notes": "The result confirms SSLv3 negotiation and the configured POODLE downgrade prerequisite; the 0-Length (CVE-2019-1559) result remains inconclusive because the probe cannot send the encrypted zero-length records the padding oracle needs.",
       "false_negative_notes": "The fixture does not exercise application traffic, browser behavior, or timing/oracle classification.",
       "safety": "active-safe-legacy-negotiation"
     },

@@ -2,7 +2,7 @@
 // CVE-2014-3566 (SSL 3.0 POODLE)
 // CVE-2014-8730 (TLS POODLE)
 // CVE-2019-5592 (Zombie POODLE, GOLDENDOODLE, Sleeping POODLE)
-// CVE-2011-4576 (OpenSSL 0-Length Fragment)
+// CVE-2019-1559 (OpenSSL 0-Length padding oracle)
 //
 // POODLE exploits flaws in CBC padding validation in SSL 3.0 and some TLS implementations.
 // This module implements detection for multiple POODLE variants:
@@ -12,7 +12,7 @@
 // 3. Zombie POODLE - Observable MAC validity oracle despite invalid padding
 // 4. GOLDENDOODLE - Padding oracle with specific error responses
 // 5. Sleeping POODLE - Timing-based padding oracle
-// 6. OpenSSL 0-Length - CVE-2011-4576 - Zero-length fragment vulnerability
+// 6. OpenSSL 0-Length - CVE-2019-1559 - Zero-length record padding oracle
 //
 // Detection methodology based on Tripwire padcheck and SSL Labs approach:
 // Send deliberately malformed TLS records with different padding/MAC combinations
@@ -125,7 +125,7 @@ impl<'a> PoodleTester<'a> {
         let ip_targets = self.oracle_targets()?;
         let mut per_ip = Vec::with_capacity(ip_targets.len());
         for (label, target) in &ip_targets {
-            per_ip.push((*label, self.oracle_probes(target, ssl3_supported).await?));
+            per_ip.push((*label, self.oracle_probes(target).await?));
         }
         let tls_poodle = merge_tls_poodle(per_ip.iter().map(|(_, probes)| probes.tls_poodle));
         let [zombie, golden, sleeping, openssl_0len] = merge_oracle_variants(per_ip);
@@ -166,11 +166,7 @@ impl<'a> PoodleTester<'a> {
     }
 
     /// Run every padding-oracle probe against `target`.
-    async fn oracle_probes(
-        &self,
-        target: &Target,
-        ssl3_supported: Option<bool>,
-    ) -> Result<OracleProbes> {
+    async fn oracle_probes(&self, target: &Target) -> Result<OracleProbes> {
         // Check CBC connectivity once (same check test_tls_poodle does internally).
         let cbc_connected = self
             .probe_backend
@@ -181,7 +177,7 @@ impl<'a> PoodleTester<'a> {
         let zombie = self.test_zombie_poodle(target).await?;
         let golden = self.test_goldendoodle(target).await?;
         let sleeping = self.test_sleeping_poodle(target).await?;
-        let openssl_0len = self.test_openssl_0length(target, ssl3_supported).await?;
+        let openssl_0len = self.test_openssl_0length(target).await?;
 
         let tls_poodle = if cbc_connected == Some(true) {
             Some(zombie.vulnerable || golden.vulnerable || sleeping.vulnerable)
@@ -540,38 +536,13 @@ impl<'a> PoodleTester<'a> {
         }
     }
 
-    /// Test for OpenSSL 0-Length Fragment vulnerability (CVE-2011-4576)
-    async fn test_openssl_0length(
-        &self,
-        target: &Target,
-        ssl3_supported: Option<bool>,
-    ) -> Result<PoodleVariantResult> {
-        // CVE-2011-4576 is specific to SSL 3.0 CBC record processing in old
-        // OpenSSL; a server that does not negotiate SSL 3.0 cannot be affected.
-        // Accepting a zero-length application-data record over TLS is normal,
-        // RFC-permitted behaviour and is NOT evidence of this vulnerability — the
-        // previous heuristic keyed on `connection_accepted`, which is set true
-        // whenever the handshake completes, so it flagged every CBC-capable
-        // server (Cloudflare, Google, ...) as vulnerable.
-        if ssl3_supported == Some(false) {
-            return Ok(PoodleVariantResult {
-                variant: PoodleVariant::OpenSsl0Length,
-                vulnerable: false,
-                inconclusive: false,
-                details: "Not vulnerable to OpenSSL 0-Length Fragment (CVE-2011-4576) - SSL 3.0 is not supported, so the SSL 3.0-only flaw cannot apply".to_string(),
-                timing_data: None,
-            });
-        }
-        if ssl3_supported.is_none() {
-            return Ok(PoodleVariantResult {
-                variant: PoodleVariant::OpenSsl0Length,
-                vulnerable: false,
-                inconclusive: true,
-                details: "OpenSSL 0-Length Fragment (CVE-2011-4576) inconclusive - SSL 3.0 support could not be determined".to_string(),
-                timing_data: None,
-            });
-        }
-
+    /// Test for the OpenSSL 0-Length padding oracle (CVE-2019-1559).
+    ///
+    /// OpenSSL 1.0.2 before 1.0.2r answers a 0-byte record with invalid
+    /// padding differently from one with an invalid MAC, over TLS 1.0-1.2 CBC
+    /// with non-stitched suites (the SSL Labs "OpenSSL 0-Length" test). It is
+    /// not an SSL 3.0 flaw, so only CBC support over TLS gates it.
+    async fn test_openssl_0length(&self, target: &Target) -> Result<PoodleVariantResult> {
         match self
             .probe_backend
             .supports_cbc_ciphers(target, self.probe_options())
@@ -586,12 +557,12 @@ impl<'a> PoodleTester<'a> {
             None => return Ok(Self::cbc_inconclusive_result(PoodleVariant::OpenSsl0Length)),
         }
 
-        // SSL 3.0 with CBC is offered. Send the zero-length fragment and treat
-        // only an abnormal reaction (the handshake/probe failing to complete) as
-        // a signal — normal acceptance is not the flaw. Even so, confirming the
-        // memory-disclosure conclusively requires observing leaked plaintext,
-        // which is not feasible remotely, so a normally-handled probe is reported
-        // inconclusive rather than vulnerable.
+        // CBC is offered. Send a zero-length record and treat only an abnormal
+        // reaction (the probe failing to complete) as a signal — normal
+        // acceptance is not the flaw. Confirming the oracle needs encrypted
+        // 0-byte records with bad padding versus bad MAC and a server that
+        // reacts differently to them, which this unauthenticated probe cannot
+        // produce, so the result stays inconclusive.
         const ITERATIONS: usize = 3;
         let mut probe_anomalies = 0;
         for _ in 0..ITERATIONS {
@@ -618,9 +589,10 @@ impl<'a> PoodleTester<'a> {
             vulnerable: false,
             inconclusive: true,
             details: format!(
-                "OpenSSL 0-Length Fragment (CVE-2011-4576) inconclusive - SSL 3.0 with CBC is offered; \
-                 confirming the memory-disclosure flaw requires observing leaked plaintext, which a remote \
-                 probe cannot do reliably ({}/{} probes saw an abnormal reaction). Disable SSL 3.0.",
+                "OpenSSL 0-Length (CVE-2019-1559) inconclusive - TLS CBC suites are offered; \
+                 confirming the zero-length padding oracle needs encrypted records with bad padding \
+                 versus bad MAC, which this probe cannot send ({}/{} probes saw an abnormal reaction). \
+                 Affects OpenSSL 1.0.2 before 1.0.2r; prefer AEAD suites.",
                 probe_anomalies, ITERATIONS
             ),
             timing_data: None,

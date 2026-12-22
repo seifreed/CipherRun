@@ -83,7 +83,8 @@ pub enum PoodleVariant {
     GoldenDoodle,
     /// Sleeping POODLE - CVE-2019-5592 - Timing-based padding oracle
     SleepingPoodle,
-    /// OpenSSL 0-Length Fragment - CVE-2011-4576 - Zero-length TLS record vulnerability
+    /// OpenSSL 0-Length - CVE-2019-1559 - Zero-length record padding oracle
+    /// (OpenSSL 1.0.2 before 1.0.2r, TLS CBC with non-stitched suites)
     OpenSsl0Length,
 }
 
@@ -96,7 +97,7 @@ impl PoodleVariant {
             Self::ZombiePoodle => "Zombie POODLE",
             Self::GoldenDoodle => "GOLDENDOODLE",
             Self::SleepingPoodle => "Sleeping POODLE",
-            Self::OpenSsl0Length => "OpenSSL 0-Length Fragment",
+            Self::OpenSsl0Length => "OpenSSL 0-Length",
         }
     }
 
@@ -106,7 +107,7 @@ impl PoodleVariant {
             Self::SslV3 => "CVE-2014-3566",
             Self::Tls => "CVE-2014-8730",
             Self::ZombiePoodle | Self::GoldenDoodle | Self::SleepingPoodle => "CVE-2019-5592",
-            Self::OpenSsl0Length => "CVE-2011-4576",
+            Self::OpenSsl0Length => "CVE-2019-1559",
         }
     }
 
@@ -118,7 +119,7 @@ impl PoodleVariant {
             Self::ZombiePoodle => "Observable MAC validity oracle despite invalid padding",
             Self::GoldenDoodle => "Padding oracle through error response differentiation",
             Self::SleepingPoodle => "Timing-based padding oracle vulnerability",
-            Self::OpenSsl0Length => "Zero-length TLS fragment padding vulnerability",
+            Self::OpenSsl0Length => "Zero-length record padding oracle in TLS CBC suites",
         }
     }
 }
@@ -238,9 +239,9 @@ mod tests {
             ),
             (
                 PoodleVariant::OpenSsl0Length,
-                "OpenSSL 0-Length Fragment",
-                "CVE-2011-4576",
-                "Zero-length TLS fragment",
+                "OpenSSL 0-Length",
+                "CVE-2019-1559",
+                "Zero-length record padding oracle",
             ),
         ];
 

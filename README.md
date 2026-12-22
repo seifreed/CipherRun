@@ -876,9 +876,14 @@ Lucky13 and the POODLE-variant CBC prerequisite check probe CBC suites by wire
 ID (AES, 3DES, DES, Camellia, SEED, IDEA) instead of an OpenSSL handshake, so a
 3DES-only server (3des.badssl.com) is no longer reported as lacking CBC.
 With `--test-all-ips` the POODLE padding-oracle probes (Zombie POODLE,
-GOLDENDOODLE, Sleeping POODLE, OpenSSL 0-length) run against every IP instead
+GOLDENDOODLE, Sleeping POODLE, OpenSSL 0-Length) run against every IP instead
 of only the first: a variant is vulnerable if any IP is, inconclusive only when
 no IP gave a definitive answer, and the reported details name the IP.
+OpenSSL 0-Length is CVE-2019-1559 (the zero-length record padding oracle in
+OpenSSL 1.0.2 before 1.0.2r, as SSL Labs names it), not the SSL 3.0-only
+CVE-2011-4576: it is checked whenever TLS 1.0-1.2 CBC suites are offered, and
+because the probe cannot send the encrypted bad-padding/bad-MAC record pair the
+oracle needs, a CBC server gets Inconclusive (no CBC suite: not vulnerable).
 Padding Oracle 2016 checks report an inconclusive finding when the closed target
 cannot accept TCP connections.
 The TLS 1.2 protocol probe is also exercised against a local server with
