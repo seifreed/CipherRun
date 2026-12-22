@@ -21,7 +21,7 @@ scanning so another build does not replace it mid-run.
 cipherrun example.com                  # host (port 443)
 cipherrun example.com:8443             # host:port
 cipherrun https://example.com:8443     # http(s) URL: scheme, host, port only (a path, query or credentials are rejected)
-cipherrun -f targets.txt               # mass scan, one target per line (repeats scanned once)
+cipherrun -f targets.txt               # mass scan, one target per line (each host:port once, however spelled)
 cipherrun -f targets.txt --parallel --max-parallel 5   # concurrent (--max-parallel needs --parallel)
 cipherrun --cidr 192.0.2.0/28          # every address in a range
 cipherrun --asn AS13335                # every prefix of an ASN (via RIPEstat)

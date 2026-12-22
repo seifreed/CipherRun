@@ -65,7 +65,7 @@ pub(in crate::scanner) fn served_hsts_max_age(results: &ScanResults) -> Option<u
 }
 
 impl Scanner {
-    fn effective_port(request: &ScanRequest, embedded_port: Option<u16>) -> u16 {
+    pub(crate) fn effective_port(request: &ScanRequest, embedded_port: Option<u16>) -> u16 {
         request
             .port
             .or(embedded_port)

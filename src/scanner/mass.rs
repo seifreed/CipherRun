@@ -57,10 +57,11 @@ pub struct MassScanner {
 impl MassScanner {
     /// Create a new mass scanner
     pub fn new(request: ScanRequest, config: MassScanConfig, targets: Vec<String>) -> Self {
+        let targets = unique_targets(&request, targets);
         Self {
             request: Arc::new(request),
             config,
-            targets: unique_targets(targets),
+            targets,
             callback: None,
         }
     }
@@ -517,18 +518,35 @@ impl MassScanner {
 /// may list a host twice and an ASN often announces a prefix together with
 /// more-specific ones, which expanded the same address twice: each copy was
 /// scanned again and counted twice in the summary and the JSON export.
-fn unique_targets(targets: Vec<String>) -> Vec<String> {
+fn unique_targets(request: &ScanRequest, targets: Vec<String>) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     let total = targets.len();
     let unique: Vec<String> = targets
         .into_iter()
-        .filter(|target| seen.insert(target.clone()))
+        .filter(|target| seen.insert(target_endpoint(request, target)))
         .collect();
     if unique.len() < total {
         #[rustfmt::skip]
         tracing::info!(event_name = "mass_scan.targets.deduplicated", duplicate_count = total - unique.len(), target_count = unique.len(), "Removed repeated mass scan targets");
     }
     unique
+}
+
+/// The `host:port` a target line is scanned at, so that spellings of the same
+/// endpoint (`Example.com`, `example.com:443`, `https://example.com/`) are
+/// scanned once. A line that does not parse keys on its own text and is kept,
+/// so its scan reports the parse error.
+fn target_endpoint(request: &ScanRequest, target: &str) -> String {
+    match crate::utils::network::split_target_host_port(target) {
+        Ok((host, port)) => {
+            let host = match host.parse::<std::net::IpAddr>() {
+                Ok(ip) => ip.to_string(),
+                Err(_) => crate::utils::network::normalize_dns_hostname(host).to_ascii_lowercase(),
+            };
+            crate::utils::network::canonical_target(&host, Scanner::effective_port(request, port))
+        }
+        Err(_) => target.to_string(),
+    }
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -926,6 +944,52 @@ mod tests {
             vec!["192.0.2.1:443".to_string(), "192.0.2.1:443".to_string()],
         );
         assert_eq!(scanner.targets, vec!["192.0.2.1:443"]);
+    }
+
+    #[test]
+    fn spellings_of_the_same_endpoint_are_scanned_once() {
+        let scanner = MassScanner::new(
+            ScanRequest::default(),
+            MassScanConfig::default(),
+            [
+                "Example.com",
+                "example.com:443",
+                "https://example.com/",
+                "example.com.",
+                "http://example.com",
+                "[2001:DB8:0::1]",
+                "2001:db8::1",
+                "not a host",
+                "not a host",
+            ]
+            .map(String::from)
+            .to_vec(),
+        );
+        assert_eq!(
+            scanner.targets,
+            vec![
+                "Example.com",
+                "http://example.com",
+                "[2001:DB8:0::1]",
+                "not a host"
+            ]
+        );
+
+        // The default port follows the request: with SMTP STARTTLS a bare host
+        // is scanned on 25, so it differs from host:443.
+        let mut smtp = ScanRequest::default();
+        smtp.starttls.smtp = true;
+        let scanner = MassScanner::new(
+            smtp,
+            MassScanConfig::default(),
+            ["mx.example.com", "mx.example.com:25", "mx.example.com:443"]
+                .map(String::from)
+                .to_vec(),
+        );
+        assert_eq!(
+            scanner.targets,
+            vec!["mx.example.com", "mx.example.com:443"]
+        );
     }
 
     #[test]
