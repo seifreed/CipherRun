@@ -951,7 +951,8 @@ example, `Error: cannot connect to 192.0.2.1:443 (connection timed out)` and
 exits non-zero instead of reporting results made only of timeouts. With
 `--probe-status` the failed probe is reported in the result instead. In mass
 and `--mx` scans the unreachable host is recorded as that target's failure and
-the batch continues; in multi-IP scans an address that refuses connections is
+the batch continues (a mass scan scans a repeated target, from a targets file
+or overlapping ASN prefixes, once); in multi-IP scans an address that refuses connections is
 listed as a failed address. With `--first-ip-only` the scan uses only the
 first resolved address, so that address itself must accept the connection:
 when it does not, the scan is not started even if a later address answers

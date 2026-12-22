@@ -60,7 +60,7 @@ impl MassScanner {
         Self {
             request: Arc::new(request),
             config,
-            targets,
+            targets: unique_targets(targets),
             callback: None,
         }
     }
@@ -94,12 +94,7 @@ impl MassScanner {
             )));
         }
 
-        Ok(Self {
-            request: Arc::new(request),
-            config,
-            targets,
-            callback: None,
-        })
+        Ok(Self::new(request, config, targets))
     }
 
     /// Set progress callback for receiving scan updates
@@ -515,6 +510,24 @@ impl MassScanner {
     }
 }
 
+/// `targets` in their original order with repeats removed. A targets file
+/// may list a host twice and an ASN often announces a prefix together with
+/// more-specific ones, which expanded the same address twice: each copy was
+/// scanned again and counted twice in the summary and the JSON export.
+fn unique_targets(targets: Vec<String>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let total = targets.len();
+    let unique: Vec<String> = targets
+        .into_iter()
+        .filter(|target| seen.insert(target.clone()))
+        .collect();
+    if unique.len() < total {
+        #[rustfmt::skip]
+        tracing::info!(event_name = "mass_scan.targets.deduplicated", duplicate_count = total - unique.len(), target_count = unique.len(), "Removed repeated mass scan targets");
+    }
+    unique
+}
+
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
@@ -889,6 +902,27 @@ mod tests {
         assert_eq!(scanner.targets[1], "mail.example.com:25");
 
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn repeated_targets_are_scanned_once_in_their_first_position() {
+        let mut path = std::env::temp_dir();
+        path.push(format!("cipherrun_dup_targets_{}.txt", std::process::id()));
+        std::fs::write(&path, "b.example:443\na.example:443\nb.example:443\n")
+            .expect("test file should be created");
+        let scanner =
+            MassScanner::from_file(ScanRequest::default(), MassScanConfig::default(), &path)
+                .expect("should parse targets");
+        std::fs::remove_file(&path).expect("test file should be removed");
+        assert_eq!(scanner.targets, vec!["b.example:443", "a.example:443"]);
+
+        // Overlapping ASN prefixes expand the same address twice.
+        let scanner = MassScanner::new(
+            ScanRequest::default(),
+            MassScanConfig::default(),
+            vec!["192.0.2.1:443".to_string(), "192.0.2.1:443".to_string()],
+        );
+        assert_eq!(scanner.targets, vec!["192.0.2.1:443"]);
     }
 
     #[test]
