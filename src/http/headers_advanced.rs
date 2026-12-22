@@ -107,7 +107,7 @@ impl Grade {
 
 /// Parse HSTS header
 pub fn parse_hsts(headers: &HashMap<String, String>) -> HstsAnalysis {
-    if let Some(hsts) = header_value(headers, "strict-transport-security") {
+    if let Some(hsts) = header_value(headers, "strict-transport-security").map(first_field_value) {
         let mut max_age = None;
         let mut include_subdomains = false;
         let mut preload = false;
@@ -491,6 +491,23 @@ fn header_value<'a>(headers: &'a HashMap<String, String>, name: &str) -> Option<
         .map(|(_, value)| value.as_str())
 }
 
+/// The first field value of a header whose repeated instances were joined
+/// with commas. RFC 6797 §8.1: a UA processes only the first
+/// Strict-Transport-Security header, so a duplicated header (an application
+/// and its proxy both adding one) must be read as its first instance rather
+/// than as one comma-mangled directive list.
+pub(super) fn first_field_value(value: &str) -> &str {
+    let mut quoted = false;
+    for (index, ch) in value.char_indices() {
+        match ch {
+            '"' => quoted = !quoted,
+            ',' if !quoted => return &value[..index],
+            _ => {}
+        }
+    }
+    value
+}
+
 fn has_header(headers: &HashMap<String, String>, name: &str) -> bool {
     header_value(headers, name).is_some()
 }
@@ -821,6 +838,34 @@ mod tests {
         ]));
         assert!(forwarded.details.contains("X-Real-IP"));
         assert!(forwarded.details.contains("X-Forwarded-Proto"));
+    }
+
+    #[test]
+    fn test_parse_hsts_duplicated_header_uses_first_instance() {
+        // Two Strict-Transport-Security headers arrive joined with ", ". The
+        // browser applies only the first (RFC 6797 §8.1), which is valid here.
+        let headers = hsts_header(
+            "strict-transport-security",
+            "max-age=31536000; includeSubDomains; preload, max-age=31536000",
+        );
+
+        let hsts = parse_hsts(&headers);
+        assert_eq!(hsts.max_age, Some(31536000));
+        assert!(hsts.include_subdomains);
+        assert!(hsts.preload);
+        assert_eq!(hsts.grade, Grade::A);
+
+        let only_max_age = parse_hsts(&hsts_header(
+            "strict-transport-security",
+            "max-age=31536000, max-age=31536000",
+        ));
+        assert_eq!(only_max_age.max_age, Some(31536000));
+    }
+
+    #[test]
+    fn test_first_field_value_ignores_commas_inside_quotes() {
+        assert_eq!(first_field_value("a=\"x,y\"; b, c"), "a=\"x,y\"; b");
+        assert_eq!(first_field_value("max-age=1"), "max-age=1");
     }
 
     #[test]

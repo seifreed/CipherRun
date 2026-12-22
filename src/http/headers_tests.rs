@@ -589,3 +589,39 @@ fn headers_without_preload() -> HashMap<String, String> {
         "max-age=31536000; includeSubDomains",
     )])
 }
+
+#[test]
+fn test_duplicated_hsts_header_uses_first_instance() {
+    // An application and its proxy both sending the same HSTS header reach the
+    // checker joined with ", ". Browsers apply the first instance (RFC 6797
+    // §8.1), so this is a valid one-year policy, not an invalid max-age.
+    let headers = headers(&[(
+        "Strict-Transport-Security",
+        "max-age=31536000; includeSubDomains; preload, max-age=31536000",
+    )]);
+
+    let issues = SecurityHeaderChecker::check_all_headers(&headers);
+    assert!(
+        !issues
+            .iter()
+            .any(|i| i.header_name == "Strict-Transport-Security"),
+        "duplicated valid HSTS must not be flagged: {issues:?}"
+    );
+
+    let headers = headers_dup_only_max_age();
+    let issues = SecurityHeaderChecker::check_all_headers(&headers);
+    assert!(
+        !issues
+            .iter()
+            .any(|i| i.header_name == "Strict-Transport-Security"
+                && matches!(i.issue_type, IssueType::Invalid)),
+        "duplicated valid HSTS must not be flagged: {issues:?}"
+    );
+}
+
+fn headers_dup_only_max_age() -> HashMap<String, String> {
+    headers(&[(
+        "Strict-Transport-Security",
+        "max-age=31536000, max-age=31536000",
+    )])
+}

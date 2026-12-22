@@ -92,7 +92,8 @@ impl SecurityHeaderChecker {
         let key = Self::find_header_case_insensitive(headers, "strict-transport-security");
 
         if let Some((_, value)) = key {
-            // Parse HSTS value
+            // Only the first of duplicated HSTS headers applies (RFC 6797 §8.1).
+            let value = super::headers_advanced::first_field_value(value);
             let max_age = Self::extract_directive(value, "max-age");
             let includes_subdomains = Self::has_semicolon_directive(value, "includeSubDomains");
             let preload = Self::has_semicolon_directive(value, "preload");
