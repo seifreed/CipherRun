@@ -133,7 +133,7 @@ fn policy_id_from_request_name(name: &str) -> Result<String, ApiError> {
         (status = 200, description = "Policy updated", body = PolicyResponse),
         (status = 201, description = "Policy created", body = PolicyResponse),
         (status = 400, description = "Invalid policy", body = ApiErrorResponse),
-        (status = 403, description = "Another tenant's namespace needs an Admin key", body = ApiErrorResponse),
+        (status = 403, description = "The API key lacks User permission, or another tenant's namespace needs an Admin key", body = ApiErrorResponse),
         (status = 404, description = "The name belongs to another principal's policy in this namespace", body = ApiErrorResponse)
     ),
     security(
@@ -265,7 +265,7 @@ pub async fn get_policy(
     responses(
         (status = 200, description = "Policy evaluation result", body = PolicyEvaluationResponse),
         (status = 400, description = "Invalid target or scan options", body = ApiErrorResponse),
-        (status = 403, description = "Another tenant's namespace needs an Admin key", body = ApiErrorResponse),
+        (status = 403, description = "The API key lacks User permission, or another tenant's namespace needs an Admin key", body = ApiErrorResponse),
         (status = 404, description = "Policy not found", body = ApiErrorResponse)
     ),
     security(

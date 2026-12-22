@@ -119,7 +119,10 @@ fn audit_credential_transition(
     get,
     path = "/api/v1/credentials",
     tag = "credentials",
-    responses((status = 200, description = "Credential metadata", body = [CredentialView])),
+    responses(
+        (status = 200, description = "Credential metadata", body = [CredentialView]),
+        (status = 403, description = "The API key lacks Admin permission", body = ApiErrorResponse)
+    ),
     security(("api_key" = []))
 )]
 pub async fn list_credentials(
@@ -137,7 +140,12 @@ pub async fn list_credentials(
     tag = "credentials",
     params(FieldValidationQuery),
     request_body = CreateCredentialRequest,
-    responses((status = 201, description = "Credential created", body = CredentialSecretResponse)),
+    responses(
+        (status = 201, description = "Credential created", body = CredentialSecretResponse),
+        (status = 400, description = "Invalid key_id, principal_id, tenant_id or expiry", body = ApiErrorResponse),
+        (status = 403, description = "The API key lacks Admin permission", body = ApiErrorResponse),
+        (status = 409, description = "A credential with this key_id already exists", body = ApiErrorResponse)
+    ),
     security(("api_key" = []))
 )]
 pub async fn create_credential(
@@ -194,6 +202,7 @@ pub async fn create_credential(
     responses(
         (status = 200, description = "Credential rotated", body = CredentialSecretResponse),
         (status = 400, description = "Invalid expiry", body = ApiErrorResponse),
+        (status = 403, description = "The API key lacks Admin permission", body = ApiErrorResponse),
         (status = 404, description = "Credential not found", body = ApiErrorResponse)
     ),
     security(("api_key" = []))
@@ -244,6 +253,7 @@ pub async fn rotate_credential(
     params(("key_id" = String, Path, description = "Credential identifier")),
     responses(
         (status = 200, description = "Credential revoked", body = CredentialView),
+        (status = 403, description = "The API key lacks Admin permission", body = ApiErrorResponse),
         (status = 404, description = "Credential not found", body = ApiErrorResponse),
         (status = 409, description = "Last active administrator credential", body = ApiErrorResponse)
     ),

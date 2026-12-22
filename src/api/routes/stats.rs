@@ -3,7 +3,7 @@
 use crate::api::{
     config::Permission,
     middleware::AuthExtension,
-    models::error::ApiError,
+    models::error::{ApiError, ApiErrorResponse},
     models::response::{ApiUsageStats, DomainStats, StatsResponse},
     presenters::stats::{StatsParams, present_stats_response},
     state::AppState,
@@ -20,6 +20,7 @@ use std::sync::Arc;
     tag = "stats",
     responses(
         (status = 200, description = "API statistics", body = StatsResponse),
+        (status = 403, description = "The API key lacks User permission", body = ApiErrorResponse),
         (status = 500, description = "Failed to load statistics from configured dependencies")
     ),
     security(

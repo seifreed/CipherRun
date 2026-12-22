@@ -209,6 +209,7 @@ pub struct ViolationDetail {
             (String = "text/csv")
         )),
         (status = 400, description = "Invalid framework or target", body = ApiErrorResponse),
+        (status = 403, description = "The API key lacks User permission", body = ApiErrorResponse),
         (status = 404, description = "Framework not found", body = ApiErrorResponse)
     ),
     security(

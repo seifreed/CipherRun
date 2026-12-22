@@ -120,6 +120,7 @@ mod tests {
     responses(
         (status = 200, description = "Scan history", body = ScanHistoryResponse),
         (status = 400, description = "Invalid query parameters", body = ApiErrorResponse),
+        (status = 403, description = "The API key lacks User permission", body = ApiErrorResponse),
         (status = 404, description = "No history found", body = ApiErrorResponse)
     ),
     security(

@@ -3,7 +3,7 @@
 use crate::api::models::error::TIMEOUT_RETRY_AFTER_SECONDS;
 use crate::api::{
     models::{
-        error::ApiErrorResponse,
+        error::{ApiErrorResponse, RateLimitErrorResponse},
         request::{PolicyRequest, ScanOptions, ScanRequest},
         response::{
             CertificateListResponse, HealthResponse, ScanResponse, ScanStatusResponse,
@@ -16,7 +16,8 @@ use std::collections::btree_map::Entry;
 use utoipa::{
     Modify, OpenApi,
     openapi::{
-        ContentBuilder, HeaderBuilder, Object, Ref, RefOr, ResponseBuilder, Responses, Type,
+        Content, ContentBuilder, Header, HeaderBuilder, Object, Ref, RefOr, ResponseBuilder,
+        Responses, Type,
         security::{ApiKey, ApiKeyValue, Http, HttpAuthScheme, SecurityScheme},
     },
 };
@@ -66,9 +67,10 @@ use utoipa::{
 
             // Error model
             ApiErrorResponse,
+            RateLimitErrorResponse,
         )
     ),
-    modifiers(&SecurityAddon, &RequestTimeoutAddon),
+    modifiers(&SecurityAddon, &RequestTimeoutAddon, &AccessErrorsAddon),
     tags(
         (name = "scans", description = "Scan management endpoints"),
         (name = "credentials", description = "Administrator credential lifecycle"),
@@ -226,6 +228,132 @@ fn document_request_timeout(responses: &mut Responses) {
     }
 }
 
+/// Documents the responses every authenticated operation can return before
+/// its handler runs: the authentication layer answers 401 and the per-key
+/// rate limiter 429, and the JSON body extractor rejects an oversized (413)
+/// or ill-typed (422) request body with a plain-text message.
+struct AccessErrorsAddon;
+
+impl Modify for AccessErrorsAddon {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        for item in openapi.paths.paths.values_mut() {
+            let operations = [
+                &mut item.get,
+                &mut item.put,
+                &mut item.post,
+                &mut item.delete,
+                &mut item.patch,
+            ];
+            for operation in operations.into_iter().flatten() {
+                if operation
+                    .security
+                    .as_ref()
+                    .is_some_and(|requirements| !requirements.is_empty())
+                {
+                    document_access_errors(&mut operation.responses);
+                }
+                if operation.request_body.is_some() {
+                    document_body_rejections(&mut operation.responses);
+                }
+            }
+        }
+    }
+}
+
+fn json_response(description: &str, schema: &str) -> ResponseBuilder {
+    ResponseBuilder::new().description(description).content(
+        "application/json",
+        ContentBuilder::new()
+            .schema(Some(Ref::from_schema_name(schema)))
+            .build(),
+    )
+}
+
+fn integer_header(description: &str) -> Header {
+    HeaderBuilder::new()
+        .schema(Some(Object::with_type(Type::Integer)))
+        .description(Some(description))
+        .build()
+}
+
+fn document_access_errors(responses: &mut Responses) {
+    responses
+        .responses
+        .entry("401".to_string())
+        .or_insert_with(|| {
+            RefOr::T(
+                json_response(
+                    "Missing, invalid, expired or revoked API key (error code `UNAUTHORIZED`)",
+                    "ApiErrorResponse",
+                )
+                .build(),
+            )
+        });
+    responses
+        .responses
+        .entry("429".to_string())
+        .or_insert_with(|| {
+            RefOr::T(
+            json_response(
+                "Per-key (or per-tenant) rate limit exceeded; administrator keys are not limited",
+                "RateLimitErrorResponse",
+            )
+            .header("Retry-After", integer_header("Seconds until the quota resets"))
+            .header("X-RateLimit-Limit", integer_header("Requests allowed per window"))
+            .header("X-RateLimit-Remaining", integer_header("Always 0 on this response"))
+            .header("X-RateLimit-Reset", integer_header("Unix time the quota resets"))
+            .build(),
+        )
+        });
+}
+
+const MALFORMED_BODY_DESCRIPTION: &str = "Request body is not valid JSON (text/plain)";
+
+fn plain_text() -> Content {
+    ContentBuilder::new()
+        .schema(Some(Object::with_type(Type::String)))
+        .build()
+}
+
+fn document_body_rejections(responses: &mut Responses) {
+    let text = |description: &str| {
+        RefOr::T(
+            ResponseBuilder::new()
+                .description(description)
+                .content("text/plain", plain_text())
+                .build(),
+        )
+    };
+    match responses.responses.entry("400".to_string()) {
+        Entry::Occupied(mut entry) => {
+            if let RefOr::T(response) = entry.get_mut() {
+                response.description =
+                    format!("{}; or {MALFORMED_BODY_DESCRIPTION}", response.description);
+                response
+                    .content
+                    .insert("text/plain".to_string(), RefOr::T(plain_text()));
+            }
+        }
+        Entry::Vacant(entry) => {
+            entry.insert(text(MALFORMED_BODY_DESCRIPTION));
+        }
+    }
+    responses
+        .responses
+        .entry("413".to_string())
+        .or_insert_with(|| text("Request body larger than the server's `max_body_size`"));
+    responses
+        .responses
+        .entry("415".to_string())
+        .or_insert_with(|| text("Missing `Content-Type: application/json` header"));
+    responses
+        .responses
+        .entry("422".to_string())
+        .or_insert_with(|| {
+            text("Request body does not match the request schema (missing field or wrong type)")
+        });
+}
+
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
@@ -302,5 +430,58 @@ mod tests {
             .insert("503".to_string(), RefOr::Ref(Ref::new("#/x")));
         document_request_timeout(&mut responses);
         assert!(matches!(responses.responses["503"], RefOr::Ref(_)));
+    }
+
+    #[test]
+    fn authenticated_operations_document_401_and_429_but_health_does_not() {
+        let doc = serde_json::to_value(ApiDoc::openapi()).expect("spec serializes");
+        let health = &doc["paths"]["/api/v1/health"]["get"]["responses"];
+        assert!(health.get("401").is_none() && health.get("429").is_none());
+
+        let stats = &doc["paths"]["/api/v1/stats"]["get"]["responses"];
+        assert_eq!(
+            stats["401"]["content"]["application/json"]["schema"]["$ref"],
+            "#/components/schemas/ApiErrorResponse"
+        );
+        assert_eq!(
+            stats["429"]["content"]["application/json"]["schema"]["$ref"],
+            "#/components/schemas/RateLimitErrorResponse"
+        );
+        assert_eq!(
+            stats["429"]["headers"]["Retry-After"]["schema"]["type"],
+            "integer"
+        );
+        assert!(stats.get("422").is_none());
+
+        let create = &doc["paths"]["/api/v1/scan"]["post"]["responses"];
+        for status in ["413", "415", "422"] {
+            assert_eq!(
+                create[status]["content"]["text/plain"]["schema"]["type"],
+                "string"
+            );
+        }
+        assert!(create["400"]["content"]["application/json"].is_object());
+        assert!(create["400"]["content"]["text/plain"].is_object());
+    }
+
+    #[test]
+    fn body_rejections_add_a_plain_text_400_when_none_is_documented() {
+        let mut responses = Responses::new();
+        document_body_rejections(&mut responses);
+        let RefOr::T(bad_request) = &responses.responses["400"] else {
+            panic!("400 should be an inline response");
+        };
+        assert_eq!(bad_request.description, MALFORMED_BODY_DESCRIPTION);
+        assert!(bad_request.content.contains_key("text/plain"));
+    }
+
+    #[test]
+    fn body_rejections_leave_a_referenced_400_alone() {
+        let mut responses = Responses::new();
+        responses
+            .responses
+            .insert("400".to_string(), RefOr::Ref(Ref::new("#/x")));
+        document_body_rejections(&mut responses);
+        assert!(matches!(responses.responses["400"], RefOr::Ref(_)));
     }
 }

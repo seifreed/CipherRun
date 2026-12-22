@@ -99,11 +99,16 @@ fn normalize_scan_options(
     post,
     path = "/api/v1/scan",
     tag = "scans",
-    params(FieldValidationQuery),
+    params(
+        FieldValidationQuery,
+        ("Idempotency-Key" = Option<String>, Header, description = "1 to 128 visible ASCII characters. Repeating a request with the same key returns the scan it created instead of queueing another")
+    ),
     request_body = ScanRequest,
     responses(
         (status = 201, description = "Scan queued successfully", body = ScanResponse),
         (status = 400, description = "Bad request", body = ApiErrorResponse),
+        (status = 403, description = "The API key lacks User permission", body = ApiErrorResponse),
+        (status = 409, description = "Idempotency-Key was already used with a different scan request", body = ApiErrorResponse),
         (status = 503, description = "Queue is full", body = ApiErrorResponse)
     ),
     security(
@@ -284,6 +289,7 @@ pub async fn get_scan_results(
     ),
     responses(
         (status = 200, description = "Scan cancelled"),
+        (status = 403, description = "The API key lacks User permission", body = ApiErrorResponse),
         (status = 404, description = "Scan not found", body = ApiErrorResponse),
         (status = 400, description = "Scan cannot be cancelled", body = ApiErrorResponse)
     ),
@@ -361,6 +367,7 @@ pub async fn create_stream_ticket(
     ),
     responses(
         (status = 101, description = "WebSocket connection established"),
+        (status = 400, description = "Not a WebSocket upgrade request (text/plain)"),
         (status = 404, description = "Scan not found"),
         (status = 500, description = "Failed to access scan state", body = ApiErrorResponse)
     ),
