@@ -156,10 +156,7 @@ impl BreachTester {
                             let bytes = &buffer[..n];
                             let response = String::from_utf8_lossy(bytes);
                             // Check for Content-Encoding header
-                            let compressed = response
-                                .lines()
-                                .any(http_analysis::is_compressed_encoding_header);
-                            Ok(Some(compressed))
+                            Ok(Some(http_analysis::has_compressed_body(&response)))
                         } else {
                             Ok(None)
                         }
@@ -211,11 +208,13 @@ impl BreachTester {
                         use std::io::Write;
 
                         // Send request with unique marker in query string
+                        // The body is read as text, so ask for it uncompressed
+                        // (compression is the separate probe's concern).
                         let marker = "BREACH_TEST_MARKER_12345";
                         let request = format!(
                             "GET /?test={} HTTP/1.1\r\n\
                          Host: {}\r\n\
-                         Accept-Encoding: gzip, deflate\r\n\
+                         Accept-Encoding: identity\r\n\
                          {}\
                          Connection: close\r\n\
                          \r\n",
@@ -290,12 +289,13 @@ impl BreachTester {
                     .connect(&hostname, std_stream)
                 {
                     Ok(mut ssl_stream) => {
-                        // Send request with Cookie header
+                        // Send request with Cookie header; the body is read as
+                        // text, so ask for it uncompressed.
                         let request = format!(
                             "GET / HTTP/1.1\r\n\
                          Host: {}\r\n\
                          Cookie: sessionid=test123; csrftoken=abc456\r\n\
-                         Accept-Encoding: gzip, deflate\r\n\
+                         Accept-Encoding: identity\r\n\
                          {}\
                          Connection: close\r\n\
                          \r\n",
@@ -312,9 +312,7 @@ impl BreachTester {
                         if n > 0 {
                             let bytes = &buffer[..n];
                             let response = String::from_utf8_lossy(bytes);
-                            // Check for sensitive data with more precise matching
-                            let has_sensitive = http_analysis::detect_sensitive_patterns(&response);
-                            Ok(Some(has_sensitive))
+                            Ok(http_analysis::classify_sensitive_response(&response))
                         } else {
                             Ok(None)
                         }
@@ -815,6 +813,91 @@ mod tests {
             assert!(!request.contains("Evil"), "{request}");
             assert!(request.ends_with("Connection: close\r\n\r\n"), "{request}");
         }
+    }
+
+    #[test]
+    fn test_compressed_reflection_bodies_are_inconclusive_not_negative() {
+        let marker = "BREACH_TEST_MARKER_12345";
+        let gzip = "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\n\r\n\u{1f}\u{8b}opaque";
+        assert_eq!(
+            http_analysis::classify_dynamic_content_response(gzip, marker),
+            None
+        );
+        assert_eq!(http_analysis::classify_sensitive_response(gzip), None);
+        assert_eq!(
+            http_analysis::classify_sensitive_response(
+                "HTTP/1.1 200 OK\r\nContent-Encoding: br\r\nSet-Cookie: s=1\r\n\r\nopaque"
+            ),
+            Some(true)
+        );
+        assert_eq!(
+            http_analysis::classify_sensitive_response("HTTP/1.1 200 OK\r\n\r\nplain"),
+            Some(false)
+        );
+        // Body text that looks like a header does not count.
+        assert!(!http_analysis::has_compressed_body(
+            "HTTP/1.1 200 OK\r\n\r\nContent-Encoding: gzip"
+        ));
+    }
+
+    #[tokio::test]
+    async fn test_reflection_probes_read_uncompressed_bodies_of_compressing_servers() {
+        let _ = crate::utils::rustls_provider::install_default();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+        let cert_der = rustls_pki_types::CertificateDer::from(cert.cert.der().as_ref().to_vec());
+        let key_der = rustls_pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der());
+        let config = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![cert_der],
+                rustls_pki_types::PrivateKeyDer::Pkcs8(key_der),
+            )
+            .unwrap();
+        let acceptor = TlsAcceptor::from(std::sync::Arc::new(config));
+        // Compresses whenever the client allows it, like real servers: the
+        // marker and token are then only visible uncompressed.
+        let server = tokio::spawn(async move {
+            let mut requests = Vec::new();
+            for _ in 0..3 {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut tls_stream = acceptor.accept(stream).await.unwrap();
+                let mut request = [0u8; 4096];
+                let length = tls_stream.read(&mut request).await.unwrap();
+                let request = String::from_utf8_lossy(&request[..length]).to_string();
+                let body = format!(
+                    "<input name=\"csrf_token\" value=\"s3cr3t\">{}",
+                    request.lines().next().unwrap_or_default()
+                );
+                let response = if request.contains("gzip") {
+                    "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: 4\r\n\r\n\u{1f}\u{8b}xx".to_string()
+                } else {
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    )
+                };
+                tls_stream.write_all(response.as_bytes()).await.unwrap();
+                let _ = tls_stream.shutdown().await;
+                requests.push(request);
+            }
+            requests
+        });
+
+        let result = BreachTester::new(localhost_target(port))
+            .test()
+            .await
+            .expect("loopback BREACH probes should complete");
+
+        let requests = server.await.unwrap();
+        assert!(requests[0].contains("Accept-Encoding: gzip, deflate\r\n"));
+        assert!(requests[1].contains("Accept-Encoding: identity\r\n"));
+        assert!(requests[2].contains("Accept-Encoding: identity\r\n"));
+        assert!(result.compression_enabled);
+        assert!(result.dynamic_content, "{}", result.details);
+        assert!(result.sensitive_data_reflection, "{}", result.details);
+        assert!(result.potential_exposure, "{}", result.details);
     }
 
     #[tokio::test]

@@ -1041,6 +1041,10 @@ successful negotiation as supported, and keeps a silent post-ClientHello peer
 inconclusive when its read deadline expires.
 BREACH response reads preserve partial data on recoverable EOF/timeouts and
 distinguish fatal read errors; deterministic unit tests cover each outcome.
+The BREACH reflection and secret probes ask for an uncompressed body
+(`Accept-Encoding: identity`, compression has its own probe), so a compressing
+server that reflects input is still seen; a body compressed anyway leaves that
+axis inconclusive instead of negative.
 Loopback handshake rejection also verifies that all three BREACH axes return an
 inconclusive result when TLS cannot be established. Blocking-task join failures
 retain the BREACH diagnostic context in the returned error.

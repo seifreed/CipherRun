@@ -62,6 +62,29 @@ pub(super) fn is_compressed_encoding_header(line: &str) -> bool {
     })
 }
 
+/// Whether the response head declares a compressed body (`Content-Encoding`
+/// gzip, deflate, br, zstd or compress). Only header lines count, not body text.
+pub(super) fn has_compressed_body(response: &str) -> bool {
+    response
+        .lines()
+        .take_while(|line| !line.trim_end_matches('\r').is_empty())
+        .any(is_compressed_encoding_header)
+}
+
+/// Whether a reflection probe answer (requested with `Accept-Encoding:
+/// identity`) shows sensitive data. A body the server compressed anyway can
+/// only be judged by its headers, so it is inconclusive unless they show a
+/// secret.
+pub(super) fn classify_sensitive_response(response: &str) -> Option<bool> {
+    if detect_sensitive_patterns(response) {
+        Some(true)
+    } else if has_compressed_body(response) {
+        None
+    } else {
+        Some(false)
+    }
+}
+
 pub(super) fn classify_dynamic_content_response(response: &str, marker: &str) -> Option<bool> {
     let status_line = response.strip_prefix("HTTP/")?;
     let status_code = status_line
@@ -71,7 +94,8 @@ pub(super) fn classify_dynamic_content_response(response: &str, marker: &str) ->
         .and_then(|code| code.parse::<u16>().ok())?;
 
     if (200..300).contains(&status_code) {
-        Some(response.contains(marker))
+        // A compressed body hides the reflected marker: inconclusive.
+        (!has_compressed_body(response)).then(|| response.contains(marker))
     } else {
         Some(false)
     }
