@@ -496,7 +496,7 @@ mod tests {
     }
 
     #[test]
-    fn test_has_renegotiation_info_extension_rejects_truncation_before_extensions_length() {
+    fn server_hello_without_extensions_field_lacks_renegotiation_info() {
         let mut response = vec![
             0x16, 0x03, 0x03, 0x00, 0x00, // record
             0x02, 0x00, 0x00, 0x00, // ServerHello
@@ -519,6 +519,18 @@ mod tests {
         response[7] = ((handshake_len >> 8) & 0xff) as u8;
         response[8] = (handshake_len & 0xff) as u8;
 
+        assert!(!server_hello::has_renegotiation_info_extension(&response).unwrap());
+
+        // A single stray byte after compression_method is still malformed.
+        response.push(0x00);
+        bytes::write_u16_at(
+            &mut response,
+            3,
+            record_len + 1,
+            "test ServerHello record length placeholder",
+        )
+        .expect("test ServerHello should contain record length placeholder");
+        response[8] += 1;
         assert_renegotiation_info_error_contains(&response, "truncated before extensions length");
     }
 

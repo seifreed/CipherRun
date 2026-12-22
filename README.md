@@ -572,8 +572,9 @@ need every address). The certificate shown is the chain most addresses serve,
 but the grade is computed with every distinct chain served and the worst one
 wins, so an expired certificate left on one address grades `T`.
 Renegotiation is tested on a real TLS 1.2 session: a server that sends no
-`renegotiation_info` (RFC 5746) is reported as "secure renegotiation not
-supported", and CipherRun then requests a renegotiation with legacy
+`renegotiation_info` (RFC 5746), including one whose ServerHello has no
+extensions at all (typical of pre-RFC 5746 servers), is reported as "secure
+renegotiation not supported", and CipherRun then requests a renegotiation with legacy
 renegotiation allowed; only a server that completes it is Vulnerable to insecure
 renegotiation (CVE-2009-3555). Servers that refuse or ignore the request are not
 vulnerable, and a failed session is Inconclusive. The same attempt runs three times and

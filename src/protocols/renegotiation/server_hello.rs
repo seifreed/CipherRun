@@ -46,10 +46,12 @@ pub(super) fn has_renegotiation_info_extension(response: &[u8]) -> Result<bool> 
         bytes::read_u8_at(response, sid_len_offset, "ServerHello session_id_len")? as usize;
 
     let ext_len_offset = sid_len_offset + 4 + sid_len;
+    // RFC 5246 7.4.1.3: the extensions field is optional. A ServerHello that
+    // ends after compression_method carries no renegotiation_info, which RFC
+    // 5746 3.4 reads as "secure renegotiation not supported" (typical of the
+    // pre-RFC 5746 servers CVE-2009-3555 is about).
     if ext_len_offset == handshake_end {
-        return Err(crate::TlsError::ParseError {
-            message: "ServerHello truncated before extensions length".to_string(),
-        });
+        return Ok(false);
     }
     let ext_start = ext_len_offset + 2;
     if ext_start > handshake_end {
@@ -165,8 +167,14 @@ mod tests {
         oversized_handshake[6..9].copy_from_slice(&[0xff; 3]);
         assert!(has_renegotiation_info_extension(&oversized_handshake).is_err());
 
+        // A handshake that ends after compression_method has no extensions
+        // (the record's remaining bytes belong to the next message).
+        let mut no_extensions = response.clone();
+        no_extensions[6..9].copy_from_slice(&[0, 0, 38]);
+        assert!(!has_renegotiation_info_extension(&no_extensions).unwrap());
+
         let mut short_handshake = response.clone();
-        short_handshake[6..9].copy_from_slice(&[0, 0, 38]);
+        short_handshake[6..9].copy_from_slice(&[0, 0, 37]);
         assert!(has_renegotiation_info_extension(&short_handshake).is_err());
 
         let mut missing_session_id = response.clone();

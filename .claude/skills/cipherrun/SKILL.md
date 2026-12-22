@@ -315,7 +315,8 @@ option took effect.
   "inconclusive" (`inconclusive: true` in JSON), not "ALPN not enabled",
   "not supported" or "does not require client authentication". Insecure renegotiation
   is Vulnerable only when the server completes a legacy renegotiation;
-  "RFC 5746 not supported" plus refused/ignored is not vulnerable. Client-initiated
+  "RFC 5746 not supported" (also a ServerHello with no extensions at all) plus
+  refused/ignored is not vulnerable. Client-initiated
   renegotiation (CVE-2011-1473) is its own finding (`CR-TLS-CLIENT-RENEGOTIATION-001`,
   run by `-U`/`--renegotiation`): Vulnerable (Medium, DoS threat) only when all 3
   requests are accepted, "mitigated" when refused after the first ones, Inconclusive
