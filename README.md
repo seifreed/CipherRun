@@ -1297,8 +1297,12 @@ Every `--mx` scan also checks mail transport security for the domain, in a
 object in the `--json` MX report; the `--csv` and `--html` MX reports add a
 summary table (MTA-STS, policy, TLS-RPT, MX DNSSEC), the MTA-STS MX coverage
 table and a per-MX DANE table, and `--xml` a `<mail_security>` section
-(MTA-STS and DANE govern port 25 relay; with `--port` they are checked against
-the certificates presented on the scanned port):
+(`port` names the scanned port). MTA-STS and DANE for SMTP govern MX delivery
+on port 25. With `--port N`, DANE looks up the `_N._tcp.<mx>` TLSA records
+(RFC 6698 §3), the ones published for the certificate scanned there, and the
+MTA-STS certificate check is skipped with an `mx_certificates_not_checked:
+port N` warning, because a submission or SMTPS certificate says nothing about
+the port 25 one:
 
 - **MTA-STS** (RFC 8461): the `_mta-sts.<domain>` TXT record (`v=STSv1`, a
   valid `id`; several records = no policy), then
@@ -1318,6 +1322,7 @@ the certificates presented on the scanned port):
   `v=TLSRPTv1` record and its `rua` destinations; a destination that is not
   a `mailto:` or `https:` URI is reported as `unsupported_rua_uri`.
 - **DANE for SMTP** (RFC 7672): per MX host, the `_25._tcp.<mx>` TLSA records
+  (`_<port>._tcp.<mx>` with `--port`)
   (usage, selector, matching type, data), whether the RRset validates under
   DNSSEC (through a validating resolver over the same `--resolvers`), the
   DNSSEC status of the MX host's address records, and whether a record

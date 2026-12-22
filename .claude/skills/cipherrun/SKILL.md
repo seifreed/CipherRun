@@ -174,6 +174,8 @@ Every `--mx` run also prints "Mail Transport Security (MTA-STS / DANE)" (JSON
 SSRF-checked, 64 KiB, 15 s), `mode`/`mx`/`max_age`, MX coverage (`*.` = one
 label; enforce = errors, testing = warnings) and port-25 cert validity;
 TLS-RPT `rua` (not mailto:/https: = `unsupported_rua_uri`); per-MX DANE: TLSA `_25._tcp.<mx>`, RRset + address DNSSEC,
+(`--port N`: TLSA `_N._tcp.<mx>`, MTA-STS cert check skipped = warning
+`mx_certificates_not_checked: port N`; port-25 DANE/MTA-STS need port 25),
 DANE-EE(3) match vs leaf (names/dates ignored); DANE-TA(2) needs the anchor
 in the chain (or a full `2 0 0`/`2 1 0` anchor that signed the top cert sent),
 verified signatures up to it and a leaf naming the MX or the domain (`failure`:

@@ -25,6 +25,10 @@ const ASSESSMENT_COMPLETED: &str = "mail_security.assessment.completed";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MailSecurityReport {
     pub domain: String,
+    /// Port the MX hosts were scanned on. DANE looks up `_<port>._tcp.<mx>`
+    /// (RFC 6698 §3); the MTA-STS certificate check covers port 25 only.
+    #[serde(default = "smtp_relay_port")]
+    pub port: u16,
     pub mta_sts: MtaStsReport,
     pub tls_rpt: TlsRptReport,
     /// DNSSEC status of the domain's MX RRset; DANE applies only when it is
@@ -32,6 +36,14 @@ pub struct MailSecurityReport {
     pub mx_dnssec: String,
     /// One entry per MX host, in MX priority order.
     pub dane: Vec<DaneMxReport>,
+}
+
+/// SMTP relay port: MTA-STS (RFC 8461) and DANE for SMTP (RFC 7672) govern
+/// MX delivery on it.
+pub const SMTP_RELAY_PORT: u16 = 25;
+
+fn smtp_relay_port() -> u16 {
+    SMTP_RELAY_PORT
 }
 
 /// DER certificate chain (leaf first) the MX scan retrieved, if any.
@@ -47,17 +59,24 @@ fn presented_chain(result: &Result<ScanResults>) -> Option<Vec<Vec<u8>>> {
     (!chain.is_empty()).then_some(chain)
 }
 
-/// Whether the port 25 certificate validated (trusted, name match, dates).
-fn certificate_valid(result: &Result<ScanResults>) -> Option<bool> {
+/// Whether the port 25 certificate validated (trusted, name match, dates);
+/// `None` when it was not retrieved or another port was scanned, since
+/// MTA-STS says nothing about other ports' certificates.
+fn certificate_valid(result: &Result<ScanResults>, port: u16) -> Option<bool> {
+    if port != SMTP_RELAY_PORT {
+        return None;
+    }
     let analysis = result.as_ref().ok()?.certificate_chain.as_ref()?;
     Some(analysis.validation.valid)
 }
 
-/// Assess MTA-STS, TLS-RPT and DANE for `domain` and its scanned MX hosts.
+/// Assess MTA-STS, TLS-RPT and DANE for `domain` and its MX hosts scanned
+/// on `port`.
 pub async fn assess(
     dns: &dyn MailDnsSource,
     fetcher: &dyn PolicyFetcher,
     domain: &str,
+    port: u16,
     results: &[(MxRecord, Result<ScanResults>)],
     allow_private: bool,
 ) -> MailSecurityReport {
@@ -67,15 +86,17 @@ pub async fn assess(
     let domain = &mta_sts::normalize(domain);
     let mx_hosts: Vec<(String, Option<bool>)> = results
         .iter()
-        .map(|(record, result)| (record.hostname.clone(), certificate_valid(result)))
+        .map(|(record, result)| (record.hostname.clone(), certificate_valid(result, port)))
         .collect();
-    let mta_sts = mta_sts::assess_mta_sts(dns, fetcher, domain, &mx_hosts, allow_private).await;
+    let mta_sts =
+        mta_sts::assess_mta_sts(dns, fetcher, domain, port, &mx_hosts, allow_private).await;
     let tls_rpt = mta_sts::assess_tls_rpt(dns, domain).await;
     let mx_dnssec = dns.mx_dnssec(domain).await;
     let mut dane = Vec::with_capacity(results.len());
     for (record, result) in results {
         let chain = presented_chain(result);
-        let mut report = dane::assess_mx(dns, domain, &record.hostname, chain.as_deref()).await;
+        let mut report =
+            dane::assess_mx(dns, domain, &record.hostname, port, chain.as_deref()).await;
         dane::apply_mx_dnssec(&mut report, mx_dnssec);
         dane.push(report);
     }
@@ -84,6 +105,7 @@ pub async fn assess(
     tracing::info!(event_name = ASSESSMENT_COMPLETED, mx_hosts, duration_ms, outcome = "completed", "Mail transport security assessed");
     MailSecurityReport {
         domain: domain.to_string(),
+        port,
         mta_sts,
         tls_rpt,
         mx_dnssec: mx_dnssec.label().to_string(),
@@ -95,13 +117,14 @@ pub async fn assess(
 /// and the HTTPS policy fetcher.
 pub async fn assess_with_resolvers(
     domain: &str,
+    port: u16,
     results: &[(MxRecord, Result<ScanResults>)],
     resolvers: &[String],
     allow_private: bool,
 ) -> Result<MailSecurityReport> {
     let dns = HickoryMailDns::from_resolvers(resolvers)?;
     let fetcher = HttpsPolicyFetcher::default();
-    Ok(assess(&dns, &fetcher, domain, results, allow_private).await)
+    Ok(assess(&dns, &fetcher, domain, port, results, allow_private).await)
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -156,13 +179,15 @@ mod tests {
     fn chain_and_validity_come_from_the_mx_scan() {
         let ok = scanned(vec![vec![1], vec![], vec![2]], true);
         assert_eq!(presented_chain(&ok), Some(vec![vec![1], vec![2]]));
-        assert_eq!(certificate_valid(&ok), Some(true));
+        assert_eq!(certificate_valid(&ok, 25), Some(true));
+        // MTA-STS validates the port 25 certificate only.
+        assert_eq!(certificate_valid(&ok, 587), None);
         assert_eq!(presented_chain(&scanned(vec![vec![]], false)), None);
         let bare: Result<ScanResults> = Ok(ScanResults::default());
         assert_eq!(presented_chain(&bare), None);
-        assert_eq!(certificate_valid(&bare), None);
+        assert_eq!(certificate_valid(&bare, 25), None);
         let failed: Result<ScanResults> = Err(crate::TlsError::Other("x".into()));
-        assert_eq!(certificate_valid(&failed), None);
+        assert_eq!(certificate_valid(&failed, 25), None);
     }
 
     #[tokio::test]
@@ -194,10 +219,11 @@ mod tests {
                 Err(crate::TlsError::Other("down".into())),
             ),
         ];
-        let report = assess(&dns, &fetcher, "example.test", &results, false).await;
+        let report = assess(&dns, &fetcher, "example.test", 25, &results, false).await;
         server.abort();
 
         assert_eq!(report.domain, "example.test");
+        assert_eq!(report.port, 25);
         assert_eq!(
             report.mta_sts.status,
             MtaStsStatus::Valid,
@@ -215,6 +241,72 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn another_port_uses_its_own_tlsa_name_and_skips_the_mta_sts_certificate_check() {
+        // `_25._tcp` TLSA records describe the relay certificate; the
+        // submission port's certificate must not be matched against them.
+        let leaf = rcgen::generate_simple_self_signed(vec!["mx1.example.test".to_string()])
+            .unwrap()
+            .cert
+            .der()
+            .to_vec();
+        let mut zone = FakeZone::default();
+        zone.txt("_mta-sts.example.test", &["v=STSv1; id=1"]);
+        zone.a("mta-sts.example.test", "93.184.215.14");
+        zone.tlsa("_25._tcp.mx1.example.test", 3, 1, 1, vec![0; 32]);
+        let (port, server) = serve_fake_dns(zone).await;
+        let resolver = crate::mail_security::test_dns::resolver_for_port(port);
+        let dns = HickoryMailDns::new(resolver.clone(), resolver);
+        let fetcher = mta_sts::tests::FakeFetcher::new(Ok(FetchedPolicy {
+            body: "version: STSv1\nmode: enforce\nmx: *.example.test\nmax_age: 86400\n".into(),
+            content_type: Some("text/plain".into()),
+        }));
+        let results = vec![(record(10, "mx1.example.test"), scanned(vec![leaf], false))];
+        let report = assess(&dns, &fetcher, "example.test", 587, &results, false).await;
+        server.abort();
+
+        assert_eq!(report.port, 587);
+        assert_eq!(report.dane[0].tlsa_name, "_587._tcp.mx1.example.test");
+        assert_eq!(report.dane[0].status, DaneStatus::NotPublished);
+        assert_eq!(report.mta_sts.status, MtaStsStatus::Valid);
+        assert_eq!(report.mta_sts.mx_coverage[0].certificate_valid, None);
+        assert_eq!(
+            report.mta_sts.warnings,
+            ["mx_certificates_not_checked: port 587"]
+        );
+    }
+
+    #[test]
+    fn reports_without_a_port_default_to_smtp_relay() {
+        let report = MailSecurityReport {
+            domain: "example.test".into(),
+            port: 587,
+            mta_sts: MtaStsReport {
+                status: MtaStsStatus::NotPublished,
+                txt_record: None,
+                id: None,
+                policy_url: String::new(),
+                policy: None,
+                mx_coverage: Vec::new(),
+                errors: Vec::new(),
+                warnings: Vec::new(),
+            },
+            tls_rpt: TlsRptReport {
+                published: false,
+                record: None,
+                rua: Vec::new(),
+                errors: Vec::new(),
+            },
+            mx_dnssec: "insecure".into(),
+            dane: Vec::new(),
+        };
+        let mut json = serde_json::to_value(&report).unwrap();
+        assert_eq!(json["port"], 587);
+        json.as_object_mut().unwrap().remove("port");
+        let older: MailSecurityReport = serde_json::from_value(json).unwrap();
+        assert_eq!(older.port, SMTP_RELAY_PORT);
+    }
+
+    #[tokio::test]
     async fn the_domain_is_normalized_before_building_names_and_the_policy_url() {
         let mut zone = FakeZone::default();
         zone.txt("_mta-sts.example.test", &["v=STSv1; id=1"]);
@@ -226,7 +318,7 @@ mod tests {
             body: "version: STSv1\nmode: none\nmax_age: 86400\n".into(),
             content_type: Some("text/plain".into()),
         }));
-        let report = assess(&dns, &fetcher, "Example.TEST.", &[], false).await;
+        let report = assess(&dns, &fetcher, "Example.TEST.", 25, &[], false).await;
         server.abort();
         assert_eq!(report.domain, "example.test");
         assert_eq!(
@@ -244,14 +336,14 @@ mod tests {
         let probe = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
         probe.send_to(b"junk", ("127.0.0.1", port)).await.unwrap();
         let resolvers = vec![format!("127.0.0.1:{port}")];
-        let report = assess_with_resolvers("example.test", &[], &resolvers, false)
+        let report = assess_with_resolvers("example.test", 25, &[], &resolvers, false)
             .await
             .unwrap();
         server.abort();
         assert_eq!(report.mta_sts.status, MtaStsStatus::NotPublished);
         assert!(!report.tls_rpt.published);
         assert!(
-            assess_with_resolvers("example.test", &[], &["bad".to_string()], false)
+            assess_with_resolvers("example.test", 25, &[], &["bad".to_string()], false)
                 .await
                 .is_err()
         );

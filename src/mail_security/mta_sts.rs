@@ -72,8 +72,8 @@ pub struct MxPolicyMatch {
     /// The policy `mx` pattern that matches, if any.
     pub matched_pattern: Option<String>,
     /// The certificate presented on port 25 validated (trusted chain, name
-    /// match, not expired), as RFC 8461 §4.1 requires; `None` when the
-    /// scan did not retrieve it.
+    /// match, not expired), as RFC 8461 §4.2 requires; `None` when the
+    /// scan did not retrieve it or scanned another port.
     pub certificate_valid: Option<bool>,
 }
 
@@ -287,11 +287,15 @@ pub fn mx_matches(pattern: &str, host: &str) -> bool {
 }
 
 /// Assess MTA-STS for `domain` given its MX hosts and, per host, whether its
-/// port 25 certificate validated.
+/// port 25 certificate validated. MTA-STS certificate validation (RFC 8461
+/// §4.2) governs MX delivery, which is SMTP on port 25, so when the MX hosts
+/// were scanned on another `port` their
+/// certificates are not checked against the policy and a warning says so.
 pub async fn assess_mta_sts(
     dns: &dyn MailDnsSource,
     fetcher: &dyn PolicyFetcher,
     domain: &str,
+    port: u16,
     mx_hosts: &[(String, Option<bool>)],
     allow_private: bool,
 ) -> MtaStsReport {
@@ -316,6 +320,15 @@ pub async fn assess_mta_sts(
         &mut report,
     )
     .await;
+    let policy_applies = report
+        .policy
+        .as_ref()
+        .is_some_and(|policy| matches!(policy.mode.as_deref(), Some("enforce" | "testing")));
+    if policy_applies && port != super::SMTP_RELAY_PORT {
+        report
+            .warnings
+            .push(format!("mx_certificates_not_checked: port {port}"));
+    }
     let status = report.status.code();
     #[rustfmt::skip]
     tracing::info!(event_name = MTA_STS_ASSESSED, status, errors = report.errors.len(), "MTA-STS assessed");

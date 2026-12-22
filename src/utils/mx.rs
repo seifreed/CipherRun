@@ -2,6 +2,8 @@
 
 use crate::Result;
 use crate::application::ScanRequest;
+// SMTP relay port that MX hosts accept mail on (plaintext, then STARTTLS).
+use crate::mail_security::SMTP_RELAY_PORT;
 use crate::rating::RatingCalculator;
 use crate::scanner::{
     CertificateAnalysisResult, RatingResults, aggregation::ConservativeAggregator,
@@ -21,8 +23,6 @@ use std::str;
 use std::time::{Duration, Instant};
 use tracing::{debug, info, warn};
 
-/// SMTP relay port that MX hosts accept mail on (plaintext, then STARTTLS).
-const SMTP_RELAY_PORT: u16 = 25;
 /// SMTPS: SMTP over implicit TLS (RFC 8314 section 3.3).
 const SMTPS_PORT: u16 = 465;
 

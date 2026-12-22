@@ -682,6 +682,7 @@ impl CipherRunSchema {
             "required": ["domain", "mta_sts", "tls_rpt", "mx_dnssec", "dane"],
             "properties": {
                 "domain": { "type": "string" },
+                "port": { "type": "integer", "minimum": 1, "maximum": 65535, "description": "Port the MX hosts were scanned on; DANE uses _<port>._tcp TLSA records and the MTA-STS certificate check covers port 25 only (absent in older reports: 25)" },
                 "mx_dnssec": { "type": "string", "description": "DNSSEC status of the MX RRset; DANE applies only when secure" },
                 "mta_sts": {
                     "type": "object",

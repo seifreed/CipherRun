@@ -9,8 +9,9 @@ use crate::scanner::ScanResults;
 
 const FIELD_VALUE: [&str; 2] = ["Field", "Value"];
 const COVERAGE_HEADERS: [&str; 3] = ["MX Host", "Matched Pattern", "Certificate Valid"];
-const DANE_HEADERS: [&str; 6] = [
+const DANE_HEADERS: [&str; 7] = [
     "MX Host",
+    "TLSA Name",
     "Status",
     "TLSA DNSSEC",
     "Address DNSSEC",
@@ -61,6 +62,7 @@ fn dane_row(mx: &DaneMxReport) -> Vec<String> {
     let records: Vec<String> = mx.records.iter().map(tlsa_record).collect();
     vec![
         mx.hostname.clone(),
+        mx.tlsa_name.clone(),
         mx.status.label().to_string(),
         or_na(mx.tlsa_dnssec.as_deref()),
         or_na(mx.address_dnssec.as_deref()),
@@ -74,6 +76,7 @@ fn summary_table(report: &MailSecurityReport) -> ReportTable {
     let policy = sts.policy.as_ref();
     let rows: Vec<(&str, String)> = vec![
         ("Domain", report.domain.clone()),
+        ("Scanned Port", report.port.to_string()),
         ("MTA-STS", sts.status.label().to_string()),
         ("MTA-STS TXT", or_na(sts.txt_record.as_deref())),
         ("MTA-STS Policy URL", sts.policy_url.clone()),
@@ -133,7 +136,7 @@ pub(crate) fn mail_security_tables(results: &ScanResults) -> Vec<ReportTable> {
         });
     }
     tables.push(ReportTable {
-        title: "DANE (TLSA _25._tcp.<mx>)",
+        title: "DANE (TLSA per MX host)",
         subsection: true,
         key_value: false,
         headers: DANE_HEADERS.to_vec(),
@@ -169,6 +172,7 @@ pub(crate) mod tests {
     pub(crate) fn mail_report() -> MailSecurityReport {
         MailSecurityReport {
             domain: "example.com".into(),
+            port: 25,
             mta_sts: MtaStsReport {
                 status: MtaStsStatus::Valid,
                 txt_record: Some(format!("v=STSv1; id={HOSTILE}")),
@@ -262,6 +266,7 @@ pub(crate) mod tests {
                 .map(|row| row[1].clone())
                 .unwrap()
         };
+        assert_eq!(field("Scanned Port"), "25");
         assert_eq!(field("MTA-STS"), "valid");
         assert_eq!(field("Policy Mode"), "enforce");
         assert_eq!(field("Policy Max Age"), "86400");
@@ -275,7 +280,14 @@ pub(crate) mod tests {
         let dane = &tables[2];
         assert_eq!(dane.headers, DANE_HEADERS);
         assert_eq!(
-            dane.rows[0][4],
+            dane.rows[0][1..3],
+            [
+                "_25._tcp.mx1.example.com",
+                "MISMATCH (no TLSA record matches the certificate)"
+            ]
+        );
+        assert_eq!(
+            dane.rows[0][5],
             "DANE-TA 2 0 1 ab (matches); DANE-TA 2 0 1 ab (name_mismatch); \
              DANE-TA 2 0 1 ab (no_match); DANE-TA 2 0 1 ab (not checked); \
              DANE-TA 2 0 1 ab (unusable for SMTP)"
@@ -284,6 +296,7 @@ pub(crate) mod tests {
             dane.rows[1][..],
             [
                 HOSTILE,
+                "",
                 "TLSA lookup failed",
                 "N/A",
                 "N/A",

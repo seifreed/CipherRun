@@ -105,6 +105,7 @@ impl MxTestCommand {
         let network = &self.args.network;
         let assessed = crate::mail_security::assess_with_resolvers(
             mx_domain,
+            crate::utils::mx::MxTester::mx_port(self.args.port),
             results,
             &network.resolvers,
             network.allow_private,
@@ -911,9 +912,9 @@ mod tests {
         );
         let read = |name: &str| std::fs::read_to_string(path(name)).unwrap();
         let (csv, html, xml) = (read("mx.csv"), read("mx.html"), read("mx.xml"));
-        assert!(csv.contains("=== DANE (TLSA _25._TCP.<MX>) ==="));
+        assert!(csv.contains("=== DANE (TLSA PER MX HOST) ==="));
         // Commas inside a cell are neutralized so the row keeps its columns.
-        assert!(csv.contains("<script>a;\"b\"</script>,TLSA lookup failed,N/A,N/A,N/A,servfail"));
+        assert!(csv.contains("<script>a;\"b\"</script>,,TLSA lookup failed,N/A,N/A,N/A,servfail"));
         assert!(html.contains("<h2>Mail Transport Security (MTA-STS / TLS-RPT)</h2>"));
         assert!(
             html.contains("&lt;script&gt;a,&quot;b&quot;&lt;/script&gt;")

@@ -39,12 +39,8 @@ pub fn render_mail_security(report: &MailSecurityReport) -> String {
     let _ = writeln!(out, "{}", "=".repeat(title.len()));
     render_mta_sts(&mut out, &report.mta_sts);
     render_tls_rpt(&mut out, &report.tls_rpt);
-    let _ = writeln!(
-        out,
-        "{} [MX DNSSEC: {}]",
-        "DANE (TLSA _25._tcp.<mx>):".bold(),
-        report.mx_dnssec
-    );
+    let dane = format!("DANE (TLSA _{}._tcp.<mx>):", report.port);
+    let _ = writeln!(out, "{} [MX DNSSEC: {}]", dane.bold(), report.mx_dnssec);
     for mx in &report.dane {
         render_dane(&mut out, mx);
     }
@@ -204,6 +200,7 @@ mod tests {
         colored::control::set_override(false);
         let report = MailSecurityReport {
             domain: "example.com".into(),
+            port: 25,
             mx_dnssec: "secure".into(),
             mta_sts: MtaStsReport {
                 status: MtaStsStatus::Invalid,
@@ -288,6 +285,7 @@ mod tests {
 
         let minimal = MailSecurityReport {
             domain: "example.org".into(),
+            port: 25,
             mx_dnssec: "insecure".into(),
             mta_sts: MtaStsReport {
                 status: MtaStsStatus::NotPublished,
@@ -310,9 +308,12 @@ mod tests {
         let text = render_mail_security(&minimal);
         assert!(text.contains("MTA-STS: not published\n"), "{text}");
         assert!(text.contains("TLS-RPT: not published"), "{text}");
+        assert!(text.contains("DANE (TLSA _25._tcp.<mx>):"), "{text}");
         assert!(!text.contains("Policy:"));
 
         let mut partial = minimal;
+        partial.port = 465;
+        assert!(render_mail_security(&partial).contains("DANE (TLSA _465._tcp.<mx>):"));
         partial.mta_sts.status = MtaStsStatus::Valid;
         partial.mta_sts.policy = Some(MtaStsPolicy::default());
         assert!(render_mail_security(&partial).contains("(mode ?, max_age ?)"));
@@ -324,6 +325,7 @@ mod tests {
         let esc = "\u{1b}]0;pwned\u{7}\u{1b}[2J";
         let report = MailSecurityReport {
             domain: "example.com".into(),
+            port: 25,
             mx_dnssec: "insecure".into(),
             mta_sts: MtaStsReport {
                 status: MtaStsStatus::Invalid,

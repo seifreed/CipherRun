@@ -156,7 +156,7 @@ async fn enforce_policy_covering_every_mx_is_valid() {
         ("mx1.example.com", Some(true)),
         ("x.mail.example.com", None),
     ]);
-    let report = assess_mta_sts(&dns, &fetcher, "example.com", &hosts, false).await;
+    let report = assess_mta_sts(&dns, &fetcher, "example.com", 25, &hosts, false).await;
     assert_eq!(report.status, MtaStsStatus::Valid, "{report:?}");
     assert_eq!(report.id.as_deref(), Some("abc123"));
     assert_eq!(
@@ -183,7 +183,7 @@ async fn enforce_policy_flags_uncovered_mx_and_invalid_certificates() {
         ("mx1.example.com", Some(false)),
         ("rogue.example.net", None),
     ]);
-    let report = assess_mta_sts(&dns, &fetcher, "example.com", &hosts, false).await;
+    let report = assess_mta_sts(&dns, &fetcher, "example.com", 25, &hosts, false).await;
     assert_eq!(report.status, MtaStsStatus::Invalid);
     assert_eq!(
         report.errors,
@@ -203,15 +203,33 @@ async fn testing_mode_reports_problems_as_warnings_and_none_mode_skips_them() {
         content_type: None,
     }));
     let hosts = mx(&[("mx1.example.com", Some(false))]);
-    let report = assess_mta_sts(&dns, &testing, "example.com", &hosts, false).await;
+    let report = assess_mta_sts(&dns, &testing, "example.com", 25, &hosts, false).await;
     assert_eq!(report.status, MtaStsStatus::Valid);
     assert_eq!(report.warnings.len(), 3);
 
     let none = FakeFetcher::new(policy("version: STSv1\nmode: none\nmax_age: 86400\n"));
-    let report = assess_mta_sts(&dns, &none, "example.com", &hosts, false).await;
+    let report = assess_mta_sts(&dns, &none, "example.com", 25, &hosts, false).await;
     assert_eq!(report.status, MtaStsStatus::Valid);
     assert!(report.warnings.is_empty());
     assert_eq!(report.mx_coverage[0].matched_pattern, None);
+}
+
+#[tokio::test]
+async fn another_port_leaves_certificates_unchecked_and_says_so() {
+    // MTA-STS certificate validation covers MX delivery on port 25; a
+    // submission certificate (587) says nothing about it.
+    let dns = dns_with(&["v=STSv1; id=abc"]);
+    let hosts = mx(&[("mx1.example.com", None)]);
+    let enforce = FakeFetcher::new(policy(ENFORCE));
+    let report = assess_mta_sts(&dns, &enforce, "example.com", 587, &hosts, false).await;
+    assert_eq!(report.status, MtaStsStatus::Valid, "{report:?}");
+    assert_eq!(report.warnings, ["mx_certificates_not_checked: port 587"]);
+
+    let none = FakeFetcher::new(policy("version: STSv1\nmode: none\nmax_age: 86400\n"));
+    let report = assess_mta_sts(&dns, &none, "example.com", 465, &hosts, false).await;
+    assert!(report.warnings.is_empty());
+    let missing = assess_mta_sts(&dns_with(&[]), &none, "example.com", 465, &hosts, false).await;
+    assert!(missing.warnings.is_empty());
 }
 
 #[tokio::test]
@@ -219,16 +237,16 @@ async fn txt_record_problems_are_reported() {
     let fetcher = FakeFetcher::new(policy(ENFORCE));
     let hosts = mx(&[("mx1.example.com", None)]);
 
-    let none = assess_mta_sts(&dns_with(&[]), &fetcher, "example.com", &hosts, false).await;
+    let none = assess_mta_sts(&dns_with(&[]), &fetcher, "example.com", 25, &hosts, false).await;
     assert_eq!(none.status, MtaStsStatus::NotPublished);
 
     let multiple = dns_with(&["v=STSv1; id=a", "v=STSv1; id=b"]);
-    let report = assess_mta_sts(&multiple, &fetcher, "example.com", &hosts, false).await;
+    let report = assess_mta_sts(&multiple, &fetcher, "example.com", 25, &hosts, false).await;
     assert_eq!(report.status, MtaStsStatus::Invalid);
     assert_eq!(report.errors, ["multiple_sts_txt_records"]);
 
     let bad_id = dns_with(&["v=STSv1; id=not-valid!"]);
-    let report = assess_mta_sts(&bad_id, &fetcher, "example.com", &hosts, false).await;
+    let report = assess_mta_sts(&bad_id, &fetcher, "example.com", 25, &hosts, false).await;
     assert_eq!(report.status, MtaStsStatus::Invalid);
     assert_eq!(report.errors, ["invalid_or_missing_id"]);
 
@@ -236,7 +254,7 @@ async fn txt_record_problems_are_reported() {
     failing
         .txt
         .insert("_mta-sts.example.com".into(), Err("servfail".into()));
-    let report = assess_mta_sts(&failing, &fetcher, "example.com", &hosts, false).await;
+    let report = assess_mta_sts(&failing, &fetcher, "example.com", 25, &hosts, false).await;
     assert_eq!(report.status, MtaStsStatus::DnsError);
     assert_eq!(report.errors, ["txt_lookup_failed: servfail"]);
     // Only the record with a bad id (still a policy) was fetched.
@@ -253,21 +271,21 @@ async fn policy_fetch_respects_ssrf_rules_and_reports_failures() {
         "mta-sts.example.com".into(),
         Ok(vec!["127.0.0.1".parse().unwrap()]),
     );
-    let report = assess_mta_sts(&private, &ok, "example.com", &hosts, false).await;
+    let report = assess_mta_sts(&private, &ok, "example.com", 25, &hosts, false).await;
     assert_eq!(report.status, MtaStsStatus::PolicyUnavailable);
     assert_eq!(
         report.errors,
         ["policy_fetch_failed: policy_host_private_address"]
     );
     assert_eq!(ok.calls.lock().unwrap().len(), 0);
-    let allowed = assess_mta_sts(&private, &ok, "example.com", &hosts, true).await;
+    let allowed = assess_mta_sts(&private, &ok, "example.com", 25, &hosts, true).await;
     assert_eq!(allowed.status, MtaStsStatus::Valid);
 
     let mut unresolved = dns_with(&["v=STSv1; id=a"]);
     unresolved
         .addresses
         .insert("mta-sts.example.com".into(), Ok(Vec::new()));
-    let report = assess_mta_sts(&unresolved, &ok, "example.com", &hosts, false).await;
+    let report = assess_mta_sts(&unresolved, &ok, "example.com", 25, &hosts, false).await;
     assert_eq!(
         report.errors,
         ["policy_fetch_failed: policy_host_not_resolved"]
@@ -277,7 +295,7 @@ async fn policy_fetch_respects_ssrf_rules_and_reports_failures() {
     lookup_failed
         .addresses
         .insert("mta-sts.example.com".into(), Err("timeout".into()));
-    let report = assess_mta_sts(&lookup_failed, &ok, "example.com", &hosts, false).await;
+    let report = assess_mta_sts(&lookup_failed, &ok, "example.com", 25, &hosts, false).await;
     assert_eq!(report.errors, ["policy_fetch_failed: timeout"]);
 
     let logs = std::sync::Arc::new(Mutex::new(Vec::new()));
@@ -293,6 +311,7 @@ async fn policy_fetch_respects_ssrf_rules_and_reports_failures() {
         &dns_with(&["v=STSv1; id=a"]),
         &failing,
         "example.com",
+        25,
         &hosts,
         false,
     )

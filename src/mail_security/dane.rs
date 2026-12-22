@@ -11,7 +11,7 @@ const DANE_ASSESSED: &str = "mail_security.dane.assessed";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DaneStatus {
-    /// No TLSA records at `_25._tcp.<mx>`.
+    /// No TLSA records at `_<port>._tcp.<mx>`.
     NotPublished,
     /// The TLSA RRset is DNSSEC-secure and a usable record matches the
     /// presented certificate chain.
@@ -141,9 +141,11 @@ pub struct DaneMxReport {
     pub error_code: Option<String>,
 }
 
-/// TLSA owner name for SMTP on port 25 of `mx_host`.
-pub fn tlsa_name(mx_host: &str) -> String {
-    format!("_25._tcp.{}", mx_host.trim_end_matches('.'))
+/// TLSA owner name for TCP `port` of `mx_host` (RFC 6698 §3): `_25._tcp`
+/// for SMTP relay (RFC 7672), the scanned port otherwise, so the records are
+/// matched against the certificate of the service they were published for.
+pub fn tlsa_name(mx_host: &str, port: u16) -> String {
+    format!("_{port}._tcp.{}", mx_host.trim_end_matches('.'))
 }
 
 fn usage_name(usage: u8) -> String {
@@ -334,15 +336,16 @@ pub fn record_matches(record: &TlsaRecord, chain: &[Vec<u8>], names: &[&str]) ->
     is_usable(record) && check_record(record, chain, names).is_ok()
 }
 
-/// Assess DANE for `mx_host` of the next-hop domain `domain`, matching
-/// against `chain` (leaf first, DER) when the scan retrieved it.
+/// Assess DANE for `mx_host` of the next-hop domain `domain` on `port`,
+/// matching against `chain` (leaf first, DER) when the scan retrieved it.
 pub async fn assess_mx(
     dns: &dyn MailDnsSource,
     domain: &str,
     mx_host: &str,
+    port: u16,
     chain: Option<&[Vec<u8>]>,
 ) -> DaneMxReport {
-    let name = tlsa_name(mx_host);
+    let name = tlsa_name(mx_host, port);
     let mut report = DaneMxReport {
         hostname: mx_host.to_string(),
         tlsa_name: name.clone(),
@@ -892,7 +895,14 @@ mod tests {
             let json = serde_json::to_value(status).unwrap();
             assert_eq!(json, status.code());
         }
-        assert_eq!(tlsa_name("mx.example.test."), "_25._tcp.mx.example.test");
+        assert_eq!(
+            tlsa_name("mx.example.test.", 25),
+            "_25._tcp.mx.example.test"
+        );
+        assert_eq!(
+            tlsa_name("mx.example.test", 465),
+            "_465._tcp.mx.example.test"
+        );
     }
 
     struct FakeTlsa(Result<TlsaAnswer, String>, DnssecValidation);
@@ -931,7 +941,7 @@ mod tests {
         chain: Option<&[Vec<u8>]>,
     ) -> DaneMxReport {
         let dns = FakeTlsa(Ok(TlsaAnswer { records, dnssec }), address);
-        assess_mx(&dns, "example.test", "mx.example.test", chain).await
+        assess_mx(&dns, "example.test", "mx.example.test", 25, chain).await
     }
 
     #[tokio::test]
@@ -1009,6 +1019,7 @@ mod tests {
             &FakeTlsa(Err("servfail".into()), DnssecValidation::Secure),
             "example.test",
             "mx.example.test",
+            25,
             None,
         )
         .await;

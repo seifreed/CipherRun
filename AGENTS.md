@@ -50,6 +50,7 @@ Recorded decisions:
 - **NIST SP 800-52r2 requires TLS 1.3 support.** §3.1: servers shall support TLS 1.2 and agencies shall support TLS 1.3 by 1 January 2024, so a TLS 1.2-only server fails NIST-3.1.1.
 - **Database `[retention] max_age_days` is enforced, and 0 disables it.** Retention runs whenever the database config is opened and hourly in the API server, like Prometheus TSDB retention and Grafana Loki's compactor, which delete expired data in the background without a separate command. `0` keeps data forever, as Loki's `retention_period: 0s` does, instead of deleting every scan.
 - **AIA intermediate fetching is on by default, without `--phone-out`, only for untrusted chains.** This is what Chrome, Edge, Safari and SSL Labs do ("extra download"); Firefox instead ships intermediates. The download is SSRF-guarded and size- and time-bounded, and the chain keeps a ChainIncomplete issue (SSL Labs caps it at B).
+- **`--mx --port N` evaluates DANE and MTA-STS for the scanned port only.** DANE looks up `_N._tcp.<mx>` (RFC 6698 §3 TLSA owner naming), so the scanned certificate is matched against the records published for that service, never against `_25._tcp` (RFC 7672 DANE for SMTP covers port 25 relay). The MTA-STS certificate requirement (RFC 8461 §4.2) applies to MX delivery on port 25, so on other ports the per-MX `certificate_valid` is null and the report warns `mx_certificates_not_checked: port N`; TXT, policy and MX coverage are port-independent and still evaluated.
 
 ## CipherRun skill upkeep
 
