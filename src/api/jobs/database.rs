@@ -338,9 +338,6 @@ impl JobQueue for DatabaseJobQueue {
     )]
     async fn enqueue(&self, job: ScanJob) -> Result<String> {
         self.ensure_schema().await?;
-        if self.active_count().await? >= i64::try_from(self.max_capacity).unwrap_or(i64::MAX) {
-            tls_bail!("Job queue is full");
-        }
         if let Some(key) = job.idempotency_key.as_deref() {
             let query = format!(
                 "SELECT id, request_fingerprint FROM {TABLE} WHERE tenant_id = {} AND principal_id = {} AND idempotency_key = {}",
@@ -387,6 +384,12 @@ impl JobQueue for DatabaseJobQueue {
                         .to_string(),
                 });
             }
+        }
+
+        // An idempotent replay returns the accepted job above even when the
+        // queue is full; only a genuinely new job needs free capacity.
+        if self.active_count().await? >= i64::try_from(self.max_capacity).unwrap_or(i64::MAX) {
+            tls_bail!("Job queue is full");
         }
 
         let json = serde_json::to_string(&job)?;
@@ -1019,8 +1022,21 @@ mod tests {
         tenant_a.request_fingerprint = Some("fingerprint".to_string());
         let first_id = queue.enqueue(tenant_a.clone()).await.unwrap();
 
-        let replay_id = queue.enqueue(tenant_a).await.unwrap();
+        let replay_id = queue.enqueue(tenant_a.clone()).await.unwrap();
         assert_eq!(replay_id, first_id);
+
+        // A replay still returns the accepted job when the queue is full.
+        let full = DatabaseJobQueue::new(
+            Arc::new(
+                DatabasePool::new(&DatabaseConfig::sqlite(directory.path().join("full.db")))
+                    .await
+                    .unwrap(),
+            ),
+            1,
+            None,
+        );
+        let accepted_id = full.enqueue(tenant_a.clone()).await.unwrap();
+        assert_eq!(full.enqueue(tenant_a).await.unwrap(), accepted_id);
 
         let mut tenant_b = ScanJob::new_owned(
             "example.com:443".to_string(),

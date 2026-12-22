@@ -497,14 +497,6 @@ impl JobQueue for InMemoryJobQueue {
         let mut queue = self.queue.write().await;
         let mut jobs = self.jobs.write().await;
 
-        let active_jobs = jobs
-            .values()
-            .filter(|job| matches!(job.status, ScanStatus::Queued | ScanStatus::Running))
-            .count();
-        if active_jobs >= self.max_capacity {
-            tls_bail!("Job queue is full");
-        }
-
         let job_id = job.id.clone();
         if let Some(idempotency_key) = job.idempotency_key.as_deref()
             && let Some(existing) = jobs.values().find(|existing| {
@@ -520,6 +512,15 @@ impl JobQueue for InMemoryJobQueue {
                 message: "Idempotency-Key was already used with a different scan request"
                     .to_string(),
             });
+        }
+        // An idempotent replay returns the accepted job above even when the
+        // queue is full; only a genuinely new job needs free capacity.
+        let active_jobs = jobs
+            .values()
+            .filter(|job| matches!(job.status, ScanStatus::Queued | ScanStatus::Running))
+            .count();
+        if active_jobs >= self.max_capacity {
+            tls_bail!("Job queue is full");
         }
         if jobs.contains_key(&job_id) {
             tls_bail!("Job already exists: {}", job_id);
@@ -1677,6 +1678,22 @@ mod tests {
         other_tenant.request_fingerprint = Some("fingerprint-1".to_string());
         let other_tenant_id = queue.enqueue(other_tenant).await.unwrap();
         assert_ne!(other_tenant_id, first_id);
+
+        // A replay of an accepted request still returns its job when the
+        // queue has no room for new work.
+        let full = InMemoryJobQueue::new(1);
+        let mut accepted = ScanJob::new_owned(
+            "example.com:443".to_string(),
+            ScanOptions::default(),
+            None,
+            "principal-1".to_string(),
+            "key-1".to_string(),
+            None,
+        );
+        accepted.idempotency_key = Some("request-1".to_string());
+        accepted.request_fingerprint = Some("fingerprint-1".to_string());
+        let accepted_id = full.enqueue(accepted.clone()).await.unwrap();
+        assert_eq!(full.enqueue(accepted).await.unwrap(), accepted_id);
         assert_eq!(
             queue
                 .get_job(&other_tenant_id)
