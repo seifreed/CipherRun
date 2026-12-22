@@ -575,6 +575,15 @@ issue (SSL Labs "Incorrect order" / "Contains extra certs"). A last
 certificate that is a cross-signed copy of a stored root (for example ISRG
 Root X1 issued by the expired DST Root CA X3) is not checked for expiry or
 SHA-1, since clients anchor at the stored root instead.
+A chain that does not reach a trusted root is completed, as browsers and
+SSL Labs do, by downloading the missing issuers from the Authority Information
+Access caIssuers URLs (plain HTTP only, through the same private-address guard
+and address pinning as CRL/OCSP, 5 s and 256 KiB per download, at most three
+downloads; DER, PKCS#7 or PEM). Such a chain is trusted but gets a `Medium`
+`ChainIncomplete` issue naming what the server left out, and the grade is
+capped at `B` ("Incomplete certificate chain"), as SSL Labs does; clients that
+do not fetch AIA (OpenSSL, curl, Java, many apps) reject it. The downloads
+happen without `--phone-out`, only when the presented chain is not trusted.
 A publicly trusted leaf valid for more than 398 days (notAfter minus
 notBefore) is reported as a `High` `ValidityTooLong` issue and the certificate
 as not valid: Chrome and Apple platforms reject such certificates (CA/Browser

@@ -1112,6 +1112,36 @@ fn sha1_signed_certificate_grades_t_like_ssl_labs() {
 }
 
 #[test]
+fn incomplete_chain_completed_through_aia_caps_at_b_like_ssl_labs() {
+    use crate::certificates::validator::{IssueSeverity, IssueType, ValidationIssue};
+
+    let protocols = [
+        protocol_result(Protocol::TLS12, false, 1),
+        protocol_result(Protocol::TLS13, true, 1),
+    ];
+    let mut cert = valid_certificate();
+    cert.issues.push(ValidationIssue {
+        severity: IssueSeverity::Medium,
+        issue_type: IssueType::ChainIncomplete,
+        description: "incomplete".to_string(),
+    });
+
+    let rating = RatingCalculator::calculate(&protocols, &HashMap::new(), Some(&cert), &[]);
+    assert_eq!(rating.grade, Grade::B);
+    assert!(
+        rating
+            .warnings
+            .iter()
+            .any(|warning| warning == "Incomplete certificate chain - grade capped at B")
+    );
+
+    // Untrusted even after AIA: T, not a B cap.
+    cert.trust_chain_valid = false;
+    let rating = RatingCalculator::calculate(&protocols, &HashMap::new(), Some(&cert), &[]);
+    assert_eq!(rating.grade, Grade::T);
+}
+
+#[test]
 fn short_certificate_keys_cap_like_ssl_labs() {
     use crate::certificates::validator::{IssueSeverity, IssueType, ValidationIssue};
 

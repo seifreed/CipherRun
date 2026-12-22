@@ -10,8 +10,13 @@ use colored::Colorize;
 /// complete for clients, so only a chain that reaches no trusted root is
 /// flagged.
 fn chain_completeness(chain: &CertificateChain, validation: &ValidationResult) -> ColoredString {
+    let aia_completed = validation.issues.iter().any(|issue| {
+        issue.issue_type == crate::certificates::validator::IssueType::ChainIncomplete
+    });
     if chain.is_complete() {
         "Y Yes".green()
+    } else if aia_completed && validation.trust_chain_valid {
+        "! No (missing intermediates downloaded through AIA)".yellow()
     } else if validation.trust_chain_valid {
         "Y Yes (root from trust store)".green()
     } else {
@@ -499,6 +504,18 @@ mod tests {
             chain_completeness(&without_root, &validation(false))
                 .to_string()
                 .contains("No root CA")
+        );
+        let mut aia = validation(true);
+        aia.issues
+            .push(crate::certificates::validator::ValidationIssue {
+                severity: crate::certificates::validator::IssueSeverity::Medium,
+                issue_type: crate::certificates::validator::IssueType::ChainIncomplete,
+                description: "incomplete".to_string(),
+            });
+        assert!(
+            chain_completeness(&without_root, &aia)
+                .to_string()
+                .contains("downloaded through AIA")
         );
     }
 }

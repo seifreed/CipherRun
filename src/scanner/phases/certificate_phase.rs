@@ -370,23 +370,80 @@ impl CertificatePhase {
         // --no-check-certificate only makes the *grade* ignore trust (see
         // Scanner::calculate_rating); the report keeps the real validation
         // facts so an expired or untrusted certificate is never shown as valid.
+        // Validate entire chain
+        Self::certificate_validator(context)?.validate_chain(chain)
+    }
+
+    fn certificate_validator(context: &ScanContext) -> Result<CertificateValidator> {
         let hostname = Self::tls_hostname(context);
 
-        let validator = if let Some(additional_ca) = context.args.tls.add_ca.as_deref() {
-            CertificateValidator::with_platform_trust_and_additional_ca(hostname, additional_ca)
-                .map_err(|error| crate::TlsError::InvalidInput {
-                    message: format!(
-                        "Invalid additional CA path '{}': {}",
-                        additional_ca.display(),
-                        error
-                    ),
-                })?
-        } else {
-            CertificateValidator::with_platform_trust(hostname)?
-        };
+        Ok(
+            if let Some(additional_ca) = context.args.tls.add_ca.as_deref() {
+                CertificateValidator::with_platform_trust_and_additional_ca(hostname, additional_ca)
+                    .map_err(|error| crate::TlsError::InvalidInput {
+                        message: format!(
+                            "Invalid additional CA path '{}': {}",
+                            additional_ca.display(),
+                            error
+                        ),
+                    })?
+            } else {
+                CertificateValidator::with_platform_trust(hostname)?
+            },
+        )
+    }
 
-        // Validate entire chain
-        validator.validate_chain(chain)
+    /// When the presented chain is not trusted, try to complete it with
+    /// issuers downloaded from caIssuers URLs, as browsers and SSL Labs do.
+    /// On success `validation` becomes the completed path's result plus a
+    /// `ChainIncomplete` issue naming what the server left out (SSL Labs:
+    /// "Chain issues: Incomplete", grade capped at B), and the completed path
+    /// is returned for the revocation check, which needs the issuer.
+    async fn complete_chain_via_aia(
+        context: &ScanContext,
+        chain: &CertificateChain,
+        validation: &mut ValidationResult,
+        fetcher: &dyn crate::certificates::aia::IssuerFetcher,
+    ) -> Result<Option<CertificateChain>> {
+        if validation.trust_chain_valid {
+            return Ok(None);
+        }
+        let validator = Self::certificate_validator(context)?;
+        let is_trusted = |path: &CertificateChain| {
+            validator
+                .validate_chain(path)
+                .is_ok_and(|result| result.trust_chain_valid)
+        };
+        let Some((path, fetched)) =
+            crate::certificates::aia::complete_chain(chain, fetcher, &is_trusted).await
+        else {
+            return Ok(None);
+        };
+        let mut completed = validator.validate_chain(&path)?;
+        let missing: Vec<String> = fetched
+            .iter()
+            .map(|issuer| format!("'{}' (from {})", issuer.certificate.subject, issuer.url))
+            .collect();
+        completed.issues.push(ValidationIssue {
+            severity: IssueSeverity::Medium,
+            issue_type: IssueType::ChainIncomplete,
+            description: format!(
+                "Incomplete certificate chain: the server did not send {}; it was downloaded through AIA. Browsers that fetch AIA accept the chain, clients that do not (OpenSSL, curl, Java, many apps) reject it",
+                missing.join(", ")
+            ),
+        });
+        // Presentation-order findings still describe what the server sent.
+        completed.issues.extend(
+            validation
+                .issues
+                .iter()
+                .filter(|issue| issue.issue_type == IssueType::ChainOrder)
+                .cloned(),
+        );
+        #[rustfmt::skip]
+        tracing::info!(event_name = "certificate.aia.chain_completed", fetched = fetched.len(), outcome = "trusted", "Completed an incomplete certificate chain through AIA");
+        *validation = completed;
+        Ok(Some(path))
     }
 
     /// Check certificate revocation status
@@ -546,9 +603,16 @@ impl ScanPhase for CertificatePhase {
 
         // Phase 2: Validate certificate chain
         let mut validation = self.validate_certificate_chain(context, &chain)?;
+        let fetcher = crate::certificates::aia::HttpIssuerFetcher {
+            timeout: crate::certificates::aia::AIA_FETCH_TIMEOUT,
+        };
+        let completed =
+            Self::complete_chain_via_aia(context, &chain, &mut validation, &fetcher).await?;
 
         // Phase 3: Check revocation status (optional, requires --phone-out)
-        let revocation = self.check_revocation_status(context, &chain).await?;
+        let revocation = self
+            .check_revocation_status(context, completed.as_ref().unwrap_or(&chain))
+            .await?;
         record_must_staple_unmet(&mut validation, revocation.as_ref());
 
         // Store results in context
@@ -1299,6 +1363,79 @@ mod tests {
             crate::certificates::revocation::RevocationStatus::NotChecked
         );
         assert!(result.ocsp_stapling_details.is_some());
+    }
+
+    #[tokio::test]
+    async fn untrusted_chain_is_completed_through_aia_and_flagged_incomplete() {
+        use crate::certificates::aia::tests::{FixtureFetcher, hierarchy};
+
+        let certs = hierarchy(1); // root, CA 1, leaf
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root_pem = openssl::x509::X509::from_der(&certs[0].der_bytes)
+            .expect("root")
+            .to_pem()
+            .expect("pem");
+        std::fs::write(dir.path().join("root.pem"), root_pem).expect("write root");
+        let mut args = ScanRequest::default();
+        args.tls.add_ca = Some(dir.path().join("root.pem"));
+        let context =
+            ScanContext::new(example_com_loopback_target(443), Arc::new(args), None, None);
+        // The server sends the leaf plus an unrelated certificate, not CA 1.
+        let chain = CertificateChain {
+            certificates: vec![certs[2].clone(), hierarchy(0)[0].clone()],
+            chain_length: 2,
+            chain_size_bytes: 0,
+        };
+        let phase = CertificatePhase::new();
+        let mut validation = phase
+            .validate_certificate_chain(&context, &chain)
+            .expect("validation");
+        assert!(!validation.trust_chain_valid);
+
+        // A fetcher that cannot help leaves the result untouched.
+        let empty = FixtureFetcher {
+            certs: Vec::new(),
+            extra: None,
+        };
+        let unchanged =
+            CertificatePhase::complete_chain_via_aia(&context, &chain, &mut validation, &empty)
+                .await
+                .expect("no completion");
+        assert!(unchanged.is_none());
+        assert!(!validation.trust_chain_valid);
+
+        let fetcher = FixtureFetcher {
+            certs: certs.clone(),
+            extra: None,
+        };
+        let path =
+            CertificatePhase::complete_chain_via_aia(&context, &chain, &mut validation, &fetcher)
+                .await
+                .expect("completion")
+                .expect("the chain completes through AIA");
+        assert_eq!(path.certificates.len(), 2);
+        assert!(validation.trust_chain_valid);
+        let incomplete = validation
+            .issues
+            .iter()
+            .find(|issue| issue.issue_type == IssueType::ChainIncomplete)
+            .expect("incomplete-chain issue");
+        assert_eq!(incomplete.severity, IssueSeverity::Medium);
+        assert!(incomplete.description.contains(&certs[1].subject));
+        assert!(incomplete.description.contains("http://ca.example/1"));
+        assert!(
+            validation
+                .issues
+                .iter()
+                .any(|issue| issue.issue_type == IssueType::ChainOrder)
+        );
+
+        // A trusted chain is never sent to AIA.
+        let again =
+            CertificatePhase::complete_chain_via_aia(&context, &chain, &mut validation, &fetcher)
+                .await
+                .expect("no completion");
+        assert!(again.is_none());
     }
 
     fn must_staple_certificate() -> crate::certificates::parser::CertificateInfo {

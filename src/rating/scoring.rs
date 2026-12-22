@@ -187,6 +187,7 @@ impl RatingCalculator {
         let mut cipher_caps = protocol_caps(protocols);
         cipher_caps.extend(Self::legacy_cipher_caps(protocols, ciphers));
         cipher_caps.extend(certificate_key_cap(certificate));
+        cipher_caps.extend(incomplete_chain_cap(certificate));
         for (cap, _) in &cipher_caps {
             score = score.min(cap.max_score());
         }
@@ -679,6 +680,22 @@ fn protocol_caps(protocols: &[ProtocolTestResult]) -> Vec<(Grade, &'static str)>
 /// bits is insecure (F), one below 2048 bits (or an EC key below 224) is weak
 /// (B). The certificate validator reports them as Critical and High
 /// `ShortKeyLength` issues. An RSA exponent of 1 is insecure too (2009l, F).
+/// SSL Labs caps a chain that is trusted only because a missing intermediate
+/// was downloaded through AIA at B ("This server's certificate chain is
+/// incomplete. Grade capped to B."). An untrusted chain is graded T instead.
+fn incomplete_chain_cap(certificate: Option<&ValidationResult>) -> Option<(Grade, &'static str)> {
+    use crate::certificates::validator::IssueType;
+    certificate
+        .filter(|cert| {
+            cert.trust_chain_valid
+                && cert
+                    .issues
+                    .iter()
+                    .any(|issue| issue.issue_type == IssueType::ChainIncomplete)
+        })
+        .map(|_| (Grade::B, "Incomplete certificate chain - grade capped at B"))
+}
+
 fn certificate_key_cap(certificate: Option<&ValidationResult>) -> Option<(Grade, &'static str)> {
     use crate::certificates::validator::{IssueSeverity, IssueType};
     certificate

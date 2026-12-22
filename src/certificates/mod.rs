@@ -1,6 +1,7 @@
 // Certificates module - Certificate analysis and validation
 
 pub mod advanced;
+pub(crate) mod aia;
 pub mod caa;
 pub mod ct;
 pub(crate) mod legacy_fetch;
