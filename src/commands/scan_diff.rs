@@ -36,9 +36,12 @@ impl ScanDiffCommand {
                 ),
             });
         }
-        let value: serde_json::Value = serde_json::from_str(
-            &std::fs::read_to_string(path).map_err(|source| TlsError::file(path, source))?,
-        )?;
+        let contents =
+            std::fs::read_to_string(path).map_err(|source| TlsError::file(path, source))?;
+        let value: serde_json::Value =
+            serde_json::from_str(&contents).map_err(|error| TlsError::InvalidInput {
+                message: format!("Scan result {} is not valid JSON: {error}", path.display()),
+            })?;
         CipherRunSchema::validate(&value).map_err(|errors| TlsError::InvalidInput {
             message: format!(
                 "Invalid CipherRun scan result {}: {}",
@@ -105,6 +108,19 @@ mod tests {
 
         let error = ScanDiffCommand::read_scan(&path).unwrap_err();
         assert!(error.to_string().contains("Invalid CipherRun scan result"));
+    }
+
+    #[test]
+    fn malformed_json_errors_name_the_scan_file() {
+        let directory = tempdir().unwrap();
+        let path = directory.path().join("truncated-baseline.json");
+        std::fs::write(&path, "{\"scan_metadata\":").unwrap();
+
+        let error = ScanDiffCommand::read_scan(&path).unwrap_err();
+        assert!(matches!(error, TlsError::InvalidInput { .. }));
+        let message = error.to_string();
+        assert!(message.contains("truncated-baseline.json"), "{message}");
+        assert!(message.contains("not valid JSON"), "{message}");
     }
 
     #[test]
