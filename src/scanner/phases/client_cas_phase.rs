@@ -121,9 +121,8 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::default_constructed_unit_structs)]
     fn test_client_cas_phase_default() {
-        let phase = ClientCasPhase::default();
+        let phase: ClientCasPhase = Default::default();
         assert_eq!(phase.name(), "Extracting Client CAs List");
     }
 

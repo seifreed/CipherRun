@@ -200,7 +200,7 @@ impl ScanComparator {
             .await?;
 
         // Generate summary
-        let summary = self.generate_summary(
+        let summary = Self::generate_summary(
             &scan_1,
             &scan_2,
             &protocol_diff,

@@ -316,7 +316,7 @@ impl<'a> EarlyDataTester<'a> {
         #[cfg(not(feature = "rustls"))]
         {
             let _ = (addr, config, domain);
-            EarlyDataSupportStatus::Inconclusive
+            EarlyDataSupportStatus::from_probe(None)
         }
 
         #[cfg(feature = "rustls")]
@@ -350,11 +350,10 @@ impl<'a> EarlyDataTester<'a> {
             })
             .await;
 
-            match accepted {
-                Ok(Ok(true)) => EarlyDataSupportStatus::Supported,
-                Ok(Ok(false)) => EarlyDataSupportStatus::NotSupported,
-                _ => EarlyDataSupportStatus::Inconclusive,
-            }
+            EarlyDataSupportStatus::from_probe(match accepted {
+                Ok(Ok(accepted)) => Some(accepted),
+                Ok(Err(_)) | Err(_) => None,
+            })
         }
     }
 

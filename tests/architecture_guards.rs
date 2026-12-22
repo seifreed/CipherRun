@@ -72,6 +72,21 @@ fn assert_file_has_required_pattern(file: &str, required_pattern: &str, context:
 }
 
 #[test]
+fn source_tree_does_not_silence_lints_with_allow_attributes() {
+    assert_no_forbidden_pattern(
+        "src",
+        &[
+            "#[allow(",
+            "#![allow(",
+            "#[expect(",
+            "#![expect(",
+            ", allow(",
+        ],
+        "Lints are fixed in the code, not silenced with allow attributes",
+    );
+}
+
+#[test]
 fn policy_and_compliance_do_not_depend_on_scan_results_directly() {
     assert_no_forbidden_pattern(
         "src/policy",

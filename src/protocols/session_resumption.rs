@@ -1000,7 +1000,6 @@ mod tests {
         // The SSL_CERT_FILE env var is only set for the duration of this test.
         // Using unsafe because set_var requires unsafe in newer Rust versions.
         // This could cause issues if tests run in parallel, so test isolation is assumed.
-        #[allow(unsafe_code)]
         unsafe {
             std::env::set_var("SSL_CERT_FILE", &cert_path);
         }
@@ -1160,7 +1159,6 @@ mod tests {
         let _ = std::fs::remove_file(&cert_path);
 
         // SAFETY: Clean up the environment variable after test completes
-        #[allow(unsafe_code)]
         unsafe {
             std::env::remove_var("SSL_CERT_FILE");
         }
@@ -1184,7 +1182,6 @@ mod tests {
         // ticket probe cannot connect and stays unknown.
         assert_eq!(outcome, (Some(true), None));
         let _ = std::fs::remove_file(cert_path);
-        #[allow(unsafe_code)]
         unsafe {
             std::env::remove_var("SSL_CERT_FILE");
         }

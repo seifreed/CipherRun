@@ -489,8 +489,7 @@ mod tests {
                         .expect("ClientHello should be read")
                         > 0
                 );
-                #[allow(deprecated)]
-                socket
+                socket2::SockRef::from(&socket)
                     .set_linger(Some(std::time::Duration::ZERO))
                     .expect("abortive close should be configured");
             }

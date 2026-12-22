@@ -160,6 +160,15 @@ impl Default for MonitorSettings {
     }
 }
 
+impl Default for MonitorConfig {
+    /// Create default configuration
+    fn default() -> Self {
+        Self {
+            monitor: MonitorSettings::default(),
+        }
+    }
+}
+
 impl MonitorConfig {
     /// Load configuration from TOML file
     pub fn from_file<P: AsRef<Path>>(path: P) -> Result<Self> {
@@ -200,14 +209,6 @@ impl MonitorConfig {
         }
 
         result
-    }
-
-    /// Create default configuration
-    #[allow(clippy::should_implement_trait)]
-    pub fn default() -> Self {
-        Self {
-            monitor: MonitorSettings::default(),
-        }
     }
 
     /// Save configuration to TOML file

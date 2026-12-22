@@ -92,7 +92,6 @@ impl ClientHelloCapture {
     }
 
     /// Parse ClientHello from raw TLS record
-    #[allow(unknown_lints, clippy::chunks_exact_to_as_chunks)]
     pub fn parse(data: &[u8]) -> Result<Self> {
         let mut cursor = 0;
 
@@ -231,12 +230,9 @@ impl ClientHelloCapture {
             });
         }
 
-        let mut cipher_suites = Vec::new();
-        for chunk in
-            Self::slice_range(data, cursor, cipher_suites_len, "Cipher suites")?.chunks_exact(2)
-        {
-            cipher_suites.push(u16::from_be_bytes([chunk[0], chunk[1]]));
-        }
+        let (suite_ids, _) =
+            Self::slice_range(data, cursor, cipher_suites_len, "Cipher suites")?.as_chunks::<2>();
+        let cipher_suites: Vec<u16> = suite_ids.iter().map(|id| u16::from_be_bytes(*id)).collect();
         cursor += cipher_suites_len;
 
         // Compression methods
@@ -371,7 +367,6 @@ impl ClientHelloCapture {
     }
 
     /// Parse supported groups extension data
-    #[allow(unknown_lints, clippy::chunks_exact_to_as_chunks)]
     fn parse_supported_groups(data: &[u8]) -> Result<Vec<u16>> {
         let list_len = Self::read_u16_at(data, 0, "Supported groups length")? as usize;
 
@@ -381,11 +376,9 @@ impl ClientHelloCapture {
                 message: "Invalid supported groups length".to_string(),
             });
         }
-        let groups = Self::slice_range(data, 2, list_len, "Supported groups")?
-            .chunks_exact(2)
-            .map(|chunk| u16::from_be_bytes([chunk[0], chunk[1]]))
-            .collect();
-        Ok(groups)
+        let (group_ids, _) =
+            Self::slice_range(data, 2, list_len, "Supported groups")?.as_chunks::<2>();
+        Ok(group_ids.iter().map(|id| u16::from_be_bytes(*id)).collect())
     }
 
     /// Get EC point formats from extensions

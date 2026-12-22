@@ -30,13 +30,13 @@ pub fn install_default() -> Result<(), ProviderInstallError> {
     }
 }
 
+/// Cipher-suite constants of the selected provider (used by tests only).
+#[cfg(test)]
 pub(crate) mod cipher_suite {
     #[cfg(feature = "rustls")]
-    #[allow(unused_imports)]
     pub(crate) use rustls::crypto::ring::cipher_suite::*;
 
     #[cfg(not(feature = "rustls"))]
-    #[allow(unused_imports)]
     pub(crate) use rustls::crypto::aws_lc_rs::cipher_suite::*;
 }
 

@@ -366,12 +366,7 @@ fn log_rate_limit_result(scope_type: &str, result: &RateLimitResult) {
 }
 
 /// Rate limiting middleware function
-#[allow(clippy::result_large_err)]
-pub async fn rate_limit(
-    State(state): State<Arc<AppState>>,
-    req: Request,
-    next: Next,
-) -> Result<Response, Response> {
+pub async fn rate_limit(State(state): State<Arc<AppState>>, req: Request, next: Next) -> Response {
     // Skip rate limiting for health and docs endpoints
     let path = req.uri().path();
     if path == "/api/v1/health"
@@ -381,7 +376,7 @@ pub async fn rate_limit(
         || path == "/swagger"
         || path.starts_with("/swagger/")
     {
-        return Ok(next.run(req).await);
+        return next.run(req).await;
     }
 
     // Get authentication info from request extensions
@@ -393,7 +388,7 @@ pub async fn rate_limit(
             let event_name = "api.rate_limit.admin_bypass";
             let message = "Administrator credential bypassed rate limiting";
             tracing::debug!(event_name, message);
-            return Ok(next.run(req).await);
+            return next.run(req).await;
         }
 
         // Tenant credentials share one quota; unscoped credentials retain a
@@ -427,7 +422,7 @@ pub async fn rate_limit(
                         .expect("decimal reset time is a valid header value"),
                 );
 
-                Ok(response)
+                response
             }
             RateLimitResult::Limited {
                 limit,
@@ -467,21 +462,21 @@ pub async fn rate_limit(
                         .expect("decimal retry delay is a valid header value"),
                 );
 
-                Err(response)
+                response
             }
         }
     } else if is_stream_path(req.uri().path()) {
         let event_name = "api.rate_limit.stream_ticket";
         let message = "One-use stream ticket request bypassed per-key rate limiting";
         tracing::debug!(event_name, message);
-        Ok(next.run(req).await)
+        next.run(req).await
     } else {
         // No authentication - this shouldn't happen as auth middleware runs first
         // except for one-use stream tickets.
         let event_name = "api.rate_limit.auth_missing";
         let message = "Rate limit middleware has no auth extension";
         tracing::warn!(event_name, message);
-        Ok(next.run(req).await)
+        next.run(req).await
     }
 }
 

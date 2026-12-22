@@ -188,12 +188,12 @@ pub(crate) fn extract_aia_url(cert: &X509Certificate) -> Result<Option<String>> 
 mod tests {
     use super::*;
 
-    fn certificate_der(extension: Option<(&str, &str)>, ec_key: bool) -> Vec<u8> {
+    fn certificate_der(ec_key: bool) -> Vec<u8> {
         use openssl::asn1::Asn1Time;
         use openssl::hash::MessageDigest;
         use openssl::pkey::PKey;
         use openssl::rsa::Rsa;
-        use openssl::x509::{X509Builder, X509Extension, X509NameBuilder};
+        use openssl::x509::{X509Builder, X509NameBuilder};
 
         let key = if ec_key {
             use openssl::ec::{EcGroup, EcKey};
@@ -220,15 +220,6 @@ mod tests {
         builder
             .set_not_after(&Asn1Time::days_from_now(30).unwrap())
             .unwrap();
-
-        if let Some((name, value)) = extension {
-            #[allow(deprecated)]
-            let extension = {
-                let context = builder.x509v3_context(None, None);
-                X509Extension::new(None, Some(&context), name, value).unwrap()
-            };
-            builder.append_extension(extension).unwrap();
-        }
 
         builder.sign(&key, MessageDigest::sha256()).unwrap();
         builder.build().to_der().unwrap()
@@ -274,6 +265,21 @@ mod tests {
         builder.build().to_der().unwrap()
     }
 
+    /// DER AuthorityInfoAccessSyntax with one access description whose
+    /// method is id-ad.`method` (1 = OCSP, 2 = caIssuers) and whose location
+    /// is a URI.
+    fn authority_info_access(method: u8, uri: &str) -> Vec<u8> {
+        let mut description = vec![0x06, 0x08, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x30, method];
+        description.push(0x86);
+        description.push(u8::try_from(uri.len()).unwrap());
+        description.extend_from_slice(uri.as_bytes());
+        let mut access = vec![0x30, u8::try_from(description.len()).unwrap()];
+        access.extend(description);
+        let mut syntax = vec![0x30, u8::try_from(access.len()).unwrap()];
+        syntax.extend(access);
+        syntax
+    }
+
     fn parsed_certificate(der: &[u8]) -> X509Certificate<'_> {
         X509Certificate::from_der(der)
             .expect("generated certificate should parse")
@@ -296,16 +302,13 @@ mod tests {
         // Note: This is a unit test that would require a real certificate with
         // EV policy OIDs to fully validate. For now, we just ensure the function
         // signature is correct and the OID list is populated.
-        #[allow(clippy::absurd_extreme_comparisons)]
-        {
-            assert!(!EV_POLICY_OIDS.is_empty());
-        }
+        assert!(!EV_POLICY_OIDS.is_empty());
         assert!(EV_POLICY_OIDS.len() > 20); // Should have many known EV OIDs
     }
 
     #[test]
     fn extended_validation_handles_missing_and_known_policy_extensions() {
-        let der = certificate_der(None, false);
+        let der = certificate_der(false);
         assert_eq!(
             check_extended_validation(&parsed_certificate(&der)).unwrap(),
             (false, vec![])
@@ -346,17 +349,17 @@ mod tests {
 
     #[test]
     fn rsa_exponent_extracts_rsa_and_skips_other_keys() {
-        let rsa_der = certificate_der(None, false);
+        let rsa_der = certificate_der(false);
         assert_eq!(
             extract_rsa_exponent(&rsa_der).unwrap().as_deref(),
             Some("e 65537")
         );
 
-        let ec_der = certificate_der(None, true);
+        let ec_der = certificate_der(true);
         assert_eq!(extract_rsa_exponent(&ec_der).unwrap(), None);
         assert!(extract_rsa_exponent(&[0xff, 0x00]).is_err());
 
-        let mut invalid_key_der = certificate_der(None, false);
+        let mut invalid_key_der = certificate_der(false);
         let (key_offset, key_len) = {
             let cert = parsed_certificate(&invalid_key_der);
             let key = &cert.tbs_certificate.subject_pki.subject_public_key.data;
@@ -411,18 +414,16 @@ mod tests {
 
     #[test]
     fn aia_extraction_returns_issuer_url_or_none() {
-        let der = certificate_der(None, false);
+        let der = certificate_der(false);
         assert_eq!(extract_aia_url(&parsed_certificate(&der)).unwrap(), None);
 
         let duplicate =
             certificate_der_with_raw_extension("1.3.6.1.5.5.7.1.1", &[0x30, 0x00], true);
         assert!(extract_aia_url(&parsed_certificate(&duplicate)).is_err());
 
-        let der = certificate_der(
-            Some((
-                "authorityInfoAccess",
-                "caIssuers;URI:http://ca.example/issuer.crt",
-            )),
+        let der = certificate_der_with_raw_extension(
+            "1.3.6.1.5.5.7.1.1",
+            &authority_info_access(2, "http://ca.example/issuer.crt"),
             false,
         );
         assert_eq!(
@@ -432,8 +433,9 @@ mod tests {
             Some("http://ca.example/issuer.crt")
         );
 
-        let der = certificate_der(
-            Some(("authorityInfoAccess", "OCSP;URI:http://ocsp.example/")),
+        let der = certificate_der_with_raw_extension(
+            "1.3.6.1.5.5.7.1.1",
+            &authority_info_access(1, "http://ocsp.example/"),
             false,
         );
         assert_eq!(extract_aia_url(&parsed_certificate(&der)).unwrap(), None);

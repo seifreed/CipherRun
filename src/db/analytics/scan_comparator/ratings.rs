@@ -101,9 +101,7 @@ impl ScanComparator {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn generate_summary(
-        &self,
         scan_1: &ScanRecord,
         scan_2: &ScanRecord,
         protocol_diff: &ProtocolDiff,

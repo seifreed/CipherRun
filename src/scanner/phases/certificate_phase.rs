@@ -853,10 +853,10 @@ mod tests {
         server.await.expect("server task");
     }
 
-    #[allow(clippy::default_constructed_unit_structs)]
     #[test]
     fn default_certificate_phase_uses_the_standard_phase_name() {
-        assert_eq!(CertificatePhase::default().name(), "Analyzing Certificate");
+        let phase: CertificatePhase = Default::default();
+        assert_eq!(phase.name(), "Analyzing Certificate");
     }
 
     #[cfg(unix)]

@@ -382,12 +382,6 @@ impl Ja3Database {
         Self { signatures }
     }
 
-    /// Load default embedded database.
-    #[allow(clippy::should_implement_trait)]
-    pub fn default() -> Result<Self> {
-        Self::load_default()
-    }
-
     /// Match a JA3 hash against the database
     pub fn match_fingerprint(&self, ja3_hash: &str) -> Option<&Ja3Signature> {
         self.signatures.get(ja3_hash)
@@ -583,7 +577,7 @@ mod tests {
 
     #[test]
     fn database_defaults_and_json_type_errors_are_defined() {
-        let embedded = Ja3Database::default().expect("inherent default loads embedded signatures");
+        let embedded = Ja3Database::load_default().expect("embedded signatures load");
         assert!(!embedded.signatures().is_empty());
 
         let empty: Ja3Database = Default::default();

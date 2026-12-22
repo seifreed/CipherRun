@@ -695,9 +695,11 @@ mod tests {
         task.abort();
         let cancelled = task.await;
         let panicked = tokio::spawn(async {
-            panic!("controlled group probe task panic");
-            #[allow(unreachable_code)]
-            Ok::<_, GroupProbeOutcome>(GroupProbeOutcome::Supported)
+            let outcome = Ok::<_, GroupProbeOutcome>(GroupProbeOutcome::Supported);
+            if outcome.is_ok() {
+                panic!("controlled group probe task panic");
+            }
+            outcome
         })
         .await;
 

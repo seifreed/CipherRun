@@ -645,7 +645,6 @@ fn quic_version_probe() -> [u8; QUIC_MIN_INITIAL_DATAGRAM] {
     packet
 }
 
-#[allow(unknown_lints, clippy::chunks_exact_to_as_chunks)]
 fn classify_quic_response(response: &[u8]) -> Result<ProtocolProbeOutcome> {
     if response.len() < 7 || response[0] & 0x80 == 0 {
         return Ok(ProtocolProbeOutcome::Inconclusive);
@@ -673,9 +672,10 @@ fn classify_quic_response(response: &[u8]) -> Result<ProtocolProbeOutcome> {
         return Ok(ProtocolProbeOutcome::Inconclusive);
     }
     let versions = &response[versions_offset..];
+    let (versions, _) = versions.as_chunks::<4>();
     if versions
-        .chunks_exact(4)
-        .any(|item| item == [0, 0, 0, 1] || item == [0, 0, 0, 2])
+        .iter()
+        .any(|item| *item == [0, 0, 0, 1] || *item == [0, 0, 0, 2])
     {
         Ok(ProtocolProbeOutcome::Supported)
     } else {

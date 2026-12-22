@@ -901,8 +901,9 @@ mod tests {
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut request = [0; heartbeat_probe::BYTES_SENT];
             socket.read_exact(&mut request).await.unwrap();
-            #[allow(deprecated)]
-            socket.set_linger(Some(Duration::ZERO)).unwrap();
+            socket2::SockRef::from(&socket)
+                .set_linger(Some(Duration::ZERO))
+                .unwrap();
         });
         let target = localhost_target(port);
         let tester = HeartbleedTester::new(&target);

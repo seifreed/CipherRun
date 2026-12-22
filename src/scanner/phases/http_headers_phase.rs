@@ -251,12 +251,9 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::default_constructed_unit_structs)]
     fn test_http_headers_phase_default() {
-        assert_eq!(
-            HttpHeadersPhase::default().name(),
-            "Analyzing HTTP Security Headers"
-        );
+        let phase: HttpHeadersPhase = Default::default();
+        assert_eq!(phase.name(), "Analyzing HTTP Security Headers");
     }
 
     #[tokio::test]

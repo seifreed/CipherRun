@@ -309,8 +309,6 @@ impl CtStreamer {
         for source in sources {
             let source_id = source.id.clone();
             let source_url = source.url.clone();
-            let client = CtClient::new();
-            let parser = Parser::new(source_id.clone());
             let tx = tx.clone();
             let stats = self.stats.clone();
             let shutdown = Arc::clone(&self.shutdown);
@@ -320,10 +318,7 @@ impl CtStreamer {
             let source_span = info_span!("ct_log.source", source = %source_id);
             let handle = tokio::spawn(
                 async move {
-                    Self::stream_source(
-                        source_id, source_url, client, parser, tx, stats, shutdown, config,
-                    )
-                    .await
+                    Self::stream_source(source_id, source_url, tx, stats, shutdown, config).await
                 }
                 .instrument(source_span),
             );
@@ -384,17 +379,16 @@ impl CtStreamer {
     }
 
     /// Stream entries from a single source
-    #[allow(clippy::too_many_arguments)]
     async fn stream_source(
         source_id: String,
         source_url: String,
-        client: CtClient,
-        parser: Parser,
         tx: mpsc::Sender<CtLogEntry>,
         stats: StatsTracker,
         shutdown: Arc<AtomicBool>,
         config: CtConfig,
     ) {
+        let client = CtClient::new();
+        let parser = Parser::new(source_id.clone());
         let started = Instant::now();
         info!(event_name = "ct_log.source.started", source = %source_id, "Starting CT log source stream");
 
@@ -837,8 +831,6 @@ mod tests {
         CtStreamer::stream_source(
             "test-source".to_string(),
             format!("http://{address}"),
-            CtClient::new(),
-            Parser::new("test-source".to_string()),
             tx,
             StatsTracker::new(),
             Arc::clone(&state.shutdown),
@@ -869,8 +861,6 @@ mod tests {
         CtStreamer::stream_source(
             "test-source".to_string(),
             format!("http://{address}"),
-            CtClient::new(),
-            Parser::new("test-source".to_string()),
             tx,
             StatsTracker::new(),
             Arc::clone(&state.shutdown),
@@ -1234,8 +1224,6 @@ mod tests {
         CtStreamer::stream_source(
             "test-source".to_string(),
             "https://unused.invalid".to_string(),
-            CtClient::new(),
-            Parser::new("test-source".to_string()),
             tx,
             StatsTracker::new(),
             Arc::new(AtomicBool::new(true)),
@@ -1274,8 +1262,6 @@ mod tests {
         let future = CtStreamer::stream_source(
             "test-source".to_string(),
             "file:///private/sensitive-url".to_string(),
-            CtClient::new(),
-            Parser::new("test-source".to_string()),
             tx,
             StatsTracker::new(),
             Arc::new(AtomicBool::new(false)),
@@ -1360,8 +1346,6 @@ mod tests {
         CtStreamer::stream_source(
             "test-source".to_string(),
             format!("http://{address}"),
-            CtClient::new(),
-            Parser::new("test-source".to_string()),
             tx,
             StatsTracker::new(),
             Arc::clone(&state.shutdown),
@@ -1409,8 +1393,6 @@ mod tests {
         CtStreamer::stream_source(
             "test-source".to_string(),
             format!("http://{address}"),
-            CtClient::new(),
-            Parser::new("test-source".to_string()),
             tx,
             StatsTracker::new(),
             Arc::clone(&state.shutdown),
@@ -1463,8 +1445,6 @@ mod tests {
         CtStreamer::stream_source(
             "test-source".to_string(),
             format!("http://{address}"),
-            CtClient::new(),
-            Parser::new("test-source".to_string()),
             tx,
             StatsTracker::new(),
             Arc::clone(&state.shutdown),
@@ -1511,8 +1491,6 @@ mod tests {
         CtStreamer::stream_source(
             "test-source".to_string(),
             format!("http://{address}"),
-            CtClient::new(),
-            Parser::new("test-source".to_string()),
             tx,
             StatsTracker::new(),
             Arc::clone(&state.shutdown),
@@ -1551,8 +1529,6 @@ mod tests {
         CtStreamer::stream_source(
             "test-source".to_string(),
             format!("http://{address}"),
-            CtClient::new(),
-            Parser::new("test-source".to_string()),
             tx,
             StatsTracker::new(),
             Arc::clone(&state.shutdown),
@@ -1605,8 +1581,6 @@ mod tests {
         CtStreamer::stream_source(
             "test-source".to_string(),
             format!("http://{address}"),
-            CtClient::new(),
-            Parser::new("test-source".to_string()),
             tx,
             StatsTracker::new(),
             Arc::clone(&state.shutdown),

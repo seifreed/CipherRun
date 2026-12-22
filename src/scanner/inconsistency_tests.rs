@@ -100,15 +100,13 @@ fn test_detector_with_single_result() {
     assert!(inconsistencies.is_empty());
 }
 
-#[allow(clippy::too_many_arguments)]
 fn make_scan(
     protocol: Protocol,
     supported: bool,
     fingerprint: Option<&str>,
     cipher_name: &str,
     grade: Grade,
-    caching: Option<bool>,
-    tickets: Option<bool>,
+    (caching, tickets): (Option<bool>, Option<bool>),
     alpn_protocols: Option<Vec<String>>,
 ) -> ScanResults {
     let mut scan = ScanResults {
@@ -218,8 +216,7 @@ fn test_detects_multiple_inconsistencies() {
         Some("fp1"),
         "CIPHER1",
         Grade::A,
-        Some(true),
-        Some(true),
+        (Some(true), Some(true)),
         Some(vec!["h2".to_string()]),
     );
     let scan2 = make_scan(
@@ -228,8 +225,7 @@ fn test_detects_multiple_inconsistencies() {
         Some("fp2"),
         "CIPHER2",
         Grade::B,
-        None,
-        None,
+        (None, None),
         None,
     );
 
@@ -265,8 +261,7 @@ fn test_protocol_inconsistency_denominator_excludes_failed_scans() {
         None,
         "CIPHER",
         Grade::A,
-        None,
-        None,
+        (None, None),
         None,
     );
     let scan2 = make_scan(
@@ -275,8 +270,7 @@ fn test_protocol_inconsistency_denominator_excludes_failed_scans() {
         None,
         "CIPHER",
         Grade::A,
-        None,
-        None,
+        (None, None),
         None,
     );
 
@@ -319,8 +313,7 @@ fn test_session_resumption_ignores_ips_without_supported_protocols() {
         None,
         "CIPHER",
         Grade::A,
-        Some(true),
-        Some(true),
+        (Some(true), Some(true)),
         None,
     );
     // ip2 completes without error but supports no TLS protocol, so it was never
@@ -331,8 +324,7 @@ fn test_session_resumption_ignores_ips_without_supported_protocols() {
         None,
         "CIPHER",
         Grade::A,
-        None,
-        None,
+        (None, None),
         None,
     );
 
@@ -359,8 +351,7 @@ fn test_detects_missing_certificate_and_cipher_suites() {
         Some("fingerprint"),
         "CIPHER",
         Grade::A,
-        None,
-        None,
+        (None, None),
         None,
     );
     let mut scan2 = make_scan(
@@ -369,8 +360,7 @@ fn test_detects_missing_certificate_and_cipher_suites() {
         None,
         "CIPHER",
         Grade::A,
-        None,
-        None,
+        (None, None),
         None,
     );
     scan2.ciphers.clear();
@@ -394,8 +384,7 @@ fn test_identical_backend_security_results_have_no_inconsistencies() {
             Some("shared-fingerprint"),
             "SHARED_CIPHER",
             Grade::A,
-            Some(true),
-            Some(true),
+            (Some(true), Some(true)),
             Some(vec!["h2".into(), "http/1.1".into()]),
         )
     };
@@ -411,8 +400,7 @@ fn test_legacy_protocol_discrepancies_have_low_severity() {
         None,
         "CIPHER",
         Grade::A,
-        None,
-        None,
+        (None, None),
         None,
     );
     let scan2 = make_scan(
@@ -421,8 +409,7 @@ fn test_legacy_protocol_discrepancies_have_low_severity() {
         None,
         "CIPHER",
         Grade::A,
-        None,
-        None,
+        (None, None),
         None,
     );
 
@@ -443,8 +430,7 @@ fn test_grade_detector_handles_equal_and_different_ratings() {
             None,
             "CIPHER",
             grade,
-            None,
-            None,
+            (None, None),
             None,
         )
     };
@@ -472,8 +458,7 @@ fn test_session_resumption_reports_ticket_and_caching_mismatches() {
             None,
             "CIPHER",
             Grade::A,
-            caching,
-            tickets,
+            (caching, tickets),
             None,
         )
     };
@@ -500,8 +485,7 @@ fn test_alpn_comparison_accepts_identical_and_reports_different_protocols() {
             None,
             "CIPHER",
             Grade::A,
-            None,
-            None,
+            (None, None),
             Some(protocols),
         )
     };
@@ -529,8 +513,7 @@ fn test_single_ip_scan_result_success_flag() {
         None,
         "CIPHER",
         Grade::A,
-        None,
-        None,
+        (None, None),
         None,
     );
 

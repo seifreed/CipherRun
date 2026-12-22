@@ -32,10 +32,7 @@ mod tests {
 
     #[test]
     fn test_api_version() {
-        #[allow(clippy::absurd_extreme_comparisons)]
-        {
-            assert!(!API_VERSION.is_empty());
-        }
+        assert!(!API_VERSION.is_empty());
     }
 
     #[test]
