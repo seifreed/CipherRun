@@ -87,6 +87,24 @@ fn source_tree_does_not_silence_lints_with_allow_attributes() {
 }
 
 #[test]
+fn tests_use_the_production_api_router_instead_of_a_copy() {
+    // Patterns are assembled at runtime so this guard does not match itself.
+    let patterns = [
+        format!("nest(\"/api{}", "/v1\""),
+        format!("middleware::{}", "require_user"),
+        format!("middleware::{}", "require_admin"),
+        format!("middleware::{}", "authenticate"),
+        format!("middleware::{}", "rate_limit,"),
+    ];
+    let patterns: Vec<&str> = patterns.iter().map(String::as_str).collect();
+    assert_no_forbidden_pattern(
+        "tests",
+        &patterns,
+        "Tests must build the API with ApiServer::router() (tests/common/api.rs); a hand-written route graph drifts from production routes and RBAC layers",
+    );
+}
+
+#[test]
 fn policy_and_compliance_do_not_depend_on_scan_results_directly() {
     assert_no_forbidden_pattern(
         "src/policy",

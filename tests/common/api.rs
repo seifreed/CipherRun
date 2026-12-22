@@ -55,78 +55,17 @@ pub fn test_api_router_with_rate_limit(rate_limit_per_minute: u32) -> Router {
     test_api_router_with_config(config)
 }
 
+/// Build the production API router (`ApiServer::router`) with test state.
+///
+/// Tests must never re-declare the route graph: a hand-written copy drifts
+/// from production (missing routes, missing RBAC layers) and lets tests pass
+/// against behaviour the real server does not have.
 #[allow(dead_code)]
 pub fn test_api_router_with_config(config: ApiConfig) -> Router {
-    use axum::{
-        middleware as axum_middleware,
-        routing::{delete, get, post},
-    };
-    use cipherrun::api::{middleware, routes};
-    use tower_http::compression::CompressionLayer;
-
-    let state = Arc::new(AppState::new(config.clone()).expect("Failed to create app state"));
-
-    let api_routes = Router::new()
-        .route(
-            "/scan",
-            post(routes::scans::create_scan)
-                .layer(axum_middleware::from_fn(middleware::require_user)),
-        )
-        .route("/scan/{id}", get(routes::scans::get_scan_status))
-        .route(
-            "/scan/{id}",
-            delete(routes::scans::cancel_scan)
-                .layer(axum_middleware::from_fn(middleware::require_user)),
-        )
-        .route("/scan/{id}/results", get(routes::scans::get_scan_results))
-        .route(
-            "/scan/{id}/stream-ticket",
-            post(routes::scans::create_stream_ticket),
-        )
-        .route(
-            "/credentials",
-            get(routes::credentials::list_credentials)
-                .post(routes::credentials::create_credential)
-                .layer(axum_middleware::from_fn(middleware::require_admin)),
-        )
-        .route(
-            "/credentials/{key_id}/rotate",
-            post(routes::credentials::rotate_credential)
-                .layer(axum_middleware::from_fn(middleware::require_admin)),
-        )
-        .route(
-            "/credentials/{key_id}/revoke",
-            post(routes::credentials::revoke_credential)
-                .layer(axum_middleware::from_fn(middleware::require_admin)),
-        )
-        .route("/health", get(routes::health::health_check))
-        .route("/stats", get(routes::stats::get_stats))
-        .route(
-            "/metrics",
-            get(routes::prometheus::metrics)
-                .layer(axum_middleware::from_fn(middleware::require_admin)),
-        );
-
-    Router::new()
-        .nest("/api/v1", api_routes)
-        .route("/health", get(routes::health::health_check))
-        .layer(axum_middleware::from_fn(
-            cipherrun::api::field_validation::field_warnings,
-        ))
-        .layer(axum_middleware::from_fn_with_state(
-            state.clone(),
-            middleware::rate_limit,
-        ))
-        .layer(axum_middleware::from_fn_with_state(
-            state.credential_store.clone(),
-            middleware::authenticate,
-        ))
-        .layer(axum_middleware::from_fn_with_state(
-            state.clone(),
-            middleware::metrics,
-        ))
-        .layer(CompressionLayer::new())
-        .with_state(state)
+    cipherrun::api::ApiServer::new(config)
+        .expect("Failed to create API server")
+        .router()
+        .expect("Failed to build API router")
 }
 
 #[allow(dead_code)]

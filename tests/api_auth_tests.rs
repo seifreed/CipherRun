@@ -192,10 +192,20 @@ async fn test_auth_readonly_key_cannot_cancel_scan_returns_403() {
 }
 
 #[tokio::test]
-async fn test_auth_readonly_key_can_read_stats_returns_200() {
+async fn test_auth_readonly_key_cannot_read_stats_returns_403() {
+    // /stats requires a User key (documented RBAC); a ReadOnly key is refused.
+    let app = common::api::test_api_router();
+    let (status, body) =
+        common::api::send_get_json(&app, "/api/v1/stats", Some("test-readonly-key")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["error"], "FORBIDDEN");
+}
+
+#[tokio::test]
+async fn test_auth_user_key_can_read_stats_returns_200() {
     let app = common::api::test_api_router();
     let (status, _body) =
-        common::api::send_get_json(&app, "/api/v1/stats", Some("test-readonly-key")).await;
+        common::api::send_get_json(&app, "/api/v1/stats", Some("test-user-key")).await;
     assert_eq!(status, StatusCode::OK);
 }
 
