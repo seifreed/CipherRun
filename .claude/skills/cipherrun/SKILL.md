@@ -183,8 +183,9 @@ alone = `certificate_unavailable`). System resolver stripping DNSSEC =
   `--color 0` / `NO_COLOR` turn colour off.
 - **Files:** `--json FILE` (`--json-pretty`), `--json-multi-ip FILE`, `--csv`,
   `--html`, `--xml`, `--sarif`, `--junit`, or `-o BASENAME` for all formats.
-  `--json-multi-ip` needs `--test-all-ips` and is only written when the host
-  resolves to several addresses (otherwise a `scan.export.skipped` warning).
+  `--json-multi-ip` works without `--test-all-ips` (all addresses are scanned by
+  default), is refused with `--first-ip-only`/`--ip`, and is only written when
+  the host resolves to several addresses (otherwise a `scan.export.skipped` warning).
 - **Which address?** `--json` has `scanned_ip` (and findings' `affected_ip`)
   only for single-address scans (`--ip`, `--first-ip-only`, one A/AAAA); a
   multi-IP aggregate lists `scanned_ips` and leaves `affected_ip` null.

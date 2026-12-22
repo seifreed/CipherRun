@@ -266,8 +266,13 @@ impl Args {
             );
         }
 
-        if self.output.json_multi_ip.is_some() && !self.network.test_all_ips {
-            crate::tls_bail!("--json-multi-ip requires --test-all-ips");
+        // Every resolved address is scanned by default (--test-all-ips only
+        // makes it explicit), so only the single-address modes conflict.
+        if self.output.json_multi_ip.is_some() && (self.network.first_ip_only || self.ip.is_some())
+        {
+            crate::tls_bail!(
+                "--json-multi-ip needs every resolved address scanned; drop --first-ip-only / --ip"
+            );
         }
 
         if self.database.store_results && self.database.config.is_none() {

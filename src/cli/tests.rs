@@ -326,16 +326,24 @@ fn test_validate_mx_rejects_json_multi_ip() {
 }
 
 #[test]
-fn test_validate_json_multi_ip_requires_test_all_ips() {
-    let args = Args {
-        target: Some("example.com:443".to_string()),
-        output: OutputArgs {
-            json_multi_ip: Some(std::path::PathBuf::from("multi-ip.json")),
-            ..Default::default()
-        },
-        ..valid_untargeted_args()
+fn test_validate_json_multi_ip_needs_no_test_all_ips_but_rejects_single_address_modes() {
+    let multi_ip = |test_all_ips: bool, first_ip_only: bool, ip: Option<&str>| {
+        let mut args = valid_untargeted_args();
+        args.target = Some("example.com:443".to_string());
+        args.ip = ip.map(str::to_string);
+        args.output.json_multi_ip = Some(std::path::PathBuf::from("multi-ip.json"));
+        args.network.test_all_ips = test_all_ips;
+        args.network.first_ip_only = first_ip_only;
+        args.validate()
     };
-    assert!(args.validate().is_err());
+    // All addresses are scanned by default, with or without --test-all-ips.
+    assert!(multi_ip(false, false, None).is_ok());
+    assert!(multi_ip(true, false, None).is_ok());
+
+    let error = multi_ip(false, true, None).unwrap_err();
+    assert!(error.to_string().contains("--first-ip-only"), "{error}");
+    let error = multi_ip(false, false, Some("192.0.2.1")).unwrap_err();
+    assert!(error.to_string().contains("--ip"), "{error}");
 }
 
 #[test]

@@ -823,3 +823,42 @@ fn pqc_ssh_probe_failures_print_a_safe_explanation() {
     }
     proxy_thread.join().expect("proxy thread");
 }
+
+#[test]
+fn json_multi_ip_runs_without_test_all_ips_but_not_with_first_ip_only() {
+    let directory = tempdir().expect("temporary directory");
+    let export = directory.path().join("multi-ip.json");
+    let closed_port = std::net::TcpListener::bind("127.0.0.1:0")
+        .expect("bind local port")
+        .local_addr()
+        .expect("local address")
+        .port();
+    let target = format!("127.0.0.1:{closed_port}");
+    let run = |extra: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_cipherrun"))
+            .args([target.as_str(), "--allow-private", "--connect-timeout", "1"])
+            .arg("--json-multi-ip")
+            .arg(&export)
+            .args(extra)
+            .env("RUST_LOG", "info")
+            .output()
+            .expect("CLI should execute");
+        String::from_utf8(output.stderr).expect("diagnostics should be UTF-8")
+    };
+
+    // All addresses are scanned by default: the option is accepted and the
+    // scan starts (the closed port then refuses it, unless a parallel test
+    // reused the port).
+    let stderr = run(&[]);
+    assert!(!stderr.contains("--test-all-ips"), "{stderr}");
+    assert!(!stderr.contains("--json-multi-ip needs"), "{stderr}");
+    assert!(stderr.contains("scanner.target.initialized"), "{stderr}");
+
+    // A single-address mode is refused before any scan.
+    let stderr = run(&["--first-ip-only"]);
+    assert!(
+        stderr.contains("--json-multi-ip needs every resolved address scanned"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("scanner.target.initialized"), "{stderr}");
+}

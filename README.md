@@ -69,6 +69,11 @@ because a finding may come from any of them (`--json-multi-ip` attributes
 findings per address). Behind a `socks5h://` proxy the proxy picks the address,
 so neither is recorded.
 
+`--json-multi-ip FILE` writes that per-address report. Every resolved address
+is scanned by default, so it needs no `--test-all-ips`; it is refused with
+`--first-ip-only` or `--ip`, and on a host that resolves to one address it is
+skipped with a `scan.export.skipped` warning.
+
 The workspace also publishes `cipherrun-core`, a dependency-light crate with
 the stable finding status, detection method, vulnerability identifiers, and
 structured evidence contracts. It can be used without compiling the CLI, API,

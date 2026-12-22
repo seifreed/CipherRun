@@ -150,9 +150,13 @@ fn validation_rejects_remaining_incompatible_cli_options() {
                 json_multi_ip: Some("multi.json".into()),
                 ..Default::default()
             },
+            network: NetworkArgs {
+                first_ip_only: true,
+                ..Default::default()
+            },
             ..Default::default()
         },
-        "requires --test-all-ips",
+        "drop --first-ip-only / --ip",
     );
 
     for max_parallel in [0, cipherrun::cli::DEFAULT_MAX_PARALLEL + 1] {
