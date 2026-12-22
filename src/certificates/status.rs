@@ -143,9 +143,12 @@ impl CertificateStatus {
             || !validation.hostname_match
     }
 
-    /// Detect if certificate is revoked
+    /// Detect if certificate is revoked. A failed revocation check is not
+    /// evidence of revocation, so only a confirmed `Revoked` answer counts.
     fn detect_revoked(revocation: Option<&RevocationResult>) -> bool {
-        revocation.is_some_and(RevocationResult::is_problematic)
+        revocation.is_some_and(|result| {
+            matches!(result.status, super::revocation::RevocationStatus::Revoked)
+        })
     }
 
     /// Detect if certificate is untrusted
@@ -315,8 +318,8 @@ mod tests {
     }
 
     #[test]
-    fn test_detect_revoked_treats_error_as_problematic() {
-        let revocation = RevocationResult {
+    fn test_detect_revoked_requires_a_confirmed_revocation() {
+        let mut revocation = RevocationResult {
             status: RevocationStatus::Error,
             method: crate::certificates::revocation::RevocationMethod::None,
             details: "error".to_string(),
@@ -325,6 +328,8 @@ mod tests {
             must_staple: false,
         };
 
+        assert!(!CertificateStatus::detect_revoked(Some(&revocation)));
+        revocation.status = RevocationStatus::Revoked;
         assert!(CertificateStatus::detect_revoked(Some(&revocation)));
     }
 
