@@ -3,6 +3,7 @@
 pub(crate) mod server_flight;
 
 use crate::Result;
+use crate::protocols::groups::GroupProbeOutcome;
 use crate::utils::network::Target;
 use serde::{Deserialize, Serialize};
 use server_flight::ServerFlight;
@@ -43,6 +44,34 @@ fn signature_probe_ciphers(scheme: u16) -> &'static [u16] {
         s if s & 0xff == 0x03 || s == 0x0807 || s == 0x0808 => ECDSA_SIGNATURE_PROBE_CIPHERS,
         _ => RSA_SIGNATURE_PROBE_CIPHERS,
     }
+}
+
+/// Enumerated signature schemes: (IANA code point, IANA name, probed over
+/// TLS 1.2). The name is also the OpenSSL name for the TLS 1.3 probe. PSS
+/// keys and ML-DSA (draft-ietf-tls-mldsa) are probed over TLS 1.3 only.
+const SIGNATURE_SCHEMES: &[(u16, &str, bool)] = &[
+    (0x0401, "rsa_pkcs1_sha256", true),
+    (0x0501, "rsa_pkcs1_sha384", true),
+    (0x0601, "rsa_pkcs1_sha512", true),
+    (0x0403, "ecdsa_secp256r1_sha256", true),
+    (0x0503, "ecdsa_secp384r1_sha384", true),
+    (0x0603, "ecdsa_secp521r1_sha512", true),
+    (0x0804, "rsa_pss_rsae_sha256", true),
+    (0x0805, "rsa_pss_rsae_sha384", true),
+    (0x0806, "rsa_pss_rsae_sha512", true),
+    (0x0807, "ed25519", true),
+    (0x0808, "ed448", true),
+    (0x0809, "rsa_pss_pss_sha256", false),
+    (0x080a, "rsa_pss_pss_sha384", false),
+    (0x080b, "rsa_pss_pss_sha512", false),
+    (0x0904, "mldsa44", false),
+    (0x0905, "mldsa65", false),
+    (0x0906, "mldsa87", false),
+];
+
+/// TLS 1.3 forbids RSA PKCS#1 v1.5 in CertificateVerify (RFC 8446 4.2.3).
+fn is_tls13_scheme(scheme: u16) -> bool {
+    !matches!(scheme, 0x0401 | 0x0501 | 0x0601)
 }
 
 pub struct SignatureTester {
@@ -121,26 +150,12 @@ impl SignatureTester {
         // supported only if the server signed its key exchange with it. A
         // ServerHello alone proves nothing: servers that find no usable offered
         // scheme often fall back to a default (typically rsa_pkcs1_sha1).
-        // (hash_byte, sig_byte) pairs corresponding to IANA two-byte code points.
-        let algo_pairs: &[(u16, u8, u8)] = &[
-            (0x0401, 0x04, 0x01), // rsa_pkcs1_sha256
-            (0x0501, 0x05, 0x01), // rsa_pkcs1_sha384
-            (0x0601, 0x06, 0x01), // rsa_pkcs1_sha512
-            (0x0403, 0x04, 0x03), // ecdsa_secp256r1_sha256
-            (0x0503, 0x05, 0x03), // ecdsa_secp384r1_sha384
-            (0x0603, 0x06, 0x03), // ecdsa_secp521r1_sha512
-            (0x0804, 0x08, 0x04), // rsa_pss_rsae_sha256
-            (0x0805, 0x08, 0x05), // rsa_pss_rsae_sha384
-            (0x0806, 0x08, 0x06), // rsa_pss_rsae_sha512
-            (0x0807, 0x08, 0x07), // ed25519
-            (0x0808, 0x08, 0x08), // ed448
-        ];
-
         let mut detected_sigs: Vec<u16> = Vec::new();
         let mut saw_inconclusive_probe = false;
         let mut saw_conclusive_probe = false;
 
-        for &(iana_value, hash_byte, sig_byte) in algo_pairs {
+        for &(iana_value, _, _) in SIGNATURE_SCHEMES.iter().filter(|scheme| scheme.2) {
+            let [hash_byte, sig_byte] = iana_value.to_be_bytes();
             let mut algo_supported = false;
             let mut algo_conclusive = false;
 
@@ -210,64 +225,40 @@ impl SignatureTester {
             }
         }
 
-        // Common signature algorithms from TLS 1.3 and 1.2
-        let algorithms = vec![
-            SignatureAlgorithm {
-                name: "rsa_pkcs1_sha256".to_string(),
-                iana_value: 0x0401,
-                supported: detected_sigs.contains(&0x0401),
-            },
-            SignatureAlgorithm {
-                name: "rsa_pkcs1_sha384".to_string(),
-                iana_value: 0x0501,
-                supported: detected_sigs.contains(&0x0501),
-            },
-            SignatureAlgorithm {
-                name: "rsa_pkcs1_sha512".to_string(),
-                iana_value: 0x0601,
-                supported: detected_sigs.contains(&0x0601),
-            },
-            SignatureAlgorithm {
-                name: "ecdsa_secp256r1_sha256".to_string(),
-                iana_value: 0x0403,
-                supported: detected_sigs.contains(&0x0403),
-            },
-            SignatureAlgorithm {
-                name: "ecdsa_secp384r1_sha384".to_string(),
-                iana_value: 0x0503,
-                supported: detected_sigs.contains(&0x0503),
-            },
-            SignatureAlgorithm {
-                name: "ecdsa_secp521r1_sha512".to_string(),
-                iana_value: 0x0603,
-                supported: detected_sigs.contains(&0x0603),
-            },
-            SignatureAlgorithm {
-                name: "rsa_pss_rsae_sha256".to_string(),
-                iana_value: 0x0804,
-                supported: detected_sigs.contains(&0x0804),
-            },
-            SignatureAlgorithm {
-                name: "rsa_pss_rsae_sha384".to_string(),
-                iana_value: 0x0805,
-                supported: detected_sigs.contains(&0x0805),
-            },
-            SignatureAlgorithm {
-                name: "rsa_pss_rsae_sha512".to_string(),
-                iana_value: 0x0806,
-                supported: detected_sigs.contains(&0x0806),
-            },
-            SignatureAlgorithm {
-                name: "ed25519".to_string(),
-                iana_value: 0x0807,
-                supported: detected_sigs.contains(&0x0807),
-            },
-            SignatureAlgorithm {
-                name: "ed448".to_string(),
-                iana_value: 0x0808,
-                supported: detected_sigs.contains(&0x0808),
-            },
-        ];
+        // TLS 1.3 servers (and ML-DSA, which only exists in TLS 1.3) sign
+        // the encrypted CertificateVerify, which a raw probe cannot read:
+        // offer one scheme at a time through OpenSSL, which aborts unless
+        // the server signs with the offered scheme.
+        let tls13 = crate::protocols::groups::GroupTester::new(self.target.clone())
+            .with_sni(self.sni_hostname.clone())
+            .with_starttls(self.starttls, self.starttls_hostname.clone())
+            .with_starttls_server_mode(self.starttls_server_mode)
+            .with_test_all_ips(self.test_all_ips);
+        for &(iana_value, name, _) in SIGNATURE_SCHEMES {
+            if detected_sigs.contains(&iana_value) || !is_tls13_scheme(iana_value) {
+                continue;
+            }
+            match tls13.probe_tls13_signature_scheme(name).await {
+                GroupProbeOutcome::Supported => {
+                    saw_conclusive_probe = true;
+                    detected_sigs.push(iana_value);
+                }
+                GroupProbeOutcome::NotSupported => saw_conclusive_probe = true,
+                // Unprobeable: the local OpenSSL cannot offer the scheme.
+                GroupProbeOutcome::Inconclusive | GroupProbeOutcome::Unprobeable => {
+                    saw_inconclusive_probe = true
+                }
+            }
+        }
+
+        let algorithms = SIGNATURE_SCHEMES
+            .iter()
+            .map(|&(iana_value, name, _)| SignatureAlgorithm {
+                name: name.to_string(),
+                iana_value,
+                supported: detected_sigs.contains(&iana_value),
+            })
+            .collect();
 
         Ok(SignatureEnumerationResult {
             algorithms,
@@ -311,6 +302,36 @@ mod tests {
         // no algorithms should be detected as supported against this fake server.
         assert!(result.algorithms.iter().all(|a| !a.supported));
         assert!(result.inconclusive);
+    }
+
+    #[tokio::test]
+    async fn tls13_only_ml_dsa_server_reports_its_ml_dsa_scheme() {
+        // 11 TLS 1.2 probes (refused) and 14 single-scheme TLS 1.3 probes.
+        let addr = crate::utils::test_support::spawn_ml_dsa_tls13_server(25);
+        let target = Target::with_ips("localhost".to_string(), addr.port(), vec![addr.ip()])
+            .expect("target should build");
+
+        let result = SignatureTester::new(target)
+            .enumerate_signatures()
+            .await
+            .expect("enumeration should run");
+
+        let supported: Vec<&str> = result
+            .algorithms
+            .iter()
+            .filter(|algorithm| algorithm.supported)
+            .map(|algorithm| algorithm.name.as_str())
+            .collect();
+        assert_eq!(supported, ["mldsa65"]);
+        assert!(!result.inconclusive);
+        assert!(result.algorithms.iter().any(|a| a.iana_value == 0x0905));
+    }
+
+    #[test]
+    fn rsa_pkcs1_is_not_probed_over_tls13() {
+        assert!(!is_tls13_scheme(0x0401));
+        assert!(is_tls13_scheme(0x0403));
+        assert!(is_tls13_scheme(0x0905));
     }
 
     #[tokio::test]

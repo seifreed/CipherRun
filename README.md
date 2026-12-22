@@ -116,6 +116,13 @@ offer, is probed with a raw ClientHello offering only that group (first
 address only); when it is accepted, PQC readiness recommends disabling it in
 favour of X25519MLKEM768.
 
+Signature algorithms (`--show-sigs`) are probed one scheme at a time: over
+TLS 1.2 from the scheme that signs the ServerKeyExchange, and over TLS 1.3
+(RSA PKCS#1 excepted, which TLS 1.3 forbids) by offering a single scheme
+through OpenSSL, which aborts unless the server's CertificateVerify uses it.
+The TLS 1.3 pass also covers RSA-PSS with PSS keys and ML-DSA-44/65/87, so
+TLS 1.3-only servers report the schemes they sign with.
+
 The PQC readiness section (`--pq-readiness`, also in `--full`) includes an
 ML-DSA certificate-chain size projection computed offline from the chain the
 server sent: every classical key and signature is replaced by ML-DSA (FIPS 204)

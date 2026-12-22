@@ -326,6 +326,34 @@ fn configure_group_builder(
     Ok(())
 }
 
+/// `configure_group_builder` with the (EC)DHE-only cipher list.
+fn configure_group_kx(
+    builder: &mut SslConnectorBuilder,
+    group: &str,
+) -> std::result::Result<(), GroupProbeOutcome> {
+    configure_group_builder(builder, group, GROUP_KX_CIPHER_LIST)
+}
+
+/// TLS 1.3 only, offering the single signature scheme `sigalg` (OpenSSL
+/// name, e.g. `mldsa65`). The client rejects a CertificateVerify made with
+/// any other scheme, so a completed handshake proves the server signs with
+/// it; a scheme the local OpenSSL cannot offer is unprobeable.
+fn configure_tls13_sigalg(
+    builder: &mut SslConnectorBuilder,
+    sigalg: &str,
+) -> std::result::Result<(), GroupProbeOutcome> {
+    use openssl::ssl::SslVersion;
+    inconclusive_on_ssl_setup_failure(builder.set_min_proto_version(Some(SslVersion::TLS1_3)))?;
+    inconclusive_on_ssl_setup_failure(builder.set_max_proto_version(Some(SslVersion::TLS1_3)))?;
+    builder
+        .set_sigalgs_list(sigalg)
+        .map_err(|_| GroupProbeOutcome::Unprobeable)
+}
+
+/// Configures a probe connector for one offered parameter.
+type ProbeConfigurator =
+    fn(&mut SslConnectorBuilder, &str) -> std::result::Result<(), GroupProbeOutcome>;
+
 fn inconclusive_on_ssl_setup_failure<T>(
     result: std::result::Result<T, openssl::error::ErrorStack>,
 ) -> std::result::Result<T, GroupProbeOutcome> {
@@ -456,16 +484,30 @@ impl GroupTester {
     pub(crate) async fn probe_group(&self, openssl_name: &str) -> GroupProbeOutcome {
         self.probe_group_with_stream_converter(
             openssl_name,
+            configure_group_kx,
             crate::utils::network::into_blocking_std_stream,
         )
         .await
     }
 
-    /// `convert_stream` is a plain function pointer so the production converter
-    /// and test converters share one compiled copy of this probe loop.
+    /// Whether the server completes a TLS 1.3 handshake when offered only the
+    /// signature scheme `sigalg` (OpenSSL name), on the same addresses,
+    /// STARTTLS and SNI settings as the group probes.
+    pub(crate) async fn probe_tls13_signature_scheme(&self, sigalg: &str) -> GroupProbeOutcome {
+        self.probe_group_with_stream_converter(
+            sigalg,
+            configure_tls13_sigalg,
+            crate::utils::network::into_blocking_std_stream,
+        )
+        .await
+    }
+
+    /// `configure` and `convert_stream` are plain function pointers so every
+    /// probe kind and test converter shares one compiled copy of this loop.
     async fn probe_group_with_stream_converter(
         &self,
         openssl_name: &str,
+        configure: ProbeConfigurator,
         convert_stream: fn(tokio::net::TcpStream, Duration) -> Result<std::net::TcpStream>,
     ) -> GroupProbeOutcome {
         let addrs = self.target.socket_addrs();
@@ -530,7 +572,7 @@ impl GroupTester {
                     // If the local OpenSSL cannot offer this group (e.g. a post-quantum group
                     // on an older build), the server's support cannot be determined — report
                     // it as unprobeable rather than falsely claiming it is unsupported.
-                    configure_group_builder(&mut builder, &openssl_name, GROUP_KX_CIPHER_LIST)?;
+                    configure(&mut builder, &openssl_name)?;
 
                     let connector = builder.build();
                     let configured = inconclusive_on_ssl_setup_failure(connector.configure())?;
@@ -738,7 +780,7 @@ mod tests {
         .expect("loopback target should be valid");
 
         let outcome = GroupTester::new(target)
-            .probe_group_with_stream_converter("P-256", |_, _| {
+            .probe_group_with_stream_converter("P-256", configure_group_kx, |_, _| {
                 Err(crate::TlsError::Other(
                     "test conversion failure".to_string(),
                 ))
@@ -975,6 +1017,17 @@ mod tests {
         server.await.expect("loopback server should finish");
 
         assert_eq!(outcome, GroupProbeOutcome::Unprobeable);
+    }
+
+    #[test]
+    fn tls13_sigalg_configuration_rejects_unknown_schemes() {
+        let mut builder = SslConnector::builder(SslMethod::tls()).expect("builder");
+        assert_eq!(
+            configure_tls13_sigalg(&mut builder, "not-a-sigalg"),
+            Err(GroupProbeOutcome::Unprobeable)
+        );
+        let mut builder = SslConnector::builder(SslMethod::tls()).expect("builder");
+        assert_eq!(configure_tls13_sigalg(&mut builder, "mldsa65"), Ok(()));
     }
 
     #[test]

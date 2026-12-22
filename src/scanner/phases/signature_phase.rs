@@ -139,7 +139,8 @@ mod tests {
             .local_addr()
             .expect("listener address should exist");
         let server = tokio::spawn(async move {
-            for _ in 0..11 {
+            // 11 TLS 1.2 probes, then 14 single-scheme TLS 1.3 probes.
+            for _ in 0..25 {
                 let (mut stream, _) = listener.accept().await.expect("probe should connect");
                 let mut record_header = [0; 5];
                 stream
@@ -173,7 +174,7 @@ mod tests {
             .results
             .signature_algorithms()
             .expect("phase should store signature results");
-        assert_eq!(result.algorithms.len(), 11);
+        assert_eq!(result.algorithms.len(), 17);
         assert!(
             result
                 .algorithms
