@@ -357,6 +357,11 @@ the new plaintext secret once; list and revoke responses contain metadata only.
 Changes are synchronously persisted to the owner-only API TOML file, and the
 last active administrator credential cannot be revoked.
 
+`ReadOnly` credentials can only read existing scans. Anything that starts a
+scan needs at least `User`: `POST /api/v1/scan` and
+`GET /api/v1/compliance/{framework}`, which runs a fresh full scan of the
+target.
+
 ### CT Discovery Monitoring
 
 CT streaming can feed the existing monitoring scheduler, scanner, and alert

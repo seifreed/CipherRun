@@ -314,10 +314,12 @@ impl ApiServer {
                 get(routes::certificates::get_certificate_for_auth)
                     .layer(axum_middleware::from_fn(middleware::require_user)),
             )
-            // Compliance routes
+            // Compliance checks run a fresh full scan of the target, so they are
+            // a write action (User+) like POST /scan, not a ReadOnly read.
             .route(
                 "/compliance/{framework}",
-                get(routes::compliance::check_compliance),
+                get(routes::compliance::check_compliance)
+                    .layer(axum_middleware::from_fn(middleware::require_user)),
             )
             // Policy routes — create/evaluate are write actions (User+); get is a read.
             .route(
@@ -1282,6 +1284,31 @@ mod tests {
         let document: serde_json::Value =
             serde_json::from_slice(&body).expect("OpenAPI response should be JSON");
         assert!(document["openapi"].is_string());
+    }
+
+    #[tokio::test]
+    async fn router_forbids_read_only_keys_from_running_compliance_scans() {
+        let mut config = ApiConfig::default();
+        config.api_keys.clear();
+        config
+            .api_keys
+            .insert("test-readonly-key".to_string(), Permission::ReadOnly);
+        let server = ApiServer::new(config).expect("server should build");
+        let app = server.router().expect("router should build");
+
+        // A compliance check launches a full active scan; the target is valid
+        // and public, so only the permission gate can stop it before scanning.
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/compliance/pci-dss-v4?target=example.com:443")
+                    .header("X-API-Key", "test-readonly-key")
+                    .body(Body::empty())
+                    .expect("request should build"),
+            )
+            .await
+            .expect("request should complete");
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
     }
 
     #[tokio::test]
