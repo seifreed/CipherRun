@@ -1,41 +1,43 @@
-// Opossum Vulnerability Test
-// CVE-2022-25640, CVE-2022-25638, CVE-2022-25639
+// Opossum: universal TLS desynchronization (2025), CVE-2025-49812.
+//
+// Opossum needs a server that speaks both implicit TLS (HTTPS on 443) and
+// opportunistic TLS (an RFC 2817 `Upgrade: TLS/1.x` on cleartext HTTP, port
+// 80). A man-in-the-middle redirects a client's implicit-TLS connection to the
+// upgrade port, which desynchronizes request/response pairing. The detectable
+// precondition is the upgrade itself: `curl -H "Upgrade: TLS/1.0" -i
+// http://host/` answering `101 Switching Protocols`. This probe sends that
+// request to the HTTP port of the same addresses the scan resolved.
+//
+// An earlier check under this name tried to infer CVE-2022-0778 (OpenSSL
+// BN_mod_sqrt loop) from TLS handshake timing. That bug is not remotely
+// testable without crashing the peer, and a completed handshake is no evidence
+// either way, so that heuristic was removed.
 
 use crate::Result;
 use crate::constants::TLS_HANDSHAKE_TIMEOUT;
-use crate::utils::insecure_tls::NoCertVerifier;
+use crate::error::TlsError;
 use crate::utils::network::Target;
-use rustls::{ClientConfig, RootCertStore};
-use std::sync::Arc;
+use std::net::SocketAddr;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::{Duration, timeout};
 
 mod result;
 
 pub use result::{OpossumStatus, OpossumTestResult};
 
-/// Test for Opossum vulnerability (March 2022)
-///
-/// Opossum is a denial-of-service vulnerability affecting OpenSSL versions prior to 1.1.1n / 1.0.2ze / 3.0.2
-/// The vulnerability allows an attacker to cause an infinite loop during parsing of a malformed certificate.
-///
-/// CVEs:
-/// - CVE-2022-0778: Infinite loop in BN_mod_sqrt() when parsing certificates with invalid elliptic curve parameters
-/// - CVE-2022-25638: Similar infinite loop issue
-/// - CVE-2022-25639: Certificate verification infinite loop
-/// - CVE-2022-25640: Parsing of crafted certificates causes DoS
-///
-/// Test approach:
-/// - Check OpenSSL version through server response
-/// - Analyze certificate chain for malformed EC parameters
-/// - Test for hanging behavior on certificate parsing
+/// Cleartext HTTP port paired with the scanned implicit-TLS port.
+pub const OPOSSUM_HTTP_PORT: u16 = 80;
+const RESPONSE_READ_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_RESPONSE_HEAD: usize = 8192;
+
+/// Probe for the Opossum precondition (RFC 2817 TLS upgrade on cleartext HTTP).
 pub struct OpossumTester {
     target: Target,
     starttls: Option<crate::starttls::StarttlsProtocol>,
-    starttls_server_mode: bool,
-    starttls_hostname: Option<String>,
-    /// SNI override (`--sni-name`); `None` derives it from the target hostname.
+    /// Virtual host (`--sni-name`); `None` uses the target hostname.
     sni_hostname: Option<String>,
     test_all_ips: bool,
+    http_port: u16,
 }
 
 impl OpossumTester {
@@ -43,37 +45,23 @@ impl OpossumTester {
         Self {
             target,
             starttls: None,
-            starttls_server_mode: false,
-            starttls_hostname: None,
             sni_hostname: None,
             test_all_ips: false,
+            http_port: OPOSSUM_HTTP_PORT,
         }
     }
 
-    /// Configure STARTTLS negotiation before each Opossum probe.
-    pub fn with_starttls(
-        mut self,
-        protocol: Option<crate::starttls::StarttlsProtocol>,
-        hostname: Option<String>,
-        server_mode: bool,
-    ) -> Self {
+    /// A STARTTLS target is itself the opportunistic side; the HTTP pairing
+    /// this probe checks does not apply to it.
+    pub fn with_starttls(mut self, protocol: Option<crate::starttls::StarttlsProtocol>) -> Self {
         self.starttls = protocol;
-        self.starttls_hostname = hostname;
-        self.starttls_server_mode = server_mode;
         self
     }
 
-    /// Send `sni` (from `--sni-name`) instead of the target hostname as SNI.
+    /// Send `sni` (from `--sni-name`) as the HTTP `Host` instead of the target hostname.
     pub fn with_sni(mut self, sni: Option<String>) -> Self {
         self.sni_hostname = sni;
         self
-    }
-
-    /// Name the TLS handshakes present: the SNI override or the target hostname.
-    fn tls_hostname(&self) -> &str {
-        self.sni_hostname
-            .as_deref()
-            .unwrap_or(&self.target.hostname)
     }
 
     pub fn with_test_all_ips(mut self, test_all_ips: bool) -> Self {
@@ -81,226 +69,171 @@ impl OpossumTester {
         self
     }
 
-    fn probe_addrs(&self) -> Result<Vec<std::net::SocketAddr>> {
-        crate::utils::target_addrs::socket_addrs_for_probe(&self.target, self.test_all_ips)
+    /// Probe a cleartext HTTP port other than 80.
+    pub fn with_http_port(mut self, port: u16) -> Self {
+        self.http_port = port;
+        self
     }
 
-    /// Connect, upgrading via STARTTLS first for plaintext-first services.
-    async fn starttls_connect(
-        &self,
-        addr: std::net::SocketAddr,
-        timeout: std::time::Duration,
-    ) -> Result<tokio::net::TcpStream> {
-        crate::utils::network::connect_with_starttls_target(
-            addr,
-            timeout,
-            self.starttls,
-            &self.target,
-            self.starttls_hostname.as_deref(),
-            self.starttls_server_mode,
-        )
-        .await
+    fn host_header(&self) -> &str {
+        self.sni_hostname
+            .as_deref()
+            .unwrap_or(&self.target.hostname)
     }
 
-    /// Test for Opossum vulnerability
-    ///
-    /// NOTE: CVE-2022-0778 is a client-side vulnerability in OpenSSL's BN_mod_sqrt()
-    /// triggered by parsing a malformed certificate. A remote scanner cannot reliably
-    /// detect this because:
-    /// 1. We connect as a client using rustls (not affected by OpenSSL bugs)
-    /// 2. The vulnerability is in parsing certificates with malformed EC parameters,
-    ///    which requires sending a crafted certificate TO the server (mutual TLS)
-    /// 3. Network timeouts are indistinguishable from parsing hangs
-    ///
-    /// This test performs a best-effort heuristic: it connects with a permissive
-    /// TLS client and checks if the server's certificate parsing behavior is abnormal.
-    /// Results should be treated as indicative, not definitive.
     #[cfg_attr(coverage_nightly, inline(never))]
     pub async fn test(&self) -> Result<OpossumTestResult> {
-        let version_status = self.test_openssl_version().await?;
-        let parsing_status = self.test_certificate_parsing().await?;
-
-        Ok(OpossumTestResult::from_probe_statuses(
-            version_status,
-            parsing_status,
-        ))
-    }
-
-    /// Test OpenSSL version detection
-    #[cfg_attr(coverage_nightly, inline(never))]
-    async fn test_openssl_version(&self) -> Result<OpossumStatus> {
-        let mut best = OpossumStatus::NotVulnerable;
-        for addr in self.probe_addrs()? {
-            best = best.merge(self.test_openssl_version_addr(addr).await?);
+        if let Some(protocol) = self.starttls {
+            return Ok(OpossumTestResult::not_tested(&format!(
+                "the scanned service upgrades via {protocol} STARTTLS; the probe pairs cleartext \
+                 HTTP with an implicit-TLS port"
+            )));
         }
-        Ok(best)
-    }
-
-    #[cfg_attr(coverage_nightly, inline(never))]
-    async fn test_openssl_version_addr(&self, addr: std::net::SocketAddr) -> Result<OpossumStatus> {
-        // Connect and try to extract OpenSSL version from server
-        let stream = match self.starttls_connect(addr, TLS_HANDSHAKE_TIMEOUT).await {
-            Ok(s) => s,
-            Err(_) => return Ok(OpossumStatus::Inconclusive),
-        };
-
-        // Create a rustls client config
-        let mut root_store = RootCertStore::empty();
-        root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-
-        crate::utils::insecure_tls::ensure_ring_provider();
-        let config = ClientConfig::builder()
-            .with_root_certificates(root_store)
-            .with_no_client_auth();
-
-        let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
-        let server_name = crate::utils::network::server_name_for_hostname(self.tls_hostname())?;
-
-        // Connect with timeout to detect hanging
-        Ok(classify_openssl_version_handshake(
-            timeout(
-                Duration::from_secs(10),
-                connector.connect(server_name, stream),
-            )
-            .await,
+        if self.target.port == self.http_port {
+            return Ok(OpossumTestResult::not_tested(&format!(
+                "the scanned port {} is the cleartext HTTP port itself",
+                self.http_port
+            )));
+        }
+        let addrs =
+            crate::utils::target_addrs::socket_addrs_for_probe(&self.target, self.test_all_ips)?;
+        let mut status = OpossumStatus::NotVulnerable;
+        let mut evidence = Vec::with_capacity(addrs.len());
+        for addr in addrs {
+            let http_addr = SocketAddr::new(addr.ip(), self.http_port);
+            let (addr_status, addr_evidence) = self.probe_addr(http_addr).await;
+            tracing::debug!(event_name = "vulnerability.opossum.probe", addr = %http_addr, status = ?addr_status, "Opossum TLS-upgrade probe finished");
+            status = status.merge(addr_status);
+            evidence.push(format!("{}: {addr_evidence}", addr.ip()));
+        }
+        Ok(OpossumTestResult::from_probe(
+            status,
+            self.http_port,
+            self.target.port,
+            &evidence.join("; "),
         ))
     }
 
-    /// Test certificate parsing for malformed EC parameters
     #[cfg_attr(coverage_nightly, inline(never))]
-    async fn test_certificate_parsing(&self) -> Result<OpossumStatus> {
-        self.test_certificate_parsing_with_timeout(Duration::from_secs(15))
+    async fn probe_addr(&self, addr: SocketAddr) -> (OpossumStatus, String) {
+        self.probe_addr_with_timeout(addr, RESPONSE_READ_TIMEOUT)
             .await
     }
 
     #[cfg_attr(coverage_nightly, inline(never))]
-    async fn test_certificate_parsing_with_timeout(
+    async fn probe_addr_with_timeout(
         &self,
-        timeout_duration: Duration,
-    ) -> Result<OpossumStatus> {
-        let mut best = OpossumStatus::NotVulnerable;
-        for addr in self.probe_addrs()? {
-            best = best.merge(
-                self.test_certificate_parsing_addr_with_timeout(addr, timeout_duration)
-                    .await?,
-            );
-            if best == OpossumStatus::Vulnerable {
-                break;
+        addr: SocketAddr,
+        read_timeout: Duration,
+    ) -> (OpossumStatus, String) {
+        let mut stream =
+            match crate::utils::network::connect_with_timeout(addr, TLS_HANDSHAKE_TIMEOUT, None)
+                .await
+            {
+                Ok(stream) => stream,
+                Err(error) => return classify_connect_error(&error),
+            };
+        let request = upgrade_request(self.host_header());
+        match timeout(read_timeout, exchange(&mut stream, &request)).await {
+            Ok(Ok(head)) => classify_upgrade_response(&head),
+            Ok(Err(error)) => {
+                tracing::debug!(event_name = "vulnerability.opossum.exchange_failed", error_kind = ?error.kind(), "Opossum upgrade exchange failed");
+                (
+                    OpossumStatus::Inconclusive,
+                    format!("the upgrade exchange failed ({:?})", error.kind()),
+                )
             }
-        }
-        Ok(best)
-    }
-
-    #[cfg_attr(coverage_nightly, inline(never))]
-    async fn test_certificate_parsing_addr_with_timeout(
-        &self,
-        addr: std::net::SocketAddr,
-        timeout_duration: Duration,
-    ) -> Result<OpossumStatus> {
-        let hostname = self.tls_hostname().to_string();
-        // Upgrade via STARTTLS first, mirroring the control handshake below. A raw
-        // connect against a plaintext-first service would send the ClientHello in
-        // the clear, fail/hang, and then trip the control-driven "hang detected"
-        // path purely because this probe skipped the STARTTLS step.
-        let stream = match self.starttls_connect(addr, TLS_HANDSHAKE_TIMEOUT).await {
-            Ok(s) => s,
-            Err(_) => return Ok(OpossumStatus::Inconclusive),
-        };
-
-        // Try to parse server's certificate with timeout
-        // If it hangs, it might be vulnerable to Opossum
-        let mut root_store = RootCertStore::empty();
-        root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-
-        // Use a permissive config that doesn't verify certificates
-        crate::utils::insecure_tls::ensure_ring_provider();
-        let config = ClientConfig::builder()
-            .dangerous()
-            .with_custom_certificate_verifier(Arc::new(NoCertVerifier))
-            .with_no_client_auth();
-
-        let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
-        let server_name = crate::utils::network::server_name_for_hostname(self.tls_hostname())?;
-
-        // Attempt connection with shorter timeout for parsing issues
-        match timeout(timeout_duration, connector.connect(server_name, stream)).await {
-            Ok(Ok(_)) => Ok(OpossumStatus::NotVulnerable),
-            Ok(Err(_)) => Ok(OpossumStatus::Inconclusive),
-            Err(_) => Ok(classify_parser_timeout(
-                self.control_handshake_completes_without_hang(addr, &hostname)
-                    .await?,
-            )),
+            Err(_) => (
+                OpossumStatus::Inconclusive,
+                "no reply to the upgrade request before the timeout".to_string(),
+            ),
         }
     }
+}
 
-    #[cfg_attr(coverage_nightly, inline(never))]
-    async fn control_handshake_completes_without_hang(
-        &self,
-        addr: std::net::SocketAddr,
-        hostname: &str,
-    ) -> Result<bool> {
-        // Control test: Verify the server is reachable and can complete a
-        // normal handshake without hanging. This distinguishes between:
-        // 1. Network timeout during test (server unreachable) -> returns false
-        // 2. Parsing hang during test (Opossum vulnerability) -> control returns true
-        //
-        // If the control handshake ALSO fails/times out, we know the network
-        // is the issue, not the certificate parsing.
-        let stream = match self.starttls_connect(addr, TLS_HANDSHAKE_TIMEOUT).await {
-            Ok(s) => s,
-            Err(_) => return Ok(false),
-        };
+/// The request `curl -H "Upgrade: TLS/1.0" -i http://host/` sends, plus the
+/// `Connection: Upgrade` RFC 7230 requires for the hop-by-hop header.
+fn upgrade_request(host: &str) -> String {
+    format!(
+        "GET / HTTP/1.1\r\nHost: {host}\r\nUser-Agent: CipherRun\r\nUpgrade: TLS/1.0\r\n\
+         Connection: Upgrade\r\nAccept: */*\r\n\r\n"
+    )
+}
 
-        let mut root_store = RootCertStore::empty();
-        root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        crate::utils::insecure_tls::ensure_ring_provider();
-        let config = ClientConfig::builder()
-            .with_root_certificates(root_store)
-            .with_no_client_auth();
-
-        let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
-        let server_name = crate::utils::network::server_name_for_hostname(hostname)?;
-
-        // Control handshake result interpretation:
-        // - Ok(Ok(_)): Normal connection completed -> server is reachable and NOT vulnerable
-        // - Ok(Err(_)): Connection error (TLS error, etc.) -> still reachable, NOT vulnerable
-        // - Err(_): Timeout -> network unreachable for control test
-        //
-        // We return Ok(true) for BOTH success and TLS error cases because:
-        // - If the server responds at all (even with TLS error), it's reachable
-        // - A TLS error means the handshake started but failed, NOT hung in parsing
-        // - Only a TIMEOUT in the control test indicates network issues
-        Ok(control_handshake_is_reachable(
-            timeout(
-                TLS_HANDSHAKE_TIMEOUT,
-                connector.connect(server_name, stream),
-            )
-            .await,
-        ))
+/// A refused connection is evidence there is no cleartext HTTP service to
+/// upgrade; any other failure (timeout, filtered, proxy error) proves nothing.
+fn classify_connect_error(error: &TlsError) -> (OpossumStatus, String) {
+    match error {
+        TlsError::ConnectionRefused { .. } => (
+            OpossumStatus::NotVulnerable,
+            "connection refused (no cleartext HTTP service)".to_string(),
+        ),
+        other => (
+            OpossumStatus::Inconclusive,
+            format!("could not connect ({})", other.observability_code()),
+        ),
     }
 }
 
-fn classify_openssl_version_handshake<T, E>(
-    result: std::result::Result<std::result::Result<T, E>, tokio::time::error::Elapsed>,
-) -> OpossumStatus {
-    match result {
-        Ok(Ok(_)) => OpossumStatus::NotVulnerable,
-        Ok(Err(_)) | Err(_) => OpossumStatus::Inconclusive,
+/// Send the upgrade request, then read until the end of the response head,
+/// EOF, or `MAX_RESPONSE_HEAD` bytes.
+async fn exchange(stream: &mut tokio::net::TcpStream, request: &str) -> std::io::Result<Vec<u8>> {
+    stream.write_all(request.as_bytes()).await?;
+    let mut head = Vec::new();
+    let mut chunk = [0u8; 1024];
+    while head.len() < MAX_RESPONSE_HEAD && !head.windows(4).any(|w| w == b"\r\n\r\n") {
+        let read = stream.read(&mut chunk).await?;
+        if read == 0 {
+            break;
+        }
+        head.extend_from_slice(&chunk[..read]);
     }
+    Ok(head)
 }
 
-fn control_handshake_is_reachable<T, E>(
-    result: std::result::Result<std::result::Result<T, E>, tokio::time::error::Elapsed>,
-) -> bool {
-    result.is_ok()
-}
-
-fn classify_parser_timeout(control_reachable: bool) -> OpossumStatus {
-    if control_reachable {
-        OpossumStatus::Vulnerable
+/// `101 Switching Protocols` (or `426 Upgrade Required`) naming a `TLS/x`
+/// protocol in its `Upgrade` header means the port does the RFC 2817 upgrade.
+/// Any other HTTP reply means the header was refused or ignored.
+fn classify_upgrade_response(head: &[u8]) -> (OpossumStatus, String) {
+    let text = String::from_utf8_lossy(head);
+    let mut lines = text.split("\r\n");
+    let status_line = lines.next().unwrap_or_default();
+    if !status_line.starts_with("HTTP/") {
+        return (
+            OpossumStatus::Inconclusive,
+            "the reply was not HTTP".to_string(),
+        );
+    }
+    let code = status_line.split_whitespace().nth(1).unwrap_or_default();
+    let upgrade = lines
+        .take_while(|line| !line.is_empty())
+        .filter_map(|line| line.split_once(':'))
+        .find(|(name, _)| name.trim().eq_ignore_ascii_case("upgrade"))
+        .map(|(_, value)| value.trim().to_string());
+    let offers_tls = upgrade.as_deref().is_some_and(|value| {
+        value
+            .split(',')
+            .any(|token| token.trim().to_ascii_uppercase().starts_with("TLS/"))
+    });
+    let shown = printable(status_line);
+    if matches!(code, "101" | "426") && offers_tls {
+        let shown_upgrade = printable(upgrade.as_deref().unwrap_or_default());
+        (
+            OpossumStatus::Vulnerable,
+            format!("answered `{shown}` with `Upgrade: {shown_upgrade}`"),
+        )
     } else {
-        OpossumStatus::Inconclusive
+        (
+            OpossumStatus::NotVulnerable,
+            format!("answered `{shown}` without switching to TLS"),
+        )
     }
+}
+
+/// Bound and strip control characters from peer-supplied text before it
+/// reaches reports and logs.
+fn printable(text: &str) -> String {
+    text.chars().filter(|c| !c.is_control()).take(120).collect()
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -308,328 +241,212 @@ fn classify_parser_timeout(control_reachable: bool) -> OpossumStatus {
 mod tests {
     use super::*;
     use crate::vulnerabilities::test_support::two_ip_example_target;
-    use rustls::client::danger::ServerCertVerifier;
-    use std::time::Duration;
-    use tokio_rustls::TlsAcceptor;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    async fn spawn_self_signed_tls_server(
-        max_connections: usize,
-    ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
-        crate::utils::insecure_tls::ensure_ring_provider();
-        let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
-        let cert_der = rustls::pki_types::CertificateDer::from(cert.cert);
-        let key =
-            rustls::pki_types::PrivateKeyDer::try_from(cert.signing_key.serialize_der()).unwrap();
-        let config = rustls::ServerConfig::builder()
-            .with_no_client_auth()
-            .with_single_cert(vec![cert_der], key)
-            .unwrap();
-        let acceptor = TlsAcceptor::from(Arc::new(config));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let handle = tokio::spawn(async move {
-            for connection_index in 0..max_connections {
-                let Ok((stream, _)) = listener.accept().await else {
-                    return;
-                };
-                let acceptor = acceptor.clone();
-                tokio::spawn(async move {
-                    if connection_index == 0 {
-                        tokio::time::sleep(Duration::from_millis(25)).await;
-                    }
-                    let _ = acceptor.accept(stream).await;
-                });
-            }
-        });
-        (address, handle)
-    }
-
-    async fn spawn_closing_tcp_server(
-        max_connections: usize,
-    ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let handle = tokio::spawn(async move {
-            for _ in 0..max_connections {
-                let Ok((stream, _)) = listener.accept().await else {
-                    return;
-                };
-                drop(stream);
-            }
-        });
-        (address, handle)
-    }
-
-    #[test]
-    fn test_opossum_tester_creation() {
-        let target = Target::with_ips(
-            "example.com".to_string(),
-            443,
-            vec!["93.184.216.34".parse().unwrap()],
-        )
-        .unwrap();
-
-        let tester = OpossumTester::new(target);
-        assert_eq!(tester.target.hostname, "example.com");
-    }
-
-    #[test]
-    fn test_opossum_starttls_configuration() {
-        let target = Target::with_ips(
-            "mail.example.com".to_string(),
-            587,
-            vec!["127.0.0.1".parse().unwrap()],
-        )
-        .unwrap();
-        let tester = OpossumTester::new(target).with_starttls(
-            Some(crate::starttls::StarttlsProtocol::SMTP),
-            Some("mx.example.com".to_string()),
-            true,
-        );
-
-        assert_eq!(
-            tester.starttls,
-            Some(crate::starttls::StarttlsProtocol::SMTP)
-        );
-        assert_eq!(tester.starttls_hostname.as_deref(), Some("mx.example.com"));
-        assert!(tester.starttls_server_mode);
-    }
-
-    #[test]
-    fn test_opossum_probe_addrs_honors_all_ips() {
-        let target = two_ip_example_target(443);
-
-        let first = OpossumTester::new(target.clone()).probe_addrs().unwrap();
-        assert_eq!(first.len(), 1);
-
-        let all = OpossumTester::new(target)
-            .with_test_all_ips(true)
-            .probe_addrs()
-            .unwrap();
-        assert_eq!(all.len(), 2);
-    }
-
-    #[tokio::test]
-    async fn closed_target_is_inconclusive_for_both_network_probes() {
+    /// Fake HTTP server: answers every connection with `reply` after reading
+    /// the request head, and hands back the first request it saw.
+    async fn spawn_http_server(
+        reply: &'static [u8],
+        connections: usize,
+    ) -> (u16, tokio::task::JoinHandle<Vec<u8>>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        drop(listener);
+        let handle = tokio::spawn(async move {
+            let mut first = Vec::new();
+            for index in 0..connections {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                let mut buf = [0u8; 512];
+                while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let n = stream.read(&mut buf).await.unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    request.extend_from_slice(&buf[..n]);
+                }
+                stream.write_all(reply).await.unwrap();
+                if index == 0 {
+                    first = request;
+                }
+            }
+            first
+        });
+        (port, handle)
+    }
 
-        let target = Target::with_ips(
+    fn local_target(port: u16) -> Target {
+        Target::with_ips(
             "localhost".to_string(),
             port,
             vec!["127.0.0.1".parse().unwrap()],
         )
-        .unwrap();
-        let tester = OpossumTester::new(target);
-        let addr = std::net::SocketAddr::new("127.0.0.1".parse().unwrap(), port);
+        .unwrap()
+    }
 
+    #[tokio::test]
+    async fn server_accepting_the_upgrade_is_vulnerable() {
+        let (port, server) = spawn_http_server(
+            b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: TLS/1.0, HTTP/1.1\r\nConnection: Upgrade\r\n\r\n",
+            1,
+        )
+        .await;
+        let result = OpossumTester::new(local_target(443))
+            .with_http_port(port)
+            .with_sni(Some("vhost.example".to_string()))
+            .test()
+            .await
+            .unwrap();
+        assert!(result.vulnerable, "{}", result.details);
+        assert_eq!(result.status, OpossumStatus::Vulnerable);
+        assert!(result.details.contains("101 Switching Protocols"));
+        let request = String::from_utf8(server.await.unwrap()).unwrap();
+        assert!(request.starts_with("GET / HTTP/1.1\r\n"));
+        assert!(request.contains("\r\nHost: vhost.example\r\n"));
+        assert!(request.contains("\r\nUpgrade: TLS/1.0\r\n"));
+    }
+
+    #[tokio::test]
+    async fn server_ignoring_the_upgrade_is_not_vulnerable_with_evidence() {
+        let (port, server) = spawn_http_server(
+            b"HTTP/1.1 301 Moved Permanently\r\nLocation: https://localhost/\r\n\r\n",
+            1,
+        )
+        .await;
+        let result = OpossumTester::new(local_target(443))
+            .with_http_port(port)
+            .test()
+            .await
+            .unwrap();
         assert!(
-            !tester
-                .control_handshake_completes_without_hang(addr, "localhost")
-                .await
-                .expect("a closed control endpoint should not be considered reachable")
+            !result.vulnerable && !result.inconclusive,
+            "{}",
+            result.details
         );
-
-        assert_eq!(
-            tester.test_openssl_version().await.unwrap(),
-            OpossumStatus::Inconclusive
-        );
-        assert_eq!(
-            tester.test_certificate_parsing().await.unwrap(),
-            OpossumStatus::Inconclusive
-        );
-
-        let result = tester.test().await.unwrap();
-        assert_eq!(result.status, OpossumStatus::Inconclusive);
-        assert!(result.inconclusive);
-        assert!(!result.vulnerable);
+        assert!(result.details.contains("301 Moved Permanently"));
+        let request = String::from_utf8(server.await.unwrap()).unwrap();
+        assert!(request.contains("\r\nHost: localhost\r\n"));
     }
 
     #[tokio::test]
-    async fn successful_tls_fixture_exercises_both_probe_paths() {
-        let (address, server) = spawn_self_signed_tls_server(3).await;
-        let target =
-            Target::with_ips("localhost".to_string(), address.port(), vec![address.ip()]).unwrap();
-        let tester = OpossumTester::new(target);
-
-        assert_eq!(
-            tester.test_openssl_version_addr(address).await.unwrap(),
-            OpossumStatus::Inconclusive
-        );
-        assert_eq!(
-            tester
-                .test_certificate_parsing_addr_with_timeout(address, Duration::from_secs(15))
-                .await
-                .unwrap(),
-            OpossumStatus::NotVulnerable
-        );
-        assert!(
-            tester
-                .control_handshake_completes_without_hang(address, "localhost")
-                .await
-                .unwrap()
-        );
-        server.await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn peer_closing_during_tls_is_inconclusive_but_control_is_reachable() {
-        let (address, server) = spawn_closing_tcp_server(3).await;
-        let target =
-            Target::with_ips("localhost".to_string(), address.port(), vec![address.ip()]).unwrap();
-        let tester = OpossumTester::new(target);
-
-        assert_eq!(
-            tester.test_openssl_version_addr(address).await.unwrap(),
-            OpossumStatus::Inconclusive
-        );
-        assert_eq!(
-            tester
-                .test_certificate_parsing_addr_with_timeout(address, Duration::from_secs(15))
-                .await
-                .unwrap(),
-            OpossumStatus::Inconclusive
-        );
-        assert!(
-            tester
-                .control_handshake_completes_without_hang(address, "localhost")
-                .await
-                .unwrap()
-        );
-        server.await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn parser_timeout_with_successful_control_handshake_is_vulnerable() {
-        let (address, server) = spawn_self_signed_tls_server(2).await;
-        let target =
-            Target::with_ips("localhost".to_string(), address.port(), vec![address.ip()]).unwrap();
-        let tester = OpossumTester::new(target);
-
-        assert_eq!(
-            tester
-                .test_certificate_parsing_with_timeout(Duration::ZERO)
-                .await
-                .unwrap(),
-            OpossumStatus::Vulnerable
-        );
-        server.await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn parser_timeout_with_unreachable_control_is_inconclusive() {
+    async fn refused_http_port_is_not_vulnerable_and_silent_port_is_inconclusive() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
+        let closed = listener.local_addr().unwrap().port();
+        drop(listener);
+        let refused = OpossumTester::new(local_target(443))
+            .with_http_port(closed)
+            .test()
+            .await
+            .unwrap();
+        assert!(!refused.vulnerable && !refused.inconclusive);
+        assert!(refused.details.contains("connection refused"));
+
+        let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = silent.local_addr().unwrap();
+        let hold = tokio::spawn(async move { silent.accept().await.map(|(s, _)| s) });
+        let (status, evidence) = OpossumTester::new(local_target(443))
+            .probe_addr_with_timeout(addr, Duration::from_millis(50))
+            .await;
+        assert_eq!(status, OpossumStatus::Inconclusive);
+        assert!(evidence.contains("timeout"));
+        drop(hold);
+    }
+
+    #[tokio::test]
+    async fn peer_closing_without_reply_is_inconclusive() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
-            drop(listener);
             drop(stream);
         });
-        let target =
-            Target::with_ips("localhost".to_string(), address.port(), vec![address.ip()]).unwrap();
-        let tester = OpossumTester::new(target);
-
-        assert_eq!(
-            tester
-                .test_certificate_parsing_addr_with_timeout(address, Duration::ZERO)
-                .await
-                .unwrap(),
-            OpossumStatus::Inconclusive
-        );
+        let (status, evidence) = OpossumTester::new(local_target(443)).probe_addr(addr).await;
         server.await.unwrap();
-    }
-
-    #[test]
-    fn test_opossum_merge_status_preserves_uncertainty() {
-        assert_eq!(
-            OpossumStatus::NotVulnerable.merge(OpossumStatus::Inconclusive),
-            OpossumStatus::Inconclusive
-        );
-        assert_eq!(
-            OpossumStatus::Inconclusive.merge(OpossumStatus::Vulnerable),
-            OpossumStatus::Vulnerable
-        );
+        assert_eq!(status, OpossumStatus::Inconclusive, "{evidence}");
     }
 
     #[tokio::test]
-    async fn handshake_outcomes_cover_success_failure_and_timeout_classification() {
-        assert_eq!(
-            classify_openssl_version_handshake(Ok::<_, tokio::time::error::Elapsed>(Ok::<(), ()>(
-                ()
-            ))),
-            OpossumStatus::NotVulnerable
-        );
-        assert_eq!(
-            classify_openssl_version_handshake(Ok::<_, tokio::time::error::Elapsed>(Err::<(), _>(
-                ()
-            )),),
-            OpossumStatus::Inconclusive
-        );
-        let timeout = tokio::time::timeout(Duration::ZERO, std::future::pending::<()>())
+    async fn peer_resetting_after_the_request_is_inconclusive() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 512];
+            assert!(stream.read(&mut buf).await.unwrap() > 0);
+            stream.set_zero_linger().unwrap();
+            drop(stream);
+        });
+        let (status, evidence) = OpossumTester::new(local_target(443)).probe_addr(addr).await;
+        server.await.unwrap();
+        assert_eq!(status, OpossumStatus::Inconclusive);
+        assert!(evidence.contains("exchange failed"), "{evidence}");
+    }
+
+    #[tokio::test]
+    async fn starttls_and_same_port_targets_are_not_tested() {
+        let starttls = OpossumTester::new(local_target(25))
+            .with_starttls(Some(crate::starttls::StarttlsProtocol::SMTP))
+            .test()
             .await
-            .expect_err("zero timeout should produce an elapsed outcome");
-        assert_eq!(
-            classify_openssl_version_handshake::<(), ()>(Err(timeout)),
-            OpossumStatus::Inconclusive
-        );
-        assert!(control_handshake_is_reachable(Ok::<
-            _,
-            tokio::time::error::Elapsed,
-        >(Ok::<(), ()>(()))));
-        assert!(control_handshake_is_reachable(Ok::<
-            _,
-            tokio::time::error::Elapsed,
-        >(Err::<(), _>(())),));
-        assert!(!control_handshake_is_reachable::<(), ()>(Err(
-            tokio::time::timeout(Duration::ZERO, std::future::pending::<()>())
-                .await
-                .expect_err("zero timeout should produce an elapsed outcome")
-        )));
-        assert_eq!(classify_parser_timeout(true), OpossumStatus::Vulnerable);
-        assert_eq!(classify_parser_timeout(false), OpossumStatus::Inconclusive);
+            .unwrap();
+        assert!(starttls.inconclusive && !starttls.vulnerable);
+        assert!(starttls.details.contains("not tested"));
+
+        let same_port = OpossumTester::new(local_target(80)).test().await.unwrap();
+        assert!(same_port.inconclusive && same_port.details.contains("port 80"));
     }
 
     #[test]
-    fn test_no_verifier_accepts_anything() {
-        let verifier = NoCertVerifier;
-        let cert = rustls::pki_types::CertificateDer::from(vec![0x01, 0x02, 0x03]);
-        let server_name = rustls::pki_types::ServerName::try_from("example.com").unwrap();
-        let now = rustls::pki_types::UnixTime::since_unix_epoch(Duration::from_secs(0));
-
-        assert!(
-            verifier
-                .verify_server_cert(&cert, &[], &server_name, &[], now)
-                .is_ok()
-        );
-        let schemes = verifier.supported_verify_schemes();
-        assert!(schemes.contains(&rustls::SignatureScheme::RSA_PKCS1_SHA256));
-        assert!(schemes.contains(&rustls::SignatureScheme::ECDSA_NISTP256_SHA256));
+    fn probe_addrs_honour_all_ips() {
+        let tester = OpossumTester::new(two_ip_example_target(443)).with_test_all_ips(true);
+        assert!(tester.test_all_ips);
+        assert_eq!(tester.http_port, OPOSSUM_HTTP_PORT);
     }
 
     #[test]
-    fn test_no_verifier_signature_checks() {
-        use rustls::internal::msgs::codec::{Codec, Reader};
-
-        let verifier = NoCertVerifier;
-        let cert = rustls::pki_types::CertificateDer::from(vec![0x01, 0x02, 0x03]);
-
-        let mut data = Vec::new();
-        data.extend_from_slice(&rustls::SignatureScheme::RSA_PKCS1_SHA256.get_encoding());
-        data.extend_from_slice(&0u16.to_be_bytes());
-
-        let mut reader = Reader::init(&data);
-        let sig =
-            rustls::DigitallySignedStruct::read(&mut reader).expect("signature should decode");
-
-        assert!(verifier.verify_tls12_signature(&[], &cert, &sig).is_ok());
-        assert!(verifier.verify_tls13_signature(&[], &cert, &sig).is_ok());
+    fn response_classification_covers_upgrade_variants() {
+        let cases: [(&[u8], OpossumStatus); 7] = [
+            (
+                b"HTTP/1.1 101 Switching Protocols\r\nupgrade: tls/1.2\r\n\r\n",
+                OpossumStatus::Vulnerable,
+            ),
+            (
+                b"HTTP/1.1 426 Upgrade Required\r\nUpgrade: TLS/1.0, HTTP/1.1\r\n\r\n",
+                OpossumStatus::Vulnerable,
+            ),
+            (
+                b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n",
+                OpossumStatus::NotVulnerable,
+            ),
+            (
+                b"HTTP/1.1 200 OK\r\nUpgrade: TLS/1.0\r\n\r\n",
+                OpossumStatus::NotVulnerable,
+            ),
+            (
+                b"HTTP/1.1 400 Bad Request\r\n\r\nUpgrade: TLS/1.0\r\n",
+                OpossumStatus::NotVulnerable,
+            ),
+            (b"SSH-2.0-OpenSSH_9.6\r\n", OpossumStatus::Inconclusive),
+            (b"", OpossumStatus::Inconclusive),
+        ];
+        for (head, expected) in cases {
+            assert_eq!(
+                classify_upgrade_response(head).0,
+                expected,
+                "{}",
+                String::from_utf8_lossy(head)
+            );
+        }
+        let (_, evidence) = classify_upgrade_response(b"HTTP/1.1 200 \x1b[31mOK\r\n\r\n");
+        assert!(!evidence.contains('\x1b'));
     }
 
     #[test]
-    fn test_no_verifier_supported_schemes_count() {
-        let verifier = NoCertVerifier;
-        let schemes = verifier.supported_verify_schemes();
-        assert!(schemes.len() >= 6);
+    fn connect_errors_other_than_refusal_are_inconclusive() {
+        let (status, evidence) = classify_connect_error(&TlsError::ConnectionTimeout {
+            duration: Duration::from_secs(1),
+            addr: "127.0.0.1:80".parse().unwrap(),
+        });
+        assert_eq!(status, OpossumStatus::Inconclusive);
+        assert!(evidence.contains("could not connect"));
     }
 }

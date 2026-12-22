@@ -584,28 +584,23 @@ impl VulnerabilityScanner {
     pub async fn test_opossum(&self) -> Result<VulnerabilityResult> {
         use crate::vulnerabilities::opossum::OpossumTester;
 
+        // Opossum (CVE-2025-49812) probes the cleartext HTTP port (80) of the
+        // scanned addresses for an RFC 2817 `Upgrade: TLS/1.x`; it is reported
+        // vulnerable only when that upgrade is accepted.
         let tester = OpossumTester::new(self.target.clone())
             .with_sni(self.sni_hostname.clone())
-            .with_starttls(
-                self.starttls,
-                self.starttls_hostname.clone(),
-                self.starttls_server_mode,
-            )
+            .with_starttls(self.starttls)
             .with_test_all_ips(self.test_all_ips);
         let result = tester.test().await?;
 
-        // V2: severity must track `vulnerable`, not `inconclusive`. The Opossum
-        // tester always reports `vulnerable=false` (remote detection is not
-        // reliable), so the effective verdict is Info in both the inconclusive
-        // and not-vulnerable cases — the `details` string conveys the uncertainty.
         let severity = vulnerability_severity(result.vulnerable, Severity::Medium);
         Ok(VulnerabilityResult {
             vuln_type: VulnerabilityType::Opossum,
             vulnerable: result.vulnerable,
             inconclusive: result.inconclusive,
             details: result.details,
-            cve: Some("CVE-2022-0778".to_string()),
-            cwe: Some("CWE-835".to_string()),
+            cve: Some("CVE-2025-49812".to_string()),
+            cwe: Some("CWE-287".to_string()),
             severity,
         })
     }

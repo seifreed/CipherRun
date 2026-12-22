@@ -24,38 +24,47 @@ pub struct OpossumTestResult {
 }
 
 impl OpossumTestResult {
-    pub(super) fn from_probe_statuses(
-        version_status: OpossumStatus,
-        parsing_status: OpossumStatus,
+    /// Build the verdict from the merged per-address status and the evidence
+    /// each address produced (`"<ip>: <what port N answered>"`).
+    pub(super) fn from_probe(
+        status: OpossumStatus,
+        http_port: u16,
+        tls_port: u16,
+        evidence: &str,
     ) -> Self {
-        let status = if matches!(version_status, OpossumStatus::Vulnerable)
-            || matches!(parsing_status, OpossumStatus::Vulnerable)
-            || matches!(version_status, OpossumStatus::Inconclusive)
-            || matches!(parsing_status, OpossumStatus::Inconclusive)
-        {
-            OpossumStatus::Inconclusive
-        } else {
-            OpossumStatus::NotVulnerable
+        let summary = match status {
+            OpossumStatus::Vulnerable => format!(
+                "Opossum precondition met (CVE-2025-49812): cleartext port {http_port} accepts \
+                 an RFC 2817 `Upgrade: TLS/1.0` request while port {tls_port} serves implicit \
+                 TLS. A man-in-the-middle can redirect clients between the two to desynchronize \
+                 HTTP responses. Disable the HTTP TLS upgrade (Apache: avoid `SSLEngine optional`)."
+            ),
+            OpossumStatus::NotVulnerable => format!(
+                "Not vulnerable to Opossum: cleartext port {http_port} does not offer an RFC 2817 \
+                 TLS upgrade."
+            ),
+            OpossumStatus::Inconclusive => format!(
+                "Opossum inconclusive: could not tell whether cleartext port {http_port} accepts \
+                 an RFC 2817 TLS upgrade."
+            ),
         };
-
         Self {
-            vulnerable: false,
-            inconclusive: matches!(status, OpossumStatus::Inconclusive),
+            vulnerable: status == OpossumStatus::Vulnerable,
+            inconclusive: status == OpossumStatus::Inconclusive,
             status,
-            details: details_for_status(status),
+            details: format!("{summary} Evidence: {evidence}"),
         }
     }
-}
 
-fn details_for_status(status: OpossumStatus) -> String {
-    match status {
-        OpossumStatus::Inconclusive | OpossumStatus::Vulnerable => {
-            "Opossum test inconclusive - CVE-2022-0778 is a client-side parsing vulnerability \
-             that cannot be reliably detected via remote scanning. Manual verification of \
-             OpenSSL version (< 1.1.1n / 1.0.2ze / 3.0.2) is recommended."
-                .to_string()
+    /// The probe pairs a cleartext HTTP port with the implicit-TLS port being
+    /// scanned; a target it cannot pair is reported untested, never clean.
+    pub(super) fn not_tested(reason: &str) -> Self {
+        Self {
+            vulnerable: false,
+            inconclusive: true,
+            status: OpossumStatus::Inconclusive,
+            details: format!("Opossum not tested: {reason}"),
         }
-        OpossumStatus::NotVulnerable => "No Opossum-like parsing hang observed".to_string(),
     }
 }
 
@@ -78,29 +87,39 @@ mod tests {
             OpossumStatus::NotVulnerable.merge(OpossumStatus::Vulnerable),
             OpossumStatus::Vulnerable
         );
+        assert_eq!(
+            OpossumStatus::Vulnerable.merge(OpossumStatus::Inconclusive),
+            OpossumStatus::Vulnerable
+        );
     }
 
     #[test]
-    fn vulnerable_probe_is_downgraded_to_inconclusive() {
-        let result = OpossumTestResult::from_probe_statuses(
+    fn verdicts_carry_their_flags_and_evidence() {
+        let vulnerable = OpossumTestResult::from_probe(
             OpossumStatus::Vulnerable,
-            OpossumStatus::NotVulnerable,
+            80,
+            443,
+            "192.0.2.1: HTTP/1.1 101 Switching Protocols",
         );
+        assert!(vulnerable.vulnerable && !vulnerable.inconclusive);
+        assert!(vulnerable.details.contains("CVE-2025-49812"));
+        assert!(vulnerable.details.contains("101 Switching Protocols"));
 
-        assert!(!result.vulnerable);
-        assert!(result.inconclusive);
-        assert_eq!(result.status, OpossumStatus::Inconclusive);
-    }
-
-    #[test]
-    fn clean_probes_report_not_vulnerable() {
-        let result = OpossumTestResult::from_probe_statuses(
+        let clean = OpossumTestResult::from_probe(
             OpossumStatus::NotVulnerable,
-            OpossumStatus::NotVulnerable,
+            80,
+            443,
+            "192.0.2.1: HTTP/1.1 301",
         );
+        assert!(!clean.vulnerable && !clean.inconclusive);
+        assert!(clean.details.contains("does not offer"));
 
-        assert!(!result.vulnerable);
-        assert!(!result.inconclusive);
-        assert_eq!(result.status, OpossumStatus::NotVulnerable);
+        let unknown =
+            OpossumTestResult::from_probe(OpossumStatus::Inconclusive, 80, 443, "timeout");
+        assert!(!unknown.vulnerable && unknown.inconclusive);
+
+        let untested = OpossumTestResult::not_tested("STARTTLS");
+        assert!(untested.inconclusive && !untested.vulnerable);
+        assert_eq!(untested.status, OpossumStatus::Inconclusive);
     }
 }

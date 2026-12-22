@@ -729,8 +729,22 @@ ECDSA-only or GCM-only TLS 1.2 servers (for example github.com and
 microsoft.com) receive a conclusive verdict instead of an inconclusive one.
 Every vulnerability probe sends the target hostname, or the `--sni-name`
 override, as TLS SNI (ROBOT, CRIME, CCS injection, Ticketbleed, Lucky13, the
-POODLE variants, CVE-2016-2107, renegotiation, Opossum, Winshock and 0-RTT
+POODLE variants, CVE-2016-2107, renegotiation, Winshock and 0-RTT
 included), and GREASE negotiates STARTTLS first like the other detectors.
+The Opossum check (CVE-2025-49812, "universal TLS desynchronization") is the
+one `-U` probe that leaves the scanned port: it sends `GET /` with
+`Upgrade: TLS/1.0` and `Connection: Upgrade` to cleartext port 80 of the
+scanned addresses (the `--sni-name` override as `Host`, through `--proxy` when
+set). It reports vulnerable only when port 80 answers `101 Switching
+Protocols` (or `426 Upgrade Required`) naming a `TLS/x` upgrade while the
+scanned port serves implicit TLS, i.e. the RFC 2817 upgrade a man-in-the-middle
+needs to desynchronize HTTP responses. Any other HTTP reply, or a refused port
+80, is a not-vulnerable verdict that quotes the status line; a timeout or a
+non-HTTP reply is inconclusive, and STARTTLS targets are not tested. Only the
+HTTP pairing is probed (FTP/POP3/SMTP pairs are not). Earlier releases used
+this finding ID for a CVE-2022-0778 handshake-timing heuristic; that OpenSSL
+bug cannot be detected remotely without crashing the peer, so the heuristic
+was removed.
 The ALPN probes (h2, http/1.1, SPDY) and the HTTP/3 request send the
 `--sni-name` override too, and HTTP/3 also uses it as the request authority;
 so do the client simulations and the JA3S and JARM fingerprint probes. An

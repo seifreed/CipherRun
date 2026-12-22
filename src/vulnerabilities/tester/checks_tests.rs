@@ -1127,18 +1127,19 @@ async fn renegotiation_and_padding_oracle_checks_forward_sni_override() {
 }
 
 #[tokio::test]
-async fn opossum_and_early_data_checks_forward_sni_override() {
-    let (scanner, captured) = sni_override_scanner().await;
+async fn opossum_on_starttls_target_is_untested_and_cites_the_real_cve() {
+    let (mut scanner, _captured) = sni_override_scanner().await;
+    scanner.starttls = Some(crate::starttls::StarttlsProtocol::SMTP);
     let opossum = scanner
         .test_opossum()
         .await
         .expect("Opossum should complete");
-    assert_sni_override_sent(captured).await;
-    assert!(
-        opossum.inconclusive,
-        "unprobed Opossum must be inconclusive"
-    );
+    assert!(opossum.inconclusive && !opossum.vulnerable);
+    assert_eq!(opossum.cve.as_deref(), Some("CVE-2025-49812"));
+}
 
+#[tokio::test]
+async fn early_data_check_forwards_sni_override() {
     let (scanner, captured) = sni_override_scanner().await;
     let early_data = scanner
         .test_early_data()

@@ -288,6 +288,12 @@ true` in the API config admits loopback IP literals for local testing only.
   completed TLS handshake after STARTTLS; without them the check is
   Inconclusive, not clean. Ticketbleed "not applicable" means a full TLS 1.2
   handshake yielded no session ticket.
+  Opossum (CVE-2025-49812, TLS desynchronization) is the only `-U` check that
+  connects to another port: it sends `GET /` with `Upgrade: TLS/1.0` to port 80
+  of the scanned IPs (through `--proxy` when set). Vulnerable = `101`/`426`
+  naming `TLS/x`; any other HTTP reply or a refused port 80 = not vulnerable;
+  timeouts and non-HTTP replies = Inconclusive; STARTTLS targets are not tested.
+  It is not a CVE-2022-0778 check (that bug cannot be probed safely).
 - **Session resumption** (protocol rows, `session_resumption_caching` /
   `_tickets`) is a server-level answer repeated on each row. Caching = a TLS 1.2
   resume with tickets disabled; tickets = a ticket the server issued and then
