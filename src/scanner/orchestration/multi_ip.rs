@@ -70,6 +70,10 @@ impl Scanner {
             ..Default::default()
         };
         aggregated.scan_metadata.human_warnings = per_ip_human_warnings(&report.per_ip_results);
+        (
+            aggregated.scan_metadata.sni_used,
+            aggregated.scan_metadata.sni_generation_method,
+        ) = common_sni(&successful).unwrap_or((None, None));
 
         if self.request.should_calculate_rating() {
             // Reuse the single-IP rating path so the "missing certificate on a
@@ -191,6 +195,24 @@ fn readiness<'a>(result: &&'a IpResult) -> Option<&'a crate::pqc::PqcReadinessAs
 }
 
 type IpResult = crate::scanner::inconsistency::SingleIpScanResult;
+
+/// The SNI every backend was scanned with, and how it was chosen; `None`
+/// when they differ. Without it a multi-IP aggregate reported no SNI, and
+/// the JSON finding evidence fell back to the hostname even when
+/// `--sni-name` sent another name.
+fn common_sni(
+    successful: &[&IpResult],
+) -> Option<(Option<String>, Option<super::super::SniMethod>)> {
+    let first = &successful.first()?.scan_result.scan_metadata;
+    successful
+        .iter()
+        .all(|result| {
+            let metadata = &result.scan_result.scan_metadata;
+            metadata.sni_used == first.sni_used
+                && metadata.sni_generation_method == first.sni_generation_method
+        })
+        .then(|| (first.sni_used.clone(), first.sni_generation_method.clone()))
+}
 
 /// Protocol rows the multi-IP grade is computed from. The aggregate marks a
 /// protocol supported only when every backend accepts it, which is the

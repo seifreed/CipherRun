@@ -2119,3 +2119,30 @@ fn multi_ip_grade_counts_an_invalid_certificate_served_by_one_backend() {
     let shown = result.certificate_chain.as_ref().expect("chain");
     assert!(shown.validation.valid);
 }
+
+#[test]
+fn multi_ip_result_keeps_the_sni_every_backend_was_scanned_with() {
+    let backend = |sni: &str| {
+        let mut result = ScanResults::default();
+        result.scan_metadata.sni_used = Some(sni.to_string());
+        result.scan_metadata.sni_generation_method =
+            Some(crate::scanner::SniMethod::Custom(sni.to_string()));
+        result
+    };
+    let result = multi_ip_result_of(vec![backend("svc.example.net"), backend("svc.example.net")]);
+    assert_eq!(
+        result.scan_metadata.sni_used.as_deref(),
+        Some("svc.example.net")
+    );
+    assert_eq!(
+        result.scan_metadata.sni_generation_method,
+        Some(crate::scanner::SniMethod::Custom(
+            "svc.example.net".to_string()
+        ))
+    );
+
+    // Backends scanned with different names have no common SNI.
+    let result = multi_ip_result_of(vec![backend("a.example.net"), backend("b.example.net")]);
+    assert_eq!(result.scan_metadata.sni_used, None);
+    assert_eq!(result.scan_metadata.sni_generation_method, None);
+}

@@ -72,7 +72,9 @@ finding's `evidence.affected_ip` with it. A multi-IP scan lists every address
 in `scanned_ips` and leaves `affected_ip` null on the aggregated findings,
 because a finding may come from any of them (`--json-multi-ip` attributes
 findings per address). Behind a `socks5h://` proxy the proxy picks the address,
-so neither is recorded.
+so neither is recorded. `sni_used` (and `evidence.sni`) is the name sent in the
+handshake, `--sni-name` when given; a multi-IP scan reports it when every
+address was scanned with the same name.
 
 `--json-multi-ip FILE` writes that per-address report. Every resolved address
 is scanned by default, so it needs no `--test-all-ips`; it is refused with
