@@ -884,7 +884,7 @@ cipherrun -p example.com
 # Explicit QUIC/UDP and HTTP/3 probe
 cipherrun --quic example.com:443
 
-# Offer Encrypted ClientHello from the target's HTTPS/SVCB record
+# Encrypted ClientHello verdict from the target's HTTPS/SVCB record
 cipherrun --ech example.com:443
 
 # Cipher enumeration
@@ -1268,6 +1268,27 @@ X.224 Connection Request offering both TLS (`PROTOCOL_SSL`) and NLA/CredSSP
 Authentication are scanned too. A server that answers with an RDP negotiation
 failure, or that only offers Standard RDP Security, reports its TLS results as
 inconclusive with the server's failure code.
+
+### Encrypted ClientHello (`--ech`)
+
+`--ech` reads the `ech` parameter of the target's HTTPS DNS record (RFC 9460)
+and offers Encrypted ClientHello with it (RFC 9849) on the first resolved
+address. The verdict is its own section (terminal, `ech` in JSON, XML, CSV and
+HTML); the TLS 1.3 protocol row keeps describing TLS 1.3 alone.
+
+| Status | Meaning |
+|---|---|
+| `accepted` | The server decrypted the inner ClientHello with the published config |
+| `accepted_after_retry` | The server rejected the published config, sent `retry_configs`, and accepted them on one retry: the DNS record is stale |
+| `rejected` | The server completed the outer handshake without decrypting the inner ClientHello (no `retry_configs`, or the retry was rejected too) |
+| `not_published` | No HTTPS record, or one without an `ech` parameter |
+| `inconclusive` | DNS lookup, connection or handshake failure; `error_code` names it |
+
+The report lists each published config (config ID, HPKE KEM, KDF/AEAD pairs,
+public name) and any `retry_configs` the server sent. The HTTPS record comes
+from the system resolver. A multi-IP scan reports the weakest address. The
+scanner does not authenticate the outer handshake's certificate against the
+public name before retrying, unlike a browser.
 
 ### TLS intolerance probes
 

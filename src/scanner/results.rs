@@ -197,6 +197,10 @@ pub struct ScanResults {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_discovery: Option<crate::pqc::host_discovery::HostDiscoveryReport>,
 
+    /// Encrypted ClientHello verdict of an `--ech` scan
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ech: Option<crate::protocols::ech::EchReport>,
+
     /// MTA-STS, TLS-RPT and per-MX DANE of an `--mx` domain (aggregated
     /// MX results only)
     #[serde(default, skip_serializing_if = "Option::is_none")]

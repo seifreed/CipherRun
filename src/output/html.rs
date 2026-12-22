@@ -1,6 +1,7 @@
 // HTML Report Generator
 
 use super::cipher_tables::cipher_tables;
+use super::ech_tables::ech_tables;
 use super::http_tables::http_tables;
 use super::mail_security_tables::mail_security_tables;
 use super::pqc_tables::{ReportTable, pqc_tables};
@@ -379,6 +380,7 @@ pub fn generate_html_report(results: &ScanResults) -> Result<String> {
             .chain(&http_tables(results))
             .chain(&pqc_tables(results))
             .chain(&mail_security_tables(results))
+            .chain(&ech_tables(results))
             .map(table_json)
             .collect::<Vec<_>>(),
         "load_balancer_info": results.load_balancer_info().map(|load_balancer| json!({

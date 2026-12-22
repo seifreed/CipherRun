@@ -52,7 +52,7 @@ probes. Focus flags narrow the scan, and `--full` widens it.
 | Key exchange groups / sig algs / client CAs | `--show-groups`, `--show-sigs`, `--show-client-cas` |
 | Post-quantum readiness | `--pq-readiness` (also in `--full`) |
 | QUIC / HTTP/3 probe | `--quic` |
-| Encrypted ClientHello | `--ech` |
+| Encrypted ClientHello verdict (own section / `ech` JSON) | `--ech` |
 | Everything | `--full` |
 | Intensity presets | `--profile safe\|standard\|aggressive` |
 
@@ -232,6 +232,12 @@ API scan webhooks refuse private and loopback URLs; `allow_loopback_webhooks:
 true` in the API config admits loopback IP literals for local testing only.
 
 ## Reading results correctly (gotchas)
+
+- **ECH.** `--ech` has its own verdict (`ech.status`): `accepted`,
+  `accepted_after_retry` (stale DNS config; the server's `retry_configs`
+  worked), `rejected`, `not_published` (no `ech` in the HTTPS record, e.g.
+  cloudflare.com, github.com) or `inconclusive` (`error_code`). The TLS 1.3 row
+  no longer changes with `--ech`. Accepted live: crypto.cloudflare.com, defo.ie.
 
 - **Grades.** The grade follows SSL Labs' published rules and caps: 3DES with
   TLS 1.1+ gives C, no TLS 1.3 caps at A-, TLS 1.0/1.1 at B, SSL 3.0 at C (each

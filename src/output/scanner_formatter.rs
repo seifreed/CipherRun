@@ -15,6 +15,7 @@ mod ciphers;
 mod client_simulation;
 mod dns_only;
 mod dnssec;
+mod ech;
 mod fingerprints;
 mod header;
 mod helpers;

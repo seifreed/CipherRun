@@ -19,6 +19,10 @@ The current JSON output contract is schema `1.1`:
 
 ### 1.1
 
+- Added optional `ech` (`--ech`): `status` (`accepted`,
+  `accepted_after_retry`, `rejected`, `not_published`, `inconclusive`),
+  `published_configs` and `retry_configs` (config ID, HPKE KEM, KDF/AEAD
+  pairs, public name) and `error_code`.
 - Added stable `finding_id` values.
 - Added optional `dh_group` (`status` `measured` with `bits`, or
   `undetermined` with `reason`): the server's finite-field DH group size,

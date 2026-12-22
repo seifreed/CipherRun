@@ -285,6 +285,9 @@ pub fn generate_xml_report(results: &ScanResults) -> Result<String> {
     if let Some(mail) = &results.mail_security {
         write_serde_section(&mut xml, "mail_security", mail)?;
     }
+    if let Some(ech) = &results.ech {
+        write_serde_section(&mut xml, "ech", ech)?;
+    }
 
     xml.push_str("</document>\n");
 

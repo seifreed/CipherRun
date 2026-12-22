@@ -33,6 +33,10 @@ impl<'a> ScanResultsPresenter<'a> {
             self.render_tls_sections(&formatter, cli_view);
         }
 
+        if let Some(ech) = &results.ech {
+            formatter.display_ech(ech);
+        }
+
         if let Some(discovery) = &results.host_discovery {
             formatter.display_host_discovery(discovery);
         }
@@ -99,6 +103,19 @@ mod tests {
         let cli_view = report.cli_view(false);
 
         ScanResultsPresenter::new(&Args::default()).render(&cli_view);
+    }
+
+    #[test]
+    fn render_includes_the_ech_verdict() {
+        let results = ScanResults {
+            ech: Some(crate::protocols::ech::EchReport::new(
+                crate::protocols::ech::EchStatus::NotPublished,
+                Vec::new(),
+            )),
+            ..Default::default()
+        };
+        let report = ScanExecutionReport::new(results, None, None, None);
+        ScanResultsPresenter::new(&Args::default()).render(&report.cli_view(false));
     }
 
     #[test]

@@ -60,6 +60,7 @@ impl Scanner {
                 .iter()
                 .filter_map(|result| result.scan_result.dh_group.clone())
                 .reduce(crate::protocols::intolerance::DhGroupSize::worst),
+            ech: weakest_ech(&successful),
             scan_metadata: ScanMetadata {
                 pre_handshake_used: Scanner::aggregate_pre_handshake_used(&report.per_ip_results),
                 probe_status: Scanner::aggregate_probe_status(report),
@@ -107,6 +108,17 @@ impl Scanner {
         Some(common_advanced(successful, weakest_pqc))
             .filter(|advanced| !advanced_is_empty(advanced))
     }
+}
+
+/// ECH verdict of the weakest backend (lowest IP on ties), so one backend
+/// that rejects ECH is not hidden by others that accept it.
+fn weakest_ech(successful: &[&IpResult]) -> Option<crate::protocols::ech::EchReport> {
+    let mut by_ip: Vec<&&IpResult> = successful.iter().collect();
+    by_ip.sort_by_key(|result| result.ip);
+    by_ip
+        .into_iter()
+        .filter_map(|result| result.scan_result.ech.clone())
+        .reduce(crate::protocols::ech::EchReport::worst)
 }
 
 /// PQC readiness score of one backend; a backend without an assessment sorts last.
@@ -258,8 +270,34 @@ fn advanced_is_empty(advanced: &AdvancedResults) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{comparable, per_ip_human_warnings};
+    use super::{comparable, per_ip_human_warnings, weakest_ech};
+    use crate::protocols::ech::{EchReport, EchStatus};
     use serde_json::json;
+
+    fn backend(ip: &str, ech: Option<EchStatus>) -> super::IpResult {
+        super::IpResult {
+            ip: ip.parse().unwrap(),
+            scan_result: crate::scanner::ScanResults {
+                ech: ech.map(|status| EchReport::new(status, Vec::new())),
+                ..Default::default()
+            },
+            scan_duration_ms: 0,
+            error: None,
+        }
+    }
+
+    #[test]
+    fn one_backend_rejecting_ech_is_the_aggregated_verdict() {
+        let accepted = backend("192.0.2.1", Some(EchStatus::Accepted));
+        let rejected = backend("192.0.2.2", Some(EchStatus::Rejected));
+        let unprobed = backend("192.0.2.3", None);
+        let verdict = weakest_ech(&[&unprobed, &accepted, &rejected]);
+        assert_eq!(
+            verdict.map(|report| report.status),
+            Some(EchStatus::Rejected)
+        );
+        assert_eq!(weakest_ech(&[&unprobed]), None);
+    }
 
     #[test]
     fn per_ip_warnings_survive_aggregation_prefixed_and_ordered_by_address() {

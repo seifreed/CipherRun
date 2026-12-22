@@ -1,6 +1,7 @@
 // CSV Output Module
 
 use super::cipher_tables::cipher_tables;
+use super::ech_tables::ech_tables;
 use super::mail_security_tables::mail_security_tables;
 use super::pqc_tables::{ReportTable, pqc_tables};
 use crate::Result;
@@ -382,6 +383,7 @@ pub fn generate_csv(results: &ScanResults) -> Result<String> {
     for table in pqc_tables(results)
         .into_iter()
         .chain(mail_security_tables(results))
+        .chain(ech_tables(results))
     {
         write_report_table(&mut output, &table);
     }

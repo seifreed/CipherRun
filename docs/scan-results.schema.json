@@ -984,6 +984,161 @@
       ],
       "type": "object"
     },
+    "ech": {
+      "description": "Encrypted ClientHello verdict (--ech): accepted with the config the HTTPS record publishes, accepted only with the retry_configs the server sent back (stale DNS, RFC 9849 section 6.1.6), rejected, not published, or inconclusive; omitted when --ech was not requested",
+      "properties": {
+        "error_code": {
+          "description": "Why the probe was inconclusive (e.g. dns_lookup_failed, connect_failed, handshake_timeout)",
+          "type": "string"
+        },
+        "published_configs": {
+          "items": {
+            "description": "One ECHConfig; only version is set for versions other than 0xfe0d (65037)",
+            "properties": {
+              "cipher_suites": {
+                "items": {
+                  "properties": {
+                    "aead_id": {
+                      "type": "integer"
+                    },
+                    "kdf_id": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "kdf_id",
+                    "aead_id"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "config_id": {
+                "maximum": 255,
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "kem_id": {
+                "description": "HPKE KEM identifier (RFC 9180; 32 = DHKEM(X25519))",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "maximum_name_length": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "public_name": {
+                "description": "Outer ClientHello SNI; non-printable bytes replaced by ?",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "version": {
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "version"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "retry_configs": {
+          "description": "retry_configs the server sent when it rejected ECH; null when it sent none",
+          "items": {
+            "description": "One ECHConfig; only version is set for versions other than 0xfe0d (65037)",
+            "properties": {
+              "cipher_suites": {
+                "items": {
+                  "properties": {
+                    "aead_id": {
+                      "type": "integer"
+                    },
+                    "kdf_id": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "kdf_id",
+                    "aead_id"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "config_id": {
+                "maximum": 255,
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "kem_id": {
+                "description": "HPKE KEM identifier (RFC 9180; 32 = DHKEM(X25519))",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "maximum_name_length": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "public_name": {
+                "description": "Outer ClientHello SNI; non-printable bytes replaced by ?",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "version": {
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "version"
+            ],
+            "type": "object"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "status": {
+          "enum": [
+            "accepted",
+            "accepted_after_retry",
+            "rejected",
+            "not_published",
+            "inconclusive"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "published_configs",
+        "retry_configs"
+      ],
+      "type": "object"
+    },
     "fingerprints": {
       "description": "TLS fingerprinting data",
       "properties": {

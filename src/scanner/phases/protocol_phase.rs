@@ -95,8 +95,6 @@ impl ProtocolPhase {
             tester = tester.with_sni(Some(sni.clone()));
         }
 
-        tester = tester.with_ech(context.args.tls.ech);
-
         // Set protocol filter when specific protocols were requested.
         tester = tester.with_protocol_filter(context.args.protocols_to_test());
 
@@ -141,6 +139,11 @@ impl ScanPhase for ProtocolPhase {
         // Store results in context
         context.results.protocols = protocol_results;
 
+        // ECH has its own verdict; the TLS 1.3 row stays about TLS 1.3.
+        if context.args.tls.ech {
+            context.results.ech = Some(tester.probe_ech().await);
+        }
+
         Ok(())
     }
 }
@@ -175,6 +178,22 @@ mod tests {
         // Test with no relevant flags
         let args = ScanRequest::default();
         assert!(!phase.should_run(&args));
+    }
+
+    #[tokio::test]
+    async fn ech_request_adds_an_ech_verdict() {
+        let mut args = ScanRequest::default();
+        args.scan.proto.tls13 = true;
+        args.tls.ech = true;
+        args.connection.connect_timeout = Some(1);
+        let mut context = test_scan_context(args);
+        // Nothing listens on the fixture address, so the probes finish
+        // quickly; the ECH verdict is recorded whatever it is.
+        ProtocolPhase::new()
+            .execute(&mut context)
+            .await
+            .expect("protocol phase should complete");
+        assert!(context.results.ech.is_some());
     }
 
     #[test]

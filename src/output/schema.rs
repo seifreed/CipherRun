@@ -511,6 +511,7 @@ impl CipherRunSchema {
                     }
                 },
                 "mail_security": Self::get_mail_security_schema(),
+                "ech": Self::get_ech_schema(),
                 "dh_group": {
                     "type": "object",
                     "description": "Size of the server's finite-field DH group, read from the prime it sends to a DHE-only offer; measured when the cipher scan accepted a DHE suite (smallest across probed addresses, IPs or MX hosts), omitted otherwise. Below 1024 bits grades F, below 2048 caps at B (SSL Labs); undetermined adds a rating warning",
@@ -571,6 +572,51 @@ impl CipherRunSchema {
                         }
                     }
                 }
+            }
+        })
+    }
+
+    /// Schema of `ech`, the Encrypted ClientHello verdict of an `--ech` scan.
+    pub fn get_ech_schema() -> Value {
+        let configs = json!({
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["version"],
+                "description": "One ECHConfig; only version is set for versions other than 0xfe0d (65037)",
+                "properties": {
+                    "version": { "type": "integer", "minimum": 0, "maximum": 65535 },
+                    "config_id": { "type": ["integer", "null"], "minimum": 0, "maximum": 255 },
+                    "kem_id": { "type": ["integer", "null"], "description": "HPKE KEM identifier (RFC 9180; 32 = DHKEM(X25519))" },
+                    "cipher_suites": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["kdf_id", "aead_id"],
+                            "properties": {
+                                "kdf_id": { "type": "integer" },
+                                "aead_id": { "type": "integer" }
+                            }
+                        }
+                    },
+                    "maximum_name_length": { "type": ["integer", "null"] },
+                    "public_name": { "type": ["string", "null"], "description": "Outer ClientHello SNI; non-printable bytes replaced by ?" }
+                }
+            }
+        });
+        json!({
+            "type": "object",
+            "description": "Encrypted ClientHello verdict (--ech): accepted with the config the HTTPS record publishes, accepted only with the retry_configs the server sent back (stale DNS, RFC 9849 section 6.1.6), rejected, not published, or inconclusive; omitted when --ech was not requested",
+            "required": ["status", "published_configs", "retry_configs"],
+            "properties": {
+                "status": { "type": "string", "enum": ["accepted", "accepted_after_retry", "rejected", "not_published", "inconclusive"] },
+                "published_configs": configs.clone(),
+                "retry_configs": {
+                    "type": ["array", "null"],
+                    "description": "retry_configs the server sent when it rejected ECH; null when it sent none",
+                    "items": configs["items"].clone()
+                },
+                "error_code": { "type": "string", "description": "Why the probe was inconclusive (e.g. dns_lookup_failed, connect_failed, handshake_timeout)" }
             }
         })
     }
@@ -925,6 +971,45 @@ mod tests {
                     assert!(statuses.contains(field), "{field}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn test_ech_schema_matches_serialized_report() {
+        use crate::protocols::ech::{EchReport, EchStatus, config_list_fixture, parse_config_list};
+        let schema = CipherRunSchema::get_schema();
+        let ech = &schema["properties"]["ech"];
+        let configs = parse_config_list(&config_list_fixture(1, "public.example")).unwrap();
+        let mut report = EchReport::inconclusive(configs.clone(), "connect_failed");
+        report.retry_configs = Some(configs);
+        let value = serde_json::to_value(&report).expect("report serializes");
+        for key in value.as_object().expect("object").keys() {
+            assert!(ech["properties"].get(key).is_some(), "ech.{key}");
+        }
+        for key in value["published_configs"][0].as_object().unwrap().keys() {
+            assert!(
+                ech["properties"]["published_configs"]["items"]["properties"]
+                    .get(key)
+                    .is_some(),
+                "config.{key}"
+            );
+            assert!(
+                ech["properties"]["retry_configs"]["items"]["properties"]
+                    .get(key)
+                    .is_some(),
+                "retry.{key}"
+            );
+        }
+        let statuses = ech["properties"]["status"]["enum"].as_array().unwrap();
+        for status in [
+            EchStatus::Accepted,
+            EchStatus::AcceptedAfterRetry,
+            EchStatus::Rejected,
+            EchStatus::NotPublished,
+            EchStatus::Inconclusive,
+        ] {
+            let status = serde_json::to_value(status).unwrap();
+            assert!(statuses.contains(&status), "{status}");
         }
     }
 

@@ -2,7 +2,7 @@ use super::{Protocol, ProtocolTestResult, ProtocolTester};
 use crate::Result;
 use crate::constants::TLS_RECORD_HEADER_SIZE;
 use crate::protocols::handshake::ClientHelloBuilder;
-use std::{future::Future, pin::Pin};
+use std::future::Future;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UdpSocket;
 use tokio::time::timeout;
@@ -14,9 +14,6 @@ pub(super) mod sslv2;
 mod tls13;
 
 pub(super) use outcome::ProtocolProbeOutcome;
-
-type EchConnectorFuture<'a> =
-    Pin<Box<dyn Future<Output = Result<Option<tokio_rustls::TlsConnector>>> + Send + 'a>>;
 
 #[async_trait::async_trait]
 trait QuicProbeSocket: Send {
@@ -512,59 +509,11 @@ impl ProtocolTester {
         &self,
         addr: std::net::SocketAddr,
     ) -> Result<ProtocolProbeOutcome> {
-        self.test_tls13_on_ip_with_ech_connector(addr, |hostname| {
-            Box::pin(crate::protocols::ech::connector(hostname))
-        })
-        .await
-    }
-
-    /// `ech_connector` is a plain function pointer so the production ECH
-    /// lookup and test lookups share one compiled copy of this probe.
-    async fn test_tls13_on_ip_with_ech_connector(
-        &self,
-        addr: std::net::SocketAddr,
-        ech_connector: for<'a> fn(&'a str) -> EchConnectorFuture<'a>,
-    ) -> Result<ProtocolProbeOutcome> {
-        let mut stream = match crate::utils::network::connect_with_timeout(
-            addr,
-            self.connect_timeout,
-            self.retry_config.as_ref(),
-        )
-        .await
-        {
-            Ok(s) => s,
-            Err(_) => return Ok(ProtocolProbeOutcome::Inconclusive),
+        let Some(stream) = self.connect_tls_transport(addr).await else {
+            return Ok(ProtocolProbeOutcome::Inconclusive);
         };
-
-        if let Some(starttls_proto) = self.starttls_protocol {
-            let negotiator = crate::starttls::protocols::get_negotiator(
-                starttls_proto,
-                self.starttls_negotiation_hostname(),
-                self.starttls_server_mode,
-            );
-            if crate::starttls::protocols::negotiate_starttls_with_timeout(
-                negotiator.as_ref(),
-                &mut stream,
-                self.read_timeout,
-            )
-            .await
-            .is_err()
-            {
-                return Ok(ProtocolProbeOutcome::Inconclusive);
-            }
-        }
-
-        let connector = if self.use_ech {
-            match ech_connector(&self.target.hostname).await? {
-                Some(connector) => connector,
-                None => return Ok(ProtocolProbeOutcome::Inconclusive),
-            }
-        } else {
-            tls13::connector(self.mtls_config.as_ref())?
-        };
-
-        let sni_host = self.sni_hostname.as_ref().unwrap_or(&self.target.hostname);
-        let domain = crate::utils::network::server_name_for_hostname(sni_host)?;
+        let connector = tls13::connector(self.mtls_config.as_ref())?;
+        let domain = crate::utils::network::server_name_for_hostname(self.tls_server_name())?;
 
         match timeout(self.read_timeout, connector.connect(domain, stream)).await {
             Ok(Ok(tls_stream)) => {
@@ -574,6 +523,59 @@ impl ProtocolTester {
             Ok(Err(error)) => Ok(tls13::classify_handshake_error(&error)),
             Err(_) => Ok(ProtocolProbeOutcome::Inconclusive),
         }
+    }
+
+    /// Name the ClientHello carries in SNI: `--sni-name` or the target host.
+    pub(super) fn tls_server_name(&self) -> &str {
+        self.sni_hostname.as_ref().unwrap_or(&self.target.hostname)
+    }
+
+    /// TCP connection to `addr`, upgraded with STARTTLS when configured, ready
+    /// for a TLS handshake; `None` when connecting or STARTTLS failed.
+    pub(super) async fn connect_tls_transport(
+        &self,
+        addr: std::net::SocketAddr,
+    ) -> Option<tokio::net::TcpStream> {
+        let mut stream = match crate::utils::network::connect_with_timeout(
+            addr,
+            self.connect_timeout,
+            self.retry_config.as_ref(),
+        )
+        .await
+        {
+            Ok(stream) => stream,
+            Err(error) => {
+                tracing::debug!(
+                    event_name = "protocol.tls_transport.connect_failed",
+                    error_code = error.observability_code(),
+                    "TLS probe connection failed"
+                );
+                return None;
+            }
+        };
+
+        if let Some(starttls_proto) = self.starttls_protocol {
+            let negotiator = crate::starttls::protocols::get_negotiator(
+                starttls_proto,
+                self.starttls_negotiation_hostname(),
+                self.starttls_server_mode,
+            );
+            if let Err(error) = crate::starttls::protocols::negotiate_starttls_with_timeout(
+                negotiator.as_ref(),
+                &mut stream,
+                self.read_timeout,
+            )
+            .await
+            {
+                tracing::debug!(
+                    event_name = "protocol.tls_transport.starttls_failed",
+                    error_code = error.observability_code(),
+                    "STARTTLS negotiation for TLS probe failed"
+                );
+                return None;
+            }
+        }
+        Some(stream)
     }
 
     pub(super) async fn test_quic_on_ip(
@@ -1855,77 +1857,6 @@ mod legacy_probe_tests {
         accept_task.abort();
 
         assert!(matches!(err, crate::error::TlsError::MtlsError { .. }));
-    }
-
-    #[tokio::test]
-    async fn tls13_ech_without_a_published_configuration_is_inconclusive() {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-            .await
-            .expect("test listener should bind");
-        let addr = listener
-            .local_addr()
-            .expect("test listener should have an address");
-        let accept_task = tokio::spawn(async move {
-            let _ = listener.accept().await.expect("test server should accept");
-        });
-        let tester = ProtocolTester::new(example_target_for_addr(addr)).with_ech(true);
-
-        assert_eq!(
-            tester
-                .test_tls13_on_ip_with_ech_connector(addr, |_| Box::pin(async { Ok(None) }))
-                .await
-                .expect("missing ECH configuration should be inconclusive"),
-            ProtocolProbeOutcome::Inconclusive
-        );
-        accept_task.await.expect("test server should finish");
-    }
-
-    #[tokio::test]
-    async fn tls13_ech_connector_is_used_when_one_is_supplied() {
-        let _ = crate::utils::rustls_provider::install_default();
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-            .await
-            .expect("test listener should bind");
-        let addr = listener
-            .local_addr()
-            .expect("test listener should have an address");
-        let accept_task = tokio::spawn(async move {
-            let _ = listener.accept().await.expect("test server should accept");
-        });
-        let tester = ProtocolTester::new(example_target_for_addr(addr)).with_ech(true);
-
-        assert_eq!(
-            tester
-                .test_tls13_on_ip_with_ech_connector(addr, |_| {
-                    Box::pin(async { tls13::connector(None).map(Some) })
-                })
-                .await
-                .expect("failed handshake should remain inconclusive"),
-            ProtocolProbeOutcome::Inconclusive
-        );
-        accept_task.await.expect("test server should finish");
-    }
-
-    #[tokio::test]
-    async fn tls13_ech_default_connector_is_used_when_enabled() {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-            .await
-            .expect("test listener should bind");
-        let addr = listener
-            .local_addr()
-            .expect("test listener should have an address");
-        let accept_task = tokio::spawn(async move {
-            let _ = listener.accept().await.expect("test server should accept");
-        });
-        let target = Target::with_ips("localhost".to_string(), addr.port(), vec![addr.ip()])
-            .expect("test target should be valid");
-        let tester = ProtocolTester::new(target).with_ech(true);
-
-        assert!(matches!(
-            tester.test_tls13_on_ip(addr).await,
-            Ok(ProtocolProbeOutcome::Inconclusive) | Err(_)
-        ));
-        accept_task.await.expect("test server should finish");
     }
 
     #[tokio::test]
