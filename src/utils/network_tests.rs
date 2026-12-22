@@ -871,6 +871,21 @@ fn test_with_ips_invalid_hostname_fails() {
 }
 
 #[test]
+fn test_with_ips_rejects_invalid_internationalized_hostname() {
+    // A non-ASCII name goes through IDNA conversion, which rejects the space
+    // before the RFC 1123 check ever runs.
+    let error = Target::with_ips(
+        "bü cher.de".to_string(),
+        443,
+        vec!["93.184.216.34".parse().unwrap()],
+    )
+    .expect_err("an invalid IDN must not build a target")
+    .to_string();
+    assert!(error.contains("Invalid target hostname"), "{error}");
+    assert!(error.contains("internationalized domain name"), "{error}");
+}
+
+#[test]
 fn test_deserialize_target_empty_ips_fails() {
     let result = serde_json::from_str::<Target>(
         r#"{"hostname":"example.com","port":443,"ip_addresses":[]}"#,

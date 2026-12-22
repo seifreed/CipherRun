@@ -138,6 +138,13 @@ pub(crate) fn classify_handshake(result: std::io::Result<rustls::client::EchStat
     }
 }
 
+/// What became of the ECH offer on a completed handshake.
+pub(crate) fn negotiated_ech_status(
+    tls: tokio_rustls::client::TlsStream<tokio::net::TcpStream>,
+) -> rustls::client::EchStatus {
+    tls.get_ref().1.ech_status()
+}
+
 /// The `ECHConfigList` the target's HTTPS record publishes; `None` when it
 /// has no HTTPS record or the record has no `ech` parameter.
 pub async fn published_config_list(hostname: &str) -> Result<Option<Vec<u8>>> {

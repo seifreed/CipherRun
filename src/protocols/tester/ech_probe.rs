@@ -17,11 +17,8 @@ type EchHandshake = for<'a> fn(&'a ProtocolTester, SocketAddr, &'a [u8]) -> EchA
 impl ProtocolTester {
     /// Probe ECH against the first address of the target.
     pub async fn probe_ech(&self) -> EchReport {
-        self.probe_ech_with(
-            |hostname| Box::pin(ech::published_config_list(hostname)),
-            |tester, addr, config_list| Box::pin(tester.ech_handshake(addr, config_list)),
-        )
-        .await
+        self.probe_ech_with(published_config_lookup, ech_handshake_attempt)
+            .await
     }
 
     /// `lookup` and `handshake` are plain function pointers so production
@@ -39,12 +36,8 @@ impl ProtocolTester {
             Ok(Some(list)) => list,
             Ok(None) => return EchReport::new(EchStatus::NotPublished, Vec::new()),
             Err(error) => {
-                tracing::warn!(
-                    event_name = "ech.dns_lookup.failed",
-                    error_code = error.observability_code(),
-                    outcome = "inconclusive",
-                    "ECH HTTPS record lookup failed"
-                );
+                #[rustfmt::skip]
+                tracing::warn!(event_name = "ech.dns_lookup.failed", error_code = error.observability_code(), outcome = "inconclusive", "ECH HTTPS record lookup failed");
                 return EchReport::inconclusive(Vec::new(), "dns_lookup_failed");
             }
         };
@@ -85,24 +78,16 @@ impl ProtocolTester {
         let connector = match ech::connector(config_list) {
             Ok(connector) => connector,
             Err(error) => {
-                tracing::warn!(
-                    event_name = "ech.config.unusable",
-                    error_code = error.observability_code(),
-                    outcome = "inconclusive",
-                    "No usable ECH configuration in the list"
-                );
+                #[rustfmt::skip]
+                tracing::warn!(event_name = "ech.config.unusable", error_code = error.observability_code(), outcome = "inconclusive", "No usable ECH configuration in the list");
                 return EchAttempt::Failed("ech_config_unusable");
             }
         };
         let domain = match crate::utils::network::server_name_for_hostname(self.tls_server_name()) {
             Ok(domain) => domain,
             Err(error) => {
-                tracing::warn!(
-                    event_name = "ech.server_name.invalid",
-                    error_code = error.observability_code(),
-                    outcome = "inconclusive",
-                    "Target name cannot be sent in an ECH ClientHello"
-                );
+                #[rustfmt::skip]
+                tracing::warn!(event_name = "ech.server_name.invalid", error_code = error.observability_code(), outcome = "inconclusive", "Target name cannot be sent in an ECH ClientHello");
                 return EchAttempt::Failed("invalid_server_name");
             }
         };
@@ -110,10 +95,24 @@ impl ProtocolTester {
             return EchAttempt::Failed("connect_failed");
         };
         match timeout(self.read_timeout, connector.connect(domain, stream)).await {
-            Ok(result) => ech::classify_handshake(result.map(|tls| tls.get_ref().1.ech_status())),
+            Ok(result) => ech::classify_handshake(result.map(ech::negotiated_ech_status)),
             Err(_) => EchAttempt::Failed("handshake_timeout"),
         }
     }
+}
+
+/// Production lookup: the `ech` parameter of the target's HTTPS record.
+fn published_config_lookup(hostname: &str) -> EchLookupFuture<'_> {
+    Box::pin(ech::published_config_list(hostname))
+}
+
+/// Production handshake: a real TLS connection offering ECH.
+fn ech_handshake_attempt<'a>(
+    tester: &'a ProtocolTester,
+    addr: SocketAddr,
+    config_list: &'a [u8],
+) -> EchAttemptFuture<'a> {
+    Box::pin(tester.ech_handshake(addr, config_list))
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -314,6 +313,46 @@ mod tests {
             EchAttempt::Rejected {
                 retry_configs: None
             }
+        );
+    }
+
+    #[tokio::test]
+    async fn the_production_handshake_reports_a_rejection_from_a_server_without_ech() {
+        let (addr, server) = plain_tls13_server().await;
+        let report = tester(addr.port())
+            .probe_ech_with(published, ech_handshake_attempt)
+            .await;
+        server.await.expect("test server should finish");
+        assert_eq!(report.status, EchStatus::Rejected);
+        assert_eq!(report.published_configs.len(), 1);
+        assert_eq!(report.retry_configs, None);
+    }
+
+    #[tokio::test]
+    async fn a_handshake_without_an_ech_offer_reports_it_as_not_offered() {
+        let (addr, server) = plain_tls13_server().await;
+        let config = rustls::ClientConfig::builder()
+            .dangerous()
+            .with_custom_certificate_verifier(std::sync::Arc::new(
+                crate::utils::insecure_tls::NoCertVerifier,
+            ))
+            .with_no_client_auth();
+        let stream = tokio::net::TcpStream::connect(addr)
+            .await
+            .expect("test client should connect");
+        let tls = tokio_rustls::TlsConnector::from(std::sync::Arc::new(config))
+            .connect(
+                rustls::pki_types::ServerName::try_from("public.example").unwrap(),
+                stream,
+            )
+            .await
+            .expect("plain TLS 1.3 handshake should complete");
+        let status = ech::negotiated_ech_status(tls);
+        server.await.expect("test server should finish");
+        assert_eq!(status, rustls::client::EchStatus::NotOffered);
+        assert_eq!(
+            ech::classify_handshake(Ok(status)),
+            EchAttempt::Failed("ech_not_offered")
         );
     }
 

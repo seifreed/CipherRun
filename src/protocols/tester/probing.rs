@@ -545,11 +545,8 @@ impl ProtocolTester {
         {
             Ok(stream) => stream,
             Err(error) => {
-                tracing::debug!(
-                    event_name = "protocol.tls_transport.connect_failed",
-                    error_code = error.observability_code(),
-                    "TLS probe connection failed"
-                );
+                #[rustfmt::skip]
+                tracing::debug!(event_name = "protocol.tls_transport.connect_failed", error_code = error.observability_code(), "TLS probe connection failed");
                 return None;
             }
         };
@@ -567,11 +564,8 @@ impl ProtocolTester {
             )
             .await
             {
-                tracing::debug!(
-                    event_name = "protocol.tls_transport.starttls_failed",
-                    error_code = error.observability_code(),
-                    "STARTTLS negotiation for TLS probe failed"
-                );
+                #[rustfmt::skip]
+                tracing::debug!(event_name = "protocol.tls_transport.starttls_failed", error_code = error.observability_code(), "STARTTLS negotiation for TLS probe failed");
                 return None;
             }
         }

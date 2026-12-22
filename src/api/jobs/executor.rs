@@ -101,10 +101,8 @@ impl ScanExecutor {
     /// Opt in to loopback webhook targets (local development only).
     pub fn with_allow_loopback_webhooks(mut self, allow: bool) -> Self {
         if allow {
-            warn!(
-                event_name = "scan_job.webhook.loopback_allowed",
-                "allow_loopback_webhooks is enabled: scan webhooks may target loopback services; use only for local development"
-            );
+            #[rustfmt::skip]
+            warn!(event_name = "scan_job.webhook.loopback_allowed", "allow_loopback_webhooks is enabled: scan webhooks may target loopback services; use only for local development");
         }
         self.allow_loopback_webhooks = allow;
         self

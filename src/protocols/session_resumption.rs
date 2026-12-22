@@ -267,11 +267,7 @@ impl SessionResumptionTester {
         // without a close_notify or ends in a fatal alert (e.g. an unexpected
         // EOF), and that flag is not serialized: resuming from an encoded copy
         // keeps a probe from defeating its own resumption attempt.
-        let session = ssl_stream
-            .ssl()
-            .session()
-            .map(|session| session.to_der().and_then(|der| SslSession::from_der(&der)))
-            .transpose()?;
+        let session = reencoded_session(ssl_stream.ssl().session())?;
         close_probe_connection(&mut ssl_stream);
         Ok(session)
     }
@@ -608,29 +604,34 @@ fn read_post_handshake_tickets(
     trigger: Option<&[u8]>,
 ) {
     let wait = POST_HANDSHAKE_TICKET_WAIT.min(limit);
-    let mut buffer = [0u8; 512];
+    if let Err(error) = stream.get_ref().set_read_timeout(Some(wait)) {
+        return log_ticket_wait_end("set_read_timeout", &error);
+    }
+    if let Some(request) = trigger
+        && let Err(error) = stream.ssl_write(request)
+    {
+        return log_ticket_wait_end("write_trigger", &error);
+    }
     // Servers that send nothing until the client speaks end the read with a
     // timeout once their tickets have been processed.
-    let outcome = stream
-        .get_ref()
-        .set_read_timeout(Some(wait))
-        .map_err(|error| error.to_string())
-        .and_then(|()| match trigger {
-            Some(request) => stream
-                .ssl_write(request)
-                .map(drop)
-                .map_err(|error| error.to_string()),
-            None => Ok(()),
-        })
-        .and_then(|()| {
-            stream
-                .ssl_read(&mut buffer)
-                .map(drop)
-                .map_err(|error| error.to_string())
-        });
-    if let Err(error) = outcome {
-        tracing::debug!(event_name = "session_resumption.ticket_wait.ended", error = %error, "Stopped waiting for TLS 1.3 session tickets");
+    let mut buffer = [0u8; 512];
+    if let Err(error) = stream.ssl_read(&mut buffer) {
+        log_ticket_wait_end("read", &error);
     }
+}
+
+fn log_ticket_wait_end(stage: &str, error: &dyn std::fmt::Display) {
+    tracing::debug!(event_name = "session_resumption.ticket_wait.ended", stage, error = %error, "Stopped waiting for TLS 1.3 session tickets");
+}
+
+/// A DER round-trip of `session`, which drops OpenSSL's unserialized
+/// not-resumable flag (see `establish_session_sync`).
+fn reencoded_session(
+    session: Option<&SslSessionRef>,
+) -> std::result::Result<Option<SslSession>, openssl::error::ErrorStack> {
+    session
+        .map(|session| session.to_der().and_then(|der| SslSession::from_der(&der)))
+        .transpose()
 }
 
 /// Send close_notify so neither side discards the session as unclean.
@@ -1025,17 +1026,35 @@ mod tests {
         versions: &[&'static rustls::SupportedProtocolVersion],
         tls12_tickets: bool,
     ) -> SocketAddr {
+        let mut config = resumption_server_config(versions);
+        if tls12_tickets {
+            config.ticketer = rustls::crypto::aws_lc_rs::Ticketer::new().unwrap();
+        }
+        serve_tls(config, accepts, b"").await
+    }
+
+    fn resumption_server_config(
+        versions: &[&'static rustls::SupportedProtocolVersion],
+    ) -> rustls::ServerConfig {
+        crate::utils::insecure_tls::ensure_ring_provider();
         let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
         let key_der = rustls::pki_types::PrivateKeyDer::Pkcs8(
             rustls::pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()),
         );
-        let mut config = rustls::ServerConfig::builder_with_protocol_versions(versions)
+        rustls::ServerConfig::builder_with_protocol_versions(versions)
             .with_no_client_auth()
             .with_single_cert(vec![cert.cert.der().clone()], key_der)
-            .unwrap();
-        if tls12_tickets {
-            config.ticketer = rustls::crypto::aws_lc_rs::Ticketer::new().unwrap();
-        }
+            .unwrap()
+    }
+
+    /// Accept `accepts` connections; each writes `reply` (when not empty),
+    /// waits for the client to close, then closes cleanly.
+    async fn serve_tls(
+        config: rustls::ServerConfig,
+        accepts: usize,
+        reply: &'static [u8],
+    ) -> SocketAddr {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let acceptor = TlsAcceptor::from(Arc::new(config));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -1043,7 +1062,14 @@ mod tests {
             for _ in 0..accepts {
                 let (stream, _) = listener.accept().await.unwrap();
                 if let Ok(mut tls) = acceptor.accept(stream).await {
-                    tokio::io::AsyncWriteExt::shutdown(&mut tls).await.ok();
+                    if !reply.is_empty() {
+                        tls.write_all(reply).await.unwrap();
+                        let mut drained = Vec::new();
+                        // The client's close_notify (or its reset) ends the read.
+                        let ended = tls.read_to_end(&mut drained).await;
+                        tracing::debug!(ended = ?ended.map(drop), "test TLS server read ended");
+                    }
+                    tls.shutdown().await.ok();
                 }
             }
         });
@@ -1122,6 +1148,104 @@ mod tests {
     async fn quick_probe_detects_tls12_tickets() {
         let addr = spawn_resumption_server(4, &[&rustls::version::TLS12], true).await;
         assert_eq!(quick_probe_local(addr).await, (Some(true), Some(true)));
+    }
+
+    #[tokio::test]
+    async fn quick_probe_detects_tls13_tickets_when_the_server_answers_the_trigger() {
+        // The ticket wait ends with response data instead of a timeout or EOF.
+        let config = resumption_server_config(&[&rustls::version::TLS13]);
+        let addr = serve_tls(config, 3, b"HTTP/1.1 200 OK\r\n\r\n").await;
+        assert_eq!(quick_probe_local(addr).await, (None, Some(true)));
+    }
+
+    #[tokio::test]
+    async fn session_id_test_reports_an_empty_session_id_as_unsupported() {
+        // Without a server session cache the ServerHello carries an empty
+        // session ID (RFC 5246 7.4.1.3): there is nothing to resume.
+        let mut config = resumption_server_config(&[&rustls::version::TLS12]);
+        config.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
+        let addr = serve_tls(config, 1, b"").await;
+        let target = Target::with_ips(
+            "localhost".to_string(),
+            addr.port(),
+            vec![IpAddr::from([127, 0, 0, 1])],
+        )
+        .unwrap();
+        let result = SessionResumptionTester::new(target)
+            .test_session_id_reuse()
+            .await
+            .unwrap();
+        assert!(!result.supported);
+        assert_eq!(result.session_id_length, Some(0));
+        assert_eq!(result.connections_tested, 1);
+        assert!(!result.inconclusive);
+    }
+
+    #[derive(Clone)]
+    struct Captured(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Captured {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn ticket_wait_logs_the_stage_that_ended_it() {
+        let config = resumption_server_config(&[&rustls::version::TLS13]);
+        let addr = serve_tls(config, 2, b"").await;
+        let captured = Captured(Default::default());
+        let writer = captured.clone();
+        tokio::task::spawn_blocking(move || {
+            let subscriber = tracing_subscriber::fmt()
+                .json()
+                .with_max_level(tracing::Level::DEBUG)
+                .with_ansi(false)
+                .with_writer(move || writer.clone())
+                .finish();
+            let target = Target::with_ips(
+                "localhost".to_string(),
+                addr.port(),
+                vec![IpAddr::from([127, 0, 0, 1])],
+            )
+            .unwrap();
+            let tester = SessionResumptionTester::new(target);
+            let connect = || {
+                let connector = tester.build_connector(ResumptionMechanism::Ticket).unwrap();
+                let stream = std::net::TcpStream::connect(addr).unwrap();
+                connector
+                    .configure()
+                    .unwrap()
+                    .use_server_name_indication(true)
+                    .connect("localhost", stream)
+                    .unwrap()
+            };
+            crate::test_tracing::with_subscriber(subscriber, || {
+                // A zero wait is not a valid socket timeout.
+                let mut stream = connect();
+                read_post_handshake_tickets(&mut stream, Duration::ZERO, None);
+                close_probe_connection(&mut stream);
+                // Nothing can be written once close_notify has been sent.
+                let mut stream = connect();
+                close_probe_connection(&mut stream);
+                read_post_handshake_tickets(&mut stream, Duration::from_secs(1), Some(b"HEAD"));
+            });
+        })
+        .await
+        .unwrap();
+        let logs = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+        let stages: Vec<String> = logs
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .filter(|event| event["fields"]["event_name"] == "session_resumption.ticket_wait.ended")
+            .map(|event| event["fields"]["stage"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(stages, ["set_read_timeout", "write_trigger"], "{logs}");
     }
 
     #[tokio::test]
