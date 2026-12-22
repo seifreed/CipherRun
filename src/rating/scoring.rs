@@ -534,21 +534,27 @@ impl RatingCalculator {
     }
 }
 
-/// One warning per protocol whose cipher probes all failed (connection
-/// errors, server rate limiting): its suites are unknown, so the grade rests
-/// on incomplete data.
+/// One warning per protocol with failed cipher probes (connection errors,
+/// server rate limiting): its suite list is unknown or incomplete, so the
+/// grade rests on incomplete data. The warning withholds A+ but does not lower
+/// the letter grade the observed suites support.
 fn unenumerated_cipher_warnings(ciphers: &HashMap<Protocol, ProtocolCipherSummary>) -> Vec<String> {
-    let mut failed: Vec<(Protocol, usize)> = ciphers
+    let mut failed: Vec<(Protocol, usize, bool)> = ciphers
         .iter()
-        .filter(|(_, summary)| summary.not_enumerated())
-        .map(|(protocol, summary)| (*protocol, summary.failed_probes))
+        .filter(|(_, summary)| summary.failed_probes > 0)
+        .map(|(protocol, summary)| (*protocol, summary.failed_probes, summary.not_enumerated()))
         .collect();
     failed.sort();
     failed
         .into_iter()
-        .map(|(protocol, failed_probes)| {
+        .map(|(protocol, failed_probes, not_enumerated)| {
+            let what = if not_enumerated {
+                "cipher suites not enumerated"
+            } else {
+                "cipher list incomplete"
+            };
             format!(
-                "{protocol} cipher suites not enumerated ({failed_probes} probes failed) - grade based on incomplete data"
+                "{protocol} {what} ({failed_probes} probes failed) - grade based on incomplete data"
             )
         })
         .collect()

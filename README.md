@@ -1119,7 +1119,9 @@ Error: too many new TLS sessions`), and a full baseline needs several hundred.
 A cipher probe refused that way is not counted as an unsupported suite: the
 protocol's cipher list reports `failed_probes` (JSON
 `ciphers.<protocol>.failed_probes`) and the scan prints the warning "cipher list
-may be incomplete". It is a limit of the scan, not of the server's TLS
+may be incomplete"; its rating warnings say "TLS 1.2 cipher list incomplete (N
+probes failed) - grade based on incomplete data", which withholds A+ but keeps
+the letter grade the observed suites support. It is a limit of the scan, not of the server's TLS
 configuration: rerun later, one MX at a time, or with `--sleep`. The certificate
 is fetched right after protocol detection, before the cipher probes, so such a
 server still gets its chain, grade and DANE check; later phases (client

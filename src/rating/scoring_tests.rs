@@ -952,3 +952,41 @@ fn unenumerated_protocols_are_named_in_rating_warnings_and_block_a_plus() {
     RatingCalculator::apply_hsts_bonus(&mut rating, Some(APLUS_MIN_HSTS_MAX_AGE));
     assert_ne!(rating.grade, Grade::APlus);
 }
+
+#[test]
+fn partially_enumerated_protocol_warns_and_blocks_a_plus_without_lowering_grade() {
+    // posteo.de TLS 1.2: one suite found, 584 probes failed to rate limiting.
+    let counts = CipherCounts {
+        total: 4,
+        high_strength: 4,
+        forward_secrecy: 4,
+        aead: 4,
+        ..Default::default()
+    };
+    let mut ciphers = ciphers_with_counts(counts);
+    let protocols = [
+        protocol_result(Protocol::TLS12, true, 4),
+        protocol_result(Protocol::TLS13, true, 4),
+    ];
+
+    let complete = RatingCalculator::calculate(&protocols, &ciphers, None, &[]);
+    assert!(complete.warnings.is_empty());
+
+    let tls12 = ciphers.get_mut(&Protocol::TLS12).expect("TLS 1.2 summary");
+    tls12
+        .supported_ciphers
+        .push(suite("ECDHE-RSA-AES128-GCM-SHA256", "AESGCM"));
+    tls12.failed_probes = 584;
+    let mut rating = RatingCalculator::calculate(&protocols, &ciphers, None, &[]);
+
+    assert_eq!(
+        rating.warnings,
+        ["TLS 1.2 cipher list incomplete (584 probes failed) - grade based on incomplete data"]
+    );
+    // The letter grade and score the observed suites support are kept.
+    assert_eq!(rating.grade, complete.grade);
+    assert_eq!(rating.score, complete.score);
+    assert_eq!(rating.grade, Grade::A);
+    RatingCalculator::apply_hsts_bonus(&mut rating, Some(APLUS_MIN_HSTS_MAX_AGE));
+    assert_eq!(rating.grade, Grade::A);
+}

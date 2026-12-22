@@ -267,7 +267,9 @@ database history (`--db-config`, `--store`, `--history`, ...). See `--help`.
   at a time and allow 300 s or more.
 - **Mail servers rate-limit TLS.** Postfix answers STARTTLS with `454 4.7.0 too
   many new TLS sessions` after a burst. The cipher list then shows
-  `failed_probes` > 0 and the warning "cipher list may be incomplete"; a
+  `failed_probes` > 0, the warning "cipher list may be incomplete" and a rating
+  warning "... cipher list incomplete (N probes failed)" that withholds A+ (the
+  letter grade is kept); a
   protocol whose probes all failed keeps an empty JSON entry with
   `failed_probes`, shows "Not enumerated" and a rating warning "... cipher
   suites not enumerated" (not "0 ciphers"). The
