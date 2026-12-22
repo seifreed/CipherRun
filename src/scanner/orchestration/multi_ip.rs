@@ -85,7 +85,14 @@ impl Scanner {
                 .map(|result| super::super::service::served_hsts_max_age(&result.scan_result))
                 .collect::<Option<Vec<_>>>()
                 .and_then(|ages| ages.into_iter().min());
+            // Grade the legacy protocols any backend accepts (the displayed
+            // rows keep the every-backend view).
+            let displayed_protocols = std::mem::replace(
+                &mut aggregated.protocols,
+                protocols_for_rating(&report.aggregated.protocols, &successful),
+            );
             let ssl_rating = self.calculate_rating_with_hsts(&aggregated, hsts_max_age);
+            aggregated.protocols = displayed_protocols;
             aggregated.rating = Some(RatingResults {
                 ssl_rating: Some(ssl_rating),
             });
@@ -135,6 +142,35 @@ fn readiness<'a>(result: &&'a IpResult) -> Option<&'a crate::pqc::PqcReadinessAs
 }
 
 type IpResult = crate::scanner::inconsistency::SingleIpScanResult;
+
+/// Protocol rows the multi-IP grade is computed from. The aggregate marks a
+/// protocol supported only when every backend accepts it, which is the
+/// conservative reading for TLS 1.2/1.3 but hides a deprecated protocol
+/// (SSLv2, SSLv3, TLS 1.0/1.1) left enabled on one backend: the fleet then
+/// graded as if no backend accepted it (SSLv2 on one address did not force
+/// F). A deprecated protocol accepted by any backend counts as supported.
+fn protocols_for_rating(
+    aggregated: &[crate::protocols::ProtocolTestResult],
+    successful: &[&IpResult],
+) -> Vec<crate::protocols::ProtocolTestResult> {
+    aggregated
+        .iter()
+        .map(|row| {
+            let accepted_by_a_backend = row.protocol.is_deprecated()
+                && successful.iter().any(|result| {
+                    result
+                        .scan_result
+                        .protocols
+                        .iter()
+                        .any(|p| p.protocol == row.protocol && p.supported)
+                });
+            crate::protocols::ProtocolTestResult {
+                supported: row.supported || accepted_by_a_backend,
+                ..row.clone()
+            }
+        })
+        .collect()
+}
 
 /// Every address's scan warnings (a phase that could not complete, an
 /// incomplete cipher list), prefixed with the address and ordered by it. The

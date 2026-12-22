@@ -543,7 +543,10 @@ Protocol caps are listed the same way: no TLS 1.3 caps the grade at `A-`,
 TLS 1.0 or TLS 1.1 at `B` and SSL 3.0 at `C`. A TLS 1.3 probe that was
 inconclusive (timeout, rate limiting) does not cap the grade; it adds the
 warning "TLS 1.3 support inconclusive - grade based on incomplete data", which
-withholds A+.
+withholds A+. On a multi-IP host the protocol table shows a protocol as
+supported only when every address accepts it, but the grade counts SSL 2.0,
+SSL 3.0, TLS 1.0 and TLS 1.1 when any address accepts them (TLS 1.2/1.3 still
+need every address).
 Confirmed vulnerabilities follow the SSL Labs rating guide: Heartbleed, CCS
 injection (CVE-2014-0224), Ticketbleed, ROBOT, DROWN, POODLE TLS,
 CVE-2016-2107, Zombie POODLE, GOLDENDOODLE, Sleeping POODLE, the 0-length

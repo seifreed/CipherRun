@@ -1940,3 +1940,129 @@ fn multi_ip_rating_awards_a_plus_only_when_every_backend_sends_long_hsts() {
     assert_eq!(grade_for([Some(31_536_000), Some(86_400)]), Grade::A);
     assert_eq!(grade_for([Some(31_536_000), None]), Grade::A);
 }
+
+/// Multi-IP result of two backends with the given protocol rows; both serve
+/// the same trusted certificate so only the protocols affect the grade.
+fn two_backend_multi_ip_result(
+    first: Vec<ProtocolTestResult>,
+    second: Vec<ProtocolTestResult>,
+) -> ScanResults {
+    let scanner = Scanner::new(
+        Args {
+            target: Some("example.com".to_string()),
+            scan: crate::cli::ScanArgs {
+                all: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .to_scan_request()
+        .expect("scan request should build"),
+    )
+    .expect("scanner should build");
+    let chain = CertificateAnalysisResult {
+        chain: CertificateChain {
+            certificates: vec![CertificateInfo {
+                fingerprint_sha256: Some("AA".to_string()),
+                ..Default::default()
+            }],
+            chain_length: 1,
+            chain_size_bytes: 0,
+        },
+        validation: ValidationResult {
+            valid: true,
+            issues: Vec::new(),
+            trust_chain_valid: true,
+            hostname_match: true,
+            not_expired: true,
+            signature_valid: true,
+            trusted_ca: None,
+            platform_trust: None,
+        },
+        revocation: None,
+    };
+    let backend = |protocols: Vec<ProtocolTestResult>| ScanResults {
+        protocols,
+        certificate_chain: Some(chain.clone()),
+        ..Default::default()
+    };
+    let first_ip: std::net::IpAddr = "192.0.2.1".parse().unwrap();
+    let second_ip: std::net::IpAddr = "192.0.2.2".parse().unwrap();
+    let mut per_ip_results = HashMap::new();
+    per_ip_results.insert(first_ip, successful_ip_scan(first_ip, backend(first), 10));
+    per_ip_results.insert(
+        second_ip,
+        successful_ip_scan(second_ip, backend(second), 10),
+    );
+    let inconsistencies =
+        crate::scanner::inconsistency::InconsistencyDetector::new(per_ip_results.clone())
+            .detect_all();
+    let aggregated = crate::scanner::aggregation::ConservativeAggregator::new(
+        per_ip_results.clone(),
+        inconsistencies.clone(),
+    )
+    .aggregate();
+    let report = crate::scanner::multi_ip::MultiIpScanReport {
+        target: example_target(vec![first_ip, second_ip]),
+        per_ip_results,
+        total_ips: 2,
+        successful_scans: 2,
+        failed_scans: 0,
+        total_duration_ms: 10,
+        inconsistencies,
+        aggregated,
+    };
+    scanner
+        .build_conservative_multi_ip_result(&report)
+        .expect("aggregation should succeed")
+}
+
+#[test]
+fn multi_ip_grade_counts_a_legacy_protocol_accepted_on_one_backend() {
+    let unsupported = |protocol| ProtocolTestResult {
+        supported: false,
+        ..successful_protocol_result(protocol, 1)
+    };
+    let result = two_backend_multi_ip_result(
+        vec![
+            unsupported(Protocol::SSLv2),
+            successful_protocol_result(Protocol::TLS12, 1),
+            successful_protocol_result(Protocol::TLS13, 1),
+        ],
+        vec![
+            successful_protocol_result(Protocol::SSLv2, 1),
+            successful_protocol_result(Protocol::TLS12, 1),
+            successful_protocol_result(Protocol::TLS13, 1),
+        ],
+    );
+    let rating = result.ssl_rating().expect("multi-IP scan is rated");
+    assert_eq!(rating.grade, crate::rating::Grade::F, "{rating:?}");
+    // The displayed row keeps the every-backend view.
+    let sslv2 = result
+        .protocols
+        .iter()
+        .find(|row| row.protocol == Protocol::SSLv2)
+        .expect("SSLv2 row");
+    assert!(!sslv2.supported);
+
+    // A modern protocol still counts only when every backend offers it: TLS
+    // 1.3 on one backend keeps the "no TLS 1.3" cap.
+    let result = two_backend_multi_ip_result(
+        vec![
+            unsupported(Protocol::TLS13),
+            successful_protocol_result(Protocol::TLS12, 1),
+        ],
+        vec![
+            successful_protocol_result(Protocol::TLS13, 1),
+            successful_protocol_result(Protocol::TLS12, 1),
+        ],
+    );
+    let rating = result.ssl_rating().expect("multi-IP scan is rated");
+    assert!(
+        rating
+            .warnings
+            .iter()
+            .any(|w| w.contains("TLS 1.3 not supported")),
+        "{rating:?}"
+    );
+}
