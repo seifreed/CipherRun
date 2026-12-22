@@ -902,7 +902,7 @@ fn build_notes(
     let mut notes = Vec::new();
     match exposure {
         SshHndlExposure::High => notes.push(
-            "No PQ hybrid key exchange offered: recorded SSH sessions are exposed to harvest-now-decrypt-later. Enable mlkem768x25519-sha256 (OpenSSH 9.9+) or sntrup761x25519-sha512 (OpenSSH 8.5+).".to_string(),
+            "No PQ hybrid key exchange offered: recorded SSH sessions are exposed to harvest-now-decrypt-later. Enable mlkem768x25519-sha256 (OpenSSH 9.9+) or sntrup761x25519-sha512@openssh.com (OpenSSH 8.5+).".to_string(),
         ),
         SshHndlExposure::Partial => notes.push(format!(
             "PQ hybrid key exchange is offered, but classical key exchange remains negotiable ({negotiable_kex}): sessions with clients that lack PQ support are exposed to harvest-now-decrypt-later.",

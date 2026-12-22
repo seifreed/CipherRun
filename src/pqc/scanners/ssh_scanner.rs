@@ -82,7 +82,7 @@ impl SshScanner {
 
         if safe.is_empty() {
             recommendations.push(
-                "Add mlkem768nistp256-sha256@openssh.com or sntrup761x25519-sha512@openssh.com to KexAlgorithms.".to_string(),
+                "Add mlkem768x25519-sha256 (OpenSSH 9.9+) or sntrup761x25519-sha512@openssh.com (OpenSSH 8.5+) to KexAlgorithms.".to_string(),
             );
         } else if !vulnerable.is_empty() {
             recommendations.push(format!(
@@ -198,6 +198,23 @@ mod tests {
         assert!(result.quantum_vulnerable.is_empty());
         assert_eq!(result.pqc_safe.len(), 2);
         assert!(result.recommendations.is_empty());
+    }
+
+    #[test]
+    fn test_ssh_classical_config_recommends_real_openssh_kex_names() {
+        // sshd rejects unknown KexAlgorithms names ("Bad SSH2 KexAlgorithms"), so
+        // the advice must only name algorithms OpenSSH actually implements.
+        let result = scan_config("KexAlgorithms curve25519-sha256\n");
+
+        assert_eq!(result.score, 0);
+        assert_eq!(
+            result.recommendations,
+            vec![
+                "Add mlkem768x25519-sha256 (OpenSSH 9.9+) or sntrup761x25519-sha512@openssh.com (OpenSSH 8.5+) to KexAlgorithms."
+                    .to_string()
+            ]
+        );
+        assert!(!result.recommendations[0].contains("nistp256-sha256@openssh.com"));
     }
 
     #[test]

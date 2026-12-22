@@ -207,6 +207,12 @@ async fn classical_only_server_has_high_exposure() {
     assert_eq!(result.hndl_exposure, SshHndlExposure::High);
     assert_eq!(result.unrecognized_kex, vec!["weird-kex@example.com"]);
     assert!(result.notes[0].contains("No PQ hybrid key exchange offered"));
+    // OpenSSH 8.5-9.8 only know the @openssh.com spelling of sntrup761.
+    assert!(
+        result.notes[0].contains("sntrup761x25519-sha512@openssh.com (OpenSSH 8.5+)"),
+        "{}",
+        result.notes[0]
+    );
     assert!(result.has_findings());
 }
 
