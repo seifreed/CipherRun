@@ -96,6 +96,9 @@ fn test_client_simulation_results_with_uniform_outcomes() {
 
     formatter.display_client_simulation_results(&[result(true)]);
     formatter.display_client_simulation_results(&[result(false)]);
+    let mut with_alpn = result(true);
+    with_alpn.alpn = Some("h2".to_string());
+    formatter.display_client_simulation_results(&[with_alpn]);
 
     let mut inconclusive = result(false);
     inconclusive.inconclusive = true;

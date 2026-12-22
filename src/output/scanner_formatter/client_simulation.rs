@@ -32,8 +32,14 @@ impl<'a> ScannerFormatter<'a> {
             .map(|ms| format!(" ({}ms)", ms))
             .unwrap_or_default();
 
+        let alpn = result
+            .alpn
+            .as_deref()
+            .map(|alpn| format!(" / ALPN {alpn}"))
+            .unwrap_or_default();
+
         println!(
-            "  {} {} - {} / {}{}",
+            "  {} {} - {} / {}{}{}",
             "✓".green(),
             result.client_name.cyan(),
             result
@@ -42,6 +48,7 @@ impl<'a> ScannerFormatter<'a> {
                 .map(|p| p.to_string())
                 .unwrap_or_default(),
             result.cipher.as_ref().unwrap_or(&"Unknown".to_string()),
+            alpn,
             handshake_time.dimmed()
         );
     }

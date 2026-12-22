@@ -16,11 +16,12 @@ const ISSUE_HEADERS: [&str; 5] = [
     "Recommendation",
 ];
 
-const CLIENT_HEADERS: [&str; 6] = [
+const CLIENT_HEADERS: [&str; 7] = [
     "Client",
     "Result",
     "Protocol",
     "Cipher",
+    "ALPN",
     "Handshake Time (ms)",
     "Error",
 ];
@@ -95,6 +96,7 @@ pub(crate) fn http_tables(results: &ScanResults) -> Vec<ReportTable> {
                         client_status(client).to_string(),
                         or_na(client.protocol.map(|protocol| protocol.to_string())),
                         or_na(client.cipher.clone()),
+                        or_na(client.alpn.clone()),
                         or_na(client.handshake_time_ms.map(|ms| ms.to_string())),
                         or_na(client.error.clone()),
                     ]
@@ -156,7 +158,7 @@ mod tests {
             cipher: success.then(|| "TLS_AES_128_GCM_SHA256".to_string()),
             error: (!success).then(|| "handshake failure".to_string()),
             handshake_time_ms: success.then_some(12),
-            alpn: None,
+            alpn: success.then(|| "h2".to_string()),
             key_exchange: None,
             forward_secrecy: success,
             certificate_type: None,
@@ -257,12 +259,14 @@ mod tests {
                     "Success",
                     "TLS 1.3",
                     "TLS_AES_128_GCM_SHA256",
+                    "h2",
                     "12",
                     "N/A"
                 ],
                 vec![
                     "Chrome 101 (Win 10)",
                     "Failed",
+                    "N/A",
                     "N/A",
                     "N/A",
                     "N/A",

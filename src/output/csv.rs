@@ -411,10 +411,10 @@ pub fn generate_csv(results: &ScanResults) -> Result<String> {
     // Client Simulations (if available)
     if let Some(clients) = results.client_simulations() {
         output.push_str("=== CLIENT COMPATIBILITY ===\n");
-        output.push_str("Client,Success,Protocol,Cipher,Handshake Time (ms)\n");
+        output.push_str("Client,Success,Protocol,Cipher,Handshake Time (ms),ALPN\n");
         for client in clients {
             output.push_str(&format!(
-                "{},{},{},{},{}\n",
+                "{},{},{},{},{},{}\n",
                 csv_cell(&client.client_name),
                 if client.inconclusive {
                     "inconclusive".to_string()
@@ -429,7 +429,8 @@ pub fn generate_csv(results: &ScanResults) -> Result<String> {
                         .unwrap_or_else(|| "N/A".to_string())
                 ),
                 csv_cell(client.cipher.as_deref().unwrap_or("N/A")),
-                optional_u64_cell(client.handshake_time_ms)
+                optional_u64_cell(client.handshake_time_ms),
+                csv_cell(client.alpn.as_deref().unwrap_or("N/A"))
             ));
         }
         output.push('\n');
@@ -995,6 +996,8 @@ mod tests {
         assert!(!csv.contains("=== COOKIE DETAILS ==="));
         assert!(csv.contains("SSL LABS RATING"));
         assert!(csv.contains("CLIENT COMPATIBILITY"));
+        assert!(csv.contains("Handshake Time (ms),ALPN\n"));
+        assert!(csv.contains("Firefox,true,TLS 1.3,TLS_AES_128_GCM_SHA256,12,h2\n"));
     }
 
     fn cipher_results() -> ScanResults {
@@ -1302,7 +1305,7 @@ mod tests {
 
         let csv = generate_csv(&results).expect("test assertion should succeed");
         assert!(csv.contains("CLIENT COMPATIBILITY"));
-        assert!(csv.contains("TestClient,false,N/A,N/A,N/A"));
+        assert!(csv.contains("TestClient,false,N/A,N/A,N/A,N/A\n"));
         assert!(!csv.contains("TestClient,false,N/A,N/A,0"));
     }
 
@@ -1330,7 +1333,7 @@ mod tests {
         };
 
         let csv = generate_csv(&results).expect("CSV should render");
-        assert!(csv.contains("Chrome,inconclusive,N/A,N/A,N/A"));
+        assert!(csv.contains("Chrome,inconclusive,N/A,N/A,N/A,N/A\n"));
     }
 
     #[test]

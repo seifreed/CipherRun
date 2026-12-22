@@ -1235,6 +1235,12 @@ rustls and metadata-only limitations; see
 client whose rustls handshake the server refuses, while the real client also
 offers suites or groups rustls cannot send (CBC, static RSA, DHE, FFDHE), is
 reported as inconclusive rather than failed.
+Each simulated client also offers the ALPN list from its captured ClientHello
+(`h2`, `http/1.1` for current browsers; none for Java, OpenSSL and mail
+clients), and the protocol the server selects is reported as `alpn` in JSON,
+an `ALPN` column in CSV/HTML and `/ ALPN h2` in the terminal. A server that
+requires a protocol the client does not offer refuses that client, as it would
+the real one.
 Delegated-credential checks parse OpenSSL's decrypted TLS 1.3 `Certificate`
 handshake and verify RFC 9345 extension 34 when present; TLS 1.2 uses the
 X.509 prerequisite fallback and certificate-only backends conservatively report

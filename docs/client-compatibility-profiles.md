@@ -26,3 +26,11 @@ connection) and the profile also lists suites or groups the simulator cannot
 send (CBC, static RSA, DHE, FFDHE, ...), the result is reported as
 `inconclusive: true` with `success: false` and an explanation naming the
 unemulated offers, instead of claiming the client cannot connect.
+
+The simulator offers each profile's ALPN list exactly as its captured
+ClientHello (`handshakebytes`, extension 16) lists it: `h2`, `http/1.1` for
+current Chrome, Firefox, Edge and Safari, `http/1.1` only for Android 11-14,
+`spdy/3`, `http/1.1` for IE 11 on Windows 8.1, and none for Java, OpenSSL,
+LibreSSL and mail clients. The negotiated protocol is reported in `alpn`; a
+server that enforces ALPN and shares no protocol with the profile refuses the
+handshake (`no_application_protocol`), which is reported as a failure.

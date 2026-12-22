@@ -247,6 +247,9 @@ true` in the API config admits loopback IP literals for local testing only.
   FFDHE offers. When the server refuses the rustls subset and the client also
   offers such suites, the client is `inconclusive` (`?`, "Inconclusive" in CSV/
   HTML, `inconclusive: true` in JSON), not failed: the real client may connect.
+  Each client offers its captured ALPN list, so `alpn` (JSON), the CSV/HTML
+  `ALPN` column and `/ ALPN h2` (terminal) show what the server picked; `null`
+  means no ALPN agreed or the client offers none (Java, OpenSSL, mail clients).
 - **`--proxy` with `--sni-name`.** The TLS probes CONNECT to the scanned IP;
   the HTTP header request does too and sends the override as SNI and `Host`
   inside the tunnel (HTTP/1.1, response head only), so HSTS/A+ is read from the

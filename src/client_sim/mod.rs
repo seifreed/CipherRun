@@ -1,5 +1,6 @@
 // Client simulation module
 
+mod profile_alpn;
 mod profile_crypto;
 pub mod simulator;
 

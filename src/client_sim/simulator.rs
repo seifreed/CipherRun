@@ -482,6 +482,9 @@ impl ClientSimulator {
         // behaviour of SSL Labs' handshake simulation.
         let mut config = super::profile_crypto::profile_client_config(client, &versions)?;
         config.enable_sni = client.uses_sni;
+        // Offer the client's own ALPN list so ALPN-selecting or ALPN-enforcing
+        // servers answer as they would the real client.
+        config.alpn_protocols = super::profile_alpn::profile_alpn_protocols(client);
         Ok(config)
     }
 

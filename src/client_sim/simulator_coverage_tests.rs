@@ -139,3 +139,90 @@ fn certificate_key_parser_reports_and_logs_unknown_ec_curve_size() {
 
     assert_eq!(result.as_deref(), Some("ECDSA unknown curve (SHA256)"));
 }
+
+/// Loopback rustls server that selects from `alpn` (an empty list disables
+/// ALPN) and returns whether its handshake completed.
+async fn alpn_server(alpn: &[&[u8]]) -> (Target, tokio::task::JoinHandle<bool>) {
+    let _ = crate::utils::rustls_provider::install_default();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("test listener should bind");
+    let port = listener.local_addr().expect("listener address").port();
+    let generated = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
+        .expect("test certificate should generate");
+    let mut server_config = rustls::ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![generated.cert.der().clone()],
+            rustls::pki_types::PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(
+                generated.signing_key.serialize_der(),
+            )),
+        )
+        .expect("test server config should build");
+    server_config.alpn_protocols = alpn.iter().map(|protocol| protocol.to_vec()).collect();
+    let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(server_config));
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.expect("client connects");
+        acceptor.accept(stream).await.is_ok()
+    });
+    let target = Target::with_ips(
+        "localhost".to_string(),
+        port,
+        vec![std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)],
+    )
+    .expect("loopback target");
+    (target, server)
+}
+
+fn bundled_profile(name_prefix: &str) -> crate::data::client_data::ClientProfile {
+    crate::data::client_data::client_db()
+        .expect("client database")
+        .current_clients()
+        .into_iter()
+        .find(|profile| profile.name.starts_with(name_prefix))
+        .unwrap_or_else(|| panic!("no current profile named {name_prefix}"))
+        .clone()
+}
+
+#[tokio::test]
+async fn browser_profile_negotiates_its_alpn() {
+    let (target, server) = alpn_server(&[b"h2", b"http/1.1"]).await;
+    let result = ClientSimulator::new(target)
+        .simulate_client(&bundled_profile("Chromium 137"))
+        .await;
+    assert!(server.await.expect("server task"));
+    assert!(result.success, "simulation failed: {:?}", result.error);
+    assert_eq!(result.alpn.as_deref(), Some("h2"));
+}
+
+#[tokio::test]
+async fn http11_only_profile_is_refused_by_strict_h2_server() {
+    // Android 13/14 offers only http/1.1; a server that requires h2 refuses
+    // it with no_application_protocol, as it would the real client.
+    let (target, server) = alpn_server(&[b"h2"]).await;
+    let result = ClientSimulator::new(target)
+        .simulate_client(&bundled_profile("Android 13/14"))
+        .await;
+    assert!(!server.await.expect("server task"));
+    assert!(!result.success);
+    assert!(!result.inconclusive, "an ALPN refusal is a real failure");
+    assert!(
+        result
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("NoApplicationProtocol")),
+        "got: {:?}",
+        result.error
+    );
+}
+
+#[tokio::test]
+async fn profile_without_alpn_reports_none() {
+    let (target, server) = alpn_server(&[b"h2", b"http/1.1"]).await;
+    let result = ClientSimulator::new(target)
+        .simulate_client(&bundled_profile("OpenSSL 3.5"))
+        .await;
+    assert!(server.await.expect("server task"));
+    assert!(result.success, "simulation failed: {:?}", result.error);
+    assert_eq!(result.alpn, None);
+}
