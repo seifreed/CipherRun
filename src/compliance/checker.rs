@@ -18,15 +18,11 @@ impl ComplianceChecker {
     pub fn check_protocols(rule: &Rule, results: &ScanAssessment) -> Result<Vec<Violation>> {
         let mut violations = Vec::new();
 
-        for protocol_result in &results.protocols {
-            if !protocol_result.supported {
-                continue;
-            }
-
-            let protocol_name = protocol_result.protocol.to_string();
+        for protocol in Self::protocols_accepted_on_any_backend(results) {
+            let protocol_name = protocol.to_string();
 
             // Check if protocol is in denied list
-            if Self::protocol_list_matches(&rule.denied, &protocol_name, protocol_result.protocol) {
+            if Self::protocol_list_matches(&rule.denied, &protocol_name, protocol) {
                 violations.push(Violation {
                     violation_type: "Prohibited Protocol".to_string(),
                     description: format!(
@@ -39,11 +35,7 @@ impl ComplianceChecker {
             }
             // Check if protocol is NOT in allowed list (when allow list is specified)
             else if !rule.allowed.is_empty()
-                && !Self::protocol_list_matches(
-                    &rule.allowed,
-                    &protocol_name,
-                    protocol_result.protocol,
-                )
+                && !Self::protocol_list_matches(&rule.allowed, &protocol_name, protocol)
             {
                 violations.push(Violation {
                     violation_type: "Non-Compliant Protocol".to_string(),
@@ -80,6 +72,28 @@ impl ComplianceChecker {
         }
 
         Ok(violations)
+    }
+
+    /// Protocols the server accepts on at least one backend.
+    ///
+    /// A multi-IP scan aggregates `protocols` conservatively (a protocol is
+    /// `supported` only when every address accepts it), so a legacy protocol
+    /// left enabled on one backend is visible only through
+    /// `any_supported_protocols`. A prohibited protocol on any backend is a
+    /// compliance failure, the same rule the policy engine applies.
+    fn protocols_accepted_on_any_backend(results: &ScanAssessment) -> Vec<Protocol> {
+        let mut accepted: Vec<Protocol> = results
+            .protocols
+            .iter()
+            .filter(|result| result.supported)
+            .map(|result| result.protocol)
+            .collect();
+        for protocol in &results.any_supported_protocols {
+            if !accepted.contains(protocol) {
+                accepted.push(*protocol);
+            }
+        }
+        accepted
     }
 
     fn protocol_list_matches(list: &[String], protocol_name: &str, protocol: Protocol) -> bool {

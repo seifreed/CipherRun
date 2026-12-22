@@ -760,3 +760,23 @@ fn test_check_signature_matches_parser_oid_short_names() {
         assert!(violations.is_empty(), "{compliant}: {violations:?}");
     }
 }
+
+/// A multi-IP scan marks a protocol `supported` only when every backend
+/// accepts it; one backend still accepting TLS 1.0 shows up only in
+/// `any_supported_protocols` and must still fail a deny rule.
+#[test]
+fn test_check_protocols_denies_protocol_accepted_on_one_backend() {
+    let rule = Rule {
+        allowed: vec!["TLS 1.2".to_string()],
+        denied: vec!["TLS 1.0".to_string()],
+        ..base_rule("ProtocolVersion")
+    };
+    let mut results = protocol_assessment(&[Protocol::TLS12]);
+    results.any_supported_protocols = vec![Protocol::TLS10, Protocol::TLS12];
+
+    let violations =
+        ComplianceChecker::check_protocols(&rule, &results).expect("test assertion should succeed");
+    assert_eq!(violations.len(), 1, "{violations:?}");
+    assert_eq!(violations[0].violation_type, "Prohibited Protocol");
+    assert!(violations[0].evidence.contains("TLS 1.0"));
+}
