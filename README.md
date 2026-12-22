@@ -740,6 +740,11 @@ in JARM, whose spec ClientHellos always carry the target as SNI. The
 `--starttls-injection` probes the protocol named by `--starttls smtp`, `imap`
 or `pop3` on any port; without one it infers the protocol from the port (25,
 587, 143, 110) and reports other ports as not applicable.
+It pipelines a command behind STARTTLS; once the server accepts STARTTLS it
+completes the TLS handshake and waits for an unprompted reply inside TLS,
+which is how CVE-2011-0411 servers answer the injected command (a reply in
+plaintext after the STARTTLS acceptance also counts). Accepting STARTTLS and
+then failing the handshake is inconclusive.
 `--winshock` (also run by `-U` and `--full`) checks MS14-066 / CVE-2014-6321
 with the evidence testssl.sh uses: a TLS 1.3 handshake, a negotiated suite no
 affected Schannel build implements (ChaCha20, Camellia, ARIA, CCM), or

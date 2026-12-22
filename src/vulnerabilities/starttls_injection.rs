@@ -11,6 +11,7 @@ mod pop3_probe;
 mod response_analysis;
 mod result_analysis;
 mod smtp_probe;
+mod tls_stage;
 
 pub use result_analysis::StarttlsInjectionResult;
 use result_analysis::{StarttlsInjectionProtocol, StarttlsInjectionStatus};
@@ -87,7 +88,7 @@ impl StarttlsInjectionTester {
             return Ok(StarttlsInjectionStatus::Inconclusive);
         };
 
-        smtp_probe::test_command_injection(stream).await
+        smtp_probe::test_command_injection(stream, &self.target.hostname).await
     }
 
     /// Test IMAP STARTTLS injection
@@ -103,7 +104,7 @@ impl StarttlsInjectionTester {
             return Ok(StarttlsInjectionStatus::Inconclusive);
         };
 
-        imap_probe::test_command_injection(stream).await
+        imap_probe::test_command_injection(stream, &self.target.hostname).await
     }
 
     /// Test POP3 STARTTLS injection
@@ -119,7 +120,7 @@ impl StarttlsInjectionTester {
             return Ok(StarttlsInjectionStatus::Inconclusive);
         };
 
-        pop3_probe::test_command_injection(stream).await
+        pop3_probe::test_command_injection(stream, &self.target.hostname).await
     }
 
     /// Test all STARTTLS injection vectors
@@ -489,8 +490,90 @@ mod tests {
         );
     }
 
+    /// Plaintext exchange as scripted, then a real TLS handshake; inside TLS
+    /// the server sends `tls_reply` (a CVE-2011-0411 server answering the
+    /// command pipelined behind STARTTLS) or nothing.
+    fn start_tls_scripted_server(
+        greeting: &'static [u8],
+        responses: Vec<&'static [u8]>,
+        tls_reply: Option<&'static [u8]>,
+    ) -> (u16, std::thread::JoinHandle<()>) {
+        use std::io::{Read, Write};
+
+        let acceptor = crate::vulnerabilities::test_support::tls12_acceptor(false);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.write_all(greeting).unwrap();
+            let mut buf = [0u8; 4096];
+            for response in responses {
+                let _ = stream.read(&mut buf).unwrap();
+                stream.write_all(response).unwrap();
+            }
+            let mut tls = acceptor
+                .accept(stream)
+                .expect("TLS handshake after STARTTLS");
+            if let Some(reply) = tls_reply {
+                tls.write_all(reply).unwrap();
+            }
+            // Keep the session open until the client is done.
+            let _ = tls.read(&mut buf);
+        });
+        (port, server)
+    }
+
+    /// Regression: a vulnerable server answers the injected command inside
+    /// TLS, after the upgrade, which the plaintext-only probe never saw.
     #[tokio::test]
-    async fn test_imap_injection_rejects_starttls_success_without_injected_login() {
+    async fn test_injected_command_answered_inside_tls_is_vulnerable() {
+        type Case = (u16, &'static [u8], Vec<&'static [u8]>, &'static [u8]);
+        let cases: [Case; 3] = [
+            (
+                25,
+                b"220 mail ESMTP\r\n",
+                vec![b"250-mail\r\n250 STARTTLS\r\n", b"220 Ready\r\n"],
+                b"250 2.1.0 Ok\r\n",
+            ),
+            (
+                143,
+                b"* OK IMAP4rev1\r\n",
+                vec![
+                    b"* CAPABILITY IMAP4rev1 STARTTLS\r\n",
+                    b"a002 OK Begin TLS\r\n",
+                ],
+                b"a003 NO LOGIN failed\r\n",
+            ),
+            (
+                110,
+                b"+OK POP3\r\n",
+                vec![b"+OK CAPA\r\nSTLS\r\n.\r\n", b"+OK Begin TLS\r\n"],
+                b"+OK\r\n",
+            ),
+        ];
+        for (service_port, greeting, responses, reply) in cases {
+            for (tls_reply, expected) in [
+                (Some(reply), StarttlsInjectionStatus::Vulnerable),
+                (None, StarttlsInjectionStatus::NotVulnerable),
+            ] {
+                let (port, server) =
+                    start_tls_scripted_server(greeting, responses.clone(), tls_reply);
+                let tester = loopback_tester(port);
+                let status = match service_port {
+                    25 => tester.test_smtp_injection_status().await,
+                    143 => tester.test_imap_injection_status().await,
+                    _ => tester.test_pop3_injection_status().await,
+                }
+                .unwrap();
+                server.join().unwrap();
+
+                assert_eq!(status, expected, "port {service_port}, reply {tls_reply:?}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn test_imap_injection_starttls_accepted_then_closed_is_inconclusive() {
         let port = start_scripted_server(
             b"* OK IMAP4rev1\r\n",
             vec![
@@ -505,8 +588,37 @@ mod tests {
                 .test_imap_injection_status()
                 .await
                 .unwrap(),
-            StarttlsInjectionStatus::NotVulnerable
+            StarttlsInjectionStatus::Inconclusive
         );
+    }
+
+    #[tokio::test]
+    async fn test_refused_starttls_is_not_vulnerable() {
+        for (greeting, responses, protocol) in [
+            (
+                &b"* OK IMAP4rev1\r\n"[..],
+                vec![
+                    &b"* CAPABILITY IMAP4rev1 STARTTLS\r\n"[..],
+                    &b"a002 BAD no\r\n"[..],
+                ],
+                "imap",
+            ),
+            (
+                &b"+OK POP3\r\n"[..],
+                vec![&b"+OK CAPA\r\nSTLS\r\n.\r\n"[..], &b"-ERR no\r\n"[..]],
+                "pop3",
+            ),
+        ] {
+            let port = start_scripted_server(greeting, responses).await;
+            let tester = loopback_tester(port);
+            let status = if protocol == "imap" {
+                tester.test_imap_injection_status().await
+            } else {
+                tester.test_pop3_injection_status().await
+            }
+            .unwrap();
+            assert_eq!(status, StarttlsInjectionStatus::NotVulnerable, "{protocol}");
+        }
     }
 
     #[tokio::test]
@@ -651,7 +763,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_pop3_injection_rejects_stls_response_without_second_ok() {
+    async fn test_pop3_injection_stls_accepted_then_closed_is_inconclusive() {
         let port = start_scripted_server(
             b"+OK POP3 server\r\n",
             vec![b"+OK CAPA\r\nSTLS\r\n.\r\n", b"+OK Begin TLS\r\n"],
@@ -663,7 +775,7 @@ mod tests {
                 .test_pop3_injection_status()
                 .await
                 .unwrap(),
-            StarttlsInjectionStatus::NotVulnerable
+            StarttlsInjectionStatus::Inconclusive
         );
     }
 

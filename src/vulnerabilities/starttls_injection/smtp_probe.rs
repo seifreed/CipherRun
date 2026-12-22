@@ -8,6 +8,7 @@ use tokio::time::{Duration, timeout};
 
 pub(super) async fn test_command_injection(
     mut stream: TcpStream,
+    hostname: &str,
 ) -> Result<StarttlsInjectionStatus> {
     let mut reader = BufReader::new(&mut stream);
 
@@ -57,12 +58,16 @@ pub(super) async fn test_command_injection(
         }
     }
 
-    if let Some(pos_220) = response_analysis::find_code_at_line_start(&response, "220")
-        && let Some(pos_250) = response_analysis::find_code_at_line_start(&response, "250")
-        && pos_250 > pos_220
+    let Some(pos_220) = response_analysis::find_code_at_line_start(&response, "220") else {
+        // STARTTLS refused: nothing was upgraded, nothing can be injected.
+        return Ok(StarttlsInjectionStatus::NotVulnerable);
+    };
+    // The injected command answered in plaintext after "220 Ready".
+    if response_analysis::find_code_at_line_start(&response, "250").is_some_and(|pos| pos > pos_220)
     {
-        Ok(StarttlsInjectionStatus::Vulnerable)
-    } else {
-        Ok(StarttlsInjectionStatus::NotVulnerable)
+        return Ok(StarttlsInjectionStatus::Vulnerable);
     }
+    Ok(super::tls_stage::verdict(
+        super::tls_stage::unsolicited_reply(stream, hostname).await,
+    ))
 }

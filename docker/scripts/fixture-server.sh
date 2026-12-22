@@ -398,14 +398,17 @@ with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
 PY
         ;;
     starttls-injection|starttls-injection-patched)
-        exec python3 - "${profile}" <<'PY'
+        exec python3 - "${profile}" "$workdir/cert.pem" "$workdir/key.pem" <<'PY'
 import socket
+import ssl
 import sys
 import threading
 
 patched = sys.argv[1] == "starttls-injection-patched"
+context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+context.load_cert_chain(sys.argv[2], sys.argv[3])
 
-def serve(port, greeting, capability, vulnerable, clean):
+def serve(port, greeting, capability, starttls_ok, injected_reply):
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
         server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         server.bind(("0.0.0.0", port))
@@ -418,15 +421,22 @@ def serve(port, greeting, capability, vulnerable, clean):
                     connection.sendall(greeting)
                     connection.recv(4096)
                     connection.sendall(capability)
+                    # STARTTLS and the command pipelined behind it, in one read.
                     connection.recv(4096)
-                    connection.sendall(clean if patched else vulnerable)
-                except (OSError, TimeoutError):
+                    connection.sendall(starttls_ok)
+                    with context.wrap_socket(connection, server_side=True) as tls:
+                        # CVE-2011-0411: the vulnerable server kept the
+                        # plaintext command and answers it inside TLS.
+                        if not patched:
+                            tls.sendall(injected_reply)
+                        tls.recv(1)
+                except (OSError, TimeoutError, ssl.SSLError):
                     pass
 
 threads = [
-    (25252, b"220 fixture ESMTP\r\n", b"250-fixture\r\n250 STARTTLS\r\n", b"220 Ready\r\n250 OK\r\n", b"220 Ready\r\n"),
-    (21432, b"* OK IMAP4rev1 fixture\r\n", b"* CAPABILITY IMAP4rev1 STARTTLS\r\na001 OK\r\n", b"a002 OK Begin TLS\r\na003 OK LOGIN\r\n", b"a002 OK Begin TLS\r\n"),
-    (21110, b"+OK POP3 fixture\r\n", b"+OK CAPA\r\nSTLS\r\n.\r\n", b"+OK STLS\r\n+OK USER\r\n", b"+OK Begin TLS\r\n-ERR command rejected\r\n"),
+    (25252, b"220 fixture ESMTP\r\n", b"250-fixture\r\n250 STARTTLS\r\n", b"220 Ready\r\n", b"250 OK\r\n"),
+    (21432, b"* OK IMAP4rev1 fixture\r\n", b"* CAPABILITY IMAP4rev1 STARTTLS\r\na001 OK\r\n", b"a002 OK Begin TLS\r\n", b"a003 OK LOGIN\r\n"),
+    (21110, b"+OK POP3 fixture\r\n", b"+OK CAPA\r\nSTLS\r\n.\r\n", b"+OK Begin TLS\r\n", b"+OK USER\r\n"),
 ]
 
 for args in threads:
