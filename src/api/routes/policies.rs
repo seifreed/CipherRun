@@ -1,8 +1,8 @@
 // Policy Routes
 
 use super::policy_storage::{
-    PolicyOwner, build_policy_content_with_owner, policy_dir_from_state, read_policy_owner,
-    read_policy_with_metadata, sanitized_policy_path,
+    PolicyOwner, build_policy_content_with_owner, policy_dir_from_state, policy_namespace_dir,
+    read_policy_owner, read_policy_with_metadata, sanitized_policy_path,
 };
 use crate::api::field_validation::{FieldValidationQuery, ValidatedJson};
 use crate::api::{
@@ -25,7 +25,7 @@ use crate::policy::FilesystemPolicySource;
 use crate::policy::parser::PolicyLoader;
 use axum::{
     Extension, Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
 };
 use chrono::Utc;
@@ -35,7 +35,40 @@ use std::sync::Arc;
 
 const MAX_POLICY_ID_BYTES: usize = 200;
 
+/// Selects the tenant namespace a policy request addresses.
+#[derive(Debug, Default, serde::Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct PolicyNamespaceQuery {
+    /// Tenant whose policy namespace to use. Policy IDs are unique per tenant;
+    /// without this parameter the caller's own tenant is used. Only
+    /// administrators may name another tenant (others get 403); an empty value
+    /// selects the namespace of principals without a tenant.
+    pub tenant: Option<String>,
+}
+
+/// Tenant namespace of a request: the caller's own tenant, or the one an
+/// administrator names with `?tenant=`.
+fn policy_namespace(
+    auth: &AuthExtension,
+    query: PolicyNamespaceQuery,
+) -> Result<Option<String>, ApiError> {
+    let Some(tenant) = query.tenant else {
+        return Ok(auth.tenant_id.clone());
+    };
+    let tenant = Some(tenant).filter(|tenant| !tenant.is_empty());
+    if tenant == auth.tenant_id || auth.permission == crate::api::config::Permission::Admin {
+        Ok(tenant)
+    } else {
+        Err(ApiError::Forbidden(
+            "Only administrators can address another tenant's policies".to_string(),
+        ))
+    }
+}
+
 fn existing_policy_path(policy_dir: &std::path::Path, id: &str) -> Result<PathBuf, ApiError> {
+    if !policy_dir.is_dir() {
+        return Err(ApiError::NotFound(format!("Policy {} not found", id)));
+    }
     let policy_path = sanitized_policy_path(policy_dir, id)?;
     if !policy_path.exists() {
         return Err(ApiError::NotFound(format!("Policy {} not found", id)));
@@ -94,11 +127,14 @@ fn policy_id_from_request_name(name: &str) -> Result<String, ApiError> {
     post,
     path = "/api/v1/policies",
     tag = "policies",
-    params(FieldValidationQuery),
+    params(FieldValidationQuery, PolicyNamespaceQuery),
     request_body = PolicyRequest,
     responses(
+        (status = 200, description = "Policy updated", body = PolicyResponse),
         (status = 201, description = "Policy created", body = PolicyResponse),
-        (status = 400, description = "Invalid policy", body = ApiErrorResponse)
+        (status = 400, description = "Invalid policy", body = ApiErrorResponse),
+        (status = 403, description = "Another tenant's namespace needs an Admin key", body = ApiErrorResponse),
+        (status = 404, description = "The name belongs to another principal's policy in this namespace", body = ApiErrorResponse)
     ),
     security(
         ("api_key" = [])
@@ -107,20 +143,21 @@ fn policy_id_from_request_name(name: &str) -> Result<String, ApiError> {
 #[cfg_attr(coverage_nightly, inline(never))]
 pub async fn create_policy(
     State(state): State<Arc<AppState>>,
+    Query(namespace): Query<PolicyNamespaceQuery>,
     Extension(auth): Extension<AuthExtension>,
     ValidatedJson(request): ValidatedJson<PolicyRequest>,
 ) -> Result<(StatusCode, Json<PolicyResponse>), ApiError> {
-    let policy_dir = policy_dir_from_state(&state)?;
-
-    fs::create_dir_all(policy_dir).map_err(|_| {
-        ApiError::internal_with_diagnostic("create_policy_directory", "filesystem_error")
-    })?;
+    let tenant_id = policy_namespace(&auth, namespace)?;
+    let policy_dir = &policy_namespace_dir(policy_dir_from_state(&state)?, tenant_id.as_deref());
 
     // Validate policy YAML by parsing it
     PolicyLoader::load_from_string(&request.rules)
         .map_err(|e| ApiError::BadRequest(format!("Invalid policy YAML: {}", e)))?;
 
     let policy_id = policy_id_from_request_name(&request.name)?;
+    fs::create_dir_all(policy_dir).map_err(|_| {
+        ApiError::internal_with_diagnostic("create_policy_directory", "filesystem_error")
+    })?;
     let policy_path = sanitized_policy_path(policy_dir, &policy_id)?;
     // This handler creates or updates a policy. Report 200 OK when overwriting an
     // existing policy and 201 Created only for a genuinely new one.
@@ -131,12 +168,12 @@ pub async fn create_policy(
     let owner = if existed {
         read_policy_owner(&policy_path)?.unwrap_or_else(|| PolicyOwner {
             principal_id: auth.principal_id.clone(),
-            tenant_id: auth.tenant_id.clone(),
+            tenant_id: tenant_id.clone(),
         })
     } else {
         PolicyOwner {
             principal_id: auth.principal_id.clone(),
-            tenant_id: auth.tenant_id.clone(),
+            tenant_id,
         }
     };
     let now = Utc::now();
@@ -174,10 +211,12 @@ pub async fn create_policy(
     path = "/api/v1/policies/{id}",
     tag = "policies",
     params(
-        ("id" = String, Path, description = "Policy ID")
+        ("id" = String, Path, description = "Policy ID"),
+        PolicyNamespaceQuery
     ),
     responses(
         (status = 200, description = "Policy details", body = PolicyResponse),
+        (status = 403, description = "Another tenant's namespace needs an Admin key", body = ApiErrorResponse),
         (status = 404, description = "Policy not found", body = ApiErrorResponse)
     ),
     security(
@@ -187,11 +226,13 @@ pub async fn create_policy(
 #[cfg_attr(coverage_nightly, inline(never))]
 pub async fn get_policy(
     State(state): State<Arc<AppState>>,
+    Query(namespace): Query<PolicyNamespaceQuery>,
     Path(id): Path<String>,
     Extension(auth): Extension<AuthExtension>,
 ) -> Result<Json<PolicyResponse>, ApiError> {
-    let policy_dir = policy_dir_from_state(&state)?;
-    let policy_path = existing_policy_path(policy_dir, &id)?;
+    let tenant_id = policy_namespace(&auth, namespace)?;
+    let policy_dir = policy_namespace_dir(policy_dir_from_state(&state)?, tenant_id.as_deref());
+    let policy_path = existing_policy_path(&policy_dir, &id)?;
     authorize_policy(&policy_path, &auth)?;
 
     let (name, description, created_at, enabled, rules_content, updated_at) =
@@ -217,12 +258,14 @@ pub async fn get_policy(
     tag = "policies",
     params(
         ("id" = String, Path, description = "Policy ID"),
-        FieldValidationQuery
+        FieldValidationQuery,
+        PolicyNamespaceQuery
     ),
     request_body = PolicyEvaluationRequest,
     responses(
         (status = 200, description = "Policy evaluation result", body = PolicyEvaluationResponse),
         (status = 400, description = "Invalid target or scan options", body = ApiErrorResponse),
+        (status = 403, description = "Another tenant's namespace needs an Admin key", body = ApiErrorResponse),
         (status = 404, description = "Policy not found", body = ApiErrorResponse)
     ),
     security(
@@ -232,6 +275,7 @@ pub async fn get_policy(
 #[cfg_attr(coverage_nightly, inline(never))]
 pub async fn evaluate_policy(
     State(state): State<Arc<AppState>>,
+    Query(namespace): Query<PolicyNamespaceQuery>,
     Path(id): Path<String>,
     Extension(auth): Extension<AuthExtension>,
     ValidatedJson(request): ValidatedJson<PolicyEvaluationRequest>,
@@ -241,6 +285,7 @@ pub async fn evaluate_policy(
 
     evaluate_policy_with_services(
         State(state),
+        Query(namespace),
         Path(id),
         Extension(auth),
         ValidatedJson(request),
@@ -252,14 +297,16 @@ pub async fn evaluate_policy(
 
 async fn evaluate_policy_with_services(
     State(state): State<Arc<AppState>>,
+    Query(namespace): Query<PolicyNamespaceQuery>,
     Path(id): Path<String>,
     Extension(auth): Extension<AuthExtension>,
     ValidatedJson(request): ValidatedJson<PolicyEvaluationRequest>,
     scanner: &dyn ScannerPort,
     evaluator: &dyn PolicyEvaluatorPort,
 ) -> Result<Json<PolicyEvaluationResponse>, ApiError> {
-    let policy_dir = policy_dir_from_state(&state)?;
-    let policy_path = existing_policy_path(policy_dir, &id)?;
+    let tenant_id = policy_namespace(&auth, namespace)?;
+    let policy_dir = policy_namespace_dir(policy_dir_from_state(&state)?, tenant_id.as_deref());
+    let policy_path = existing_policy_path(&policy_dir, &id)?;
     authorize_policy(&policy_path, &auth)?;
 
     let policy = FilesystemPolicySource
@@ -429,6 +476,7 @@ protocols:
         let (_dir, state) = policy_state();
         let (_, Json(created)) = create_policy(
             State(state.clone()),
+            Query(PolicyNamespaceQuery::default()),
             test_auth(),
             ValidatedJson(policy_request("Test Policy", sample_policy_yaml())),
         )
@@ -437,6 +485,7 @@ protocols:
         let evaluator = crate::policy::evaluator::DefaultPolicyEvaluator;
         let Json(response) = evaluate_policy_with_services(
             State(state),
+            Query(PolicyNamespaceQuery::default()),
             Path(created.id.clone()),
             test_auth(),
             ValidatedJson(PolicyEvaluationRequest {
@@ -489,6 +538,7 @@ protocols:
         });
         let (_, Json(created)) = create_policy(
             State(state.clone()),
+            Query(PolicyNamespaceQuery::default()),
             test_auth(),
             ValidatedJson(policy_request("Scoped Policy", sample_policy_yaml())),
         )
@@ -498,6 +548,7 @@ protocols:
         let evaluator = crate::policy::evaluator::DefaultPolicyEvaluator;
         let Json(response) = evaluate_policy_with_services(
             State(state),
+            Query(PolicyNamespaceQuery::default()),
             Path(created.id),
             test_auth(),
             ValidatedJson(PolicyEvaluationRequest {
@@ -519,6 +570,18 @@ protocols:
             key_id: "test-key".to_string(),
             principal_id: principal_id.to_string(),
             tenant_id: Some("test-tenant".to_string()),
+        })
+    }
+
+    /// Namespace directory of the `test-tenant` tenant used by the helpers.
+    fn tenant_namespace(policy_dir: &std::path::Path) -> PathBuf {
+        policy_namespace_dir(policy_dir, Some("test-tenant"))
+    }
+
+    /// Admin query for the namespace of principals without a tenant.
+    fn root_namespace() -> Query<PolicyNamespaceQuery> {
+        Query(PolicyNamespaceQuery {
+            tenant: Some(String::new()),
         })
     }
 
@@ -566,15 +629,24 @@ protocols:
         let mut request = policy_request("Test Policy", sample_policy_yaml());
         request.description = Some("Test policy description".to_string());
 
-        let (_, Json(created)) =
-            create_policy(State(state.clone()), test_auth(), ValidatedJson(request))
-                .await
-                .expect("policy creation should succeed");
+        let (_, Json(created)) = create_policy(
+            State(state.clone()),
+            Query(PolicyNamespaceQuery::default()),
+            test_auth(),
+            ValidatedJson(request),
+        )
+        .await
+        .expect("policy creation should succeed");
 
-        let fetched = get_policy(State(state), Path(created.id.clone()), test_auth())
-            .await
-            .expect("policy fetch should succeed")
-            .0;
+        let fetched = get_policy(
+            State(state),
+            Query(PolicyNamespaceQuery::default()),
+            Path(created.id.clone()),
+            test_auth(),
+        )
+        .await
+        .expect("policy fetch should succeed")
+        .0;
 
         assert_eq!(fetched.id, created.id);
         assert_eq!(fetched.name, "Test Policy");
@@ -590,6 +662,7 @@ protocols:
 
         let error = create_policy(
             State(state),
+            Query(PolicyNamespaceQuery::default()),
             test_auth(),
             ValidatedJson(policy_request("Policy", sample_policy_yaml())),
         )
@@ -607,7 +680,9 @@ protocols:
         let (directory, state) = policy_state();
         let policy_id = policy_id_from_request_name("ReadOnlyPolicy")
             .expect("test policy name should be valid");
-        let policy_path = directory.path().join(format!("{policy_id}.yaml"));
+        let namespace = tenant_namespace(directory.path());
+        fs::create_dir_all(&namespace).expect("tenant namespace should be created");
+        let policy_path = namespace.join(format!("{policy_id}.yaml"));
         let original = "# Principal: existing-owner\n# Tenant: test-tenant\n";
         fs::write(&policy_path, original).expect("policy fixture should be written");
         fs::set_permissions(&policy_path, fs::Permissions::from_mode(0o400))
@@ -615,6 +690,7 @@ protocols:
 
         let error = create_policy(
             State(state),
+            Query(PolicyNamespaceQuery::default()),
             admin_auth(),
             ValidatedJson(policy_request("ReadOnlyPolicy", sample_policy_yaml())),
         )
@@ -636,6 +712,7 @@ protocols:
         let create_request = policy_request("Owned Policy", sample_policy_yaml());
         let (_, Json(created)) = create_policy(
             State(state.clone()),
+            Query(PolicyNamespaceQuery::default()),
             test_auth(),
             ValidatedJson(create_request),
         )
@@ -644,6 +721,7 @@ protocols:
 
         let other = get_policy(
             State(state.clone()),
+            Query(PolicyNamespaceQuery::default()),
             Path(created.id.clone()),
             auth_for("other-principal", Permission::User),
         )
@@ -654,14 +732,20 @@ protocols:
         let update_request = policy_request("Owned Policy", sample_policy_yaml());
         let _ = create_policy(
             State(state.clone()),
+            Query(PolicyNamespaceQuery::default()),
             admin_auth(),
             ValidatedJson(update_request),
         )
         .await
         .expect("admin update should succeed");
-        let _ = get_policy(State(state), Path(created.id), test_auth())
-            .await
-            .expect("original owner must retain access after admin update");
+        let _ = get_policy(
+            State(state),
+            Query(PolicyNamespaceQuery::default()),
+            Path(created.id),
+            test_auth(),
+        )
+        .await
+        .expect("original owner must retain access after admin update");
     }
 
     #[tokio::test]
@@ -669,12 +753,13 @@ protocols:
         let (directory, state) = policy_state();
         let (_, Json(created)) = create_policy(
             State(state.clone()),
+            Query(PolicyNamespaceQuery::default()),
             test_auth(),
             ValidatedJson(policy_request("Legacy Policy", sample_policy_yaml())),
         )
         .await
         .expect("policy creation should succeed");
-        let policy_path = directory.path().join(format!("{}.yaml", created.id));
+        let policy_path = tenant_namespace(directory.path()).join(format!("{}.yaml", created.id));
         let content = fs::read_to_string(&policy_path).expect("policy should be readable");
         let legacy_content = content
             .lines()
@@ -685,6 +770,7 @@ protocols:
 
         let (_, Json(_)) = create_policy(
             State(state.clone()),
+            Query(PolicyNamespaceQuery::default()),
             admin_auth(),
             ValidatedJson(policy_request("Legacy Policy", sample_policy_yaml())),
         )
@@ -693,14 +779,20 @@ protocols:
 
         let Json(_) = get_policy(
             State(state.clone()),
+            Query(PolicyNamespaceQuery::default()),
             Path(created.id.clone()),
             auth_for("admin-principal", Permission::User),
         )
         .await
         .expect("admin updater should become the legacy policy owner");
-        let old_owner = get_policy(State(state), Path(created.id), test_auth())
-            .await
-            .expect_err("the prior owner should not retain access after fallback ownership");
+        let old_owner = get_policy(
+            State(state),
+            Query(PolicyNamespaceQuery::default()),
+            Path(created.id),
+            test_auth(),
+        )
+        .await
+        .expect_err("the prior owner should not retain access after fallback ownership");
         assert!(matches!(old_owner, ApiError::NotFound(_)));
     }
 
@@ -709,9 +801,14 @@ protocols:
         let (_dir, state) = policy_state();
         let request = policy_request("Broken Policy", "not: [valid");
 
-        let err = create_policy(State(state), test_auth(), ValidatedJson(request))
-            .await
-            .expect_err("invalid policy should error");
+        let err = create_policy(
+            State(state),
+            Query(PolicyNamespaceQuery::default()),
+            test_auth(),
+            ValidatedJson(request),
+        )
+        .await
+        .expect_err("invalid policy should error");
 
         assert!(matches!(err, ApiError::BadRequest(_)));
     }
@@ -721,9 +818,14 @@ protocols:
         let (_dir, state) = policy_state();
         let request = policy_request(" \t ", sample_policy_yaml());
 
-        let err = create_policy(State(state), test_auth(), ValidatedJson(request))
-            .await
-            .expect_err("empty request name should fail");
+        let err = create_policy(
+            State(state),
+            Query(PolicyNamespaceQuery::default()),
+            test_auth(),
+            ValidatedJson(request),
+        )
+        .await
+        .expect_err("empty request name should fail");
 
         assert!(matches!(err, ApiError::BadRequest(_)));
     }
@@ -733,9 +835,14 @@ protocols:
         let (_dir, state) = policy_state();
         let request = policy_request("...", sample_policy_yaml());
 
-        let err = create_policy(State(state), test_auth(), ValidatedJson(request))
-            .await
-            .expect_err("policy name without usable filename characters should fail");
+        let err = create_policy(
+            State(state),
+            Query(PolicyNamespaceQuery::default()),
+            test_auth(),
+            ValidatedJson(request),
+        )
+        .await
+        .expect_err("policy name without usable filename characters should fail");
 
         assert!(matches!(err, ApiError::BadRequest(_)));
     }
@@ -745,9 +852,14 @@ protocols:
         let (dir, state) = policy_state();
         let request = policy_request("a".repeat(MAX_POLICY_ID_BYTES + 1), sample_policy_yaml());
 
-        let err = create_policy(State(state), test_auth(), ValidatedJson(request))
-            .await
-            .expect_err("overlong policy filename should fail validation");
+        let err = create_policy(
+            State(state),
+            Query(PolicyNamespaceQuery::default()),
+            test_auth(),
+            ValidatedJson(request),
+        )
+        .await
+        .expect_err("overlong policy filename should fail validation");
 
         assert!(matches!(err, ApiError::BadRequest(_)));
         assert!(
@@ -763,9 +875,14 @@ protocols:
     async fn test_get_policy_missing() {
         let (_dir, state) = policy_state();
 
-        let err = get_policy(State(state), Path("missing".to_string()), test_auth())
-            .await
-            .expect_err("missing policy should error");
+        let err = get_policy(
+            State(state),
+            Query(PolicyNamespaceQuery::default()),
+            Path("missing".to_string()),
+            test_auth(),
+        )
+        .await
+        .expect_err("missing policy should error");
 
         assert!(matches!(err, ApiError::NotFound(_)));
     }
@@ -776,6 +893,7 @@ protocols:
         let create_request = policy_request("Test Policy", sample_policy_yaml());
         let (_, Json(created)) = create_policy(
             State(state.clone()),
+            Query(PolicyNamespaceQuery::default()),
             test_auth(),
             ValidatedJson(create_request),
         )
@@ -784,6 +902,7 @@ protocols:
 
         let err = evaluate_policy(
             State(state),
+            Query(PolicyNamespaceQuery::default()),
             Path(created.id),
             test_auth(),
             ValidatedJson(PolicyEvaluationRequest {
@@ -805,6 +924,7 @@ protocols:
 
         let error = evaluate_policy(
             State(state),
+            root_namespace(),
             Path("broken".to_string()),
             admin_auth(),
             ValidatedJson(PolicyEvaluationRequest {
@@ -824,6 +944,7 @@ protocols:
         let create_request = policy_request("Test Policy", sample_policy_yaml());
         let (_, Json(created)) = create_policy(
             State(state.clone()),
+            Query(PolicyNamespaceQuery::default()),
             test_auth(),
             ValidatedJson(create_request),
         )
@@ -832,6 +953,7 @@ protocols:
 
         let err = evaluate_policy(
             State(state),
+            Query(PolicyNamespaceQuery::default()),
             Path(created.id),
             test_auth(),
             ValidatedJson(PolicyEvaluationRequest {
@@ -855,6 +977,7 @@ protocols:
         let create_request = policy_request("Test Policy", sample_policy_yaml());
         let (_, Json(created)) = create_policy(
             State(state.clone()),
+            Query(PolicyNamespaceQuery::default()),
             test_auth(),
             ValidatedJson(create_request),
         )
@@ -863,6 +986,7 @@ protocols:
 
         let err = evaluate_policy(
             State(state),
+            Query(PolicyNamespaceQuery::default()),
             Path(created.id),
             test_auth(),
             ValidatedJson(PolicyEvaluationRequest {
@@ -886,6 +1010,7 @@ protocols:
         let create_request = policy_request("Test Policy", sample_policy_yaml());
         let (_, Json(created)) = create_policy(
             State(state.clone()),
+            Query(PolicyNamespaceQuery::default()),
             test_auth(),
             ValidatedJson(create_request),
         )
@@ -894,6 +1019,7 @@ protocols:
 
         let err = evaluate_policy(
             State(state),
+            Query(PolicyNamespaceQuery::default()),
             Path(created.id),
             test_auth(),
             ValidatedJson(PolicyEvaluationRequest {
@@ -939,5 +1065,205 @@ protocols:
         let err =
             existing_policy_path(dir.path(), "missing").expect_err("missing policy should error");
         assert!(matches!(err, ApiError::NotFound(_)));
+    }
+
+    fn tenant_auth(principal_id: &str, tenant_id: &str) -> Extension<AuthExtension> {
+        Extension(AuthExtension {
+            permission: Permission::User,
+            key_id: format!("{principal_id}-key"),
+            principal_id: principal_id.to_string(),
+            tenant_id: Some(tenant_id.to_string()),
+        })
+    }
+
+    fn for_tenant(tenant: &str) -> Query<PolicyNamespaceQuery> {
+        Query(PolicyNamespaceQuery {
+            tenant: Some(tenant.to_string()),
+        })
+    }
+
+    fn tenant_policy_request(description: &str) -> PolicyRequest {
+        PolicyRequest {
+            description: Some(description.to_string()),
+            ..policy_request("pci", sample_policy_yaml())
+        }
+    }
+
+    #[tokio::test]
+    async fn policy_ids_are_namespaced_per_tenant() {
+        let (_dir, state) = policy_state();
+        let alice = || tenant_auth("alice", "tenant-a");
+        let bob = || tenant_auth("bob", "tenant-b");
+        let carol = || {
+            Extension(AuthExtension {
+                tenant_id: None,
+                ..tenant_auth("carol", "unused").0
+            })
+        };
+
+        for (auth, description) in [
+            (alice(), "policy of tenant A"),
+            (bob(), "policy of tenant B"),
+            (carol(), "policy without a tenant"),
+        ] {
+            let (status, Json(created)) = create_policy(
+                State(state.clone()),
+                Query(PolicyNamespaceQuery::default()),
+                auth,
+                ValidatedJson(tenant_policy_request(description)),
+            )
+            .await
+            .expect("every tenant can create its own policy named pci");
+            assert_eq!(status, StatusCode::CREATED);
+            assert_eq!(created.id, "pci");
+        }
+
+        for (auth, expected) in [
+            (alice(), "policy of tenant A"),
+            (bob(), "policy of tenant B"),
+            (carol(), "policy without a tenant"),
+        ] {
+            let Json(policy) = get_policy(
+                State(state.clone()),
+                Query(PolicyNamespaceQuery::default()),
+                Path("pci".to_string()),
+                auth.clone(),
+            )
+            .await
+            .expect("each tenant reads its own pci policy");
+            assert_eq!(policy.description.as_deref(), Some(expected));
+
+            let evaluator = crate::policy::evaluator::DefaultPolicyEvaluator;
+            let Json(evaluation) = evaluate_policy_with_services(
+                State(state.clone()),
+                Query(PolicyNamespaceQuery::default()),
+                Path("pci".to_string()),
+                auth,
+                ValidatedJson(PolicyEvaluationRequest {
+                    target: "example.test:443".to_string(),
+                    options: None,
+                }),
+                &SuccessfulPolicyScanner,
+                &evaluator,
+            )
+            .await
+            .expect("each tenant evaluates its own pci policy");
+            assert_eq!(evaluation.policy_id, "pci");
+        }
+
+        // Re-posting updates only the caller's own policy.
+        let (status, _) = create_policy(
+            State(state.clone()),
+            Query(PolicyNamespaceQuery::default()),
+            bob(),
+            ValidatedJson(tenant_policy_request("tenant B, updated")),
+        )
+        .await
+        .expect("tenant B updates its policy");
+        assert_eq!(status, StatusCode::OK);
+        let Json(policy) = get_policy(
+            State(state.clone()),
+            Query(PolicyNamespaceQuery::default()),
+            Path("pci".to_string()),
+            alice(),
+        )
+        .await
+        .expect("tenant A policy is untouched");
+        assert_eq!(policy.description.as_deref(), Some("policy of tenant A"));
+
+        // Naming another tenant is reserved to administrators; naming one's
+        // own tenant is allowed.
+        let error = get_policy(
+            State(state.clone()),
+            for_tenant("tenant-a"),
+            Path("pci".to_string()),
+            bob(),
+        )
+        .await
+        .expect_err("tenant B cannot read tenant A's namespace");
+        assert!(matches!(error, ApiError::Forbidden(_)));
+        let error = create_policy(
+            State(state.clone()),
+            for_tenant("tenant-a"),
+            bob(),
+            ValidatedJson(tenant_policy_request("hijack")),
+        )
+        .await
+        .expect_err("tenant B cannot write tenant A's namespace");
+        assert!(matches!(error, ApiError::Forbidden(_)));
+        let Json(own) = get_policy(
+            State(state.clone()),
+            for_tenant("tenant-b"),
+            Path("pci".to_string()),
+            bob(),
+        )
+        .await
+        .expect("naming one's own tenant is allowed");
+        assert_eq!(own.description.as_deref(), Some("tenant B, updated"));
+
+        // Administrators manage each tenant's namespace explicitly.
+        for (query, expected) in [
+            (for_tenant("tenant-a"), "policy of tenant A"),
+            (for_tenant("tenant-b"), "tenant B, updated"),
+            (root_namespace(), "policy without a tenant"),
+        ] {
+            let Json(policy) = get_policy(
+                State(state.clone()),
+                query,
+                Path("pci".to_string()),
+                admin_auth(),
+            )
+            .await
+            .expect("admins read any tenant's policy");
+            assert_eq!(policy.description.as_deref(), Some(expected));
+        }
+        let error = get_policy(
+            State(state),
+            for_tenant("tenant-c"),
+            Path("pci".to_string()),
+            admin_auth(),
+        )
+        .await
+        .expect_err("a tenant without policies has an empty namespace");
+        assert!(matches!(error, ApiError::NotFound(_)));
+    }
+
+    #[tokio::test]
+    async fn startup_moves_legacy_tenant_policies_into_their_namespace() {
+        let directory = tempfile::tempdir().expect("policy dir");
+        let legacy = format!(
+            "# Policy: pci\n# Description: legacy\n# Created: 2025-01-01T00:00:00+00:00\n# Enabled: true\n# Principal: test-principal\n# Tenant: test-tenant\n\n{}\n",
+            sample_policy_yaml()
+        );
+        fs::write(directory.path().join("pci.yaml"), legacy).expect("legacy policy");
+
+        let state = Arc::new(
+            AppState::new(ApiConfig {
+                policy_dir: Some(directory.path().to_path_buf()),
+                ..ApiConfig::default()
+            })
+            .expect("state builds"),
+        );
+
+        assert!(!directory.path().join("pci.yaml").exists());
+        let Json(policy) = get_policy(
+            State(state.clone()),
+            Query(PolicyNamespaceQuery::default()),
+            Path("pci".to_string()),
+            test_auth(),
+        )
+        .await
+        .expect("the owner keeps access to a migrated policy");
+        assert_eq!(policy.description.as_deref(), Some("legacy"));
+
+        let (status, _) = create_policy(
+            State(state),
+            Query(PolicyNamespaceQuery::default()),
+            tenant_auth("bob", "tenant-b"),
+            ValidatedJson(tenant_policy_request("tenant B")),
+        )
+        .await
+        .expect("another tenant can now use the same name");
+        assert_eq!(status, StatusCode::CREATED);
     }
 }

@@ -481,6 +481,24 @@ that several tenants scanned lists, and matches the hostname filter on, only the
 caller's own hostnames. Administrator credentials retain global visibility; process-wide counters are never exposed to
 non-admin callers.
 
+Policies (`policy_dir`) are tenant-scoped like Kubernetes namespaced
+resources: each tenant has its own namespace of policy IDs, so tenants A and B
+can both create a policy named `pci`. Tenant `T` stores its policies in
+`<policy_dir>/tenants/<hex SHA-256 of T>/<id>.yaml`; credentials without a
+tenant use `<policy_dir>/<id>.yaml`. `POST /api/v1/policies`,
+`GET /api/v1/policies/{id}` and `POST /api/v1/policies/{id}/evaluate` address
+the caller's own tenant; administrators pick another one with `?tenant=<id>`
+(`?tenant=` for the tenant-less namespace), while other credentials naming a
+foreign tenant get 403. Inside a namespace a policy stays private to the
+principal that created it (others get 404), as before. At startup, policies
+written before namespacing whose `# Tenant:` owner is a tenant move into that
+tenant's namespace and keep working for their owner. Files owned by a
+tenant-less principal stay in place, and files without a `# Principal:` owner
+(written before ownership was recorded) stay in the tenant-less namespace,
+reachable by administrators only, as before. A file that cannot be read or
+moved, or whose name is already taken in the target namespace, is left in
+place with an `api.policy.migration.skipped` warning.
+
 Build with `--features otel` to export tracing spans through the standard OTLP
 HTTP exporter. Export is opt-in even in that build: it starts only when
 `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` is set or

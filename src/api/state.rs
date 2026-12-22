@@ -639,6 +639,9 @@ impl AppState {
         // Policy storage directory comes from the API config; when unset the
         // policy endpoints report 503 Service Unavailable.
         let policy_dir = config.policy_dir.clone();
+        if let Some(policy_dir) = &policy_dir {
+            crate::api::routes::migrate_legacy_tenant_policies(policy_dir);
+        }
 
         Ok(Self {
             config,

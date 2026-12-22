@@ -269,6 +269,8 @@ API `/metrics` needs an Admin key (others get 403); 401s carry
 `/compliance` and `/policies/{id}/evaluate`; a refused target is a 400.
 A request that outlives `request_timeout_seconds` gets 503 `TIMEOUT` with
 `Retry-After: 30`, not 408 (RFC 9110 §15.5.9: 408 is a slow client).
+API policy IDs are per tenant (two tenants can both own `pci`); admins add
+`?tenant=<id>` (`?tenant=` = tenant-less) to reach another tenant's policies.
 
 ## Reading results correctly (gotchas)
 

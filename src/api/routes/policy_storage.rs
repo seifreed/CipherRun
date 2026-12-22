@@ -37,6 +37,93 @@ pub(super) fn policy_dir_from_state(state: &AppState) -> Result<&PathBuf, ApiErr
     })
 }
 
+/// Subdirectory of `policy_dir` holding one policy namespace per tenant.
+const TENANT_NAMESPACES_DIR: &str = "tenants";
+
+/// Directory of a policy namespace. Policy IDs are unique per tenant, like
+/// Kubernetes namespaced resources: tenant `T` keeps its policies in
+/// `<policy_dir>/tenants/<hex SHA-256 of T>/`, so any tenant ID maps to a
+/// fixed-length, path-safe and collision-free directory name. Principals
+/// without a tenant use `<policy_dir>/` itself, which is also where policies
+/// written before namespacing live.
+pub(super) fn policy_namespace_dir(policy_dir: &Path, tenant_id: Option<&str>) -> PathBuf {
+    match tenant_id {
+        Some(tenant_id) => policy_dir
+            .join(TENANT_NAMESPACES_DIR)
+            .join(hex::encode(openssl::sha::sha256(tenant_id.as_bytes()))),
+        None => policy_dir.to_path_buf(),
+    }
+}
+
+/// Move policies written before tenant namespacing into their owner's
+/// namespace, so they keep working for that owner.
+///
+/// Before namespacing every policy lived in `<policy_dir>/<id>.yaml`. A file
+/// whose `# Tenant:` owner is a tenant moves to that tenant's namespace; files
+/// owned by a principal without a tenant stay where they are, which is that
+/// namespace already; and files without a `# Principal:` owner (written before
+/// ownership was recorded) also stay, readable and writable by administrators
+/// only, as before. A file that cannot be read or moved, or whose name is
+/// already taken in the target namespace, is left in place and logged; it is
+/// then reachable by administrators only, never by another tenant.
+pub(crate) fn migrate_legacy_tenant_policies(policy_dir: &Path) -> usize {
+    let entries = match fs::read_dir(policy_dir)
+        .and_then(Iterator::collect::<std::io::Result<Vec<_>>>)
+    {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return 0,
+        Err(error) => {
+            #[rustfmt::skip]
+            tracing::warn!(event_name = "api.policy.migration.failed", operation = "list_policy_directory", error_kind = ?error.kind(), outcome = "skipped", "Legacy policy migration could not list the policy directory");
+            return 0;
+        }
+    };
+    let mut migrated = 0;
+    for entry in entries {
+        let path = entry.path();
+        if path.extension().is_none_or(|extension| extension != "yaml") || !path.is_file() {
+            continue;
+        }
+        let tenant_id = match read_policy_owner(&path) {
+            Ok(owner) => owner.and_then(|owner| owner.tenant_id),
+            Err(error) => {
+                #[rustfmt::skip]
+                tracing::warn!(event_name = "api.policy.migration.skipped", reason = "unreadable", error_code = error.error_code(), outcome = "left_in_place", "Legacy policy left in the tenant-less namespace");
+                continue;
+            }
+        };
+        let Some(tenant_id) = tenant_id else {
+            continue;
+        };
+        match move_policy_into_namespace(policy_dir, &entry.file_name(), &tenant_id) {
+            Ok(()) => migrated += 1,
+            Err(error) => {
+                #[rustfmt::skip]
+                tracing::warn!(event_name = "api.policy.migration.skipped", reason = "move_failed", error_kind = ?error.kind(), outcome = "left_in_place", "Legacy policy left in the tenant-less namespace");
+            }
+        }
+    }
+    if migrated > 0 {
+        #[rustfmt::skip]
+        tracing::info!(event_name = "api.policy.migration.completed", migrated, outcome = "success", "Legacy policies moved into their tenant namespaces");
+    }
+    migrated
+}
+
+fn move_policy_into_namespace(
+    policy_dir: &Path,
+    file_name: &std::ffi::OsStr,
+    tenant_id: &str,
+) -> std::io::Result<()> {
+    let namespace = policy_namespace_dir(policy_dir, Some(tenant_id));
+    fs::create_dir_all(&namespace)?;
+    let destination = namespace.join(file_name);
+    if destination.exists() {
+        return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists));
+    }
+    fs::rename(policy_dir.join(file_name), destination)
+}
+
 pub(super) fn sanitized_policy_path(policy_dir: &Path, id: &str) -> Result<PathBuf, ApiError> {
     let filename = format!("{}.yaml", id);
     sanitize_path(&filename, policy_dir)
@@ -802,5 +889,142 @@ mod tests {
             .expect_err("oversized stored policy should fail before reading");
 
         assert!(err.to_string().contains("Policy file is too large"));
+    }
+
+    fn owned_policy(principal: Option<&str>, tenant: Option<&str>) -> String {
+        let owner = principal
+            .map(|principal| {
+                format!(
+                    "# Principal: {principal}\n# Tenant: {}\n",
+                    tenant.unwrap_or("none")
+                )
+            })
+            .unwrap_or_default();
+        format!("# Policy: p\n{owner}\nrules: []\n")
+    }
+
+    #[test]
+    fn policy_namespaces_are_per_tenant_and_path_safe() {
+        let base = Path::new("/policies");
+        assert_eq!(policy_namespace_dir(base, None), base);
+        let tenant = policy_namespace_dir(base, Some("../../etc"));
+        assert_eq!(tenant.parent(), Some(base.join("tenants").as_path()));
+        let name = tenant.file_name().unwrap().to_str().unwrap();
+        assert_eq!(name.len(), 64);
+        assert!(name.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_ne!(tenant, policy_namespace_dir(base, Some("../../etc2")));
+    }
+
+    #[test]
+    fn migration_moves_only_tenant_owned_legacy_policies() {
+        let directory = tempfile::tempdir().expect("policy dir");
+        let root = directory.path();
+        let write = |name: &str, content: String| fs::write(root.join(name), content).unwrap();
+        write("moved.yaml", owned_policy(Some("alice"), Some("tenant-a")));
+        write("tenantless.yaml", owned_policy(Some("carol"), None));
+        write("unowned.yaml", owned_policy(None, None));
+        write("notes.txt", owned_policy(Some("alice"), Some("tenant-a")));
+        fs::create_dir(root.join("folder.yaml")).unwrap();
+        write(
+            "huge.yaml",
+            "#".repeat(MAX_STORED_POLICY_BYTES as usize + 1),
+        );
+        write("taken.yaml", owned_policy(Some("alice"), Some("tenant-a")));
+        let tenant_a = policy_namespace_dir(root, Some("tenant-a"));
+        fs::create_dir_all(&tenant_a).unwrap();
+        fs::write(tenant_a.join("taken.yaml"), "existing").unwrap();
+        write("blocked.yaml", owned_policy(Some("bob"), Some("tenant-b")));
+        let tenant_b = policy_namespace_dir(root, Some("tenant-b"));
+        fs::write(&tenant_b, "not a directory").unwrap();
+
+        let output = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let writer = output.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .without_time()
+            .with_writer(move || CaptureWriter(writer.clone()))
+            .finish();
+        let migrated = crate::test_tracing::with_subscriber(subscriber, || {
+            migrate_legacy_tenant_policies(root)
+        });
+
+        assert_eq!(migrated, 1);
+        assert!(tenant_a.join("moved.yaml").is_file());
+        assert!(!root.join("moved.yaml").exists());
+        for kept in [
+            "tenantless.yaml",
+            "unowned.yaml",
+            "notes.txt",
+            "huge.yaml",
+            "taken.yaml",
+            "blocked.yaml",
+        ] {
+            assert!(root.join(kept).exists(), "{kept} stays in place");
+        }
+        assert_eq!(
+            fs::read_to_string(tenant_a.join("taken.yaml")).unwrap(),
+            "existing"
+        );
+
+        let logs = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        let events: Vec<serde_json::Value> = logs
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let reasons: Vec<&str> = events
+            .iter()
+            .filter(|event| event["fields"]["event_name"] == "api.policy.migration.skipped")
+            .map(|event| event["fields"]["reason"].as_str().unwrap())
+            .collect();
+        assert_eq!(reasons.iter().filter(|r| **r == "unreadable").count(), 1);
+        assert_eq!(reasons.iter().filter(|r| **r == "move_failed").count(), 2);
+        assert!(events.iter().any(|event| {
+            event["fields"]["event_name"] == "api.policy.migration.completed"
+                && event["fields"]["migrated"] == 1
+                && event["level"] == "INFO"
+        }));
+        assert!(!logs.contains("tenant-a") && !logs.contains("alice"));
+    }
+
+    #[test]
+    fn migration_handles_missing_and_unlistable_policy_directories() {
+        let directory = tempfile::tempdir().expect("policy dir");
+        assert_eq!(
+            migrate_legacy_tenant_policies(&directory.path().join("missing")),
+            0
+        );
+
+        let file = directory.path().join("file");
+        fs::write(&file, "not a directory").unwrap();
+        let output = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let writer = output.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .without_time()
+            .with_writer(move || CaptureWriter(writer.clone()))
+            .finish();
+        let migrated = crate::test_tracing::with_subscriber(subscriber, || {
+            migrate_legacy_tenant_policies(&file)
+        });
+        assert_eq!(migrated, 0);
+        let logs = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        assert!(logs.contains("api.policy.migration.failed"), "{logs}");
+        assert!(logs.contains("\"level\":\"WARN\""), "{logs}");
+
+        let empty = tempfile::tempdir().expect("empty policy dir");
+        assert_eq!(migrate_legacy_tenant_policies(empty.path()), 0);
+    }
+
+    struct CaptureWriter(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for CaptureWriter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
     }
 }
