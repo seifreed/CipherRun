@@ -46,6 +46,10 @@ Protocol rules can list `allowed`, `denied` and `required_protocols`: a denied
 protocol fails when any backend of a multi-IP target accepts it, and each
 required protocol must be supported (an inconclusive probe does not count).
 NIST SP 800-52r2 requires both TLS 1.2 and TLS 1.3, and FIPS PQC requires TLS 1.3.
+Certificate key-size and signature-algorithm rules (and the matching `--policy`
+certificate rules) judge the leaf and every intermediate on the issuance path,
+so a SHA-1 or short-key intermediate fails them; the self-signed root is not
+judged, since its signature is never verified.
 
 ---
 

@@ -365,7 +365,9 @@ option took effect.
 - **`--no-check-certificate`** ignores trust only in the grade; the certificate
   facts are still reported.
 - **Compliance** fails closed: a missing certificate fails key-size and
-  signature rules, a protocol denied on any backend of a multi-IP host fails,
+  signature rules (which, like `--policy` certificate rules, judge the leaf
+  and every intermediate, not the self-signed root), a protocol denied on any
+  backend of a multi-IP host fails,
   and NIST SP 800-52r2 compliance (and FIPS PQC) fails a TLS 1.2-only server.
 - **Verify discrepancies with openssl before calling them bugs**, for example
   `openssl s_client -connect h:443 -servername h -tls1_2 -cipher 'NULL:@SECLEVEL=0'`.

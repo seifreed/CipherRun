@@ -52,6 +52,18 @@ impl CertificateValidator {
             .collect()
     }
 
+    /// The leaf followed by every certificate above it that a client verifies
+    /// on the issuance path built from `presented`: the certificates whose
+    /// key and signature algorithm a policy or compliance rule must judge,
+    /// as the validator does for the grade. Self-issued roots and a final
+    /// copy of a platform-stored root are left out (`--add-ca` roots are not
+    /// known here, so a copy of one is judged like an intermediate).
+    pub fn verified_path_certificates(presented: &CertificateChain) -> Vec<CertificateInfo> {
+        let (path, _) = presented.issuance_path();
+        let above_leaf = Self::new(String::new()).path_certificates_above_leaf(&path);
+        path.leaf().into_iter().chain(above_leaf).cloned().collect()
+    }
+
     fn check_signature_algorithm_labeled(
         &self,
         cert: &CertificateInfo,
@@ -165,6 +177,46 @@ mod tests {
         );
         assert!(weak[0].description.contains("Intermediate"));
         assert!(matches!(weak[0].severity, IssueSeverity::High));
+    }
+
+    #[test]
+    fn verified_path_certificates_follow_issuance_order_and_skip_the_root() {
+        use crate::certificates::parser::CertificateChain;
+
+        let cert = |subject: &str, issuer: &str| {
+            let mut cert = base_cert(
+                "2024-01-01 00:00:00 +0000".to_string(),
+                "2025-01-01 00:00:00 +0000".to_string(),
+            );
+            cert.subject = subject.to_string();
+            cert.issuer = issuer.to_string();
+            cert
+        };
+        // Sent out of order, with an unrelated certificate and the root.
+        let chain = CertificateChain {
+            certificates: vec![
+                cert("CN=leaf", "CN=Intermediate"),
+                cert("CN=Root", "CN=Root"),
+                cert("CN=Unrelated", "CN=Other"),
+                cert("CN=Intermediate", "CN=Root"),
+            ],
+            chain_length: 4,
+            chain_size_bytes: 0,
+        };
+
+        let subjects: Vec<String> = CertificateValidator::verified_path_certificates(&chain)
+            .into_iter()
+            .map(|cert| cert.subject)
+            .collect();
+        assert_eq!(subjects, ["CN=leaf", "CN=Intermediate"]);
+        assert!(
+            CertificateValidator::verified_path_certificates(&CertificateChain {
+                certificates: Vec::new(),
+                chain_length: 0,
+                chain_size_bytes: 0,
+            })
+            .is_empty()
+        );
     }
 
     #[test]

@@ -226,15 +226,6 @@ impl ComplianceChecker {
         Ok(violations)
     }
 
-    fn leaf_certificate(
-        results: &ScanAssessment,
-    ) -> Option<&crate::certificates::parser::CertificateInfo> {
-        results
-            .certificate_chain
-            .as_ref()
-            .and_then(|analysis| analysis.chain.leaf())
-    }
-
     fn missing_certificate_violation() -> Violation {
         Violation {
             violation_type: "Missing Certificate".to_string(),
@@ -242,6 +233,28 @@ impl ComplianceChecker {
             evidence: "Certificate analysis was not performed".to_string(),
             severity: Severity::High,
         }
+    }
+
+    /// The leaf and the intermediates a client verifies on the issuance
+    /// path, each with the label its evidence carries. A weak intermediate key
+    /// or a SHA-1 intermediate signature weakens the path exactly like the
+    /// leaf's (CA/B Forum BRs 6.1.5 and 7.1.3.2 apply to every CA
+    /// certificate), so frameworks judge them all; self-issued roots are left
+    /// out since trust in them comes from the store.
+    fn verified_certificates(
+        results: &ScanAssessment,
+    ) -> Option<Vec<(String, crate::certificates::parser::CertificateInfo)>> {
+        let analysis = results.certificate_chain.as_ref()?;
+        analysis.chain.leaf()?;
+        let path = crate::certificates::validator::CertificateValidator::verified_path_certificates(
+            &analysis.chain,
+        );
+        Some(
+            path.into_iter()
+                .enumerate()
+                .map(|(index, cert)| (certificate_label(index, &cert), cert))
+                .collect(),
+        )
     }
 
     /// Check certificate key size compliance
@@ -254,17 +267,29 @@ impl ComplianceChecker {
 
         // Without the leaf certificate (or its key size) the minimum cannot be
         // verified: fail closed like check_cert_validation instead of passing.
-        let Some(leaf_cert) = Self::leaf_certificate(results) else {
+        let Some(certificates) = Self::verified_certificates(results) else {
             violations.push(Self::missing_certificate_violation());
             return Ok(violations);
         };
-        let key_algo = leaf_cert.public_key_algorithm.to_lowercase();
+        for (label, cert) in &certificates {
+            Self::check_certificate_key_size(rule, label, cert, &mut violations);
+        }
+        Ok(violations)
+    }
+
+    fn check_certificate_key_size(
+        rule: &Rule,
+        label: &str,
+        cert: &crate::certificates::parser::CertificateInfo,
+        violations: &mut Vec<Violation>,
+    ) {
+        let key_algo = cert.public_key_algorithm.to_lowercase();
         let is_rsa = key_algo.contains("rsa");
         let is_ecc = key_algo.starts_with("ec")
             || key_algo.contains("ecdsa")
             || key_algo.contains("ecpublickey");
 
-        if let Some(key_size) = leaf_cert.public_key_size {
+        if let Some(key_size) = cert.public_key_size {
             // Check RSA key size
             if is_rsa
                 && let Some(min_rsa_bits) = rule.min_rsa_bits
@@ -273,10 +298,9 @@ impl ComplianceChecker {
                 violations.push(Violation {
                     violation_type: "Insufficient Key Size".to_string(),
                     description: format!(
-                        "RSA key size {} bits is below minimum required {} bits",
-                        key_size, min_rsa_bits
+                        "{label} RSA key size {key_size} bits is below minimum required {min_rsa_bits} bits"
                     ),
-                    evidence: format!("Certificate uses {}-bit RSA key", key_size),
+                    evidence: format!("{label} uses {key_size}-bit RSA key"),
                     severity: Severity::High,
                 });
             }
@@ -289,23 +313,20 @@ impl ComplianceChecker {
                 violations.push(Violation {
                     violation_type: "Insufficient Key Size".to_string(),
                     description: format!(
-                        "ECC key size {} bits is below minimum required {} bits",
-                        key_size, min_ecc_bits
+                        "{label} ECC key size {key_size} bits is below minimum required {min_ecc_bits} bits"
                     ),
-                    evidence: format!("Certificate uses {}-bit ECC key", key_size),
+                    evidence: format!("{label} uses {key_size}-bit ECC key"),
                     severity: Severity::High,
                 });
             }
         } else if is_rsa || is_ecc {
             violations.push(Violation {
                 violation_type: "Unknown Key Size".to_string(),
-                description: "Certificate key size could not be determined".to_string(),
-                evidence: format!("{} key with unknown size", leaf_cert.public_key_algorithm),
+                description: format!("{label} key size could not be determined"),
+                evidence: format!("{} key with unknown size", cert.public_key_algorithm),
                 severity: Severity::High,
             });
         }
-
-        Ok(violations)
     }
 
     /// Check signature algorithm compliance
@@ -316,52 +337,50 @@ impl ComplianceChecker {
             return Ok(violations);
         }
 
-        let Some(leaf_cert) = Self::leaf_certificate(results) else {
+        let Some(certificates) = Self::verified_certificates(results) else {
             violations.push(Self::missing_certificate_violation());
             return Ok(violations);
         };
+        for (label, cert) in &certificates {
+            if let Some(violation) = Self::certificate_signature_violation(rule, label, cert) {
+                violations.push(violation);
+            }
+        }
+        Ok(violations)
+    }
 
+    /// A denied signature algorithm is High; one merely outside the allowed
+    /// list is Medium. A denied algorithm is not reported twice.
+    fn certificate_signature_violation(
+        rule: &Rule,
+        label: &str,
+        cert: &crate::certificates::parser::CertificateInfo,
+    ) -> Option<Violation> {
+        let algorithm = &cert.signature_algorithm;
         if rule
             .denied
             .iter()
-            .any(|denied| signature_algorithm_matches(denied, &leaf_cert.signature_algorithm))
+            .any(|denied| signature_algorithm_matches(denied, algorithm))
         {
-            violations.push(Violation {
+            return Some(Violation {
                 violation_type: "Prohibited Signature Algorithm".to_string(),
-                description: format!(
-                    "Certificate uses prohibited signature algorithm: {}",
-                    leaf_cert.signature_algorithm
-                ),
-                evidence: format!("Signature algorithm: {}", leaf_cert.signature_algorithm),
+                description: format!("{label} uses prohibited signature algorithm: {algorithm}"),
+                evidence: format!("{label} signature algorithm: {algorithm}"),
                 severity: Severity::High,
             });
         }
 
-        // If already denied, skip the allowed-list check to avoid double-counting
-        if !violations.is_empty() {
-            return Ok(violations);
-        }
-
-        // Check if signature algorithm is in allowed list
-        if !rule.allowed.is_empty() {
-            let is_allowed = rule.allowed.iter().any(|allowed| {
-                signature_algorithm_matches(allowed, &leaf_cert.signature_algorithm)
-            });
-
-            if !is_allowed {
-                violations.push(Violation {
-                    violation_type: "Non-Compliant Signature Algorithm".to_string(),
-                    description: format!(
-                        "Certificate signature algorithm not in allowed list: {}",
-                        leaf_cert.signature_algorithm
-                    ),
-                    evidence: format!("Signature algorithm: {}", leaf_cert.signature_algorithm),
-                    severity: Severity::Medium,
-                });
-            }
-        }
-
-        Ok(violations)
+        let is_allowed = rule.allowed.is_empty()
+            || rule
+                .allowed
+                .iter()
+                .any(|allowed| signature_algorithm_matches(allowed, algorithm));
+        (!is_allowed).then(|| Violation {
+            violation_type: "Non-Compliant Signature Algorithm".to_string(),
+            description: format!("{label} signature algorithm not in allowed list: {algorithm}"),
+            evidence: format!("{label} signature algorithm: {algorithm}"),
+            severity: Severity::Medium,
+        })
     }
 
     /// Check forward secrecy compliance
@@ -566,6 +585,15 @@ impl ComplianceChecker {
         }
 
         Ok(violations)
+    }
+}
+
+/// "Certificate" for the leaf, "Intermediate CA certificate '<subject>'" above it.
+fn certificate_label(index: usize, cert: &crate::certificates::parser::CertificateInfo) -> String {
+    if index == 0 {
+        "Certificate".to_string()
+    } else {
+        format!("Intermediate CA certificate '{}'", cert.subject)
     }
 }
 

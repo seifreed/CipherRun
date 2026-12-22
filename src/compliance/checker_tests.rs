@@ -807,6 +807,19 @@ fn test_certificate_rules_fail_closed_without_certificate() {
         assert_eq!(violations[0].severity, Severity::High);
     }
 
+    // A certificate phase that kept an empty chain fails closed too.
+    let mut empty_chain =
+        create_certificate_assessment("2027-01-01 00:00:00 +0000".to_string(), true);
+    empty_chain
+        .certificate_chain
+        .as_mut()
+        .unwrap()
+        .chain
+        .certificates
+        .clear();
+    let violations = ComplianceChecker::check_key_size(&key_rule, &empty_chain).expect("key size");
+    assert_eq!(violations[0].violation_type, "Missing Certificate");
+
     // A rule with nothing to verify stays silent.
     let empty_key_rule = base_rule("CertificateKeySize");
     let empty_sig_rule = base_rule("SignatureAlgorithm");
@@ -917,4 +930,86 @@ fn test_shipped_tls13_requirements_fail_tls12_only_server() {
             "{requirement_id}"
         );
     }
+}
+
+/// Appends a SHA-1 signed, 1024-bit intermediate issued by a self-signed
+/// root with the same weaknesses to the single-leaf assessment.
+fn add_weak_intermediate_and_root(results: &mut ScanAssessment) {
+    let chain = &mut results.certificate_chain.as_mut().unwrap().chain;
+    let mut intermediate = chain.certificates[0].clone();
+    intermediate.subject = "CN=Test CA".to_string();
+    intermediate.issuer = "CN=Test Root".to_string();
+    intermediate.is_ca = true;
+    intermediate.signature_algorithm = "sha1WithRSAEncryption".to_string();
+    intermediate.public_key_algorithm = "rsaEncryption".to_string();
+    intermediate.public_key_size = Some(1024);
+    let mut root = intermediate.clone();
+    root.subject = "CN=Test Root".to_string();
+    chain.certificates.push(intermediate);
+    chain.certificates.push(root);
+    chain.chain_length = 3;
+}
+
+/// The SHA-1 / short-key rules judge every certificate a client verifies,
+/// not only the leaf: a SHA-1 intermediate (sha1-intermediate.badssl.com)
+/// passed PCI-4.2.5 and NIST-4.3 while the grade was T. The self-signed root
+/// is not judged: its signature is never verified.
+#[test]
+fn test_certificate_rules_judge_intermediates_but_not_the_root() {
+    let mut results = create_certificate_assessment("2027-01-01 00:00:00 +0000".to_string(), true);
+    add_weak_intermediate_and_root(&mut results);
+
+    let signature_rule = Rule {
+        allowed: vec!["sha256".to_string()],
+        denied: vec!["sha1".to_string()],
+        ..base_rule("SignatureAlgorithm")
+    };
+    let violations = ComplianceChecker::check_signature(&signature_rule, &results)
+        .expect("test assertion should succeed");
+    assert_eq!(violations.len(), 1, "{violations:?}");
+    assert_eq!(
+        violations[0].violation_type,
+        "Prohibited Signature Algorithm"
+    );
+    assert_eq!(violations[0].severity, Severity::High);
+    assert!(
+        violations[0]
+            .description
+            .starts_with("Intermediate CA certificate 'CN=Test CA' uses"),
+        "{violations:?}"
+    );
+
+    let key_rule = Rule {
+        min_rsa_bits: Some(2048),
+        ..base_rule("CertificateKeySize")
+    };
+    let violations = ComplianceChecker::check_key_size(&key_rule, &results)
+        .expect("test assertion should succeed");
+    assert_eq!(violations.len(), 1, "{violations:?}");
+    assert!(
+        violations[0]
+            .evidence
+            .contains("'CN=Test CA' uses 1024-bit RSA key"),
+        "{violations:?}"
+    );
+}
+
+#[test]
+fn test_check_signature_flags_algorithm_outside_allowed_list_on_intermediate() {
+    let mut results = create_certificate_assessment("2027-01-01 00:00:00 +0000".to_string(), true);
+    add_weak_intermediate_and_root(&mut results);
+    leaf_certificate_mut(&mut results).signature_algorithm = "sha256WithRSAEncryption".to_string();
+    let rule = Rule {
+        allowed: vec!["sha256".to_string()],
+        ..base_rule("SignatureAlgorithm")
+    };
+
+    let violations =
+        ComplianceChecker::check_signature(&rule, &results).expect("test assertion should succeed");
+    assert_eq!(violations.len(), 1, "{violations:?}");
+    assert_eq!(
+        violations[0].violation_type,
+        "Non-Compliant Signature Algorithm"
+    );
+    assert!(violations[0].description.contains("'CN=Test CA'"));
 }

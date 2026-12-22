@@ -1,9 +1,10 @@
 // Certificate policy rules
 
 use crate::Result;
+use crate::certificates::parser::CertificateInfo;
 use crate::certificates::revocation::RevocationStatus;
 use crate::certificates::signature_algorithm::signature_algorithm_matches;
-use crate::certificates::validator::parse_cert_date;
+use crate::certificates::validator::{CertificateValidator, parse_cert_date};
 use crate::policy::violation::PolicyViolation;
 use crate::policy::{CertificatePolicy, PolicyAction};
 use crate::scanner::CertificateAnalysisResult;
@@ -36,6 +37,72 @@ impl<'a> CertificateRule<'a> {
         .with_remediation("Ensure the server presents a valid certificate")
     }
 
+    fn check_key_size(
+        &self,
+        label: &str,
+        cert: &CertificateInfo,
+        violations: &mut Vec<PolicyViolation>,
+    ) {
+        if let Some(min_key_size) = self.policy.min_key_size
+            && let Some(key_size) = cert.public_key_size
+            && key_size_below_minimum(key_size, &cert.public_key_algorithm, min_key_size)
+        {
+            violations.push(
+                PolicyViolation::new(
+                    "certificates.min_key_size",
+                    "Minimum Key Size Check",
+                    self.policy.action,
+                    format!("{label} key size {key_size} is below minimum {min_key_size}"),
+                )
+                .with_evidence(format!(
+                    "{label} has {key_size}-bit {} key",
+                    cert.public_key_algorithm
+                ))
+                .with_remediation(format!(
+                    "Replace certificate with at least {min_key_size}-bit key"
+                )),
+            );
+        }
+    }
+
+    fn check_signature_algorithm(
+        &self,
+        label: &str,
+        cert: &CertificateInfo,
+        violations: &mut Vec<PolicyViolation>,
+    ) {
+        let Some(prohibited_sigs) = &self.policy.prohibited_signature_algorithms else {
+            return;
+        };
+        for prohibited in prohibited_sigs {
+            let prohibited = prohibited.trim();
+            if prohibited.is_empty() {
+                continue;
+            }
+
+            if signature_algorithm_matches(prohibited, &cert.signature_algorithm) {
+                violations.push(
+                    PolicyViolation::new(
+                        "certificates.prohibited_signature_algorithms",
+                        "Prohibited Signature Algorithm",
+                        self.policy.action,
+                        format!(
+                            "{label} uses prohibited signature algorithm: {}",
+                            cert.signature_algorithm
+                        ),
+                    )
+                    .with_evidence(format!(
+                        "{label} signature algorithm: {}",
+                        cert.signature_algorithm
+                    ))
+                    .with_remediation(format!(
+                        "Replace certificate with signature algorithm other than {prohibited}"
+                    )),
+                );
+            }
+        }
+    }
+
     pub fn evaluate(&self, target: &str) -> Result<Vec<PolicyViolation>> {
         let mut violations = Vec::new();
 
@@ -52,30 +119,17 @@ impl<'a> CertificateRule<'a> {
             return Ok(violations);
         };
 
-        // Check minimum key size
-        if let Some(min_key_size) = self.policy.min_key_size
-            && let Some(key_size) = leaf_cert.public_key_size
-            && key_size_below_minimum(key_size, &leaf_cert.public_key_algorithm, min_key_size)
-        {
-            violations.push(
-                PolicyViolation::new(
-                    "certificates.min_key_size",
-                    "Minimum Key Size Check",
-                    self.policy.action,
-                    format!(
-                        "Certificate key size {} is below minimum {}",
-                        key_size, min_key_size
-                    ),
-                )
-                .with_evidence(format!(
-                    "Certificate has {}-bit {} key",
-                    key_size, leaf_cert.public_key_algorithm
-                ))
-                .with_remediation(format!(
-                    "Replace certificate with at least {}-bit key",
-                    min_key_size
-                )),
-            );
+        // The leaf and every intermediate a client verifies: a short CA key
+        // or a SHA-1 intermediate signature weakens the path like the leaf's.
+        let path = CertificateValidator::verified_path_certificates(&cert_result.chain);
+        for (index, cert) in path.iter().enumerate() {
+            let label = if index == 0 {
+                "Certificate".to_string()
+            } else {
+                format!("Intermediate CA certificate '{}'", cert.subject)
+            };
+            self.check_key_size(&label, cert, &mut violations);
+            self.check_signature_algorithm(&label, cert, &mut violations);
         }
 
         // Check days until expiry
@@ -132,38 +186,6 @@ impl<'a> CertificateRule<'a> {
                         "Replace or re-scan the certificate so expiry can be verified",
                     ),
                 ),
-            }
-        }
-
-        // Check prohibited signature algorithms
-        if let Some(ref prohibited_sigs) = self.policy.prohibited_signature_algorithms {
-            for prohibited in prohibited_sigs {
-                let prohibited = prohibited.trim();
-                if prohibited.is_empty() {
-                    continue;
-                }
-
-                if signature_algorithm_matches(prohibited, &leaf_cert.signature_algorithm) {
-                    violations.push(
-                        PolicyViolation::new(
-                            "certificates.prohibited_signature_algorithms",
-                            "Prohibited Signature Algorithm",
-                            self.policy.action,
-                            format!(
-                                "Certificate uses prohibited signature algorithm: {}",
-                                leaf_cert.signature_algorithm
-                            ),
-                        )
-                        .with_evidence(format!(
-                            "Signature algorithm: {}",
-                            leaf_cert.signature_algorithm
-                        ))
-                        .with_remediation(format!(
-                            "Replace certificate with signature algorithm other than {}",
-                            prohibited
-                        )),
-                    );
-                }
             }
         }
 
@@ -373,6 +395,47 @@ mod tests {
         let mut cert_result = create_test_cert_result();
         cert_result.chain.certificates[0].signature_algorithm = signature_algorithm.to_string();
         violations(&policy, Some(&cert_result))
+    }
+
+    /// Key-size and signature rules judge every intermediate a client
+    /// verifies (a SHA-1 or 1024-bit intermediate weakens the whole path),
+    /// but not the self-signed root, whose signature is never verified.
+    #[test]
+    fn key_size_and_signature_rules_judge_intermediates_but_not_the_root() {
+        let policy = CertificatePolicy {
+            min_key_size: Some(2048),
+            prohibited_signature_algorithms: Some(vec!["sha1".to_string()]),
+            ..base_policy()
+        };
+        let mut cert_result = create_test_cert_result();
+        let mut intermediate = cert_result.chain.certificates[0].clone();
+        intermediate.subject = "CN=Test CA".to_string();
+        intermediate.issuer = "CN=Test Root".to_string();
+        intermediate.signature_algorithm = "sha1WithRSAEncryption".to_string();
+        intermediate.public_key_size = Some(1024);
+        let mut root = intermediate.clone();
+        root.subject = "CN=Test Root".to_string();
+        cert_result.chain.certificates.extend([intermediate, root]);
+
+        let found: Vec<(String, String)> = violations(&policy, Some(&cert_result))
+            .into_iter()
+            .map(|violation| (violation.rule_path, violation.description))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (
+                    "certificates.min_key_size".to_string(),
+                    "Intermediate CA certificate 'CN=Test CA' key size 1024 is below minimum 2048"
+                        .to_string()
+                ),
+                (
+                    "certificates.prohibited_signature_algorithms".to_string(),
+                    "Intermediate CA certificate 'CN=Test CA' uses prohibited signature algorithm: sha1WithRSAEncryption"
+                        .to_string()
+                ),
+            ]
+        );
     }
 
     #[test]
