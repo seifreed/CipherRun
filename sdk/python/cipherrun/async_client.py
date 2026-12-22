@@ -4,6 +4,7 @@ This module provides an async client for the CipherRun API using aiohttp.
 """
 
 import asyncio
+import uuid
 from typing import Any, Dict, Optional
 from urllib.parse import quote
 
@@ -78,6 +79,11 @@ async def _safe_error_data(response: "aiohttp.ClientResponse") -> Dict[str, Any]
         return {}
 
 
+def _tenant_params(tenant: Optional[str]) -> Optional[Dict[str, str]]:
+    """Query parameters selecting a policy namespace (``?tenant=``)."""
+    return None if tenant is None else {"tenant": tenant}
+
+
 def _join_url(base_url: str, endpoint: str) -> str:
     return f"{base_url.rstrip('/')}/{endpoint.lstrip('/')}"
 
@@ -141,6 +147,7 @@ class AsyncCipherRunClient:
         endpoint: str,
         json_data: Optional[Dict[str, Any]] = None,
         params: Optional[Dict[str, Any]] = None,
+        headers: Optional[Dict[str, str]] = None,
         timeout: Optional[int] = None,
         retry_on_rate_limit: bool = True,
         max_rate_limit_retries: int = 3,
@@ -152,6 +159,7 @@ class AsyncCipherRunClient:
             endpoint: API endpoint path
             json_data: JSON request body
             params: Query parameters
+            headers: Extra request headers
             timeout: Request timeout (uses default if None)
             retry_on_rate_limit: Whether to retry on rate limit errors
             max_rate_limit_retries: Maximum retries for rate limit errors
@@ -177,6 +185,7 @@ class AsyncCipherRunClient:
                     url=url,
                     json=json_data,
                     params=params,
+                    headers=headers,
                     timeout=timeout_obj,
                 ) as response:
                     if response.status == 429 and retry_on_rate_limit:
@@ -215,6 +224,7 @@ class AsyncCipherRunClient:
         target: str,
         options: Optional[ScanOptions] = None,
         webhook_url: Optional[str] = None,
+        idempotency_key: Optional[str] = None,
     ) -> ScanResponse:
         """Create a new scan job.
 
@@ -222,6 +232,10 @@ class AsyncCipherRunClient:
             target: Target to scan (hostname:port or just hostname)
             options: Scan options (API defaults to a full scan if None)
             webhook_url: Optional webhook URL to call when scan completes
+            idempotency_key: ``Idempotency-Key`` header (1-128 visible ASCII
+                characters). Defaults to a random UUID, so the client's
+                automatic retries never queue the same scan twice; pass your
+                own key to make retries across calls safe as well.
 
         Returns:
             ScanResponse with scan ID and status
@@ -235,7 +249,12 @@ class AsyncCipherRunClient:
             options=options,
             webhook_url=webhook_url,
         )
-        data = await self._make_request("POST", "/api/v1/scan", json_data=request.model_dump(exclude_none=True))
+        data = await self._make_request(
+            "POST",
+            "/api/v1/scan",
+            json_data=request.model_dump(exclude_none=True),
+            headers={"Idempotency-Key": idempotency_key or str(uuid.uuid4())},
+        )
         return ScanResponse(**data)
 
     async def get_scan_status(self, scan_id: str) -> ScanStatusResponse:
@@ -408,6 +427,7 @@ class AsyncCipherRunClient:
         rules: str,
         description: Optional[str] = None,
         enabled: bool = True,
+        tenant: Optional[str] = None,
     ) -> PolicyResponse:
         """Create or update a policy.
 
@@ -416,6 +436,8 @@ class AsyncCipherRunClient:
             rules: Policy rules in YAML format
             description: Policy description (optional)
             enabled: Whether policy is enabled (default: True)
+            tenant: Tenant namespace to use (administrators only; ``""`` for the
+                tenant-less namespace). Defaults to the caller's own tenant.
 
         Returns:
             PolicyResponse with policy details
@@ -432,14 +454,18 @@ class AsyncCipherRunClient:
             rules=rules,
             enabled=enabled,
         )
-        data = await self._make_request("POST", "/api/v1/policies", json_data=request.model_dump())
+        data = await self._make_request(
+            "POST", "/api/v1/policies", json_data=request.model_dump(), params=_tenant_params(tenant)
+        )
         return PolicyResponse(**data)
 
-    async def get_policy(self, policy_id: str) -> PolicyResponse:
+    async def get_policy(self, policy_id: str, tenant: Optional[str] = None) -> PolicyResponse:
         """Get policy details.
 
         Args:
             policy_id: Policy ID
+            tenant: Tenant namespace to use (administrators only; ``""`` for the
+                tenant-less namespace). Defaults to the caller's own tenant.
 
         Returns:
             PolicyResponse with policy details
@@ -448,7 +474,9 @@ class AsyncCipherRunClient:
             >>> policy = await client.get_policy(policy_id)
             >>> print(policy.name)
         """
-        data = await self._make_request("GET", f"/api/v1/policies/{quote(policy_id, safe='')}")
+        data = await self._make_request(
+            "GET", f"/api/v1/policies/{quote(policy_id, safe='')}", params=_tenant_params(tenant)
+        )
         return PolicyResponse(**data)
 
     async def evaluate_policy(
@@ -456,6 +484,7 @@ class AsyncCipherRunClient:
         policy_id: str,
         target: str,
         options: Optional[ScanOptions] = None,
+        tenant: Optional[str] = None,
     ) -> PolicyEvaluationResponse:
         """Evaluate a target against a policy.
 
@@ -463,6 +492,8 @@ class AsyncCipherRunClient:
             policy_id: Policy ID
             target: Target to evaluate
             options: Scan options (API defaults to a full scan if None)
+            tenant: Tenant namespace to use (administrators only; ``""`` for the
+                tenant-less namespace). Defaults to the caller's own tenant.
 
         Returns:
             PolicyEvaluationResponse with evaluation results
@@ -479,6 +510,7 @@ class AsyncCipherRunClient:
             "POST",
             f"/api/v1/policies/{quote(policy_id, safe='')}/evaluate",
             json_data=request.model_dump(exclude_none=True),
+            params=_tenant_params(tenant),
         )
         return PolicyEvaluationResponse(**data)
 

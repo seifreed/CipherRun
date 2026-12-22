@@ -357,6 +357,13 @@ reused with a different request. `tests/openapi_contract.rs` sends unauthenticat
 read-only, user and admin requests to every operation of the production router
 and fails on any undocumented status.
 
+The hand-written Python clients (`cipherrun.CipherRunClient` and
+`AsyncCipherRunClient`) retry failed and rate-limited requests, so
+`create_scan` always sends an `Idempotency-Key` (a random UUID unless you pass
+`idempotency_key=`) and a retried request cannot queue the same scan twice.
+Their policy methods take `tenant=` for an administrator to address another
+tenant's namespace.
+
 ### Docker
 
 The default image is the production build: a distroless, non-root runtime containing only CipherRun and the CA bundle.

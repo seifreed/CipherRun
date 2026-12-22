@@ -458,3 +458,81 @@ def test_websocket_sync_helper_returns_async_iterator(monkeypatch):
     monkeypatch.setattr(websocket_module, "WebSocketProgressClient", Mock(return_value=client))
     assert websocket_module.stream_progress_sync("https://api.example", "scan", "key", 2) is iterator
     client.stream_progress.assert_called_once_with("scan", 2)
+
+
+def test_sync_client_sends_idempotency_key_and_policy_tenant(monkeypatch):
+    client = CipherRunClient(base_url="https://api.example", api_key="secret")
+    sent = []
+    monkeypatch.setattr(
+        client.session,
+        "request",
+        lambda **kwargs: sent.append(kwargs) or _response(payload={}),
+    )
+    for name in ("ScanResponse", "PolicyResponse", "PolicyEvaluationResponse"):
+        monkeypatch.setattr(sync_module, name, lambda **data: data)
+
+    client.create_scan("example.com")
+    client.create_scan("example.com")
+    client.create_scan("example.com", idempotency_key="nightly-2026-12-22")
+    generated = [request["headers"]["Idempotency-Key"] for request in sent[:2]]
+    assert len(set(generated)) == 2 and all(len(key) == 36 for key in generated)
+    assert sent[2]["headers"] == {"Idempotency-Key": "nightly-2026-12-22"}
+
+    sent.clear()
+    client.create_policy("name", "rules", tenant="acme")
+    client.get_policy("pci", tenant="")
+    client.evaluate_policy("pci", "example.com", tenant="acme")
+    client.get_policy("pci")
+    assert [request["params"] for request in sent] == [
+        {"tenant": "acme"},
+        {"tenant": ""},
+        {"tenant": "acme"},
+        None,
+    ]
+
+
+def test_async_client_sends_idempotency_key_and_policy_tenant(monkeypatch):
+    client = AsyncCipherRunClient(base_url="https://api.example", api_key="secret")
+    sent = []
+
+    class Response:
+        status = 200
+        headers = {}
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return None
+
+        async def json(self):
+            return {}
+
+    class Session:
+        closed = False
+
+        def request(self, **kwargs):
+            sent.append(kwargs)
+            return Response()
+
+    client._session = Session()
+    for name in ("ScanResponse", "PolicyResponse", "PolicyEvaluationResponse"):
+        monkeypatch.setattr(async_module, name, lambda **data: data)
+
+    async def exercise():
+        await client.create_scan("example.com")
+        await client.create_scan("example.com", idempotency_key="nightly")
+        await client.create_policy("name", "rules", tenant="acme")
+        await client.get_policy("pci", tenant="")
+        await client.evaluate_policy("pci", "example.com", tenant="acme")
+        await client.get_policy("pci")
+
+    asyncio.run(exercise())
+    assert len(sent[0]["headers"]["Idempotency-Key"]) == 36
+    assert sent[1]["headers"] == {"Idempotency-Key": "nightly"}
+    assert [request["params"] for request in sent[2:]] == [
+        {"tenant": "acme"},
+        {"tenant": ""},
+        {"tenant": "acme"},
+        None,
+    ]
