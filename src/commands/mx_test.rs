@@ -736,7 +736,8 @@ mod tests {
             Err(error) => error,
             Ok(_) => panic!("policy load errors should propagate"),
         };
-        assert!(matches!(error, crate::TlsError::IoError { .. }));
+        assert!(matches!(error, crate::TlsError::FileSystemError { .. }));
+        assert!(error.to_string().contains("missing-policy.yaml"));
     }
 
     #[tokio::test]
