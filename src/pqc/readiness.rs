@@ -76,6 +76,13 @@ pub struct PqcReadinessAssessment {
     pub server_group_preference: Option<super::server_group_preference::ServerGroupPreference>,
 }
 
+/// HNDL finding when a post-quantum group is offered next to classical ones
+/// and the server's group preference is unknown or not post-quantum.
+pub(super) const HNDL_HYBRID_RECOMMENDATION: &str = "HNDL risk: a post-quantum group is offered but classical groups remain negotiable, so clients without post-quantum support (and any client the server steers to a classical group) still use quantum-vulnerable key exchange. Prefer the post-quantum hybrid group in the server's group order.";
+/// The same finding once the server is measured to insist on the hybrid group
+/// (it is already preferred), so only non-PQ clients remain exposed.
+pub(super) const HNDL_HYBRID_INSISTS_RECOMMENDATION: &str = "HNDL risk: the server already prefers the post-quantum hybrid group, also when the client lists a classical group first, but classical groups remain negotiable, so clients without post-quantum support still use quantum-vulnerable key exchange. The remaining exposure is those clients only; it ends when they gain post-quantum support or classical groups are disabled (which locks them out).";
+
 /// Points deducted when a post-quantum-sized ClientHello is refused: browsers
 /// that send X25519MLKEM768 by default cannot connect at all, so whatever PQC
 /// groups the server enumerates are unusable in practice.
@@ -239,9 +246,7 @@ impl PqcReadinessScorer {
             // negotiable, so clients without PQ support still use a classical one.
             // (TLS 1.3 binds the ClientHello into the handshake signature, so an
             // attacker cannot strip the hybrid share from a PQ-capable client.)
-            recommendations.push(
-                "HNDL risk: a post-quantum group is offered but classical groups remain negotiable, so clients without post-quantum support (and any client the server steers to a classical group) still use quantum-vulnerable key exchange. Prefer the post-quantum hybrid group in the server's group order.".to_string(),
-            );
+            recommendations.push(HNDL_HYBRID_RECOMMENDATION.to_string());
         }
         let chain_size_projection = cert_chain.and_then(MlDsaChainProjection::from_chain);
         if let (Some(projection), Some(chain)) = (&chain_size_projection, cert_chain) {

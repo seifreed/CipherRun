@@ -226,7 +226,27 @@ impl super::PqcReadinessAssessment {
                 "{RECOMMENDATION}the server accepts {HYBRID} but negotiates x25519{addresses} when the client lists x25519 first. Prefer {HYBRID} on the server even when the client lists a classical group first, so PQ-capable clients are not left on classical key exchange."
             ));
         }
+        self.sync_hndl_recommendation(result.verdict);
         self.server_group_preference = Some(result);
+    }
+
+    /// Word the hybrid HNDL finding after the measured preference: a server
+    /// that insists on the hybrid group is not told to prefer it. A later
+    /// (merged) verdict that no longer insists restores the generic advice.
+    fn sync_hndl_recommendation(&mut self, verdict: ServerGroupPreferenceVerdict) {
+        use super::readiness::{HNDL_HYBRID_INSISTS_RECOMMENDATION, HNDL_HYBRID_RECOMMENDATION};
+        let wording = if verdict == ServerGroupPreferenceVerdict::InsistsOnPq {
+            HNDL_HYBRID_INSISTS_RECOMMENDATION
+        } else {
+            HNDL_HYBRID_RECOMMENDATION
+        };
+        for recommendation in &mut self.recommendations {
+            if recommendation == HNDL_HYBRID_RECOMMENDATION
+                || recommendation == HNDL_HYBRID_INSISTS_RECOMMENDATION
+            {
+                *recommendation = wording.to_string();
+            }
+        }
     }
 }
 

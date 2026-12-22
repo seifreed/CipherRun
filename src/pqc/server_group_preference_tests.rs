@@ -295,3 +295,66 @@ fn assessment_and_merge_events_carry_the_verdict() {
     assert!(output.contains("\"verdict\":\"InsistsOnPq\""), "{output}");
     assert!(output.contains("\"addresses\":2"), "{output}");
 }
+
+#[test]
+fn hndl_advice_follows_the_measured_server_preference_in_any_order() {
+    use crate::pqc::readiness::{HNDL_HYBRID_INSISTS_RECOMMENDATION, HNDL_HYBRID_RECOMMENDATION};
+    use crate::protocols::groups::{GroupEnumerationResult, GroupType, KeyExchangeGroup};
+    let group = |name: &str, quantum_vulnerable: bool| KeyExchangeGroup {
+        name: name.to_string(),
+        iana_value: 0,
+        group_type: if quantum_vulnerable {
+            GroupType::EllipticCurve
+        } else {
+            GroupType::PostQuantum
+        },
+        bits: 256,
+        supported: true,
+        quantum_vulnerable,
+    };
+    let groups = GroupEnumerationResult {
+        groups: vec![group(HYBRID, false), group("x25519", true)],
+        measured: true,
+        details: String::new(),
+    };
+    let fresh = || crate::pqc::PqcReadinessScorer::assess(Some(&groups), None, &[]);
+    let hndl = |a: &PqcReadinessAssessment| -> Vec<String> {
+        a.recommendations
+            .iter()
+            .filter(|r| r.starts_with("HNDL risk"))
+            .cloned()
+            .collect()
+    };
+    assert_eq!(hndl(&fresh()), [HNDL_HYBRID_RECOMMENDATION]);
+
+    let insists = at("192.0.2.1:443", hrr_to_hybrid(), Some(true));
+    let follows = at("192.0.2.2:443", x25519(), Some(true));
+    let fleet = ServerGroupPreference::merge(&[insists.clone(), follows.clone()]).unwrap();
+    assert_eq!(fleet.verdict, V::FollowsClient);
+
+    // A server measured to insist on the hybrid group is not told to prefer it.
+    let mut single = fresh();
+    single.record_server_group_preference(insists.clone());
+    assert_eq!(hndl(&single), [HNDL_HYBRID_INSISTS_RECOMMENDATION]);
+    assert!(!HNDL_HYBRID_INSISTS_RECOMMENDATION.contains("Prefer the post-quantum"));
+
+    // Insists, then a merge in which one address follows the client: the
+    // generic advice is restored, once.
+    single.record_server_group_preference(fleet.clone());
+    assert_eq!(hndl(&single), [HNDL_HYBRID_RECOMMENDATION]);
+
+    // The reverse order: follows first, then an all-insisting merge.
+    let mut reverse = fresh();
+    reverse.record_server_group_preference(follows);
+    assert_eq!(hndl(&reverse), [HNDL_HYBRID_RECOMMENDATION]);
+    let all_insist =
+        ServerGroupPreference::merge(&[insists, at("192.0.2.3:443", hrr_to_hybrid(), None)])
+            .unwrap();
+    reverse.record_server_group_preference(all_insist);
+    assert_eq!(hndl(&reverse), [HNDL_HYBRID_INSISTS_RECOMMENDATION]);
+
+    // Without a hybrid HNDL finding nothing is added.
+    let mut classical = assessment(&[]);
+    classical.record_server_group_preference(at("192.0.2.4:443", hrr_to_hybrid(), None));
+    assert!(hndl(&classical).is_empty());
+}

@@ -219,7 +219,10 @@ the negotiation probe above), `classical_only` (classical in both probes),
 `not_applicable` (TLS 1.2 reply) and `inconclusive` (alert, no reply, or
 X25519MLKEM768 support unknown). Only `follows_client` adds a recommendation
 (prefer X25519MLKEM768 on the server even when the client lists a classical
-group first); the score does not change. A multi-IP result keeps every
+group first); the score does not change. With `insists_on_pq` the HNDL finding
+no longer tells you to prefer the hybrid group: it says the server already does
+and that the remaining exposure is clients without post-quantum support (a
+multi-IP verdict that is not `insists_on_pq` restores the generic advice). A multi-IP result keeps every
 address's verdict in `addresses` and shows the least post-quantum one
 overall (`follows_client` beats `insists_on_pq`), naming the addresses that
 follow the client in `follows_client_addresses`. This is the same question as

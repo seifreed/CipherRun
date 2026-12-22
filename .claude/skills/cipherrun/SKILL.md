@@ -151,7 +151,8 @@ address is, named in `classical_addresses`).
 `pqc_readiness.server_group_preference` (profile `classical-first`: x25519
 listed before X25519MLKEM768, x25519 key share only) = almond.org's "insists
 on PQ": `insists_on_pq` (HRR to the hybrid), `follows_client` (x25519 though
-the hybrid is accepted; adds a recommendation, no score change),
+the hybrid is accepted; adds a recommendation, no score change; with
+`insists_on_pq` the HNDL text says only non-PQ clients remain exposed),
 `classical_only`, `not_applicable` (TLS 1.2), `inconclusive` (no group, or
 hybrid support unknown — not a negative). Multi-IP: worst address wins.
 Plain domain scans never touch port 25.
