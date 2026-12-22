@@ -117,6 +117,7 @@ impl HttpHeadersPhase {
             .with_client_identity(context.mtls_config.as_ref())
             .with_sni(context.args.tls.sni_name.clone())
             .with_hsts_preload(context.args.http.hsts_preload)
+            .with_allow_private(context.args.network.allow_private)
     }
 }
 

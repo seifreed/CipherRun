@@ -33,6 +33,8 @@ pub(super) struct TunnelRequest<'a> {
     pub port: u16,
     /// TLS SNI (the `--sni-name` override).
     pub server_name: &'a str,
+    /// Path and query of the request line (percent-encoded).
+    pub path: &'a str,
     /// Complete request headers, `Host` included.
     pub headers: HeaderMap,
     pub identity_pem: Option<&'a [u8]>,
@@ -56,7 +58,8 @@ pub(super) async fn fetch(request: TunnelRequest<'_>) -> Result<(StatusCode, Hea
     let mut tls = TlsConnector::from(Arc::new(config))
         .connect(server_name, stream)
         .await?;
-    tls.write_all(&serialize_request(&request.headers)).await?;
+    tls.write_all(&serialize_request(request.path, &request.headers))
+        .await?;
     read_response_head(&mut tls).await
 }
 
@@ -91,9 +94,9 @@ fn identity_error(error: impl std::fmt::Display) -> TlsError {
     }
 }
 
-/// `GET /` request bytes; `Connection: close` unless the headers set it.
-fn serialize_request(headers: &HeaderMap) -> Vec<u8> {
-    let mut bytes = b"GET / HTTP/1.1\r\n".to_vec();
+/// `GET <path>` request bytes; `Connection: close` unless the headers set it.
+fn serialize_request(path: &str, headers: &HeaderMap) -> Vec<u8> {
+    let mut bytes = format!("GET {path} HTTP/1.1\r\n").into_bytes();
     for (name, value) in headers {
         bytes.extend_from_slice(name.as_str().as_bytes());
         bytes.extend_from_slice(b": ");
@@ -302,14 +305,14 @@ mod tests {
     fn serializes_headers_and_adds_connection_close_only_when_absent() {
         let mut headers = HeaderMap::new();
         headers.insert("host", HeaderValue::from_static("vhost.test"));
-        let request = String::from_utf8(serialize_request(&headers)).unwrap();
+        let request = String::from_utf8(serialize_request("/", &headers)).unwrap();
         assert_eq!(
             request,
             "GET / HTTP/1.1\r\nhost: vhost.test\r\nconnection: close\r\n\r\n"
         );
 
         headers.insert("connection", HeaderValue::from_static("keep-alive"));
-        let request = String::from_utf8(serialize_request(&headers)).unwrap();
+        let request = String::from_utf8(serialize_request("/", &headers)).unwrap();
         assert!(!request.contains("close"), "{request}");
     }
 

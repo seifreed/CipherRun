@@ -573,7 +573,18 @@ mod tests {
                     reverse_proxy_detection: None,
                     http_status_code: None,
                     redirect_location: None,
-                    redirect_chain: Vec::new(),
+                    redirect_chain: vec![
+                        crate::http::redirects::RedirectHop {
+                            status: 301,
+                            location: "https://www.example.com/".to_string(),
+                            not_followed: None,
+                        },
+                        crate::http::redirects::RedirectHop {
+                            status: 302,
+                            location: "http://www.example.com/".to_string(),
+                            not_followed: Some(crate::http::redirects::RedirectStop::NotHttps),
+                        },
+                    ],
                     server_hostname: None,
                 }),
             }),
@@ -582,6 +593,8 @@ mod tests {
         let html = generate_html_report(&results).expect("html renders");
         assert!(html.contains("<h2>HTTP Security Headers</h2>"));
         assert!(html.contains("<tr><th>Score</th><td>90/100</td></tr>"));
+        assert!(html.contains("HTTP Redirects"), "{html}");
+        assert!(html.contains("<td>not https</td>"), "{html}");
     }
 
     #[test]

@@ -64,6 +64,26 @@ pub(crate) fn http_tables(results: &ScanResults) -> Vec<ReportTable> {
             rows,
         });
 
+        if !headers.redirect_chain.is_empty() {
+            tables.push(ReportTable {
+                title: "HTTP Redirects",
+                subsection: true,
+                key_value: false,
+                headers: vec!["Status", "Location", "Not Followed"],
+                rows: headers
+                    .redirect_chain
+                    .iter()
+                    .map(|hop| {
+                        vec![
+                            hop.status.to_string(),
+                            hop.location.clone(),
+                            hop.not_followed.map_or("", |stop| stop.label()).to_string(),
+                        ]
+                    })
+                    .collect(),
+            });
+        }
+
         if !headers.issues.is_empty() {
             tables.push(ReportTable {
                 title: "Header Issues",

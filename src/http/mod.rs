@@ -4,6 +4,7 @@ pub mod headers;
 pub mod headers_advanced;
 pub mod hsts_preload;
 mod proxy_tunnel;
+pub mod redirects;
 pub mod tester;
 
 #[cfg_attr(coverage_nightly, coverage(off))]

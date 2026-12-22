@@ -237,6 +237,21 @@ pub fn generate_csv(results: &ScanResults) -> Result<String> {
         output.push_str(&format!("{:?},{}\n", headers.grade, headers.score));
         output.push('\n');
 
+        if !headers.redirect_chain.is_empty() {
+            output.push_str("=== HTTP REDIRECTS ===\n");
+            output.push_str("Hop,Status,Location,Not Followed\n");
+            for (index, hop) in headers.redirect_chain.iter().enumerate() {
+                output.push_str(&format!(
+                    "{},{},{},{}\n",
+                    index + 1,
+                    hop.status,
+                    csv_cell(&hop.location),
+                    hop.not_followed.map_or("", |stop| stop.label())
+                ));
+            }
+            output.push('\n');
+        }
+
         if !headers.issues.is_empty() {
             output.push_str("=== HEADER ISSUES ===\n");
             output.push_str("Header,Type,Severity,Description,Recommendation\n");
@@ -935,7 +950,18 @@ mod tests {
             }),
             http_status_code: Some(200),
             redirect_location: None,
-            redirect_chain: Vec::new(),
+            redirect_chain: vec![
+                crate::http::redirects::RedirectHop {
+                    status: 301,
+                    location: "https://www.example.com/".to_string(),
+                    not_followed: None,
+                },
+                crate::http::redirects::RedirectHop {
+                    status: 302,
+                    location: "http://www.example.com/".to_string(),
+                    not_followed: Some(crate::http::redirects::RedirectStop::NotHttps),
+                },
+            ],
             server_hostname: Some("example.com".to_string()),
         };
 
@@ -999,6 +1025,9 @@ mod tests {
 
         let csv = generate_csv(&results).expect("test assertion should succeed");
         assert!(csv.contains("HTTP SECURITY HEADERS"));
+        assert!(csv.contains(
+            "=== HTTP REDIRECTS ===\nHop,Status,Location,Not Followed\n1,301,https://www.example.com/,\n2,302,http://www.example.com/,not https\n"
+        ));
         assert!(csv.contains("HSTS ANALYSIS"));
         assert!(csv.contains(
             "=== HSTS PRELOAD LIST ===\nDomain,Status,List Status,Preloaded Domain,Summary\nwww.example.com,preloaded,preloaded,example.com,preloaded (via example.com)\n"

@@ -565,6 +565,22 @@ impl CipherRunSchema {
                                     "description": "HSTS preload list status (only with --hsts-preload)"
                                 },
                                 "hpkp": { "type": "object" },
+                                "redirect_chain": {
+                                    "type": "array",
+                                    "description": "Redirects followed before the graded response (content headers are graded on the final response, HSTS on the first)",
+                                    "items": {
+                                        "type": "object",
+                                        "required": ["status", "location"],
+                                        "properties": {
+                                            "status": { "type": "integer" },
+                                            "location": { "type": "string", "description": "Target without userinfo, query or fragment" },
+                                            "not_followed": {
+                                                "type": "string",
+                                                "enum": ["too_many_redirects", "loop", "not_https", "invalid_location", "private_address", "fetch_failed"]
+                                            }
+                                        }
+                                    }
+                                },
                                 "csp": { "type": "object" },
                                 "x_frame_options": { "type": "object" },
                                 "x_content_type_options": { "type": "object" }

@@ -272,6 +272,14 @@ pub fn generate_xml_report(results: &ScanResults) -> Result<String> {
         write_serde_section(&mut xml, "key_exchange_groups", groups)?;
     }
 
+    if let Some(chain) = results
+        .http_headers()
+        .map(|headers| &headers.redirect_chain)
+        .filter(|chain| !chain.is_empty())
+    {
+        write_serde_section(&mut xml, "http_redirect_chain", chain)?;
+    }
+
     if let Some(preload) = results
         .http_headers()
         .and_then(|headers| headers.hsts_preload.as_ref())
@@ -801,6 +809,20 @@ mod tests {
         };
         let xml = generate_xml_report(&with_headers(headers.clone())).unwrap();
         assert!(!xml.contains("hsts_preload"));
+        assert!(!xml.contains("http_redirect_chain"));
+
+        headers.redirect_chain = vec![
+            crate::http::redirects::RedirectHop {
+                status: 301,
+                location: "https://www.example.com/".to_string(),
+                not_followed: None,
+            },
+            crate::http::redirects::RedirectHop {
+                status: 302,
+                location: "http://www.example.com/".to_string(),
+                not_followed: Some(crate::http::redirects::RedirectStop::NotHttps),
+            },
+        ];
 
         headers.hsts_preload = Some(crate::http::hsts_preload::PreloadStatus {
             domain: "example.com".to_string(),
@@ -813,6 +835,11 @@ mod tests {
         assert!(xml.contains("<hsts_preload>"), "{xml}");
         assert!(xml.contains("<state>not_preloaded</state>"), "{xml}");
         assert!(xml.contains("<list_status>unknown</list_status>"), "{xml}");
+        assert!(xml.contains("<http_redirect_chain>"), "{xml}");
+        assert!(
+            xml.contains("<not_followed>not_https</not_followed>"),
+            "{xml}"
+        );
     }
 
     #[test]

@@ -31,6 +31,12 @@ impl<'a> ScannerFormatter<'a> {
     }
 
     fn display_http_response_metadata(&self, result: &HeaderAnalysisResult) {
+        // Content headers below are graded on the final response; HSTS on the
+        // first response of the scanned host.
+        for hop in &result.redirect_chain {
+            println!("  Redirect:    {}", hop.summary().yellow());
+        }
+
         if let Some(status_code) = result.http_status_code {
             println!("  HTTP Status: {}", format_http_status(status_code));
         }
@@ -44,6 +50,7 @@ impl<'a> ScannerFormatter<'a> {
         }
 
         if result.http_status_code.is_some()
+            || !result.redirect_chain.is_empty()
             || result.redirect_location.is_some()
             || result.server_hostname.is_some()
         {

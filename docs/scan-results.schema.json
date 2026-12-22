@@ -1388,6 +1388,37 @@
                 "null"
               ]
             },
+            "redirect_chain": {
+              "description": "Redirects followed before the graded response (content headers are graded on the final response, HSTS on the first)",
+              "items": {
+                "properties": {
+                  "location": {
+                    "description": "Target without userinfo, query or fragment",
+                    "type": "string"
+                  },
+                  "not_followed": {
+                    "enum": [
+                      "too_many_redirects",
+                      "loop",
+                      "not_https",
+                      "invalid_location",
+                      "private_address",
+                      "fetch_failed"
+                    ],
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "status",
+                  "location"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
             "x_content_type_options": {
               "type": "object"
             },

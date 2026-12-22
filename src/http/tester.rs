@@ -49,9 +49,11 @@ pub struct HeaderAnalysisResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub redirect_location: Option<String>,
 
-    /// Chain of redirect locations (if following redirects)
+    /// Redirects seen before the graded response (status and sanitized
+    /// target per hop). Content headers are graded on the final response,
+    /// HSTS on the first response of the scanned host.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
-    pub redirect_chain: Vec<String>,
+    pub redirect_chain: Vec<super::redirects::RedirectHop>,
 
     /// Server hostname from the Server header or reverse DNS
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -100,6 +102,8 @@ pub struct HeaderAnalyzer {
     sni_hostname: Option<String>,
     /// hstspreload.org base URL when the opt-in `--hsts-preload` lookup is on.
     hsts_preload_api: Option<String>,
+    /// Follow redirects to private or local addresses (`--allow-private`).
+    allow_private: bool,
 }
 
 impl HeaderAnalyzer {
@@ -113,6 +117,7 @@ impl HeaderAnalyzer {
             client_identity_pem: None,
             sni_hostname: None,
             hsts_preload_api: None,
+            allow_private: false,
         }
     }
 
@@ -126,6 +131,7 @@ impl HeaderAnalyzer {
             client_identity_pem: None,
             sni_hostname: None,
             hsts_preload_api: None,
+            allow_private: false,
         }
     }
 
@@ -156,6 +162,12 @@ impl HeaderAnalyzer {
     #[cfg(test)]
     pub(crate) fn with_hsts_preload_api(mut self, api: &str) -> Self {
         self.hsts_preload_api = Some(api.to_string());
+        self
+    }
+
+    /// Allow redirects to private or local addresses (`--allow-private`).
+    pub fn with_allow_private(mut self, allow_private: bool) -> Self {
+        self.allow_private = allow_private;
         self
     }
 
@@ -194,9 +206,29 @@ impl HeaderAnalyzer {
     }
 
     /// Analyze HTTP security headers
+    ///
+    /// Redirects are followed (see [`super::redirects`]): content headers and
+    /// cookies are graded on the final response, HSTS on the first response of
+    /// the scanned host (RFC 6797 §8.1).
     pub async fn analyze(&self) -> Result<HeaderAnalysisResult> {
-        // Fetch headers via HTTPS
-        let metadata = self.fetch_headers().await?;
+        let request_host = self
+            .sni_hostname
+            .as_deref()
+            .unwrap_or(&self.target.hostname);
+        let start_url = reqwest::Url::parse(&request_url(request_host, self.target.port, "/"))
+            .map_err(fetch_error)?;
+        let first = self.fetch_scanned("/").await?;
+        let first_hsts = first.headers.get(HSTS_HEADER).cloned();
+        let (metadata, redirect_chain) = self.follow_redirects(first, start_url).await;
+        let mut graded_headers = metadata.headers.clone();
+        graded_headers.remove(HSTS_HEADER);
+        if let Some(hsts) = first_hsts {
+            graded_headers.insert(HSTS_HEADER.to_string(), hsts);
+        }
+        let metadata = ResponseMetadata {
+            headers: graded_headers,
+            ..metadata
+        };
 
         // Opt-in HSTS preload list lookup for the host the request addressed.
         let hsts_preload = match &self.hsts_preload_api {
@@ -255,7 +287,7 @@ impl HeaderAnalyzer {
             reverse_proxy_detection,
             http_status_code: Some(metadata.status_code),
             redirect_location: metadata.redirect_location,
-            redirect_chain: Vec::new(), // Will be populated when following redirects
+            redirect_chain,
             server_hostname: metadata.server_hostname,
         })
     }
@@ -276,55 +308,210 @@ impl HeaderAnalyzer {
         status
     }
 
-    /// Fetch HTTP headers from target
-    async fn fetch_headers(&self) -> Result<ResponseMetadata> {
-        let request_started = std::time::Instant::now();
-        let (status, headers) = match (
-            network_runtime::current_proxy(),
-            self.sni_hostname.as_deref(),
-        ) {
-            (Some(proxy), Some(sni)) => self.fetch_through_tunnel(&proxy, sni).await?,
-            // reqwest is built without SOCKS support: tunnel ourselves, with the
-            // target hostname as SNI and `Host`, as reqwest would send them.
-            (Some(proxy), None) if proxy.is_socks() => {
-                let hostname = self.target.hostname.clone();
-                self.fetch_through_tunnel(&proxy, &hostname).await?
-            }
-            (proxy, sni) => self.fetch_with_reqwest(proxy, sni).await?,
+    /// Fetch `path` from the scanned target, through `--proxy` and with the
+    /// `--sni-name` override as SNI and `Host` when set.
+    async fn fetch_scanned(&self, path: &str) -> Result<ResponseMetadata> {
+        let proxy = network_runtime::current_proxy();
+        let request_host = self
+            .sni_hostname
+            .as_deref()
+            .unwrap_or(&self.target.hostname);
+        let hop = HopRequest {
+            host: request_host,
+            port: self.target.port,
+            path,
+            scanned: true,
         };
-
-        // Capture HTTP status code
-        let status_code = status.as_u16();
-        #[rustfmt::skip]
-        tracing::debug!(event_name = "http.headers.fetch.completed", http_status = status_code, duration_ms = request_started.elapsed().as_millis() as u64, "HTTP header request completed");
-
-        response_metadata(status, &headers)
+        match proxy {
+            // reqwest is built without SOCKS support, and it CONNECTs to the URL
+            // host: tunnel ourselves to the scanned address instead.
+            Some(proxy) if self.sni_hostname.is_some() || proxy.is_socks() => {
+                let connect_host = self
+                    .target
+                    .socket_addrs()
+                    .first()
+                    .map(|addr| addr.ip().to_string())
+                    .unwrap_or_else(|| self.target.hostname.clone());
+                self.fetch_through_tunnel(&proxy, &connect_host, &hop).await
+            }
+            proxy => {
+                let connect_addr = resolved_connect_addr(&self.target, request_host)?;
+                self.fetch_with_reqwest(proxy, &hop, connect_addr).await
+            }
+        }
     }
 
-    /// Fetch through reqwest. Without a proxy the `--sni-name` override (when
-    /// set) is the URL host, pinned to the target address, so it is sent as both
-    /// SNI and `Host`.
+    /// Follow redirects from `first` (see [`super::redirects`]); returns the
+    /// response to grade and the hops seen.
+    async fn follow_redirects(
+        &self,
+        first: ResponseMetadata,
+        mut current_url: reqwest::Url,
+    ) -> (ResponseMetadata, Vec<super::redirects::RedirectHop>) {
+        use super::redirects::{self, RedirectHop, RedirectStop};
+        let mut visited = std::collections::HashSet::from([redirects::visit_key(&current_url)]);
+        let mut current = first;
+        let mut chain: Vec<RedirectHop> = Vec::new();
+        while let (true, Some(location)) = (
+            redirects::is_followed_status(current.status_code),
+            current.redirect_location.clone(),
+        ) {
+            let next = redirects::resolve_location(&current_url, &location);
+            let stop = match &next {
+                None => Some(RedirectStop::InvalidLocation),
+                Some(_) if chain.len() >= redirects::MAX_REDIRECTS => {
+                    Some(RedirectStop::TooManyRedirects)
+                }
+                Some(url) if url.scheme() != "https" => Some(RedirectStop::NotHttps),
+                Some(url) if !visited.insert(redirects::visit_key(url)) => Some(RedirectStop::Loop),
+                Some(_) => None,
+            };
+            let reported = next.as_ref().map_or_else(
+                || redirects::sanitize_text(&location),
+                redirects::sanitize_url,
+            );
+            let mut hop = RedirectHop {
+                status: current.status_code,
+                location: reported,
+                not_followed: stop,
+            };
+            let fetched = match (stop, next) {
+                (None, Some(url)) => self.fetch_redirect(&url).await.map(|meta| (meta, url)),
+                _ => Err(hop.not_followed.unwrap_or(RedirectStop::FetchFailed)),
+            };
+            match fetched {
+                Ok((meta, url)) => {
+                    chain.push(hop);
+                    current = meta;
+                    current_url = url;
+                }
+                Err(stop) => {
+                    #[rustfmt::skip]
+                    tracing::info!(event_name = "http.headers.redirect.not_followed", http_status = hop.status, reason = stop.label(), hops = chain.len(), "HTTP redirect not followed; grading the last response");
+                    hop.not_followed = Some(stop);
+                    chain.push(hop);
+                    break;
+                }
+            }
+        }
+        #[rustfmt::skip]
+        tracing::debug!(event_name = "http.headers.redirects.completed", hops = chain.len(), http_status = current.status_code, "HTTP redirect chain resolved");
+        (current, chain)
+    }
+
+    /// Fetch one redirect target. The scanned host is fetched as the first
+    /// request was; another host is resolved, checked against the SSRF rules
+    /// and pinned to the checked address, without the `--reqheader`,
+    /// `--basicauth` or `--mtls` credentials (as browsers drop them across
+    /// origins).
+    async fn fetch_redirect(
+        &self,
+        url: &reqwest::Url,
+    ) -> std::result::Result<ResponseMetadata, super::redirects::RedirectStop> {
+        use super::redirects::RedirectStop;
+        let path = request_path(url);
+        let (host, port) = url_authority(url).ok_or(RedirectStop::InvalidLocation)?;
+        let request_host = self
+            .sni_hostname
+            .as_deref()
+            .unwrap_or(&self.target.hostname);
+        let result = if host.eq_ignore_ascii_case(request_host) && port == self.target.port {
+            self.fetch_scanned(&path).await
+        } else {
+            let hop = HopRequest {
+                host: &host,
+                port,
+                path: &path,
+                scanned: false,
+            };
+            let mut result = Err(fetch_error("no address"));
+            // Addresses in the scanned target's family first: the other family
+            // may have no route from here.
+            for ip in self.checked_redirect_addresses(&host).await? {
+                result = self.fetch_redirect_address(&hop, ip).await;
+                if result.is_ok() {
+                    break;
+                }
+            }
+            result
+        };
+        result.map_err(|error| {
+            #[rustfmt::skip]
+            tracing::warn!(event_name = "http.headers.redirect.fetch_failed", error = %error, "Redirect target could not be fetched");
+            RedirectStop::FetchFailed
+        })
+    }
+
+    /// Fetch a redirect target on another host at the checked address `ip`.
+    async fn fetch_redirect_address(
+        &self,
+        hop: &HopRequest<'_>,
+        ip: IpAddr,
+    ) -> Result<ResponseMetadata> {
+        match network_runtime::current_proxy() {
+            Some(proxy) => {
+                let proxy = proxy.with_target_name(hop.host);
+                self.fetch_through_tunnel(&proxy, &ip.to_string(), hop)
+                    .await
+            }
+            None => {
+                let pin = hop
+                    .host
+                    .parse::<IpAddr>()
+                    .is_err()
+                    .then_some(SocketAddr::new(ip, hop.port));
+                self.fetch_with_reqwest(None, hop, pin).await
+            }
+        }
+    }
+
+    /// Addresses of `host`, those in the scanned target's family first;
+    /// refused when the scan does not allow private targets and any address
+    /// is private or local.
+    async fn checked_redirect_addresses(
+        &self,
+        host: &str,
+    ) -> std::result::Result<Vec<IpAddr>, super::redirects::RedirectStop> {
+        use super::redirects::RedirectStop;
+        let ips = crate::utils::network::resolve_hostname_unsafe(host)
+            .await
+            .map_err(|error| {
+                #[rustfmt::skip]
+                tracing::warn!(event_name = "http.headers.redirect.resolve_failed", error = %error, "Redirect target could not be resolved");
+                RedirectStop::FetchFailed
+            })?;
+        crate::security::input_validation::ssrf::validate_resolved_ips(&ips, self.allow_private)
+            .map_err(|_| RedirectStop::PrivateAddress)?;
+        let scanned_ipv4 = self.target.ip_addresses.first().is_none_or(IpAddr::is_ipv4);
+        let mut ips = ips;
+        ips.sort_by_key(|ip| ip.is_ipv4() != scanned_ipv4);
+        Ok(ips)
+    }
+
+    /// Fetch through reqwest, pinned to `connect_addr` when set so the request
+    /// reaches the checked address while `hop.host` is sent as SNI and `Host`.
     async fn fetch_with_reqwest(
         &self,
         proxy: Option<crate::utils::proxy::ProxyConfig>,
-        sni: Option<&str>,
-    ) -> Result<(reqwest::StatusCode, reqwest::header::HeaderMap)> {
-        let request_host = sni.unwrap_or(&self.target.hostname);
-        let url = request_url(request_host, self.target.port);
+        hop: &HopRequest<'_>,
+        connect_addr: Option<SocketAddr>,
+    ) -> Result<ResponseMetadata> {
+        let request_started = std::time::Instant::now();
+        let url = request_url(hop.host, hop.port, hop.path);
 
         // Accept any certificate (only headers are checked) and offer ML-DSA,
         // which reqwest's own no-verify config lacks, so ML-DSA-only servers
         // answer too.
-        let mut tls = super::proxy_tunnel::insecure_config(self.client_identity_pem.as_deref())?;
+        let mut tls = super::proxy_tunnel::insecure_config(self.identity_for(hop))?;
         tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
         let mut client_builder = reqwest::Client::builder()
             .timeout(self.timeout)
             .tls_backend_preconfigured(tls)
             .user_agent(&self.user_agent)
-            .redirect(reqwest::redirect::Policy::none()); // Do not follow redirects
+            .redirect(reqwest::redirect::Policy::none()); // Redirects are followed by hand
 
-        if let Some(connect_addr) = resolved_connect_addr(&self.target, request_host)? {
-            client_builder = client_builder.resolve(request_host, connect_addr);
+        if let Some(connect_addr) = connect_addr {
+            client_builder = client_builder.resolve(hop.host, connect_addr);
         }
 
         if let Some(proxy) = proxy {
@@ -335,61 +522,76 @@ impl HeaderAnalyzer {
 
         let mut request = client.get(&url);
 
-        // Add custom headers if specified
-        for (name, value) in &self.custom_headers {
+        // Custom headers go to the scanned host only.
+        for (name, value) in self.custom_headers_for(hop) {
             request = request.header(name, value);
         }
 
         let response = request.send().await.map_err(fetch_error)?;
-        Ok((response.status(), response.headers().clone()))
+        log_fetch(response.status(), request_started);
+        response_metadata(response.status(), response.headers())
     }
 
-    /// Behind `--proxy` with `--sni-name`: CONNECT to the scanned address (as
-    /// the TLS probes do) and send the override as SNI and `Host` inside the
-    /// tunnel, which reqwest cannot do (it CONNECTs to the URL host).
+    /// Behind a proxy: CONNECT to `connect_host` (the scanned or checked
+    /// address) and send `hop.host` as SNI and `Host` inside the tunnel, which
+    /// reqwest cannot do (it CONNECTs to the URL host).
     async fn fetch_through_tunnel(
         &self,
         proxy: &crate::utils::proxy::ProxyConfig,
-        sni: &str,
-    ) -> Result<(reqwest::StatusCode, reqwest::header::HeaderMap)> {
-        let connect_host = self
-            .target
-            .socket_addrs()
-            .first()
-            .map(|addr| addr.ip().to_string())
-            .unwrap_or_else(|| self.target.hostname.clone());
+        connect_host: &str,
+        hop: &HopRequest<'_>,
+    ) -> Result<ResponseMetadata> {
+        let request_started = std::time::Instant::now();
         let request = super::proxy_tunnel::TunnelRequest {
             proxy,
-            connect_host: &connect_host,
-            port: self.target.port,
-            server_name: sni,
-            headers: self.tunnel_request_headers(sni)?,
-            identity_pem: self.client_identity_pem.as_deref(),
+            connect_host,
+            port: hop.port,
+            server_name: hop.host,
+            path: hop.path,
+            headers: self.tunnel_request_headers(hop)?,
+            identity_pem: self.identity_for(hop),
             connect_timeout: self.timeout,
         };
-        tokio::time::timeout(self.timeout, super::proxy_tunnel::fetch(request))
-            .await
-            .map_err(|_| fetch_error(format!("timed out after {:?}", self.timeout)))?
-            .map_err(fetch_error)
+        let (status, headers) =
+            tokio::time::timeout(self.timeout, super::proxy_tunnel::fetch(request))
+                .await
+                .map_err(|_| fetch_error(format!("timed out after {:?}", self.timeout)))?
+                .map_err(fetch_error)?;
+        log_fetch(status, request_started);
+        response_metadata(status, &headers)
+    }
+
+    /// The `--mtls` identity, presented to the scanned host only.
+    fn identity_for(&self, hop: &HopRequest<'_>) -> Option<&[u8]> {
+        self.client_identity_pem.as_deref().filter(|_| hop.scanned)
+    }
+
+    /// `--reqheader`/`--basicauth` headers, sent to the scanned host only.
+    fn custom_headers_for(&self, hop: &HopRequest<'_>) -> &[(String, String)] {
+        if hop.scanned {
+            &self.custom_headers
+        } else {
+            &[]
+        }
     }
 
     /// Headers reqwest would send: `--reqheader` values (appended, so they win
     /// over the defaults), then `User-Agent`, `Accept: */*` and `Host` if unset.
-    fn tunnel_request_headers(&self, sni: &str) -> Result<reqwest::header::HeaderMap> {
+    fn tunnel_request_headers(&self, hop: &HopRequest<'_>) -> Result<reqwest::header::HeaderMap> {
         use reqwest::header::{ACCEPT, HOST, HeaderMap, HeaderName, HeaderValue, USER_AGENT};
         let invalid = |name: &str| {
             crate::error::TlsError::Other(format!("Invalid HTTP request header {name}"))
         };
         let mut headers = HeaderMap::new();
-        for (name, value) in &self.custom_headers {
+        for (name, value) in self.custom_headers_for(hop) {
             let header_name = HeaderName::from_bytes(name.as_bytes()).map_err(|_| invalid(name))?;
             let header_value = HeaderValue::from_str(value).map_err(|_| invalid(name))?;
             headers.append(header_name, header_value);
         }
         let user_agent =
             HeaderValue::from_str(&self.user_agent).map_err(|_| invalid("user-agent"))?;
-        let host = HeaderValue::from_str(&host_header(sni, self.target.port))
-            .map_err(|_| invalid("host"))?;
+        let host =
+            HeaderValue::from_str(&host_header(hop.host, hop.port)).map_err(|_| invalid("host"))?;
         headers.entry(USER_AGENT).or_insert(user_agent);
         headers
             .entry(ACCEPT)
@@ -430,9 +632,45 @@ impl HeaderAnalyzer {
     }
 }
 
+const HSTS_HEADER: &str = "strict-transport-security";
+
+/// One request of the header check.
+struct HopRequest<'a> {
+    /// Sent as TLS SNI and HTTP `Host`.
+    host: &'a str,
+    port: u16,
+    /// Path and query of the request line.
+    path: &'a str,
+    /// The scanned host (gets the custom headers and client identity).
+    scanned: bool,
+}
+
 /// URL whose host reqwest sends as both the TLS SNI and the HTTP `Host`.
-fn request_url(request_host: &str, port: u16) -> String {
-    format!("https://{}/", canonical_target(request_host, port))
+fn request_url(request_host: &str, port: u16, path: &str) -> String {
+    format!("https://{}{}", canonical_target(request_host, port), path)
+}
+
+/// Path and query of `url` for the request line (already percent-encoded).
+fn request_path(url: &reqwest::Url) -> String {
+    match url.query() {
+        Some(query) => format!("{}?{query}", url.path()),
+        None => url.path().to_string(),
+    }
+}
+
+/// Host (IPv6 without brackets) and port of an `https` URL.
+fn url_authority(url: &reqwest::Url) -> Option<(String, u16)> {
+    let host = match url.host()? {
+        url::Host::Domain(domain) => domain.to_string(),
+        url::Host::Ipv4(address) => address.to_string(),
+        url::Host::Ipv6(address) => address.to_string(),
+    };
+    Some((host, url.port_or_known_default()?))
+}
+
+fn log_fetch(status: reqwest::StatusCode, started: std::time::Instant) {
+    #[rustfmt::skip]
+    tracing::debug!(event_name = "http.headers.fetch.completed", http_status = status.as_u16(), duration_ms = started.elapsed().as_millis() as u64, "HTTP header request completed");
 }
 
 /// `Host` value as reqwest renders it: the port is omitted when it is 443.
@@ -990,7 +1228,7 @@ mod tests {
     #[tokio::test]
     async fn test_analyze_headers_redirect() {
         let response =
-            "HTTP/1.1 302 Found\r\nLocation: https://example.com/\r\nContent-Length: 0\r\n\r\n"
+            "HTTP/1.1 302 Found\r\nLocation: http://example.com/\r\nContent-Length: 0\r\n\r\n"
                 .to_string();
         let port = spawn_https_server(response).await;
         let target = localhost_target(port);
@@ -1000,7 +1238,7 @@ mod tests {
         assert_eq!(result.http_status_code, Some(302));
         assert_eq!(
             result.redirect_location.as_deref(),
-            Some("https://example.com/")
+            Some("http://example.com/")
         );
     }
 
@@ -1314,6 +1552,15 @@ mod tests {
         );
     }
 
+    fn scanned_hop(host: &str) -> HopRequest<'_> {
+        HopRequest {
+            host,
+            port: 443,
+            path: "/",
+            scanned: true,
+        }
+    }
+
     #[test]
     fn test_tunnel_request_headers_match_reqwest_precedence() {
         let analyzer = HeaderAnalyzer::with_custom_headers(
@@ -1323,13 +1570,15 @@ mod tests {
                 ("User-Agent".into(), "custom-ua".into()),
             ],
         );
-        let headers = analyzer.tunnel_request_headers("vhost.sni.test").unwrap();
+        let headers = analyzer
+            .tunnel_request_headers(&scanned_hop("vhost.sni.test"))
+            .unwrap();
         assert_eq!(headers["host"], "custom.host");
         assert_eq!(headers["user-agent"], "custom-ua");
         assert_eq!(headers["accept"], "*/*");
 
         let headers = HeaderAnalyzer::new(localhost_target(443))
-            .tunnel_request_headers("vhost.sni.test")
+            .tunnel_request_headers(&scanned_hop("vhost.sni.test"))
             .unwrap();
         assert_eq!(headers["host"], "vhost.sni.test");
 
@@ -1353,7 +1602,7 @@ mod tests {
             ),
         ] {
             let error = analyzer
-                .tunnel_request_headers(sni)
+                .tunnel_request_headers(&scanned_hop(sni))
                 .unwrap_err()
                 .to_string();
             assert!(
@@ -1460,7 +1709,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            request_url(&target.hostname, target.port),
+            request_url(&target.hostname, target.port, "/"),
             "https://[2001:db8::1]:443/"
         );
     }
@@ -1517,5 +1766,330 @@ mod tests {
         assert!(SecurityGrade::C.description().contains("Fair"));
         assert!(SecurityGrade::D.description().contains("Poor"));
         assert!(SecurityGrade::F.description().contains("Failing"));
+    }
+
+    /// HTTPS server answering every connection by request path:
+    /// `route(path, port)` returns the raw response.
+    async fn spawn_routing_server(route: fn(&str, u16) -> String) -> u16 {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let _ = crate::utils::rustls_provider::install_default();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+        let config = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![cert.cert.der().clone()],
+                rustls_pki_types::PrivateKeyDer::Pkcs8(rustls_pki_types::PrivatePkcs8KeyDer::from(
+                    cert.signing_key.serialize_der(),
+                )),
+            )
+            .unwrap();
+        let acceptor = TlsAcceptor::from(std::sync::Arc::new(config));
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let acceptor = acceptor.clone();
+                tokio::spawn(async move {
+                    let Ok(mut tls) = acceptor.accept(stream).await else {
+                        return;
+                    };
+                    let mut buffer = [0u8; 4096];
+                    let read = tls.read(&mut buffer).await.unwrap_or(0);
+                    let request = String::from_utf8_lossy(&buffer[..read]).to_string();
+                    let path = request.split(' ').nth(1).unwrap_or("/").to_string();
+                    let _ = tls.write_all(route(&path, port).as_bytes()).await;
+                    let _ = tls.shutdown().await;
+                });
+            }
+        });
+        port
+    }
+
+    fn redirect_to(status: &str, location: &str) -> String {
+        format!(
+            "HTTP/1.1 {status}\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+    }
+
+    const FINAL_PAGE: &str = "HTTP/1.1 200 OK\r\nContent-Security-Policy: default-src 'self'\r\nX-Frame-Options: DENY\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+
+    #[tokio::test]
+    async fn content_headers_are_graded_on_the_final_response_and_hsts_on_the_first() {
+        let port = spawn_routing_server(|path, port| match path {
+            "/" => "HTTP/1.1 301 Moved\r\nLocation: /a\r\nStrict-Transport-Security: max-age=31536000\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
+            "/a" => redirect_to("302 Found", &format!("https://user:pw@localhost:{port}/b?token=secret#x")),
+            "/b?token=secret" => FINAL_PAGE.to_string(),
+            other => panic!("unexpected path {other}"),
+        })
+        .await;
+
+        let result = HeaderAnalyzer::new(localhost_target(port))
+            .analyze()
+            .await
+            .unwrap();
+
+        assert_eq!(result.http_status_code, Some(200));
+        assert_eq!(result.redirect_location, None);
+        let hops: Vec<_> = result
+            .redirect_chain
+            .iter()
+            .map(|hop| (hop.status, hop.location.clone(), hop.not_followed))
+            .collect();
+        assert_eq!(
+            hops,
+            vec![
+                (301, format!("https://localhost:{port}/a"), None),
+                (302, format!("https://localhost:{port}/b"), None),
+            ]
+        );
+        assert!(result.headers.contains_key("content-security-policy"));
+        assert_eq!(result.headers[HSTS_HEADER], "max-age=31536000");
+        assert!(result.hsts_analysis.as_ref().unwrap().enabled);
+        assert!(
+            !result
+                .issues
+                .iter()
+                .any(|issue| matches!(issue.issue_type, IssueType::Missing)
+                    && (issue.header_name.contains("Content-Security-Policy")
+                        || issue.header_name.contains("Strict-Transport-Security"))),
+            "{:?}",
+            result.issues
+        );
+        let json = serde_json::to_value(&result).unwrap();
+        assert_eq!(json["redirect_chain"][0]["status"], 301);
+        assert!(json["redirect_chain"][0].get("not_followed").is_none());
+    }
+
+    #[tokio::test]
+    async fn hsts_set_only_after_a_redirect_does_not_count() {
+        let port = spawn_routing_server(|path, _| match path {
+            "/" => redirect_to("308 Permanent Redirect", "/home"),
+            _ => "HTTP/1.1 200 OK\r\nStrict-Transport-Security: max-age=31536000\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
+        })
+        .await;
+
+        let result = HeaderAnalyzer::new(localhost_target(port))
+            .analyze()
+            .await
+            .unwrap();
+
+        assert!(!result.headers.contains_key(HSTS_HEADER));
+        assert!(!result.hsts_analysis.as_ref().unwrap().enabled);
+    }
+
+    async fn single_stop(
+        route: fn(&str, u16) -> String,
+        allow_private: bool,
+    ) -> (HeaderAnalysisResult, u16) {
+        let port = spawn_routing_server(route).await;
+        let result = HeaderAnalyzer::new(localhost_target(port))
+            .with_allow_private(allow_private)
+            .analyze()
+            .await
+            .unwrap();
+        (result, port)
+    }
+
+    #[tokio::test]
+    async fn redirect_loops_stop_at_the_repeated_url() {
+        let (result, _) = single_stop(
+            |path, _| match path {
+                "/" => redirect_to("302 Found", "/x"),
+                _ => redirect_to("302 Found", "/#again"),
+            },
+            false,
+        )
+        .await;
+        assert_eq!(result.redirect_chain.len(), 2);
+        assert_eq!(
+            result.redirect_chain[1].not_followed,
+            Some(super::super::redirects::RedirectStop::Loop)
+        );
+        assert_eq!(result.http_status_code, Some(302));
+    }
+
+    #[tokio::test]
+    async fn redirects_stop_after_the_maximum_number_of_hops() {
+        let (result, _) = single_stop(
+            |path, _| {
+                let next: u32 = path.trim_start_matches('/').parse().unwrap_or(0) + 1;
+                redirect_to("307 Temporary Redirect", &format!("/{next}"))
+            },
+            false,
+        )
+        .await;
+        let max = super::super::redirects::MAX_REDIRECTS;
+        assert_eq!(result.redirect_chain.len(), max + 1);
+        assert!(
+            result.redirect_chain[..max]
+                .iter()
+                .all(|hop| hop.not_followed.is_none())
+        );
+        assert_eq!(
+            result.redirect_chain[max].not_followed,
+            Some(super::super::redirects::RedirectStop::TooManyRedirects)
+        );
+    }
+
+    #[tokio::test]
+    async fn redirects_to_plain_http_or_invalid_urls_are_not_followed() {
+        use super::super::redirects::RedirectStop;
+        let (result, _) =
+            single_stop(|_, _| redirect_to("301 Moved", "http://localhost/"), false).await;
+        assert_eq!(
+            result.redirect_chain[0].not_followed,
+            Some(RedirectStop::NotHttps)
+        );
+        assert_eq!(result.redirect_chain[0].location, "http://localhost/");
+
+        let (result, _) = single_stop(|_, _| redirect_to("301 Moved", "https://[::1"), false).await;
+        assert_eq!(
+            result.redirect_chain[0].not_followed,
+            Some(RedirectStop::InvalidLocation)
+        );
+        assert_eq!(result.redirect_chain[0].location, "https://[::1");
+        assert_eq!(result.redirect_location.as_deref(), Some("https://[::1"));
+
+        // A 300 Multiple Choices is not followed automatically.
+        let (result, _) =
+            single_stop(|_, _| redirect_to("300 Multiple Choices", "/x"), false).await;
+        assert!(result.redirect_chain.is_empty());
+    }
+
+    #[tokio::test]
+    async fn redirects_to_private_addresses_need_allow_private() {
+        use super::super::redirects::RedirectStop;
+        let route = |path: &str, port: u16| match path {
+            "/" => redirect_to("302 Found", &format!("https://127.0.0.1:{port}/final")),
+            _ => FINAL_PAGE.to_string(),
+        };
+        let (refused, _) = single_stop(route, false).await;
+        assert_eq!(refused.redirect_chain.len(), 1);
+        assert_eq!(
+            refused.redirect_chain[0].not_followed,
+            Some(RedirectStop::PrivateAddress)
+        );
+        assert_eq!(refused.http_status_code, Some(302));
+
+        let (followed, _) = single_stop(route, true).await;
+        assert_eq!(followed.redirect_chain[0].not_followed, None);
+        assert_eq!(followed.http_status_code, Some(200));
+        assert!(followed.headers.contains_key("x-frame-options"));
+    }
+
+    #[tokio::test]
+    async fn unreachable_or_unresolvable_redirect_targets_are_reported() {
+        use super::super::redirects::RedirectStop;
+        let (result, _) = single_stop(
+            |_, _| redirect_to("302 Found", "https://127.0.0.1:1/"),
+            true,
+        )
+        .await;
+        assert_eq!(
+            result.redirect_chain[0].not_followed,
+            Some(RedirectStop::FetchFailed)
+        );
+
+        let (result, _) =
+            single_stop(|_, _| redirect_to("302 Found", "https://0x7f.0.0.1/"), true).await;
+        assert_eq!(
+            result.redirect_chain[0].not_followed,
+            Some(RedirectStop::FetchFailed)
+        );
+    }
+
+    #[tokio::test]
+    async fn cross_host_redirects_tunnel_through_the_proxy_without_credentials() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let port = spawn_routing_server(|path, port| match path {
+            "/" => redirect_to("302 Found", &format!("https://127.0.0.1:{port}/final")),
+            _ => FINAL_PAGE.to_string(),
+        })
+        .await;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_port = listener.local_addr().unwrap().port();
+        let (sender, mut connects) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Ok((mut client, _)) = listener.accept().await {
+                let sender = sender.clone();
+                tokio::spawn(async move {
+                    let mut head = Vec::new();
+                    let mut byte = [0u8; 1];
+                    while !head.ends_with(b"\r\n\r\n") && client.read(&mut byte).await.unwrap() == 1
+                    {
+                        head.push(byte[0]);
+                    }
+                    let line = String::from_utf8(head)
+                        .unwrap()
+                        .lines()
+                        .next()
+                        .unwrap()
+                        .to_string();
+                    sender.send(line).unwrap();
+                    let mut upstream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                        .await
+                        .unwrap();
+                    client
+                        .write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                        .await
+                        .unwrap();
+                    let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+                });
+            }
+        });
+
+        let result = network_runtime::scope_proxy(
+            Some(format!("http://127.0.0.1:{proxy_port}")),
+            HeaderAnalyzer::with_custom_headers(
+                localhost_target(port),
+                vec![("Authorization".into(), "Basic x".into())],
+            )
+            .with_allow_private(true)
+            .analyze(),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(result.http_status_code, Some(200));
+        assert!(
+            connects
+                .recv()
+                .await
+                .unwrap()
+                .starts_with(&format!("CONNECT localhost:{port}"))
+        );
+        assert!(
+            connects
+                .recv()
+                .await
+                .unwrap()
+                .contains(&format!("127.0.0.1:{port}"))
+        );
+        let hop = HopRequest {
+            host: "other.example",
+            port: 443,
+            path: "/",
+            scanned: false,
+        };
+        let analyzer = HeaderAnalyzer::with_custom_headers(
+            localhost_target(port),
+            vec![("Authorization".into(), "Basic x".into())],
+        );
+        assert!(
+            !analyzer
+                .tunnel_request_headers(&hop)
+                .unwrap()
+                .contains_key("authorization")
+        );
+        assert!(analyzer.identity_for(&hop).is_none());
+    }
+
+    #[test]
+    fn redirect_targets_keep_path_query_and_unbracketed_hosts() {
+        let url = reqwest::Url::parse("https://[2001:db8::1]:8443/a%20b?q=1").unwrap();
+        assert_eq!(request_path(&url), "/a%20b?q=1");
+        assert_eq!(url_authority(&url), Some(("2001:db8::1".to_string(), 8443)));
+        let url = reqwest::Url::parse("https://1.2.3.4/").unwrap();
+        assert_eq!(url_authority(&url), Some(("1.2.3.4".to_string(), 443)));
     }
 }

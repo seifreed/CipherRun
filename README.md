@@ -640,8 +640,19 @@ and X-Content-Type-Options value counts, X-Frame-Options values form a set
 (`DENY, DENY` is DENY) and the last recognised Referrer-Policy token is the
 policy. An enforced CSP `frame-ancestors` directive replaces X-Frame-Options,
 and `'unsafe-inline'` is not reported in a CSP source list that also has a
-nonce, a hash or `'strict-dynamic'` (CSP3 ignores it there). Redirects are not
-followed: a 3xx response is graded on its own headers.
+nonce, a hash or `'strict-dynamic'` (CSP3 ignores it there). Redirects are
+followed like securityheaders.com and Mozilla Observatory do: up to 10
+301/302/303/307/308 hops, https only. Content headers (CSP, X-Frame-Options,
+Referrer-Policy, Permissions-Policy, COOP/COEP/CORP, X-Content-Type-Options)
+and cookies are graded on the final response; HSTS is judged on the first
+response of the scanned host (RFC 6797 §8.1), so HSTS set only after a redirect
+does not count. A redirect to another host is resolved, refused when it points
+to a private or local address without `--allow-private`, pinned to the checked
+address, and sent without `--reqheader`, `--basicauth` or the `--mtls`
+certificate. The chain (status and target without userinfo, query or fragment
+per hop, and why a hop was not followed: loop, too many redirects, not https,
+invalid Location, private address, fetch failed) is in every output format as
+`redirect_chain`; grading then uses the last response fetched.
 `--no-check-certificate` grades as if the certificate were trusted (SSL Labs'
 "trust ignored" grade) but the report keeps the real expiry, hostname and
 trust status, so an expired or untrusted certificate is never shown as valid.
@@ -1041,8 +1052,8 @@ CONNECT to its IP. The HTTP security-header request (`--headers`) does the
 same when `--sni-name` is set: it opens the CONNECT tunnel to the scanned
 address itself, sends the `--sni-name` value as TLS SNI and as `Host`, and reads only the response head (at most 64 KiB, within the
 10 s request timeout). It keeps `--user-agent`, `--reqheader`, `--basicauth` and
-the `--mtls` client certificate, does not follow redirects, and offers only
-HTTP/1.1 over that tunnel. Without `--sni-name` the proxy is asked to CONNECT
+the `--mtls` client certificate, and offers only HTTP/1.1 over that tunnel.
+Redirects to other hosts tunnel to the checked address of that host. Without `--sni-name` the proxy is asked to CONNECT
 to the target hostname.
 
 `--proxy` also accepts a SOCKS5 proxy for TLS scans:

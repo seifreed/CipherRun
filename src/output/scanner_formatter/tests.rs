@@ -1142,7 +1142,11 @@ fn test_display_sections_smoke() {
         }),
         http_status_code: Some(302),
         redirect_location: Some("https://example.com".to_string()),
-        redirect_chain: vec!["https://example.com".to_string()],
+        redirect_chain: vec![crate::http::redirects::RedirectHop {
+            status: 302,
+            location: "https://example.com/".to_string(),
+            not_followed: Some(crate::http::redirects::RedirectStop::FetchFailed),
+        }],
         server_hostname: Some("example.com".to_string()),
     };
     formatter.display_http_headers_results(&header_result);

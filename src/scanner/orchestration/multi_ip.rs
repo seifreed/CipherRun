@@ -292,14 +292,19 @@ fn common_section<T: serde::Serialize + Clone>(
         .then(|| first.clone())
 }
 
-/// A section's JSON without per-connection noise: timings (`*_ms`) and the raw
-/// HTTP header map (request IDs such as `cf-ray` differ on every response).
+/// A section's JSON without per-connection noise: timings (`*_ms`), the raw
+/// HTTP header map (request IDs such as `cf-ray` differ on every response),
+/// the server clock check and cookie expiry dates (both follow the `Date` of
+/// each response).
 /// The analysis derived from the headers (score, issues, HSTS...) is still compared.
 fn comparable<T: serde::Serialize>(section: &T) -> Option<serde_json::Value> {
     fn strip(value: &mut serde_json::Value) {
         match value {
             serde_json::Value::Object(map) => {
-                map.retain(|key, _| !key.ends_with("_ms") && key != "headers");
+                map.retain(|key, _| {
+                    !key.ends_with("_ms")
+                        && !matches!(key.as_str(), "headers" | "datetime_check" | "expires")
+                });
                 map.values_mut().for_each(strip);
             }
             serde_json::Value::Array(items) => items.iter_mut().for_each(strip),
@@ -471,5 +476,14 @@ mod tests {
                        "sims": [{"handshake_time_ms": 5, "ok": true}]});
         assert_eq!(comparable(&a), comparable(&b));
         assert_ne!(comparable(&a), comparable(&c));
+
+        // Responses fetched seconds apart differ in Date-derived fields only.
+        let at = |second: u8| {
+            json!({"http_headers": {"score": 90,
+                "datetime_check": {"server_date": format!("Tue, 22 Dec 2026 07:16:{second} GMT")},
+                "cookie_analysis": {"cookies": [{"name": "AEC", "secure": true,
+                    "expires": format!("Sun, 20-Jun-2027 07:16:{second} GMT")}]}}})
+        };
+        assert_eq!(comparable(&at(48)), comparable(&at(50)));
     }
 }
