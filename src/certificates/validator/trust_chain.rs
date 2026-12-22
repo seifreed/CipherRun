@@ -853,6 +853,77 @@ mod tests {
         }));
     }
 
+    /// Clients build the path from whatever the server sends: an intermediate
+    /// placed after the root, a duplicate, or an unrelated certificate must not
+    /// make a trusted chain read as broken (SSL Labs: "Incorrect order").
+    #[test]
+    fn out_of_order_and_extra_certificates_do_not_break_a_trusted_chain() {
+        use rcgen::Issuer;
+
+        let (root_params, root_key) = named_ca("Order Root");
+        let root = root_params.self_signed(&root_key).expect("root");
+        let (int_params, int_key) = named_ca("Order Intermediate");
+        let intermediate = int_params
+            .clone()
+            .signed_by(&int_key, &Issuer::from_params(&root_params, &root_key))
+            .expect("intermediate");
+        let leaf_key = rcgen::KeyPair::generate().expect("leaf key");
+        let leaf = rcgen::CertificateParams::new(vec!["example.com".to_string()])
+            .expect("leaf params")
+            .signed_by(&leaf_key, &Issuer::from_params(&int_params, &int_key))
+            .expect("leaf");
+        let (unrelated_params, unrelated_key) = named_ca("Unrelated CA");
+        let unrelated = unrelated_params
+            .self_signed(&unrelated_key)
+            .expect("unrelated");
+
+        let mut validator = CertificateValidator::new("example.com".to_string());
+        validator.additional_ca_entries = vec![fixture_ca("root", root.der().as_ref())];
+        let validate = |certificates: Vec<CertificateInfo>| {
+            let chain = CertificateChain {
+                chain_length: certificates.len(),
+                certificates,
+                chain_size_bytes: 0,
+            };
+            validator.validate_chain(&chain).expect("validation result")
+        };
+
+        let in_order = validate(vec![
+            parsed(leaf.der().as_ref()),
+            parsed(intermediate.der().as_ref()),
+            parsed(root.der().as_ref()),
+        ]);
+        assert!(in_order.valid, "{:?}", in_order.issues);
+        assert!(
+            !in_order
+                .issues
+                .iter()
+                .any(|issue| issue.issue_type == IssueType::ChainOrder)
+        );
+
+        for presented in [
+            vec![
+                parsed(leaf.der().as_ref()),
+                parsed(root.der().as_ref()),
+                parsed(intermediate.der().as_ref()),
+            ],
+            vec![
+                parsed(leaf.der().as_ref()),
+                parsed(unrelated.der().as_ref()),
+                parsed(intermediate.der().as_ref()),
+                parsed(intermediate.der().as_ref()),
+            ],
+        ] {
+            let result = validate(presented);
+            assert!(result.trust_chain_valid, "{:?}", result.issues);
+            assert!(result.valid, "{:?}", result.issues);
+            assert_eq!(result.trusted_ca.as_deref(), Some("Additional CA (root)"));
+            assert!(result.issues.iter().any(|issue| {
+                issue.issue_type == IssueType::ChainOrder && issue.severity == IssueSeverity::Low
+            }));
+        }
+    }
+
     #[test]
     fn rejects_a_validly_signed_chain_with_an_untrusted_self_signed_root() {
         let (leaf, ca) = generated_ca_chain();

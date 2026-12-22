@@ -540,6 +540,13 @@ The certificate key follows the same guide: an RSA/DSA key below 2048 bits (or
 an EC key below 224 bits) caps the grade at `B`, an RSA/DSA key below 1024 bits
 grades `F`, and a SHA-1 or MD5 signature on the leaf or an intermediate grades
 `T`, as SSL Labs no longer trusts it.
+Certificate checks follow the issuance path clients build from the presented
+certificates: intermediates sent out of order, duplicates or unrelated extra
+certificates do not break trust and are reported as a `Low` `ChainOrder`
+issue (SSL Labs "Incorrect order" / "Contains extra certs"). A last
+certificate that is a cross-signed copy of a stored root (for example ISRG
+Root X1 issued by the expired DST Root CA X3) is not checked for expiry or
+SHA-1, since clients anchor at the stored root instead.
 Cipher strength uses effective security, not the nominal key size: 3DES
 (nominal 168-bit key, 112 bits effective) and the other 64-bit block ciphers
 (IDEA, RC2) are `LOW`, like RC4, never `MEDIUM`, as sslscan and testssl.sh

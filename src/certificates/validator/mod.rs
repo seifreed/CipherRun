@@ -121,6 +121,10 @@ pub enum IssueType {
     ExpiringSoon,
     MissingExtension,
     InvalidDate,
+    /// The server sent the chain out of issuance order or with certificates
+    /// that are not part of the path. Clients reorder it, so trust is
+    /// unaffected (SSL Labs reports "Incorrect order" / "Contains extra certs").
+    ChainOrder,
 }
 
 /// Certificate validator
@@ -261,9 +265,24 @@ impl CertificateValidator {
     }
 
     /// Validate certificate chain
-    pub fn validate_chain(&self, chain: &CertificateChain) -> Result<ValidationResult> {
+    pub fn validate_chain(&self, presented: &CertificateChain) -> Result<ValidationResult> {
         let mut issues = Vec::new();
         let mut valid = true;
+
+        // Validate the path clients build, not the presented order.
+        let (path, reordered) = presented.issuance_path();
+        if reordered {
+            issues.push(ValidationIssue {
+                severity: IssueSeverity::Low,
+                issue_type: IssueType::ChainOrder,
+                description: format!(
+                    "Certificate chain is out of order or contains certificates outside the issuance path ({} sent, {} used)",
+                    presented.certificates.len(),
+                    path.certificates.len()
+                ),
+            });
+        }
+        let chain = &path;
 
         // Get leaf certificate
         let leaf = match chain.leaf() {

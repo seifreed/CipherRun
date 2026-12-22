@@ -101,6 +101,42 @@ impl CertificateChain {
         self.certificates.get(1..end).unwrap_or(&[])
     }
 
+    /// The issuance path a client builds from the presented certificates.
+    ///
+    /// Starting at the leaf, each step takes the first not-yet-used presented
+    /// certificate whose subject names the current certificate's issuer, until a
+    /// self-issued certificate or no further issuer is found. Servers sometimes
+    /// send intermediates out of order, or add duplicates and unrelated
+    /// certificates; browsers and OpenSSL build the path regardless, so a
+    /// strictly positional check would wrongly report such a chain as broken.
+    /// A chain sent in issuance order yields itself. The flag is true when the
+    /// presented list differs from the path (reordered or extra certificates).
+    pub fn issuance_path(&self) -> (CertificateChain, bool) {
+        let mut remaining: Vec<&CertificateInfo> = self.certificates.iter().skip(1).collect();
+        let mut path: Vec<CertificateInfo> =
+            self.certificates.first().into_iter().cloned().collect();
+        let mut reordered = false;
+        while let Some(current) = path.last()
+            && current.subject != current.issuer
+            && let Some(position) = remaining
+                .iter()
+                .position(|candidate| candidate.subject == current.issuer)
+        {
+            reordered |= position != 0;
+            path.push(remaining.remove(position).clone());
+        }
+        let differs = reordered || !remaining.is_empty();
+        let chain_size_bytes = path.iter().map(|cert| cert.der_bytes.len()).sum();
+        (
+            CertificateChain {
+                chain_length: path.len(),
+                certificates: path,
+                chain_size_bytes,
+            },
+            differs,
+        )
+    }
+
     /// Check if chain is complete (has self-signed root CA)
     pub fn is_complete(&self) -> bool {
         self.certificates
@@ -113,6 +149,58 @@ impl CertificateChain {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn issuance_path_follows_issuers_and_drops_unused_certificates() {
+        let cert = |subject: &str, issuer: &str, der: u8| CertificateInfo {
+            subject: subject.to_string(),
+            issuer: issuer.to_string(),
+            der_bytes: vec![der; 3],
+            ..Default::default()
+        };
+        let subjects = |chain: &CertificateChain| -> Vec<String> {
+            chain
+                .certificates
+                .iter()
+                .map(|cert| cert.subject.clone())
+                .collect()
+        };
+        let leaf = cert("CN=leaf", "CN=int", 1);
+        let intermediate = cert("CN=int", "CN=root", 2);
+        let root = cert("CN=root", "CN=root", 3);
+        let other = cert("CN=other", "CN=other", 4);
+        let chain_of = |certificates: Vec<CertificateInfo>| CertificateChain {
+            chain_length: certificates.len(),
+            certificates,
+            chain_size_bytes: 0,
+        };
+
+        let (path, differs) =
+            chain_of(vec![leaf.clone(), intermediate.clone(), root.clone()]).issuance_path();
+        assert_eq!(subjects(&path), ["CN=leaf", "CN=int", "CN=root"]);
+        assert!(!differs);
+        assert_eq!((path.chain_length, path.chain_size_bytes), (3, 9));
+
+        let (path, differs) = chain_of(vec![
+            leaf.clone(),
+            other,
+            root.clone(),
+            intermediate.clone(),
+            root,
+        ])
+        .issuance_path();
+        assert_eq!(subjects(&path), ["CN=leaf", "CN=int", "CN=root"]);
+        assert!(differs);
+
+        // A leaf whose issuer was not sent: the path is the leaf alone.
+        let (path, differs) = chain_of(vec![leaf]).issuance_path();
+        assert_eq!(subjects(&path), ["CN=leaf"]);
+        assert!(!differs);
+
+        let (path, differs) = chain_of(Vec::new()).issuance_path();
+        assert!(path.certificates.is_empty());
+        assert!(!differs);
+    }
 
     #[test]
     fn test_certificate_chain_helpers() {

@@ -219,9 +219,12 @@ impl TrustStoreValidator {
     /// Validate certificate chain against all platform trust stores
     pub fn validate_chain(&self, chain: &CertificateChain) -> Result<TrustValidationResult> {
         let mut platform_status = BTreeMap::new();
+        // Trust follows the issuance path clients build, whatever the order
+        // the server sent the certificates in.
+        let (path, _) = chain.issuance_path();
 
         for platform in TrustStore::all() {
-            let status = self.validate_against_platform(chain, platform)?;
+            let status = self.validate_against_platform(&path, platform)?;
             platform_status.insert(platform, status);
         }
 

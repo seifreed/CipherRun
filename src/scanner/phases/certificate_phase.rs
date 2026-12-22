@@ -413,12 +413,10 @@ impl CertificatePhase {
             return Ok(None);
         };
 
-        // Extract issuer certificate (for OCSP/CRL verification)
-        let issuer_cert = if chain.certificates.len() >= 2 {
-            chain.certificates.get(1)
-        } else {
-            None
-        };
+        // Extract issuer certificate (for OCSP/CRL verification): the leaf's
+        // issuer on the issuance path, wherever the server placed it.
+        let (path, _) = chain.issuance_path();
+        let issuer_cert = path.certificates.get(1);
 
         // Perform revocation check
         let stapling_checker = RevocationChecker::new(context.args.tls.phone_out);
