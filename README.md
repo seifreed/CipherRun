@@ -764,7 +764,10 @@ nonce, a hash or `'strict-dynamic'` (CSP3 ignores it there). `'unsafe-inline'`
 costs points only when it lets inline script run (script-src-elem/-attr,
 script-src or default-src, and no other policy in the response blocks it);
 allowing only inline style is an `INFO` finding, as Mozilla Observatory scores
-it neutral. Redirects are
+it neutral. `Access-Control-Allow-Origin: *` (a public resource, neutral on
+Observatory) and its combination with `Access-Control-Allow-Credentials: true`
+(which browsers refuse, so credentials are never exposed) are `INFO` findings
+too. Redirects are
 followed like securityheaders.com and Mozilla Observatory do: up to 10
 301/302/303/307/308 hops, https only. Content headers (CSP, X-Frame-Options,
 Referrer-Policy, Permissions-Policy, COOP/COEP/CORP, X-Content-Type-Options)

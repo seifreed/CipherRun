@@ -436,7 +436,8 @@ API policy IDs are per tenant (two tenants can both own `pci`); admins add
   X-Frame-Options value set and the last known Referrer-Policy token; CSP
   `frame-ancestors` replaces X-Frame-Options; `'unsafe-inline'` next to a
   nonce, hash or `'strict-dynamic'` is not flagged, and inline style alone
-  (no inline script) is only `INFO`. Redirects are followed (max
+  (no inline script) is only `INFO`, like `Access-Control-Allow-Origin: *`
+  (with or without credentials, which browsers refuse with `*`). Redirects are followed (max
   10, https only): content headers and cookies are graded on the final page,
   HSTS on the first response of the scanned host. Check `redirect_chain`: a hop
   with `not_followed` (loop, not_https, private_address without

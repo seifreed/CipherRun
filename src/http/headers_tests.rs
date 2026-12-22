@@ -221,11 +221,19 @@ fn test_cors_wildcard_with_credentials() {
         ("Access-Control-Allow-Credentials", "true"),
     ]);
 
+    // Browsers refuse credentialed responses with a wildcard origin, and a
+    // public resource is neutral on Mozilla Observatory: no points lost.
     let issues = SecurityHeaderChecker::check_all_headers(&headers);
-    assert!(issues.iter().any(|i| {
-        i.header_name == "Access-Control-Allow-Origin"
-            && matches!(i.issue_type, IssueType::Insecure)
-    }));
+    let cors: Vec<_> = issues
+        .iter()
+        .filter(|i| i.header_name == "Access-Control-Allow-Origin")
+        .collect();
+    assert!(
+        cors.iter()
+            .any(|i| matches!(i.issue_type, IssueType::Invalid)
+                && i.description.contains("browsers refuse"))
+    );
+    assert!(cors.iter().all(|i| i.severity == IssueSeverity::Info));
 }
 
 #[test]
@@ -369,7 +377,9 @@ fn test_cors_wildcard_without_credentials_is_weak() {
 
     let issues = SecurityHeaderChecker::check_all_headers(&headers);
     assert!(issues.iter().any(|i| {
-        i.header_name == "Access-Control-Allow-Origin" && matches!(i.issue_type, IssueType::Weak)
+        i.header_name == "Access-Control-Allow-Origin"
+            && matches!(i.issue_type, IssueType::Weak)
+            && i.severity == IssueSeverity::Info
     }));
 }
 
@@ -383,7 +393,7 @@ fn test_cors_wildcard_with_credentials_trims_values() {
     let issues = SecurityHeaderChecker::check_all_headers(&headers);
     assert!(issues.iter().any(|issue| {
         issue.header_name == "Access-Control-Allow-Origin"
-            && matches!(issue.issue_type, IssueType::Insecure)
+            && matches!(issue.issue_type, IssueType::Invalid)
     }));
 }
 

@@ -460,24 +460,30 @@ impl SecurityHeaderChecker {
         }
     }
 
-    /// Check CORS headers
+    /// Check CORS headers. `Access-Control-Allow-Origin: *` makes a resource
+    /// public, which Mozilla Observatory scores as neutral
+    /// ("cross-origin-resource-sharing-implemented-with-public-access"), and
+    /// browsers refuse credentialed responses with a wildcard origin (Fetch
+    /// "CORS check"), so neither costs points.
     fn check_cors(headers: &HashMap<String, String>, issues: &mut Vec<HeaderIssue>) {
         let key = Self::find_header_case_insensitive(headers, "access-control-allow-origin");
 
         if let Some((_, value)) = key
             && value.trim() == "*"
         {
-            // Check if credentials are allowed
             if let Some((_, creds)) =
                 Self::find_header_case_insensitive(headers, "access-control-allow-credentials")
                 && creds.trim().eq_ignore_ascii_case("true")
             {
                 issues.push(HeaderIssue {
                     header_name: "Access-Control-Allow-Origin".to_string(),
-                    severity: IssueSeverity::High,
-                    issue_type: IssueType::Insecure,
-                    description: "CORS allows credentials with wildcard origin".to_string(),
-                    recommendation: "Do not use '*' with Access-Control-Allow-Credentials: true"
+                    severity: IssueSeverity::Info,
+                    issue_type: IssueType::Invalid,
+                    description: "CORS combines a wildcard origin with credentials, which \
+                                  browsers refuse (credentials are not exposed)"
+                        .to_string(),
+                    recommendation: "Drop Access-Control-Allow-Credentials or list the allowed \
+                                     origins explicitly"
                         .to_string(),
                     preload_status: None,
                 });
@@ -485,10 +491,11 @@ impl SecurityHeaderChecker {
 
             issues.push(HeaderIssue {
                 header_name: "Access-Control-Allow-Origin".to_string(),
-                severity: IssueSeverity::Medium,
+                severity: IssueSeverity::Info,
                 issue_type: IssueType::Weak,
-                description: "CORS allows all origins with '*'".to_string(),
-                recommendation: "Specify allowed origins explicitly".to_string(),
+                description: "CORS allows all origins with '*' (public resource)".to_string(),
+                recommendation: "Specify allowed origins explicitly unless the resource is public"
+                    .to_string(),
                 preload_status: None,
             });
         }
