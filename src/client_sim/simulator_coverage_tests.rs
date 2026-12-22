@@ -384,3 +384,139 @@ async fn unparseable_server_certificate_fails_limited_clients() {
         result.error
     );
 }
+
+/// Loopback OpenSSL server that accepts only TLS 1.2
+/// DHE-RSA-AES128-GCM-SHA256 with `dh`, like dh1024.badssl.com, for
+/// `connections` connections.
+fn dhe_only_server(dh: openssl::dh::Dh<openssl::pkey::Params>, connections: usize) -> Target {
+    use openssl::ssl::{SslAcceptor, SslMethod, SslVersion};
+    let key = PKey::from_rsa(openssl::rsa::Rsa::generate(2048).unwrap()).unwrap();
+    let certificate = issued_certificate(
+        "localhost",
+        &key,
+        ("localhost", &key),
+        MessageDigest::sha256(),
+    );
+    let mut acceptor = SslAcceptor::mozilla_intermediate(SslMethod::tls()).unwrap();
+    acceptor.set_private_key(&key).unwrap();
+    acceptor
+        .set_certificate(&X509::from_der(&certificate).unwrap())
+        .unwrap();
+    acceptor.set_security_level(0);
+    acceptor.set_tmp_dh(&dh).unwrap();
+    acceptor
+        .set_cipher_list("DHE-RSA-AES128-GCM-SHA256")
+        .unwrap();
+    acceptor
+        .set_min_proto_version(Some(SslVersion::TLS1_2))
+        .unwrap();
+    acceptor
+        .set_max_proto_version(Some(SslVersion::TLS1_2))
+        .unwrap();
+    let acceptor = acceptor.build();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().take(connections).flatten() {
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+                .unwrap();
+            // The replay stops after ServerHelloDone; the outcome is moot.
+            drop(acceptor.accept(stream));
+        }
+    });
+    Target::with_ips(
+        "localhost".to_string(),
+        port,
+        vec![std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)],
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn dhe_only_server_fails_clients_without_dhe_suites() {
+    // SSL Labs: browsers that offer no DHE suite cannot connect to a
+    // DHE-only server ("no cipher suite in common"); this was inconclusive.
+    let target = dhe_only_server(openssl::dh::Dh::get_1024_160().unwrap(), 2);
+    let result = ClientSimulator::new(target)
+        .simulate_client(&bundled_profile("Chromium 137"))
+        .await;
+    assert!(!result.success);
+    assert!(!result.inconclusive, "{:?}", result.error);
+    assert!(
+        result
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("HandshakeFailure alert")),
+        "got: {:?}",
+        result.error
+    );
+}
+
+#[tokio::test]
+async fn dhe_only_server_reports_the_dh_group_and_applies_dh_limits() {
+    let target = dhe_only_server(openssl::dh::Dh::get_1024_160().unwrap(), 4);
+    let simulator = ClientSimulator::new(target);
+
+    let java = simulator
+        .simulate_client(&bundled_profile("Java 8u442"))
+        .await;
+    assert!(java.success, "simulation failed: {:?}", java.error);
+    assert_eq!(java.protocol, Some(crate::protocols::Protocol::TLS12));
+    assert_eq!(
+        java.cipher.as_deref(),
+        Some("TLS_DHE_RSA_WITH_AES_128_GCM_SHA256")
+    );
+    assert_eq!(java.key_exchange.as_deref(), Some("DH 1024"));
+    assert_eq!(java.certificate_type.as_deref(), Some("RSA 2048 (SHA256)"));
+    assert!(java.forward_secrecy);
+
+    // OpenSSL 3.5 refuses DH groups below 2048 bits.
+    let openssl = simulator
+        .simulate_client(&bundled_profile("OpenSSL 3.5"))
+        .await;
+    assert!(!openssl.success);
+    assert!(!openssl.inconclusive);
+    assert_eq!(
+        openssl.error.as_deref(),
+        Some("Client rejects the server's 1024-bit DH group: below its 2048-bit minimum")
+    );
+    assert_eq!(openssl.key_exchange.as_deref(), Some("DH 1024"));
+}
+
+#[tokio::test]
+async fn failed_replay_keeps_the_result_inconclusive() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        // rustls attempt: refused; replay: answered with a non-TLS record.
+        for reply in [
+            &[0x15u8, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28][..],
+            &[0x17, 0x03, 0x03, 0x00, 0x01, 0x00],
+        ] {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut header = [0u8; 5];
+            stream.read_exact(&mut header).await.unwrap();
+            stream.write_all(reply).await.unwrap();
+        }
+    });
+    let target = Target::with_ips(
+        "localhost".to_string(),
+        port,
+        vec![std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)],
+    )
+    .unwrap();
+    let result = ClientSimulator::new(target)
+        .simulate_client(&bundled_profile("Chromium 137"))
+        .await;
+    server.await.unwrap();
+    assert!(!result.success);
+    assert!(result.inconclusive);
+    let error = result.error.unwrap();
+    assert!(
+        error.contains("replaying the client's captured ClientHello failed")
+            && error.contains("TLS record type 23"),
+        "{error}"
+    );
+}

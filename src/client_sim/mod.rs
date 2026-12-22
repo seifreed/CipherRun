@@ -3,6 +3,8 @@
 mod profile_alpn;
 mod profile_crypto;
 mod profile_limits;
+mod raw_flight;
+mod raw_hello;
 pub mod simulator;
 
 #[cfg_attr(coverage_nightly, coverage(off))]

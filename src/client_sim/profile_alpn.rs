@@ -36,33 +36,33 @@ pub(crate) fn profile_alpn_protocols(profile: &ClientProfile) -> Vec<Vec<u8>> {
     }
 }
 
-/// Minimal reader over the captured bytes; every read is bounds-checked.
-struct Reader<'a> {
-    bytes: &'a [u8],
+/// Minimal reader over TLS handshake bytes; every read is bounds-checked.
+pub(super) struct Reader<'a> {
+    pub(super) bytes: &'a [u8],
 }
 
 impl<'a> Reader<'a> {
-    fn take(&mut self, len: usize) -> Option<&'a [u8]> {
+    pub(super) fn take(&mut self, len: usize) -> Option<&'a [u8]> {
         let (head, rest) = self.bytes.split_at_checked(len)?;
         self.bytes = rest;
         Some(head)
     }
 
-    fn u8(&mut self) -> Option<usize> {
+    pub(super) fn u8(&mut self) -> Option<usize> {
         self.take(1).map(|bytes| usize::from(bytes[0]))
     }
 
-    fn u16(&mut self) -> Option<usize> {
+    pub(super) fn u16(&mut self) -> Option<usize> {
         self.take(2)
             .map(|bytes| usize::from(u16::from_be_bytes([bytes[0], bytes[1]])))
     }
 
-    fn vec_u8(&mut self) -> Option<&'a [u8]> {
+    pub(super) fn vec_u8(&mut self) -> Option<&'a [u8]> {
         let len = self.u8()?;
         self.take(len)
     }
 
-    fn vec_u16(&mut self) -> Option<&'a [u8]> {
+    pub(super) fn vec_u16(&mut self) -> Option<&'a [u8]> {
         let len = self.u16()?;
         self.take(len)
     }
@@ -104,7 +104,7 @@ fn alpn_from_client_hello(record: &[u8]) -> Option<Vec<Vec<u8>>> {
     Some(Vec::new())
 }
 
-fn parse_protocol_name_list(body: &[u8]) -> Option<Vec<Vec<u8>>> {
+pub(super) fn parse_protocol_name_list(body: &[u8]) -> Option<Vec<Vec<u8>>> {
     let mut list = Reader {
         bytes: Reader { bytes: body }.vec_u16()?,
     };

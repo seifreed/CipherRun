@@ -7,7 +7,7 @@ use crate::certificates::validator::CertificateValidator;
 use crate::data::client_data::ClientProfile;
 
 /// A profile limit in bits; the client data marks "no limit" with -1.
-fn limit(bits: Option<i32>) -> Option<usize> {
+pub(super) fn limit(bits: Option<i32>) -> Option<usize> {
     bits.and_then(|bits| usize::try_from(bits).ok())
         .filter(|bits| *bits > 0)
 }
@@ -30,8 +30,8 @@ fn has_certificate_limits(profile: &ClientProfile) -> bool {
 /// the real clients reject a server RSA key outside their size range, an
 /// ECDSA key below their minimum, or a SHA-1/MD5 signature on the path they
 /// verify when they require SHA-2 (SSL Labs handshake simulation reports
-/// such clients as failing). The minimum and maximum DH sizes do not apply:
-/// the simulator never negotiates finite-field DH.
+/// such clients as failing). The minimum and maximum DH sizes are applied
+/// where finite-field DH is negotiated (captured-ClientHello replay).
 pub(crate) fn certificate_rejection(
     profile: &ClientProfile,
     certificates: &[rustls_pki_types::CertificateDer<'_>],

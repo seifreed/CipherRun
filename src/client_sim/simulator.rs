@@ -12,15 +12,15 @@ use tokio::time::timeout;
 
 /// Extended handshake information
 #[derive(Debug, Clone)]
-struct HandshakeInfo {
-    protocol: Protocol,
-    cipher: Option<String>,
-    alpn: Option<String>,
-    key_exchange: Option<String>,
-    certificate_type: Option<String>,
-    /// Why the client aborts the completed handshake (server key size or
-    /// signature outside its limits), if it does.
-    client_rejection: Option<String>,
+pub(super) struct HandshakeInfo {
+    pub(super) protocol: Protocol,
+    pub(super) cipher: Option<String>,
+    pub(super) alpn: Option<String>,
+    pub(super) key_exchange: Option<String>,
+    pub(super) certificate_type: Option<String>,
+    /// Why the client aborts the agreed handshake (server DH group, key size
+    /// or signature outside its limits), if it does.
+    pub(super) client_rejection: Option<String>,
 }
 
 /// Client simulation result
@@ -135,67 +135,122 @@ impl ClientSimulator {
         let start = std::time::Instant::now();
 
         match self.try_connect_as_client(client).await {
-            Ok(HandshakeInfo {
-                client_rejection: Some(reason),
-                key_exchange,
-                certificate_type,
-                ..
-            }) => {
-                #[rustfmt::skip]
-                tracing::debug!(event_name = "client_sim.certificate_rejected", client = %client.short_id, reason = %reason, "Client profile rejects the server certificate");
-                ClientSimulationResult {
-                    client_name: client.name.clone(),
-                    client_id: client.short_id.clone(),
-                    success: false,
-                    protocol: None,
-                    cipher: None,
-                    error: Some(reason),
-                    handshake_time_ms: None,
-                    alpn: None,
-                    key_exchange,
-                    forward_secrecy: false,
-                    certificate_type,
-                    inconclusive: false,
-                }
-            }
-            Ok(handshake_info) => {
-                let has_fs = Self::cipher_has_forward_secrecy(handshake_info.cipher.as_deref());
+            Ok(handshake_info) => Self::handshake_result(client, handshake_info, start),
+            Err(e) => match Self::unemulated_rejection(client, &e) {
+                Some(reason) => self.replay_captured_hello(client, reason, start).await,
+                None => Self::failed_result(client, e.to_string(), false),
+            },
+        }
+    }
 
-                ClientSimulationResult {
-                    client_name: client.name.clone(),
-                    client_id: client.short_id.clone(),
-                    success: true,
-                    protocol: Some(handshake_info.protocol),
-                    cipher: handshake_info.cipher,
-                    error: None,
-                    handshake_time_ms: Some(
-                        u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
-                    ),
-                    alpn: handshake_info.alpn,
-                    key_exchange: handshake_info.key_exchange,
-                    forward_secrecy: has_fs,
-                    certificate_type: handshake_info.certificate_type,
-                    inconclusive: false,
-                }
+    fn failed_result(
+        client: &ClientProfile,
+        error: String,
+        inconclusive: bool,
+    ) -> ClientSimulationResult {
+        ClientSimulationResult {
+            client_name: client.name.clone(),
+            client_id: client.short_id.clone(),
+            success: false,
+            protocol: None,
+            cipher: None,
+            error: Some(error),
+            handshake_time_ms: None,
+            alpn: None,
+            key_exchange: None,
+            forward_secrecy: false,
+            certificate_type: None,
+            inconclusive,
+        }
+    }
+
+    fn handshake_result(
+        client: &ClientProfile,
+        handshake_info: HandshakeInfo,
+        start: std::time::Instant,
+    ) -> ClientSimulationResult {
+        if let Some(reason) = handshake_info.client_rejection {
+            #[rustfmt::skip]
+            tracing::debug!(event_name = "client_sim.certificate_rejected", client = %client.short_id, reason = %reason, "Client profile rejects the server's handshake parameters");
+            return ClientSimulationResult {
+                key_exchange: handshake_info.key_exchange,
+                certificate_type: handshake_info.certificate_type,
+                ..Self::failed_result(client, reason, false)
+            };
+        }
+        let has_fs = Self::cipher_has_forward_secrecy(handshake_info.cipher.as_deref());
+        ClientSimulationResult {
+            client_name: client.name.clone(),
+            client_id: client.short_id.clone(),
+            success: true,
+            protocol: Some(handshake_info.protocol),
+            cipher: handshake_info.cipher,
+            error: None,
+            handshake_time_ms: Some(u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)),
+            alpn: handshake_info.alpn,
+            key_exchange: handshake_info.key_exchange,
+            forward_secrecy: has_fs,
+            certificate_type: handshake_info.certificate_type,
+            inconclusive: false,
+        }
+    }
+
+    /// The server refused the rustls ClientHello and the profile offers more
+    /// than rustls can send: replay the client's captured ClientHello so the
+    /// server answers what the real client offers. The result stays
+    /// inconclusive (`unemulated`) only without a usable capture or when the
+    /// replay fails in transport.
+    async fn replay_captured_hello(
+        &self,
+        client: &ClientProfile,
+        unemulated: String,
+        start: std::time::Instant,
+    ) -> ClientSimulationResult {
+        let sni = self
+            .sni_override
+            .as_deref()
+            .unwrap_or(&self.target.hostname);
+        let sni = (client.uses_sni && sni.parse::<std::net::IpAddr>().is_err()).then_some(sni);
+        let Some(hello) = super::raw_hello::captured_client_hello(client, sni) else {
+            return Self::failed_result(client, unemulated, true);
+        };
+        let outcome = match self.exchange_captured_hello(&hello).await {
+            Ok(flight) => super::raw_hello::evaluate(client, flight),
+            Err(error) => Err(error),
+        };
+        match outcome {
+            Ok(super::raw_hello::RawOutcome::Handshake(info)) => {
+                #[rustfmt::skip]
+                tracing::debug!(event_name = "client_sim.captured_hello_replayed", client = %client.short_id, outcome = "negotiated", "Captured ClientHello replay negotiated");
+                Self::handshake_result(client, info, start)
             }
-            Err(e) => {
-                let unemulated = Self::unemulated_rejection(client, &e);
-                ClientSimulationResult {
-                    client_name: client.name.clone(),
-                    client_id: client.short_id.clone(),
-                    success: false,
-                    protocol: None,
-                    cipher: None,
-                    inconclusive: unemulated.is_some(),
-                    error: Some(unemulated.unwrap_or_else(|| e.to_string())),
-                    handshake_time_ms: None,
-                    alpn: None,
-                    key_exchange: None,
-                    forward_secrecy: false,
-                    certificate_type: None,
-                }
+            Ok(super::raw_hello::RawOutcome::Refused(reason)) => {
+                #[rustfmt::skip]
+                tracing::debug!(event_name = "client_sim.captured_hello_replayed", client = %client.short_id, outcome = "refused", reason = %reason, "Captured ClientHello replay refused");
+                Self::failed_result(client, reason, false)
+            }
+            Err(error) => {
+                #[rustfmt::skip]
+                tracing::debug!(event_name = "client_sim.captured_hello_failed", client = %client.short_id, error_code = error.observability_code(), "Captured ClientHello replay failed; result inconclusive");
+                Self::failed_result(
+                    client,
+                    format!(
+                        "{unemulated}; replaying the client's captured ClientHello failed: {error}"
+                    ),
+                    true,
+                )
             }
         }
+    }
+
+    async fn exchange_captured_hello(&self, hello: &[u8]) -> Result<super::raw_flight::RawFlight> {
+        use tokio::io::AsyncWriteExt;
+        let mut stream = self.open_stream().await?;
+        timeout(self.read_timeout, async {
+            stream.write_all(hello).await?;
+            super::raw_flight::read_flight(&mut stream).await
+        })
+        .await?
     }
 
     /// Explain a handshake the server rejected when the profile also offers
@@ -239,12 +294,8 @@ impl ClientSimulator {
         }
     }
 
-    /// Try to connect as a specific client
-    async fn try_connect_as_client(&self, client: &ClientProfile) -> Result<HandshakeInfo> {
-        // Use rustls with client-specific configuration
-        use std::sync::Arc;
-        use tokio_rustls::TlsConnector;
-
+    /// TCP connection to the target, upgraded via STARTTLS when configured.
+    async fn open_stream(&self) -> Result<tokio::net::TcpStream> {
         let addr = self
             .target
             .socket_addrs()
@@ -273,6 +324,17 @@ impl ClientSimulator {
                 details: format!("STARTTLS negotiation failed before client simulation: {e}"),
             })?;
         }
+
+        Ok(stream)
+    }
+
+    /// Try to connect as a specific client
+    async fn try_connect_as_client(&self, client: &ClientProfile) -> Result<HandshakeInfo> {
+        // Use rustls with client-specific configuration
+        use std::sync::Arc;
+        use tokio_rustls::TlsConnector;
+
+        let stream = self.open_stream().await?;
 
         // Build TLS config based on client profile
         let config = self.build_client_config(client)?;
@@ -420,7 +482,9 @@ impl ClientSimulator {
     }
 
     /// Extract certificate type and key information
-    fn extract_certificate_info(cert: &rustls_pki_types::CertificateDer) -> Option<String> {
+    pub(super) fn extract_certificate_info(
+        cert: &rustls_pki_types::CertificateDer,
+    ) -> Option<String> {
         use x509_parser::prelude::*;
 
         // Parse X.509 certificate
@@ -531,7 +595,7 @@ impl ClientSimulator {
         Ok(config)
     }
 
-    fn parse_highest_protocol(value: Option<&str>) -> Result<Option<Protocol>> {
+    pub(super) fn parse_highest_protocol(value: Option<&str>) -> Result<Option<Protocol>> {
         let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
             return Ok(None);
         };
@@ -564,7 +628,7 @@ impl ClientSimulator {
             .map_err(|e| crate::TlsError::InvalidInput { message: e })
     }
 
-    fn parse_alpn_protocol(bytes: &[u8]) -> Result<String> {
+    pub(super) fn parse_alpn_protocol(bytes: &[u8]) -> Result<String> {
         String::from_utf8(bytes.to_vec()).map_err(|error| crate::TlsError::InvalidHandshake {
             details: format!("Invalid negotiated ALPN protocol: {}", error),
         })

@@ -116,7 +116,7 @@ impl ClientProfile {
             .iter()
             .any(|flag| flag.eq_ignore_ascii_case("quic"));
         let mut limitations = vec![
-            "Runtime simulation uses a rustls-generated ClientHello, not the source byte sequence"
+            "Runtime simulation uses a rustls-generated ClientHello; the captured ClientHello is replayed only when the server refuses it"
                 .to_string(),
         ];
         let simulation_support = if quic_profile {

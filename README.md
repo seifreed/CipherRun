@@ -1625,10 +1625,18 @@ and the conditions that produce an inconclusive verdict.
 
 Client simulations expose a versioned compatibility contract with explicit
 rustls and metadata-only limitations; see
-[client compatibility profiles](docs/client-compatibility-profiles.md). A simulated
-client whose rustls handshake the server refuses, while the real client also
-offers suites or groups rustls cannot send (CBC, static RSA, DHE, FFDHE), is
-reported as inconclusive rather than failed. Each profile's server-key and
+[client compatibility profiles](docs/client-compatibility-profiles.md). When the
+server refuses a simulated client's rustls handshake and the real client also
+offers suites or groups rustls cannot send (CBC, static RSA, DHE, FFDHE), the
+client's captured ClientHello is replayed with the target's SNI, as testssl.sh
+and SSL Labs do, and the server's answer decides: against a DHE-only server
+(dh1024.badssl.com) current browsers fail with "HandshakeFailure alert: no
+cipher suite ... in common", while Java, IE 11, LibreSSL and OpenSSL connect
+with `key_exchange` `DH 1024` and the cipher the server picked. The profile's
+`minDhBits`/`maxDhBits` apply to the server's DH prime (OpenSSL 3.5 refuses
+groups below 2048 bits) and its certificate limits to the certificates in the
+replayed flight. The client stays inconclusive only when the replay fails in
+transport or the profile has no usable capture. Each profile's server-key and
 signature limits from the client data are enforced as SSL Labs' handshake
 simulation does: an RSA leaf key outside the client's size range (OpenSSL 3.5
 needs 2048 bits), an ECDSA key below its minimum, or a SHA-1/MD5 signature on

@@ -338,8 +338,13 @@ API policy IDs are per tenant (two tenants can both own `pci`); admins add
   failed header fetch) top out at A.
 - **Client simulation uses rustls**, which cannot send CBC, static-RSA, DHE or
   FFDHE offers. When the server refuses the rustls subset and the client also
-  offers such suites, the client is `inconclusive` (`?`, "Inconclusive" in CSV/
-  HTML, `inconclusive: true` in JSON), not failed: the real client may connect.
+  offers such suites, the client's captured ClientHello is replayed (target SNI)
+  and the server's answer is the result: an alert/close is a definitive failure
+  (DHE-only servers fail every current browser, as in SSL Labs), a ServerHello
+  gives protocol, cipher, `key_exchange` (`DH 1024`) and certificate, with the
+  profile's DH/RSA/ECDSA/SHA-2 limits applied. Only a replay transport error
+  (or no capture) leaves it `inconclusive` (`?`, "Inconclusive" in CSV/HTML,
+  `inconclusive: true` in JSON).
   Each client offers its captured ALPN list, so `alpn` (JSON), the CSV/HTML
   `ALPN` column and `/ ALPN h2` (terminal) show what the server picked; `null`
   means no ALPN agreed or the client offers none (Java, OpenSSL, mail clients).
@@ -350,7 +355,8 @@ API policy IDs are per tenant (two tenants can both own `pci`); admins add
   handshake (`minRsaBits`/`maxRsaBits`/`minEcdsaBits` on the leaf key,
   `requiresSha2` on the verified path): a client outside them is failed with
   "Client rejects the server certificate..." and keeps `certificate_type`, as
-  SSL Labs fails it. DH limits never apply (rustls negotiates no DHE).
+  SSL Labs fails it. DH limits (`minDhBits`/`maxDhBits`) apply to DHE agreed
+  by a replayed ClientHello: "Client rejects the server's 1024-bit DH group".
 - **`--proxy` with `--sni-name`.** The TLS probes CONNECT to the scanned IP;
   the HTTP header request does too and sends the override as SNI and `Host`
   inside the tunnel (HTTP/1.1, response head only), so HSTS/A+ is read from the

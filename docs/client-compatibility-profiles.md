@@ -16,7 +16,8 @@ Each profile records:
 - `limitations`: explicit reasons a profile is not byte-for-byte emulated.
 
 The source file remains useful for historical ClientHello metadata, but its
-captured bytes are not presented as a browser emulation guarantee. Profiles
+captured bytes are not presented as a browser emulation guarantee; they are
+sent only when the server refuses the rustls ClientHello (see below). Profiles
 whose highest protocol is TLS 1.0/1.1/SSLv3 and profiles requiring QUIC are
 therefore classified as metadata-only. Updating
 `data/client-simulation.txt` requires running the client-data tests and checking
@@ -26,9 +27,28 @@ At runtime the rustls simulator can only offer the AEAD ECDHE/TLS 1.3 suites
 and the groups rustls implements. When a server refuses that subset
 (`handshake_failure`/`insufficient_security` alert, or it closes the
 connection) and the profile also lists suites or groups the simulator cannot
-send (CBC, static RSA, DHE, FFDHE, ...), the result is reported as
-`inconclusive: true` with `success: false` and an explanation naming the
-unemulated offers, instead of claiming the client cannot connect.
+send (CBC, static RSA, DHE, FFDHE, ...), the profile's captured ClientHello
+(`handshakebytes`) is replayed on a new connection, as testssl.sh and SSL Labs
+do. Only its server_name extension is rewritten (the target name, or removed
+for an IP target or a client that sends no SNI), and a padding extension is
+resized so the hello keeps its length. The server's answer is the result:
+
+- an alert or a close before the ServerHello is a definitive failure
+  (`inconclusive: false`) naming the alert, e.g. "Server refused the client's
+  ClientHello with a HandshakeFailure alert: no cipher suite, group or
+  signature algorithm in common" for a browser without DHE suites against a
+  DHE-only server;
+- a ServerHello gives the protocol, cipher suite (IANA name), ALPN and key
+  exchange (`DH 1024` for DHE with the prime size from the ServerKeyExchange,
+  `ECDH secp256r1`, `RSA`); for TLS 1.2 and older the Certificate message gives
+  `certificate_type`. A protocol below the profile's `lowest_protocol` fails
+  the client. TLS 1.3 encrypts the certificate, so certificate limits cannot be
+  applied to a TLS 1.3 replay;
+- a transport error during the replay, or a profile without a usable capture,
+  keeps `inconclusive: true` with the reason.
+
+The replay stops after ServerHelloDone (or the TLS 1.3 ServerHello) and does
+not complete the handshake, like SSL Labs' handshake simulation.
 
 The simulator offers each profile's ALPN list exactly as its captured
 ClientHello (`handshakebytes`, extension 16) lists it: `h2`, `http/1.1` for
@@ -45,5 +65,7 @@ certificate on the path the client verifies (the leaf and intermediates, not a
 self-signed root or a stored root's cross-signed copy). A violation reports the
 client as failed (`success: false`, `inconclusive: false`) with an `error`
 naming the key size or signature, and keeps `certificate_type` and
-`key_exchange`. `minDhBits`/`maxDhBits` are not applied: the simulator never
-negotiates finite-field DH.
+`key_exchange`. `minDhBits`/`maxDhBits` apply to finite-field DH agreed by a
+replayed ClientHello (a DHE ServerKeyExchange prime or an FFDHE TLS 1.3 group):
+"Client rejects the server's 1024-bit DH group: below its 2048-bit minimum"
+for OpenSSL 3.5.
