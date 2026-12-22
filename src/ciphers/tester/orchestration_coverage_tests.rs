@@ -32,6 +32,24 @@ fn prepare_cipher_batch_disables_pool_when_target_has_no_addresses() {
 }
 
 #[test]
+fn prepare_cipher_batch_skips_sslv2_cipher_kinds_a_tls_hello_cannot_carry() {
+    let tester = CipherTester::new(Target {
+        hostname: "example.test".to_string(),
+        port: 443,
+        ip_addresses: Vec::new(),
+    })
+    .test_all(true);
+
+    // SSLv2 kinds are 24-bit values (e.g. 0x060040); TLS cipher suites are
+    // 16-bit, so none of them can go into this batch.
+    let (ciphers, _, _) = tester
+        .prepare_cipher_batch(Protocol::SSLv2)
+        .expect("cipher metadata should load");
+
+    assert!(ciphers.is_empty(), "{ciphers:?}");
+}
+
+#[test]
 fn process_batch_errors_separates_success_network_and_other_failures() {
     let ciphers = [
         make_cipher("002F", "TLSv1.2", "AES128-CBC", 128, false, "RSA"),

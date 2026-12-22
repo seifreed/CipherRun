@@ -209,15 +209,13 @@ impl CipherTester {
     }
 
     fn cipher_hexcode_is_offerable(hexcode: &str) -> Result<bool> {
-        match u16::from_str_radix(hexcode, 16) {
-            Ok(_) => Ok(true),
-            Err(_) if u64::from_str_radix(hexcode, 16).is_ok() => {
-                // Valid hex but wider than u16: an SSLv2 24-bit cipher "kind"
-                // value (e.g. 0x06,0x00,0x40). TLS ClientHello cipher suites are
-                // 16-bit (RFC 5246), so such suites cannot be offered here.
-                // Dedicated SSLv2 testers handle these values separately.
-                Ok(false)
-            }
+        match u32::from_str_radix(hexcode, 16) {
+            // TLS ClientHello cipher suites are 16-bit (RFC 5246). A six-digit
+            // code is an SSLv2 24-bit cipher "kind" (e.g. 0x06,0x00,0x40, or
+            // 0x00,0x00,0x00 for NULL-MD5, whose value would fit 16 bits), so
+            // the width decides, not the value. Dedicated SSLv2 testers handle
+            // these kinds separately.
+            Ok(_) => Ok(hexcode.len() <= 4),
             Err(error) => Err(crate::TlsError::ParseError {
                 message: format!("Invalid cipher hexcode '{hexcode}': {error}"),
             }),
@@ -893,6 +891,7 @@ mod tests {
     fn cipher_hexcode_validation_distinguishes_tls_wide_and_invalid_values() {
         assert!(CipherTester::cipher_hexcode_is_offerable("c02f").unwrap());
         assert!(!CipherTester::cipher_hexcode_is_offerable("060040").unwrap());
+        assert!(!CipherTester::cipher_hexcode_is_offerable("000000").unwrap());
         assert!(CipherTester::cipher_hexcode_is_offerable("not-hex").is_err());
     }
 
