@@ -116,8 +116,8 @@ impl SlackChannel {
             }
             AlertType::ExpiryWarning { days_remaining } => {
                 fields.push(json!({
-                    "title": "Days Remaining",
-                    "value": format!("{} days", days_remaining),
+                    "title": "Expiry",
+                    "value": formatting::expiry_phrase(*days_remaining),
                     "short": true
                 }));
             }
@@ -423,6 +423,11 @@ mod tests {
             assert!(fields.is_array());
             assert!(fields.as_array().unwrap().len() > 3);
         }
+
+        let expired = Alert::expiry_warning("example.com".to_string(), -3, details);
+        let payload = channel.format_message(&expired).to_string();
+        assert!(payload.contains("expired 3 days ago"), "{payload}");
+        assert!(!payload.contains("-3 days"), "{payload}");
     }
 
     #[tokio::test]

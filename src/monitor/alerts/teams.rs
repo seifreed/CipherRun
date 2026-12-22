@@ -1,6 +1,6 @@
 // Microsoft Teams Alert Channel - Webhook integration
 
-use super::{raw_webhook_host, reject_private_webhook_host, validated_webhook_target};
+use super::{formatting, raw_webhook_host, reject_private_webhook_host, validated_webhook_target};
 use crate::Result;
 use crate::error::TlsError;
 use crate::monitor::alerts::{Alert, AlertChannel, AlertType};
@@ -101,7 +101,7 @@ impl TeamsChannel {
             }
             AlertType::ExpiryWarning { days_remaining } => {
                 facts.push(
-                    json!({"title": "Days Remaining", "value": format!("{} days", days_remaining)}),
+                    json!({"title": "Expiry", "value": formatting::expiry_phrase(*days_remaining)}),
                 );
             }
             AlertType::ValidationFailure { reason } => {
@@ -345,7 +345,7 @@ mod tests {
             (
                 Alert::expiry_warning("example.com".to_string(), 3, test_details()),
                 "FF8C00",
-                "Days Remaining",
+                "Expiry",
             ),
             (
                 Alert::validation_failure(
@@ -384,6 +384,11 @@ mod tests {
                     .any(|value| value["title"] == fact)
             );
         }
+
+        let expired = Alert::expiry_warning("example.com".to_string(), -3, test_details());
+        let payload = channel.format_message(&expired).to_string();
+        assert!(payload.contains("expired 3 days ago"), "{payload}");
+        assert!(!payload.contains("-3 days"), "{payload}");
     }
 
     async fn webhook_server(

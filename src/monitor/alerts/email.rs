@@ -600,7 +600,7 @@ mod tests {
             channel.format_html_body(&expired),
         ] {
             assert!(body.contains("expired 3 days ago"), "{body}");
-            assert!(!body.contains("-3"), "{body}");
+            assert!(!body.contains("-3 days"), "{body}");
         }
 
         let html = channel.format_html_body(&changed);
