@@ -67,6 +67,7 @@ impl ScanPhase for AlpnPhase {
                 context.args.starttls_protocol(),
                 context.args.starttls.xmpphost.clone(),
             )
+            .with_sni(context.args.tls.sni_name.clone())
             .with_starttls_server_mode(context.args.starttls_server_mode())
             .with_test_all_ips(context.args.network.test_all_ips);
 
@@ -154,6 +155,30 @@ mod tests {
                 .as_ref()
                 .and_then(|results| results.alpn_result.as_ref())
                 .is_some()
+        );
+    }
+
+    #[tokio::test]
+    async fn test_execute_threads_sni_override_into_alpn_probe() {
+        use crate::vulnerabilities::test_support::{sni_capture_target, spawn_sni_capture};
+
+        let (addr, captured) = spawn_sni_capture().await;
+        let mut args = ScanRequest::default();
+        args.tls.sni_name = Some("vhost.sni.test".to_string());
+        let mut context = test_scan_context(args);
+        context.target = sni_capture_target(addr);
+
+        AlpnPhase::new()
+            .execute(&mut context)
+            .await
+            .expect("failed ALPN probes should produce an inconclusive result");
+
+        assert_eq!(
+            captured
+                .await
+                .expect("capture task should finish")
+                .as_deref(),
+            Some("vhost.sni.test")
         );
     }
 }

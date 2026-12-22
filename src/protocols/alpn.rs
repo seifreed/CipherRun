@@ -55,6 +55,8 @@ pub struct AlpnTester {
     target: Target,
     starttls: Option<crate::starttls::StarttlsProtocol>,
     starttls_hostname: Option<String>,
+    /// SNI override (`--sni-name`); `None` derives it from the target hostname.
+    sni_hostname: Option<String>,
     starttls_server_mode: bool,
     test_all_ips: bool,
 }
@@ -65,6 +67,7 @@ impl AlpnTester {
             target,
             starttls: None,
             starttls_hostname: None,
+            sni_hostname: None,
             starttls_server_mode: false,
             test_all_ips: false,
         }
@@ -78,6 +81,27 @@ impl AlpnTester {
         self.starttls = starttls;
         self.starttls_hostname = hostname;
         self
+    }
+
+    /// Send `sni` (from `--sni-name`) instead of the target hostname as SNI,
+    /// and use it as the HTTP/3 request authority.
+    pub fn with_sni(mut self, sni: Option<String>) -> Self {
+        self.sni_hostname = sni;
+        self
+    }
+
+    /// Name presented to the server: the SNI override, else the target host.
+    /// An IP literal yields an IP `ServerName`, for which no SNI is sent.
+    fn server_name_host(&self) -> &str {
+        self.sni_hostname
+            .as_deref()
+            .unwrap_or(&self.target.hostname)
+    }
+
+    /// Host used in the HTTP/3 request URL, which sets both the QUIC SNI and
+    /// the `:authority` pseudo-header. IPv6 literals are bracketed.
+    fn http3_host(&self) -> String {
+        crate::utils::network::display_target_host(self.server_name_host())
     }
 
     pub fn with_starttls_server_mode(mut self, server_mode: bool) -> Self {
@@ -212,7 +236,7 @@ impl AlpnTester {
         let started = std::time::Instant::now();
         let addrs = self.probe_addrs()?;
         let address_count = addrs.len();
-        let host = self.target.hostname.clone();
+        let host = self.http3_host();
         let url = format!("https://{}:{}/", host, self.target.port);
 
         let mut attempts = 0;
@@ -220,7 +244,7 @@ impl AlpnTester {
         let mut connect_failures = 0;
         let mut request_failures = 0;
         for addr in addrs {
-            let client = build_http3_client(&host, addr)?;
+            let client = build_http3_client(self.server_name_host(), addr)?;
 
             attempts += 1;
             match client
@@ -303,7 +327,7 @@ impl AlpnTester {
             let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
 
             let server_name =
-                match crate::utils::network::server_name_for_hostname(&self.target.hostname) {
+                match crate::utils::network::server_name_for_hostname(self.server_name_host()) {
                     Ok(name) => name,
                     Err(_) => {
                         continue;
@@ -437,13 +461,20 @@ fn server_rejected_alpn(error: &std::io::Error) -> bool {
 }
 
 fn build_http3_client(host: &str, address: std::net::SocketAddr) -> Result<reqwest::Client> {
-    reqwest::Client::builder()
+    let builder = reqwest::Client::builder()
         .http3_prior_knowledge()
         .danger_accept_invalid_certs(true)
         .no_proxy()
         .connect_timeout(Duration::from_secs(5))
-        .timeout(Duration::from_secs(10))
-        .resolve(host, address)
+        .timeout(Duration::from_secs(10));
+    // An IP-literal URL is dialled directly; only a DNS name needs pinning to
+    // the probed address.
+    let builder = if host.parse::<std::net::IpAddr>().is_ok() {
+        builder
+    } else {
+        builder.resolve(host, address)
+    };
+    builder
         .build()
         .map_err(|error| crate::TlsError::Other(format!("HTTP/3 client setup failed: {error}")))
 }
@@ -564,8 +595,12 @@ mod tests {
         assert_eq!(outcome, AlpnProbeOutcome::Inconclusive);
     }
 
-    #[tokio::test]
-    async fn http3_probe_completes_request_against_local_quic_server() {
+    /// Serve one HTTP/3 request on loopback and report the SNI the client's
+    /// QUIC handshake carried and the request's `:authority`.
+    async fn spawn_local_h3_server() -> (
+        std::net::SocketAddr,
+        tokio::task::JoinHandle<(Option<String>, Option<String>)>,
+    ) {
         crate::utils::insecure_tls::ensure_ring_provider();
         let certificate = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
             .expect("test certificate should be generated");
@@ -603,6 +638,13 @@ mod tests {
                 .expect("HTTP/3 client should connect")
                 .await
                 .expect("QUIC handshake should complete");
+            let sni = connection
+                .handshake_data()
+                .and_then(|data| {
+                    data.downcast::<h3_quinn::quinn::crypto::rustls::HandshakeData>()
+                        .ok()
+                })
+                .and_then(|data| data.server_name);
             let mut connection = h3::server::Connection::<_, bytes::Bytes>::new(
                 h3_quinn::Connection::new(connection),
             )
@@ -613,10 +655,11 @@ mod tests {
                 .await
                 .expect("HTTP/3 request should arrive")
                 .expect("client should send a request");
-            let (_, mut stream) = request
+            let (request, mut stream) = request
                 .resolve_request()
                 .await
                 .expect("HTTP/3 request should be valid");
+            let authority = request.uri().authority().map(ToString::to_string);
             stream
                 .send_response(
                     http::Response::builder()
@@ -635,7 +678,14 @@ mod tests {
                 .await
                 .expect("HTTP/3 response stream should finish");
             let _ = tokio::time::timeout(Duration::from_secs(2), connection.accept()).await;
+            (sni, authority)
         });
+        (address, server)
+    }
+
+    #[tokio::test]
+    async fn http3_probe_completes_request_against_local_quic_server() {
+        let (address, server) = spawn_local_h3_server().await;
         let target = Target::with_ips("localhost".to_string(), address.port(), vec![address.ip()])
             .expect("loopback target should be valid");
 
@@ -646,7 +696,91 @@ mod tests {
                 .expect("HTTP/3 request should complete"),
             AlpnProbeOutcome::Negotiated("h3".to_string())
         );
-        server.await.expect("HTTP/3 server should finish");
+        let (sni, authority) = server.await.expect("HTTP/3 server should finish");
+        assert_eq!(sni.as_deref(), Some("localhost"));
+        assert_eq!(
+            authority,
+            Some(format!("localhost:{}", address.port())),
+            "without an override the request authority is the target host"
+        );
+    }
+
+    #[tokio::test]
+    async fn http3_probe_sends_sni_override_as_sni_and_authority() {
+        let (address, server) = spawn_local_h3_server().await;
+        let target = Target::with_ips("localhost".to_string(), address.port(), vec![address.ip()])
+            .expect("loopback target should be valid");
+
+        assert_eq!(
+            AlpnTester::new(target)
+                .with_sni(Some("vhost.example".to_string()))
+                .test_http3()
+                .await
+                .expect("HTTP/3 request should complete"),
+            AlpnProbeOutcome::Negotiated("h3".to_string())
+        );
+        let (sni, authority) = server.await.expect("HTTP/3 server should finish");
+        assert_eq!(sni.as_deref(), Some("vhost.example"));
+        assert_eq!(authority, Some(format!("vhost.example:{}", address.port())));
+    }
+
+    #[tokio::test]
+    async fn http3_probe_of_ip_literal_sends_no_sni() {
+        let (address, server) = spawn_local_h3_server().await;
+        let target = Target::with_ips(address.ip().to_string(), address.port(), vec![address.ip()])
+            .expect("loopback target should be valid");
+
+        assert_eq!(
+            AlpnTester::new(target)
+                .test_http3()
+                .await
+                .expect("HTTP/3 request should complete"),
+            AlpnProbeOutcome::Negotiated("h3".to_string())
+        );
+        let (sni, authority) = server.await.expect("HTTP/3 server should finish");
+        assert_eq!(sni, None, "an IP literal must not be sent as SNI");
+        assert_eq!(authority, Some(address.to_string()));
+    }
+
+    #[tokio::test]
+    async fn tcp_alpn_probe_sends_sni_override() {
+        use crate::vulnerabilities::test_support::{sni_capture_target, spawn_sni_capture};
+
+        let (addr, captured) = spawn_sni_capture().await;
+        let _ = AlpnTester::new(sni_capture_target(addr))
+            .with_sni(Some("vhost.example".to_string()))
+            .test_protocol(vec![b"h2".to_vec()])
+            .await
+            .expect("probe should finish");
+        assert_eq!(
+            captured
+                .await
+                .expect("capture task should finish")
+                .as_deref(),
+            Some("vhost.example")
+        );
+
+        let (addr, captured) = spawn_sni_capture().await;
+        let _ = AlpnTester::new(sni_capture_target(addr))
+            .test_protocol(vec![b"h2".to_vec()])
+            .await
+            .expect("probe should finish");
+        assert_eq!(
+            captured
+                .await
+                .expect("capture task should finish")
+                .as_deref(),
+            Some("localhost")
+        );
+
+        let (addr, captured) = spawn_sni_capture().await;
+        let ip_target =
+            Target::with_ips(addr.ip().to_string(), addr.port(), vec![addr.ip()]).unwrap();
+        let _ = AlpnTester::new(ip_target)
+            .test_protocol(vec![b"h2".to_vec()])
+            .await
+            .expect("probe should finish");
+        assert_eq!(captured.await.expect("capture task should finish"), None);
     }
 
     #[tokio::test]
