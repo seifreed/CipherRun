@@ -75,10 +75,18 @@ impl OpossumTester {
         self
     }
 
-    fn host_header(&self) -> &str {
-        self.sni_hostname
+    /// RFC 7230 §5.4 `Host`: IPv6 literals in brackets (RFC 3986 IP-literal)
+    /// and the port unless it is HTTP's default 80, as curl sends it.
+    fn host_header(&self) -> String {
+        let host = self
+            .sni_hostname
             .as_deref()
-            .unwrap_or(&self.target.hostname)
+            .unwrap_or(&self.target.hostname);
+        if self.http_port == 80 {
+            crate::utils::network::display_target_host(host)
+        } else {
+            crate::utils::network::canonical_target(host, self.http_port)
+        }
     }
 
     #[cfg_attr(coverage_nightly, inline(never))]
@@ -133,7 +141,7 @@ impl OpossumTester {
                 Ok(stream) => stream,
                 Err(error) => return classify_connect_error(&error),
             };
-        let request = upgrade_request(self.host_header());
+        let request = upgrade_request(&self.host_header());
         match timeout(read_timeout, exchange(&mut stream, &request)).await {
             Ok(Ok(head)) => classify_upgrade_response(&head),
             Ok(Err(error)) => {
@@ -283,6 +291,33 @@ mod tests {
         .unwrap()
     }
 
+    /// Regression: an IPv6-literal target produced `Host: 2001:db8::1`, which
+    /// is not a valid RFC 7230 Host, and a non-default HTTP port was dropped.
+    #[test]
+    fn host_header_brackets_ipv6_literals_and_keeps_non_default_ports() {
+        let ipv6 = Target::with_ips(
+            "2001:db8::1".to_string(),
+            443,
+            vec!["2001:db8::1".parse().unwrap()],
+        )
+        .unwrap();
+        let cases = [
+            (OpossumTester::new(ipv6.clone()), "[2001:db8::1]"),
+            (
+                OpossumTester::new(ipv6).with_http_port(8080),
+                "[2001:db8::1]:8080",
+            ),
+            (OpossumTester::new(local_target(443)), "localhost"),
+            (
+                OpossumTester::new(local_target(443)).with_http_port(8080),
+                "localhost:8080",
+            ),
+        ];
+        for (tester, expected) in cases {
+            assert_eq!(tester.host_header(), expected);
+        }
+    }
+
     #[tokio::test]
     async fn server_accepting_the_upgrade_is_vulnerable() {
         let (port, server) = spawn_http_server(
@@ -301,7 +336,7 @@ mod tests {
         assert!(result.details.contains("101 Switching Protocols"));
         let request = String::from_utf8(server.await.unwrap()).unwrap();
         assert!(request.starts_with("GET / HTTP/1.1\r\n"));
-        assert!(request.contains("\r\nHost: vhost.example\r\n"));
+        assert!(request.contains(&format!("\r\nHost: vhost.example:{port}\r\n")));
         assert!(request.contains("\r\nUpgrade: TLS/1.0\r\n"));
     }
 
@@ -324,7 +359,7 @@ mod tests {
         );
         assert!(result.details.contains("301 Moved Permanently"));
         let request = String::from_utf8(server.await.unwrap()).unwrap();
-        assert!(request.contains("\r\nHost: localhost\r\n"));
+        assert!(request.contains(&format!("\r\nHost: localhost:{port}\r\n")));
     }
 
     #[tokio::test]

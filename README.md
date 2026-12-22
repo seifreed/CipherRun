@@ -805,8 +805,8 @@ handshake after STARTTLS in the STARTTLS injection check included), and GREASE n
 The Opossum check (CVE-2025-49812, "universal TLS desynchronization") is the
 one `-U` probe that leaves the scanned port: it sends `GET /` with
 `Upgrade: TLS/1.0` and `Connection: Upgrade` to cleartext port 80 of the
-scanned addresses (the `--sni-name` override as `Host`, through `--proxy` when
-set). It reports vulnerable only when port 80 answers `101 Switching
+scanned addresses (the `--sni-name` override as `Host`, an IPv6 literal in
+brackets and a port other than 80 appended, through `--proxy` when set). It reports vulnerable only when port 80 answers `101 Switching
 Protocols` (or `426 Upgrade Required`) naming a `TLS/x` upgrade while the
 scanned port serves implicit TLS, i.e. the RFC 2817 upgrade a man-in-the-middle
 needs to desynchronize HTTP responses. Any other HTTP reply, or a refused port
