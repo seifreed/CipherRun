@@ -45,6 +45,12 @@ fn inconclusive_test_error(
     }
 }
 
+/// Findings produced by the renegotiation test.
+const RENEGOTIATION_FINDINGS: [VulnerabilityType; 2] = [
+    VulnerabilityType::Renegotiation,
+    VulnerabilityType::ClientInitiatedRenegotiation,
+];
+
 pub(super) fn collect_result(
     results: &mut Vec<VulnerabilityResult>,
     result: Result<VulnerabilityResult>,
@@ -259,10 +265,10 @@ impl VulnerabilityScanner {
             VulnerabilityType::BEAST,
             "BEAST",
         );
-        collect_optional_result(
+        collect_results(
             &mut results,
             renegotiation_result,
-            VulnerabilityType::Renegotiation,
+            &RENEGOTIATION_FINDINGS,
             "Renegotiation",
         );
         collect_optional_result(
@@ -435,10 +441,10 @@ impl VulnerabilityScanner {
             VulnerabilityType::BEAST,
             "BEAST",
         );
-        collect_optional_result(
+        collect_results(
             &mut results,
             renegotiation_result,
-            VulnerabilityType::Renegotiation,
+            &RENEGOTIATION_FINDINGS,
             "Renegotiation",
         );
         collect_optional_result(
@@ -517,10 +523,10 @@ impl VulnerabilityScanner {
             .selected_checks
             .is_enabled(&VulnerabilityType::Renegotiation)
         {
-            collect_optional_result(
+            collect_results(
                 &mut results,
                 self.test_renegotiation_if_enabled().await,
-                VulnerabilityType::Renegotiation,
+                &RENEGOTIATION_FINDINGS,
                 "Renegotiation",
             );
         }
@@ -669,13 +675,11 @@ impl VulnerabilityScanner {
         Ok(results)
     }
 
-    pub(super) async fn test_renegotiation_if_enabled(
-        &self,
-    ) -> Result<Option<VulnerabilityResult>> {
+    pub(super) async fn test_renegotiation_if_enabled(&self) -> Result<Vec<VulnerabilityResult>> {
         if self.skip_renegotiation {
-            return Ok(None);
+            return Ok(Vec::new());
         }
-        self.test_renegotiation().await.map(Some)
+        self.test_renegotiation().await
     }
 
     pub(super) async fn test_fallback_if_enabled(&self) -> Result<Option<VulnerabilityResult>> {

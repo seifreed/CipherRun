@@ -25,6 +25,14 @@ pub(super) fn merge_secure_extension_probe(
     }
 }
 
+/// Verdict of the client-initiated renegotiation finding (CVE-2011-1473).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientInitiatedVerdict {
+    pub vulnerable: bool,
+    pub inconclusive: bool,
+    pub details: String,
+}
+
 /// Renegotiation test result.
 #[derive(Debug, Clone)]
 pub struct RenegotiationTestResult {

@@ -73,6 +73,7 @@ pub enum VulnerabilityType {
     DROWN,
     LUCKY13,
     Renegotiation,
+    ClientInitiatedRenegotiation,
     TLSFallback,
     RC4,
     NullCipher,
@@ -110,6 +111,7 @@ impl VulnerabilityType {
             Self::BREACH => 31,
             Self::BEAST => 40,
             Self::Renegotiation => 41,
+            Self::ClientInitiatedRenegotiation => 44,
             Self::TLSFallback => 42,
             Self::EarlyDataReplay => 43,
             Self::RC4 => 50,
@@ -139,6 +141,7 @@ impl VulnerabilityType {
             Self::DROWN => "CR-TLS-DROWN-001",
             Self::LUCKY13 => "CR-TLS-LUCKY13-001",
             Self::Renegotiation => "CR-TLS-RENEGOTIATION-001",
+            Self::ClientInitiatedRenegotiation => "CR-TLS-CLIENT-RENEGOTIATION-001",
             Self::TLSFallback => "CR-TLS-FALLBACK-SCSV-001",
             Self::RC4 => "CR-TLS-RC4-001",
             Self::NullCipher => "CR-TLS-NULL-CIPHER-001",
@@ -199,7 +202,7 @@ mod tests {
     use super::{DetectionMethod, FindingStatus, VulnerabilityType};
     use std::collections::HashSet;
 
-    fn all_vulnerability_types() -> [VulnerabilityType; 28] {
+    fn all_vulnerability_types() -> [VulnerabilityType; 29] {
         [
             VulnerabilityType::Heartbleed,
             VulnerabilityType::CCSInjection,
@@ -216,6 +219,7 @@ mod tests {
             VulnerabilityType::DROWN,
             VulnerabilityType::LUCKY13,
             VulnerabilityType::Renegotiation,
+            VulnerabilityType::ClientInitiatedRenegotiation,
             VulnerabilityType::TLSFallback,
             VulnerabilityType::RC4,
             VulnerabilityType::NullCipher,

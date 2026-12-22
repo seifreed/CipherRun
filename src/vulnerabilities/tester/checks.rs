@@ -237,8 +237,11 @@ impl VulnerabilityScanner {
         ))
     }
 
-    pub async fn test_renegotiation(&self) -> Result<VulnerabilityResult> {
-        use crate::protocols::renegotiation::RenegotiationTester;
+    /// Insecure renegotiation (CVE-2009-3555) and client-initiated
+    /// renegotiation (CVE-2011-1473), reported as two findings like
+    /// testssl.sh and SSL Labs, from one set of renegotiation attempts.
+    pub async fn test_renegotiation(&self) -> Result<Vec<VulnerabilityResult>> {
+        use crate::protocols::renegotiation::{RenegotiationTester, client_initiated_verdict};
 
         let tester = RenegotiationTester::new(&self.target)
             .with_sni(self.sni_hostname.clone())
@@ -249,16 +252,28 @@ impl VulnerabilityScanner {
             )
             .with_test_all_ips(self.test_all_ips);
         let result = tester.test().await?;
+        let client_initiated = client_initiated_verdict(result.client_initiated);
 
-        Ok(VulnerabilityResult {
-            vuln_type: VulnerabilityType::Renegotiation,
-            vulnerable: result.vulnerable,
-            inconclusive: result.needs_verification,
-            details: result.details,
-            cve: Some("CVE-2009-3555".to_string()),
-            cwe: Some("CWE-310".to_string()),
-            severity: vulnerability_severity(result.vulnerable, Severity::High),
-        })
+        Ok(vec![
+            VulnerabilityResult {
+                vuln_type: VulnerabilityType::Renegotiation,
+                vulnerable: result.vulnerable,
+                inconclusive: result.needs_verification,
+                details: result.details,
+                cve: Some("CVE-2009-3555".to_string()),
+                cwe: Some("CWE-310".to_string()),
+                severity: vulnerability_severity(result.vulnerable, Severity::High),
+            },
+            VulnerabilityResult {
+                vuln_type: VulnerabilityType::ClientInitiatedRenegotiation,
+                vulnerable: client_initiated.vulnerable,
+                inconclusive: client_initiated.inconclusive,
+                details: client_initiated.details,
+                cve: Some("CVE-2011-1473".to_string()),
+                cwe: Some("CWE-400".to_string()),
+                severity: vulnerability_severity(client_initiated.vulnerable, Severity::Medium),
+            },
+        ])
     }
 
     pub async fn test_tls_fallback(&self) -> Result<VulnerabilityResult> {

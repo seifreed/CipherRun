@@ -639,9 +639,16 @@ fn ssl_labs_vulnerability_grading(
         // Graded by other rules: POODLE by the SSL 3.0 cap, RC4 and SWEET32 by
         // the cipher caps, NULL and FREAK (export suites) by the cipher F.
         // TLS_FALLBACK_SCSV (2009r) and BEAST no longer affect the grade.
-        V::POODLE | V::RC4 | V::SWEET32 | V::NullCipher | V::FREAK | V::TLSFallback | V::BEAST => {
-            VulnerabilityGrading::GradedElsewhere
-        }
+        // Client-initiated renegotiation (CVE-2011-1473) is a warning in SSL
+        // Labs and testssl.sh, never a grade change.
+        V::POODLE
+        | V::RC4
+        | V::SWEET32
+        | V::NullCipher
+        | V::FREAK
+        | V::TLSFallback
+        | V::BEAST
+        | V::ClientInitiatedRenegotiation => VulnerabilityGrading::GradedElsewhere,
         V::BREACH
         | V::LUCKY13
         | V::Winshock

@@ -556,10 +556,13 @@ Renegotiation is tested on a real TLS 1.2 session: a server that sends no
 supported", and CipherRun then requests a renegotiation with legacy
 renegotiation allowed; only a server that completes it is Vulnerable to insecure
 renegotiation (CVE-2009-3555). Servers that refuse or ignore the request are not
-vulnerable, and a failed session is Inconclusive. On RFC 5746 servers the same
-attempt runs three times and the result reports whether client-initiated
-renegotiation is accepted (CVE-2011-1473, a DoS-amplification warning that does
-not change the grade), refused, ignored or rate-limited.
+vulnerable, and a failed session is Inconclusive. The same attempt runs three times and
+feeds a separate finding, client-initiated renegotiation (CVE-2011-1473,
+`CR-TLS-CLIENT-RENEGOTIATION-001`), reported like testssl.sh and SSL Labs: a
+server that accepts all three is Vulnerable (Medium, DoS threat), one that refuses
+after the first ones is not vulnerable (mitigated, rate-limited), refused or
+ignored is not vulnerable, and a server without a TLS 1.2 session (for example
+TLS 1.3-only) is Inconclusive. Like SSL Labs, it never changes the grade.
 Confirmed vulnerabilities follow the SSL Labs rating guide: Heartbleed, CCS
 injection (CVE-2014-0224), Ticketbleed, ROBOT, DROWN, POODLE TLS,
 CVE-2016-2107, Zombie POODLE, GOLDENDOODLE, Sleeping POODLE, the 0-length

@@ -1376,3 +1376,19 @@ fn measured_dh_groups_cap_like_ssl_labs_once() {
         Grade::B
     );
 }
+
+#[test]
+fn client_initiated_renegotiation_never_changes_the_grade() {
+    use crate::vulnerabilities::{Severity, VulnerabilityType};
+
+    // SSL Labs and testssl.sh report CVE-2011-1473 as a warning only.
+    let (score, warnings) = RatingCalculator::apply_vulnerability_penalties(
+        100,
+        &[confirmed(
+            VulnerabilityType::ClientInitiatedRenegotiation,
+            Severity::Medium,
+        )],
+    );
+    assert_eq!(score, 100);
+    assert!(warnings.is_empty(), "{warnings:?}");
+}

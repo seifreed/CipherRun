@@ -1,6 +1,7 @@
 // TLS Renegotiation Testing
 // Tests for secure and insecure renegotiation support
-// CVE-2009-3555 (insecure renegotiation vulnerability)
+// CVE-2009-3555 (insecure renegotiation vulnerability) and
+// CVE-2011-1473 (client-initiated renegotiation DoS)
 
 use crate::Result;
 use crate::constants::{DEFAULT_READ_TIMEOUT, SHORT_TIMEOUT};
@@ -17,7 +18,10 @@ mod result_analysis;
 mod server_hello;
 
 pub use client_initiated::RENEGOTIATION_ATTEMPTS;
-pub use model::{RenegotiationAttempt, RenegotiationSupport, RenegotiationTestResult};
+pub use model::{
+    ClientInitiatedVerdict, RenegotiationAttempt, RenegotiationSupport, RenegotiationTestResult,
+};
+pub use result_analysis::client_initiated_verdict;
 
 /// Renegotiation tester
 pub struct RenegotiationTester<'a> {
@@ -102,7 +106,7 @@ impl<'a> RenegotiationTester<'a> {
         match self.test_secure_renegotiation_extension().await? {
             None => Ok(result_analysis::failed_secure_extension_probe()),
             // RFC 5746 server: does it accept client-initiated (secure)
-            // renegotiation at all? (CVE-2011-1473, warning only)
+            // renegotiation at all? (CVE-2011-1473, its own finding)
             Some(true) => Ok(result_analysis::secure_result(
                 self.attempt_renegotiation(false).await?,
             )),

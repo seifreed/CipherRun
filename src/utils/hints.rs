@@ -125,13 +125,23 @@ pub fn get_vulnerability_hint(vuln_name: &str) -> Option<Hint> {
             ],
         }),
 
-        "insecure_renegotiation" => Some(Hint {
+        "insecure_renegotiation" | "renegotiation" => Some(Hint {
             title: "Insecure Renegotiation".to_string(),
             description: "The server allows TLS renegotiation without RFC 5746 extension, vulnerable to MITM attacks.".to_string(),
             remediation: "Enable secure renegotiation (RFC 5746). Disable client-initiated renegotiation if not required.".to_string(),
             references: vec![
                 "https://tools.ietf.org/html/rfc5746".to_string(),
                 "https://nvd.nist.gov/vuln/detail/CVE-2009-3555".to_string(),
+            ],
+        }),
+
+        "clientinitiatedrenegotiation" => Some(Hint {
+            title: "Client-Initiated Renegotiation".to_string(),
+            description: "The server performs every client-requested renegotiation; each one costs the server a full handshake, so one connection can amplify a DoS (CVE-2011-1473).".to_string(),
+            remediation: "Disable client-initiated renegotiation (for example OpenSSL SSL_OP_NO_RENEGOTIATION, nginx and Apache do so by default) or rate-limit it; prefer TLS 1.3, which has no renegotiation.".to_string(),
+            references: vec![
+                "https://nvd.nist.gov/vuln/detail/CVE-2011-1473".to_string(),
+                "https://github.com/ssllabs/research/wiki/SSL-and-TLS-Deployment-Best-Practices".to_string(),
             ],
         }),
 
@@ -283,6 +293,11 @@ mod tests {
             ("sweet32", "Sweet32"),
             ("rc4", "RC4"),
             ("insecure_renegotiation", "Renegotiation"),
+            ("Renegotiation", "Insecure Renegotiation"),
+            (
+                "ClientInitiatedRenegotiation",
+                "Client-Initiated Renegotiation",
+            ),
         ] {
             let hint = get_vulnerability_hint(name).expect("known vulnerability should have hint");
             assert!(hint.title.contains(title), "{name}");

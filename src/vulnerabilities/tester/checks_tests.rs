@@ -231,14 +231,28 @@ async fn test_renegotiation_inactive_target_is_inconclusive() {
     .unwrap();
 
     let scanner = super::VulnerabilityScanner::new(target);
-    let result = scanner.test_renegotiation().await.unwrap();
-    assert!(!result.vulnerable);
-    assert!(
-        result.inconclusive,
-        "inactive target must not be reported as a clean renegotiation pass: {}",
-        result.details
+    let results = scanner.test_renegotiation().await.unwrap();
+    let types: Vec<_> = results.iter().map(|r| r.vuln_type).collect();
+    assert_eq!(
+        types,
+        [
+            VulnerabilityType::Renegotiation,
+            VulnerabilityType::ClientInitiatedRenegotiation
+        ]
     );
-    assert!(result.details.to_ascii_lowercase().contains("unclear"));
+    for result in &results {
+        assert!(!result.vulnerable);
+        assert!(
+            result.inconclusive,
+            "inactive target must not be reported as a clean renegotiation pass: {}",
+            result.details
+        );
+    }
+    assert!(results[0].details.to_ascii_lowercase().contains("unclear"));
+    assert_eq!(results[0].cve.as_deref(), Some("CVE-2009-3555"));
+    assert!(!results[0].details.contains("CVE-2011-1473"));
+    assert_eq!(results[1].cve.as_deref(), Some("CVE-2011-1473"));
+    assert!(results[1].details.contains("not tested"));
 }
 
 // --- test_padding_oracle_2016 ---
@@ -1110,7 +1124,7 @@ async fn renegotiation_and_padding_oracle_checks_forward_sni_override() {
         .expect("renegotiation should complete");
     assert_sni_override_sent(captured).await;
     assert!(
-        renegotiation.inconclusive,
+        renegotiation.iter().all(|r| r.inconclusive),
         "unprobed renegotiation must be inconclusive"
     );
 

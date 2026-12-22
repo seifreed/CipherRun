@@ -282,8 +282,10 @@ true` in the API config admits loopback IP literals for local testing only.
   encrypted) and secure renegotiation is not applicable. Insecure renegotiation
   is Vulnerable only when the server completes a legacy renegotiation;
   "RFC 5746 not supported" plus refused/ignored is not vulnerable. Client-initiated
-  renegotiation accepted (CVE-2011-1473) appears in the renegotiation details on
-  RFC 5746 servers and is a warning only (no grade change). Winshock (MS14-066) is
+  renegotiation (CVE-2011-1473) is its own finding (`CR-TLS-CLIENT-RENEGOTIATION-001`,
+  run by `-U`/`--renegotiation`): Vulnerable (Medium, DoS threat) only when all 3
+  requests are accepted, "mitigated" when refused after the first ones, Inconclusive
+  when no TLS 1.2 session exists (e.g. TLS 1.3-only); never changes the grade. Winshock (MS14-066) is
   never Vulnerable: it is Not vulnerable only on TLS 1.3, a non-Schannel suite
   or accepted MS14-066 AES-GCM suites (0x9C-0x9F), otherwise Inconclusive.
   `--test-all-ips` also runs the POODLE padding-oracle probes on every IP

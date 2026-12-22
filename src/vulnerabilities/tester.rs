@@ -89,12 +89,11 @@ impl SelectedVulnerabilityChecks {
     fn count(&self) -> usize {
         self.enabled
             .iter()
-            .map(|v| {
-                if matches!(v, VulnerabilityType::POODLE) {
-                    5
-                } else {
-                    1
-                }
+            .map(|v| match v {
+                VulnerabilityType::POODLE => 5,
+                // Insecure and client-initiated renegotiation findings.
+                VulnerabilityType::Renegotiation => RENEGOTIATION_FINDING_COUNT,
+                _ => 1,
             })
             .sum()
     }
@@ -104,8 +103,10 @@ impl SelectedVulnerabilityChecks {
     }
 }
 
-const FULL_SCAN_TEST_COUNT: usize = 26;
-const FAST_SCAN_TEST_COUNT: usize = 15;
+/// The renegotiation test reports CVE-2009-3555 and CVE-2011-1473 separately.
+const RENEGOTIATION_FINDING_COUNT: usize = 2;
+const FULL_SCAN_TEST_COUNT: usize = 27;
+const FAST_SCAN_TEST_COUNT: usize = 16;
 
 /// Main vulnerability scanner
 pub struct VulnerabilityScanner {
@@ -257,7 +258,7 @@ impl VulnerabilityScanner {
             FULL_SCAN_TEST_COUNT
         };
         if self.skip_renegotiation {
-            planned = planned.saturating_sub(1);
+            planned = planned.saturating_sub(RENEGOTIATION_FINDING_COUNT);
         }
         if self.skip_fallback {
             planned = planned.saturating_sub(1);
@@ -796,7 +797,7 @@ mod tests {
                 .test_renegotiation_if_enabled()
                 .await
                 .expect("ok")
-                .is_none()
+                .is_empty()
         );
     }
 
@@ -812,7 +813,7 @@ mod tests {
         request.scan.vulns.heartbleed = true;
         request.scan.vulns.no_heartbleed = true;
         let scanner = VulnerabilityScanner::with_args(example_target(), &request);
-        assert_eq!(scanner.planned_test_count(), 4);
+        assert_eq!(scanner.planned_test_count(), 5);
 
         let results = scanner
             .test_requested()
@@ -1038,7 +1039,7 @@ mod tests {
 
         let scanner = VulnerabilityScanner::with_args(example_target(), &request);
         assert!(scanner.broad_scan);
-        assert_eq!(scanner.planned_test_count(), 26);
+        assert_eq!(scanner.planned_test_count(), 27);
     }
 }
 

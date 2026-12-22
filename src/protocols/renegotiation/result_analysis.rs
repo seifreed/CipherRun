@@ -1,5 +1,7 @@
 use super::client_initiated::RENEGOTIATION_ATTEMPTS;
-use super::{RenegotiationAttempt, RenegotiationSupport, RenegotiationTestResult};
+use super::{
+    ClientInitiatedVerdict, RenegotiationAttempt, RenegotiationSupport, RenegotiationTestResult,
+};
 
 /// The RFC 5746 probe did not complete, so nothing is known.
 pub(super) fn failed_secure_extension_probe() -> RenegotiationTestResult {
@@ -15,9 +17,9 @@ pub(super) fn failed_secure_extension_probe() -> RenegotiationTestResult {
     }
 }
 
-/// The server signals RFC 5746. Client-initiated renegotiation being
-/// accepted (CVE-2011-1473) is a DoS-amplification warning, not a
-/// vulnerability: SSL Labs does not cap the grade for it either.
+/// The server signals RFC 5746. Whether it accepts client-initiated
+/// renegotiation (CVE-2011-1473) is reported as its own finding, see
+/// [`client_initiated_verdict`].
 pub(super) fn secure_result(client_initiated: RenegotiationAttempt) -> RenegotiationTestResult {
     RenegotiationTestResult {
         support: RenegotiationSupport::SecureRenegotiation,
@@ -26,10 +28,7 @@ pub(super) fn secure_result(client_initiated: RenegotiationAttempt) -> Renegotia
         vulnerable: false,
         needs_verification: false,
         inconclusive: false,
-        details: format!(
-            "Secure renegotiation supported (RFC 5746); {}",
-            client_initiated_details(client_initiated)
-        ),
+        details: "Secure renegotiation supported (RFC 5746)".to_string(),
     }
 }
 
@@ -70,21 +69,51 @@ pub(super) fn insecure_result(insecure_attempt: RenegotiationAttempt) -> Renegot
     }
 }
 
-fn client_initiated_details(attempt: RenegotiationAttempt) -> String {
-    match attempt {
-        RenegotiationAttempt::Accepted(n) if n >= RENEGOTIATION_ATTEMPTS => format!(
-            "client-initiated renegotiation accepted {n}/{RENEGOTIATION_ATTEMPTS} times (CVE-2011-1473, DoS amplification risk)"
+/// Client-initiated renegotiation verdict (CVE-2011-1473), worded like
+/// testssl.sh: a server that renegotiates on every request is a DoS threat,
+/// one that stops after the first ones is mitigated, a refused or ignored
+/// request is not vulnerable. Like SSL Labs, it never changes the grade.
+pub fn client_initiated_verdict(attempt: Option<RenegotiationAttempt>) -> ClientInitiatedVerdict {
+    let (vulnerable, inconclusive, details) = match attempt {
+        Some(RenegotiationAttempt::Accepted(n)) if n >= RENEGOTIATION_ATTEMPTS => (
+            true,
+            false,
+            format!(
+                "client-initiated renegotiation accepted {n}/{RENEGOTIATION_ATTEMPTS} times. VULNERABLE, DoS threat (CVE-2011-1473)"
+            ),
         ),
-        RenegotiationAttempt::Accepted(n) => format!(
-            "client-initiated renegotiation accepted {n} time(s), then refused (rate-limited; CVE-2011-1473)"
+        Some(RenegotiationAttempt::Accepted(n)) => (
+            false,
+            false,
+            format!(
+                "client-initiated renegotiation accepted {n}/{RENEGOTIATION_ATTEMPTS} times, then refused: not vulnerable, mitigated (rate-limited)"
+            ),
         ),
-        RenegotiationAttempt::Refused => "client-initiated renegotiation refused".to_string(),
-        RenegotiationAttempt::Ignored => {
-            "client-initiated renegotiation ignored by the server".to_string()
-        }
-        RenegotiationAttempt::Inconclusive => {
-            "client-initiated renegotiation could not be tested".to_string()
-        }
+        Some(RenegotiationAttempt::Refused) => (
+            false,
+            false,
+            "client-initiated renegotiation refused: not vulnerable".to_string(),
+        ),
+        Some(RenegotiationAttempt::Ignored) => (
+            false,
+            false,
+            "client-initiated renegotiation ignored by the server: not vulnerable".to_string(),
+        ),
+        Some(RenegotiationAttempt::Inconclusive) => (
+            false,
+            true,
+            "client-initiated renegotiation could not be tested (no TLS 1.2 session; TLS 1.3 has no renegotiation)".to_string(),
+        ),
+        None => (
+            false,
+            true,
+            "client-initiated renegotiation not tested: the renegotiation probe did not complete".to_string(),
+        ),
+    };
+    ClientInitiatedVerdict {
+        vulnerable,
+        inconclusive,
+        details,
     }
 }
 
@@ -102,33 +131,58 @@ mod tests {
     }
 
     #[test]
-    fn secure_server_is_never_vulnerable_and_reports_client_initiated_outcome() {
+    fn secure_server_is_never_vulnerable_and_leaves_client_initiated_to_its_own_finding() {
+        let result = secure_result(RenegotiationAttempt::Accepted(RENEGOTIATION_ATTEMPTS));
+        assert_eq!(result.support, RenegotiationSupport::SecureRenegotiation);
+        assert!(!result.vulnerable && !result.inconclusive);
+        assert_eq!(result.details, "Secure renegotiation supported (RFC 5746)");
+        assert!(!result.details.contains("CVE-2011-1473"));
+        assert_eq!(
+            result.client_initiated,
+            Some(RenegotiationAttempt::Accepted(RENEGOTIATION_ATTEMPTS))
+        );
+    }
+
+    #[test]
+    fn client_initiated_verdict_follows_testssl_wording() {
         let cases = [
             (
-                RenegotiationAttempt::Accepted(RENEGOTIATION_ATTEMPTS),
-                "accepted 3/3 times (CVE-2011-1473",
+                Some(RenegotiationAttempt::Accepted(RENEGOTIATION_ATTEMPTS)),
+                true,
+                false,
+                "accepted 3/3 times. VULNERABLE, DoS threat (CVE-2011-1473)",
             ),
             (
-                RenegotiationAttempt::Accepted(1),
-                "accepted 1 time(s), then refused",
+                Some(RenegotiationAttempt::Accepted(1)),
+                false,
+                false,
+                "accepted 1/3 times, then refused: not vulnerable, mitigated",
             ),
             (
-                RenegotiationAttempt::Refused,
-                "client-initiated renegotiation refused",
+                Some(RenegotiationAttempt::Refused),
+                false,
+                false,
+                "refused: not vulnerable",
             ),
-            (RenegotiationAttempt::Ignored, "ignored by the server"),
-            (RenegotiationAttempt::Inconclusive, "could not be tested"),
+            (
+                Some(RenegotiationAttempt::Ignored),
+                false,
+                false,
+                "ignored by the server: not vulnerable",
+            ),
+            (
+                Some(RenegotiationAttempt::Inconclusive),
+                false,
+                true,
+                "could not be tested",
+            ),
+            (None, false, true, "probe did not complete"),
         ];
-        for (attempt, expected) in cases {
-            let result = secure_result(attempt);
-            assert_eq!(result.support, RenegotiationSupport::SecureRenegotiation);
-            assert!(!result.vulnerable && !result.inconclusive, "{attempt:?}");
-            assert!(
-                result
-                    .details
-                    .starts_with("Secure renegotiation supported (RFC 5746)")
-            );
-            assert!(result.details.contains(expected), "{}", result.details);
+        for (attempt, vulnerable, inconclusive, expected) in cases {
+            let verdict = client_initiated_verdict(attempt);
+            assert_eq!(verdict.vulnerable, vulnerable, "{attempt:?}");
+            assert_eq!(verdict.inconclusive, inconclusive, "{attempt:?}");
+            assert!(verdict.details.contains(expected), "{}", verdict.details);
         }
     }
 

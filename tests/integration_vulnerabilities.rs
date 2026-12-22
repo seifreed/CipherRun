@@ -350,7 +350,7 @@ async fn test_renegotiation_vulnerability_async() {
 
     assert!(result.is_ok(), "Renegotiation test should complete");
 
-    if let Ok(vuln_result) = result {
+    if let Some(vuln_result) = result.ok().and_then(|results| results.into_iter().next()) {
         println!("Renegotiation test result: {}", vuln_result.details);
         println!("Vulnerable: {}", vuln_result.vulnerable);
         assert!(
