@@ -163,6 +163,22 @@ where
     Ok((first_code, full_response))
 }
 
+/// A server reply quoted in an error ends up in warnings and terminal
+/// output: drop the line ending and escape control characters so a reply
+/// cannot inject terminal escape sequences or break the line.
+pub(super) fn reply_for_display(line: &str) -> String {
+    line.trim_end_matches(['\r', '\n'])
+        .chars()
+        .flat_map(|c| {
+            if c.is_control() {
+                c.escape_default().collect::<Vec<_>>()
+            } else {
+                vec![c]
+            }
+        })
+        .collect()
+}
+
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {

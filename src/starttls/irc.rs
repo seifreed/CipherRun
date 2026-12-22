@@ -41,7 +41,9 @@ impl StarttlsNegotiator for IrcNegotiator {
             let response = Self::read_response(&mut reader).await?;
             line_count += 1;
 
-            if has_irc_capability(&response, "tls") {
+            // Only CAP replies list capabilities: a NOTICE mentioning "tls"
+            // in its text must not count as the server offering STARTTLS.
+            if is_cap_line(&response) && has_irc_capability(&response, "tls") {
                 starttls_supported = true;
             }
 
@@ -74,19 +76,38 @@ impl StarttlsNegotiator for IrcNegotiator {
 
         // Read STARTTLS response.
         // Numeric 670 (RPL_STARTTLS) = proceed with TLS; 691 (ERR_STARTTLS) = failure.
-        // The numeric must be matched as the IRC reply-numeric token (the field
-        // after the optional `:source` prefix), NOT as a raw substring: an error
-        // line like ":irc 691 * :STARTTLS failed on port 6670" contains "670" and
-        // a naive `contains` would falsely report success.
-        let response = Self::read_response(&mut reader).await?;
-        if !irc_reply_is_numeric(&response, "670") {
-            return Err(crate::error::TlsError::StarttlsError {
-                protocol: "IRC".to_string(),
-                details: format!("STARTTLS failed: {}", response),
-            });
+        // Servers routinely interleave unrelated lines (NOTICE "*** Looking up
+        // your hostname", PING, ...) before the numeric, so keep reading until a
+        // decisive reply arrives, bounded by a line limit.
+        const MAX_STARTTLS_REPLY_LINES: usize = 50;
+        for _ in 0..MAX_STARTTLS_REPLY_LINES {
+            let response = Self::read_response(&mut reader).await?;
+            match classify_starttls_reply(&response) {
+                StarttlsReply::Proceed => return Ok(()),
+                StarttlsReply::Failed => {
+                    return Err(crate::error::TlsError::StarttlsError {
+                        protocol: "IRC".to_string(),
+                        details: format!(
+                            "STARTTLS failed: {}",
+                            response::reply_for_display(&response)
+                        ),
+                    });
+                }
+                StarttlsReply::Unrelated => {
+                    tracing::debug!(
+                        event = "starttls.irc.unrelated_line_skipped",
+                        "skipping IRC line while awaiting STARTTLS reply"
+                    );
+                }
+            }
         }
 
-        Ok(())
+        Err(crate::error::TlsError::ParseError {
+            message: format!(
+                "IRC STARTTLS reply not received within {} lines",
+                MAX_STARTTLS_REPLY_LINES
+            ),
+        })
     }
 
     fn protocol(&self) -> StarttlsProtocol {
@@ -94,41 +115,62 @@ impl StarttlsNegotiator for IrcNegotiator {
     }
 }
 
-/// Check whether an IRC reply line carries the given reply numeric.
+/// The command field of an IRC line.
 ///
 /// IRC messages are `[':' <source> SPACE] <command> SPACE <params>`. For server
-/// replies `<command>` is a 3-digit numeric. This compares that positional field
-/// rather than substring-matching the whole line, so trailing free-form text or a
-/// hostname containing the digits cannot trigger a false match.
-fn irc_reply_is_numeric(response: &str, numeric: &str) -> bool {
+/// replies `<command>` is a 3-digit numeric. Returning the positional field
+/// (rather than substring-matching the whole line) keeps trailing free-form
+/// text or a hostname containing the digits from triggering a false match.
+fn irc_command(response: &str) -> Option<&str> {
     let mut tokens = response.split_whitespace();
-    let first = match tokens.next() {
-        Some(token) => token,
-        None => return false,
-    };
-    // Skip the optional `:source` prefix; the numeric is then the next token.
-    let command = if first.starts_with(':') {
+    let first = tokens.next()?;
+    if first.starts_with(':') {
         tokens.next()
     } else {
         Some(first)
+    }
+}
+
+/// How a line received after `STARTTLS` bears on the negotiation.
+#[derive(Debug, PartialEq, Eq)]
+enum StarttlsReply {
+    /// RPL_STARTTLS (670): the server is ready for the TLS handshake.
+    Proceed,
+    /// ERR_STARTTLS (691), any other 4xx/5xx error numeric or `ERROR`.
+    Failed,
+    /// NOTICE, PING and other lines that do not answer the command.
+    Unrelated,
+}
+
+fn classify_starttls_reply(response: &str) -> StarttlsReply {
+    let Some(command) = irc_command(response) else {
+        return StarttlsReply::Unrelated;
     };
-    command == Some(numeric)
+    if command == "670" {
+        return StarttlsReply::Proceed;
+    }
+    let is_error_numeric = command.len() == 3
+        && command
+            .parse::<u16>()
+            .is_ok_and(|numeric| (400..600).contains(&numeric));
+    if command == "691" || is_error_numeric || command.eq_ignore_ascii_case("ERROR") {
+        StarttlsReply::Failed
+    } else {
+        StarttlsReply::Unrelated
+    }
+}
+
+fn is_cap_line(response: &str) -> bool {
+    irc_command(response).is_some_and(|command| command.eq_ignore_ascii_case("CAP"))
 }
 
 fn is_final_cap_ls_response(response: &str) -> bool {
-    let mut tokens = response.split_whitespace();
-    let first = match tokens.next() {
-        Some(token) => token,
-        None => return false,
-    };
-
-    let command = if first.starts_with(':') {
-        tokens.next()
-    } else {
-        Some(first)
-    };
-    if !command.is_some_and(|token| token.eq_ignore_ascii_case("CAP")) {
+    if !is_cap_line(response) {
         return false;
+    }
+    let mut tokens = response.split_whitespace();
+    if tokens.next().is_some_and(|first| first.starts_with(':')) {
+        tokens.next();
     }
 
     let mut saw_ls = false;
@@ -360,23 +402,125 @@ mod tests {
     }
 
     #[test]
-    fn test_irc_reply_numeric_matches_positional_field_only() {
-        assert!(!irc_reply_is_numeric("", "670"));
+    fn test_classify_starttls_reply_uses_positional_command() {
+        assert_eq!(classify_starttls_reply(""), StarttlsReply::Unrelated);
+        assert_eq!(classify_starttls_reply(":irc"), StarttlsReply::Unrelated);
         // Success: 670 is the reply numeric after the :source prefix.
-        assert!(irc_reply_is_numeric(
-            ":irc.example.net 670 nick :Proceed with TLS\r\n",
-            "670"
-        ));
+        assert_eq!(
+            classify_starttls_reply(":irc.example.net 670 nick :Proceed with TLS\r\n"),
+            StarttlsReply::Proceed
+        );
         // Numeric with no source prefix is still matched.
-        assert!(irc_reply_is_numeric("670 :ok\r\n", "670"));
+        assert_eq!(
+            classify_starttls_reply("670 :ok\r\n"),
+            StarttlsReply::Proceed
+        );
         // Failure 691 whose trailing text mentions a port containing "670" must
         // NOT be treated as success.
-        assert!(!irc_reply_is_numeric(
-            ":irc.example.net 691 * :STARTTLS failed on port 6670\r\n",
-            "670"
-        ));
+        assert_eq!(
+            classify_starttls_reply(":irc.example.net 691 * :STARTTLS failed on port 6670\r\n"),
+            StarttlsReply::Failed
+        );
         // A hostname containing the digits must not match either.
-        assert!(!irc_reply_is_numeric(":670.irc.example 691 :no\r\n", "670"));
+        assert_eq!(
+            classify_starttls_reply(":670.irc.example 691 :no\r\n"),
+            StarttlsReply::Failed
+        );
+        assert_eq!(
+            classify_starttls_reply(":irc 421 * STARTTLS :Unknown command\r\n"),
+            StarttlsReply::Failed
+        );
+        assert_eq!(
+            classify_starttls_reply("ERROR :Closing link\r\n"),
+            StarttlsReply::Failed
+        );
+        assert_eq!(
+            classify_starttls_reply(":irc NOTICE * :*** Looking up your hostname\r\n"),
+            StarttlsReply::Unrelated
+        );
+        assert_eq!(
+            classify_starttls_reply("PING :irc.example.net\r\n"),
+            StarttlsReply::Unrelated
+        );
+        // A non-error numeric (001 welcome, 3-digit but outside 4xx/5xx) and a
+        // 4-digit token are not decisive.
+        assert_eq!(
+            classify_starttls_reply(":irc 001 nick :Welcome\r\n"),
+            StarttlsReply::Unrelated
+        );
+        assert_eq!(
+            classify_starttls_reply(":irc 4210 nick :odd\r\n"),
+            StarttlsReply::Unrelated
+        );
+    }
+
+    #[tokio::test]
+    async fn test_irc_negotiation_skips_notice_before_670() {
+        let (port, handle) = spawn_irc_server_with_responses(
+            b":irc NOTICE * :*** Looking up your hostname\r\nCAP * LS :multi-prefix tls\r\n",
+            Some(b":irc NOTICE * :*** Found your hostname\r\nPING :irc\r\n:irc 670 * :STARTTLS successful\r\n"),
+        )
+        .await;
+
+        negotiate_irc_port(port)
+            .await
+            .expect("unrelated lines before RPL_STARTTLS must not fail the negotiation");
+
+        let _ = handle.await;
+    }
+
+    #[tokio::test]
+    async fn test_irc_negotiation_skips_notice_before_691_and_escapes_reply() {
+        let (port, handle) = spawn_irc_server_with_responses(
+            b"CAP * LS :tls\r\n",
+            Some(b":irc NOTICE * :hello\r\n:irc 691 * :STARTTLS \x1b[31mfailed\r\n"),
+        )
+        .await;
+
+        let error = negotiate_irc_port(port)
+            .await
+            .expect_err("ERR_STARTTLS after a NOTICE must fail");
+        let text = error.to_string();
+        assert!(text.contains("691"), "error should quote the reply: {text}");
+        assert!(
+            !text.contains('\x1b'),
+            "control bytes must be escaped: {text}"
+        );
+
+        let _ = handle.await;
+    }
+
+    #[tokio::test]
+    async fn test_irc_negotiation_ignores_tls_word_in_notice_during_cap_ls() {
+        let (port, handle) = spawn_irc_server_with_responses(
+            b":irc NOTICE * :we support tls\r\nCAP * LS :multi-prefix\r\n",
+            None,
+        )
+        .await;
+
+        let error = negotiate_irc_port(port)
+            .await
+            .expect_err("a NOTICE mentioning tls is not a capability");
+        assert!(error.to_string().contains("does not support STARTTLS"));
+
+        let _ = handle.await;
+    }
+
+    #[tokio::test]
+    async fn test_irc_negotiation_bounds_lines_awaiting_starttls_reply() {
+        let notices: &'static [u8] = b":irc NOTICE * :x\r\n".repeat(50).leak();
+        let (port, handle) =
+            spawn_irc_server_with_responses(b"CAP * LS :tls\r\n", Some(notices)).await;
+
+        let error = negotiate_irc_port(port)
+            .await
+            .expect_err("no decisive reply within the limit must fail");
+        assert!(
+            error.to_string().contains("not received within 50 lines"),
+            "got: {error}"
+        );
+
+        let _ = handle.await;
     }
 
     #[test]
