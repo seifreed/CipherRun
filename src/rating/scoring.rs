@@ -92,6 +92,46 @@ impl RatingCalculator {
         }
     }
 
+    /// SSL Labs DH caps (rating guide 2009i, 2009j) from the DH group the
+    /// scan measured: below 1024 bits grades F, below 2048 bits caps at B.
+    /// A group that could not be measured adds a warning (withholding A+)
+    /// but no cap. A conclusive Logjam result already graded the group
+    /// (see `ssl_labs_vulnerability_grading`), so it is not graded twice.
+    /// Only lowers a letter grade: F, T, M and Unverified are kept.
+    pub fn apply_dh_group_cap(
+        rating: &mut RatingResult,
+        dh_group: Option<&crate::protocols::intolerance::DhGroupSize>,
+        vulnerabilities: &[VulnerabilityResult],
+    ) {
+        use crate::protocols::intolerance::{DhGroupSize, MIN_STRONG_DH_BITS};
+        let logjam_graded = vulnerabilities.iter().any(|vuln| {
+            vuln.vuln_type == crate::vulnerabilities::VulnerabilityType::LOGJAM
+                && !vuln.inconclusive
+        });
+        let (cap, warning) = match dh_group {
+            Some(_) if logjam_graded => return,
+            Some(DhGroupSize::Measured { bits }) if *bits < 1024 => (
+                Grade::F,
+                format!("Insecure DH parameters ({bits} bits) - grade F"),
+            ),
+            Some(DhGroupSize::Measured { bits }) if *bits < MIN_STRONG_DH_BITS => (
+                Grade::B,
+                format!("Weak DH parameters ({bits} bits) - grade capped at B"),
+            ),
+            Some(DhGroupSize::Undetermined { .. }) => (
+                Grade::APlus,
+                "DH parameter size could not be measured - grade based on incomplete data"
+                    .to_string(),
+            ),
+            Some(DhGroupSize::Measured { .. }) | None => return,
+        };
+        if rating.grade > cap {
+            rating.grade = cap;
+            rating.score = rating.score.min(cap.max_score());
+        }
+        rating.warnings.push(warning);
+    }
+
     /// Calculate overall rating
     pub fn calculate(
         protocols: &[ProtocolTestResult],

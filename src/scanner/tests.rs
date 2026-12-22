@@ -891,8 +891,15 @@ fn test_build_conservative_multi_ip_result() {
     };
 
     let ip: std::net::IpAddr = "127.0.0.1".parse().unwrap();
+    let second_ip: std::net::IpAddr = "127.0.0.2".parse().unwrap();
     let mut per_ip_results = HashMap::new();
-    per_ip_results.insert(ip, successful_ip_scan(ip, scan_result, 10));
+    // The weakest backend's DH group is the aggregate's.
+    let with_dh = |bits| ScanResults {
+        dh_group: Some(crate::protocols::intolerance::DhGroupSize::Measured { bits }),
+        ..scan_result.clone()
+    };
+    per_ip_results.insert(ip, successful_ip_scan(ip, with_dh(2048), 10));
+    per_ip_results.insert(second_ip, successful_ip_scan(second_ip, with_dh(1024), 10));
 
     let aggregated = crate::scanner::aggregation::AggregatedScanResult {
         protocols: Vec::new(),
@@ -924,6 +931,10 @@ fn test_build_conservative_multi_ip_result() {
     assert_eq!(result.vulnerabilities.len(), 1);
     assert!(result.certificate_chain.is_some());
     assert!(result.rating.is_some());
+    assert_eq!(
+        result.dh_group,
+        Some(crate::protocols::intolerance::DhGroupSize::Measured { bits: 1024 })
+    );
 }
 
 #[test]

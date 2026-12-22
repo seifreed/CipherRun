@@ -247,9 +247,34 @@ impl ScanPhase for CipherPhase {
         for warning in outcome.warnings {
             context.results.add_human_warning(warning);
         }
+        context.results.dh_group = measure_dh_group(context).await;
 
         Ok(())
     }
+}
+
+/// SSL Labs grades the DH group size on every scan (rating guide 2009i,
+/// 2009j), not only when the Logjam check runs: when the cipher scan
+/// accepted a finite-field DHE suite, read the group the server sends to a
+/// DHE-only offer, once (every address under `--test-all-ips`).
+async fn measure_dh_group(
+    context: &ScanContext,
+) -> Option<crate::protocols::intolerance::DhGroupSize> {
+    let accepts_dhe = context
+        .results
+        .ciphers
+        .values()
+        .flat_map(|summary| &summary.supported_ciphers)
+        .any(crate::ciphers::CipherSuite::is_finite_field_dhe);
+    if !accepts_dhe {
+        return None;
+    }
+    let args = &context.args;
+    let tester = crate::protocols::intolerance::IntoleranceTester::new(context.target())
+        .with_sni(args.tls.sni_name.clone())
+        .with_starttls(args.starttls_protocol(), args.starttls.xmpphost.clone())
+        .with_starttls_server_mode(args.starttls_server_mode());
+    Some(tester.measure_dh_group(args.network.test_all_ips).await)
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -438,6 +463,49 @@ mod tests {
         let warnings = &context.results.scan_metadata.human_warnings;
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(warnings[0].starts_with("TLS 1.2 cipher suites not enumerated"));
+    }
+
+    fn dhe_summary(iana_name: &str) -> crate::ciphers::tester::ProtocolCipherSummary {
+        let mut summary = cipher_summary(Protocol::TLS12, true);
+        summary.supported_ciphers[0].iana_name = iana_name.to_string();
+        summary
+    }
+
+    #[tokio::test]
+    async fn the_dh_group_is_measured_only_when_a_dhe_suite_was_accepted() {
+        use crate::protocols::intolerance::DhGroupSize;
+        let addr = crate::protocols::intolerance::spawn_tls12_server(
+            "DHE-RSA-AES128-GCM-SHA256:@SECLEVEL=0",
+            Some(openssl::dh::Dh::get_1024_160().expect("RFC 5114 group")),
+            2,
+        );
+        let target = crate::utils::network::Target::with_ips(
+            "example.test".to_string(),
+            addr.port(),
+            vec![addr.ip(), addr.ip()],
+        )
+        .unwrap();
+        let mut args = ScanRequest::default();
+        args.network.test_all_ips = true;
+        let mut context = ScanContext::new(target, Arc::new(args), None, None);
+
+        // Nothing accepted, or only ECDHE: no probe.
+        assert_eq!(measure_dh_group(&context).await, None);
+        context.results.ciphers.insert(
+            Protocol::TLS12,
+            dhe_summary("TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256"),
+        );
+        assert_eq!(measure_dh_group(&context).await, None);
+
+        // A DHE suite: both addresses are probed and the group measured.
+        context.results.ciphers.insert(
+            Protocol::TLS12,
+            dhe_summary("TLS_DHE_RSA_WITH_AES_128_GCM_SHA256"),
+        );
+        assert_eq!(
+            measure_dh_group(&context).await,
+            Some(DhGroupSize::Measured { bits: 1024 })
+        );
     }
 
     #[test]

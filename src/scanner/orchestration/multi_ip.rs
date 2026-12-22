@@ -55,6 +55,11 @@ impl Scanner {
             fingerprints: common_section(&successful, |r| r.fingerprints.as_ref()),
             http: common_section(&successful, |r| r.http.as_ref()),
             advanced: Scanner::conservative_advanced_results(&successful),
+            // The weakest backend's DH group is what an attacker can pick.
+            dh_group: successful
+                .iter()
+                .filter_map(|result| result.scan_result.dh_group.clone())
+                .reduce(crate::protocols::intolerance::DhGroupSize::worst),
             scan_metadata: ScanMetadata {
                 pre_handshake_used: Scanner::aggregate_pre_handshake_used(&report.per_ip_results),
                 probe_status: Scanner::aggregate_probe_status(report),

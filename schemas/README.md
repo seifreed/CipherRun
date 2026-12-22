@@ -20,6 +20,9 @@ The current JSON output contract is schema `1.1`:
 ### 1.1
 
 - Added stable `finding_id` values.
+- Added optional `dh_group` (`status` `measured` with `bits`, or
+  `undetermined` with `reason`): the server's finite-field DH group size,
+  present when the cipher scan accepted a DHE suite.
 - Documented `ciphers.*.failed_probes` (always emitted): cipher probes that
   ended in an error; with an empty `supported_ciphers` the protocol was not
   enumerated.

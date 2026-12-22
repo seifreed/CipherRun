@@ -1277,3 +1277,72 @@ fn protocol_caps_are_explained_and_inconclusive_tls13_does_not_cap() {
     RatingCalculator::apply_hsts_bonus(&mut rating, Some(APLUS_MIN_HSTS_MAX_AGE));
     assert_eq!(rating.grade, Grade::A);
 }
+
+#[test]
+fn measured_dh_groups_cap_like_ssl_labs_once() {
+    use crate::protocols::intolerance::DhGroupSize;
+    use crate::vulnerabilities::{Severity, VulnerabilityType};
+    let measured = |bits| DhGroupSize::Measured { bits };
+    let capped = |grade, dh: Option<DhGroupSize>, vulns: &[VulnerabilityResult]| {
+        let mut rating = rating_with(grade, &[]);
+        RatingCalculator::apply_dh_group_cap(&mut rating, dh.as_ref(), vulns);
+        rating
+    };
+
+    let rating = capped(Grade::A, Some(measured(512)), &[]);
+    assert_eq!((rating.grade, rating.score), (Grade::F, 19));
+    assert_eq!(
+        rating.warnings,
+        ["Insecure DH parameters (512 bits) - grade F"]
+    );
+    let rating = capped(Grade::A, Some(measured(1024)), &[]);
+    assert_eq!((rating.grade, rating.score), (Grade::B, 79));
+    assert_eq!(
+        rating.warnings,
+        ["Weak DH parameters (1024 bits) - grade capped at B"]
+    );
+    // A strong group, or no DHE at all: nothing to grade.
+    for dh in [Some(measured(2048)), None] {
+        let rating = capped(Grade::A, dh, &[]);
+        assert_eq!((rating.grade, rating.score), (Grade::A, 96));
+        assert!(rating.warnings.is_empty());
+    }
+    // Unmeasured: the letter stays, the warning withholds A+.
+    let rating = capped(
+        Grade::A,
+        Some(DhGroupSize::Undetermined {
+            reason: "timeout".to_string(),
+        }),
+        &[],
+    );
+    assert_eq!(rating.grade, Grade::A);
+    assert_eq!(
+        rating.warnings,
+        ["DH parameter size could not be measured - grade based on incomplete data"]
+    );
+    // A cap never raises a worse grade.
+    for grade in [Grade::C, Grade::T, Grade::Unverified] {
+        assert_eq!(capped(grade, Some(measured(1024)), &[]).grade, grade);
+    }
+    // A conclusive Logjam result already graded the group; an inconclusive
+    // one did not.
+    let logjam = confirmed(VulnerabilityType::LOGJAM, Severity::High);
+    let rating = capped(
+        Grade::B,
+        Some(measured(1024)),
+        std::slice::from_ref(&logjam),
+    );
+    assert!(rating.warnings.is_empty());
+    let inconclusive = VulnerabilityResult {
+        vulnerable: false,
+        inconclusive: true,
+        ..logjam
+    };
+    let rating = capped(Grade::A, Some(measured(1024)), &[inconclusive]);
+    assert_eq!(rating.grade, Grade::B);
+    let other = confirmed(VulnerabilityType::Heartbleed, Severity::Critical);
+    assert_eq!(
+        capped(Grade::A, Some(measured(1024)), &[other]).grade,
+        Grade::B
+    );
+}

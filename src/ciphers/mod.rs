@@ -93,6 +93,14 @@ impl CipherSuite {
             || iana_name.contains("DHE")
     }
 
+    /// Finite-field ephemeral DH with RSA or DSS authentication (including
+    /// the export variants): the server picks the DH group, whose size SSL
+    /// Labs grades. ECDHE, static DH and DHE-PSK suites are not.
+    pub fn is_finite_field_dhe(&self) -> bool {
+        let iana_name = self.iana_name.to_ascii_uppercase();
+        iana_name.starts_with("TLS_DHE_RSA_") || iana_name.starts_with("TLS_DHE_DSS_")
+    }
+
     pub fn is_aead(&self) -> bool {
         let encryption = self.encryption.to_ascii_uppercase();
         encryption.contains("GCM") || encryption.contains("CCM") || encryption.contains("CHACHA20")
@@ -224,6 +232,23 @@ mod tests {
         cipher.iana_name = "TLS_AES_128_GCM_SHA256".to_string();
 
         assert!(!cipher.has_forward_secrecy());
+    }
+
+    #[test]
+    fn finite_field_dhe_is_told_apart_from_ecdhe_static_dh_and_psk() {
+        let mut cipher = base_cipher();
+        for (iana_name, dhe) in [
+            ("TLS_DHE_RSA_WITH_AES_128_GCM_SHA256", true),
+            ("tls_dhe_dss_with_3des_ede_cbc_sha", true),
+            ("TLS_DHE_RSA_EXPORT_WITH_DES40_CBC_SHA", true),
+            ("TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256", false),
+            ("TLS_DH_RSA_WITH_AES_128_GCM_SHA256", false),
+            ("TLS_DHE_PSK_WITH_AES_128_GCM_SHA256", false),
+            ("TLS_AES_128_GCM_SHA256", false),
+        ] {
+            cipher.iana_name = iana_name.to_string();
+            assert_eq!(cipher.is_finite_field_dhe(), dhe, "{iana_name}");
+        }
     }
 
     #[test]

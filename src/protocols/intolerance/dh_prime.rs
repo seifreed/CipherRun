@@ -53,6 +53,58 @@ impl DhOffer {
     }
 }
 
+/// DH groups below this size are weak: SSL Labs caps the grade at B
+/// (rating guide 2009j), and fails groups below 1024 bits (2009i).
+pub const MIN_STRONG_DH_BITS: usize = 2048;
+
+/// Size of the server's finite-field DH group, read from the prime it sends
+/// to a DHE-only offer. Measured on every scan whose cipher enumeration
+/// accepted a DHE suite, so the SSL Labs DH caps apply without the Logjam
+/// check.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum DhGroupSize {
+    /// The smallest prime the server sent (across the probed addresses), in
+    /// bits.
+    Measured { bits: usize },
+    /// The probe could not measure the group, for this reason.
+    Undetermined { reason: String },
+}
+
+impl DhGroupSize {
+    /// The worse of two measurements (two addresses, two backends): a weak
+    /// group is confirmed evidence and wins; otherwise a failed measurement
+    /// wins over a strong one, since the failed one could be weaker.
+    pub fn worst(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Measured { bits: a }, Self::Measured { bits: b }) => {
+                Self::Measured { bits: a.min(b) }
+            }
+            (weak @ Self::Measured { bits }, _) | (_, weak @ Self::Measured { bits })
+                if bits < MIN_STRONG_DH_BITS =>
+            {
+                weak
+            }
+            (undetermined @ Self::Undetermined { .. }, _) | (_, undetermined) => undetermined,
+        }
+    }
+
+    /// The group size behind one DHE-only offer. It is only probed after the
+    /// cipher scan accepted a DHE suite, so a refusal leaves the size unknown.
+    fn from_offer(offer: Result<DhOffer>) -> Self {
+        let reason = match offer {
+            Ok(DhOffer::Prime { bits, .. }) => return Self::Measured { bits },
+            Ok(DhOffer::NoDhe) => "the server refused the DHE-only offer".to_string(),
+            Ok(DhOffer::Tls12Refused) => {
+                "the server refused the TLS 1.2 DHE-only offer".to_string()
+            }
+            Ok(DhOffer::Undetermined(reason)) => reason.to_string(),
+            Err(error) => format!("the DHE-only probe failed ({})", error.observability_code()),
+        };
+        Self::Undetermined { reason }
+    }
+}
+
 /// TLS 1.2 ClientHello offering only [`DHE_SUITES`].
 fn dhe_only_client_hello(sni_hostname: Option<&str>) -> Result<Vec<u8>> {
     let mut builder = ClientHelloBuilder::new(Protocol::TLS12);
@@ -104,6 +156,30 @@ impl IntoleranceTester {
             .first()
             .copied()
             .ok_or(crate::TlsError::NoSocketAddresses)?;
+        self.extract_dh_prime_at(addr).await
+    }
+
+    /// Measure the server's DH group size: the first address, or every
+    /// address when `all_addresses` (`--test-all-ips`), keeping the worst.
+    pub async fn measure_dh_group(&self, all_addresses: bool) -> DhGroupSize {
+        let mut size = DhGroupSize::from_offer(self.extract_dh_prime().await);
+        if all_addresses {
+            for addr in self.target.socket_addrs().into_iter().skip(1) {
+                size = size.worst(DhGroupSize::from_offer(
+                    self.extract_dh_prime_at(addr).await,
+                ));
+            }
+        }
+        match &size {
+            #[rustfmt::skip]
+            DhGroupSize::Measured { bits } => tracing::debug!(event_name = "dh_group.measured", outcome = "measured", dh_bits = bits, all_addresses, "Server DH group size measured"),
+            #[rustfmt::skip]
+            DhGroupSize::Undetermined { reason } => tracing::warn!(event_name = "dh_group.undetermined", outcome = "inconclusive", reason = reason.as_str(), all_addresses, "Server DH group size could not be measured"),
+        }
+        size
+    }
+
+    async fn extract_dh_prime_at(&self, addr: std::net::SocketAddr) -> Result<DhOffer> {
         let sni = crate::utils::network::sni_hostname_for_target(
             &self.target.hostname,
             self.sni_hostname.as_deref(),
@@ -147,7 +223,7 @@ pub(super) mod tests {
 
     /// A loopback TLS 1.2 server with this cipher list and, when given, these
     /// DH parameters; it serves `connections` handshakes.
-    pub(in crate::protocols::intolerance) fn spawn_tls12_server(
+    pub(crate) fn spawn_tls12_server(
         cipher_list: &str,
         dh: Option<openssl::dh::Dh<openssl::pkey::Params>>,
         connections: usize,
@@ -372,6 +448,93 @@ pub(super) mod tests {
         assert_eq!(
             classify_flight(KeyExchangeFlight::Alert(Some(70))),
             DhOffer::Tls12Refused
+        );
+    }
+
+    #[tokio::test]
+    async fn the_dh_group_size_is_measured_or_reported_undetermined() {
+        let addr = spawn_tls12_server(
+            "DHE-RSA-AES128-GCM-SHA256:@SECLEVEL=0",
+            Some(openssl::dh::Dh::get_2048_256().expect("RFC 5114 group")),
+            1,
+        );
+        assert_eq!(
+            tester(addr).measure_dh_group(false).await,
+            DhGroupSize::Measured { bits: 2048 }
+        );
+
+        // A server without DHE, then an unreachable one: unknown size.
+        let addr = spawn_tls12_server("ECDHE-RSA-AES128-GCM-SHA256", None, 1);
+        assert_eq!(
+            tester(addr).measure_dh_group(true).await,
+            DhGroupSize::Undetermined {
+                reason: "the server refused the DHE-only offer".to_string()
+            }
+        );
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener should bind");
+        let closed = listener.local_addr().expect("bound address");
+        drop(listener);
+        let DhGroupSize::Undetermined { reason } = tester(closed).measure_dh_group(false).await
+        else {
+            panic!("an unreachable server has no measured group");
+        };
+        assert!(
+            reason.starts_with("the DHE-only probe failed ("),
+            "{reason}"
+        );
+    }
+
+    #[test]
+    fn offers_map_to_group_sizes() {
+        let undetermined = |reason: &str| DhGroupSize::Undetermined {
+            reason: reason.to_string(),
+        };
+        assert_eq!(
+            DhGroupSize::from_offer(Ok(DhOffer::Prime {
+                hex: "AB".to_string(),
+                bits: 1024
+            })),
+            DhGroupSize::Measured { bits: 1024 }
+        );
+        assert_eq!(
+            DhGroupSize::from_offer(Ok(DhOffer::Tls12Refused)),
+            undetermined("the server refused the TLS 1.2 DHE-only offer")
+        );
+        assert_eq!(
+            DhGroupSize::from_offer(Ok(DhOffer::Undetermined("truncated"))),
+            undetermined("truncated")
+        );
+    }
+
+    #[test]
+    fn the_worst_of_two_sizes_keeps_confirmed_weakness() {
+        let measured = |bits| DhGroupSize::Measured { bits };
+        let unknown = || DhGroupSize::Undetermined {
+            reason: "timeout".to_string(),
+        };
+        assert_eq!(measured(2048).worst(measured(1024)), measured(1024));
+        assert_eq!(measured(4096).worst(measured(2048)), measured(2048));
+        // A weak group is evidence even if another address failed.
+        assert_eq!(measured(1024).worst(unknown()), measured(1024));
+        assert_eq!(unknown().worst(measured(512)), measured(512));
+        // A strong group does not vouch for an address that failed.
+        assert_eq!(measured(2048).worst(unknown()), unknown());
+        assert_eq!(unknown().worst(measured(2048)), unknown());
+        assert_eq!(unknown().worst(unknown()), unknown());
+    }
+
+    #[test]
+    fn group_sizes_serialize_with_a_status_tag() {
+        assert_eq!(
+            serde_json::to_value(DhGroupSize::Measured { bits: 1024 }).unwrap(),
+            serde_json::json!({ "status": "measured", "bits": 1024 })
+        );
+        assert_eq!(
+            serde_json::to_value(DhGroupSize::Undetermined {
+                reason: "timeout".to_string()
+            })
+            .unwrap(),
+            serde_json::json!({ "status": "undetermined", "reason": "timeout" })
         );
     }
 

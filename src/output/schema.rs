@@ -511,6 +511,16 @@ impl CipherRunSchema {
                     }
                 },
                 "mail_security": Self::get_mail_security_schema(),
+                "dh_group": {
+                    "type": "object",
+                    "description": "Size of the server's finite-field DH group, read from the prime it sends to a DHE-only offer; measured when the cipher scan accepted a DHE suite (smallest across probed addresses, IPs or MX hosts), omitted otherwise. Below 1024 bits grades F, below 2048 caps at B (SSL Labs); undetermined adds a rating warning",
+                    "required": ["status"],
+                    "properties": {
+                        "status": { "type": "string", "enum": ["measured", "undetermined"] },
+                        "bits": { "type": "integer", "minimum": 0 },
+                        "reason": { "type": "string" }
+                    }
+                },
                 "vulnerabilities": {
                     "type": "array",
                     "description": "Detected vulnerabilities",
@@ -890,6 +900,28 @@ mod tests {
         assert!(required_values.contains(&"detection_method"));
         assert!(required_values.contains(&"confidence"));
         assert!(required_values.contains(&"evidence"));
+    }
+
+    #[test]
+    fn test_dh_group_schema_matches_serialized_sizes() {
+        use crate::protocols::intolerance::DhGroupSize;
+        let schema = CipherRunSchema::get_schema();
+        let dh = &schema["properties"]["dh_group"];
+        for size in [
+            DhGroupSize::Measured { bits: 1024 },
+            DhGroupSize::Undetermined {
+                reason: "timeout".to_string(),
+            },
+        ] {
+            let value = serde_json::to_value(size).expect("size serializes");
+            for (key, field) in value.as_object().expect("object") {
+                assert!(dh["properties"].get(key).is_some(), "dh_group.{key}");
+                if key == "status" {
+                    let statuses = dh["properties"]["status"]["enum"].as_array().unwrap();
+                    assert!(statuses.contains(field), "{field}");
+                }
+            }
+        }
     }
 
     #[test]

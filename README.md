@@ -549,7 +549,15 @@ CVE-2016-2107, Zombie POODLE, GOLDENDOODLE, Sleeping POODLE, the 0-length
 padding oracle and insecure renegotiation grade `F`; CRIME caps the grade at
 `C` and Logjam (DH parameters below 2048 bits) at `B`, or `F` when the group
 is export-grade or below 1024 bits (including one the TLS library refuses as
-too small). POODLE (SSL 3.0), RC4,
+too small). The DH group is graded on every scan, not only with `-J`/`-U`:
+when the cipher scan accepts a finite-field DHE suite, CipherRun reads the
+prime the server sends to a DHE-only offer once (every address with
+`--test-all-ips`; the weakest IP or MX host in aggregated results) and
+reports it as `dh_group` in JSON (`{"status": "measured", "bits": 1024}`);
+below 1024 bits grades `F`, below 2048 bits caps at `B`, and a group that
+could not be measured only adds a warning that withholds A+. When a
+conclusive Logjam result is present it grades the group instead, so it is
+never capped twice. POODLE (SSL 3.0), RC4,
 SWEET32, NULL and FREAK are graded once, by their protocol or cipher rule.
 Vulnerabilities SSL Labs does not test (BREACH, Lucky13, Winshock, ...) deduct
 points by severity. Inconclusive findings never change the grade.

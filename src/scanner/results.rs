@@ -180,6 +180,13 @@ pub struct ScanResults {
     // Vulnerability results
     pub vulnerabilities: Vec<VulnerabilityResult>,
 
+    /// Size of the server's finite-field DH group, measured when the cipher
+    /// scan accepted a DHE suite (worst address); `None` when no DHE suite
+    /// was accepted or ciphers were not enumerated. Feeds the SSL Labs DH
+    /// grade caps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dh_group: Option<crate::protocols::intolerance::DhGroupSize>,
+
     // Rating
     pub rating: Option<RatingResults>,
 

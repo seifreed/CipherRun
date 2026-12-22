@@ -486,6 +486,11 @@ impl MxTester {
             certificate_chain,
             vulnerabilities,
             advanced,
+            // The weakest MX host's DH group, as for multi-IP targets.
+            dh_group: successful_results
+                .iter()
+                .filter_map(|result| result.dh_group.clone())
+                .reduce(crate::protocols::intolerance::DhGroupSize::worst),
             ..Default::default()
         };
 
@@ -499,13 +504,19 @@ impl MxTester {
             .certificate_chain
             .as_ref()
             .map(|cert| &cert.validation);
+        let mut ssl_rating = RatingCalculator::calculate(
+            &aggregate.protocols,
+            &aggregate.ciphers,
+            certificate_validation,
+            &aggregate.vulnerabilities,
+        );
+        RatingCalculator::apply_dh_group_cap(
+            &mut ssl_rating,
+            aggregate.dh_group.as_ref(),
+            &aggregate.vulnerabilities,
+        );
         aggregate.rating = Some(RatingResults {
-            ssl_rating: Some(RatingCalculator::calculate(
-                &aggregate.protocols,
-                &aggregate.ciphers,
-                certificate_validation,
-                &aggregate.vulnerabilities,
-            )),
+            ssl_rating: Some(ssl_rating),
         });
 
         Ok(aggregate)

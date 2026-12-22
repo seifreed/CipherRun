@@ -507,6 +507,11 @@ impl Scanner {
             trust_ignored.as_ref().or(cert_validation),
             &results.vulnerabilities,
         );
+        RatingCalculator::apply_dh_group_cap(
+            &mut rating,
+            results.dh_group.as_ref(),
+            &results.vulnerabilities,
+        );
 
         // If a certificate phase was requested but produced no certificate, the
         // cert could not be retrieved (e.g. handshake/transport failure), so
@@ -1978,6 +1983,17 @@ mod tests {
                 .iter()
                 .any(|warning| warning.contains("No cipher suites could be enumerated"))
         );
+        // The DH group the cipher phase measured caps the grade (SSL Labs).
+        results.dh_group =
+            Some(crate::protocols::intolerance::DhGroupSize::Measured { bits: 1024 });
+        let rating = scanner.calculate_rating(&results);
+        assert_eq!(rating.grade, Grade::B);
+        assert!(
+            rating
+                .warnings
+                .contains(&"Weak DH parameters (1024 bits) - grade capped at B".to_string())
+        );
+        results.dh_group = None;
 
         // Nothing supported (or only QUIC): nothing to enumerate, rule not applied.
         results.ciphers.clear();

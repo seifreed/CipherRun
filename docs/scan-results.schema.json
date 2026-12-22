@@ -961,6 +961,29 @@
       "description": "Bundled scanner data version",
       "type": "string"
     },
+    "dh_group": {
+      "description": "Size of the server's finite-field DH group, read from the prime it sends to a DHE-only offer; measured when the cipher scan accepted a DHE suite (smallest across probed addresses, IPs or MX hosts), omitted otherwise. Below 1024 bits grades F, below 2048 caps at B (SSL Labs); undetermined adds a rating warning",
+      "properties": {
+        "bits": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "measured",
+            "undetermined"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "type": "object"
+    },
     "fingerprints": {
       "description": "TLS fingerprinting data",
       "properties": {

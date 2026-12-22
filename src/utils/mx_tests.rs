@@ -944,6 +944,7 @@ fn test_aggregate_scan_results_for_domain_is_conservative() {
             mx(10, "mx1.example.com"),
             Ok(ScanResults {
                 protocols: vec![supported],
+                dh_group: Some(crate::protocols::intolerance::DhGroupSize::Measured { bits: 2048 }),
                 ..Default::default()
             }),
         ),
@@ -951,6 +952,7 @@ fn test_aggregate_scan_results_for_domain_is_conservative() {
             mx(20, "mx2.example.com"),
             Ok(ScanResults {
                 protocols: vec![unsupported],
+                dh_group: Some(crate::protocols::intolerance::DhGroupSize::Measured { bits: 1024 }),
                 ..Default::default()
             }),
         ),
@@ -964,6 +966,18 @@ fn test_aggregate_scan_results_for_domain_is_conservative() {
             .protocols
             .iter()
             .any(|protocol| protocol.protocol == Protocol::TLS12 && !protocol.supported)
+    );
+    // The weakest MX host's DH group is kept and graded.
+    assert_eq!(
+        aggregate.dh_group,
+        Some(crate::protocols::intolerance::DhGroupSize::Measured { bits: 1024 })
+    );
+    let rating = aggregate.ssl_rating().expect("aggregate is rated");
+    assert!(
+        rating
+            .warnings
+            .contains(&"Weak DH parameters (1024 bits) - grade capped at B".to_string()),
+        "{rating:?}"
     );
 }
 
