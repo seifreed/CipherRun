@@ -343,7 +343,13 @@ impl ApiServer {
                 get(routes::stats::get_stats_for_auth)
                     .layer(axum_middleware::from_fn(middleware::require_user)),
             )
-            .route("/metrics", get(routes::prometheus::metrics))
+            // Prometheus counters are process-wide (every tenant's traffic and
+            // queue depth), so only administrators may scrape them.
+            .route(
+                "/metrics",
+                get(routes::prometheus::metrics)
+                    .layer(axum_middleware::from_fn(middleware::require_admin)),
+            )
             // Health check
             .route("/health", get(routes::health::health_check));
 
@@ -1411,6 +1417,39 @@ mod tests {
         assert_eq!(owner.total_requests, 2);
         assert_eq!(owner.total_responses, 2);
         assert_eq!(owner.requests_in_last_hour(), 2);
+    }
+
+    #[tokio::test]
+    async fn router_restricts_process_wide_metrics_to_administrators() {
+        let mut config = ApiConfig::default();
+        config.api_keys.clear();
+        config
+            .api_keys
+            .insert("metrics-user-key".to_string(), Permission::User);
+        config
+            .api_keys
+            .insert("metrics-admin-key".to_string(), Permission::Admin);
+        let server = ApiServer::new(config).expect("server should build");
+        let app = server.router().expect("router should build");
+
+        let status_for = |key: &'static str| {
+            let app = app.clone();
+            async move {
+                app.oneshot(
+                    Request::builder()
+                        .uri("/api/v1/metrics")
+                        .header("X-API-Key", key)
+                        .body(Body::empty())
+                        .expect("request should build"),
+                )
+                .await
+                .expect("request should complete")
+                .status()
+            }
+        };
+
+        assert_eq!(status_for("metrics-user-key").await, StatusCode::FORBIDDEN);
+        assert_eq!(status_for("metrics-admin-key").await, StatusCode::OK);
     }
 
     #[tokio::test]

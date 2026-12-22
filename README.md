@@ -450,7 +450,8 @@ change after submission cannot redirect it). For local development only, set
 `localhost` stay blocked. Leave it off on shared servers, where any `user` key
 could otherwise make the server send signed POSTs to local services.
 
-Authenticated operators can scrape `/api/v1/metrics` in Prometheus text format.
+Administrator credentials can scrape `/api/v1/metrics` in Prometheus text format;
+the counters are process-wide, so other credentials get 403.
 Every API response also carries an `X-Request-ID` value for correlating logs
 and client reports. Requests are recorded in a bounded audit ring and emitted
 through the structured `audit` tracing target; query strings and bodies are

@@ -101,7 +101,11 @@ pub fn test_api_router_with_config(config: ApiConfig) -> Router {
         )
         .route("/health", get(routes::health::health_check))
         .route("/stats", get(routes::stats::get_stats))
-        .route("/metrics", get(routes::prometheus::metrics));
+        .route(
+            "/metrics",
+            get(routes::prometheus::metrics)
+                .layer(axum_middleware::from_fn(middleware::require_admin)),
+        );
 
     Router::new()
         .nest("/api/v1", api_routes)

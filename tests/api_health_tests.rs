@@ -41,11 +41,22 @@ async fn test_stats_endpoint_returns_server_info() {
 }
 
 #[tokio::test]
-async fn test_metrics_endpoint_returns_prometheus_text() {
+async fn test_metrics_endpoint_refuses_non_admin_keys() {
     let app = common::api::test_api_router();
     let response = common::api::send(
         &app,
         common::api::authenticated_request("GET", "/api/v1/metrics", "test-user-key"),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn test_metrics_endpoint_returns_prometheus_text() {
+    let app = common::api::test_api_router();
+    let response = common::api::send(
+        &app,
+        common::api::authenticated_request("GET", "/api/v1/metrics", "test-admin-key"),
     )
     .await;
     assert_eq!(response.status(), StatusCode::OK);
