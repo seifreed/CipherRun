@@ -357,7 +357,21 @@ fn hostname_command(template: &str, hostname: &str) -> Result<String> {
             message: "STARTTLS hostname contains invalid whitespace".to_string(),
         });
     }
-    Ok(template.replace("{}", hostname))
+    Ok(template.replace("{}", &ehlo_domain(hostname)))
+}
+
+/// The EHLO/LHLO argument for `hostname` (RFC 5321 section 4.1.3).
+///
+/// An IP address is only valid there as an address literal (`[192.0.2.1]`,
+/// `[IPv6:2001:db8::1]`): MTAs such as Exim reject a bare IPv6 address with
+/// "501 Syntactically invalid EHLO argument(s)", which made scans of a mail
+/// server by its IPv6 address fail before STARTTLS.
+fn ehlo_domain(hostname: &str) -> String {
+    match hostname.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(ip)) => format!("[{ip}]"),
+        Ok(std::net::IpAddr::V6(ip)) => format!("[IPv6:{ip}]"),
+        Err(_) => hostname.to_string(),
+    }
 }
 
 fn has_capability_token(line: &str, marker: &str) -> bool {
@@ -502,6 +516,22 @@ mod tests {
                 .expect("capabilities should be accepted without an initial status line");
 
         assert!(supported);
+    }
+
+    #[test]
+    fn hostname_command_sends_ip_addresses_as_address_literals() {
+        assert_eq!(
+            hostname_command("EHLO {}\r\n", "2001:db8::1").expect("IPv6 literal"),
+            "EHLO [IPv6:2001:db8::1]\r\n"
+        );
+        assert_eq!(
+            hostname_command("LHLO {}\r\n", "192.0.2.1").expect("IPv4 literal"),
+            "LHLO [192.0.2.1]\r\n"
+        );
+        assert_eq!(
+            hostname_command("EHLO {}\r\n", "mail.example").expect("domain"),
+            "EHLO mail.example\r\n"
+        );
     }
 
     #[test]

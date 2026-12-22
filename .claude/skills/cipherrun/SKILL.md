@@ -147,6 +147,9 @@ Every vulnerability probe (GREASE included) negotiates it first and sends
 probes and the ALPN and HTTP/3 probes (HTTP/3 also uses it as `:authority`). `--starttls-injection` probes the
 `-t smtp|imap|pop3` protocol on any port; without `-t` it guesses from the
 port (25/587/143/110) and calls other ports not applicable.
+SMTP/LMTP say `EHLO`/`LHLO` with `--xmpphost` or the target name; an IP
+target is sent as an address literal (`[192.0.2.1]`, `[IPv6:2001:db8::1]`),
+since Exim rejects a bare IPv6 address with 501.
 
 `cipherrun --mx example.com --pq-readiness --show-groups` adds a "Mail
 Transport PQC" table (and `pqc_summary` in the `--json` MX report): per MX
