@@ -1,18 +1,41 @@
 use cipherrun::utils::network::Target;
-use cipherrun::vulnerabilities::drown::DrownTester;
+use cipherrun::vulnerabilities::drown::{DrownTestResult, DrownTester};
 use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-#[tokio::test]
-async fn public_drown_probe_reads_records_from_a_loopback_peer() {
+/// An SSLv2 SERVER-HELLO (RFC draft-hickman-netscape-ssl-00) with a dummy
+/// certificate, a 16-byte connection ID and the given cipher specs.
+fn sslv2_server_hello(cipher_specs: &[[u8; 3]]) -> Vec<u8> {
+    let certificate = [0x30; 32];
+    let connection_id = [0x5a; 16];
+    let cipher_specs_len = u16::try_from(cipher_specs.len() * 3).expect("cipher specs length");
+    let mut body = vec![0x04, 0x00, 0x01, 0x00, 0x02];
+    body.extend_from_slice(&(certificate.len() as u16).to_be_bytes());
+    body.extend_from_slice(&cipher_specs_len.to_be_bytes());
+    body.extend_from_slice(&(connection_id.len() as u16).to_be_bytes());
+    body.extend_from_slice(&certificate);
+    for spec in cipher_specs {
+        body.extend_from_slice(spec);
+    }
+    body.extend_from_slice(&connection_id);
+    let body_len = u16::try_from(body.len())
+        .expect("record length")
+        .to_be_bytes();
+    let mut record = vec![0x80 | body_len[0], body_len[1]];
+    record.extend_from_slice(&body);
+    record
+}
+
+/// Answers both DROWN probes (SSLv2 support, then export ciphers) with the
+/// same SERVER-HELLO listing `cipher_specs`.
+async fn drown_against_server_hello(cipher_specs: &'static [[u8; 3]]) -> DrownTestResult {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("test listener should bind");
     let port = listener.local_addr().expect("listener address").port();
     let server = tokio::spawn(async move {
-        let mut response = vec![0x80, 0x40, 0x04];
-        response.resize(66, 0);
+        let response = sslv2_server_hello(cipher_specs);
         for _ in 0..2 {
             let (mut socket, _) = listener.accept().await.expect("probe should connect");
             let mut client_hello = [0; 128];
@@ -41,10 +64,28 @@ async fn public_drown_probe_reads_records_from_a_loopback_peer() {
     server
         .await
         .expect("test server should complete both probes");
+    result
+}
+
+#[tokio::test]
+async fn public_drown_probe_reads_records_from_a_loopback_peer() {
+    // SSL_CK_RC4_128_EXPORT40_WITH_MD5, one of the offered export suites.
+    let result = drown_against_server_hello(&[[0x02, 0x00, 0x80]]).await;
 
     assert!(result.vulnerable);
     assert!(result.sslv2_supported);
     assert!(result.sslv2_export_ciphers);
+}
+
+#[tokio::test]
+async fn public_drown_probe_does_not_claim_export_ciphers_for_an_empty_list() {
+    // OpenSSL before 1.0.2f with SSLv2 ciphers disabled lists no cipher, yet
+    // stays exploitable (CVE-2015-3197).
+    let result = drown_against_server_hello(&[]).await;
+
+    assert!(result.vulnerable);
+    assert!(result.sslv2_supported);
+    assert!(!result.sslv2_export_ciphers);
 }
 
 #[tokio::test]
