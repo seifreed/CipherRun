@@ -28,6 +28,11 @@ impl TrendAnalyzer {
         for scan in &scans {
             let scan_id = Self::required_scan_id(scan)?;
             let protocols = self.get_protocols(scan_id).await?;
+            // A scan that did not test protocols has no protocol rows; counting
+            // it as "no TLS 1.3" understates adoption.
+            if protocols.is_empty() {
+                continue;
+            }
 
             let has_tls13 = protocols
                 .iter()
@@ -197,6 +202,41 @@ mod tests {
             .await
             .expect("protocol trend should succeed");
         assert!(protocol.summary.contains("TLS 1.3 adoption"));
+    }
+
+    #[tokio::test]
+    async fn scans_without_protocol_data_are_not_trend_points() {
+        let db = setup_db("protocol-trend-unmeasured").await;
+        let full = insert_scan(
+            &db,
+            "phases.example",
+            443,
+            Utc::now() - Duration::days(2),
+            Some("A"),
+            Some(95),
+        )
+        .await;
+        insert_scan(
+            &db,
+            "phases.example",
+            443,
+            Utc::now() - Duration::days(1),
+            Some("A"),
+            Some(95),
+        )
+        .await;
+        insert_protocol(&db, full, "TLS 1.3", true, true).await;
+
+        let protocol = TrendAnalyzer::new(db)
+            .analyze_protocol_trend("phases.example", 443, 30)
+            .await
+            .expect("protocol trend should succeed");
+        assert_eq!(protocol.tls13_adoption.len(), 1);
+        assert!(
+            protocol
+                .summary
+                .contains("TLS 1.3 adoption: 100.0% (1/1 scans)")
+        );
     }
 
     #[tokio::test]

@@ -27,6 +27,11 @@ impl TrendAnalyzer {
         for scan in &scans {
             let scan_id = Self::required_scan_id(scan)?;
             let ciphers = self.get_ciphers(scan_id).await?;
+            // A scan without cipher enumeration (for example `-p`) has no
+            // cipher rows; counting it as zero weak/strong ciphers skews the trend.
+            if ciphers.is_empty() {
+                continue;
+            }
 
             let weak = ciphers
                 .iter()
@@ -209,6 +214,37 @@ mod tests {
             .await
             .expect("cipher trend should succeed");
         assert_eq!(cipher.data_points.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn scans_without_cipher_data_are_not_trend_points() {
+        let db = setup_db("cipher-trend-unmeasured").await;
+        let full = insert_scan(
+            &db,
+            "phases.example",
+            443,
+            Utc::now() - Duration::days(2),
+            Some("C"),
+            Some(55),
+        )
+        .await;
+        insert_scan(
+            &db,
+            "phases.example",
+            443,
+            Utc::now() - Duration::days(1),
+            Some("C"),
+            Some(55),
+        )
+        .await;
+        insert_cipher(&db, full, "TLS 1.2", "TLS_RSA_WITH_3DES_EDE_CBC_SHA", "low").await;
+
+        let cipher = TrendAnalyzer::new(db)
+            .analyze_cipher_strength_trend("phases.example", 443, 30)
+            .await
+            .expect("cipher trend should succeed");
+        assert_eq!(cipher.data_points.len(), 1);
+        assert_eq!(cipher.data_points[0].1.weak, 1);
     }
 
     #[tokio::test]
