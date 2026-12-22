@@ -61,6 +61,14 @@ Export the versioned scan-result contract with `cipherrun schema --output
 scan-results.schema.json`; the repository copy is maintained at
 `docs/scan-results.schema.json`.
 
+In `--json` output a scan that used one address (`--ip`, `--first-ip-only`, or
+a host resolving to one address) records it in `scanned_ip` and fills each
+finding's `evidence.affected_ip` with it. A multi-IP scan lists every address
+in `scanned_ips` and leaves `affected_ip` null on the aggregated findings,
+because a finding may come from any of them (`--json-multi-ip` attributes
+findings per address). Behind a `socks5h://` proxy the proxy picks the address,
+so neither is recorded.
+
 The workspace also publishes `cipherrun-core`, a dependency-light crate with
 the stable finding status, detection method, vulnerability identifiers, and
 structured evidence contracts. It can be used without compiling the CLI, API,

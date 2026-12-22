@@ -114,6 +114,12 @@ pub struct ScanMetadata {
     pub data_version: String,
     pub pre_handshake_used: bool,
     pub scanned_ips: Vec<crate::utils::anycast::IpScanResult>,
+    /// The one address a single-address scan connected to (`--ip`,
+    /// `--first-ip-only`, or a host resolving to one address). Absent for a
+    /// multi-IP scan (see `scanned_ips`) and when a `socks5h://` proxy picked
+    /// the address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scanned_ip: Option<std::net::IpAddr>,
     pub sni_used: Option<String>,
     pub sni_generation_method: Option<SniMethod>,
     pub probe_status: crate::scanner::probe_status::ProbeStatus,
@@ -136,6 +142,7 @@ impl Default for ScanMetadata {
             data_version: default_package_version(),
             pre_handshake_used: false,
             scanned_ips: Vec::new(),
+            scanned_ip: None,
             sni_used: None,
             sni_generation_method: None,
             probe_status: Default::default(),

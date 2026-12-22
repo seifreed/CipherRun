@@ -21,15 +21,18 @@ pub fn generate_json(results: &ScanResults, pretty: bool) -> Result<String> {
 }
 
 /// The endpoint every finding of `results` was observed on: the port and SNI
-/// always, the address only when it is unambiguous (one scanned address, or
-/// an IP-literal target). Findings aggregated across several addresses keep
+/// always, the address only when it is unambiguous (the address of a
+/// single-address scan, one scanned address, or an IP-literal target). Findings aggregated across several addresses keep
 /// `affected_ip` null; `--json-multi-ip` attributes them per address.
 fn endpoint_context(results: &ScanResults) -> (Option<std::net::IpAddr>, u16, String) {
     let (host, embedded_port) = crate::utils::network::split_target_host_port(&results.target)
         .ok()
         .unwrap_or_else(|| (results.target.clone(), None));
     let ip = match results.scan_metadata.scanned_ips.as_slice() {
-        [] => host.parse().ok(),
+        [] => results
+            .scan_metadata
+            .scanned_ip
+            .or_else(|| host.parse().ok()),
         [only] => Some(only.ip),
         _ => None,
     };
@@ -476,6 +479,17 @@ mod tests {
         assert_eq!(evidence["affected_ip"], serde_json::Value::Null);
         assert_eq!(evidence["port"], 443);
         assert_eq!(evidence["sni"], "example.com");
+        assert!(value.get("scanned_ip").is_none());
+
+        // A single-address scan of the hostname records the address it used.
+        results.scan_metadata.scanned_ip = Some(IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 7)));
+        let value: serde_json::Value =
+            serde_json::from_str(&generate_json(&results, false).unwrap()).unwrap();
+        assert_eq!(value["scanned_ip"], "192.0.2.7");
+        assert_eq!(
+            value["vulnerabilities"][0]["evidence"]["affected_ip"],
+            "192.0.2.7"
+        );
     }
 
     #[test]

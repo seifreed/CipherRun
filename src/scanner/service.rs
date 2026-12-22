@@ -328,13 +328,18 @@ impl Scanner {
     }
 
     async fn run_resolved_scan(&self, start_time: Instant) -> Result<ScanResults> {
-        let should_run_multi_ip = {
+        // Behind `socks5h://` the proxy picks the address, so per-address
+        // scans would all reach the same, unknown, address.
+        let proxy_picks_address =
+            network_runtime::current_proxy().is_some_and(|p| p.sends_target_by_name());
+        let (should_run_multi_ip, scanned_address) = {
             let target = self.target.read();
-            // Behind `socks5h://` the proxy picks the address, so per-address
-            // scans would all reach the same, unknown, address.
-            target.ip_addresses.len() > 1
-                && !self.request.network.first_ip_only
-                && !network_runtime::current_proxy().is_some_and(|p| p.sends_target_by_name())
+            let multi_ip = target.ip_addresses.len() > 1 && !self.request.network.first_ip_only;
+            let single = target.ip_addresses.first().copied();
+            (
+                multi_ip && !proxy_picks_address,
+                single.filter(|_| !multi_ip && !proxy_picks_address),
+            )
         };
 
         if should_run_multi_ip {
@@ -355,6 +360,7 @@ impl Scanner {
                 .as_ref()
                 .and_then(|capture| capture.pre_handshake.clone()),
         );
+        context.results.scan_metadata.scanned_ip = scanned_address;
         context.results.scan_metadata.sni_used = sni_used;
         context.results.scan_metadata.sni_generation_method = sni_generation_method;
         if let Some(preflight) = &preflight {
@@ -1132,6 +1138,8 @@ mod tests {
             .await
             .expect("probe-only scan should produce a report");
         assert!(result.scan_metadata.multi_ip_report.is_none());
+        // The proxy picked the address, so none is recorded.
+        assert_eq!(result.scan_metadata.scanned_ip, None);
     }
 
     #[tokio::test]
@@ -1176,6 +1184,64 @@ mod tests {
 
         assert_eq!(result.scan_metadata.scanned_ips.len(), ips.len());
         assert!(result.scan_metadata.multi_ip_report.is_some());
+        // The aggregate names no single address; the per-address scan that
+        // reached its address does (127.0.0.2 may be unrouted on macOS).
+        assert_eq!(result.scan_metadata.scanned_ip, None);
+        let reached = result
+            .scan_metadata
+            .scanned_ips
+            .iter()
+            .find(|scanned| scanned.ip == ips[0])
+            .expect("127.0.0.1 is scanned");
+        assert_eq!(reached.results.scan_metadata.scanned_ip, Some(ips[0]));
+    }
+
+    #[tokio::test]
+    async fn first_ip_only_records_the_address_it_scanned() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("local probe listener should bind");
+        let port = listener.local_addr().expect("address should exist").port();
+        let first: IpAddr = "127.0.0.1".parse().expect("valid loopback IP");
+        let scanner = Scanner::new(ScanRequest {
+            target: Some(format!("first-ip.example.test:{port}")),
+            connection: crate::application::scan_request::ScanRequestConnection {
+                connect_timeout: Some(1),
+                no_retry: true,
+                ..Default::default()
+            },
+            network: crate::application::scan_request::ScanRequestNetwork {
+                allow_private: true,
+                first_ip_only: true,
+                ..Default::default()
+            },
+            scan: ScanRequestScan {
+                prefs: crate::application::scan_request::ScanRequestPrefs {
+                    probe_status: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .expect("scanner should build");
+        scanner.set_target(
+            Target::with_ips(
+                "first-ip.example.test".to_string(),
+                port,
+                vec![first, "127.0.0.2".parse().expect("valid loopback IP")],
+            )
+            .expect("loopback targets should build"),
+        );
+
+        let result = scanner
+            .run_with_phases()
+            .await
+            .expect("probe-only scan should produce a report");
+
+        assert!(result.scan_metadata.multi_ip_report.is_none());
+        assert!(result.scan_metadata.scanned_ips.is_empty());
+        assert_eq!(result.scan_metadata.scanned_ip, Some(first));
     }
 
     #[tokio::test]

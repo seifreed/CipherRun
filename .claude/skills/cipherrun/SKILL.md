@@ -185,6 +185,9 @@ alone = `certificate_unavailable`). System resolver stripping DNSSEC =
   `--html`, `--xml`, `--sarif`, `--junit`, or `-o BASENAME` for all formats.
   `--json-multi-ip` needs `--test-all-ips` and is only written when the host
   resolves to several addresses (otherwise a `scan.export.skipped` warning).
+- **Which address?** `--json` has `scanned_ip` (and findings' `affected_ip`)
+  only for single-address scans (`--ip`, `--first-ip-only`, one A/AAAA); a
+  multi-IP aggregate lists `scanned_ips` and leaves `affected_ip` null.
 - **Ciphers and rating in files:** XML (`<ciphers>`), CSV and HTML (Cipher
   Suites + Cipher Order tables) list every accepted suite per protocol; all
   formats carry the rating warnings that explain a capped grade.
