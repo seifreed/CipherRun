@@ -208,13 +208,7 @@ impl FingerprintPhase {
             .http
             .as_ref()
             .and_then(|http| http.http_headers.as_ref())
-            .map(|http_headers| {
-                http_headers
-                    .headers
-                    .iter()
-                    .map(|(k, v)| (k.clone(), v.clone()))
-                    .collect()
-            })
+            .map(detection_headers)
             .unwrap_or_default();
 
         let advanced = context.results.advanced_mut();
@@ -355,6 +349,26 @@ impl ScanPhase for FingerprintPhase {
 
         Ok(())
     }
+}
+
+/// Response headers for CDN / load-balancer detection. The header phase keeps
+/// Set-Cookie out of its header map (cookies are analysed separately), which
+/// left the sticky-session check, which reads `set-cookie`, unreachable in a
+/// real scan. Feed it the cookie names only: names such as `ROUTEID` or
+/// `sticky` carry the affinity signal, and values may hold session secrets.
+fn detection_headers(
+    http_headers: &crate::http::tester::HeaderAnalysisResult,
+) -> std::collections::HashMap<String, String> {
+    let mut headers = http_headers.headers.clone();
+    if let Some(cookies) = &http_headers.cookie_analysis {
+        let names: Vec<&str> = cookies
+            .cookies
+            .iter()
+            .map(|cookie| cookie.name.as_str())
+            .collect();
+        headers.insert("set-cookie".to_string(), names.join("; "));
+    }
+    headers
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -694,6 +708,44 @@ mod tests {
                 .advanced
                 .as_ref()
                 .is_some_and(|advanced| { advanced.load_balancer_info.is_some() })
+        );
+    }
+
+    #[test]
+    fn detection_headers_expose_cookie_names_for_sticky_session_detection() {
+        let result = crate::http::tester::HeaderAnalysisResult {
+            headers: std::collections::HashMap::from([(
+                "server".to_string(),
+                "Apache".to_string(),
+            )]),
+            issues: Vec::new(),
+            score: 100,
+            grade: crate::http::tester::SecurityGrade::A,
+            hsts_analysis: None,
+            hsts_preload: None,
+            hpkp_analysis: None,
+            cookie_analysis: Some(crate::http::headers_advanced::parse_cookies(&[
+                "ROUTEID=.node1; Path=/; Secure; HttpOnly; SameSite=Lax".to_string(),
+                "session=secret-value; Secure".to_string(),
+            ])),
+            datetime_check: None,
+            banner_detection: None,
+            reverse_proxy_detection: None,
+            http_status_code: Some(200),
+            redirect_location: None,
+            redirect_chain: Vec::new(),
+            server_hostname: None,
+        };
+
+        let headers = detection_headers(&result);
+        assert_eq!(
+            headers.get("set-cookie").map(String::as_str),
+            Some("ROUTEID; session")
+        );
+        assert!(!headers.values().any(|value| value.contains("secret-value")));
+        assert!(
+            crate::fingerprint::LoadBalancerInfo::from_ja3s_and_headers(None, &headers)
+                .sticky_sessions
         );
     }
 
