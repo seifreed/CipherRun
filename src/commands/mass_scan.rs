@@ -257,28 +257,7 @@ impl Command for MassScanCommand {
         // Export if requested (use filtered results)
         let exporter = ScanExporter::new(&self.args);
         if let Some(json_file) = exporter.collection_json_output_path()? {
-            use serde_json::json;
-
-            let json_results: Vec<_> = filtered_results
-                .iter()
-                .map(|(target, result)| {
-                    json!({
-                        "target": target,
-                        "success": result.is_ok(),
-                        "results": result.as_ref().ok(),
-                        "error": result.as_ref().err().map(|e| e.to_string()),
-                    })
-                })
-                .collect();
-
-            let json_data = json!({
-                "scan_type": "mass_scan",
-                "total_targets": filtered_results.len(),
-                "successful_scans": filtered_results.iter().filter(|(_, r)| r.is_ok()).count(),
-                "failed_scans": filtered_results.iter().filter(|(_, r)| r.is_err()).count(),
-                "timestamp": chrono::Utc::now().to_rfc3339(),
-                "results": json_results,
-            });
+            let json_data = MassScanner::collection_json(&filtered_results)?;
 
             let json = if self.args.output.json_pretty {
                 serde_json::to_string_pretty(&json_data)?

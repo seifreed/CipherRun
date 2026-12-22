@@ -58,10 +58,16 @@ impl AnycastScanCommand {
         let Some(json_path) = exporter.collection_json_output_path()? else {
             return Ok(());
         };
+        // Each address's findings name their endpoint, as in `--json`.
+        let mut value = serde_json::to_value(results)?;
+        crate::output::json::attach_per_address_endpoints(
+            value.get_mut("ip_results"),
+            &results.ip_results,
+        );
         let json = if self.args.output.json_pretty {
-            serde_json::to_string_pretty(results)?
+            serde_json::to_string_pretty(&value)?
         } else {
-            serde_json::to_string(results)?
+            serde_json::to_string(&value)?
         };
         exporter.write_text_file(&json_path, &json, "JSON", ExportKind::Json)
     }
@@ -210,14 +216,32 @@ mod tests {
         };
         let command = AnycastScanCommand::new(args);
 
+        let mut results = anycast_results(1, 1);
+        results.ip_results[0].results.target = "example.test:443".to_string();
+        results.ip_results[0].results.vulnerabilities =
+            vec![crate::vulnerabilities::VulnerabilityResult {
+                vuln_type: crate::vulnerabilities::VulnerabilityType::Heartbleed,
+                vulnerable: false,
+                inconclusive: false,
+                details: "no memory leak".to_string(),
+                cve: None,
+                cwe: None,
+                severity: crate::vulnerabilities::Severity::Info,
+            }];
         command
-            .export_results(&anycast_results(1, 1))
+            .export_results(&results)
             .expect("Anycast JSON export should succeed");
+        let written = std::fs::read_to_string(path).expect("JSON should be written");
         let exported: AnycastScanResults =
-            serde_json::from_str(&std::fs::read_to_string(path).expect("JSON should be written"))
-                .expect("exported JSON should deserialize");
+            serde_json::from_str(&written).expect("exported JSON should deserialize");
         assert_eq!(exported.total_ips, 1);
         assert_eq!(exported.successful_scans, 1);
+        // Each address's findings name the endpoint they were observed on.
+        let value: serde_json::Value = serde_json::from_str(&written).unwrap();
+        let evidence = &value["ip_results"][0]["results"]["vulnerabilities"][0]["evidence"];
+        assert_eq!(evidence["affected_ip"], "192.0.2.1");
+        assert_eq!(evidence["port"], 443);
+        assert_eq!(evidence["sni"], "example.test");
     }
 
     #[test]

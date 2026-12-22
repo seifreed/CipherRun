@@ -27,10 +27,34 @@ pub fn scan_result_value(results: &ScanResults) -> Result<serde_json::Value> {
 }
 
 /// Fill each finding's `evidence` in `value`, the serialized `results`,
-/// with the port, SNI and (when unambiguous) address of the scan.
+/// with the port, SNI and (when unambiguous) address of the scan; the
+/// per-address results of a multi-IP scan (`scanned_ips[].results`) get
+/// their own address.
 pub fn attach_finding_endpoints(value: &mut serde_json::Value, results: &ScanResults) {
     let (ip, port, sni) = endpoint_context(results);
     enrich_finding_endpoints(value, ip, port, &sni);
+    attach_per_address_endpoints(
+        value.get_mut("scanned_ips"),
+        &results.scan_metadata.scanned_ips,
+    );
+}
+
+/// Fill the findings of each element of a serialized list of per-address
+/// results (`scanned_ips`, or the `--scan-all-ips` `ip_results`) with that
+/// element's address and its scan's port and SNI.
+pub fn attach_per_address_endpoints(
+    value: Option<&mut serde_json::Value>,
+    scans: &[crate::utils::anycast::IpScanResult],
+) {
+    let Some(entries) = value.and_then(serde_json::Value::as_array_mut) else {
+        return;
+    };
+    for (entry, scan) in entries.iter_mut().zip(scans) {
+        if let Some(nested) = entry.get_mut("results") {
+            let (_, port, sni) = endpoint_context(&scan.results);
+            enrich_finding_endpoints(nested, Some(scan.ip), port, &sni);
+        }
+    }
 }
 
 /// The endpoint every finding of `results` was observed on: the port and SNI
@@ -503,6 +527,53 @@ mod tests {
             value["vulnerabilities"][0]["evidence"]["affected_ip"],
             "192.0.2.7"
         );
+    }
+
+    #[test]
+    fn multi_ip_json_names_each_address_on_its_own_findings() {
+        let finding = crate::vulnerabilities::VulnerabilityResult {
+            vuln_type: crate::vulnerabilities::VulnerabilityType::Heartbleed,
+            vulnerable: false,
+            inconclusive: false,
+            details: "no memory leak".to_string(),
+            cve: None,
+            cwe: None,
+            severity: Severity::Info,
+        };
+        let per_address = |last: u8| crate::utils::anycast::IpScanResult {
+            ip: IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, last)),
+            results: ScanResults {
+                target: "example.com:8443".to_string(),
+                vulnerabilities: vec![finding.clone()],
+                ..Default::default()
+            },
+            error: None,
+        };
+        let mut results = ScanResults {
+            target: "example.com:8443".to_string(),
+            vulnerabilities: vec![finding.clone()],
+            ..Default::default()
+        };
+        results.scan_metadata.scanned_ips = vec![per_address(1), per_address(2)];
+
+        let value: serde_json::Value =
+            serde_json::from_str(&generate_json(&results, false).unwrap()).unwrap();
+
+        // The aggregate has no single address; each per-address result does.
+        assert!(value["vulnerabilities"][0]["evidence"]["affected_ip"].is_null());
+        for (index, address) in ["192.0.2.1", "192.0.2.2"].into_iter().enumerate() {
+            let evidence =
+                &value["scanned_ips"][index]["results"]["vulnerabilities"][0]["evidence"];
+            assert_eq!(evidence["affected_ip"], address);
+            assert_eq!(evidence["port"], 8443);
+            assert_eq!(evidence["sni"], "example.com");
+        }
+
+        // Nothing to fill without a per-address list.
+        let mut empty = serde_json::json!({});
+        attach_per_address_endpoints(None, &[]);
+        attach_per_address_endpoints(empty.get_mut("scanned_ips"), &[]);
+        assert_eq!(empty, serde_json::json!({}));
     }
 
     #[test]

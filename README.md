@@ -73,9 +73,11 @@ file of `--mx` (`scan_type: mx_records`) and of mass scans (`--file`, `--asn`,
 `--cidr`; `scan_type: mass_scan`) is an envelope whose `results[].scan_results`
 (MX) or `results[].results` (mass) entries follow the schema.
 
-In `--json` output (and in each result of the `--mx` and mass-scan JSON
-collections and of the API's `GET /api/v1/scan/{id}/results`) every finding's
-`evidence` names the `port` and `sni` it was observed on. A scan that used one
+In `--json` output (and in each result of the `--mx`, mass-scan and
+`--scan-all-ips` JSON collections and of the API's
+`GET /api/v1/scan/{id}/results`) every finding's `evidence` names the `port`
+and `sni` it was observed on; per-address results (`scanned_ips[].results`,
+`ip_results[].results`) also name their address in `affected_ip`. A scan that used one
 address (`--ip`, `--first-ip-only`, or a host resolving to one address)
 records it in `scanned_ip` and fills each finding's `evidence.affected_ip`
 with it. A multi-IP scan lists every address

@@ -480,6 +480,19 @@ impl MassScanner {
         file_path: &str,
         pretty: bool,
     ) -> Result<()> {
+        let json_data = Self::collection_json(results)?;
+        let json_string = if pretty {
+            serde_json::to_string_pretty(&json_data)?
+        } else {
+            serde_json::to_string(&json_data)?
+        };
+
+        std::fs::write(file_path, json_string)?;
+        Ok(())
+    }
+
+    /// The `mass_scan` JSON collection of `results`
+    pub fn collection_json(results: &[(String, Result<ScanResults>)]) -> Result<serde_json::Value> {
         use serde_json::json;
 
         let json_results = results
@@ -501,23 +514,14 @@ impl MassScanner {
             })
             .collect::<Result<Vec<_>>>()?;
 
-        let json_data = json!({
+        Ok(json!({
             "scan_type": "mass_scan",
             "total_targets": results.len(),
             "successful_scans": results.iter().filter(|(_, r)| r.is_ok()).count(),
             "failed_scans": results.iter().filter(|(_, r)| r.is_err()).count(),
             "timestamp": chrono::Utc::now().to_rfc3339(),
             "results": json_results,
-        });
-
-        let json_string = if pretty {
-            serde_json::to_string_pretty(&json_data)?
-        } else {
-            serde_json::to_string(&json_data)?
-        };
-
-        std::fs::write(file_path, json_string)?;
-        Ok(())
+        }))
     }
 }
 
