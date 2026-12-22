@@ -96,14 +96,8 @@ impl<'a> ScanExporter<'a> {
             if self.args.output.json_multi_ip.is_some() {
                 // Only a host resolving to several addresses produces a
                 // per-address report; say so instead of skipping silently.
-                tracing::warn!(
-                    event_name = "scan.export.skipped",
-                    operation = "build_export_plan",
-                    artifact_kind = ExportKind::MultiIpJson.as_str(),
-                    reason = "single_address_scan",
-                    outcome = "skipped",
-                    "--json-multi-ip not written: the target was scanned on a single address"
-                );
+                #[rustfmt::skip]
+                tracing::warn!(event_name = "scan.export.skipped", operation = "build_export_plan", artifact_kind = ExportKind::MultiIpJson.as_str(), reason = "single_address_scan", outcome = "skipped", "--json-multi-ip not written: the target was scanned on a single address");
             }
             None
         };

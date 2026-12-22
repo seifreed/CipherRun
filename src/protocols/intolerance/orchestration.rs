@@ -292,15 +292,14 @@ fn compare_baseline_probe(baseline: &Result<Vec<u8>>, variant: HelloReply) -> Co
 /// baseline sent right after it; a server that now refuses that too (rate
 /// limiting, an overloaded or restarting server) stopped answering hellos,
 /// whatever they carry.
+#[rustfmt::skip]
+fn log_baseline_lost() { tracing::warn!(event_name = "intolerance.baseline.lost", outcome = "inconclusive", "Server refused the baseline ClientHello after refusing the variant; check left inconclusive"); }
+
 fn confirm_refusal(baseline_recheck: &Result<Vec<u8>>) -> IntoleranceProbe {
     if is_server_hello(baseline_recheck) {
         IntoleranceProbe::Detected
     } else {
-        tracing::warn!(
-            event_name = "intolerance.baseline.lost",
-            outcome = "inconclusive",
-            "Server refused the baseline ClientHello after refusing the variant; check left inconclusive"
-        );
+        log_baseline_lost();
         IntoleranceProbe::Inconclusive(BASELINE_LOST)
     }
 }

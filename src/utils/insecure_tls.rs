@@ -112,11 +112,11 @@ fn provider_verify_schemes() -> Vec<rustls::SignatureScheme> {
 /// The provider's schemes followed by any ML-DSA scheme it lacks.
 fn inspection_verify_schemes() -> Vec<rustls::SignatureScheme> {
     let mut schemes = provider_verify_schemes();
-    for scheme in ML_DSA_SCHEMES {
-        if !schemes.contains(&scheme) {
-            schemes.push(scheme);
-        }
-    }
+    let missing: Vec<_> = ML_DSA_SCHEMES
+        .into_iter()
+        .filter(|scheme| !schemes.contains(scheme))
+        .collect();
+    schemes.extend(missing);
     schemes
 }
 

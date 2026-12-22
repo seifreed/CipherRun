@@ -513,6 +513,7 @@ mod tests {
             protocol_result(Protocol::TLS12, true),
             protocol_result(Protocol::TLS13, true),
             protocol_result(Protocol::TLS11, true),
+            protocol_result(Protocol::SSLv3, true),
         ];
         let mut attempted = Vec::new();
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -539,6 +540,9 @@ mod tests {
                                 summary.failed_probes = 5;
                                 Ok(summary)
                             }
+                            // Every suite rejected, no probe failed: no data,
+                            // no entry and no warning.
+                            Protocol::SSLv3 => Ok(cipher_summary(protocol, false)),
                             _ => unreachable!("unsupported protocols are filtered before probing"),
                         }
                     }
@@ -548,7 +552,12 @@ mod tests {
 
                 assert_eq!(
                     attempted,
-                    [Protocol::TLS12, Protocol::TLS13, Protocol::TLS11]
+                    [
+                        Protocol::TLS12,
+                        Protocol::TLS13,
+                        Protocol::TLS11,
+                        Protocol::SSLv3
+                    ]
                 );
                 // TLS 1.1 found no suite because its probes failed: the entry
                 // stays, with its failure count.
