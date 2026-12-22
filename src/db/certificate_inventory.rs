@@ -9,10 +9,12 @@ use sqlx::{Row, postgres::PgRow, sqlite::SqliteRow};
 impl CertificateInventorySort {
     fn as_order_by(&self) -> &'static str {
         match self {
-            Self::ExpiryAsc => "c.not_after ASC",
-            Self::ExpiryDesc => "c.not_after DESC",
-            Self::IssuedAsc => "c.not_before ASC",
-            Self::IssuedDesc => "c.not_before DESC",
+            // cert_id breaks ties so LIMIT/OFFSET pages never overlap or skip
+            // certificates that share a date.
+            Self::ExpiryAsc => "c.not_after ASC, c.cert_id ASC",
+            Self::ExpiryDesc => "c.not_after DESC, c.cert_id ASC",
+            Self::IssuedAsc => "c.not_before ASC, c.cert_id ASC",
+            Self::IssuedDesc => "c.not_before DESC, c.cert_id ASC",
         }
     }
 }
@@ -584,7 +586,7 @@ mod tests {
 
         assert!(built.where_clause.is_empty());
         assert!(built.params.is_empty());
-        assert_eq!(built.order_by, "c.not_after ASC");
+        assert_eq!(built.order_by, "c.not_after ASC, c.cert_id ASC");
     }
 
     #[test]
@@ -608,7 +610,7 @@ mod tests {
         );
         assert_eq!(built.params.len(), 2);
         assert_eq!(built.params[0], "example.com");
-        assert_eq!(built.order_by, "c.not_before DESC");
+        assert_eq!(built.order_by, "c.not_before DESC, c.cert_id ASC");
     }
 
     #[test]
@@ -652,10 +654,22 @@ mod tests {
     #[test]
     fn query_builder_covers_sort_orders_and_tenantless_owner_scope() {
         for (sort, order_by) in [
-            (CertificateInventorySort::ExpiryAsc, "c.not_after ASC"),
-            (CertificateInventorySort::ExpiryDesc, "c.not_after DESC"),
-            (CertificateInventorySort::IssuedAsc, "c.not_before ASC"),
-            (CertificateInventorySort::IssuedDesc, "c.not_before DESC"),
+            (
+                CertificateInventorySort::ExpiryAsc,
+                "c.not_after ASC, c.cert_id ASC",
+            ),
+            (
+                CertificateInventorySort::ExpiryDesc,
+                "c.not_after DESC, c.cert_id ASC",
+            ),
+            (
+                CertificateInventorySort::IssuedAsc,
+                "c.not_before ASC, c.cert_id ASC",
+            ),
+            (
+                CertificateInventorySort::IssuedDesc,
+                "c.not_before DESC, c.cert_id ASC",
+            ),
         ] {
             let query = CertificateInventoryQuery {
                 limit: 10,
@@ -963,6 +977,77 @@ mod tests {
         seed_certificate_shared_by_two_tenants(&database).await;
         assert_owner_sees_only_own_hostnames(&database).await;
         pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn postgres_pages_of_certificates_sharing_an_expiry_never_overlap() {
+        use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+        use std::str::FromStr;
+
+        let Ok(url) = std::env::var("CIPHERRUN_TEST_POSTGRES_URL") else {
+            return;
+        };
+        let admin = PgPoolOptions::new()
+            .connect_with(PgConnectOptions::from_str(&url).expect("test URL should be valid"))
+            .await
+            .expect("test PostgreSQL should accept connections");
+        let schema = format!("cipherrun_test_{}", uuid::Uuid::new_v4().simple());
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
+            .execute(&admin)
+            .await
+            .expect("test schema should be created");
+        let options = PgConnectOptions::from_str(&url)
+            .expect("test URL should be valid")
+            .options([("search_path", schema.as_str())]);
+        let pool = PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .expect("test schema should accept connections");
+        let database = DatabasePool::Postgres(pool.clone());
+        // Hash aggregation returns equal-expiry groups in an arbitrary order.
+        for statement in [
+            "CREATE TABLE certificates (cert_id BIGINT PRIMARY KEY, fingerprint_sha256 TEXT, subject TEXT, issuer TEXT, not_before TIMESTAMPTZ, not_after TIMESTAMPTZ, san_domains TEXT)",
+            "CREATE TABLE scans (scan_id BIGINT PRIMARY KEY, target_hostname TEXT, principal_id TEXT, tenant_id TEXT)",
+            "CREATE TABLE scan_certificates (scan_id BIGINT, cert_id BIGINT)",
+            "INSERT INTO certificates SELECT g, 'FP' || g, 'subject', 'issuer', '2026-01-01', '2027-01-01', NULL FROM generate_series(1, 200) g",
+            "INSERT INTO scans SELECT g, 'h' || g || '.example', NULL, NULL FROM generate_series(1, 400) g",
+            "INSERT INTO scan_certificates SELECT g, (g % 200) + 1 FROM generate_series(1, 400) g",
+            "ANALYZE",
+        ] {
+            database
+                .execute(statement, Vec::new())
+                .await
+                .expect("test fixture statement should run");
+        }
+
+        let mut seen = Vec::new();
+        for offset in (0..200).step_by(10) {
+            let page = list_certificates(
+                &database,
+                &CertificateInventoryQuery {
+                    limit: 10,
+                    offset,
+                    sort: CertificateInventorySort::ExpiryAsc,
+                    hostname: None,
+                    expiring_within_days: None,
+                    principal_id: None,
+                    tenant_id: None,
+                },
+            )
+            .await
+            .expect("page should load");
+            seen.extend(page.certificates.into_iter().map(|cert| cert.fingerprint));
+        }
+        let expected: Vec<String> = (1..=200).map(|id| format!("FP{id}")).collect();
+        assert_eq!(seen, expected);
+
+        pool.close().await;
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+            .execute(&admin)
+            .await
+            .expect("test schema should be removed");
+        admin.close().await;
     }
 
     #[tokio::test]
