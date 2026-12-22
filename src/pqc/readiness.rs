@@ -549,6 +549,30 @@ mod tests {
         assert!(!is_pqc_sig("predilithium3"));
     }
 
+    /// A real ML-DSA-65 leaf, as the certificate parser reports it, counts
+    /// as a post-quantum certificate.
+    #[test]
+    fn parsed_mldsa_leaf_counts_as_pqc_certificate() {
+        let leaf = crate::certificates::parser::CertificateParser::parse_certificate(
+            include_bytes!("../certificates/parser/testdata/mldsa65-leaf.der"),
+        )
+        .unwrap();
+        let chain = CertificateChain {
+            certificates: vec![leaf],
+            chain_length: 1,
+            chain_size_bytes: 0,
+        };
+        let assessment = PqcReadinessScorer::assess(None, Some(&chain), &[]);
+        assert_eq!(assessment.score, 30);
+        assert!(
+            !assessment
+                .recommendations
+                .iter()
+                .any(|r| r.contains("Migrate to a hybrid/PQC certificate"))
+        );
+        assert!(is_pqc_sig("MLDSA65-ECDSA-P256-SHA512"));
+    }
+
     #[test]
     fn pqc_signature_oids_count_as_pqc_certificates() {
         // Stored or third-party results may still carry the numeric OIDs

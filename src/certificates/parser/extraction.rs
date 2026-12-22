@@ -1,7 +1,6 @@
 use crate::Result;
 use openssl::error::ErrorStack;
 use openssl::string::OpensslString;
-use openssl::x509::X509 as OpensslX509;
 use x509_parser::prelude::*;
 
 /// Known Extended Validation (EV) Policy OIDs
@@ -94,36 +93,25 @@ pub(crate) fn check_extended_validation(cert: &X509Certificate) -> Result<(bool,
 
 /// Extract RSA public key exponent from certificate
 ///
-/// This function extracts the public exponent (e) from RSA public keys.
-/// The exponent is formatted as "e {number}" to match SSL Labs display format.
-///
-/// # Arguments
-/// * `der_bytes` - The certificate in DER format
+/// This function extracts the public exponent (e) from RSA public keys
+/// (rsaEncryption and RSASSA-PSS), read from the certificate's own
+/// SubjectPublicKeyInfo so a key type OpenSSL cannot decode never fails the
+/// parse. The exponent is formatted as "e {number}" to match SSL Labs.
 ///
 /// # Returns
 /// * `Ok(Some(String))` - Formatted exponent (e.g., "e 65537") for RSA keys
-/// * `Ok(None)` - For non-RSA keys (ECDSA, EdDSA, etc.)
-/// * `Err` - On certificate parsing errors
-pub(crate) fn extract_rsa_exponent(der_bytes: &[u8]) -> Result<Option<String>> {
-    // Parse certificate using OpenSSL
-    let cert =
-        OpensslX509::from_der(der_bytes).map_err(|e| crate::error::TlsError::ParseError {
-            message: format!("Failed to parse certificate with OpenSSL: {}", e),
-        })?;
-
-    // Extract public key
-    let public_key = cert.public_key().map_err(|e| {
-        crate::error::TlsError::Other(format!("Failed to extract public key: {}", e))
-    })?;
-
-    // Try to extract RSA key - returns None if not RSA
-    match public_key.rsa() {
-        Ok(rsa) => format_rsa_exponent(rsa.e().to_dec_str()),
-        Err(_) => {
-            // Not an RSA key (could be ECDSA, EdDSA, etc.)
-            Ok(None)
-        }
-    }
+/// * `Ok(None)` - For other keys (ECDSA, EdDSA, ML-DSA, ...) and malformed RSA keys
+/// * `Err` - When the exponent cannot be converted to decimal
+pub(crate) fn extract_rsa_exponent(
+    spki: &SubjectPublicKeyInfo,
+    family: super::PublicKeyFamily,
+) -> Result<Option<String>> {
+    let Some(rsa) = super::public_key::rsa_public_key(spki, family) else {
+        return Ok(None);
+    };
+    format_rsa_exponent(
+        openssl::bn::BigNum::from_slice(rsa.exponent).and_then(|exponent| exponent.to_dec_str()),
+    )
 }
 
 fn format_rsa_exponent(
@@ -347,18 +335,28 @@ mod tests {
         assert!(check_extended_validation(&parsed_certificate(&duplicate)).is_err());
     }
 
+    fn exponent_of(der: &[u8]) -> Option<String> {
+        let cert = parsed_certificate(der);
+        let family = super::super::PublicKeyFamily::of(
+            &super::super::public_key::public_key_algorithm_name(cert.public_key()),
+        );
+        extract_rsa_exponent(cert.public_key(), family).unwrap()
+    }
+
     #[test]
     fn rsa_exponent_extracts_rsa_and_skips_other_keys() {
-        let rsa_der = certificate_der(false);
         assert_eq!(
-            extract_rsa_exponent(&rsa_der).unwrap().as_deref(),
+            exponent_of(&certificate_der(false)).as_deref(),
             Some("e 65537")
         );
+        assert_eq!(exponent_of(&certificate_der(true)), None);
+        // An ML-DSA key has no RSA exponent.
+        assert_eq!(
+            exponent_of(include_bytes!("testdata/mldsa65-leaf.der")),
+            None
+        );
 
-        let ec_der = certificate_der(true);
-        assert_eq!(extract_rsa_exponent(&ec_der).unwrap(), None);
-        assert!(extract_rsa_exponent(&[0xff, 0x00]).is_err());
-
+        // A malformed RSA key no longer fails the parse: the exponent is unknown.
         let mut invalid_key_der = certificate_der(false);
         let (key_offset, key_len) = {
             let cert = parsed_certificate(&invalid_key_der);
@@ -369,8 +367,7 @@ mod tests {
             )
         };
         invalid_key_der[key_offset..key_offset + key_len].fill(0);
-        let error = extract_rsa_exponent(&invalid_key_der).unwrap_err();
-        assert!(error.to_string().contains("Failed to extract public key"));
+        assert_eq!(exponent_of(&invalid_key_der), None);
 
         assert!(format_rsa_exponent(Err(ErrorStack::get())).is_err());
     }
@@ -409,7 +406,7 @@ mod tests {
         builder.sign(&ca_key, MessageDigest::sha256()).unwrap();
         let der = builder.build().to_der().unwrap();
 
-        assert_eq!(extract_rsa_exponent(&der).unwrap().as_deref(), Some("e 1"));
+        assert_eq!(exponent_of(&der).as_deref(), Some("e 1"));
     }
 
     #[test]

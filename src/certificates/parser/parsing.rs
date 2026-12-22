@@ -10,7 +10,7 @@ use x509_parser::prelude::*;
 use super::{CertificateChain, CertificateInfo};
 
 /// NIST CSOR post-quantum algorithm OIDs (FIPS 203/204/205) with the names
-/// OpenSSL prints. The OID registry predates them, so without this table the
+/// OpenSSL prints, then the composite ML-DSA OIDs with their RFC names. The OID registry predates them, so without this table the
 /// certificate shows `2.16.840.1.101.3.4.3.18` instead of `ML-DSA-65`. The
 /// same OID names a key and the signatures it makes.
 const PQC_ALGORITHM_NAMES: &[(&str, &str)] = &[
@@ -65,6 +65,26 @@ const PQC_ALGORITHM_NAMES: &[(&str, &str)] = &[
     ("2.16.840.1.101.3.4.4.1", "ML-KEM-512"),
     ("2.16.840.1.101.3.4.4.2", "ML-KEM-768"),
     ("2.16.840.1.101.3.4.4.3", "ML-KEM-1024"),
+    // Composite ML-DSA (RFC 10073, draft-ietf-lamps-pq-composite-sigs): the
+    // names drop the draft's `id-` prefix.
+    ("1.3.6.1.5.5.7.6.37", "MLDSA44-RSA2048-PSS-SHA256"),
+    ("1.3.6.1.5.5.7.6.38", "MLDSA44-RSA2048-PKCS15-SHA256"),
+    ("1.3.6.1.5.5.7.6.39", "MLDSA44-Ed25519-SHA512"),
+    ("1.3.6.1.5.5.7.6.40", "MLDSA44-ECDSA-P256-SHA256"),
+    ("1.3.6.1.5.5.7.6.41", "MLDSA65-RSA3072-PSS-SHA512"),
+    ("1.3.6.1.5.5.7.6.42", "MLDSA65-RSA3072-PKCS15-SHA512"),
+    ("1.3.6.1.5.5.7.6.43", "MLDSA65-RSA4096-PSS-SHA512"),
+    ("1.3.6.1.5.5.7.6.44", "MLDSA65-RSA4096-PKCS15-SHA512"),
+    ("1.3.6.1.5.5.7.6.45", "MLDSA65-ECDSA-P256-SHA512"),
+    ("1.3.6.1.5.5.7.6.46", "MLDSA65-ECDSA-P384-SHA512"),
+    ("1.3.6.1.5.5.7.6.47", "MLDSA65-ECDSA-brainpoolP256r1-SHA512"),
+    ("1.3.6.1.5.5.7.6.48", "MLDSA65-Ed25519-SHA512"),
+    ("1.3.6.1.5.5.7.6.49", "MLDSA87-ECDSA-P384-SHA512"),
+    ("1.3.6.1.5.5.7.6.50", "MLDSA87-ECDSA-brainpoolP384r1-SHA512"),
+    ("1.3.6.1.5.5.7.6.51", "MLDSA87-Ed448-SHAKE256"),
+    ("1.3.6.1.5.5.7.6.52", "MLDSA87-RSA3072-PSS-SHA512"),
+    ("1.3.6.1.5.5.7.6.53", "MLDSA87-RSA4096-PSS-SHA512"),
+    ("1.3.6.1.5.5.7.6.54", "MLDSA87-ECDSA-P521-SHA512"),
 ];
 
 /// Name of a NIST post-quantum algorithm OID, if it is one.
@@ -493,6 +513,8 @@ impl CertificateParser {
             }
         }
 
+        let public_key_algorithm = super::public_key::public_key_algorithm_name(cert.public_key());
+        let public_key_family = super::PublicKeyFamily::of(&public_key_algorithm);
         let public_key_size = super::public_key::public_key_size(cert.public_key());
 
         // Check for Extended Validation (EV) certificate
@@ -500,20 +522,23 @@ impl CertificateParser {
 
         // Calculate Pin SHA256 (HPKP) for the certificate's public key
         // Extract RSA public key exponent if the key is RSA
-        let rsa_exponent = super::extraction::extract_rsa_exponent(der_bytes)?;
+        let rsa_exponent =
+            super::extraction::extract_rsa_exponent(cert.public_key(), public_key_family)?;
 
         // Calculate certificate fingerprint SHA256
         // This is the SHA256 hash of the entire DER-encoded certificate
         let fingerprint_sha256 = super::fingerprints::calculate_fingerprint_sha256(der_bytes)?;
         // This is used for HTTP Public Key Pinning per RFC 7469
-        let pin_sha256 = super::fingerprints::calculate_pin_sha256(der_bytes)?;
+        let pin_sha256 = Some(super::fingerprints::calculate_pin_sha256(
+            cert.public_key(),
+        )?);
 
         // Calculate expiry countdown
         let not_after_str = cert.validity().not_after.to_string();
         let expiry_countdown = super::fingerprints::format_expiry_countdown(&not_after_str);
 
         // Check for Debian weak key (CVE-2008-0166)
-        let debian_weak_key = super::checks::check_debian_weak_key(der_bytes)?;
+        let debian_weak_key = super::checks::check_debian_weak_key(cert.public_key())?;
 
         // Extract AIA URL (CA Issuers URL for intermediate cert download)
         let aia_url = super::extraction::extract_aia_url(&cert)?;
@@ -529,7 +554,7 @@ impl CertificateParser {
             not_after: not_after_str,
             expiry_countdown,
             signature_algorithm: signature_algorithm_name(&cert),
-            public_key_algorithm: super::public_key::public_key_algorithm_name(&cert),
+            public_key_algorithm,
             public_key_size,
             rsa_exponent,
             san,
@@ -1237,11 +1262,23 @@ mod tests {
             pqc_algorithm_name("2.16.840.1.101.3.4.4.3"),
             Some("ML-KEM-1024")
         );
+        assert_eq!(
+            pqc_algorithm_name("1.3.6.1.5.5.7.6.37"),
+            Some("MLDSA44-RSA2048-PSS-SHA256")
+        );
+        assert_eq!(
+            pqc_algorithm_name("1.3.6.1.5.5.7.6.54"),
+            Some("MLDSA87-ECDSA-P521-SHA512")
+        );
+        assert_eq!(pqc_algorithm_name("1.3.6.1.5.5.7.6.55"), None);
         assert_eq!(pqc_algorithm_name("2.16.840.1.101.3.4.3.16"), None);
         // Every name keeps the PQC readiness check recognising it.
         for (_, name) in PQC_ALGORITHM_NAMES {
             assert!(
-                name.contains("ML-DSA") || name.contains("SLH-DSA") || name.contains("ML-KEM"),
+                name.contains("ML-DSA")
+                    || name.contains("SLH-DSA")
+                    || name.contains("ML-KEM")
+                    || name.starts_with("MLDSA"),
                 "{name}"
             );
         }
@@ -1515,6 +1552,57 @@ mod tests {
         let info = CertificateParser::parse_certificate(&der).unwrap();
         assert_eq!(info.public_key_algorithm, "rsaEncryption");
         assert_eq!(info.public_key_size, Some(2047));
+    }
+
+    /// An ML-DSA-65 certificate issued by OpenSSL 3.5 parses completely:
+    /// named key and signature, no size or RSA exponent, and an SPKI pin.
+    #[test]
+    fn parses_an_mldsa_certificate() {
+        let info =
+            CertificateParser::parse_certificate(include_bytes!("testdata/mldsa65-leaf.der"))
+                .unwrap();
+        assert_eq!(info.public_key_algorithm, "ML-DSA-65");
+        assert_eq!(info.signature_algorithm, "ML-DSA-65");
+        assert_eq!(info.public_key_size, None);
+        assert_eq!(info.rsa_exponent, None);
+        assert_eq!(
+            info.pin_sha256.as_deref(),
+            Some("4moxQ4npBj3p7QV5q/ZtU7oEh/uRnLdj0/JT5LVbNUI=")
+        );
+        assert!(info.san.contains(&"mldsa65.test".to_string()));
+    }
+
+    /// A key algorithm neither x509-parser nor OpenSSL can decode (an X25519
+    /// key relabelled with the unassigned OID 1.3.101.127) used to fail the
+    /// whole certificate ("Failed to extract public key"); it now parses with
+    /// the OID as the algorithm and no size.
+    #[test]
+    fn parses_a_certificate_with_an_unknown_key_algorithm() {
+        use openssl::hash::MessageDigest;
+        use openssl::pkey::PKey;
+        use openssl::rsa::Rsa;
+
+        let signer = PKey::from_rsa(Rsa::generate(2048).unwrap()).unwrap();
+        let key = PKey::generate_x25519().unwrap();
+        let mut der = certificate_with_public_key(&key, &signer, MessageDigest::sha256());
+        let x25519_oid = [0x06, 0x03, 0x2b, 0x65, 0x6e];
+        let offset = der
+            .windows(x25519_oid.len())
+            .position(|window| window == x25519_oid)
+            .unwrap();
+        der[offset + 4] = 0x7f;
+        assert!(
+            openssl::x509::X509::from_der(&der)
+                .unwrap()
+                .public_key()
+                .is_err()
+        );
+
+        let info = CertificateParser::parse_certificate(&der).unwrap();
+        assert_eq!(info.public_key_algorithm, "1.3.101.127");
+        assert_eq!(info.public_key_size, None);
+        assert_eq!(info.rsa_exponent, None);
+        assert_eq!(info.pin_sha256.as_ref().map(String::len), Some(44));
     }
 
     #[test]

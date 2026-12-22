@@ -854,11 +854,42 @@ fn test_check_key_size_fails_closed_on_unknown_rsa_key_size() {
     assert_eq!(violations[0].violation_type, "Unknown Key Size");
     assert_eq!(violations[0].severity, Severity::High);
 
-    // A key the rule has no minimum for (e.g. post-quantum) is not flagged.
-    let leaf = leaf_certificate_mut(&mut results);
-    leaf.public_key_algorithm = "ML-DSA-65".to_string();
+    // Approved post-quantum keys (FIPS 204/205, composite ML-DSA) have no
+    // size rule, whether named or still a stored numeric OID.
+    for algorithm in [
+        "ML-DSA-65",
+        "SLH-DSA-SHA2-128s",
+        "MLDSA65-ECDSA-P256-SHA512",
+        "2.16.840.1.101.3.4.3.18",
+    ] {
+        let leaf = leaf_certificate_mut(&mut results);
+        leaf.public_key_algorithm = algorithm.to_string();
+        assert!(
+            ComplianceChecker::check_key_size(&rule, &results)
+                .expect("test assertion should succeed")
+                .is_empty(),
+            "{algorithm}"
+        );
+    }
+
+    // A key of no recognised type (GOST, unknown OID) fails closed.
+    for algorithm in ["gost2012_256", "1.3.101.127"] {
+        let leaf = leaf_certificate_mut(&mut results);
+        leaf.public_key_algorithm = algorithm.to_string();
+        let violations = ComplianceChecker::check_key_size(&rule, &results)
+            .expect("test assertion should succeed");
+        assert_eq!(violations.len(), 1, "{violations:?}");
+        assert_eq!(violations[0].violation_type, "Unrecognized Key Type");
+        assert_eq!(violations[0].severity, Severity::High);
+        assert_eq!(
+            violations[0].evidence,
+            format!("Certificate uses a {algorithm} key")
+        );
+    }
+    // ... unless the rule sets no minimum at all.
+    let no_minimum = base_rule("CertificateKeySize");
     assert!(
-        ComplianceChecker::check_key_size(&rule, &results)
+        ComplianceChecker::check_key_size(&no_minimum, &results)
             .expect("test assertion should succeed")
             .is_empty()
     );
@@ -1121,6 +1152,9 @@ fn shipped_key_size_rules_size_pss_dsa_and_eddsa_keys() {
     let ed448 = parse(include_bytes!(
         "../../fixtures/certificates/signature/ed448.der"
     ));
+    let mldsa = parse(include_bytes!(
+        "../certificates/parser/testdata/mldsa65-leaf.der"
+    ));
 
     let mut results = create_certificate_assessment("2027-01-01 00:00:00 +0000".to_string(), true);
     for (framework_id, _) in FrameworkLoader::list_builtin_frameworks() {
@@ -1156,6 +1190,8 @@ fn shipped_key_size_rules_size_pss_dsa_and_eddsa_keys() {
         assert_eq!(check(&dsa), expected_dsa, "{framework_id}");
         assert!(check(&ed25519).is_empty(), "{framework_id}");
         assert!(check(&ed448).is_empty(), "{framework_id}");
+        // ML-DSA (FIPS 204) is approved in every framework's key rule.
+        assert!(check(&mldsa).is_empty(), "{framework_id}");
     }
 
     // A DSA key below the RSA minimum, and Ed25519 below a 384-bit ECC minimum.

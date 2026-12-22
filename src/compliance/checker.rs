@@ -286,11 +286,28 @@ impl ComplianceChecker {
         use crate::certificates::parser::PublicKeyFamily;
         // DSA (finite-field) keys share RSA's size thresholds (NIST SP 800-57
         // Part 1 Table 2), so `min_rsa_bits` applies to them too.
+        // ML-DSA, SLH-DSA and composite ML-DSA are approved signature
+        // algorithms (FIPS 204/205) with fixed parameter sets: no size rule.
+        // A key of no recognised type cannot be shown to meet the minimum,
+        // so it fails closed like an unknown size.
         let (kind, minimum) = match PublicKeyFamily::of(&cert.public_key_algorithm) {
             PublicKeyFamily::Rsa => ("RSA", rule.min_rsa_bits),
             PublicKeyFamily::Dsa => ("DSA", rule.min_rsa_bits),
             PublicKeyFamily::EllipticCurve => ("ECC", rule.min_ecc_bits),
-            PublicKeyFamily::Other => return,
+            PublicKeyFamily::PostQuantum => return,
+            PublicKeyFamily::Other => {
+                if rule.min_rsa_bits.is_some() || rule.min_ecc_bits.is_some() {
+                    violations.push(Violation {
+                        violation_type: "Unrecognized Key Type".to_string(),
+                        description: format!(
+                            "{label} key type is not recognised, so its strength could not be verified"
+                        ),
+                        evidence: format!("{label} uses a {} key", cert.public_key_algorithm),
+                        severity: Severity::High,
+                    });
+                }
+                return;
+            }
         };
 
         let Some(key_size) = cert.public_key_size else {

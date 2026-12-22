@@ -455,6 +455,14 @@ pub(crate) fn certificate_key_info_lines(cert: &CertificateInfo) -> Vec<String> 
             line.push_str(&format!(", {}", exponent));
         }
         lines.push(line);
+    } else if !cert.public_key_algorithm.is_empty() {
+        // Keys without a size (ML-DSA, SLH-DSA, composite, unrecognised)
+        // still show their algorithm.
+        let mut line = format!("  Key:        {}", cert.public_key_algorithm);
+        if let Some(ref exponent) = cert.rsa_exponent {
+            line.push_str(&format!(", {}", exponent));
+        }
+        lines.push(line);
     } else if let Some(ref exponent) = cert.rsa_exponent {
         lines.push(format!("  RSA Exponent: {}", exponent));
     }

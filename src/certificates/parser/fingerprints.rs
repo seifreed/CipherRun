@@ -4,7 +4,6 @@ use base64::Engine;
 use chrono::Utc;
 use openssl::error::ErrorStack;
 use openssl::hash::{DigestBytes, MessageDigest};
-use openssl::x509::X509 as OpensslX509;
 
 type OpenSslResult<T> = std::result::Result<T, ErrorStack>;
 
@@ -22,39 +21,17 @@ type OpenSslResult<T> = std::result::Result<T, ErrorStack>;
 /// The pin can be used for HPKP headers and certificate validation.
 ///
 /// # Arguments
-/// * `der_bytes` - The certificate in DER format
+/// The SubjectPublicKeyInfo is hashed exactly as the certificate encodes it,
+/// so every key type gets a pin, including ones OpenSSL cannot decode
+/// (composite ML-DSA, GOST, unknown algorithms).
 ///
 /// # Returns
-/// * `Ok(Some(String))` - Base64-encoded SHA256 pin on success
-/// * `Ok(None)` - If public key cannot be extracted
-/// * `Err` - On certificate parsing errors
-pub(crate) fn calculate_pin_sha256(der_bytes: &[u8]) -> Result<Option<String>> {
-    // Parse certificate using OpenSSL (which provides public_key_to_der)
-    let cert =
-        OpensslX509::from_der(der_bytes).map_err(|e| crate::error::TlsError::ParseError {
-            message: format!("Failed to parse certificate with OpenSSL: {}", e),
-        })?;
-
-    // Extract public key
-    let public_key = cert.public_key().map_err(|e| {
-        crate::error::TlsError::Other(format!("Failed to extract public key: {}", e))
-    })?;
-
-    // Get SubjectPublicKeyInfo in DER format
-    // This is the SPKI (SubjectPublicKeyInfo) structure, which includes:
-    // - Algorithm identifier
-    // - Public key bit string
-    let pin = encode_public_key_pin(public_key.public_key_to_der())?;
-
-    Ok(Some(pin))
-}
-
-fn encode_public_key_pin(spki_der: OpenSslResult<Vec<u8>>) -> Result<String> {
-    let spki_der = spki_der.map_err(|e| {
-        crate::error::TlsError::Other(format!("Failed to encode public key to DER: {}", e))
-    })?;
-
-    encode_pin_digest(openssl::hash::hash(MessageDigest::sha256(), &spki_der))
+/// * `Ok(String)` - Base64-encoded SHA256 pin
+/// * `Err` - When the digest cannot be computed
+pub(crate) fn calculate_pin_sha256(
+    spki: &x509_parser::x509::SubjectPublicKeyInfo,
+) -> Result<String> {
+    encode_pin_digest(openssl::hash::hash(MessageDigest::sha256(), spki.raw))
 }
 
 fn encode_pin_digest(digest: OpenSslResult<DigestBytes>) -> Result<String> {
@@ -180,6 +157,10 @@ pub(crate) fn format_expiry_countdown(not_after_str: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use openssl::x509::X509 as OpensslX509;
+
+    /// SHA-256 pin of `testdata/mldsa65-leaf.der`'s key, computed by OpenSSL 3.5.
+    const MLDSA65_LEAF_PIN: &str = "4moxQ4npBj3p7QV5q/ZtU7oEh/uRnLdj0/JT5LVbNUI=";
 
     #[test]
     fn test_calculate_pin_sha256_function() {
@@ -252,26 +233,38 @@ mod tests {
         let der_bytes = cert.to_der().expect("Failed to convert certificate to DER");
 
         // Calculate pin
-        let pin = calculate_pin_sha256(&der_bytes).expect("Failed to calculate pin SHA256");
+        let pin = calculate_pin_sha256(pin_test_cert(&der_bytes).public_key())
+            .expect("Failed to calculate pin SHA256");
 
-        assert!(
-            pin.is_some(),
-            "Pin should be calculated for self-signed cert"
-        );
+        assert_eq!(pin.len(), 44, "Pin should be 44 characters");
+        // The certificate's SPKI bytes are what OpenSSL re-encodes (RFC 7469).
+        let openssl_spki = pkey.public_key_to_der().unwrap();
         assert_eq!(
-            pin.as_ref().expect("Pin should be Some").len(),
-            44,
-            "Pin should be 44 characters"
+            pin,
+            base64::engine::general_purpose::STANDARD.encode(
+                openssl::hash::hash(OpensslMessageDigest::sha256(), &openssl_spki).unwrap()
+            )
         );
     }
 
-    #[test]
-    fn test_calculate_pin_sha256_rejects_invalid_der() {
-        assert!(calculate_pin_sha256(b"not a certificate").is_err());
+    fn pin_test_cert(der: &[u8]) -> x509_parser::certificate::X509Certificate<'_> {
+        use x509_parser::prelude::FromDer;
+        x509_parser::certificate::X509Certificate::from_der(der)
+            .unwrap()
+            .1
     }
 
     #[test]
-    fn test_calculate_pin_sha256_rejects_unsupported_public_key_algorithm() {
+    fn test_calculate_pin_sha256_covers_mldsa_keys() {
+        let der = include_bytes!("testdata/mldsa65-leaf.der");
+        let cert = pin_test_cert(der);
+        let pin = calculate_pin_sha256(cert.public_key()).unwrap();
+        // `openssl x509 -pubkey | openssl pkey -pubin -outform DER | sha256`.
+        assert_eq!(pin, MLDSA65_LEAF_PIN);
+    }
+
+    #[test]
+    fn test_calculate_pin_sha256_covers_unsupported_public_key_algorithm() {
         let mut der = include_bytes!("../revocation/testdata/ocsp/leaf.der").to_vec();
         let rsa_public_key_oid = [
             0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01,
@@ -282,21 +275,21 @@ mod tests {
             .expect("fixture should contain the RSA public-key identifier");
         der[oid_start + rsa_public_key_oid.len() - 1] = 0x7f;
 
-        let error = calculate_pin_sha256(&der)
-            .expect_err("pin calculation should reject an unsupported public-key algorithm");
-        assert!(error.to_string().contains("Failed to extract public key"));
+        // OpenSSL cannot decode the key, but the pin is the hash of the
+        // SubjectPublicKeyInfo bytes, which every key type has.
+        assert!(OpensslX509::from_der(&der).unwrap().public_key().is_err());
+        let cert = pin_test_cert(&der);
+        let pin = calculate_pin_sha256(cert.public_key()).unwrap();
+        assert_eq!(
+            pin,
+            base64::engine::general_purpose::STANDARD.encode(
+                openssl::hash::hash(MessageDigest::sha256(), cert.public_key().raw).unwrap()
+            )
+        );
     }
 
     #[test]
-    fn pin_encoding_preserves_public_key_and_digest_failures() {
-        let key_error = encode_public_key_pin(Err(ErrorStack::get()))
-            .expect_err("public-key encoding errors should be reported");
-        assert!(
-            key_error
-                .to_string()
-                .contains("Failed to encode public key to DER")
-        );
-
+    fn pin_encoding_preserves_digest_failures() {
         let digest_error = encode_pin_digest(Err(ErrorStack::get()))
             .expect_err("digest errors should be reported");
         assert!(

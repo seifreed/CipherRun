@@ -1,25 +1,25 @@
-use openssl::x509::X509 as OpensslX509;
 use x509_parser::prelude::*;
 
 /// Check if certificate uses a Debian weak key (CVE-2008-0166)
 ///
 /// This function checks the certificate against the Debian weak key database.
 ///
-/// # Arguments
-/// * `der_bytes` - DER-encoded certificate
+/// The certificate's SubjectPublicKeyInfo is fingerprinted as encoded, so a
+/// key type OpenSSL cannot decode is checked (and not listed) instead of
+/// failing the certificate.
 ///
 /// # Returns
 /// * `Some(true)` - Certificate uses a known Debian weak key
 /// * `Some(false)` - Certificate does not use a weak key
 /// * `None` - Not checked (blacklist not populated)
-pub(crate) fn check_debian_weak_key(der_bytes: &[u8]) -> crate::Result<Option<bool>> {
+pub(crate) fn check_debian_weak_key(spki: &SubjectPublicKeyInfo) -> crate::Result<Option<bool>> {
     let detector = crate::vulnerabilities::debian_keys::default_blacklist_populated()
         .then(crate::vulnerabilities::debian_keys::DebianKeyDetector::new);
-    check_debian_weak_key_with_detector(der_bytes, detector.as_ref())
+    check_debian_weak_key_with_detector(spki, detector.as_ref())
 }
 
 fn check_debian_weak_key_with_detector(
-    der_bytes: &[u8],
+    spki: &SubjectPublicKeyInfo,
     detector: Option<&crate::vulnerabilities::debian_keys::DebianKeyDetector>,
 ) -> crate::Result<Option<bool>> {
     // An empty blacklist cannot clear a certificate; report "not checked" rather
@@ -27,9 +27,8 @@ fn check_debian_weak_key_with_detector(
     let Some(detector) = detector else {
         return Ok(None);
     };
-    let cert = OpensslX509::from_der(der_bytes)?;
     detector
-        .is_weak_key(&cert)
+        .is_weak_spki(spki.raw)
         .map_err(debian_key_check_error)
         .map(Some)
 }
@@ -94,7 +93,9 @@ mod tests {
     #[test]
     fn debian_weak_key_check_uses_the_supplied_detector() {
         let der = cert_with_raw_extension_der("2.5.29.19", b"\x05\x00").der_bytes;
-        let cert = OpensslX509::from_der(&der).expect("generated certificate should parse");
+        let parsed = parsed_certificate(&der);
+        let spki = parsed.public_key();
+        let cert = openssl::x509::X509::from_der(&der).expect("generated certificate should parse");
         let public_key = cert
             .public_key()
             .expect("generated certificate should have a public key")
@@ -108,22 +109,31 @@ mod tests {
         let detector = DebianKeyDetector::with_hashes(vec![fingerprint]);
 
         assert_eq!(
-            check_debian_weak_key_with_detector(&der, Some(&detector)).unwrap(),
+            check_debian_weak_key_with_detector(spki, Some(&detector)).unwrap(),
             Some(true)
         );
         assert_eq!(
             check_debian_weak_key_with_detector(
-                &der,
+                spki,
                 Some(&DebianKeyDetector::with_hashes(vec![]))
             )
             .unwrap(),
             Some(false)
         );
         assert_eq!(
-            check_debian_weak_key_with_detector(&der, None).unwrap(),
+            check_debian_weak_key_with_detector(spki, None).unwrap(),
             None
         );
-        assert!(check_debian_weak_key_with_detector(b"invalid", Some(&detector)).is_err());
+        // Any key type is checked from its encoded SPKI (here ML-DSA-65).
+        let mldsa = include_bytes!("testdata/mldsa65-leaf.der");
+        assert_eq!(
+            check_debian_weak_key_with_detector(
+                parsed_certificate(mldsa).public_key(),
+                Some(&detector)
+            )
+            .unwrap(),
+            Some(false)
+        );
         assert!(matches!(
             debian_key_check_error("detector failed".into()),
             crate::TlsError::CertificateError(

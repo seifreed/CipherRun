@@ -118,7 +118,9 @@ cipherrun pqc --ssh-host github.com [--ssh-port 22] [--json]           # live SS
   chain + CertificateVerify, compared with TCP initcwnd (14,600 B) and the QUIC
   anti-amplification limit (3,600 B); an estimate of auth bytes only.
 - ML-DSA-only servers (TLS 1.3) are detected; certificates show `ML-DSA-65` /
-  `SLH-DSA-*` names, not OIDs. All client simulations failing against them is
+  `SLH-DSA-*` / composite `MLDSA65-ECDSA-P256-SHA512` / `gost2012_256` names,
+  not OIDs; an unknown key OID is shown as the OID (logged
+  `certificate.public_key.unrecognized`) and never fails the cert phase. All client simulations failing against them is
   real: the simulated browsers offer no ML-DSA scheme.
 - `--show-sigs` lists 27 schemes (legacy MD5/SHA-1/SHA-224/DSA ones TLS 1.2 only): TLS 1.2 via ServerKeyExchange, TLS 1.3 via a
   one-scheme OpenSSL handshake each (incl. `rsa_pss_pss_*`, `mldsa44/65/87`).
@@ -461,7 +463,9 @@ API policy IDs are per tenant (two tenants can both own `pci`); admins add
   and every intermediate, not the self-signed root; an unknown key size fails
   both compliance and `--policy` `min_key_size`; key types: `rsassaPss` keys
   are sized and judged as RSA, DSA by p against the RSA minimums, Ed25519/
-  X25519 report 256 bits, Ed448 456, X448 448, judged as EC), a protocol denied on any
+  X25519 report 256 bits, Ed448 456, X448 448, judged as EC; ML-DSA/SLH-DSA/
+  composite keys have no size and pass as FIPS 204/205-approved; GOST and
+  unknown key types fail key-size rules as `Unrecognized Key Type`), a protocol denied on any
   backend of a multi-IP host fails,
   and NIST SP 800-52r2 compliance (and FIPS PQC) fails a TLS 1.2-only server.
   Signature names: RSASSA-PSS is `rsassa-pss-<hash>` and judged by that hash;

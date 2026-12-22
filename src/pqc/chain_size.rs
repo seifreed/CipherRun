@@ -137,7 +137,7 @@ impl KeyClass {
             "ed25519" => KeyClass::Ed25519,
             "ed448" => KeyClass::Ed448,
             "dsaEncryption" => KeyClass::Dsa,
-            _ if is_composite_oid(alg) => KeyClass::Composite,
+            _ if is_composite_oid(alg) || composite_level(alg).is_some() => KeyClass::Composite,
             _ => MlDsaLevel::from_algorithm(alg).map_or(KeyClass::Unknown, KeyClass::MlDsa),
         }
     }
@@ -185,6 +185,17 @@ impl KeyClass {
     }
 }
 
+/// ML-DSA level of a composite algorithm the parser named
+/// (`MLDSA65-ECDSA-P256-SHA512`, RFC 10073).
+fn composite_level(algorithm: &str) -> Option<MlDsaLevel> {
+    match algorithm.split('-').next() {
+        Some("MLDSA44") => Some(MlDsaLevel::MlDsa44),
+        Some("MLDSA65") => Some(MlDsaLevel::MlDsa65),
+        Some("MLDSA87") => Some(MlDsaLevel::MlDsa87),
+        _ => None,
+    }
+}
+
 fn is_composite_oid(oid: &str) -> bool {
     oid.starts_with(COMPOSITE_PKIX_PREFIX) || oid.starts_with(COMPOSITE_ENTRUST_PREFIX)
 }
@@ -214,7 +225,9 @@ fn ecdsa_max_signature_bytes(bits: usize) -> usize {
 /// the issuer certificate was not sent (e.g. the root).
 fn level_from_signature(signature_algorithm: &str, signature_len: usize) -> MlDsaLevel {
     let lower = signature_algorithm.to_ascii_lowercase();
-    if let Some(level) = MlDsaLevel::from_algorithm(signature_algorithm) {
+    if let Some(level) = MlDsaLevel::from_algorithm(signature_algorithm)
+        .or_else(|| composite_level(signature_algorithm))
+    {
         level
     } else if lower.contains("ecdsa") {
         MlDsaLevel::for_ec_bits(match signature_len {
@@ -747,6 +760,12 @@ mod tests {
                 "composite ML-DSA (2.16.840.1.114027.80.8.1.4)",
                 None,
             ),
+            // ... and composite keys by their RFC 10073 name.
+            (
+                info("MLDSA65-ECDSA-P256-SHA512", None),
+                "composite ML-DSA (MLDSA65-ECDSA-P256-SHA512)",
+                None,
+            ),
             (info("1.2.3.4", None), "unknown (1.2.3.4)", None),
         ];
         for (cert, label, sig) in cases {
@@ -762,6 +781,19 @@ mod tests {
         assert_eq!(level_from_signature(ML_DSA_87_OID, 4627), MlDsa87);
         assert_eq!(level_from_signature("ML-DSA-44", 2420), MlDsa44);
         assert_eq!(level_from_signature("ML-DSA-87", 4627), MlDsa87);
+        // Composite names carry their ML-DSA level, whatever the classical half.
+        assert_eq!(
+            level_from_signature("MLDSA44-ECDSA-P256-SHA256", 2500),
+            MlDsa44
+        );
+        assert_eq!(
+            level_from_signature("MLDSA65-RSA4096-PSS-SHA512", 3800),
+            MlDsa65
+        );
+        assert_eq!(
+            level_from_signature("MLDSA87-Ed448-SHAKE256", 4800),
+            MlDsa87
+        );
         assert_eq!(level_from_signature("ecdsa-with-SHA256", 71), MlDsa44);
         assert_eq!(level_from_signature("ecdsa-with-SHA384", 103), MlDsa65);
         assert_eq!(level_from_signature("ecdsa-with-SHA512", 139), MlDsa87);

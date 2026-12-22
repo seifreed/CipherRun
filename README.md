@@ -187,7 +187,10 @@ signature schemes (0x0904-0x0906) after the classical ones. Client simulations
 keep each browser's classical schemes, so they fail against such a server, as
 the real clients would. Certificates name the NIST post-quantum algorithms
 (`ML-DSA-65`, `SLH-DSA-SHA2-128s`, `HASH-ML-DSA-87-WITH-SHA512`, `ML-KEM-768`)
-instead of their numeric OIDs.
+and the composite ML-DSA ones (`MLDSA44-RSA2048-PSS-SHA256` to
+`MLDSA87-ECDSA-P521-SHA512`, RFC 10073) instead of their numeric OIDs. A
+certificate whose key OpenSSL cannot decode (composite, GOST, an unknown OID)
+no longer fails the certificate phase.
 
 The same section also tests large post-quantum ClientHello tolerance, as
 almond.org does. Three raw handshakes are sent on fresh connections: a
@@ -1736,6 +1739,14 @@ compliance, `--policy` `min_key_size` and client simulation; DSA keys report
 the size of p and are held to the RSA minimums (NIST SP 800-57 equivalence);
 Ed25519 and X25519 keys report 256 bits, Ed448 456 and X448 448 (their encoded
 length) and are judged as elliptic-curve keys.
+ML-DSA (FIPS 204), SLH-DSA (FIPS 205) and composite ML-DSA keys (RFC 10073,
+named like `MLDSA65-ECDSA-P256-SHA512`) have no size: they are approved
+algorithms with fixed parameter sets, so they pass compliance key-size rules
+and `--policy` `min_key_size`. GOST keys (`gost2001`, `gost2012_256`,
+`gost2012_512`) and keys of an unrecognised OID (shown as the OID) still parse,
+with their HPKP pin taken from the certificate's SubjectPublicKeyInfo, but fail
+compliance key-size rules closed as `Unrecognized Key Type`. The terminal shows
+`Key: <algorithm>` for keys without a size.
 Trust-store and fingerprint refreshes are traceable through the generated
 [data provenance manifest](docs/data-provenance.md), which records their
 source, revision, counts, and SHA-256 values.

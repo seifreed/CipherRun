@@ -46,6 +46,13 @@ impl<'a> CertificateRule<'a> {
         let Some(min_key_size) = self.policy.min_key_size else {
             return;
         };
+        // ML-DSA, SLH-DSA and composite ML-DSA are approved (FIPS 204/205)
+        // with fixed parameter sets: an RSA-bits minimum does not apply.
+        if crate::certificates::parser::PublicKeyFamily::of(&cert.public_key_algorithm)
+            == crate::certificates::parser::PublicKeyFamily::PostQuantum
+        {
+            return;
+        }
         // An unknown key size cannot prove the minimum is met: fail closed,
         // like the compliance key-size rule.
         let Some(key_size) = cert.public_key_size else {
@@ -806,6 +813,9 @@ mod tests {
         assert_eq!(min_key_size_violations(dsa, 3072).len(), 1);
         assert!(min_key_size_violations(ed25519, 3072).is_empty());
         assert_eq!(min_key_size_violations(ed25519, 4096).len(), 1);
+        // An ML-DSA key (FIPS 204) has no size but meets any RSA-bits minimum.
+        let mldsa = include_bytes!("../../certificates/parser/testdata/mldsa65-leaf.der");
+        assert!(min_key_size_violations(mldsa, 4096).is_empty());
     }
 
     #[test]

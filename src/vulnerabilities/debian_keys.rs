@@ -143,10 +143,20 @@ impl DebianKeyDetector {
         // Get public key in DER format
         let der_bytes =
             map_openssl_error(public_key.public_key_to_der(), "export public key to DER")?;
+        self.is_weak_spki(&der_bytes)
+    }
 
+    /// Check a DER SubjectPublicKeyInfo against the blacklist without
+    /// decoding the key, so any key type can be checked (those the blacklist
+    /// does not cover are simply not listed).
+    ///
+    /// * `Ok(true)` - The key is a known Debian weak key
+    /// * `Ok(false)` - The key is not listed
+    /// * `Err(_)` - The fingerprint could not be computed
+    pub fn is_weak_spki(&self, spki_der: &[u8]) -> Result<bool, String> {
         // Compute SHA256 fingerprint
         let fingerprint = map_openssl_error(
-            hash(MessageDigest::sha256(), &der_bytes),
+            hash(MessageDigest::sha256(), spki_der),
             "compute SHA256 hash",
         )?;
 

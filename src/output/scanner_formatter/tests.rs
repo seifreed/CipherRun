@@ -1925,3 +1925,22 @@ fn test_certificate_key_info_lines_includes_rsa_exponent_without_key_size() {
 
     assert_eq!(lines, vec!["  RSA Exponent: e 3".to_string()]);
 }
+
+#[test]
+fn test_certificate_key_info_lines_names_keys_without_a_size() {
+    let mut cert = CertificateInfo {
+        public_key_algorithm: "ML-DSA-65".to_string(),
+        ..Default::default()
+    };
+    let lines = |cert: &CertificateInfo| {
+        crate::output::scanner_formatter::certificates::certificate_key_info_lines(cert)
+    };
+    assert_eq!(lines(&cert), vec!["  Key:        ML-DSA-65".to_string()]);
+
+    cert.public_key_algorithm = "rsaEncryption".to_string();
+    cert.rsa_exponent = Some("e 65537".to_string());
+    assert_eq!(
+        lines(&cert),
+        vec!["  Key:        rsaEncryption, e 65537".to_string()]
+    );
+}
