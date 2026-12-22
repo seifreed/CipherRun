@@ -671,3 +671,40 @@ fn test_csp_frame_ancestors_supersedes_x_frame_options() {
         i.header_name == "X-Frame-Options" && matches!(i.issue_type, IssueType::Missing)
     }));
 }
+
+#[test]
+fn test_csp_unsafe_inline_neutralized_by_nonce_hash_or_strict_dynamic_is_not_flagged() {
+    // CSP3 ignores 'unsafe-inline' in a source list that also has a nonce, a
+    // hash or 'strict-dynamic' (the backwards-compatible strict CSP pattern).
+    for csp in [
+        "object-src 'none'; script-src 'nonce-abc' 'strict-dynamic' 'unsafe-inline' https:",
+        "default-src 'self'; script-src 'self' 'sha256-AbC=' 'unsafe-inline'",
+        "default-src 'self'; style-src 'self' 'NONCE-xyz' 'unsafe-inline'",
+        "default-src 'self'; script-src 'strict-dynamic' 'unsafe-inline'",
+    ] {
+        let issues =
+            SecurityHeaderChecker::check_all_headers(&headers(&[("Content-Security-Policy", csp)]));
+        assert!(
+            !issues
+                .iter()
+                .any(|i| i.description.contains("'unsafe-inline'")),
+            "{csp}: {issues:?}"
+        );
+    }
+
+    // Without a nonce or hash in that directive it still applies, also in a
+    // second comma-joined policy or in another directive.
+    for csp in [
+        "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'nonce-abc'",
+        "script-src 'nonce-abc', default-src 'self' 'unsafe-inline'",
+    ] {
+        let issues =
+            SecurityHeaderChecker::check_all_headers(&headers(&[("Content-Security-Policy", csp)]));
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.description.contains("'unsafe-inline'")),
+            "{csp}: {issues:?}"
+        );
+    }
+}

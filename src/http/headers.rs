@@ -200,7 +200,7 @@ impl SecurityHeaderChecker {
         if let Some((_, value)) = key {
             let value_lower = value.to_ascii_lowercase();
             // Check for unsafe directives
-            if value_lower.contains("'unsafe-inline'") {
+            if csp_allows_all_inline(&value_lower) {
                 issues.push(HeaderIssue {
                     header_name: "Content-Security-Policy".to_string(),
                     severity: IssueSeverity::Medium,
@@ -518,6 +518,24 @@ impl SecurityHeaderChecker {
             name.eq_ignore_ascii_case(directive)
         })
     }
+}
+
+/// Whether any directive of a (lowercased) CSP really allows all inline
+/// script or style. CSP3 "Does a source list allow all inline behavior?":
+/// `'unsafe-inline'` is ignored when the same source list carries a nonce, a
+/// hash or `'strict-dynamic'`, which strict nonce-based policies add only as a
+/// fallback for CSP1 browsers.
+fn csp_allows_all_inline(csp_lower: &str) -> bool {
+    csp_lower.split([';', ',']).any(|directive| {
+        let sources: Vec<&str> = directive.split_whitespace().skip(1).collect();
+        sources.contains(&"'unsafe-inline'")
+            && !sources.iter().any(|source| {
+                *source == "'strict-dynamic'"
+                    || ["'nonce-", "'sha256-", "'sha384-", "'sha512-"]
+                        .iter()
+                        .any(|prefix| source.starts_with(prefix))
+            })
+    })
 }
 
 /// Whether an X-Frame-Options value (repeated headers joined with commas)
