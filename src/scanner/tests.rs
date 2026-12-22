@@ -1761,8 +1761,8 @@ fn test_build_conservative_multi_ip_result_keeps_only_sections_every_backend_agr
         .build_conservative_multi_ip_result(&report)
         .expect("test assertion should succeed");
 
-    // The backends disagree on the headers, so no single address's view is shown.
-    assert!(result.http_headers().is_none());
+    // The backends disagree on the headers: the weaker backend's grade is shown.
+    assert_eq!(result.http_headers().map(|h| h.score), Some(50));
     assert!(result.ja3_fingerprint().is_some());
     assert!(result.client_simulations().is_some());
     assert!(result.alpn_result().is_some());
@@ -1913,8 +1913,8 @@ fn multi_ip_rating_awards_a_plus_only_when_every_backend_sends_long_hsts() {
         let second: std::net::IpAddr = "192.0.2.2".parse().unwrap();
         let mut per_ip_results = HashMap::new();
         let mut leaf = None;
-        // Different header scores keep the HTTP section from surviving
-        // aggregation, so the bonus must come from the HSTS policies alone.
+        // Different header scores merge to the weaker backend's headers; the
+        // bonus must still come from every backend's HSTS policy.
         for (ip, (max_age, score)) in [first, second]
             .into_iter()
             .zip(ages.into_iter().zip([90, 80]))
@@ -1943,7 +1943,12 @@ fn multi_ip_rating_awards_a_plus_only_when_every_backend_sends_long_hsts() {
         let result = scanner
             .build_conservative_multi_ip_result(&report)
             .expect("aggregation should succeed");
-        assert!(result.http.is_none(), "differing HTTP sections are dropped");
+        // Differing HTTP sections merge to the lower score and shortest HSTS.
+        let headers = result.http_headers().expect("merged HTTP headers");
+        assert_eq!(headers.score, 80);
+        let shortest = ages.iter().copied().min().flatten();
+        let served = headers.hsts_analysis.as_ref().filter(|h| h.enabled);
+        assert_eq!(served.and_then(|h| h.max_age), shortest);
         result
             .rating
             .and_then(|rating| rating.ssl_rating)

@@ -48,6 +48,8 @@ pub enum InconsistencyType {
     ClientCas,
     /// Different JA3S or JARM server fingerprints
     Fingerprints,
+    /// Different HTTP security headers grade, Observatory results or redirects
+    HttpHeaders,
 }
 
 impl std::fmt::Display for InconsistencyType {
@@ -66,6 +68,7 @@ impl std::fmt::Display for InconsistencyType {
             InconsistencyType::SignatureAlgorithms => write!(f, "Signature Algorithms"),
             InconsistencyType::ClientCas => write!(f, "Client CAs"),
             InconsistencyType::Fingerprints => write!(f, "Fingerprints"),
+            InconsistencyType::HttpHeaders => write!(f, "HTTP Headers"),
         }
     }
 }
@@ -199,6 +202,7 @@ impl InconsistencyDetector {
         inconsistencies.extend(self.detect_signature_algorithm_inconsistencies());
         inconsistencies.extend(self.detect_client_ca_inconsistencies());
         inconsistencies.extend(self.detect_fingerprint_inconsistencies());
+        inconsistencies.extend(self.detect_http_header_inconsistencies());
 
         inconsistencies
     }
@@ -829,6 +833,65 @@ impl InconsistencyDetector {
                 )
             })
             .collect()
+    }
+
+    /// HTTP security headers graded differently across backends: the grade,
+    /// each Observatory test result and the redirect chain, per backend. The
+    /// aggregate shows the worst backend's headers only.
+    fn detect_http_header_inconsistencies(&self) -> Vec<Inconsistency> {
+        let found: Vec<_> = self
+            .successful()
+            .filter_map(|result| Some((result.ip, result.scan_result.http_headers()?)))
+            .collect();
+        let values = |describe: &dyn Fn(&crate::http::tester::HeaderAnalysisResult) -> String| -> HashMap<IpAddr, String> {
+            found.iter().map(|(ip, h)| (*ip, describe(h))).collect()
+        };
+        let mut tests: Vec<&str> = found
+            .iter()
+            .flat_map(|(_, h)| h.observatory_tests.iter().map(|t| t.test.as_str()))
+            .collect();
+        tests.sort_unstable();
+        tests.dedup();
+        let grade = values(&|h| format!("{} (score {})", h.grade, h.score));
+        let mut found_inconsistencies: Vec<Inconsistency> = values_inconsistency(
+            InconsistencyType::HttpHeaders,
+            Severity::Medium,
+            "HTTP security headers grade".to_string(),
+            grade,
+        )
+        .into_iter()
+        .collect();
+        for test in tests {
+            let result = values(&|h| {
+                let outcome = h.observatory_tests.iter().find(|t| t.test == test);
+                outcome.map_or("not evaluated".to_string(), |t| t.result.clone())
+            });
+            found_inconsistencies.extend(values_inconsistency(
+                InconsistencyType::HttpHeaders,
+                Severity::Low,
+                format!("Observatory test {test}"),
+                result,
+            ));
+        }
+        let redirects = values(&|h| {
+            let hops: Vec<String> = h
+                .redirect_chain
+                .iter()
+                .map(|hop| format!("{} {}", hop.status, hop.location))
+                .collect();
+            if hops.is_empty() {
+                "no redirect".to_string()
+            } else {
+                hops.join(" -> ")
+            }
+        });
+        found_inconsistencies.extend(values_inconsistency(
+            InconsistencyType::HttpHeaders,
+            Severity::Low,
+            "HTTP redirect chain".to_string(),
+            redirects,
+        ));
+        found_inconsistencies
     }
 
     /// Backends requesting client certificates differently.

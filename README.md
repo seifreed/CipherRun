@@ -112,6 +112,17 @@ provider named, indicators prefixed with their address when addresses
 differ). JA3S and JARM stay empty in the aggregate when addresses differ;
 each address's value is listed in a `Fingerprints` inconsistency.
 
+HTTP security headers of a multi-IP scan are merged worst-case too, instead
+of being dropped when the addresses differ: the address with the lowest
+Observatory score supplies the score, grade, per-test results, raw headers
+and redirect chain (ties go to the lowest address), header issues of every
+address are kept (prefixed with the address when not all share them), and
+HSTS is the shortest max-age any address serves (none if one sends no HSTS
+or its headers were not collected), the policy the A+ bonus is graded on.
+An address whose headers were not collected is named in an issue. Each
+differing grade, Observatory test result and redirect chain is listed per
+address as an `HttpHeaders` inconsistency.
+
 `--json-multi-ip FILE` writes that per-address report. Every resolved address
 is scanned by default, so it needs no `--test-all-ips`; it is refused with
 `--first-ip-only` or `--ip`, and on a host that resolves to one address it is

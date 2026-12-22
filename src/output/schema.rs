@@ -700,7 +700,7 @@ impl CipherRunSchema {
                 "properties": {
                     "inconsistency_type": {
                         "type": "string",
-                        "enum": ["ProtocolSupport", "CipherSuites", "TlsVersions", "Certificates", "SecurityGrade", "SessionResumption", "Alpn", "ClientSimulation", "Intolerance", "ProtocolFeature", "SignatureAlgorithms", "ClientCas", "Fingerprints"]
+                        "enum": ["ProtocolSupport", "CipherSuites", "TlsVersions", "Certificates", "SecurityGrade", "SessionResumption", "Alpn", "ClientSimulation", "Intolerance", "ProtocolFeature", "SignatureAlgorithms", "ClientCas", "Fingerprints", "HttpHeaders"]
                     },
                     "severity": { "type": "string", "enum": ["Info", "Low", "Medium", "High", "Critical"] },
                     "description": { "type": "string" },

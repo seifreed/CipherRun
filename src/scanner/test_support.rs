@@ -51,3 +51,74 @@ pub(crate) fn empty_aggregated_result() -> AggregatedScanResult {
         session_resumption_tickets: Some(false),
     }
 }
+
+/// Scan result with only an HTTP headers section: Observatory `score` (the
+/// grade follows from it), the given test results, one issue description per
+/// entry, an optional redirect hop and the served HSTS max-age (`None`: no
+/// HSTS).
+pub(crate) fn http_scan(
+    score: u8,
+    tests: &[(&str, &str)],
+    issues: &[&str],
+    redirect: Option<&str>,
+    hsts_max_age: Option<u64>,
+) -> ScanResults {
+    use crate::http::headers::{HeaderIssue, IssueSeverity, IssueType};
+    use crate::http::headers_advanced::{Grade, HstsAnalysis};
+    use crate::http::tester::HeaderAnalysisResult;
+    let headers = HeaderAnalysisResult {
+        headers: HashMap::from([("x-request-id".to_string(), score.to_string())]),
+        issues: issues
+            .iter()
+            .map(|description| HeaderIssue {
+                header_name: "Content-Security-Policy".to_string(),
+                severity: IssueSeverity::Medium,
+                issue_type: IssueType::Missing,
+                description: description.to_string(),
+                recommendation: "Add it".to_string(),
+                preload_status: None,
+            })
+            .collect(),
+        score,
+        grade: crate::http::observatory::grade_for_score(score),
+        observatory_tests: tests
+            .iter()
+            .map(|(test, result)| crate::http::observatory::ObservatoryTest {
+                test: test.to_string(),
+                result: result.to_string(),
+                modifier: 0,
+            })
+            .collect(),
+        hsts_analysis: Some(HstsAnalysis {
+            enabled: hsts_max_age.is_some(),
+            max_age: hsts_max_age,
+            include_subdomains: false,
+            preload: false,
+            details: String::new(),
+            grade: Grade::A,
+        }),
+        hsts_preload: None,
+        hpkp_analysis: None,
+        cookie_analysis: None,
+        datetime_check: None,
+        banner_detection: None,
+        reverse_proxy_detection: None,
+        http_status_code: Some(200),
+        redirect_location: None,
+        redirect_chain: redirect
+            .into_iter()
+            .map(|location| crate::http::redirects::RedirectHop {
+                status: 301,
+                location: location.to_string(),
+                not_followed: None,
+            })
+            .collect(),
+        server_hostname: None,
+    };
+    ScanResults {
+        http: Some(crate::scanner::HttpResults {
+            http_headers: Some(headers),
+        }),
+        ..Default::default()
+    }
+}

@@ -490,3 +490,76 @@ fn cdn_and_load_balancer_evidence_of_every_backend_is_kept_in_any_order() {
     assert!(merged_load_balancer(&[&c, &d]).is_none());
     assert!(merged_cdn_detection(&[&edge_backend("192.0.2.5", None, None)]).is_none());
 }
+
+fn http_backend(ip: &str, scan_result: ScanResults) -> SingleIpScanResult {
+    SingleIpScanResult {
+        ip: ip.parse().unwrap(),
+        scan_result,
+        scan_duration_ms: 0,
+        error: None,
+    }
+}
+
+#[test]
+fn http_headers_merge_to_the_worst_backend_in_any_order() {
+    use crate::scanner::test_support::http_scan;
+    let strong = http_backend(
+        "192.0.2.1",
+        http_scan(
+            105,
+            &[("content-security-policy", "csp-implemented-with-no-unsafe")],
+            &["Shared issue"],
+            None,
+            Some(31_536_000),
+        ),
+    );
+    let weak = http_backend(
+        "192.0.2.2",
+        http_scan(
+            40,
+            &[("content-security-policy", "csp-not-implemented")],
+            &["Shared issue", "CSP missing"],
+            Some("https://example.com/"),
+            Some(300),
+        ),
+    );
+    let tied = http_backend(
+        "192.0.2.3",
+        http_scan(40, &[], &["Shared issue"], None, None),
+    );
+    let unrelated = http_backend("192.0.2.4", ScanResults::default());
+    for order in [
+        vec![&strong, &weak, &tied],
+        vec![&tied, &weak, &strong],
+        vec![&weak, &tied, &strong],
+    ] {
+        let merged = worst_http(&order).unwrap().http_headers.unwrap();
+        // The lowest score wins; on a tie the lowest address supplies it.
+        assert_eq!(merged.score, 40);
+        assert_eq!(merged.observatory_tests[0].result, "csp-not-implemented");
+        assert_eq!(merged.redirect_chain[0].location, "https://example.com/");
+        let issues: Vec<_> = merged
+            .issues
+            .iter()
+            .map(|i| i.description.as_str())
+            .collect();
+        assert_eq!(issues, ["Shared issue", "192.0.2.2: CSP missing"]);
+        // A backend without HSTS beats any max-age.
+        assert!(!merged.hsts_analysis.unwrap().enabled);
+    }
+    let with_hsts = worst_http(&[&weak, &strong]).unwrap().http_headers.unwrap();
+    assert_eq!(with_hsts.hsts_analysis.unwrap().max_age, Some(300));
+
+    // A backend without headers is named and leaves no fleet-wide HSTS.
+    let partial = worst_http(&[&unrelated, &strong])
+        .unwrap()
+        .http_headers
+        .unwrap();
+    assert_eq!(partial.score, 105);
+    assert!(partial.hsts_analysis.is_none());
+    assert_eq!(
+        partial.issues.last().unwrap().description,
+        "192.0.2.4: HTTP headers not collected"
+    );
+    assert!(worst_http(&[&unrelated]).is_none());
+}

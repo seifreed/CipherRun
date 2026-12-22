@@ -851,3 +851,65 @@ fn differing_server_fingerprints_are_listed_per_backend() {
     assert_eq!(values_by_ip[&"192.0.2.2".parse::<IpAddr>().unwrap()], "bbb");
     assert_eq!(InconsistencyType::Fingerprints.to_string(), "Fingerprints");
 }
+
+#[test]
+fn http_header_differences_are_listed_per_backend() {
+    use crate::scanner::test_support::http_scan;
+    let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+    let results = HashMap::from([
+        (
+            ip("192.0.2.1"),
+            successful_ip_scan(
+                ip("192.0.2.1"),
+                http_scan(
+                    100,
+                    &[("x-frame-options", "x-frame-options-sameorigin")],
+                    &[],
+                    None,
+                    None,
+                ),
+                0,
+            ),
+        ),
+        (
+            ip("192.0.2.2"),
+            successful_ip_scan(
+                ip("192.0.2.2"),
+                http_scan(
+                    80,
+                    &[("referrer-policy", "referrer-policy-unsafe")],
+                    &[],
+                    Some("https://example.com/"),
+                    None,
+                ),
+                0,
+            ),
+        ),
+    ]);
+    let found = InconsistencyDetector::new(results).detect_all();
+    let http: Vec<_> = found
+        .iter()
+        .filter(|i| i.inconsistency_type == InconsistencyType::HttpHeaders)
+        .collect();
+    let values = |subject: &str| {
+        let item = http
+            .iter()
+            .find(|i| matches!(&i.details, InconsistencyDetails::Values { subject: s, .. } if s == subject))
+            .unwrap_or_else(|| panic!("{subject} missing"));
+        let InconsistencyDetails::Values { values_by_ip, .. } = &item.details else {
+            unreachable!()
+        };
+        (item.severity, values_by_ip.clone())
+    };
+    let (severity, grade) = values("HTTP security headers grade");
+    assert_eq!(severity, Severity::Medium);
+    assert_eq!(grade[&ip("192.0.2.1")], "A+ (score 100)");
+    assert_eq!(grade[&ip("192.0.2.2")], "B+ (score 80)");
+    let (_, frame) = values("Observatory test x-frame-options");
+    assert_eq!(frame[&ip("192.0.2.2")], "not evaluated");
+    let (_, redirects) = values("HTTP redirect chain");
+    assert_eq!(redirects[&ip("192.0.2.1")], "no redirect");
+    assert_eq!(redirects[&ip("192.0.2.2")], "301 https://example.com/");
+    assert_eq!(http.len(), 4);
+    assert_eq!(InconsistencyType::HttpHeaders.to_string(), "HTTP Headers");
+}

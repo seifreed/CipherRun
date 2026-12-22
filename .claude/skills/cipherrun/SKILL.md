@@ -42,7 +42,7 @@ cipherrun --mx example.com --port 465  # SMTPS: implicit TLS on 465; any other -
   (refused with `--cidr`/`--asn`/`--mx`; with `-f` every listed name is scanned at that IP).
   Client simulations, intolerance, ALPN and per-protocol heartbeat / secure
   renegotiation / resumption are merged worst-case, signature schemes, client CAs
-  and CDN / load-balancer evidence as a union (differing JA3S/JARM: per-IP in inconsistencies) (a client failing on one address fails, naming it); check `scan_metadata.inconsistencies` to see which address differs.
+  and CDN / load-balancer evidence as a union (differing JA3S/JARM: per-IP in inconsistencies); HTTP headers come from the lowest-scoring address with every address's issues and the shortest HSTS (`HttpHeaders` inconsistencies list per-IP grades/tests/redirects) (a client failing on one address fails, naming it); check `scan_metadata.inconsistencies` to see which address differs.
 - If the scanner's DNS fails in a sandbox, resolve the name yourself and pass `--ip`.
 - Unicode IDNs (`bücher.de`, also in `--mx`, `--sni-name`, `-f`, the API) are
   converted to punycode (`xn--bcher-kva.de`) at input; results, SNI and cert

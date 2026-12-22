@@ -2460,7 +2460,8 @@
               "ProtocolFeature",
               "SignatureAlgorithms",
               "ClientCas",
-              "Fingerprints"
+              "Fingerprints",
+              "HttpHeaders"
             ],
             "type": "string"
           },

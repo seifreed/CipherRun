@@ -5,10 +5,12 @@
 
 use crate::client_sim::simulator::ClientSimulationResult;
 use crate::fingerprint::{CdnDetection, LoadBalancerInfo};
+use crate::http::headers::{HeaderIssue, IssueSeverity, IssueType};
 use crate::protocols::alpn::{AlpnReport, AlpnResult};
 use crate::protocols::client_cas::{ClientCA, ClientCAsResult};
 use crate::protocols::intolerance::IntoleranceTestResult;
 use crate::protocols::signatures::{SignatureAlgorithm, SignatureEnumerationResult};
+use crate::scanner::HttpResults;
 use crate::scanner::inconsistency::SingleIpScanResult;
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -329,6 +331,77 @@ pub(super) fn merged_load_balancer(results: &[&SingleIpScanResult]) -> Option<Lo
         sticky_sessions: found.iter().any(|(_, d)| d.sticky_sessions),
         indicators: indicators_by_ip(&indicators),
     })
+}
+
+/// HTTP security headers of every backend merged worst-case: the backend
+/// with the lowest Observatory score supplies the score, grade, per-test
+/// results, raw headers and redirect chain (ties go to the lowest address),
+/// as Mozilla Observatory would grade the weakest response a client can get.
+/// Issues of every backend are kept, prefixed with the backend when not all
+/// share them, and HSTS comes from the backend with the shortest served
+/// max-age (none beats any), the same policy the A+ bonus is graded on. A
+/// backend whose headers were not collected is named in an issue and leaves
+/// no fleet-wide HSTS policy.
+pub(super) fn worst_http(results: &[&SingleIpScanResult]) -> Option<HttpResults> {
+    let (found, missing) = present(results, |r| r.scan_result.http_headers());
+    let (_, worst) = found.iter().min_by_key(|(_, headers)| headers.score)?;
+    let mut merged = (*worst).clone();
+    merged.issues = issues_by_ip(&found);
+    for ip in &missing {
+        merged.issues.push(HeaderIssue {
+            header_name: "HTTP response".to_string(),
+            severity: IssueSeverity::Info,
+            issue_type: IssueType::Missing,
+            description: format!("{ip}: HTTP headers not collected"),
+            recommendation: "Rescan this address to grade its HTTP headers".to_string(),
+            preload_status: None,
+        });
+    }
+    let (_, shortest_hsts) = found
+        .iter()
+        .min_by_key(|(_, headers)| served_max_age(headers))?;
+    // Like the rating, a backend without collected headers leaves no HSTS
+    // policy the whole fleet is known to serve.
+    merged.hsts_analysis = shortest_hsts
+        .hsts_analysis
+        .clone()
+        .filter(|_| missing.is_empty());
+    Some(HttpResults {
+        http_headers: Some(merged),
+    })
+}
+
+/// HSTS max-age a backend serves; `None` (sorting first) without HSTS.
+fn served_max_age(headers: &crate::http::tester::HeaderAnalysisResult) -> Option<u64> {
+    let hsts = headers.hsts_analysis.as_ref().filter(|hsts| hsts.enabled)?;
+    hsts.max_age
+}
+
+fn same_issue(a: &HeaderIssue, b: &HeaderIssue) -> bool {
+    a.header_name == b.header_name && a.issue_type == b.issue_type && a.description == b.description
+}
+
+/// Header issues of every backend in address order; an issue not every
+/// backend reports is prefixed with the backend that reported it.
+fn issues_by_ip(
+    found: &[(IpAddr, &crate::http::tester::HeaderAnalysisResult)],
+) -> Vec<HeaderIssue> {
+    let mut merged: Vec<HeaderIssue> = Vec::new();
+    for (ip, headers) in found {
+        for issue in &headers.issues {
+            let shared = found
+                .iter()
+                .all(|(_, other)| other.issues.iter().any(|o| same_issue(o, issue)));
+            let mut issue = issue.clone();
+            if !shared {
+                issue.description = format!("{ip}: {}", issue.description);
+            }
+            if !merged.iter().any(|known| same_issue(known, &issue)) {
+                merged.push(issue);
+            }
+        }
+    }
+    merged
 }
 
 #[cfg(test)]

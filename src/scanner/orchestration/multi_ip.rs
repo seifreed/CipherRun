@@ -53,7 +53,8 @@ impl Scanner {
             certificate_chain,
             vulnerabilities: Scanner::aggregate_vulnerabilities(&report.per_ip_results),
             fingerprints: common_section(&successful, |r| r.fingerprints.as_ref()),
-            http: common_section(&successful, |r| r.http.as_ref()),
+            http: super::multi_ip_merge::worst_http(&successful)
+                .or_else(|| common_section(&successful, |r| r.http.as_ref())),
             advanced: Scanner::conservative_advanced_results(&successful),
             // The weakest backend's DH group is what an attacker can pick.
             dh_group: successful
@@ -81,10 +82,10 @@ impl Scanner {
             // full scan -> Grade T" override is applied identically; computing
             // the rating inline here previously skipped that override, letting a
             // multi-IP full scan with no certificate report a normal letter grade.
-            // The HTTP section survives aggregation only when every backend
-            // reports it identically, but the A+ HSTS bonus needs just the
-            // HSTS policy: take the shortest max-age, and none if any backend
-            // sent no HSTS (or its headers were not collected).
+            // The A+ HSTS bonus needs the HSTS policy every backend serves:
+            // take the shortest max-age, and none if any backend sent no HSTS
+            // (or its headers were not collected). The merged HTTP section
+            // reports the same shortest policy.
             let hsts_max_age = successful
                 .iter()
                 .map(|result| super::super::service::served_hsts_max_age(&result.scan_result))
