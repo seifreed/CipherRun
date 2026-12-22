@@ -524,6 +524,26 @@ async fn https_fetcher_does_not_follow_redirects_and_reports_status() {
 }
 
 #[tokio::test]
+async fn https_fetcher_accepts_only_http_200() {
+    // RFC 8461 §3.3: any status other than 200 is a policy fetch failure,
+    // even another 2xx carrying a well-formed policy body.
+    for (status, code) in [("204 No Content", 204), ("206 Partial Content", 206)] {
+        let fixture = spawn_policy_server(http_response(
+            status,
+            "Content-Type: text/plain\r\n",
+            ENFORCE,
+        ))
+        .await;
+        let fetcher =
+            HttpsPolicyFetcher::for_test(fixture.port, Duration::from_secs(5), vec![fixture.root]);
+        assert_eq!(
+            fetcher.fetch(POLICY_HOST, &loopback()).await,
+            Err(format!("http_status_{code}"))
+        );
+    }
+}
+
+#[tokio::test]
 async fn https_fetcher_caps_the_policy_size() {
     let body = "x".repeat(MAX_POLICY_BYTES as usize + 1);
     let fixture = spawn_policy_server(http_response("200 OK", "", &body)).await;

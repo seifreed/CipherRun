@@ -1312,7 +1312,9 @@ the port 25 one:
   valid `id`; several records = no policy), then
   `https://mta-sts.<domain>/.well-known/mta-sts.txt` fetched with strict
   certificate validation (system roots), no redirects, no proxy, a 64 KiB cap
-  and a 15 s timeout. The policy host is resolved through `--resolvers` (or
+  and a 15 s timeout. Only an HTTP 200 answer counts (RFC 8461 §3.3): any
+  other status, including another 2xx or a redirect, is
+  `policy_fetch_failed: http_status_<code>` (`policy_unavailable`). The policy host is resolved through `--resolvers` (or
   the system resolver) and must not resolve to a private address unless
   `--allow-private`; the request goes only to the addresses that passed that
   check. The policy's `version`, `mode` (`enforce`/`testing`/`none`), `mx`

@@ -171,7 +171,7 @@ Plain domain scans never touch port 25.
 
 Every `--mx` run also prints "Mail Transport Security (MTA-STS / DANE)" (JSON
 `mail_security`): MTA-STS TXT + policy (strict-TLS HTTPS fetch, no redirects,
-SSRF-checked, 64 KiB, 15 s), `mode`/`mx`/`max_age`, MX coverage (`*.` = one
+only HTTP 200 else `http_status_<code>`, SSRF-checked, 64 KiB, 15 s), `mode`/`mx`/`max_age`, MX coverage (`*.` = one
 label; enforce = errors, testing = warnings) and port-25 cert validity;
 TLS-RPT `rua` (not mailto:/https: = `unsupported_rua_uri`); per-MX DANE: TLSA `_25._tcp.<mx>`, RRset + address DNSSEC,
 (`--port N`: TLSA `_N._tcp.<mx>`, MTA-STS cert check skipped = warning

@@ -115,7 +115,7 @@ pub trait PolicyFetcher: Send + Sync {
 }
 
 /// HTTPS fetcher: strict certificate validation (system roots), no
-/// redirects (RFC 8461 §3.3), no proxy, size cap and timeout. Connects only
+/// redirects and only HTTP 200 accepted (RFC 8461 §3.3), no proxy, size cap and timeout. Connects only
 /// to the given addresses so a DNS answer cannot change after the SSRF check.
 pub struct HttpsPolicyFetcher {
     port: u16,
@@ -170,7 +170,8 @@ impl PolicyFetcher for HttpsPolicyFetcher {
             .await
             .map_err(|error| request_error_code(&error))?;
         let status = response.status();
-        if !status.is_success() {
+        // RFC 8461 §3.3: only HTTP 200 is a successful policy fetch.
+        if status != reqwest::StatusCode::OK {
             return Err(format!("http_status_{}", status.as_u16()));
         }
         let content_type = response
