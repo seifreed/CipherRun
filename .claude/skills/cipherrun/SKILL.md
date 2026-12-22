@@ -267,6 +267,12 @@ true` in the API config admits loopback IP literals for local testing only.
   or accepted MS14-066 AES-GCM suites (0x9C-0x9F), otherwise Inconclusive.
   `--test-all-ips` also runs the POODLE padding-oracle probes on every IP
   (vulnerable if any IP is; details name the IP).
+- **Session resumption** (protocol rows, `session_resumption_caching` /
+  `_tickets`) is a server-level answer repeated on each row. Caching = a TLS 1.2
+  resume with tickets disabled; tickets = a ticket the server issued and then
+  accepted (TLS 1.3 included). On direct TLS the probe sends one `HEAD /` so
+  servers that hold TLS 1.3 tickets until they write (Google, Cloudflare) send
+  them. `null` = no verdict (e.g. caching on a TLS 1.3-only server).
 - **TLS intolerance** checks conclude only when the server accepts the
   baseline ClientHello (a ServerHello); the probes fall back from TLS 1.2 to
   TLS 1.3 hellos for TLS 1.3-only servers. A check left inconclusive means the

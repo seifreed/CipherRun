@@ -649,6 +649,13 @@ replay: each resumed probe uses a distinct single-use ticket, so servers with
 RFC 8446 anti-replay (for example OpenSSL's default) accept both probes yet reject
 a reused ticket. The reported `max_early_data_size` is read from the server's
 session ticket instead of a fixed 16384-byte estimate.
+Session resumption on the protocol rows is probed once per mechanism: session-ID
+caching by resuming a TLS 1.2 session with tickets disabled, and tickets by
+resuming a session that holds a ticket the server issued (RFC 5077 or a TLS 1.3
+NewSessionTicket). On direct TLS targets the ticket probe sends one `HEAD /`
+request so servers that send TLS 1.3 tickets only with their next write (Google,
+Cloudflare) issue them. Each probe closes with close_notify, and a mechanism
+whose probe cannot connect is reported as unknown (`null`), not unsupported.
 Heartbleed, CRIME, renegotiation, TLS_FALLBACK_SCSV and combined-GREASE probes
 offer AEAD and ECDSA suites plus supported_groups/signature_algorithms, so
 ECDSA-only or GCM-only TLS 1.2 servers (for example github.com and

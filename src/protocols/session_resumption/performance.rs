@@ -6,8 +6,8 @@ use std::{future::Future, time::Instant};
 impl SessionResumptionTester {
     pub(super) async fn measure_performance_gain(&self) -> Result<f64> {
         measure_performance_gain_with(
-            || self.establish_session(),
-            |session| self.try_resume_with_session(session),
+            || self.establish_session(super::ResumptionMechanism::Ticket),
+            |session| self.try_resume_with_session(super::ResumptionMechanism::Ticket, session),
         )
         .await
     }

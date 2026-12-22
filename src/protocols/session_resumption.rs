@@ -9,9 +9,12 @@ pub use model::{ResumptionSupport, SessionIdTest, SessionResumptionResult, Sessi
 use crate::Result;
 use crate::error::TlsError;
 use crate::utils::network::Target;
+use foreign_types_shared::ForeignTypeRef;
 use openssl::ssl::{
-    SslConnector, SslMethod, SslSession, SslSessionCacheMode, SslStream, SslVerifyMode,
+    SslConnector, SslMethod, SslOptions, SslSession, SslSessionCacheMode, SslSessionRef, SslStream,
+    SslVerifyMode, SslVersion,
 };
+use std::ffi::{c_int, c_void};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Session resumption tester
@@ -152,26 +155,36 @@ impl SessionResumptionTester {
         })
     }
 
-    /// Lightweight single-shot resumption probe for the protocol phase.
+    /// Lightweight resumption probe for the protocol phase.
     ///
-    /// Establishes one session, attempts to resume it once, and reports
-    /// `(session-id caching, session tickets)` support. Returns `None` for both
-    /// dimensions when the probe could not reach a verdict (connection or
-    /// handshake failure) so the caller surfaces an honest "unknown" rather than
-    /// a false negative. A resumed session whose Session ID is empty indicates
-    /// ticket-based resumption (RFC 5077); a non-empty Session ID indicates
-    /// session-ID cache resumption.
+    /// Reports `(session-id caching, session tickets)` from one probe per
+    /// mechanism: session-ID caching is tested over TLS 1.2 with tickets
+    /// disabled, so only a server-side cache can resume; tickets are tested
+    /// with the default protocol range and count only when the server issued
+    /// a ticket (RFC 5077, or a TLS 1.3 NewSessionTicket) that it then
+    /// accepted. Each dimension is `None` when its probe could not reach a
+    /// verdict (connection or handshake failure), so the caller surfaces an
+    /// honest "unknown" rather than a false negative.
     pub async fn quick_probe(&self) -> (Option<bool>, Option<bool>) {
-        let session = match quick_probe_initial_session(self.establish_session().await) {
-            Ok(session) => session,
-            Err(outcome) => return outcome,
-        };
+        let caching = self
+            .probe_resumption_mechanism(ResumptionMechanism::SessionId)
+            .await;
+        let tickets = self
+            .probe_resumption_mechanism(ResumptionMechanism::Ticket)
+            .await;
+        (caching, tickets)
+    }
 
-        let session_id_empty = session.id().is_empty();
-        quick_probe_resume_outcome(
-            session_id_empty,
-            self.try_resume_with_session(session).await,
-        )
+    async fn probe_resumption_mechanism(&self, mechanism: ResumptionMechanism) -> Option<bool> {
+        let session =
+            match initial_mechanism_session(mechanism, self.establish_session(mechanism).await) {
+                Ok(session) => session,
+                Err(verdict) => return verdict,
+            };
+        match self.try_resume_with_session(mechanism, session).await {
+            Ok(resumed) => Some(resumed),
+            Err(error) => mechanism_probe_unknown(mechanism, &error),
+        }
     }
 
     async fn prepare_stream(&self) -> Result<std::net::TcpStream> {
@@ -216,39 +229,77 @@ impl SessionResumptionTester {
         crate::utils::network::into_blocking_std_stream(stream, self.connect_timeout)
     }
 
-    fn build_connector(&self) -> Result<SslConnector> {
+    fn build_connector(&self, mechanism: ResumptionMechanism) -> Result<SslConnector> {
         let mut builder = SslConnector::builder(SslMethod::tls())?;
         // Certificate validity is irrelevant to whether a server offers session
         // resumption; a verifying connector would fail the handshake on bad-cert
         // hosts and report resumption as unsupported/inconclusive.
         builder.set_verify(SslVerifyMode::NONE);
         builder.set_session_cache_mode(SslSessionCacheMode::CLIENT);
+        if mechanism == ResumptionMechanism::SessionId {
+            // Session-ID caching only exists up to TLS 1.2, and without the
+            // ticket extension a resumption can only come from the server cache.
+            builder.set_max_proto_version(Some(SslVersion::TLS1_2))?;
+            builder.set_options(SslOptions::NO_TICKET);
+        }
         Ok(builder.build())
     }
 
-    fn establish_session_sync(&self, stream: std::net::TcpStream) -> Result<Option<SslSession>> {
-        let connector = self.build_connector()?;
+    fn establish_session_sync(
+        &self,
+        stream: std::net::TcpStream,
+        mechanism: ResumptionMechanism,
+    ) -> Result<Option<SslSession>> {
+        let connector = self.build_connector(mechanism)?;
         let (hostname, use_sni) = crate::utils::network::openssl_hostname_and_sni(
             &self.target.hostname,
             self.sni_hostname.as_deref(),
         );
-        let ssl_stream = connector
+        let mut ssl_stream = connector
             .configure()?
             .use_server_name_indication(use_sni)
             .connect(&hostname, stream)?;
-        Ok(ssl_stream.ssl().session().map(|session| session.to_owned()))
+        if ssl_stream.ssl().version2() == Some(SslVersion::TLS1_3) {
+            let trigger = self.ticket_trigger_request(&hostname);
+            read_post_handshake_tickets(&mut ssl_stream, self.connect_timeout, trigger.as_deref());
+        }
+        // OpenSSL marks a session unresumable when its connection is freed
+        // without a close_notify or ends in a fatal alert (e.g. an unexpected
+        // EOF), and that flag is not serialized: resuming from an encoded copy
+        // keeps a probe from defeating its own resumption attempt.
+        let session = ssl_stream
+            .ssl()
+            .session()
+            .map(|session| session.to_der().and_then(|der| SslSession::from_der(&der)))
+            .transpose()?;
+        close_probe_connection(&mut ssl_stream);
+        Ok(session)
+    }
+
+    /// A request that makes a direct-TLS (HTTPS) server write, so servers that
+    /// defer TLS 1.3 tickets until their next write send them. STARTTLS
+    /// services get nothing: a stray request would be a protocol error there.
+    fn ticket_trigger_request(&self, hostname: &str) -> Option<Vec<u8>> {
+        if self.starttls.is_some() {
+            return None;
+        }
+        Some(
+            format!("HEAD / HTTP/1.1\r\nHost: {hostname}\r\nConnection: close\r\n\r\n")
+                .into_bytes(),
+        )
     }
 
     fn resume_with_session_sync(
         &self,
         stream: std::net::TcpStream,
+        mechanism: ResumptionMechanism,
         session: &SslSession,
     ) -> Result<bool> {
         // Validate session hasn't expired before attempting resumption
         // This prevents false negatives from using stale sessions
         ensure_session_is_valid(Self::is_session_valid(session))?;
 
-        let connector = self.build_connector()?;
+        let connector = self.build_connector(mechanism)?;
         let (hostname, use_sni) = crate::utils::network::openssl_hostname_and_sni(
             &self.target.hostname,
             self.sni_hostname.as_deref(),
@@ -265,24 +316,33 @@ impl SessionResumptionTester {
         }
         let mut ssl_stream = SslStream::new(ssl, stream)?;
         ssl_stream.connect().map_err(map_resume_handshake_error)?;
-        Ok(ssl_stream.ssl().session_reused())
+        let reused = ssl_stream.ssl().session_reused();
+        close_probe_connection(&mut ssl_stream);
+        Ok(reused)
     }
 
-    async fn establish_session(&self) -> Result<Option<SslSession>> {
+    async fn establish_session(
+        &self,
+        mechanism: ResumptionMechanism,
+    ) -> Result<Option<SslSession>> {
         let std_stream = self.prepare_stream().await?;
         let tester = self.clone();
         let result = crate::utils::task::spawn_blocking_with_current_span(move || {
-            tester.establish_session_sync(std_stream)
+            tester.establish_session_sync(std_stream, mechanism)
         })
         .await;
         map_session_task_result(result, "Session establish")
     }
 
-    async fn try_resume_with_session(&self, session: SslSession) -> Result<bool> {
+    async fn try_resume_with_session(
+        &self,
+        mechanism: ResumptionMechanism,
+        session: SslSession,
+    ) -> Result<bool> {
         let std_stream = self.prepare_stream().await?;
         let tester = self.clone();
         let result = crate::utils::task::spawn_blocking_with_current_span(move || {
-            tester.resume_with_session_sync(std_stream, &session)
+            tester.resume_with_session_sync(std_stream, mechanism, &session)
         })
         .await;
         map_session_task_result(result, "Session resume")
@@ -290,7 +350,9 @@ impl SessionResumptionTester {
 
     /// Test session ID reuse
     async fn test_session_id_reuse(&self) -> Result<SessionIdTest> {
-        let session = match session_id_initial_outcome(self.establish_session().await) {
+        let session = match session_id_initial_outcome(
+            self.establish_session(ResumptionMechanism::SessionId).await,
+        ) {
             Ok(session) => session,
             Err(outcome) => return Ok(outcome),
         };
@@ -314,7 +376,8 @@ impl SessionResumptionTester {
 
         for _ in 0..connections_tested {
             record_session_id_resume(
-                self.try_resume_with_session(session.clone()).await,
+                self.try_resume_with_session(ResumptionMechanism::SessionId, session.clone())
+                    .await,
                 &mut reuse_count,
                 &mut resume_errors,
             );
@@ -334,34 +397,33 @@ impl SessionResumptionTester {
         })
     }
 
-    /// Test session ticket (RFC 5077)
+    /// Test session ticket (RFC 5077, or a TLS 1.3 NewSessionTicket).
     ///
-    /// Heuristic: If session ID is empty but resumption succeeds, the server
-    /// uses session tickets. If session ID is non-empty AND resumption succeeds,
-    /// both mechanisms may be in play — we report ticket support based on
-    /// whether the session object contains ticket data.
+    /// Ticket support needs the server to issue a ticket and then accept it;
+    /// a session without a ticket can only resume from the server cache.
     async fn test_session_ticket(&self) -> Result<SessionTicketTest> {
-        let session = match session_ticket_initial_outcome(self.establish_session().await) {
+        let session = match session_ticket_initial_outcome(
+            self.establish_session(ResumptionMechanism::Ticket).await,
+        ) {
             Ok(session) => session,
             Err(outcome) => return Ok(outcome),
         };
 
-        let session_id_empty = session.id().is_empty();
+        if !ResumptionMechanism::Ticket.session_can_resume(&session) {
+            return Ok(unavailable_session_ticket(false));
+        }
 
-        let (reuse_successful, inconclusive) =
-            session_ticket_resume_outcome(self.try_resume_with_session(session.clone()).await);
-
-        // If session ID was empty but resumption succeeded, tickets are in use.
-        // If session ID was present and resumption succeeded, we can't distinguish
-        // the mechanism with certainty — report as potentially supported.
-        let ticket_likely = reuse_successful && session_id_empty;
+        let (reuse_successful, inconclusive) = session_ticket_resume_outcome(
+            self.try_resume_with_session(ResumptionMechanism::Ticket, session)
+                .await,
+        );
 
         Ok(SessionTicketTest {
             supported: reuse_successful,
             ticket_lifetime: None,
             ticket_size: None,
             reuse_successful,
-            new_ticket_on_resume: ticket_likely,
+            new_ticket_on_resume: reuse_successful,
             inconclusive,
         })
     }
@@ -494,29 +556,107 @@ fn map_session_task_join_error(operation: &str, error: tokio::task::JoinError) -
     TlsError::Other(format!("{operation} join error: {error}"))
 }
 
-#[cfg_attr(coverage_nightly, inline(never))]
-fn quick_probe_resume_outcome(
-    session_id_empty: bool,
-    result: Result<bool>,
-) -> (Option<bool>, Option<bool>) {
-    match result {
-        Ok(true) if session_id_empty => (Some(false), Some(true)),
-        Ok(true) => (Some(true), Some(false)),
-        Ok(false) => (Some(false), Some(false)),
-        Err(_) => (None, None),
+/// Which resumption mechanism a probe exercises.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ResumptionMechanism {
+    /// Server-side session-ID cache (TLS 1.2, no ticket extension).
+    SessionId,
+    /// Session tickets: RFC 5077 in TLS 1.2, NewSessionTicket in TLS 1.3.
+    Ticket,
+}
+
+impl ResumptionMechanism {
+    fn name(self) -> &'static str {
+        match self {
+            Self::SessionId => "session_id",
+            Self::Ticket => "ticket",
+        }
+    }
+
+    /// Whether the server handed out what this mechanism resumes from: a
+    /// session ID for the cache, a ticket for ticket resumption.
+    fn session_can_resume(self, session: &SslSessionRef) -> bool {
+        match self {
+            Self::SessionId => !session.id().is_empty(),
+            Self::Ticket => session_has_ticket(session),
+        }
     }
 }
 
-fn quick_probe_initial_session(
-    result: Result<Option<SslSession>>,
-) -> std::result::Result<SslSession, (Option<bool>, Option<bool>)> {
-    match result {
-        Ok(Some(session)) => Ok(session),
-        // Connected, but the server offered no resumable session.
-        Ok(None) => Err((Some(false), Some(false))),
-        // Connection/handshake failure: inconclusive, not "unsupported".
-        Err(_) => Err((None, None)),
+unsafe extern "C" {
+    fn SSL_SESSION_has_ticket(session: *const c_void) -> c_int;
+}
+
+fn session_has_ticket(session: &SslSessionRef) -> bool {
+    // SAFETY: the pointer comes from a live session reference and the call
+    // only reads whether the session holds a ticket.
+    unsafe { SSL_SESSION_has_ticket(session.as_ptr().cast::<c_void>()) == 1 }
+}
+
+/// Longest wait for TLS 1.3 tickets, which arrive after the handshake.
+const POST_HANDSHAKE_TICKET_WAIT: Duration = Duration::from_secs(1);
+
+/// Process the NewSessionTicket messages a TLS 1.3 server sends after the
+/// handshake; until then the client session has no ticket to resume from.
+///
+/// BoringSSL-based servers (Google, Cloudflare) hold their tickets back until
+/// they next write, so `trigger` (an HTTP request on direct TLS targets)
+/// makes them answer; the tickets precede the response data.
+fn read_post_handshake_tickets(
+    stream: &mut SslStream<std::net::TcpStream>,
+    limit: Duration,
+    trigger: Option<&[u8]>,
+) {
+    let wait = POST_HANDSHAKE_TICKET_WAIT.min(limit);
+    let mut buffer = [0u8; 512];
+    // Servers that send nothing until the client speaks end the read with a
+    // timeout once their tickets have been processed.
+    let outcome = stream
+        .get_ref()
+        .set_read_timeout(Some(wait))
+        .map_err(|error| error.to_string())
+        .and_then(|()| match trigger {
+            Some(request) => stream
+                .ssl_write(request)
+                .map(drop)
+                .map_err(|error| error.to_string()),
+            None => Ok(()),
+        })
+        .and_then(|()| {
+            stream
+                .ssl_read(&mut buffer)
+                .map(drop)
+                .map_err(|error| error.to_string())
+        });
+    if let Err(error) = outcome {
+        tracing::debug!(event_name = "session_resumption.ticket_wait.ended", error = %error, "Stopped waiting for TLS 1.3 session tickets");
     }
+}
+
+/// Send close_notify so neither side discards the session as unclean.
+fn close_probe_connection(stream: &mut SslStream<std::net::TcpStream>) {
+    if let Err(error) = stream.shutdown() {
+        tracing::debug!(event_name = "session_resumption.close_notify.failed", error = %error, "Could not send close_notify after a resumption probe");
+    }
+}
+
+/// The session a mechanism probe can resume, or its verdict when there is
+/// none: no session ID or no ticket means "not supported", a failed
+/// handshake means "unknown".
+fn initial_mechanism_session(
+    mechanism: ResumptionMechanism,
+    result: Result<Option<SslSession>>,
+) -> std::result::Result<SslSession, Option<bool>> {
+    match result {
+        Ok(Some(session)) if mechanism.session_can_resume(&session) => Ok(session),
+        Ok(_) => Err(Some(false)),
+        Err(error) => Err(mechanism_probe_unknown(mechanism, &error)),
+    }
+}
+
+fn mechanism_probe_unknown(mechanism: ResumptionMechanism, error: &TlsError) -> Option<bool> {
+    tracing::debug!(event_name = "session_resumption.probe.inconclusive", mechanism = mechanism.name(), error = %error, "Session resumption probe could not reach a verdict");
+    None
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -677,38 +817,6 @@ mod tests {
             session_ticket_resume_outcome(Err(TlsError::Other("fixture".into()))),
             (false, true)
         );
-    }
-
-    #[test]
-    fn test_quick_probe_resume_outcome_classifies_id_ticket_and_error_results() {
-        assert_eq!(
-            quick_probe_resume_outcome(true, Ok(true)),
-            (Some(false), Some(true))
-        );
-        assert_eq!(
-            quick_probe_resume_outcome(false, Ok(true)),
-            (Some(true), Some(false))
-        );
-        assert_eq!(
-            quick_probe_resume_outcome(false, Ok(false)),
-            (Some(false), Some(false))
-        );
-        assert_eq!(
-            quick_probe_resume_outcome(false, Err(TlsError::Other("fixture".into()))),
-            (None, None)
-        );
-    }
-
-    #[test]
-    fn test_quick_probe_initial_session_distinguishes_no_session_from_error() {
-        assert!(matches!(
-            quick_probe_initial_session(Ok(None)),
-            Err((Some(false), Some(false)))
-        ));
-        assert!(matches!(
-            quick_probe_initial_session(Err(TlsError::Other("fixture".into()))),
-            Err((None, None))
-        ));
     }
 
     #[test]
@@ -911,6 +1019,120 @@ mod tests {
         (addr, cert_path)
     }
 
+    /// Serve `accepts` TLS handshakes from a rustls server limited to
+    /// `versions`, optionally issuing TLS 1.2 tickets (RFC 5077).
+    async fn spawn_resumption_server(
+        accepts: usize,
+        versions: &[&'static rustls::SupportedProtocolVersion],
+        tls12_tickets: bool,
+    ) -> SocketAddr {
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+        let key_der = rustls::pki_types::PrivateKeyDer::Pkcs8(
+            rustls::pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()),
+        );
+        let mut config = rustls::ServerConfig::builder_with_protocol_versions(versions)
+            .with_no_client_auth()
+            .with_single_cert(vec![cert.cert.der().clone()], key_der)
+            .unwrap();
+        if tls12_tickets {
+            config.ticketer = rustls::crypto::aws_lc_rs::Ticketer::new().unwrap();
+        }
+        let acceptor = TlsAcceptor::from(Arc::new(config));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            for _ in 0..accepts {
+                let (stream, _) = listener.accept().await.unwrap();
+                if let Ok(mut tls) = acceptor.accept(stream).await {
+                    tokio::io::AsyncWriteExt::shutdown(&mut tls).await.ok();
+                }
+            }
+        });
+        addr
+    }
+
+    async fn quick_probe_local(addr: SocketAddr) -> (Option<bool>, Option<bool>) {
+        let target = Target::with_ips(
+            "localhost".to_string(),
+            addr.port(),
+            vec![IpAddr::from([127, 0, 0, 1])],
+        )
+        .unwrap();
+        SessionResumptionTester::new(target).quick_probe().await
+    }
+
+    #[test]
+    fn ticket_trigger_is_an_http_request_only_for_direct_tls() {
+        let target = Target::with_ips(
+            "example.com".to_string(),
+            443,
+            vec![IpAddr::from([192, 0, 2, 1])],
+        )
+        .unwrap();
+        let direct = SessionResumptionTester::new(target.clone());
+        assert_eq!(
+            direct.ticket_trigger_request("example.com").as_deref(),
+            Some(&b"HEAD / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n"[..])
+        );
+        let starttls = SessionResumptionTester::new(target)
+            .with_starttls(Some(crate::starttls::StarttlsProtocol::SMTP), None);
+        assert_eq!(starttls.ticket_trigger_request("example.com"), None);
+    }
+
+    #[test]
+    fn initial_mechanism_session_separates_missing_sessions_from_failures() {
+        for mechanism in [ResumptionMechanism::SessionId, ResumptionMechanism::Ticket] {
+            assert!(matches!(
+                initial_mechanism_session(mechanism, Ok(None)),
+                Err(Some(false))
+            ));
+            assert!(matches!(
+                initial_mechanism_session(mechanism, Err(TlsError::Other("fixture".into()))),
+                Err(None)
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn ticket_test_reports_no_support_when_the_server_issues_no_ticket() {
+        let addr = spawn_resumption_server(1, &[&rustls::version::TLS12], false).await;
+        let target = Target::with_ips(
+            "localhost".to_string(),
+            addr.port(),
+            vec![IpAddr::from([127, 0, 0, 1])],
+        )
+        .unwrap();
+        let result = SessionResumptionTester::new(target)
+            .test_session_ticket()
+            .await
+            .unwrap();
+        assert!(!result.supported);
+        assert!(!result.inconclusive);
+    }
+
+    #[tokio::test]
+    async fn quick_probe_detects_tls12_session_id_cache_without_tickets() {
+        // Regression: the probe dropped its connection without close_notify,
+        // which made OpenSSL mark the session unresumable, so a resuming
+        // server was reported as supporting neither mechanism.
+        let addr = spawn_resumption_server(4, &[&rustls::version::TLS12], false).await;
+        assert_eq!(quick_probe_local(addr).await, (Some(true), Some(false)));
+    }
+
+    #[tokio::test]
+    async fn quick_probe_detects_tls12_tickets() {
+        let addr = spawn_resumption_server(4, &[&rustls::version::TLS12], true).await;
+        assert_eq!(quick_probe_local(addr).await, (Some(true), Some(true)));
+    }
+
+    #[tokio::test]
+    async fn quick_probe_detects_tls13_tickets_sent_after_the_handshake() {
+        // TLS 1.3 tickets arrive after the handshake and need a read; the
+        // TLS 1.3-only server cannot answer the TLS 1.2 session-ID probe.
+        let addr = spawn_resumption_server(3, &[&rustls::version::TLS13], false).await;
+        assert_eq!(quick_probe_local(addr).await, (None, Some(true)));
+    }
+
     #[tokio::test]
     async fn test_session_resumption_against_local_tls() {
         crate::utils::insecure_tls::ensure_ring_provider();
@@ -926,14 +1148,13 @@ mod tests {
         let tester = SessionResumptionTester::new(target);
         let result = tester.test().await.unwrap();
 
-        assert!(result.session_id_reuse.connections_tested > 0);
+        // rustls resumes TLS 1.2 sessions from its cache and TLS 1.3 sessions
+        // from tickets by default.
+        assert_eq!(result.resumption_support, ResumptionSupport::Full);
+        assert_eq!(result.session_id_reuse.reuse_count, 5);
+        assert!(result.session_ticket.new_ticket_on_resume);
         assert!(!result.details.is_empty());
-        let performance_error = tester.measure_performance_gain().await.unwrap_err();
-        assert!(
-            performance_error
-                .to_string()
-                .contains("no successful resumed handshakes")
-        );
+        assert!(tester.measure_performance_gain().await.is_ok());
 
         // Cleanup: Remove the temp cert file
         let _ = std::fs::remove_file(&cert_path);
@@ -958,8 +1179,10 @@ mod tests {
 
         let outcome = SessionResumptionTester::new(target).quick_probe().await;
 
-        assert_eq!(outcome.0, Some(false));
-        assert!(outcome.1.is_some());
+        // rustls keeps a TLS 1.2 session cache and issues TLS 1.3 tickets by
+        // default; the server here accepts only two connections, so the
+        // ticket probe cannot connect and stays unknown.
+        assert_eq!(outcome, (Some(true), None));
         let _ = std::fs::remove_file(cert_path);
         #[allow(unsafe_code)]
         unsafe {
