@@ -1,6 +1,7 @@
 use super::{
     Protocol, ProtocolCipherSummary, ScannerFormatter, display_cipher_security_features,
-    display_cipher_strength_distribution, format_avg_timing, not_enumerated_line,
+    display_cipher_strength_distribution, format_avg_timing, non_server_cipher_order_line,
+    not_enumerated_line,
 };
 use colored::Colorize;
 use std::collections::HashMap;
@@ -169,7 +170,8 @@ impl<'a> ScannerFormatter<'a> {
                 );
             }
         } else {
-            println!("\n  {} Client chooses cipher order", "!".yellow());
+            let line = non_server_cipher_order_line(summary.cipher_order);
+            println!("\n  {} {}", "!".yellow(), line);
         }
     }
 

@@ -509,6 +509,11 @@ fn test_cipher_results_render_each_scan_focus_and_empty_states() {
             preferred_cipher: supported_ciphers.first().cloned(),
             supported_ciphers,
             server_ordered,
+            cipher_order: if server_ordered {
+                crate::ciphers::tester::CipherOrder::Server
+            } else {
+                crate::ciphers::tester::CipherOrder::Client
+            },
             server_preference,
             counts: CipherCounts {
                 total,
@@ -572,6 +577,9 @@ fn test_cipher_results_render_each_scan_focus_and_empty_states() {
     let mut args = Args::default();
     args.scan.server_preference = true;
     display(&args, make_summary(ciphers.clone(), false, Vec::new()));
+    let mut undetermined = make_summary(ciphers.clone(), false, Vec::new());
+    undetermined.cipher_order = crate::ciphers::tester::CipherOrder::Undetermined;
+    display(&args, undetermined);
     display(
         &args,
         make_summary(ciphers.clone(), true, vec!["0003".into(), "ffff".into()]),
@@ -1029,6 +1037,7 @@ fn test_display_sections_smoke() {
         protocol: Protocol::TLS12,
         supported_ciphers: vec![cipher.clone()],
         server_ordered: true,
+        cipher_order: crate::ciphers::tester::CipherOrder::Server,
         server_preference: vec!["0x1301".to_string(), "0xdead".to_string()],
         preferred_cipher: Some(cipher),
         counts: CipherCounts {

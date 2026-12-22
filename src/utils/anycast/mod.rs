@@ -616,6 +616,7 @@ mod tests {
                 protocol: Protocol::TLS12,
                 supported_ciphers: vec![],
                 server_ordered: false,
+                cipher_order: crate::ciphers::tester::CipherOrder::Client,
                 server_preference: vec![],
                 preferred_cipher: Some(cipher),
                 counts: Default::default(),
@@ -1303,6 +1304,7 @@ mod tests {
                     protocol: Protocol::TLS13,
                     supported_ciphers: vec![],
                     server_ordered: false,
+                    cipher_order: crate::ciphers::tester::CipherOrder::Client,
                     server_preference: vec![],
                     preferred_cipher: Some(CipherSuite {
                         hexcode: "0x1303".to_string(),

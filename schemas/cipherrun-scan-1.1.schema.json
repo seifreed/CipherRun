@@ -872,6 +872,15 @@
       "patternProperties": {
         "^.*$": {
           "properties": {
+            "cipher_order": {
+              "description": "Who picks the cipher suite: server (own order), client (always the client's first offered suite) or undetermined (the order probes disagreed or failed; SSL Labs reports such a preference as null). Absent in output written before this field existed.",
+              "enum": [
+                "server",
+                "client",
+                "undetermined"
+              ],
+              "type": "string"
+            },
             "counts": {
               "properties": {
                 "aead": {
@@ -905,6 +914,10 @@
               "description": "Cipher probes that ended in an error (connection or STARTTLS failure, timeout, server rate limiting) instead of an accept or a rejection. Non-zero means supported_ciphers may be incomplete; with an empty supported_ciphers the protocol was not enumerated.",
               "minimum": 0,
               "type": "integer"
+            },
+            "server_ordered": {
+              "description": "True only when the server picks suites by its own order (cipher_order is server).",
+              "type": "boolean"
             },
             "supported_ciphers": {
               "items": {

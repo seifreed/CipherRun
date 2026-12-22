@@ -1199,6 +1199,7 @@ mod tests {
                 protocol: crate::protocols::Protocol::TLS12,
                 supported_ciphers: vec![cipher.clone()],
                 server_ordered: true,
+                cipher_order: crate::ciphers::tester::CipherOrder::Server,
                 server_preference: Vec::new(),
                 preferred_cipher: Some(cipher),
                 counts: crate::ciphers::tester::CipherCounts::default(),
@@ -1219,6 +1220,23 @@ mod tests {
 
         let empty = generate_xml_report(&ScanResults::default()).expect("xml renders");
         assert!(!empty.contains("<ciphers>"));
+    }
+
+    #[test]
+    fn test_xml_keeps_undetermined_cipher_order_apart_from_client_order() {
+        let mut results = cipher_results();
+        let summary = results
+            .ciphers
+            .get_mut(&crate::protocols::Protocol::TLS12)
+            .expect("TLS 1.2 summary");
+        summary.server_ordered = false;
+        summary.cipher_order = crate::ciphers::tester::CipherOrder::Undetermined;
+        summary.preferred_cipher = None;
+        let xml = generate_xml_report(&results).expect("xml renders");
+        assert!(xml.contains("<cipher_order>undetermined</cipher_order>"));
+        assert!(xml.contains("<server_ordered>false</server_ordered>"));
+        let server = generate_xml_report(&cipher_results()).expect("xml renders");
+        assert!(server.contains("<cipher_order>server</cipher_order>"));
     }
 
     #[test]

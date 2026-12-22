@@ -33,7 +33,7 @@ use crate::protocols::Protocol;
 use crate::utils::adaptive::AdaptiveController;
 use crate::utils::network::Target;
 use connection_pool::TlsConnectionPool;
-pub use model::{CipherCounts, CipherTestResult, ProtocolCipherSummary};
+pub use model::{CipherCounts, CipherOrder, CipherTestResult, ProtocolCipherSummary};
 use preference::CipherPreferenceAnalyzer;
 
 type CipherBatchResult = Vec<(CipherSuite, Result<(bool, Option<u64>)>)>;
@@ -343,7 +343,7 @@ mod tests {
         );
 
         assert!(analyzer.is_client_preference());
-        assert!(!analyzer.is_server_preference());
+        assert_eq!(analyzer.classify(), CipherOrder::Client);
         assert!(!analyzer.all_choices_same());
         assert!(!analyzer.mostly_same_different_positions());
     }
@@ -360,7 +360,7 @@ mod tests {
         );
 
         assert!(analyzer.all_choices_same());
-        assert!(analyzer.is_server_preference());
+        assert_eq!(analyzer.classify(), CipherOrder::Server);
     }
 
     #[test]
@@ -375,7 +375,7 @@ mod tests {
         );
 
         assert!(analyzer.mostly_same_different_positions());
-        assert!(analyzer.is_server_preference());
+        assert_eq!(analyzer.classify(), CipherOrder::Server);
     }
 
     #[test]
@@ -580,8 +580,9 @@ mod tests {
             .await
             .expect("test assertion should succeed");
 
-        assert_eq!(preference.first().map(String::as_str), Some("c030"));
-        assert_eq!(preference.len(), ciphers.len());
+        assert_eq!(preference.0, CipherOrder::Server);
+        assert_eq!(preference.1.first().map(String::as_str), Some("c030"));
+        assert_eq!(preference.1.len(), ciphers.len());
     }
 
     /// Answers every connection with the first suite of `preference` that the
@@ -622,6 +623,79 @@ mod tests {
         addr
     }
 
+    /// Accepts each suite of `accepted` alone (in the offered version) and
+    /// answers a multi-suite ClientHello with its second suite: picks that
+    /// follow neither the client's order nor one of the server's own.
+    async fn spawn_second_offered_server(accepted: Vec<u16>) -> SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let addr = listener.local_addr().expect("local addr should exist");
+
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut header = [0u8; 5];
+                if socket.read_exact(&mut header).await.is_err() {
+                    continue;
+                }
+                let mut body = vec![0u8; usize::from(u16::from_be_bytes([header[3], header[4]]))];
+                if socket.read_exact(&mut body).await.is_err() {
+                    continue;
+                }
+                let ciphers_at = 39 + usize::from(body[38]);
+                let ciphers_len =
+                    usize::from(u16::from_be_bytes([body[ciphers_at], body[ciphers_at + 1]]));
+                let offered: Vec<u16> = body[ciphers_at + 2..ciphers_at + 2 + ciphers_len]
+                    .chunks(2)
+                    .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+                    .collect();
+                let choice = match offered.as_slice() {
+                    [single] => accepted.contains(single).then_some(*single),
+                    _ => offered.get(1).copied(),
+                };
+                let response = match choice {
+                    Some(cipher) => {
+                        let mut hello = build_fake_server_hello(cipher, 0);
+                        hello[9..11].copy_from_slice(&body[4..6]);
+                        hello
+                    }
+                    None => vec![0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28],
+                };
+                let _ = socket.write_all(&response).await;
+                let _ = socket.flush().await;
+            }
+        });
+
+        addr
+    }
+
+    #[tokio::test]
+    async fn test_protocol_ciphers_reports_mixed_server_choices_as_undetermined() {
+        let addr = spawn_second_offered_server(vec![0xc013, 0xc02f, 0xc030]).await;
+        let tester = local_cipher_tester(localhost_target(addr.port()))
+            .with_connection_pool_size(0)
+            .with_max_concurrent_tests(4);
+
+        let summary = tester
+            .test_protocol_ciphers(Protocol::TLS12)
+            .await
+            .expect("cipher scan should complete");
+
+        let accepted: Vec<&str> = summary
+            .supported_ciphers
+            .iter()
+            .map(|cipher| cipher.hexcode.as_str())
+            .collect();
+        assert_eq!(accepted, ["c013", "c02f", "c030"]);
+        assert_eq!(summary.cipher_order, CipherOrder::Undetermined);
+        assert!(!summary.server_ordered);
+        assert!(summary.server_preference.is_empty());
+        assert!(summary.preferred_cipher.is_none());
+        let json = serde_json::to_value(&summary).expect("summary should serialize");
+        assert_eq!(json["cipher_order"], "undetermined");
+        assert_eq!(json["server_ordered"], false);
+    }
+
     #[tokio::test]
     async fn test_determine_server_preference_recovers_full_server_order() {
         // 3des.badssl.com prefers ECDHE-3DES, then DHE-3DES, then RSA-3DES;
@@ -639,7 +713,8 @@ mod tests {
             .await
             .expect("preference should be determined");
 
-        assert_eq!(preference, vec!["c012", "0016", "000a"]);
+        assert_eq!(preference.0, CipherOrder::Server);
+        assert_eq!(preference.1, vec!["c012", "0016", "000a"]);
     }
 
     #[tokio::test]
@@ -656,7 +731,7 @@ mod tests {
             .await
             .expect("server rejection should be an inconclusive preference result");
 
-        assert!(preference.is_empty());
+        assert_eq!(preference, (CipherOrder::Undetermined, Vec::new()));
     }
 
     #[tokio::test]

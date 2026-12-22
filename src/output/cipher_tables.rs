@@ -6,7 +6,7 @@
 // output is deterministic. A scan without a cipher phase produces no table.
 
 use super::pqc_tables::ReportTable;
-use crate::ciphers::tester::ProtocolCipherSummary;
+use crate::ciphers::tester::{CipherOrder, ProtocolCipherSummary};
 use crate::protocols::Protocol;
 use crate::scanner::ScanResults;
 
@@ -33,6 +33,16 @@ const ORDER_HEADERS: [&str; 4] = [
 
 fn yes_no(value: bool) -> String {
     if value { "Yes" } else { "No" }.to_string()
+}
+
+/// "Server Enforces Order": Yes, No (the client chooses) or Undetermined
+/// (inconsistent server choices or failed order probes), never collapsing
+/// the last into "No".
+fn server_order_cell(summary: &ProtocolCipherSummary) -> String {
+    match summary.cipher_order {
+        CipherOrder::Server | CipherOrder::Client => yes_no(summary.server_ordered),
+        CipherOrder::Undetermined => "Undetermined".to_string(),
+    }
 }
 
 /// Protocols with at least one accepted suite, oldest first.
@@ -81,7 +91,7 @@ pub(crate) fn cipher_tables(results: &ScanResults) -> Vec<ReportTable> {
             vec![
                 protocol.to_string(),
                 summary.supported_ciphers.len().to_string(),
-                yes_no(summary.server_ordered),
+                server_order_cell(summary),
                 summary
                     .preferred_cipher
                     .as_ref()
@@ -148,6 +158,11 @@ mod tests {
             preferred_cipher: server_ordered.then(|| ciphers[0].clone()),
             supported_ciphers: ciphers,
             server_ordered,
+            cipher_order: if server_ordered {
+                CipherOrder::Server
+            } else {
+                CipherOrder::Client
+            },
             server_preference: Vec::new(),
             counts: CipherCounts::default(),
             avg_handshake_time_ms: None,
@@ -274,6 +289,31 @@ mod tests {
                 ],
                 vec!["TLS 1.3", "1", "No", "N/A"],
             ]
+        );
+    }
+
+    #[test]
+    fn undetermined_cipher_order_is_not_reported_as_client_order() {
+        let mut undetermined = summary(
+            Protocol::TLS12,
+            vec![suite(
+                "c02f",
+                "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
+                "ECDHE-RSA-AES128-GCM-SHA256",
+                "ECDH",
+                "AESGCM(128)",
+                128,
+            )],
+            false,
+        );
+        undetermined.cipher_order = CipherOrder::Undetermined;
+        let mut results = ScanResults::default();
+        results.ciphers.insert(Protocol::TLS12, undetermined);
+
+        let tables = cipher_tables(&results);
+        assert_eq!(
+            tables[1].rows,
+            vec![vec!["TLS 1.2", "1", "Undetermined", "N/A"]]
         );
     }
 }

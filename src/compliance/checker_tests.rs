@@ -94,6 +94,7 @@ fn cipher_assessment(protocol: Protocol, cipher: CipherSuite) -> ScanAssessment 
             protocol,
             supported_ciphers: vec![cipher],
             server_ordered: false,
+            cipher_order: crate::ciphers::tester::CipherOrder::Client,
             server_preference: vec![],
             preferred_cipher: None,
             counts: CipherCounts::default(),

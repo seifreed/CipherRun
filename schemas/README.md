@@ -33,6 +33,10 @@ The current JSON output contract is schema `1.1`:
 - Added optional `dh_group` (`status` `measured` with `bits`, or
   `undetermined` with `reason`): the server's finite-field DH group size,
   present when the cipher scan accepted a DHE suite.
+- Added `ciphers.*.cipher_order` (`server`, `client`, `undetermined`) and
+  documented `ciphers.*.server_ordered`: inconsistent or failed cipher-order
+  probes are `undetermined` instead of being reported as client order;
+  `server_ordered` is true only for `server`.
 - Documented `ciphers.*.failed_probes` (always emitted): cipher probes that
   ended in an error; with an empty `supported_ciphers` the protocol was not
   enumerated.

@@ -1,3 +1,4 @@
+use super::CipherOrder;
 use crate::ciphers::CipherSuite;
 
 fn log_preference_classification(outcome: &str, reason: &str) {
@@ -80,15 +81,18 @@ impl CipherPreferenceAnalyzer {
         matches!((pos_in_reversed, pos_in_rotated), (Some(pos2), Some(pos3)) if pos2 != pos3)
     }
 
-    pub(crate) fn is_server_preference(&self) -> bool {
+    /// Classify the probe results. Choices that neither follow the client
+    /// nor stay stable are `Undetermined`, not client preference: SSL Labs
+    /// reports such a server's preference as unknown (`null`).
+    pub(crate) fn classify(&self) -> CipherOrder {
         if self.is_client_preference() {
             log_preference_classification("client_preference", "selected_first_offered");
-            return false;
+            return CipherOrder::Client;
         }
 
         if self.all_choices_same() {
             log_preference_classification("server_preference", "same_cipher_across_orders");
-            return true;
+            return CipherOrder::Server;
         }
 
         if self.mostly_same_different_positions() {
@@ -96,11 +100,11 @@ impl CipherPreferenceAnalyzer {
                 "server_preference",
                 "same_choice_from_different_positions",
             );
-            return true;
+            return CipherOrder::Server;
         }
 
-        log_preference_classification("unknown", "mixed_choices");
-        false
+        log_preference_classification("undetermined", "mixed_choices");
+        CipherOrder::Undetermined
     }
 
     /// Build an approximate server preference order.
@@ -147,7 +151,7 @@ impl CipherPreferenceAnalyzer {
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
-    use super::CipherPreferenceAnalyzer;
+    use super::{CipherOrder, CipherPreferenceAnalyzer};
     use crate::ciphers::CipherSuite;
 
     fn analyzer(
@@ -299,7 +303,7 @@ mod tests {
             &[3, 2, 1],
             Some(&[2, 1, 3]),
         );
-        assert!(!client.is_server_preference());
+        assert_eq!(client.classify(), CipherOrder::Client);
 
         let stable = analyzer(
             Some(2),
@@ -309,7 +313,7 @@ mod tests {
             &[3, 2, 1],
             Some(&[1, 2, 3]),
         );
-        assert!(stable.is_server_preference());
+        assert_eq!(stable.classify(), CipherOrder::Server);
         assert_eq!(
             stable.build_preference_order(&[cipher("0002"), cipher("0003")]),
             ["0002", "0003"]
@@ -323,7 +327,7 @@ mod tests {
             &[3, 2, 1],
             Some(&[2, 3, 1]),
         );
-        assert!(positioned.is_server_preference());
+        assert_eq!(positioned.classify(), CipherOrder::Server);
 
         let mixed = analyzer(
             Some(1),
@@ -333,7 +337,7 @@ mod tests {
             &[3, 2, 1],
             Some(&[2, 1, 3]),
         );
-        assert!(!mixed.is_server_preference());
+        assert_eq!(mixed.classify(), CipherOrder::Undetermined);
 
         let order = analyzer(Some(0x002f), Some(0x002f), Some(0x0035), &[], &[], None)
             .build_preference_order(&[cipher("002F"), cipher("c02b")]);
@@ -356,18 +360,20 @@ mod tests {
             .finish();
 
         crate::test_tracing::with_subscriber(subscriber, || {
-            assert!(
-                !analyzer(Some(1), Some(2), None, &[1, 2], &[2, 1], None).is_server_preference()
+            assert_eq!(
+                analyzer(Some(1), Some(2), None, &[1, 2], &[2, 1], None).classify(),
+                CipherOrder::Client
             );
-            assert!(
-                analyzer(Some(2), Some(2), None, &[1, 2], &[2, 1], None).is_server_preference()
+            assert_eq!(
+                analyzer(Some(2), Some(2), None, &[1, 2], &[2, 1], None).classify(),
+                CipherOrder::Server
             );
-            assert!(
-                analyzer(Some(1), Some(2), Some(2), &[1, 2], &[2, 1], Some(&[1, 2]),)
-                    .is_server_preference()
+            assert_eq!(
+                analyzer(Some(1), Some(2), Some(2), &[1, 2], &[2, 1], Some(&[1, 2])).classify(),
+                CipherOrder::Server
             );
-            assert!(
-                !analyzer(
+            assert_eq!(
+                analyzer(
                     Some(1),
                     Some(2),
                     Some(3),
@@ -375,7 +381,8 @@ mod tests {
                     &[3, 2, 1],
                     Some(&[2, 1, 3]),
                 )
-                .is_server_preference()
+                .classify(),
+                CipherOrder::Undetermined
             );
         });
     }

@@ -3,7 +3,7 @@
 // Licensed under GPL-3.0
 
 use super::ConservativeAggregator;
-use crate::ciphers::tester::ProtocolCipherSummary;
+use crate::ciphers::tester::{CipherOrder, ProtocolCipherSummary};
 use crate::ciphers::{CipherStrength, CipherSuite};
 use crate::protocols::Protocol;
 use std::collections::{HashMap, HashSet};
@@ -51,10 +51,8 @@ impl ConservativeAggregator {
                 }
             }
 
-            let all_server_ordered = !protocol_summaries.is_empty()
-                && protocol_summaries
-                    .iter()
-                    .all(|summary| summary.server_ordered);
+            let cipher_order = consensus_cipher_order(&protocol_summaries);
+            let all_server_ordered = cipher_order == CipherOrder::Server;
             let server_preference = consensus_server_preference(&protocol_summaries);
             let preferred_cipher = if all_server_ordered {
                 consensus_preferred_cipher(&protocol_summaries)
@@ -71,6 +69,7 @@ impl ConservativeAggregator {
                 protocol,
                 supported_ciphers: unique_ciphers,
                 server_ordered: all_server_ordered,
+                cipher_order,
                 server_preference,
                 preferred_cipher,
                 counts: Default::default(),
@@ -130,6 +129,22 @@ fn average_handshake_time(handshake_times: &[u64]) -> Option<u64> {
             .fold(0u64, u64::saturating_add)
             / count,
     )
+}
+
+/// Every address agreeing on server or client order keeps it; any address
+/// that could not tell, or addresses that disagree, leave it undetermined.
+fn consensus_cipher_order(summaries: &[&ProtocolCipherSummary]) -> CipherOrder {
+    let Some(first) = summaries.first() else {
+        return CipherOrder::Undetermined;
+    };
+    if summaries
+        .iter()
+        .all(|summary| summary.cipher_order == first.cipher_order)
+    {
+        first.cipher_order
+    } else {
+        CipherOrder::Undetermined
+    }
 }
 
 fn consensus_server_preference(summaries: &[&ProtocolCipherSummary]) -> Vec<String> {

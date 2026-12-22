@@ -2,7 +2,7 @@ use super::{
     BACKOFF_BASE_DELAY_MS, BACKOFF_MAX_EXPONENT, BATCH_SIZE_MULTIPLIER, RETRY_BACKOFF_SECS,
 };
 use super::{
-    CipherBatchResult, CipherTestResult, CipherTester, ProtocolCipherSummary, Result,
+    CipherBatchResult, CipherOrder, CipherTestResult, CipherTester, ProtocolCipherSummary, Result,
     TlsConnectionPool,
 };
 use crate::ciphers::CipherSuite;
@@ -380,15 +380,19 @@ impl CipherTester {
         // Server-preference detection is a best-effort enhancement (cipher
         // ordering). A server that refuses the follow-up probe handshakes must
         // not abort the whole scan — fall back to "no detected ordering".
-        let server_preference = match self.determine_server_preference(protocol, &supported).await {
-            Ok(preference) => preference,
-            Err(_error) => {
+        // A failed probe leaves the order undetermined, not client-chosen.
+        let (cipher_order, server_preference) = match self
+            .determine_server_preference(protocol, &supported)
+            .await
+        {
+            Ok(result) => result,
+            Err(error) => {
                 #[rustfmt::skip]
-                tracing::debug!(event_name = "cipher_test.server_preference.unavailable", protocol = ?protocol, error_type = "server_preference_probe", "Could not determine server cipher preference");
-                Vec::new()
+                    tracing::debug!(event_name = "cipher_test.server_preference.unavailable", protocol = ?protocol, error_type = "server_preference_probe", error = %error, outcome = "undetermined", "Could not determine server cipher preference");
+                (CipherOrder::Undetermined, Vec::new())
             }
         };
-        let server_ordered = !server_preference.is_empty();
+        let server_ordered = cipher_order == CipherOrder::Server;
 
         let preferred_cipher = if let Some(preferred_hexcode) = server_preference.first() {
             if let Some(cipher) = supported
@@ -413,6 +417,7 @@ impl CipherTester {
             protocol,
             supported_ciphers: supported,
             server_ordered,
+            cipher_order,
             server_preference,
             preferred_cipher,
             counts,
@@ -714,6 +719,8 @@ mod tests {
 
         assert_eq!(summary.supported_ciphers[0].hexcode, "002F");
         assert_eq!(summary.supported_ciphers[1].hexcode, "0035");
+        // The order probes failed: undetermined, not "client chooses".
+        assert_eq!(summary.cipher_order, CipherOrder::Undetermined);
         assert!(!summary.server_ordered);
         assert!(summary.preferred_cipher.is_none());
         assert_eq!(summary.avg_handshake_time_ms, Some(30));

@@ -266,6 +266,7 @@ mod tests {
                     protocol,
                     supported_ciphers: vec![cipher],
                     server_ordered: false,
+                    cipher_order: crate::ciphers::tester::CipherOrder::Client,
                     server_preference: Vec::new(),
                     preferred_cipher: None,
                     counts: CipherCounts::default(),

@@ -61,6 +61,7 @@ impl CipherTester {
             protocol: Protocol::SSLv2,
             supported_ciphers: supported,
             server_ordered: false,
+            cipher_order: crate::ciphers::tester::CipherOrder::Client,
             server_preference: Vec::new(),
             preferred_cipher: None,
             counts,

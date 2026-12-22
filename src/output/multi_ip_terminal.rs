@@ -923,6 +923,7 @@ mod tests {
                     export: false,
                 }],
                 server_ordered: true,
+                cipher_order: crate::ciphers::tester::CipherOrder::Server,
                 server_preference: Vec::new(),
                 preferred_cipher: None,
                 counts: Default::default(),

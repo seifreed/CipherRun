@@ -1889,6 +1889,7 @@ mod tests {
                 protocol: Protocol::TLS12,
                 supported_ciphers: Vec::new(),
                 server_ordered: true,
+                cipher_order: crate::ciphers::tester::CipherOrder::Server,
                 server_preference: Vec::new(),
                 preferred_cipher: None,
                 counts: crate::ciphers::tester::CipherCounts {
@@ -1958,6 +1959,7 @@ mod tests {
                 protocol: Protocol::TLS13,
                 supported_ciphers: Vec::new(),
                 server_ordered: false,
+                cipher_order: crate::ciphers::tester::CipherOrder::Client,
                 server_preference: Vec::new(),
                 preferred_cipher: None,
                 counts: Default::default(),

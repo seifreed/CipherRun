@@ -628,6 +628,15 @@ Server cipher preference (`-P`, "Server enforces cipher order") is probed with
 ChaCha20 suites offered last, as SSL Labs does: a server with ChaCha20 priority
 (it picks ChaCha20 whenever the client lists it first, as github.com does) still
 enforces its own order and is not reported as "Client chooses cipher order".
+When the probes disagree (the server neither keeps one choice nor always takes
+the client's first suite) or fail, the order is reported as undetermined, like
+SSL Labs' unknown (`null`) preference: the terminal prints "Cipher order:
+undetermined", JSON and XML carry `cipher_order` (`server`, `client` or
+`undetermined`; `server_ordered` stays false), and the HTML/CSV Cipher Order
+table shows `Undetermined`. A multi-IP scan keeps an order only when every
+address reports the same one. Grading, compliance and policy checks do not
+take an undetermined order as client preference: only a server-preferred suite
+counts as negotiated (the 3DES cap), and none exists without a server order.
 As in SSL Labs, no score earns `A+` on its own: an `A` with no rating warnings
 becomes `A+` when the server sends HTTP Strict Transport Security with a
 `max-age` of at least 180 days (15552000 s). With several addresses every one

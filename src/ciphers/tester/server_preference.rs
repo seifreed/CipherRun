@@ -1,7 +1,7 @@
 use super::{CIPHER_SUITE_BASE_OFFSET, SERVER_HELLO_MIN_SIZE, SESSION_ID_LENGTH_OFFSET};
 use super::{
-    CONTENT_TYPE_HANDSHAKE, CipherTester, HANDSHAKE_TYPE_SERVER_HELLO, Result, TlsConnectionPool,
-    timeout,
+    CONTENT_TYPE_HANDSHAKE, CipherOrder, CipherTester, HANDSHAKE_TYPE_SERVER_HELLO, Result,
+    TlsConnectionPool, timeout,
 };
 use crate::ciphers::CipherSuite;
 use crate::protocols::{Protocol, handshake::ClientHelloBuilder};
@@ -41,13 +41,16 @@ impl CipherTester {
         Ok((supported, handshake_time_ms))
     }
 
+    /// Classify who picks the suite and, for a server order, recover it.
+    /// Fewer than two suites leave nothing to order and report `Client`, as
+    /// before; mixed probe choices report `Undetermined` with no order.
     pub(super) async fn determine_server_preference(
         &self,
         protocol: Protocol,
         supported_ciphers: &[CipherSuite],
-    ) -> Result<Vec<String>> {
+    ) -> Result<(CipherOrder, Vec<String>)> {
         if supported_ciphers.is_empty() {
-            return Ok(Vec::new());
+            return Ok((CipherOrder::Client, Vec::new()));
         }
 
         // Servers with ChaCha20 priority (OpenSSL's PrioritizeChaCha, used by
@@ -79,7 +82,7 @@ impl CipherTester {
             .collect::<Result<_>>()?;
 
         if cipher_hexcodes.len() < 2 {
-            return Ok(Vec::new());
+            return Ok((CipherOrder::Client, Vec::new()));
         }
 
         let (first_choice, second_choice, third_choice, reversed, rotated) = self
@@ -95,16 +98,19 @@ impl CipherTester {
             rotated,
         );
 
-        if !analyzer.is_server_preference() {
-            return Ok(Vec::new());
+        let order = analyzer.classify();
+        if order != CipherOrder::Server {
+            return Ok((order, Vec::new()));
         }
 
-        match first_choice {
-            Some(first) => Ok(self
-                .eliminate_preference_order(protocol, first, &cipher_hexcodes)
-                .await),
-            None => Ok(analyzer.build_preference_order(&supported_ciphers)),
-        }
+        let preference = match first_choice {
+            Some(first) => {
+                self.eliminate_preference_order(protocol, first, &cipher_hexcodes)
+                    .await
+            }
+            None => analyzer.build_preference_order(&supported_ciphers),
+        };
+        Ok((order, preference))
     }
 
     /// Recover the server's full preference order by iterative elimination:
@@ -441,7 +447,8 @@ mod tests {
             .unwrap();
 
         let probes = server.await.unwrap();
-        assert_eq!(order, ["1301", "1303", "1302"]);
+        assert_eq!(order.0, CipherOrder::Server);
+        assert_eq!(order.1, ["1301", "1303", "1302"]);
         // ChaCha20 was never offered first, so the priority rule never fired.
         assert!(probes.iter().all(|offered| offered[0] != 0x1303));
     }
@@ -470,25 +477,49 @@ mod tests {
             .unwrap();
 
         let probes = server.await.unwrap();
-        assert!(order.is_empty());
+        assert_eq!(order, (CipherOrder::Client, Vec::new()));
         assert_eq!(probes, [vec![0xc02f, 0xcca8], vec![0xcca8, 0xc02f]]);
     }
 
     #[tokio::test]
+    async fn preference_probe_reports_mixed_choices_as_undetermined() {
+        // Neither the server's own order (the picks differ) nor the client's
+        // (the first and reversed probes do not get the first offered suite):
+        // such a server must not read as "Client chooses cipher order".
+        fn second_offered(offered: &[u16]) -> u16 {
+            offered[1]
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target = local_target(&listener).await;
+        let server = spawn_choosing_server(listener, second_offered);
+
+        let order = CipherTester::new(target)
+            .determine_server_preference(
+                Protocol::TLS12,
+                &[cipher("c013"), cipher("c02f"), cipher("c030")],
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(server.await.unwrap().len(), 3);
+        assert_eq!(order, (CipherOrder::Undetermined, Vec::new()));
+    }
+
+    #[tokio::test]
     async fn preference_probe_skips_empty_and_single_cipher_lists() {
-        assert!(
+        assert_eq!(
             tester()
                 .determine_server_preference(Protocol::TLS12, &[])
                 .await
-                .unwrap()
-                .is_empty()
+                .unwrap(),
+            (CipherOrder::Client, Vec::new())
         );
-        assert!(
+        assert_eq!(
             tester()
                 .determine_server_preference(Protocol::TLS12, &[cipher("c02f")])
                 .await
-                .unwrap()
-                .is_empty()
+                .unwrap(),
+            (CipherOrder::Client, Vec::new())
         );
     }
 
@@ -556,7 +587,8 @@ mod tests {
         .unwrap();
 
         server.await.unwrap();
-        assert_eq!(order, ["c02f", "c030", "c031"]);
+        assert_eq!(order.0, CipherOrder::Server);
+        assert_eq!(order.1, ["c02f", "c030", "c031"]);
     }
 
     #[tokio::test]
@@ -612,7 +644,8 @@ mod tests {
         .unwrap();
 
         server.await.unwrap();
-        assert_eq!(order, ["c030", "c02f", "c031"]);
+        assert_eq!(order.0, CipherOrder::Server);
+        assert_eq!(order.1, ["c030", "c02f", "c031"]);
     }
 
     #[tokio::test]

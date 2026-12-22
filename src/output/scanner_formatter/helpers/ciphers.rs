@@ -1,4 +1,4 @@
-use crate::ciphers::tester::CipherCounts;
+use crate::ciphers::tester::{CipherCounts, CipherOrder};
 use colored::Colorize;
 
 pub(crate) fn display_cipher_strength_distribution(counts: &CipherCounts) {
@@ -49,6 +49,18 @@ pub(crate) fn not_enumerated_line(failed_probes: usize) -> String {
     )
 }
 
+/// Terminal line for a cipher order that is not the server's own. Mixed probe
+/// choices (or failed order probes) are undetermined, like SSL Labs' `null`
+/// preference; only a server that followed every client order "chooses".
+pub(crate) fn non_server_cipher_order_line(order: CipherOrder) -> &'static str {
+    match order {
+        CipherOrder::Client => "Client chooses cipher order",
+        CipherOrder::Server | CipherOrder::Undetermined => {
+            "Cipher order: undetermined (inconsistent server choices or failed probes)"
+        }
+    }
+}
+
 fn cipher_feature_percentage(feature_count: usize, total: usize) -> usize {
     if total == 0 {
         return 0;
@@ -73,6 +85,21 @@ mod tests {
         let line = not_enumerated_line(7);
         assert!(line.starts_with("Not enumerated: 7 cipher probe(s) failed"));
         assert!(!line.contains("No ciphers supported"));
+    }
+
+    #[test]
+    fn non_server_cipher_order_line_keeps_undetermined_apart_from_client() {
+        assert_eq!(
+            non_server_cipher_order_line(CipherOrder::Client),
+            "Client chooses cipher order"
+        );
+        let undetermined = non_server_cipher_order_line(CipherOrder::Undetermined);
+        assert!(undetermined.starts_with("Cipher order: undetermined"));
+        assert!(!undetermined.contains("Client chooses"));
+        assert_eq!(
+            non_server_cipher_order_line(CipherOrder::Server),
+            undetermined
+        );
     }
 
     #[test]

@@ -131,6 +131,7 @@ fn make_scan(
         protocol,
         supported_ciphers: vec![make_cipher(cipher_name, 128, "RSA", "AES")],
         server_ordered: false,
+        cipher_order: crate::ciphers::tester::CipherOrder::Client,
         server_preference: Vec::new(),
         preferred_cipher: None,
         counts: CipherCounts::default(),

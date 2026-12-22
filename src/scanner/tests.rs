@@ -1833,6 +1833,7 @@ fn strong_tls_ciphers() -> HashMap<Protocol, crate::ciphers::tester::ProtocolCip
             protocol: Protocol::TLS13,
             supported_ciphers: Vec::new(),
             server_ordered: true,
+            cipher_order: crate::ciphers::tester::CipherOrder::Server,
             server_preference: Vec::new(),
             preferred_cipher: None,
             counts: crate::ciphers::tester::CipherCounts {
@@ -2094,6 +2095,7 @@ fn multi_ip_grade_counts_an_invalid_certificate_served_by_one_backend() {
                 "AESGCM",
             )],
             server_ordered: true,
+            cipher_order: crate::ciphers::tester::CipherOrder::Server,
             server_preference: Vec::new(),
             preferred_cipher: None,
             counts: Default::default(),

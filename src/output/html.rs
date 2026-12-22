@@ -558,6 +558,7 @@ mod tests {
                 protocol: crate::protocols::Protocol::TLS12,
                 supported_ciphers: vec![cipher.clone()],
                 server_ordered: true,
+                cipher_order: crate::ciphers::tester::CipherOrder::Server,
                 server_preference: Vec::new(),
                 preferred_cipher: Some(cipher),
                 counts: crate::ciphers::tester::CipherCounts::default(),
@@ -574,6 +575,21 @@ mod tests {
         assert!(html.contains("<h2>Cipher Suites</h2>"));
         assert!(html.contains("<td>TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256</td>"));
         assert!(html.contains("<h3>Cipher Order</h3>"));
+    }
+
+    #[test]
+    fn test_html_keeps_undetermined_cipher_order_apart_from_client_order() {
+        let mut results = cipher_results();
+        let summary = results
+            .ciphers
+            .get_mut(&crate::protocols::Protocol::TLS12)
+            .expect("TLS 1.2 summary");
+        summary.server_ordered = false;
+        summary.cipher_order = crate::ciphers::tester::CipherOrder::Undetermined;
+        summary.preferred_cipher = None;
+        let html = generate_html_report(&results).expect("html renders");
+        assert!(html.contains("<td>Undetermined</td>"));
+        assert!(!html.contains("<td>No</td>"));
     }
 
     #[test]

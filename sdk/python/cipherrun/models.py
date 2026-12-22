@@ -386,6 +386,10 @@ class ProtocolCipherSummary(BaseModel):
     supported_ciphers: List[CipherInfo] = Field(default_factory=list, description="Supported cipher suites")
     counts: CipherCounts = Field(default_factory=CipherCounts, description="Cipher statistics")
     server_ordered: bool = Field(default=False, description="Server enforces cipher order")
+    cipher_order: Optional[str] = Field(
+        default=None,
+        description="Who picks the suite: server, client or undetermined (order probes disagreed or failed)",
+    )
     preferred_cipher: Optional[CipherInfo] = Field(default=None, description="Server's preferred cipher")
     avg_handshake_time_ms: Optional[int] = Field(default=None, description="Average handshake time")
 

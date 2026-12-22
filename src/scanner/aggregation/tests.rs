@@ -2,7 +2,7 @@ use super::*;
 use crate::certificates::parser::{CertificateChain, CertificateInfo};
 use crate::certificates::validator::ValidationResult;
 use crate::ciphers::CipherSuite;
-use crate::ciphers::tester::{CipherCounts, ProtocolCipherSummary};
+use crate::ciphers::tester::{CipherCounts, CipherOrder, ProtocolCipherSummary};
 use crate::protocols::ProtocolTestResult;
 use crate::rating::grader::Grade;
 use crate::rating::scoring::RatingResult;
@@ -244,6 +244,7 @@ pub(crate) fn make_summary(protocol: Protocol, ciphers: Vec<CipherSuite>) -> Pro
         protocol,
         supported_ciphers: ciphers,
         server_ordered: false,
+        cipher_order: crate::ciphers::tester::CipherOrder::Client,
         server_preference: Vec::new(),
         preferred_cipher: None,
         counts: CipherCounts::default(),
@@ -546,6 +547,7 @@ fn test_aggregate_ciphers_conservative_is_stable_and_conservative() {
     let mut ciphers_ip1 = HashMap::new();
     let mut summary_ip1 = make_summary(Protocol::TLS12, vec![cipher_a.clone()]);
     summary_ip1.server_ordered = true;
+    summary_ip1.cipher_order = CipherOrder::Server;
     summary_ip1.server_preference = vec!["0x002F".to_string()];
     summary_ip1.preferred_cipher = Some(cipher_a.clone());
     summary_ip1.avg_handshake_time_ms = Some(10);
@@ -554,6 +556,7 @@ fn test_aggregate_ciphers_conservative_is_stable_and_conservative() {
     let mut ciphers_ip2 = HashMap::new();
     let mut summary_ip2 = make_summary(Protocol::TLS12, vec![cipher_b.clone()]);
     summary_ip2.server_ordered = false;
+    summary_ip2.cipher_order = CipherOrder::Client;
     summary_ip2.server_preference = vec!["0xC030".to_string()];
     summary_ip2.preferred_cipher = Some(cipher_b.clone());
     summary_ip2.avg_handshake_time_ms = Some(20);
@@ -657,11 +660,13 @@ fn test_aggregate_ciphers_counts_weak_categories_and_rejects_preference_disagree
         vec![null_cipher.clone(), export_cipher.clone()],
     );
     summary_ip1.server_ordered = true;
+    summary_ip1.cipher_order = CipherOrder::Server;
     summary_ip1.server_preference = vec!["0x0000".to_string()];
     summary_ip1.preferred_cipher = Some(null_cipher);
 
     let mut summary_ip2 = make_summary(Protocol::TLS12, vec![low_cipher.clone()]);
     summary_ip2.server_ordered = true;
+    summary_ip2.cipher_order = CipherOrder::Server;
     summary_ip2.server_preference = vec!["0x0000".to_string()];
     summary_ip2.preferred_cipher = Some(low_cipher);
 
@@ -711,11 +716,13 @@ fn test_aggregate_ciphers_preserves_matching_server_preference_and_deduplicates(
 
     let mut first = make_summary(Protocol::TLS12, vec![preferred.clone(), additional.clone()]);
     first.server_ordered = true;
+    first.cipher_order = CipherOrder::Server;
     first.server_preference = preference.clone();
     first.preferred_cipher = Some(preferred.clone());
 
     let mut second = make_summary(Protocol::TLS12, vec![preferred.clone()]);
     second.server_ordered = true;
+    second.cipher_order = CipherOrder::Server;
     second.server_preference = preference.clone();
     second.preferred_cipher = Some(preferred.clone());
 
@@ -1113,6 +1120,7 @@ fn test_aggregate_ciphers_ignores_unenumerated_addresses_for_order_consensus() {
 
     let mut enumerated = make_summary(Protocol::TLS12, vec![cipher.clone()]);
     enumerated.server_ordered = true;
+    enumerated.cipher_order = CipherOrder::Server;
     enumerated.server_preference = vec![cipher.openssl_name.clone()];
     enumerated.preferred_cipher = Some(cipher.clone());
     enumerated.failed_probes = 1;
@@ -1149,6 +1157,60 @@ fn test_aggregate_ciphers_ignores_unenumerated_addresses_for_order_consensus() {
     let summary = &aggregated.ciphers[&Protocol::TLS12];
     assert!(summary.not_enumerated());
     assert!(!summary.server_ordered);
+    assert_eq!(summary.cipher_order, CipherOrder::Undetermined);
     assert!(summary.preferred_cipher.is_none());
     assert_eq!(summary.failed_probes, 600);
+}
+
+#[test]
+fn aggregated_cipher_order_needs_every_address_to_agree() {
+    let summary = |order: CipherOrder| {
+        let mut summary = make_summary(
+            Protocol::TLS12,
+            vec![make_cipher("AES128-SHA", 128, "RSA", "AES-128-CBC")],
+        );
+        summary.server_ordered = order == CipherOrder::Server;
+        summary.cipher_order = order;
+        summary
+    };
+    let aggregate = |orders: &[CipherOrder]| {
+        let results = orders
+            .iter()
+            .enumerate()
+            .map(|(index, order)| {
+                let ip: IpAddr = Ipv4Addr::new(127, 0, 0, index as u8 + 1).into();
+                let scan = make_scan_result(
+                    Vec::new(),
+                    HashMap::from([(Protocol::TLS12, summary(*order))]),
+                    "fp",
+                    Grade::A,
+                    90,
+                    Vec::new(),
+                );
+                (ip, successful_scan(ip, scan, 100))
+            })
+            .collect();
+        let aggregate = ConservativeAggregator::new(results, Vec::new()).aggregate();
+        let summary = aggregate.ciphers[&Protocol::TLS12].clone();
+        (summary.cipher_order, summary.server_ordered)
+    };
+
+    assert_eq!(
+        aggregate(&[CipherOrder::Client, CipherOrder::Client]),
+        (CipherOrder::Client, false)
+    );
+    assert_eq!(
+        aggregate(&[CipherOrder::Server, CipherOrder::Server]),
+        (CipherOrder::Server, true)
+    );
+    // One address with mixed choices, or addresses that disagree, leave the
+    // aggregate undetermined rather than "client chooses".
+    assert_eq!(
+        aggregate(&[CipherOrder::Client, CipherOrder::Undetermined]),
+        (CipherOrder::Undetermined, false)
+    );
+    assert_eq!(
+        aggregate(&[CipherOrder::Server, CipherOrder::Client]),
+        (CipherOrder::Undetermined, false)
+    );
 }

@@ -295,6 +295,7 @@ mod tests {
             supported_ciphers: ciphers,
             counts,
             server_ordered: true,
+            cipher_order: crate::ciphers::tester::CipherOrder::Server,
             server_preference: vec![],
             preferred_cipher: None,
             avg_handshake_time_ms: None,

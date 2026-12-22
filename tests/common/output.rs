@@ -26,6 +26,7 @@ pub fn build_cipher_summary(protocol: Protocol) -> ProtocolCipherSummary {
         protocol,
         supported_ciphers: vec![cipher],
         server_ordered: true,
+        cipher_order: cipherrun::ciphers::tester::CipherOrder::Server,
         server_preference: vec!["1301".to_string()],
         preferred_cipher: None,
         counts: CipherCounts {

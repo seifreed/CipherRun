@@ -1,6 +1,9 @@
 // Cipher Parser - Formats and displays cipher information
 
-use super::{CipherStrength, CipherSuite, tester::ProtocolCipherSummary};
+use super::{
+    CipherStrength, CipherSuite,
+    tester::{CipherOrder, ProtocolCipherSummary},
+};
 use crate::protocols::Protocol;
 use colored::Colorize;
 use std::fmt;
@@ -146,8 +149,13 @@ impl fmt::Display for ProtocolCipherSummary {
             if let Some(cipher) = &self.preferred_cipher {
                 writeln!(f, "  Preferred Cipher: {}", cipher.openssl_name)?;
             }
-        } else {
+        } else if self.cipher_order == CipherOrder::Client {
             writeln!(f, "  Server Cipher Order: NO (client preference)")?;
+        } else {
+            writeln!(
+                f,
+                "  Server Cipher Order: UNDETERMINED (inconsistent server choices or failed probes)"
+            )?;
         }
 
         Ok(())
@@ -437,6 +445,7 @@ mod tests {
             protocol: Protocol::TLS12,
             supported_ciphers: vec![cipher.clone()],
             server_ordered: true,
+            cipher_order: crate::ciphers::tester::CipherOrder::Server,
             server_preference: vec!["c02f".to_string()],
             preferred_cipher: Some(cipher),
             counts: Default::default(),
@@ -455,6 +464,7 @@ mod tests {
             protocol: Protocol::TLS12,
             supported_ciphers: Vec::new(),
             server_ordered: false,
+            cipher_order: crate::ciphers::tester::CipherOrder::Client,
             server_preference: Vec::new(),
             preferred_cipher: None,
             counts: Default::default(),
@@ -553,6 +563,7 @@ mod tests {
             protocol: Protocol::TLS12,
             supported_ciphers: Vec::new(),
             server_ordered: false,
+            cipher_order: crate::ciphers::tester::CipherOrder::Client,
             server_preference: Vec::new(),
             preferred_cipher: None,
             counts: Default::default(),
@@ -582,7 +593,15 @@ mod tests {
             assert!(output.contains(section), "missing {section} in {output}");
         }
 
+        assert!(output.contains("Server Cipher Order: NO (client preference)"));
+
+        summary.cipher_order = CipherOrder::Undetermined;
+        let output = summary.to_string();
+        assert!(output.contains("Server Cipher Order: UNDETERMINED"));
+        assert!(!output.contains("client preference"));
+
         summary.server_ordered = true;
+        summary.cipher_order = CipherOrder::Server;
         let output = summary.to_string();
         assert!(output.contains("Server Cipher Order: YES"));
         assert!(!output.contains("Preferred Cipher:"));
@@ -606,6 +625,7 @@ mod tests {
                     protocol,
                     supported_ciphers: Vec::new(),
                     server_ordered: false,
+                    cipher_order: crate::ciphers::tester::CipherOrder::Client,
                     server_preference: Vec::new(),
                     preferred_cipher: None,
                     counts: Default::default(),

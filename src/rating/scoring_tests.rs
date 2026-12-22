@@ -28,6 +28,7 @@ fn ciphers_with_counts(counts: CipherCounts) -> HashMap<Protocol, ProtocolCipher
             protocol: Protocol::TLS12,
             supported_ciphers: Vec::new(),
             server_ordered: false,
+            cipher_order: crate::ciphers::tester::CipherOrder::Client,
             server_preference: Vec::new(),
             preferred_cipher: None,
             counts,
@@ -899,6 +900,7 @@ fn graded_results(
                 protocol: *protocol,
                 supported_ciphers: Vec::new(),
                 server_ordered: false,
+                cipher_order: crate::ciphers::tester::CipherOrder::Client,
                 server_preference: Vec::new(),
                 // The first suite listed for a protocol is the server's choice.
                 preferred_cipher: Some(cipher.clone()),
@@ -1026,6 +1028,7 @@ fn unenumerated_protocols_are_named_in_rating_warnings_and_block_a_plus() {
                 protocol,
                 supported_ciphers: Vec::new(),
                 server_ordered: false,
+                cipher_order: crate::ciphers::tester::CipherOrder::Client,
                 server_preference: Vec::new(),
                 preferred_cipher: None,
                 counts: CipherCounts::default(),

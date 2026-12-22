@@ -113,6 +113,15 @@ impl CipherRunSchema {
                                         "null_ciphers": { "type": "integer" }
                                     }
                                 },
+                                "server_ordered": {
+                                    "type": "boolean",
+                                    "description": "True only when the server picks suites by its own order (cipher_order is server)."
+                                },
+                                "cipher_order": {
+                                    "type": "string",
+                                    "enum": ["server", "client", "undetermined"],
+                                    "description": "Who picks the cipher suite: server (own order), client (always the client's first offered suite) or undetermined (the order probes disagreed or failed; SSL Labs reports such a preference as null). Absent in output written before this field existed."
+                                },
                                 "failed_probes": {
                                     "type": "integer",
                                     "minimum": 0,
@@ -907,6 +916,11 @@ mod tests {
             schema["properties"]["ciphers"]["patternProperties"]["^.*$"]["properties"]["failed_probes"]
                 ["type"],
             "integer"
+        );
+        assert_eq!(
+            schema["properties"]["ciphers"]["patternProperties"]["^.*$"]["properties"]["cipher_order"]
+                ["enum"],
+            serde_json::json!(["server", "client", "undetermined"])
         );
     }
 
