@@ -87,7 +87,7 @@ Name | Type | Description  | Notes
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
 **200** | Scan history |  -  |
-**400** | Invalid query parameters |  -  |
+**400** | Invalid query parameters; or Query string or path parameter is invalid (error code &#x60;INVALID_QUERY&#x60;, &#x60;INVALID_PATH&#x60; or &#x60;BAD_REQUEST&#x60;) |  -  |
 **401** | Missing, invalid, expired or revoked API key (error code &#x60;UNAUTHORIZED&#x60;) |  -  |
 **403** | The API key lacks User permission |  -  |
 **404** | No history found |  -  |

@@ -84,7 +84,7 @@ Name | Type | Description  | Notes
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
 **200** | Certificate details |  -  |
-**400** | Invalid fingerprint |  -  |
+**400** | Invalid fingerprint; or Query string or path parameter is invalid (error code &#x60;INVALID_QUERY&#x60;, &#x60;INVALID_PATH&#x60; or &#x60;BAD_REQUEST&#x60;) |  -  |
 **401** | Missing, invalid, expired or revoked API key (error code &#x60;UNAUTHORIZED&#x60;) |  -  |
 **403** | The API key lacks User permission |  -  |
 **404** | Certificate not found |  -  |
@@ -177,7 +177,7 @@ Name | Type | Description  | Notes
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
 **200** | Certificate list |  -  |
-**400** | Invalid query parameters |  -  |
+**400** | Invalid query parameters; or Query string or path parameter is invalid (error code &#x60;INVALID_QUERY&#x60;, &#x60;INVALID_PATH&#x60; or &#x60;BAD_REQUEST&#x60;) |  -  |
 **401** | Missing, invalid, expired or revoked API key (error code &#x60;UNAUTHORIZED&#x60;) |  -  |
 **403** | The API key lacks User permission |  -  |
 **429** | Per-key (or per-tenant) rate limit exceeded; administrator keys are not limited |  * Retry-After - Seconds to wait before retrying (30 on a request timeout) <br>  * X-RateLimit-Limit - Requests allowed per window <br>  * X-RateLimit-Remaining - Always 0 on this response <br>  * X-RateLimit-Reset - Unix time the quota resets <br>  |

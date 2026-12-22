@@ -85,7 +85,7 @@ void (empty response body)
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
 **200** | Scan cancelled |  -  |
-**400** | Scan cannot be cancelled |  -  |
+**400** | Scan cannot be cancelled; or Query string or path parameter is invalid (error code &#x60;INVALID_QUERY&#x60;, &#x60;INVALID_PATH&#x60; or &#x60;BAD_REQUEST&#x60;) |  -  |
 **401** | Missing, invalid, expired or revoked API key (error code &#x60;UNAUTHORIZED&#x60;) |  -  |
 **403** | The API key lacks User permission |  -  |
 **404** | Scan not found |  -  |
@@ -168,20 +168,20 @@ Name | Type | Description  | Notes
 ### HTTP request headers
 
  - **Content-Type**: application/json
- - **Accept**: application/json, text/plain
+ - **Accept**: application/json
 
 ### HTTP response details
 
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
 **201** | Scan queued successfully |  -  |
-**400** | Bad request; or Request body is not valid JSON (text/plain) |  -  |
+**400** | Bad request; or Query string or path parameter is invalid (error code &#x60;INVALID_QUERY&#x60;, &#x60;INVALID_PATH&#x60; or &#x60;BAD_REQUEST&#x60;); or Request body is not valid JSON (error code &#x60;MALFORMED_JSON&#x60;) |  -  |
 **401** | Missing, invalid, expired or revoked API key (error code &#x60;UNAUTHORIZED&#x60;) |  -  |
 **403** | The API key lacks User permission |  -  |
 **409** | Idempotency-Key was already used with a different scan request |  -  |
-**413** | Request body larger than the server&#39;s &#x60;max_body_size&#x60; |  -  |
-**415** | Missing &#x60;Content-Type: application/json&#x60; header |  -  |
-**422** | Request body does not match the request schema (missing field or wrong type) |  -  |
+**413** | Request body larger than the server&#39;s &#x60;max_body_size&#x60; (error code &#x60;PAYLOAD_TOO_LARGE&#x60;) |  -  |
+**415** | Missing &#x60;Content-Type: application/json&#x60; header (error code &#x60;UNSUPPORTED_MEDIA_TYPE&#x60;) |  -  |
+**422** | Request body does not match the request schema, e.g. a missing field or wrong type (error code &#x60;INVALID_BODY&#x60;) |  -  |
 **429** | Per-key (or per-tenant) rate limit exceeded; administrator keys are not limited |  * Retry-After - Seconds to wait before retrying (30 on a request timeout) <br>  * X-RateLimit-Limit - Requests allowed per window <br>  * X-RateLimit-Remaining - Always 0 on this response <br>  * X-RateLimit-Reset - Unix time the quota resets <br>  |
 **503** | Queue is full; or Request exceeded the server&#39;s request timeout (error code &#x60;TIMEOUT&#x60;) |  * Retry-After - Seconds to wait before retrying (30 on a request timeout) <br>  |
 
@@ -260,6 +260,7 @@ Name | Type | Description  | Notes
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
 **200** | One-use WebSocket ticket |  -  |
+**400** | Query string or path parameter is invalid (error code &#x60;INVALID_QUERY&#x60;, &#x60;INVALID_PATH&#x60; or &#x60;BAD_REQUEST&#x60;) |  -  |
 **401** | Missing, invalid, expired or revoked API key (error code &#x60;UNAUTHORIZED&#x60;) |  -  |
 **404** | Scan not found |  -  |
 **429** | Per-key (or per-tenant) rate limit exceeded; administrator keys are not limited |  * Retry-After - Seconds to wait before retrying (30 on a request timeout) <br>  * X-RateLimit-Limit - Requests allowed per window <br>  * X-RateLimit-Remaining - Always 0 on this response <br>  * X-RateLimit-Reset - Unix time the quota resets <br>  |
@@ -342,7 +343,7 @@ Name | Type | Description  | Notes
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
 **200** | Scan results |  -  |
-**400** | Scan not completed |  -  |
+**400** | Scan not completed; or Query string or path parameter is invalid (error code &#x60;INVALID_QUERY&#x60;, &#x60;INVALID_PATH&#x60; or &#x60;BAD_REQUEST&#x60;) |  -  |
 **401** | Missing, invalid, expired or revoked API key (error code &#x60;UNAUTHORIZED&#x60;) |  -  |
 **404** | Scan not found |  -  |
 **429** | Per-key (or per-tenant) rate limit exceeded; administrator keys are not limited |  * Retry-After - Seconds to wait before retrying (30 on a request timeout) <br>  * X-RateLimit-Limit - Requests allowed per window <br>  * X-RateLimit-Remaining - Always 0 on this response <br>  * X-RateLimit-Reset - Unix time the quota resets <br>  |
@@ -426,6 +427,7 @@ Name | Type | Description  | Notes
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
 **200** | Scan status |  -  |
+**400** | Query string or path parameter is invalid (error code &#x60;INVALID_QUERY&#x60;, &#x60;INVALID_PATH&#x60; or &#x60;BAD_REQUEST&#x60;) |  -  |
 **401** | Missing, invalid, expired or revoked API key (error code &#x60;UNAUTHORIZED&#x60;) |  -  |
 **404** | Scan not found |  -  |
 **429** | Per-key (or per-tenant) rate limit exceeded; administrator keys are not limited |  * Retry-After - Seconds to wait before retrying (30 on a request timeout) <br>  * X-RateLimit-Limit - Requests allowed per window <br>  * X-RateLimit-Remaining - Always 0 on this response <br>  * X-RateLimit-Reset - Unix time the quota resets <br>  |
@@ -506,7 +508,7 @@ void (empty response body)
 | Status code | Description | Response headers |
 |-------------|-------------|------------------|
 **101** | WebSocket connection established |  -  |
-**400** | Not a WebSocket upgrade request (text/plain) |  -  |
+**400** | Not a WebSocket upgrade request (error code &#x60;INVALID_WEBSOCKET_UPGRADE&#x60;); or Query string or path parameter is invalid (error code &#x60;INVALID_QUERY&#x60;, &#x60;INVALID_PATH&#x60; or &#x60;BAD_REQUEST&#x60;) |  -  |
 **401** | Missing, invalid, expired or revoked API key (error code &#x60;UNAUTHORIZED&#x60;) |  -  |
 **404** | Scan not found |  -  |
 **429** | Per-key (or per-tenant) rate limit exceeded; administrator keys are not limited |  * Retry-After - Seconds to wait before retrying (30 on a request timeout) <br>  * X-RateLimit-Limit - Requests allowed per window <br>  * X-RateLimit-Remaining - Always 0 on this response <br>  * X-RateLimit-Reset - Unix time the quota resets <br>  |

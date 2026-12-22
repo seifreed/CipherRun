@@ -1,5 +1,6 @@
 // Compliance Routes
 
+use crate::api::extract::{Path, Query};
 use crate::api::{
     adapters::compliance as compliance_adapter,
     models::error::{ApiError, ApiErrorResponse},
@@ -10,7 +11,7 @@ use crate::application::ScanAssessment;
 use crate::compliance::{BuiltinFrameworkSource, ComplianceFramework, ComplianceReport, Reporter};
 use axum::{
     Json,
-    extract::{Path, Query, State},
+    extract::State,
     http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
@@ -283,13 +284,14 @@ async fn check_compliance_with_runner(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::extract::{Path, Query};
     use crate::api::test_support::build_test_state;
     use crate::compliance::{
         ComplianceFramework, ComplianceReport, RequirementResult as ComplianceRequirementResult,
         RequirementStatus, Severity, Violation,
     };
     use axum::body::to_bytes;
-    use axum::extract::{Path, Query, State};
+    use axum::extract::State;
 
     fn test_framework() -> ComplianceFramework {
         ComplianceFramework {

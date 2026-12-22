@@ -4,6 +4,7 @@ use crate::api::adapters::certificate_inventory::{
     inventory_service_from_state, load_inventory_page, load_inventory_record_for_owner,
 };
 use crate::api::config::Permission;
+use crate::api::extract::{Path, Query};
 use crate::api::middleware::AuthExtension;
 
 use crate::api::{
@@ -20,10 +21,7 @@ use crate::application::{
 };
 use crate::security::validate_hostname;
 use crate::utils::network::normalize_dns_hostname;
-use axum::{
-    Json,
-    extract::{Path, Query, State},
-};
+use axum::{Json, extract::State};
 use std::sync::Arc;
 
 const MAX_CERTIFICATE_LIMIT: usize = 1000;

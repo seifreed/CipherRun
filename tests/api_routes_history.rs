@@ -54,8 +54,8 @@ async fn insert_history_scan(
 async fn history_json(state: Arc<AppState>, domain: &str, port: u16, limit: usize) -> Value {
     let response = history::get_history(
         axum::extract::State(state),
-        axum::extract::Path(domain.to_string()),
-        axum::extract::Query(history::HistoryQuery { port, limit }),
+        cipherrun::api::extract::Path(domain.to_string()),
+        cipherrun::api::extract::Query(history::HistoryQuery { port, limit }),
     )
     .await
     .unwrap();
@@ -71,8 +71,8 @@ async fn history_err(
 ) -> cipherrun::api::models::error::ApiError {
     history::get_history(
         axum::extract::State(state),
-        axum::extract::Path(domain.to_string()),
-        axum::extract::Query(history::HistoryQuery { port, limit }),
+        cipherrun::api::extract::Path(domain.to_string()),
+        cipherrun::api::extract::Query(history::HistoryQuery { port, limit }),
     )
     .await
     .expect_err(message)

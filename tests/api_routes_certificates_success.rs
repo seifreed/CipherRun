@@ -2,9 +2,10 @@
 
 mod common;
 
-use axum::extract::{Path, Query, State};
+use axum::extract::State;
 use chrono::{Duration, Utc};
 use cipherrun::api::config::ApiConfig;
+use cipherrun::api::extract::{Path, Query};
 use cipherrun::api::models::request::CertificateQuery;
 use cipherrun::api::routes::certificates::{get_certificate, list_certificates};
 use cipherrun::api::state::AppState;

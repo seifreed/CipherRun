@@ -1,14 +1,11 @@
+use crate::api::extract::Path;
 use crate::api::field_validation::{FieldValidationQuery, ValidatedJson};
 use crate::api::{
     config::{ApiCredential, Permission},
     models::error::{ApiError, ApiErrorResponse},
     state::AppState,
 };
-use axum::{
-    Extension, Json,
-    extract::{Path, State},
-    http::StatusCode,
-};
+use axum::{Extension, Json, extract::State, http::StatusCode};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -392,7 +389,7 @@ mod tests {
             let error = rotate_credential(
                 State(state.clone()),
                 auth(),
-                axum::extract::Path("missing-key".to_string()),
+                crate::api::extract::Path("missing-key".to_string()),
                 ValidatedJson(RotateCredentialRequest { expires_at }),
             )
             .await

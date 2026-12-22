@@ -1,6 +1,7 @@
 // Scan Routes
 
 use crate::api::config::Permission;
+use crate::api::extract::Path;
 use crate::api::field_validation::{FieldValidationQuery, ValidatedJson};
 use crate::api::middleware::AuthExtension;
 use crate::api::{
@@ -19,7 +20,7 @@ use crate::api::{
 use crate::security::webhook::validate_webhook_url;
 use axum::{
     Extension, Json,
-    extract::{Path, RawQuery, State, WebSocketUpgrade},
+    extract::{RawQuery, State, WebSocketUpgrade, ws::rejection::WebSocketUpgradeRejection},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
@@ -367,7 +368,7 @@ pub async fn create_stream_ticket(
     ),
     responses(
         (status = 101, description = "WebSocket connection established"),
-        (status = 400, description = "Not a WebSocket upgrade request (text/plain)"),
+        (status = 400, description = "Not a WebSocket upgrade request (error code `INVALID_WEBSOCKET_UPGRADE`)", body = ApiErrorResponse),
         (status = 404, description = "Scan not found"),
         (status = 500, description = "Failed to access scan state", body = ApiErrorResponse)
     ),
@@ -376,12 +377,16 @@ pub async fn create_stream_ticket(
     )
 )]
 pub async fn websocket_handler(
-    ws: WebSocketUpgrade,
+    ws: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
     Path(scan_id): Path<String>,
     State(state): State<Arc<AppState>>,
     auth: Option<Extension<AuthExtension>>,
     RawQuery(query): RawQuery,
 ) -> Response {
+    let ws = match ws {
+        Ok(ws) => ws,
+        Err(rejection) => return ApiError::from(rejection).into_response(),
+    };
     let auth = match auth {
         Some(Extension(auth)) => auth,
         None => {

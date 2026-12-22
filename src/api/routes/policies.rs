@@ -4,6 +4,7 @@ use super::policy_storage::{
     PolicyOwner, build_policy_content_with_owner, policy_dir_from_state, policy_namespace_dir,
     read_policy_owner, read_policy_with_metadata, sanitized_policy_path,
 };
+use crate::api::extract::{Path, Query};
 use crate::api::field_validation::{FieldValidationQuery, ValidatedJson};
 use crate::api::{
     adapters::policy as policy_adapter,
@@ -23,11 +24,7 @@ use crate::api::{
 use crate::application::{PolicyEvaluatorPort, PolicySource as _, ScannerPort};
 use crate::policy::FilesystemPolicySource;
 use crate::policy::parser::PolicyLoader;
-use axum::{
-    Extension, Json,
-    extract::{Path, Query, State},
-    http::StatusCode,
-};
+use axum::{Extension, Json, extract::State, http::StatusCode};
 use chrono::Utc;
 use std::fs;
 use std::path::PathBuf;
@@ -367,13 +364,14 @@ mod tests {
     use super::*;
     use crate::api::config::ApiConfig;
     use crate::api::config::Permission;
+    use crate::api::extract::Path;
     use crate::api::jobs::{InMemoryJobQueue, ScanExecutor};
     use crate::api::middleware::AuthExtension;
     use crate::api::middleware::rate_limit::PerKeyRateLimiter;
     use crate::api::models::request::{PolicyEvaluationRequest, PolicyRequest};
     use crate::api::routes::policy_storage::parse_policy_file_content;
     use crate::api::state::{ApiStats, AppState};
-    use axum::extract::{Path, State};
+    use axum::extract::State;
     use axum::{Extension, Json};
     use std::io::Write;
     use std::path::PathBuf;

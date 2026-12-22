@@ -79,6 +79,15 @@ pub enum ApiError {
 
     #[error("Timeout: {0}")]
     Timeout(String),
+
+    /// An axum extractor rejected the request (query string, path, JSON body
+    /// or WebSocket upgrade); keeps the extractor's status and a stable code.
+    #[error("{message}")]
+    Rejected {
+        status: StatusCode,
+        code: &'static str,
+        message: String,
+    },
 }
 
 impl ApiError {
@@ -101,6 +110,7 @@ impl ApiError {
             // client's request; a handler that runs too long is a temporary
             // server-side condition, so it is a 503 with Retry-After.
             ApiError::Timeout(_) => (StatusCode::SERVICE_UNAVAILABLE, "TIMEOUT"),
+            ApiError::Rejected { status, code, .. } => (*status, *code),
         }
     }
 

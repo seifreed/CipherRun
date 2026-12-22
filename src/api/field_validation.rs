@@ -106,10 +106,11 @@ where
         let mode =
             FieldValidation::from_query(req.uri().query()).map_err(IntoResponse::into_response)?;
         let sink = req.extensions().get::<WarningSink>().cloned();
-        // Content-type, syntax and body-size errors keep axum's Json rejections.
+        // Content-type, syntax and body-size errors keep axum's status codes
+        // but answer with the API's JSON error body.
         let Json(value) = Json::<serde_json::Value>::from_request(req, state)
             .await
-            .map_err(IntoResponse::into_response)?;
+            .map_err(|rejection| ApiError::from(rejection).into_response())?;
         let mut unknown = Vec::new();
         let parsed: T = serde_ignored::deserialize(value, |path| unknown.push(field_path(&path)))
             .map_err(data_error)?;
@@ -159,13 +160,14 @@ fn field_path(path: &serde_ignored::Path<'_>) -> String {
     }
 }
 
-/// Same status and wording as axum's `Json` data errors.
+/// Same status and wording as axum's `Json` data errors, as an API error.
 fn data_error(error: serde_json::Error) -> Response {
-    (
+    ApiError::rejected(
         StatusCode::UNPROCESSABLE_ENTITY,
+        crate::api::extract::INVALID_BODY,
         format!("Failed to deserialize the JSON body into the target type: {error}"),
     )
-        .into_response()
+    .into_response()
 }
 
 /// Build `unknown field "path"` texts, deduplicated and bounded.
@@ -358,25 +360,30 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn type_errors_keep_axums_422() {
+    async fn type_errors_are_a_json_422() {
         let rejection =
             ValidatedJson::<Outer>::from_request(json_request("/", r#"{"items":1}"#), &())
                 .await
                 .unwrap_err();
         assert_eq!(rejection.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let body: serde_json::Value = serde_json::from_str(&body_text(rejection).await).unwrap();
+        assert_eq!(body["error"], crate::api::extract::INVALID_BODY);
         assert!(
-            body_text(rejection)
-                .await
+            body["message"]
+                .as_str()
+                .unwrap()
                 .starts_with("Failed to deserialize the JSON body")
         );
     }
 
     #[tokio::test]
-    async fn syntax_errors_keep_axums_rejection() {
+    async fn syntax_errors_are_a_json_400() {
         let rejection = ValidatedJson::<Outer>::from_request(json_request("/", "{"), &())
             .await
             .unwrap_err();
         assert_eq!(rejection.status(), StatusCode::BAD_REQUEST);
+        let body: serde_json::Value = serde_json::from_str(&body_text(rejection).await).unwrap();
+        assert_eq!(body["error"], crate::api::extract::MALFORMED_JSON);
     }
 
     #[tokio::test]

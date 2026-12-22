@@ -105,9 +105,9 @@ class CredentialsApi:
             '401': "ApiErrorResponse",
             '403': "ApiErrorResponse",
             '409': "ApiErrorResponse",
-            '413': "str",
-            '415': "str",
-            '422': "str",
+            '413': "ApiErrorResponse",
+            '415': "ApiErrorResponse",
+            '422': "ApiErrorResponse",
             '429': "RateLimitErrorResponse",
             '503': "ApiErrorResponse",
         }
@@ -184,9 +184,9 @@ class CredentialsApi:
             '401': "ApiErrorResponse",
             '403': "ApiErrorResponse",
             '409': "ApiErrorResponse",
-            '413': "str",
-            '415': "str",
-            '422': "str",
+            '413': "ApiErrorResponse",
+            '415': "ApiErrorResponse",
+            '422': "ApiErrorResponse",
             '429': "RateLimitErrorResponse",
             '503': "ApiErrorResponse",
         }
@@ -263,9 +263,9 @@ class CredentialsApi:
             '401': "ApiErrorResponse",
             '403': "ApiErrorResponse",
             '409': "ApiErrorResponse",
-            '413': "str",
-            '415': "str",
-            '422': "str",
+            '413': "ApiErrorResponse",
+            '415': "ApiErrorResponse",
+            '422': "ApiErrorResponse",
             '429': "RateLimitErrorResponse",
             '503': "ApiErrorResponse",
         }
@@ -315,8 +315,7 @@ class CredentialsApi:
         if 'Accept' not in _header_params:
             _header_params['Accept'] = self.api_client.select_header_accept(
                 [
-                    'application/json', 
-                    'text/plain'
+                    'application/json'
                 ]
             )
 
@@ -664,6 +663,7 @@ class CredentialsApi:
 
         _response_types_map: Dict[str, Optional[str]] = {
             '200': "CredentialView",
+            '400': "ApiErrorResponse",
             '401': "ApiErrorResponse",
             '403': "ApiErrorResponse",
             '404': "ApiErrorResponse",
@@ -736,6 +736,7 @@ class CredentialsApi:
 
         _response_types_map: Dict[str, Optional[str]] = {
             '200': "CredentialView",
+            '400': "ApiErrorResponse",
             '401': "ApiErrorResponse",
             '403': "ApiErrorResponse",
             '404': "ApiErrorResponse",
@@ -808,6 +809,7 @@ class CredentialsApi:
 
         _response_types_map: Dict[str, Optional[str]] = {
             '200': "CredentialView",
+            '400': "ApiErrorResponse",
             '401': "ApiErrorResponse",
             '403': "ApiErrorResponse",
             '404': "ApiErrorResponse",
@@ -950,9 +952,9 @@ class CredentialsApi:
             '401': "ApiErrorResponse",
             '403': "ApiErrorResponse",
             '404': "ApiErrorResponse",
-            '413': "str",
-            '415': "str",
-            '422': "str",
+            '413': "ApiErrorResponse",
+            '415': "ApiErrorResponse",
+            '422': "ApiErrorResponse",
             '429': "RateLimitErrorResponse",
             '503': "ApiErrorResponse",
         }
@@ -1033,9 +1035,9 @@ class CredentialsApi:
             '401': "ApiErrorResponse",
             '403': "ApiErrorResponse",
             '404': "ApiErrorResponse",
-            '413': "str",
-            '415': "str",
-            '422': "str",
+            '413': "ApiErrorResponse",
+            '415': "ApiErrorResponse",
+            '422': "ApiErrorResponse",
             '429': "RateLimitErrorResponse",
             '503': "ApiErrorResponse",
         }
@@ -1116,9 +1118,9 @@ class CredentialsApi:
             '401': "ApiErrorResponse",
             '403': "ApiErrorResponse",
             '404': "ApiErrorResponse",
-            '413': "str",
-            '415': "str",
-            '422': "str",
+            '413': "ApiErrorResponse",
+            '415': "ApiErrorResponse",
+            '422': "ApiErrorResponse",
             '429': "RateLimitErrorResponse",
             '503': "ApiErrorResponse",
         }
@@ -1171,8 +1173,7 @@ class CredentialsApi:
         if 'Accept' not in _header_params:
             _header_params['Accept'] = self.api_client.select_header_accept(
                 [
-                    'application/json', 
-                    'text/plain'
+                    'application/json'
                 ]
             )
 

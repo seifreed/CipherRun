@@ -282,7 +282,11 @@ true` in the API config admits loopback IP literals for local testing only.
 API JSON bodies with unknown fields still succeed but carry `Warning: 299`
 headers and a `warnings` array; add `?fieldValidation=Strict` to get a 400
 instead (`Ignore` silences them). Check `warnings` before trusting that an
-option took effect.
+option took effect. Every API error, including a bad query/path parameter,
+malformed/oversized/untyped/ill-typed body or non-upgrade WebSocket request,
+is `ApiErrorResponse` JSON; branch on its `error` code (`INVALID_QUERY`,
+`INVALID_PATH`, `MALFORMED_JSON`, `PAYLOAD_TOO_LARGE`,
+`UNSUPPORTED_MEDIA_TYPE`, `INVALID_BODY`, `INVALID_WEBSOCKET_UPGRADE`).
 API `/metrics` needs an Admin key (others get 403); 401s carry
 `WWW-Authenticate: Bearer`. `worker_allowed_cidrs` also scopes
 `/compliance` and `/policies/{id}/evaluate`; a refused target is a 400.

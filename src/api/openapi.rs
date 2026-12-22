@@ -18,6 +18,7 @@ use utoipa::{
     openapi::{
         Content, ContentBuilder, Header, HeaderBuilder, Object, Ref, RefOr, ResponseBuilder,
         Responses, Type,
+        path::ParameterIn,
         security::{ApiKey, ApiKeyValue, Http, HttpAuthScheme, SecurityScheme},
     },
 };
@@ -230,8 +231,10 @@ fn document_request_timeout(responses: &mut Responses) {
 
 /// Documents the responses every authenticated operation can return before
 /// its handler runs: the authentication layer answers 401 and the per-key
-/// rate limiter 429, and the JSON body extractor rejects an oversized (413)
-/// or ill-typed (422) request body with a plain-text message.
+/// rate limiter 429, the query and path extractors reject an unparsable
+/// parameter with 400, and the JSON body extractor rejects a malformed (400),
+/// oversized (413), untyped (415) or ill-typed (422) body. Every rejection is
+/// an `ApiErrorResponse` JSON body.
 struct AccessErrorsAddon;
 
 impl Modify for AccessErrorsAddon {
@@ -251,6 +254,17 @@ impl Modify for AccessErrorsAddon {
                     .is_some_and(|requirements| !requirements.is_empty())
                 {
                     document_access_errors(&mut operation.responses);
+                }
+                if operation.parameters.as_ref().is_some_and(|parameters| {
+                    parameters.iter().any(|parameter| {
+                        matches!(
+                            parameter,
+                            RefOr::T(parameter)
+                                if matches!(parameter.parameter_in, ParameterIn::Query | ParameterIn::Path)
+                        )
+                    })
+                }) {
+                    document_parameter_rejections(&mut operation.responses);
                 }
                 if operation.request_body.is_some() {
                     document_body_rejections(&mut operation.responses);
@@ -307,51 +321,68 @@ fn document_access_errors(responses: &mut Responses) {
         });
 }
 
-const MALFORMED_BODY_DESCRIPTION: &str = "Request body is not valid JSON (text/plain)";
+const MALFORMED_BODY_DESCRIPTION: &str =
+    "Request body is not valid JSON (error code `MALFORMED_JSON`)";
 
-fn plain_text() -> Content {
-    ContentBuilder::new()
-        .schema(Some(Object::with_type(Type::String)))
-        .build()
-}
+const INVALID_PARAMETER_DESCRIPTION: &str = "Query string or path parameter is invalid (error code `INVALID_QUERY`, `INVALID_PATH` or `BAD_REQUEST`)";
 
-fn document_body_rejections(responses: &mut Responses) {
-    let text = |description: &str| {
-        RefOr::T(
-            ResponseBuilder::new()
-                .description(description)
-                .content("text/plain", plain_text())
-                .build(),
-        )
-    };
+/// Document a 400 `ApiErrorResponse`, or extend the description of the 400
+/// the operation already documents.
+fn document_bad_request(responses: &mut Responses, description: &str) {
     match responses.responses.entry("400".to_string()) {
         Entry::Occupied(mut entry) => {
             if let RefOr::T(response) = entry.get_mut() {
-                response.description =
-                    format!("{}; or {MALFORMED_BODY_DESCRIPTION}", response.description);
+                response.description = format!("{}; or {description}", response.description);
                 response
                     .content
-                    .insert("text/plain".to_string(), RefOr::T(plain_text()));
+                    .entry("application/json".to_string())
+                    .or_insert_with(api_error_content);
             }
         }
         Entry::Vacant(entry) => {
-            entry.insert(text(MALFORMED_BODY_DESCRIPTION));
+            entry.insert(RefOr::T(
+                json_response(description, "ApiErrorResponse").build(),
+            ));
         }
     }
-    responses
-        .responses
-        .entry("413".to_string())
-        .or_insert_with(|| text("Request body larger than the server's `max_body_size`"));
-    responses
-        .responses
-        .entry("415".to_string())
-        .or_insert_with(|| text("Missing `Content-Type: application/json` header"));
-    responses
-        .responses
-        .entry("422".to_string())
-        .or_insert_with(|| {
-            text("Request body does not match the request schema (missing field or wrong type)")
-        });
+}
+
+fn api_error_content() -> RefOr<Content> {
+    RefOr::T(
+        ContentBuilder::new()
+            .schema(Some(Ref::from_schema_name("ApiErrorResponse")))
+            .build(),
+    )
+}
+
+/// Operations with query or path parameters answer 400 when one does not parse.
+fn document_parameter_rejections(responses: &mut Responses) {
+    document_bad_request(responses, INVALID_PARAMETER_DESCRIPTION);
+}
+
+/// Body rejections answer with `ApiErrorResponse` and the status axum chose.
+fn document_body_rejections(responses: &mut Responses) {
+    document_bad_request(responses, MALFORMED_BODY_DESCRIPTION);
+    let rejections = [
+        (
+            "413",
+            "Request body larger than the server's `max_body_size` (error code `PAYLOAD_TOO_LARGE`)",
+        ),
+        (
+            "415",
+            "Missing `Content-Type: application/json` header (error code `UNSUPPORTED_MEDIA_TYPE`)",
+        ),
+        (
+            "422",
+            "Request body does not match the request schema, e.g. a missing field or wrong type (error code `INVALID_BODY`)",
+        ),
+    ];
+    for (status, description) in rejections {
+        responses
+            .responses
+            .entry(status.to_string())
+            .or_insert_with(|| RefOr::T(json_response(description, "ApiErrorResponse").build()));
+    }
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -454,25 +485,50 @@ mod tests {
         assert!(stats.get("422").is_none());
 
         let create = &doc["paths"]["/api/v1/scan"]["post"]["responses"];
-        for status in ["413", "415", "422"] {
+        for status in ["400", "413", "415", "422"] {
             assert_eq!(
-                create[status]["content"]["text/plain"]["schema"]["type"],
-                "string"
+                create[status]["content"]["application/json"]["schema"]["$ref"],
+                "#/components/schemas/ApiErrorResponse"
             );
+            assert!(create[status]["content"].get("text/plain").is_none());
         }
-        assert!(create["400"]["content"]["application/json"].is_object());
-        assert!(create["400"]["content"]["text/plain"].is_object());
+
+        let certificates = &doc["paths"]["/api/v1/certificates"]["get"]["responses"];
+        assert!(
+            certificates["400"]["description"]
+                .as_str()
+                .is_some_and(|description| description.contains("INVALID_QUERY"))
+        );
+        assert!(stats.get("400").is_none());
     }
 
     #[test]
-    fn body_rejections_add_a_plain_text_400_when_none_is_documented() {
+    fn body_rejections_add_a_json_400_when_none_is_documented() {
         let mut responses = Responses::new();
         document_body_rejections(&mut responses);
         let RefOr::T(bad_request) = &responses.responses["400"] else {
             panic!("400 should be an inline response");
         };
         assert_eq!(bad_request.description, MALFORMED_BODY_DESCRIPTION);
-        assert!(bad_request.content.contains_key("text/plain"));
+        assert!(bad_request.content.contains_key("application/json"));
+    }
+
+    #[test]
+    fn bad_request_adds_json_content_to_a_documented_400_without_it() {
+        let mut responses = Responses::new();
+        responses.responses.insert(
+            "400".to_string(),
+            RefOr::T(ResponseBuilder::new().description("Bad target").build()),
+        );
+        document_parameter_rejections(&mut responses);
+        let RefOr::T(bad_request) = &responses.responses["400"] else {
+            panic!("400 should be an inline response");
+        };
+        assert_eq!(
+            bad_request.description,
+            format!("Bad target; or {INVALID_PARAMETER_DESCRIPTION}")
+        );
+        assert!(bad_request.content.contains_key("application/json"));
     }
 
     #[test]

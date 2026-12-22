@@ -126,3 +126,137 @@ async fn idempotency_key_reuse_is_documented_as_a_conflict() {
             .any(|parameter| parameter["name"] == "Idempotency-Key" && parameter["in"] == "header")
     );
 }
+
+/// Send `request` to a production router whose body limit is `max_body_size`
+/// and return the status, `Content-Type` and parsed JSON body.
+async fn rejection_of(
+    request: Request<Body>,
+    max_body_size: usize,
+) -> (StatusCode, Option<String>, Value) {
+    let mut config = common::api::test_api_config();
+    config.max_body_size = max_body_size;
+    let app = common::api::test_api_router_with_config(config);
+    let response = common::api::send(&app, request).await;
+    let status = response.status();
+    let content_type = response
+        .headers()
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("body should be readable");
+    let body = serde_json::from_slice(&bytes).unwrap_or_else(|error| {
+        panic!(
+            "{status} body is not JSON ({error}): {}",
+            String::from_utf8_lossy(&bytes)
+        )
+    });
+    (status, content_type, body)
+}
+
+fn rejection_request(
+    method: &str,
+    uri: &str,
+    content_type: Option<&str>,
+    body: impl Into<Body>,
+) -> Request<Body> {
+    let mut request = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("X-API-Key", "test-admin-key");
+    if let Some(content_type) = content_type {
+        request = request.header("Content-Type", content_type);
+    }
+    request.body(body.into()).expect("request should build")
+}
+
+#[tokio::test]
+async fn extractor_rejections_are_documented_api_error_json() {
+    let json = Some("application/json");
+    let cases = [
+        (
+            "GET",
+            "/api/v1/certificates",
+            rejection_request("GET", "/api/v1/certificates?limit=abc", None, ""),
+            StatusCode::BAD_REQUEST,
+            "INVALID_QUERY",
+        ),
+        (
+            "GET",
+            "/api/v1/scan/{id}",
+            rejection_request("GET", "/api/v1/scan/%FF", None, ""),
+            StatusCode::BAD_REQUEST,
+            "INVALID_PATH",
+        ),
+        (
+            "GET",
+            "/api/v1/scan/{id}/stream",
+            rejection_request("GET", &concrete("/api/v1/scan/{id}/stream"), None, ""),
+            StatusCode::BAD_REQUEST,
+            "INVALID_WEBSOCKET_UPGRADE",
+        ),
+        (
+            "POST",
+            "/api/v1/scan",
+            rejection_request("POST", "/api/v1/scan", json, "{"),
+            StatusCode::BAD_REQUEST,
+            "MALFORMED_JSON",
+        ),
+        (
+            "POST",
+            "/api/v1/scan",
+            rejection_request("POST", "/api/v1/scan", None, r#"{"target":"a"}"#),
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "UNSUPPORTED_MEDIA_TYPE",
+        ),
+        (
+            "POST",
+            "/api/v1/scan",
+            rejection_request("POST", "/api/v1/scan", json, "x".repeat(4096)),
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "PAYLOAD_TOO_LARGE",
+        ),
+        (
+            "POST",
+            "/api/v1/scan",
+            rejection_request("POST", "/api/v1/scan", json, r#"{"target":5}"#),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "INVALID_BODY",
+        ),
+        (
+            "POST",
+            "/api/v1/scan",
+            rejection_request("POST", "/api/v1/scan", json, "[]"),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "INVALID_BODY",
+        ),
+        (
+            "POST",
+            "/api/v1/scan",
+            rejection_request(
+                "POST",
+                "/api/v1/scan?fieldValidation=Strict",
+                json,
+                r#"{"target":"example.com","typo":1}"#,
+            ),
+            StatusCode::BAD_REQUEST,
+            "BAD_REQUEST",
+        ),
+    ];
+    let spec = serde_json::to_value(ApiDoc::openapi()).expect("spec serializes");
+    for (method, path, request, status, code) in cases {
+        let (actual, content_type, body) = rejection_of(request, 1024).await;
+        assert_eq!(actual, status, "{method} {path} ({code}): {body}");
+        assert_eq!(content_type.as_deref(), Some("application/json"), "{code}");
+        assert_eq!(body["error"], code, "{body}");
+        assert_eq!(body["status"], status.as_u16(), "{body}");
+        assert!(body["message"].as_str().is_some_and(|m| !m.is_empty()));
+        let documented = &spec["paths"][path][method.to_lowercase()]["responses"][status.as_str()]
+            ["content"]["application/json"]["schema"]["$ref"];
+        assert_eq!(
+            documented, "#/components/schemas/ApiErrorResponse",
+            "{method} {path} {status} is not documented as ApiErrorResponse"
+        );
+    }
+}

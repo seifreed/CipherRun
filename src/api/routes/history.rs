@@ -3,6 +3,7 @@
 use crate::api::adapters::history::{history_service_from_state, load_scan_history};
 use crate::api::adapters::history_query::history_query_from_api_owned;
 use crate::api::config::Permission;
+use crate::api::extract::{Path, Query};
 use crate::api::middleware::AuthExtension;
 use crate::api::{
     models::{
@@ -13,10 +14,7 @@ use crate::api::{
     state::AppState,
 };
 use crate::security::{validate_hostname, validate_port};
-use axum::{
-    Json,
-    extract::{Path, Query, State},
-};
+use axum::{Json, extract::State};
 use serde::Deserialize;
 use std::sync::Arc;
 

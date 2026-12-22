@@ -3,6 +3,7 @@
 pub mod adapters;
 pub mod config;
 pub mod contract;
+pub mod extract;
 pub mod field_validation;
 pub mod jobs;
 pub mod middleware;
