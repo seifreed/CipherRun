@@ -260,6 +260,9 @@ API JSON bodies with unknown fields still succeed but carry `Warning: 299`
 headers and a `warnings` array; add `?fieldValidation=Strict` to get a 400
 instead (`Ignore` silences them). Check `warnings` before trusting that an
 option took effect.
+API `/metrics` needs an Admin key (others get 403); 401s carry
+`WWW-Authenticate: Bearer`. `worker_allowed_cidrs` also scopes
+`/compliance` and `/policies/{id}/evaluate`; a refused target is a 400.
 
 ## Reading results correctly (gotchas)
 
