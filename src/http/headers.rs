@@ -251,11 +251,19 @@ impl SecurityHeaderChecker {
 
     /// Check X-Frame-Options
     fn check_x_frame_options(headers: &HashMap<String, String>, issues: &mut Vec<HeaderIssue>) {
+        // An enforced CSP `frame-ancestors` directive makes browsers ignore
+        // X-Frame-Options entirely (HTML "check a navigation response's
+        // adherence to X-Frame-Options", step 2), so framing is governed there.
+        if Self::find_header_case_insensitive(headers, "content-security-policy")
+            .is_some_and(|(_, csp)| Self::has_csp_directive(csp, "frame-ancestors"))
+        {
+            return;
+        }
+
         let key = Self::find_header_case_insensitive(headers, "x-frame-options");
 
         if let Some((_, value)) = key {
-            let value_lower = value.trim().to_lowercase();
-            if value_lower != "deny" && value_lower != "sameorigin" {
+            if !x_frame_options_blocks_framing(value) {
                 issues.push(HeaderIssue {
                     header_name: "X-Frame-Options".to_string(),
                     severity: IssueSeverity::Medium,
@@ -502,12 +510,29 @@ impl SecurityHeaderChecker {
     }
 
     /// Helper: Check whether a CSP directive exists by exact directive name.
+    /// Repeated CSP headers arrive joined with commas, which separate whole
+    /// policies (CSP3 §2.2.1), so both `;` and `,` end a directive.
     fn has_csp_directive(value: &str, directive: &str) -> bool {
-        value.split(';').any(|part| {
+        value.split([';', ',']).any(|part| {
             let name = part.split_whitespace().next().unwrap_or("");
             name.eq_ignore_ascii_case(directive)
         })
     }
+}
+
+/// Whether an X-Frame-Options value (repeated headers joined with commas)
+/// blocks cross-origin framing, per the HTML Standard's processing model: the
+/// lowercased values form a set; one `deny` or `sameorigin` value blocks, and
+/// several distinct values block when any is `deny`, `sameorigin` or
+/// `allowall`. So `DENY, DENY` is a valid DENY policy, not an invalid value.
+fn x_frame_options_blocks_framing(value: &str) -> bool {
+    let values: std::collections::BTreeSet<String> = value
+        .split(',')
+        .map(|part| part.trim().to_ascii_lowercase())
+        .collect();
+    values.contains("deny")
+        || values.contains("sameorigin")
+        || (values.len() > 1 && values.contains("allowall"))
 }
 
 /// Informational finding for a host whose HSTS header asks for preloading.

@@ -625,3 +625,49 @@ fn headers_dup_only_max_age() -> HashMap<String, String> {
         "max-age=31536000, max-age=31536000",
     )])
 }
+
+#[test]
+fn test_repeated_x_frame_options_values_follow_html_processing() {
+    // Repeated headers arrive joined with ", ". The HTML Standard turns the
+    // values into a set: identical DENY/SAMEORIGIN values are that policy, and
+    // conflicting values block all framing. Neither leaves the page frameable.
+    for value in [
+        "DENY, DENY",
+        "SAMEORIGIN, sameorigin",
+        "DENY, SAMEORIGIN",
+        "ALLOWALL, foo",
+    ] {
+        let issues =
+            SecurityHeaderChecker::check_all_headers(&headers(&[("X-Frame-Options", value)]));
+        assert!(
+            !issues.iter().any(|i| i.header_name == "X-Frame-Options"),
+            "{value} blocks framing: {issues:?}"
+        );
+    }
+}
+
+#[test]
+fn test_csp_frame_ancestors_supersedes_x_frame_options() {
+    // Browsers ignore X-Frame-Options when an enforced CSP has frame-ancestors,
+    // including in the second of two joined CSP headers.
+    for csp in [
+        "default-src 'self'; frame-ancestors 'none'",
+        "default-src 'self', frame-ancestors 'self'",
+    ] {
+        let issues =
+            SecurityHeaderChecker::check_all_headers(&headers(&[("Content-Security-Policy", csp)]));
+        assert!(
+            !issues.iter().any(|i| i.header_name == "X-Frame-Options"),
+            "{csp} protects against framing: {issues:?}"
+        );
+    }
+
+    // A report-only policy is not enforced and does not replace the header.
+    let issues = SecurityHeaderChecker::check_all_headers(&headers(&[(
+        "Content-Security-Policy-Report-Only",
+        "frame-ancestors 'none'",
+    )]));
+    assert!(issues.iter().any(|i| {
+        i.header_name == "X-Frame-Options" && matches!(i.issue_type, IssueType::Missing)
+    }));
+}
