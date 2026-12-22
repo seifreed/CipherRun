@@ -71,6 +71,85 @@ pub const CLASSICAL_FIRST: ClientGroupProfile = ClientGroupProfile {
     shares: x25519_share,
 };
 
+/// SecP256r1MLKEM768, X25519MLKEM768 and SecP384r1MLKEM1024.
+const SECP256R1_MLKEM768: u16 = 0x11EB;
+const SECP384R1_MLKEM1024: u16 = 0x11ED;
+
+/// [`CLASSICAL_FIRST`] for a server that does not accept x25519: the
+/// strongest classical group it does accept is listed before the hybrid that
+/// pairs with it and the other hybrids, with a key share for that group only.
+/// Pick one with [`classical_first_fallback`].
+pub static CLASSICAL_FIRST_FALLBACKS: [ClientGroupProfile; 4] = [
+    ClientGroupProfile {
+        id: "classical-first-secp256r1",
+        description: "client listing secp256r1 (P-256) before SecP256r1MLKEM768, X25519MLKEM768 and SecP384r1MLKEM1024 with a secp256r1 key share only",
+        groups: &[
+            0x0017,
+            SECP256R1_MLKEM768,
+            X25519_MLKEM768,
+            SECP384R1_MLKEM1024,
+        ],
+        shares: p256_share,
+    },
+    ClientGroupProfile {
+        id: "classical-first-secp384r1",
+        description: "client listing secp384r1 (P-384) before SecP384r1MLKEM1024, SecP256r1MLKEM768 and X25519MLKEM768 with a secp384r1 key share only",
+        groups: &[
+            0x0018,
+            SECP384R1_MLKEM1024,
+            SECP256R1_MLKEM768,
+            X25519_MLKEM768,
+        ],
+        shares: p384_share,
+    },
+    ClientGroupProfile {
+        id: "classical-first-secp521r1",
+        description: "client listing secp521r1 (P-521) before SecP384r1MLKEM1024, SecP256r1MLKEM768 and X25519MLKEM768 with a secp521r1 key share only",
+        groups: &[
+            0x0019,
+            SECP384R1_MLKEM1024,
+            SECP256R1_MLKEM768,
+            X25519_MLKEM768,
+        ],
+        shares: p521_share,
+    },
+    ClientGroupProfile {
+        id: "classical-first-x448",
+        description: "client listing x448 before X25519MLKEM768, SecP256r1MLKEM768 and SecP384r1MLKEM1024 with an x448 key share only",
+        groups: &[
+            0x001e,
+            X25519_MLKEM768,
+            SECP256R1_MLKEM768,
+            SECP384R1_MLKEM1024,
+        ],
+        shares: x448_share,
+    },
+];
+
+/// The fallback profile for the first of P-256, P-384, P-521 and x448 that
+/// the server accepts (`accepted`: IANA code points measured by group
+/// enumeration); `None` when it accepts none of them.
+pub fn classical_first_fallback(accepted: &[u16]) -> Option<&'static ClientGroupProfile> {
+    CLASSICAL_FIRST_FALLBACKS
+        .iter()
+        .find(|profile| accepted.contains(&profile.groups[0]))
+}
+
+impl ClientGroupProfile {
+    /// The classical group listed first, e.g. `x25519`.
+    pub fn classical_group(&self) -> &'static str {
+        group_name(self.groups[0]).unwrap_or("the classical group")
+    }
+
+    /// The post-quantum groups listed after the classical one.
+    pub fn hybrid_groups(&self) -> Vec<&'static str> {
+        self.groups[1..]
+            .iter()
+            .filter_map(|&g| group_name(g))
+            .collect()
+    }
+}
+
 /// Where the negotiated group was read from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -164,6 +243,36 @@ fn x25519_share() -> crate::Result<KeyShares> {
         X25519,
         crate::protocols::handshake::x25519_public_key()?,
     )])
+}
+
+/// A single NIST curve share: the uncompressed point (RFC 8446 §4.2.8.2).
+fn ec_share(group: u16, curve: openssl::nid::Nid) -> crate::Result<KeyShares> {
+    use openssl::ec::{EcGroup, EcKey, PointConversionForm};
+    let curve = EcGroup::from_curve_name(curve)?;
+    let key = EcKey::generate(&curve)?;
+    let mut ctx = openssl::bn::BigNumContext::new()?;
+    let point = key
+        .public_key()
+        .to_bytes(&curve, PointConversionForm::UNCOMPRESSED, &mut ctx)?;
+    Ok(vec![(group, point)])
+}
+
+fn p256_share() -> crate::Result<KeyShares> {
+    ec_share(0x0017, openssl::nid::Nid::X9_62_PRIME256V1)
+}
+
+fn p384_share() -> crate::Result<KeyShares> {
+    ec_share(0x0018, openssl::nid::Nid::SECP384R1)
+}
+
+fn p521_share() -> crate::Result<KeyShares> {
+    ec_share(0x0019, openssl::nid::Nid::SECP521R1)
+}
+
+/// A single x448 share (RFC 7748 public key).
+fn x448_share() -> crate::Result<KeyShares> {
+    let key = openssl::pkey::PKey::generate_x448()?;
+    Ok(vec![(0x001e, key.raw_public_key()?)])
 }
 
 fn not_sent(profile: &ClientGroupProfile, detail: String) -> GroupNegotiationResult {

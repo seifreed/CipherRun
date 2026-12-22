@@ -9,8 +9,15 @@
 // ServerHello. The verdict also uses the first probe: an x25519 answer only
 // means "follows the client" when the server is known to accept
 // X25519MLKEM768.
+//
+// A server that does not accept x25519 must ask for another group whatever
+// it prefers, so for it the probe lists the strongest classical group it
+// accepts (P-256, then P-384, P-521, x448) before the hybrids, with a key
+// share for that group only (`CLASSICAL_FIRST_FALLBACKS`).
 
-use super::group_negotiation::{GroupNegotiationResult, GroupSource};
+use super::group_negotiation::{
+    CLASSICAL_FIRST, ClientGroupProfile, GroupNegotiationResult, GroupSource,
+};
 use serde::{Deserialize, Serialize};
 
 const EVENT_ASSESSED: &str = "pqc.server_group_preference.assessed";
@@ -24,10 +31,12 @@ const RECOMMENDATION: &str = "Server group preference: ";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ServerGroupPreferenceVerdict {
-    /// The server selected X25519MLKEM768 (HelloRetryRequest) although the
-    /// client listed x25519 first and sent an x25519 key share.
+    /// The server selected a hybrid group (HelloRetryRequest) although the
+    /// client listed a classical group first (x25519, or the fallback group)
+    /// and sent a key share for it only.
     InsistsOnPq,
-    /// The server accepts X25519MLKEM768 but negotiated x25519 for this client.
+    /// The server accepts a hybrid group the client offered but negotiated
+    /// the classical group listed first.
     FollowsClient,
     /// The server negotiated a classical group in both probes, also when the
     /// client offered X25519MLKEM768 first.
@@ -83,21 +92,28 @@ impl ServerGroupPreference {
     /// accept X25519MLKEM768 (`Some(false)`: it negotiated a classical group
     /// even when X25519MLKEM768 was offered first).
     pub fn classify(probe: GroupNegotiationResult, accepts_hybrid: Option<bool>) -> Self {
-        Self::classify_with_x25519(probe, accepts_hybrid, None)
+        Self::classify_for(probe, &CLASSICAL_FIRST, accepts_hybrid, None)
     }
 
-    /// [`Self::classify`] knowing whether the server accepts x25519 at all
-    /// (`Some(false)`: group enumeration measured it unsupported). A server
-    /// that rejects x25519 must ask for another group, so a HelloRetryRequest
-    /// to the hybrid shows no preference: a client listing a classical group
-    /// the server does accept (P-256) first may still get that group.
-    pub fn classify_with_x25519(
+    /// Classify `probe`, sent with `profile`, knowing whether the server
+    /// accepts the profile's classical group at all (`accepts_classical`;
+    /// `Some(false)`: group enumeration measured it unsupported). A server
+    /// that rejects that group must ask for another one, so a
+    /// HelloRetryRequest to a hybrid shows no preference.
+    pub fn classify_for(
         probe: GroupNegotiationResult,
+        profile: &ClientGroupProfile,
         accepts_hybrid: Option<bool>,
-        accepts_x25519: Option<bool>,
+        accepts_classical: Option<bool>,
     ) -> Self {
         use ServerGroupPreferenceVerdict as V;
         let group = probe.label();
+        let classical = profile.classical_group();
+        let hybrids = profile.hybrid_groups();
+        let hybrids = match hybrids.as_slice() {
+            [single] => single.to_string(),
+            several => format!("one of {}", several.join(", ")),
+        };
         // TLS 1.2 replies are read from the ServerKeyExchange, or carry a
         // "TLS 1.2 ..." detail when no group could be read.
         let tls12 = probe.via == Some(GroupSource::ServerKeyExchange)
@@ -110,22 +126,22 @@ impl ServerGroupPreference {
                 V::NotApplicable,
                 format!("TLS 1.2 reply ({group}): no post-quantum group to prefer"),
             ),
-            (false, Some(true), _) if accepts_x25519 == Some(false) => (
+            (false, Some(true), _) if accepts_classical == Some(false) => (
                 V::Inconclusive,
                 format!(
-                    "the server chose {group}, but it does not accept x25519, so the x25519-first client shows no preference"
+                    "the server chose {group}, but it does not accept {classical}, so the {classical}-first client shows no preference"
                 ),
             ),
             (false, Some(true), _) => (
                 V::InsistsOnPq,
                 format!(
-                    "the server chose {group} although the client listed x25519 first and sent an x25519 key share only"
+                    "the server chose {group} although the client listed {classical} first and sent a key share for {classical} only"
                 ),
             ),
             (false, Some(false), Some(true)) => (
                 V::FollowsClient,
                 format!(
-                    "the server accepts {HYBRID} but negotiated {group} for a client listing x25519 first"
+                    "the server accepts {hybrids} but negotiated {group} for a client listing {classical} first"
                 ),
             ),
             (false, Some(false), Some(false)) => (
@@ -136,7 +152,7 @@ impl ServerGroupPreference {
             ),
             (false, Some(false), None) => (
                 V::Inconclusive,
-                format!("the server negotiated {group}; whether it accepts {HYBRID} is unknown"),
+                format!("the server negotiated {group}; whether it accepts {hybrids} is unknown"),
             ),
             (false, None, _) => (V::Inconclusive, format!("no group could be read ({group})")),
         };
@@ -214,27 +230,32 @@ impl ServerGroupPreference {
 }
 
 impl super::PqcReadinessAssessment {
-    /// Classify the `classical-first` probe against what is known about the
-    /// server's X25519MLKEM768 support (enumerated groups and the negotiation
-    /// probe, which must be recorded first) and its x25519 support
-    /// (`accepts_x25519`, from group enumeration), and record it.
+    /// Classify the probe sent with `profile` against what is known about
+    /// the server's support for the profile's hybrid groups (enumerated
+    /// groups and the negotiation probe, which must be recorded first) and
+    /// for its classical group (`accepts_classical`, from group enumeration),
+    /// and record it.
     pub fn apply_server_group_preference(
         &mut self,
         probe: GroupNegotiationResult,
-        accepts_x25519: Option<bool>,
+        profile: &ClientGroupProfile,
+        accepts_classical: Option<bool>,
     ) {
-        let accepts_hybrid = if self.pq_safe_groups.iter().any(|g| g == HYBRID) {
+        let hybrids = profile.hybrid_groups();
+        let offered = |group: &str| hybrids.contains(&group);
+        let accepts_hybrid = if self.pq_safe_groups.iter().any(|g| offered(g)) {
             Some(true)
         } else {
             self.negotiated_group.as_ref().and_then(|n| {
                 n.post_quantum
-                    .map(|_| n.negotiated_group.as_deref() == Some(HYBRID))
+                    .map(|_| n.negotiated_group.as_deref().is_some_and(offered))
             })
         };
-        self.record_server_group_preference(ServerGroupPreference::classify_with_x25519(
+        self.record_server_group_preference(ServerGroupPreference::classify_for(
             probe,
+            profile,
             accepts_hybrid,
-            accepts_x25519,
+            accepts_classical,
         ));
     }
 
@@ -250,8 +271,16 @@ impl super::PqcReadinessAssessment {
             } else {
                 format!(" on {}", result.follows_client_addresses.join(", "))
             };
+            // The x25519-first client offers only X25519MLKEM768; the
+            // fallback client (P-256, ...) offers every hybrid.
+            let classical = result.probe.label();
+            let hybrid = if classical == "x25519" {
+                HYBRID
+            } else {
+                "a post-quantum hybrid group"
+            };
             self.recommendations.push(format!(
-                "{RECOMMENDATION}the server accepts {HYBRID} but negotiates x25519{addresses} when the client lists x25519 first. Prefer {HYBRID} on the server even when the client lists a classical group first, so PQ-capable clients are not left on classical key exchange."
+                "{RECOMMENDATION}the server accepts {hybrid} but negotiates {classical}{addresses} when the client lists {classical} first. Prefer {hybrid} on the server even when the client lists a classical group first, so PQ-capable clients are not left on classical key exchange."
             ));
         }
         self.sync_hndl_recommendation(result.verdict);
@@ -280,7 +309,7 @@ impl super::PqcReadinessAssessment {
 
 // ponytail: one-line helpers keep each event on a single measurable line.
 #[rustfmt::skip]
-fn log_assessed(result: &ServerGroupPreference) { tracing::info!(event_name = EVENT_ASSESSED, verdict = ?result.verdict, outcome = ?result.probe.outcome, negotiated_group = result.probe.negotiated_group.as_deref().unwrap_or("none"), "Server group preference assessed with a classical-first client"); }
+fn log_assessed(result: &ServerGroupPreference) { tracing::info!(event_name = EVENT_ASSESSED, verdict = ?result.verdict, client_profile = %result.probe.client_profile, outcome = ?result.probe.outcome, negotiated_group = result.probe.negotiated_group.as_deref().unwrap_or("none"), "Server group preference assessed with a classical-first client"); }
 
 #[rustfmt::skip]
 fn log_merged(result: &ServerGroupPreference, addresses: usize) { tracing::info!(event_name = EVENT_MERGED, verdict = ?result.verdict, addresses, "Server group preference merged across addresses"); }

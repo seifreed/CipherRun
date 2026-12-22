@@ -9,6 +9,7 @@ use crate::pqc::dnssec_memo;
 use crate::pqc::dnssec_resolver::HickoryDnssecSource;
 use crate::pqc::group_negotiation::{
     self, CLASSICAL_FIRST, ClientGroupProfile, GroupNegotiationResult, OPENSSL_35_DEFAULT,
+    classical_first_fallback,
 };
 use crate::protocols::groups::GroupEnumerationResult;
 use crate::protocols::pq_client_hello::{PqClientHelloTester, PqClientHelloToleranceResult};
@@ -94,6 +95,32 @@ fn x25519_support(groups: &GroupEnumerationResult) -> Option<bool> {
     })
 }
 
+/// The classical-first client for the server preference probe, and whether
+/// the server accepts its classical group: x25519 first, unless group
+/// enumeration measured that the server rejects x25519 but accepts P-256,
+/// P-384, P-521 or x448, which is then listed first instead.
+fn preference_profile(
+    groups: Option<&GroupEnumerationResult>,
+) -> (&'static ClientGroupProfile, Option<bool>) {
+    let accepts_x25519 = groups.and_then(x25519_support);
+    let fallback = match (groups, accepts_x25519) {
+        (Some(groups), Some(false)) => {
+            let accepted: Vec<u16> = groups
+                .groups
+                .iter()
+                .filter(|group| group.supported)
+                .map(|group| group.iana_value)
+                .collect();
+            classical_first_fallback(&accepted)
+        }
+        _ => None,
+    };
+    match fallback {
+        Some(fallback) => (fallback, Some(true)),
+        None => (&CLASSICAL_FIRST, accepts_x25519),
+    }
+}
+
 #[async_trait]
 impl ScanPhase for PqcReadinessPhase {
     fn name(&self) -> &'static str {
@@ -120,10 +147,11 @@ impl ScanPhase for PqcReadinessPhase {
         assessment
             .apply_group_negotiation(Self::group_negotiation(context, &OPENSSL_35_DEFAULT).await);
         // After the negotiation probe: the verdict uses its result.
-        let accepts_x25519 = groups.and_then(x25519_support);
+        let (profile, accepts_classical) = preference_profile(groups);
         assessment.apply_server_group_preference(
-            Self::group_negotiation(context, &CLASSICAL_FIRST).await,
-            accepts_x25519,
+            Self::group_negotiation(context, profile).await,
+            profile,
+            accepts_classical,
         );
         context.results.advanced_mut().pqc_readiness = Some(assessment);
         Ok(())
@@ -373,6 +401,58 @@ mod tests {
         assert_eq!(
             x25519_support(&enumeration(vec![group(X25519, true)], true)),
             Some(true)
+        );
+    }
+
+    #[test]
+    fn test_preference_profile_falls_back_to_the_strongest_accepted_classical_group() {
+        use crate::protocols::groups::{GroupType, KeyExchangeGroup};
+        let enumeration = |accepted: &[u16]| GroupEnumerationResult {
+            groups: [X25519, 0x0017, 0x0018, 0x0019, 0x001e, 0x11EB]
+                .into_iter()
+                .map(|iana_value| KeyExchangeGroup {
+                    name: String::new(),
+                    iana_value,
+                    group_type: GroupType::EllipticCurve,
+                    bits: 256,
+                    supported: accepted.contains(&iana_value),
+                    quantum_vulnerable: true,
+                })
+                .collect(),
+            measured: true,
+            details: String::new(),
+        };
+        let id = |groups: Option<&GroupEnumerationResult>| {
+            let (profile, accepts) = preference_profile(groups);
+            (profile.id, accepts)
+        };
+        // Nothing measured, or x25519 accepted: the x25519-first client.
+        assert_eq!(id(None), ("classical-first", None));
+        assert_eq!(
+            id(Some(&enumeration(&[X25519, 0x0017]))),
+            ("classical-first", Some(true))
+        );
+        // microsoft.com: P-256 and a hybrid, no x25519.
+        assert_eq!(
+            id(Some(&enumeration(&[0x0017, 0x0018, 0x11EB]))),
+            ("classical-first-secp256r1", Some(true))
+        );
+        assert_eq!(
+            id(Some(&enumeration(&[0x0018, 0x0019]))),
+            ("classical-first-secp384r1", Some(true))
+        );
+        assert_eq!(
+            id(Some(&enumeration(&[0x0019]))),
+            ("classical-first-secp521r1", Some(true))
+        );
+        assert_eq!(
+            id(Some(&enumeration(&[0x001e]))),
+            ("classical-first-x448", Some(true))
+        );
+        // No classical group to list first: the x25519 probe stays inconclusive.
+        assert_eq!(
+            id(Some(&enumeration(&[0x11EB]))),
+            ("classical-first", Some(false))
         );
     }
 

@@ -596,3 +596,63 @@ async fn classical_first_client_reveals_whether_the_server_insists_on_the_hybrid
         V::FollowsClient
     );
 }
+
+#[tokio::test]
+async fn fallback_clients_send_a_key_share_the_server_accepts() {
+    // A server with only the fallback's classical group answers with a
+    // ServerHello for it, so the key share is a valid point or public key.
+    for (profile, server_group, expected) in [
+        (0, "P-256", "secp256r1 (P-256)"),
+        (1, "P-384", "secp384r1 (P-384)"),
+        (2, "P-521", "secp521r1 (P-521)"),
+        (3, "X448", "x448"),
+    ] {
+        let profile = &CLASSICAL_FIRST_FALLBACKS[profile];
+        let Some(server) = openssl_server(server_group, false) else {
+            return;
+        };
+        let probe = negotiate(&tester(server, false), profile).await;
+        assert_eq!(probe.outcome, HelloProbeOutcome::ServerHello, "{probe:?}");
+        assert_eq!(probe.negotiated_group.as_deref(), Some(expected));
+        assert_eq!(probe.client_profile, profile.id);
+        assert_eq!(profile.classical_group(), expected);
+    }
+}
+
+#[tokio::test]
+async fn p256_first_client_reveals_whether_the_server_insists_on_the_hybrid() {
+    use crate::pqc::server_group_preference::{
+        ServerGroupPreference, ServerGroupPreferenceVerdict as V,
+    };
+    let p256 = &CLASSICAL_FIRST_FALLBACKS[0];
+    assert_eq!(
+        p256.hybrid_groups(),
+        ["SecP256r1MLKEM768", "X25519MLKEM768", "SecP384r1MLKEM1024"]
+    );
+    let Some(insisting) = openssl_server("SecP256r1MLKEM768 / P-256", false) else {
+        return;
+    };
+    let probe = negotiate(&tester(insisting, false), p256).await;
+    assert_eq!(
+        probe.outcome,
+        HelloProbeOutcome::HelloRetryRequest,
+        "{probe:?}"
+    );
+    assert_eq!(probe.negotiated_group.as_deref(), Some("SecP256r1MLKEM768"));
+    assert_eq!(
+        ServerGroupPreference::classify_for(probe, p256, Some(true), Some(true)).verdict,
+        V::InsistsOnPq
+    );
+
+    // microsoft.com's behaviour: P-256 listed first is used without a retry.
+    let Some(following) = openssl_server("P-256:SecP256r1MLKEM768:X25519MLKEM768", false) else {
+        return;
+    };
+    let probe = negotiate(&tester(following, false), p256).await;
+    assert_eq!(probe.outcome, HelloProbeOutcome::ServerHello, "{probe:?}");
+    assert_eq!(probe.negotiated_group.as_deref(), Some("secp256r1 (P-256)"));
+    assert_eq!(
+        ServerGroupPreference::classify_for(probe, p256, Some(true), Some(true)).verdict,
+        V::FollowsClient
+    );
+}

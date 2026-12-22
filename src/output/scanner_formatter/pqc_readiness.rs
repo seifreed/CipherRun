@@ -148,7 +148,8 @@ fn negotiated_group_line(negotiation: &GroupNegotiationResult) -> String {
     text
 }
 
-/// `Server group preference (client lists x25519 first): <verdict>`, green
+/// `Server group preference (client lists a classical group first, ...)`
+/// with the verdict, green
 /// when the server insists on PQ, with the detail and per-address verdicts.
 fn server_group_preference_line(preference: &ServerGroupPreference) -> String {
     let label = preference.verdict.label();
@@ -160,7 +161,7 @@ fn server_group_preference_line(preference: &ServerGroupPreference) -> String {
         | ServerGroupPreferenceVerdict::Inconclusive => label.yellow(),
     };
     let mut text = format!(
-        "\n  Server group preference (client lists x25519 first, x25519 key share only):\n    {label}: {}",
+        "\n  Server group preference (client lists a classical group first, key share for it only):\n    {label}: {}",
         preference.detail
     );
     for entry in &preference.addresses {
@@ -222,7 +223,11 @@ mod tests {
         }))
         .expect("assessment JSON must deserialize");
         assessment.negotiated_group = Some(negotiation(Some("X25519MLKEM768"), Some(true)));
-        assessment.apply_server_group_preference(negotiation(Some("x25519"), Some(false)), None);
+        assessment.apply_server_group_preference(
+            negotiation(Some("x25519"), Some(false)),
+            &crate::pqc::group_negotiation::CLASSICAL_FIRST,
+            None,
+        );
         let args = crate::cli::Args::default();
         ScannerFormatter::new(&args).display_pqc_readiness_results(&assessment);
     }
@@ -241,7 +246,7 @@ mod tests {
             ServerGroupPreference::classify(probe("192.0.2.1:443", "X25519MLKEM768", true), None);
         assert_eq!(
             server_group_preference_line(&insists),
-            "\n  Server group preference (client lists x25519 first, x25519 key share only):\n    Server insists on PQ: the server chose X25519MLKEM768 although the client listed x25519 first and sent an x25519 key share only"
+            "\n  Server group preference (client lists a classical group first, key share for it only):\n    Server insists on PQ: the server chose X25519MLKEM768 although the client listed x25519 first and sent a key share for x25519 only"
         );
         let follows =
             ServerGroupPreference::classify(probe("192.0.2.2:443", "x25519", false), Some(true));

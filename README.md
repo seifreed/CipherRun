@@ -236,16 +236,22 @@ A second probe answers whether the server insists on post-quantum key exchange
 (`pqc_readiness.server_group_preference` in JSON, "Server group preference" in
 the terminal and the HTML/CSV PQC table). It sends a TLS 1.3 ClientHello that
 lists x25519 before X25519MLKEM768 and carries only an x25519 key share
-(profile `classical-first`). Verdicts: `insists_on_pq` (the server asks for
-X25519MLKEM768 with a HelloRetryRequest anyway), `follows_client` (the server
-answers x25519 although it accepts X25519MLKEM768, from group enumeration or
-the negotiation probe above), `classical_only` (classical in both probes),
-`not_applicable` (TLS 1.2 reply) and `inconclusive` (alert, no reply,
-X25519MLKEM768 support unknown, or a HelloRetryRequest to X25519MLKEM768 from
-a server that group enumeration found does not accept x25519, which must ask
-for another group and so shows no preference). Only `follows_client` adds a recommendation
-(prefer X25519MLKEM768 on the server even when the client lists a classical
-group first); the score does not change. With `insists_on_pq` the HNDL finding
+(profile `classical-first`). A server that group enumeration found does not
+accept x25519 would have to ask for another group whatever it prefers, so it is
+probed instead with the first of P-256, P-384, P-521 and x448 that it accepts,
+listed before SecP256r1MLKEM768, X25519MLKEM768 and SecP384r1MLKEM1024 (the
+hybrid that pairs with it first) with a key share for that group only (profile
+`classical-first-secp256r1`, `-secp384r1`, `-secp521r1` or `-x448`;
+microsoft.com, for example, gets `classical-first-secp256r1`). Verdicts:
+`insists_on_pq` (the server asks for a hybrid with a HelloRetryRequest anyway),
+`follows_client` (the server answers with the classical group listed first
+although it accepts an offered hybrid, from group enumeration or the
+negotiation probe above), `classical_only` (classical in both probes),
+`not_applicable` (TLS 1.2 reply) and `inconclusive` (alert, no reply, hybrid
+support unknown, or a HelloRetryRequest from a server that rejects x25519 and
+accepts none of those classical groups). Only `follows_client` adds a
+recommendation (prefer the hybrid on the server even when the client lists a
+classical group first); the score does not change. With `insists_on_pq` the HNDL finding
 no longer tells you to prefer the hybrid group: it says the server already does
 and that the remaining exposure is clients without post-quantum support (a
 multi-IP verdict that is not `insists_on_pq` restores the generic advice). A multi-IP result keeps every

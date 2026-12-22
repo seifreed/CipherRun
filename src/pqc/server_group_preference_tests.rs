@@ -139,7 +139,7 @@ fn negotiated(group: &str, post_quantum: Option<bool>) -> GroupNegotiationResult
 fn verdict_for(pq_safe_groups: &[&str], first: Option<GroupNegotiationResult>) -> V {
     let mut pqc = assessment(pq_safe_groups);
     pqc.negotiated_group = first;
-    pqc.apply_server_group_preference(x25519(), None);
+    pqc.apply_server_group_preference(x25519(), &CLASSICAL_FIRST, None);
     pqc.server_group_preference.unwrap().verdict
 }
 
@@ -169,7 +169,7 @@ fn hybrid_request_from_a_server_without_x25519_shows_no_preference() {
     // microsoft.com: no x25519, so it must ask for another group; with P-256
     // listed first it negotiates P-256, so it does not insist on PQ.
     let mut pqc = assessment(&[HYBRID]);
-    pqc.apply_server_group_preference(hrr_to_hybrid(), Some(false));
+    pqc.apply_server_group_preference(hrr_to_hybrid(), &CLASSICAL_FIRST, Some(false));
     let preference = pqc.server_group_preference.as_ref().unwrap();
     assert_eq!(preference.verdict, V::Inconclusive);
     assert_eq!(
@@ -179,13 +179,13 @@ fn hybrid_request_from_a_server_without_x25519_shows_no_preference() {
     assert!(pqc.recommendations.is_empty());
 
     // Measured x25519 support keeps the verdict.
-    pqc.apply_server_group_preference(hrr_to_hybrid(), Some(true));
+    pqc.apply_server_group_preference(hrr_to_hybrid(), &CLASSICAL_FIRST, Some(true));
     assert_eq!(
         pqc.server_group_preference.as_ref().unwrap().verdict,
         V::InsistsOnPq
     );
     // A classical answer is not affected by the x25519 fact.
-    pqc.apply_server_group_preference(x25519(), Some(false));
+    pqc.apply_server_group_preference(x25519(), &CLASSICAL_FIRST, Some(false));
     assert_eq!(
         pqc.server_group_preference.as_ref().unwrap().verdict,
         V::FollowsClient
@@ -193,10 +193,84 @@ fn hybrid_request_from_a_server_without_x25519_shows_no_preference() {
 }
 
 #[test]
+fn a_server_without_x25519_is_probed_with_its_classical_group_first() {
+    use crate::pqc::group_negotiation::CLASSICAL_FIRST_FALLBACKS;
+    let p256 = &CLASSICAL_FIRST_FALLBACKS[0];
+    let fallback = |outcome, group: &str, post_quantum| GroupNegotiationResult {
+        client_profile: p256.id.to_string(),
+        via: Some(if outcome == HelloProbeOutcome::HelloRetryRequest {
+            GroupSource::HelloRetryRequest
+        } else {
+            GroupSource::KeyShare
+        }),
+        ..probe(outcome, Some(group), Some(post_quantum))
+    };
+    let p256_hello = || fallback(HelloProbeOutcome::ServerHello, "secp256r1 (P-256)", false);
+
+    // microsoft.com: P-256 and the hybrids, no x25519; it answers P-256.
+    let mut pqc = assessment(&["SecP256r1MLKEM768", HYBRID]);
+    pqc.apply_server_group_preference(p256_hello(), p256, Some(true));
+    let preference = pqc.server_group_preference.as_ref().unwrap();
+    assert_eq!(preference.verdict, V::FollowsClient);
+    assert_eq!(
+        preference.detail,
+        "the server accepts one of SecP256r1MLKEM768, X25519MLKEM768, SecP384r1MLKEM1024 but negotiated secp256r1 (P-256) for a client listing secp256r1 (P-256) first"
+    );
+    assert_eq!(
+        pqc.recommendations,
+        [
+            "Server group preference: the server accepts a post-quantum hybrid group but negotiates secp256r1 (P-256) when the client lists secp256r1 (P-256) first. Prefer a post-quantum hybrid group on the server even when the client lists a classical group first, so PQ-capable clients are not left on classical key exchange."
+        ]
+    );
+
+    // A HelloRetryRequest to the paired hybrid: the server insists on PQ.
+    pqc.apply_server_group_preference(
+        fallback(
+            HelloProbeOutcome::HelloRetryRequest,
+            "SecP256r1MLKEM768",
+            true,
+        ),
+        p256,
+        Some(true),
+    );
+    let preference = pqc.server_group_preference.as_ref().unwrap();
+    assert_eq!(preference.verdict, V::InsistsOnPq);
+    assert_eq!(
+        preference.detail,
+        "the server chose SecP256r1MLKEM768 (after HelloRetryRequest) although the client listed secp256r1 (P-256) first and sent a key share for secp256r1 (P-256) only"
+    );
+    assert!(pqc.recommendations.is_empty());
+
+    // Hybrid support from the negotiation probe only: any offered hybrid counts.
+    let mut pqc = assessment(&[]);
+    pqc.negotiated_group = Some(negotiated("SecP384r1MLKEM1024", Some(true)));
+    pqc.apply_server_group_preference(p256_hello(), p256, Some(true));
+    assert_eq!(
+        pqc.server_group_preference.as_ref().unwrap().verdict,
+        V::FollowsClient
+    );
+    // No hybrid known: classical only, and unknown stays inconclusive.
+    pqc.negotiated_group = Some(negotiated("secp256r1 (P-256)", Some(false)));
+    pqc.apply_server_group_preference(p256_hello(), p256, Some(true));
+    assert_eq!(
+        pqc.server_group_preference.as_ref().unwrap().verdict,
+        V::ClassicalOnly
+    );
+    pqc.negotiated_group = None;
+    pqc.apply_server_group_preference(p256_hello(), p256, Some(true));
+    let preference = pqc.server_group_preference.as_ref().unwrap();
+    assert_eq!(preference.verdict, V::Inconclusive);
+    assert_eq!(
+        preference.detail,
+        "the server negotiated secp256r1 (P-256); whether it accepts one of SecP256r1MLKEM768, X25519MLKEM768, SecP384r1MLKEM1024 is unknown"
+    );
+}
+
+#[test]
 fn only_a_server_following_the_client_gets_a_recommendation() {
     let mut pqc = assessment(&[HYBRID]);
-    pqc.apply_server_group_preference(x25519(), None);
-    pqc.apply_server_group_preference(x25519(), None);
+    pqc.apply_server_group_preference(x25519(), &CLASSICAL_FIRST, None);
+    pqc.apply_server_group_preference(x25519(), &CLASSICAL_FIRST, None);
     assert_eq!(pqc.score, 50);
     assert_eq!(pqc.recommendations.len(), 1);
     assert_eq!(
@@ -207,7 +281,7 @@ fn only_a_server_following_the_client_gets_a_recommendation() {
     pqc.apply_group_negotiation(negotiated("x25519", Some(false)));
     assert_eq!(pqc.recommendations.len(), 2);
 
-    pqc.apply_server_group_preference(hrr_to_hybrid(), None);
+    pqc.apply_server_group_preference(hrr_to_hybrid(), &CLASSICAL_FIRST, None);
     assert_eq!(pqc.recommendations.len(), 1);
     assert_eq!(
         pqc.server_group_preference.as_ref().unwrap().verdict,
