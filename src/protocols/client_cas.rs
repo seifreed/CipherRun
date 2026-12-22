@@ -1402,7 +1402,7 @@ mod tests {
     async fn test_reset_connection_logs_the_read_stage() {
         let event = failed_probe_event(|socket| async move {
             // SO_LINGER 0 turns the close into a reset, so the read fails.
-            socket
+            socket2::SockRef::from(&socket)
                 .set_linger(Some(std::time::Duration::ZERO))
                 .expect("linger should be settable");
             drop(socket);
