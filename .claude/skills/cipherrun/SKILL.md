@@ -101,6 +101,9 @@ cipherrun pqc --ssh-host github.com [--ssh-port 22] [--json]           # live SS
 - `--show-groups` probes one group at a time. TLS 1.2 DHE with the server's
   own prime is not ffdhe support, and a DHE fallback never counts as curve
   or PQ support (it once made DHE-only servers list every group).
+  When no curve completes through OpenSSL, curves come from raw TLS 1.2
+  ClientHellos read up to the ServerKeyExchange (RC4/3DES-only ECDHE
+  servers, ecc384-style servers needing two curves offered); first IP only.
 - Groups probed: X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024, pure
   ML-KEM, and the retired X25519Kyber768Draft00 (raw ClientHello, first IP
   only, since OpenSSL 3.5 cannot offer it; accepted => "disable it" advice).

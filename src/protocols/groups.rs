@@ -6,6 +6,8 @@ use openssl::ssl::{SslConnector, SslConnectorBuilder, SslMethod, SslRef, SslVeri
 use serde::{Deserialize, Serialize};
 use tokio::time::Duration;
 
+mod raw_tls12;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum GroupType {
     EllipticCurve,
@@ -481,11 +483,19 @@ impl GroupTester {
         let mut saw_inconclusive = false;
         let mut unprobeable = Vec::new();
 
+        let mut outcomes = Vec::with_capacity(specs.len());
         for spec in specs {
             let mut outcome = self.probe_group(spec.openssl_name).await;
             if outcome == GroupProbeOutcome::Unprobeable && spec.iana_value == KYBER_DRAFT {
                 outcome = self.probe_kyber_draft().await;
             }
+            outcomes.push(outcome);
+        }
+        let discovered = self.discover_curves_raw(specs, &outcomes).await;
+        saw_inconclusive |= discovered.1;
+
+        for (spec, outcome) in specs.iter().zip(outcomes) {
+            let outcome = raw_tls12::merge_raw_outcome(outcome, spec.iana_value, &discovered.0);
             match outcome {
                 GroupProbeOutcome::Supported => saw_supported = true,
                 GroupProbeOutcome::NotSupported => saw_not_supported = true,
@@ -515,6 +525,33 @@ impl GroupTester {
             measured,
             details,
         })
+    }
+
+    /// When no elliptic curve completed an OpenSSL handshake (the server's
+    /// ECDHE suites are ones the linked OpenSSL cannot offer, such as RC4, or
+    /// it needs several curves offered together), discover the curves with
+    /// raw TLS 1.2 ClientHellos instead. Returns the discovered curves and
+    /// whether a raw probe was inconclusive.
+    async fn discover_curves_raw(
+        &self,
+        specs: &[GroupSpec],
+        outcomes: &[GroupProbeOutcome],
+    ) -> (Vec<u16>, bool) {
+        let curves: Vec<u16> = specs
+            .iter()
+            .filter(|spec| spec.group_type == GroupType::EllipticCurve)
+            .map(|spec| spec.iana_value)
+            .collect();
+        let any_curve_supported = specs.iter().zip(outcomes).any(|(spec, outcome)| {
+            spec.group_type == GroupType::EllipticCurve && *outcome == GroupProbeOutcome::Supported
+        });
+        if any_curve_supported || curves.is_empty() {
+            return (Vec::new(), false);
+        }
+        let (discovered, inconclusive) = self.discover_tls12_curves(&curves).await;
+        #[rustfmt::skip]
+        tracing::debug!(event_name = "groups.raw_discovery.completed", discovered = discovered.len(), inconclusive, "Raw TLS 1.2 curve discovery completed");
+        (discovered, inconclusive)
     }
 
     /// Probe whether the server supports a single key exchange group by offering
