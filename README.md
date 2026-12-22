@@ -1224,7 +1224,10 @@ and the conditions that produce an inconclusive verdict.
 
 Client simulations expose a versioned compatibility contract with explicit
 rustls and metadata-only limitations; see
-[client compatibility profiles](docs/client-compatibility-profiles.md).
+[client compatibility profiles](docs/client-compatibility-profiles.md). A simulated
+client whose rustls handshake the server refuses, while the real client also
+offers suites or groups rustls cannot send (CBC, static RSA, DHE, FFDHE), is
+reported as inconclusive rather than failed.
 Delegated-credential checks parse OpenSSL's decrypted TLS 1.3 `Certificate`
 handshake and verify RFC 9345 extension 34 when present; TLS 1.2 uses the
 X.509 prerequisite fallback and certificate-only backends conservatively report
