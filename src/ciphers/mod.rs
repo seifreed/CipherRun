@@ -56,9 +56,12 @@ impl CipherSuite {
             CipherStrength::NULL
         } else if self.export {
             CipherStrength::Export
-        } else if self.bits < 128 || self.is_rc4() {
-            // RC4 is prohibited by RFC 7465 regardless of its 128-bit key, so
-            // it must not share the MEDIUM tier with 128-bit AES suites.
+        } else if self.bits < 128 || self.is_rc4() || self.uses_64_bit_block() {
+            // RC4 is prohibited by RFC 7465 regardless of its 128-bit key, and
+            // 64-bit block ciphers (3DES, IDEA, RC2) are SWEET32-exposed; 3DES
+            // also gives only 112 bits of effective security despite its
+            // nominal 168-bit key. None of them may share the MEDIUM tier with
+            // 128-bit AES suites.
             CipherStrength::Low
         } else if self.bits < 256 {
             CipherStrength::Medium
@@ -155,6 +158,29 @@ mod tests {
 
         cipher.bits = 256;
         assert_eq!(cipher.strength(), CipherStrength::High);
+    }
+
+    #[test]
+    fn test_cipher_strength_64_bit_block_ciphers_are_low() {
+        // 3DES reports a nominal 168-bit key (Enc=3DES(168)) but offers only
+        // 112 bits of effective security and a 64-bit block (SWEET32), so it
+        // is LOW like sslscan/testssl report it, never MEDIUM.
+        let mut cipher = base_cipher();
+        cipher.protocol = "TLSv1.2".to_string();
+        cipher.openssl_name = "DES-CBC3-SHA".to_string();
+        cipher.iana_name = "TLS_RSA_WITH_3DES_EDE_CBC_SHA".to_string();
+        cipher.encryption = "3DES(168)".to_string();
+        cipher.bits = 168;
+        assert_eq!(cipher.strength(), CipherStrength::Low);
+
+        for encryption in ["IDEA(128)", "RC2(128)"] {
+            cipher.encryption = encryption.to_string();
+            cipher.bits = 128;
+            assert_eq!(cipher.strength(), CipherStrength::Low, "{encryption}");
+        }
+
+        cipher.encryption = "AES(128)".to_string();
+        assert_eq!(cipher.strength(), CipherStrength::Medium);
     }
 
     #[test]
