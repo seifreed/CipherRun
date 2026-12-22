@@ -1,14 +1,15 @@
 // Network probing for POODLE vulnerability detection
 //
-// Handles the SSL 3.0 and CBC prerequisite checks and the crafted encrypted
-// records of the padding-oracle checks (see `encrypted_probe.rs`).
+// Handles the SSL 3.0 and CBC prerequisite checks, the CBC family discovery
+// and the crafted encrypted records of the padding-oracle checks (see
+// `encrypted_probe.rs`).
 
 use crate::Result;
 use crate::utils::network::Target;
-use crate::utils::{VulnSslConfig, test_vuln_ssl_connection_outcome};
 use std::time::Duration;
 
-use super::encrypted_probe::{CbcSuites, RecordObservation};
+use super::cbc_suites::{CbcFamily, CbcProtocol};
+use super::encrypted_probe::RecordObservation;
 use super::record_builder::CraftedRecord;
 
 /// Per-scan connection parameters every POODLE probe honours.
@@ -31,25 +32,29 @@ pub(super) trait ProbeBackend: Send + Sync {
         options: ProbeOptions<'_>,
     ) -> Result<Option<bool>>;
 
-    async fn cbc_connection_outcome(
-        &self,
-        target: &Target,
-        options: ProbeOptions<'_>,
-    ) -> Result<Option<bool>>;
-
     async fn supports_cbc_ciphers(
         &self,
         target: &Target,
         options: ProbeOptions<'_>,
     ) -> Result<Option<bool>>;
 
+    /// The family of the CBC suite the server picks over `protocol` when
+    /// offered every suite outside `excluded`; `Ok(None)` when it refuses.
+    async fn accepted_cbc_family(
+        &self,
+        target: &Target,
+        protocol: CbcProtocol,
+        excluded: &[CbcFamily],
+        options: ProbeOptions<'_>,
+    ) -> Result<Option<CbcFamily>>;
+
     /// Send one crafted encrypted CBC record and observe the reaction for
-    /// up to `window`; `Ok(None)` when none of `suites` could be negotiated.
+    /// up to `window`; `Ok(None)` when no suite of `family` was negotiated.
     async fn crafted_record_reaction(
         &self,
         target: &Target,
         record: CraftedRecord,
-        suites: CbcSuites,
+        family: CbcFamily,
         options: ProbeOptions<'_>,
         window: Duration,
     ) -> Result<Option<RecordObservation>>;
@@ -83,22 +88,6 @@ impl ProbeBackend for NetworkProbeBackend {
         })
     }
 
-    async fn cbc_connection_outcome(
-        &self,
-        target: &Target,
-        options: ProbeOptions<'_>,
-    ) -> Result<Option<bool>> {
-        test_vuln_ssl_connection_outcome(
-            target,
-            VulnSslConfig::tls10_with_ciphers("AES128-SHA:AES256-SHA:DES-CBC3-SHA")
-                .with_starttls(options.starttls)
-                .with_starttls_hostname(options.starttls_hostname.map(str::to_owned))
-                .with_starttls_server_mode(options.starttls_server_mode)
-                .with_sni(options.sni_hostname.map(str::to_owned)),
-        )
-        .await
-    }
-
     async fn supports_cbc_ciphers(
         &self,
         target: &Target,
@@ -107,15 +96,25 @@ impl ProbeBackend for NetworkProbeBackend {
         supports_cbc_ciphers(target, options).await
     }
 
+    async fn accepted_cbc_family(
+        &self,
+        target: &Target,
+        protocol: CbcProtocol,
+        excluded: &[CbcFamily],
+        options: ProbeOptions<'_>,
+    ) -> Result<Option<CbcFamily>> {
+        super::encrypted_probe::accepted_family(target, protocol, excluded, options).await
+    }
+
     async fn crafted_record_reaction(
         &self,
         target: &Target,
         record: CraftedRecord,
-        suites: CbcSuites,
+        family: CbcFamily,
         options: ProbeOptions<'_>,
         window: Duration,
     ) -> Result<Option<RecordObservation>> {
-        super::encrypted_probe::crafted_record_reaction(target, record, suites, options, window)
+        super::encrypted_probe::crafted_record_reaction(target, record, family, options, window)
             .await
     }
 }
@@ -247,7 +246,7 @@ mod tests {
         };
         let (addr, captured) = spawn_sni_capture().await;
         let outcome = NetworkProbeBackend
-            .cbc_connection_outcome(&sni_capture_target(addr), options)
+            .accepted_cbc_family(&sni_capture_target(addr), CbcProtocol::Tls12, &[], options)
             .await
             .expect("probe should complete");
         assert_eq!(
@@ -257,7 +256,7 @@ mod tests {
                 .as_deref(),
             Some("vhost.example.test")
         );
-        assert_eq!(outcome, None, "a dropped connection is inconclusive");
+        assert_eq!(outcome, None, "a closed connection refuses the suites");
 
         let (addr, captured) = spawn_sni_capture().await;
         supports_cbc_ciphers(&sni_capture_target(addr), options)

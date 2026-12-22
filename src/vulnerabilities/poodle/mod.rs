@@ -16,13 +16,19 @@
 //
 // Detection follows Tripwire's padcheck (Craig Young, Black Hat Asia 2019)
 // and RUB-NDS TLS-Padding-Oracles (Merget et al., USENIX Security 2019):
-// complete a real TLS 1.1/1.2 AES-CBC handshake, send one encrypted record
-// with a chosen MAC/padding defect (record_builder.rs, encrypted_probe.rs)
-// and compare how the server reacts to the different defects.
+// complete a real TLS 1.0-1.2 CBC handshake (raw_handshake.rs), send one
+// encrypted record with a chosen MAC/padding defect (record_builder.rs,
+// encrypted_probe.rs) and compare how the server reacts to the different
+// defects, for every CBC family (protocol, cipher, MAC) the server accepts
+// (families.rs).
 
+mod cbc_suites;
 mod encrypted_probe;
+mod families;
 mod network_probes;
+mod raw_handshake;
 mod record_builder;
+mod record_layer;
 mod result;
 
 use crate::Result;
@@ -31,7 +37,9 @@ use crate::utils::timing::{TimingOracleConfig, TimingSampleSet, detect_timing_or
 use std::sync::Arc;
 use std::time::Duration;
 
-use encrypted_probe::{CbcSuites, OBSERVE_WINDOW, RecordObservation, RecordReaction};
+use cbc_suites::CbcFamily;
+use encrypted_probe::{OBSERVE_WINDOW, RecordObservation, RecordReaction};
+use families::{FamilyScan, combine_family_results};
 use record_builder::CraftedRecord;
 pub use result::{PoodleTestResult, PoodleVariant, PoodleVariantResult, TimingData};
 
@@ -44,6 +52,8 @@ pub struct PoodleTester<'a> {
     /// SNI override (`--sni-name`); `None` derives it from the target hostname.
     sni_hostname: Option<String>,
     probe_backend: Arc<dyn network_probes::ProbeBackend>,
+    /// CBC families the server accepts, discovered on first use.
+    cbc_families: tokio::sync::OnceCell<FamilyScan>,
 }
 
 /// Padding-oracle probe outcomes for the target.
@@ -61,6 +71,7 @@ impl<'a> PoodleTester<'a> {
             starttls_server_mode: false,
             sni_hostname: None,
             probe_backend: Arc::new(network_probes::NetworkProbeBackend),
+            cbc_families: tokio::sync::OnceCell::new(),
         }
     }
 
@@ -140,11 +151,8 @@ impl<'a> PoodleTester<'a> {
 
     /// Run every padding-oracle probe against `target`.
     async fn oracle_probes(&self, target: &Target) -> Result<OracleProbes> {
-        // Check CBC connectivity once (same check test_tls_poodle does internally).
-        let cbc_connected = self
-            .probe_backend
-            .cbc_connection_outcome(target, self.probe_options())
-            .await?;
+        // Check CBC support once (same check test_tls_poodle does internally).
+        let cbc_gate = self.cbc_gate(target).await?;
 
         // Run each sub-test once and reuse results for both tls_poodle and variants list.
         let zombie = self.test_zombie_poodle(target).await?;
@@ -152,10 +160,9 @@ impl<'a> PoodleTester<'a> {
         let sleeping = self.test_sleeping_poodle(target).await?;
         let openssl_0len = self.test_openssl_0length(target).await?;
 
-        let tls_poodle = if cbc_connected == Some(true) {
-            Some(zombie.vulnerable || golden.vulnerable || sleeping.vulnerable)
-        } else {
-            None
+        let tls_poodle = match cbc_gate {
+            Some(true) => Some(zombie.vulnerable || golden.vulnerable || sleeping.vulnerable),
+            other => other,
         };
 
         Ok(OracleProbes {
@@ -189,8 +196,8 @@ impl<'a> PoodleTester<'a> {
                 Some(true) => {
                     "TLS implementation vulnerable to POODLE-style attack".to_string()
                 }
-                None => "TLS POODLE test inconclusive - no CBC cipher connection could be established to probe for a padding oracle".to_string(),
-                Some(false) => "TLS implementation not vulnerable to POODLE because CBC-based TLS negotiation was not observed".to_string(),
+                None => "TLS POODLE test inconclusive - no CBC suite could be negotiated to probe for a padding oracle".to_string(),
+                Some(false) => "TLS implementation not vulnerable to POODLE: no CBC suite is accepted, or no CBC family showed a padding oracle".to_string(),
             },
             timing_data: None,
         }
@@ -205,13 +212,9 @@ impl<'a> PoodleTester<'a> {
 
     /// Test for TLS POODLE vulnerability
     async fn test_tls_poodle(&self, target: &Target) -> Result<Option<bool>> {
-        let connected = self
-            .probe_backend
-            .cbc_connection_outcome(target, self.probe_options())
-            .await?;
-
-        if connected != Some(true) {
-            return Ok(None);
+        let gate = self.cbc_gate(target).await?;
+        if gate != Some(true) {
+            return Ok(gate);
         }
 
         let zombie = self.test_zombie_poodle(target).await?;
@@ -248,7 +251,8 @@ impl<'a> PoodleTester<'a> {
     }
 
     /// Send the `oracle` and `control` records on fresh, fully handshaken
-    /// connections, `ORACLE_ROUNDS` times, and compare the reactions.
+    /// connections, `ORACLE_ROUNDS` times per accepted CBC family, and
+    /// compare the reactions.
     async fn test_response_oracle_variant(
         &self,
         target: &Target,
@@ -256,77 +260,78 @@ impl<'a> PoodleTester<'a> {
         oracle: MalformedRecordType,
         control: MalformedRecordType,
     ) -> Result<PoodleVariantResult> {
-        match self
-            .probe_backend
-            .supports_cbc_ciphers(target, self.probe_options())
-            .await?
-        {
-            Some(true) => {}
-            Some(false) => return Ok(Self::cbc_not_supported_result(variant)),
-            None => return Ok(Self::cbc_inconclusive_result(variant)),
+        let scan = match self.testable_families(target, variant).await? {
+            Ok(scan) => scan,
+            Err(result) => return Ok(result),
+        };
+        let mut results = Vec::with_capacity(scan.tested.len());
+        for &family in &scan.tested {
+            let rounds = self
+                .record_rounds(
+                    target,
+                    variant,
+                    family,
+                    [
+                        CraftedRecord::Oracle(oracle),
+                        CraftedRecord::Oracle(control),
+                    ],
+                    ORACLE_ROUNDS,
+                )
+                .await;
+            let result = match rounds {
+                Ok(rounds) => response_oracle_result(variant, family, oracle, control, &rounds),
+                Err(reason) => crafted_record_inconclusive(variant, &reason),
+            };
+            results.push((family, result));
         }
+        Ok(combine_family_results(variant, results, scan))
+    }
 
-        let mut suites = CbcSuites::AnyAesCbc;
-        let mut rounds = Vec::with_capacity(ORACLE_ROUNDS);
-        for _ in 0..ORACLE_ROUNDS {
+    /// Send each of `records` on a fresh connection over `family`, `rounds`
+    /// times; `Err` holds the reason a probe could not complete.
+    async fn record_rounds(
+        &self,
+        target: &Target,
+        variant: PoodleVariant,
+        family: CbcFamily,
+        [first, second]: [CraftedRecord; 2],
+        rounds: usize,
+    ) -> std::result::Result<Vec<(RecordReaction, RecordReaction)>, String> {
+        let mut reactions = Vec::with_capacity(rounds);
+        for _ in 0..rounds {
             let first = self
-                .crafted_reaction(
-                    target,
-                    variant,
-                    CraftedRecord::Oracle(oracle),
-                    &mut suites,
-                    OBSERVE_WINDOW,
-                )
-                .await;
+                .crafted_reaction(target, variant, first, family, OBSERVE_WINDOW)
+                .await?;
             let second = self
-                .crafted_reaction(
-                    target,
-                    variant,
-                    CraftedRecord::Oracle(control),
-                    &mut suites,
-                    OBSERVE_WINDOW,
-                )
-                .await;
-            match (first, second) {
-                (Ok(first), Ok(second)) => rounds.push((first.reaction, second.reaction)),
-                (Err(reason), _) | (_, Err(reason)) => {
-                    return Ok(crafted_record_inconclusive(variant, &reason));
-                }
-            }
+                .crafted_reaction(target, variant, second, family, OBSERVE_WINDOW)
+                .await?;
+            reactions.push((first.reaction, second.reaction));
         }
-        Ok(response_oracle_result(variant, oracle, control, &rounds))
+        Ok(reactions)
     }
 
     /// Test for Sleeping POODLE - Timing-based padding oracle
+    /// over the first accepted CBC family (a remote timing difference is never
+    /// more than suspected, so one family bounds the cost).
     async fn test_sleeping_poodle(&self, target: &Target) -> Result<PoodleVariantResult> {
-        match self
-            .probe_backend
-            .supports_cbc_ciphers(target, self.probe_options())
-            .await?
-        {
-            Some(true) => {}
-            Some(false) => {
-                return Ok(Self::cbc_not_supported_result(
-                    PoodleVariant::SleepingPoodle,
-                ));
-            }
-            None => return Ok(Self::cbc_inconclusive_result(PoodleVariant::SleepingPoodle)),
-        }
+        let variant = PoodleVariant::SleepingPoodle;
+        let family = match self.testable_families(target, variant).await? {
+            Ok(scan) => scan.tested[0],
+            Err(result) => return Ok(result),
+        };
 
         // Increased from 20 to 30 for better statistical confidence
         const SAMPLES: usize = 30;
         let mut valid_timings = TimingSampleSet::with_capacity(SAMPLES);
         let mut invalid_timings = TimingSampleSet::with_capacity(SAMPLES);
 
-        let variant = PoodleVariant::SleepingPoodle;
-        let mut suites = CbcSuites::AnyAesCbc;
         for _ in 0..SAMPLES {
             let valid = self
                 .crafted_reaction(
                     target,
                     variant,
                     CraftedRecord::Oracle(MalformedRecordType::ValidPaddingOnly),
-                    &mut suites,
+                    family,
                     SLEEPING_WINDOW,
                 )
                 .await;
@@ -335,7 +340,7 @@ impl<'a> PoodleTester<'a> {
                     target,
                     variant,
                     CraftedRecord::Oracle(MalformedRecordType::BothInvalid),
-                    &mut suites,
+                    family,
                     SLEEPING_WINDOW,
                 )
                 .await;
@@ -351,10 +356,9 @@ impl<'a> PoodleTester<'a> {
             tokio::time::sleep(Duration::from_millis(150)).await;
         }
 
-        Ok(Self::sleeping_poodle_result(
-            &valid_timings,
-            &invalid_timings,
-        ))
+        let mut result = Self::sleeping_poodle_result(&valid_timings, &invalid_timings);
+        result.details.push_str(&format!(" [{family}]"));
+        Ok(result)
     }
 
     fn sleeping_poodle_result(
@@ -486,76 +490,68 @@ impl<'a> PoodleTester<'a> {
     /// OpenSSL 1.0.2 before 1.0.2r, used by an application that calls
     /// `SSL_shutdown()` twice after a protocol error, keeps the connection
     /// open after rejecting a zero-length CBC record with valid padding and
-    /// closes it at once when the padding is invalid (see `zero_length.rs`).
-    /// Each round sends both records on fresh, fully handshaken connections.
+    /// closes it at once when the padding is invalid. The oracle only shows
+    /// on suites without a stitched AES-NI implementation (SHA-384 MACs,
+    /// 3DES, Camellia), so every accepted CBC family is tested. Each round
+    /// sends both records on fresh, fully handshaken connections.
     async fn test_openssl_0length(&self, target: &Target) -> Result<PoodleVariantResult> {
-        match self
-            .probe_backend
-            .supports_cbc_ciphers(target, self.probe_options())
-            .await?
-        {
-            Some(true) => {}
-            Some(false) => {
-                return Ok(Self::cbc_not_supported_result(
-                    PoodleVariant::OpenSsl0Length,
-                ));
-            }
-            None => return Ok(Self::cbc_inconclusive_result(PoodleVariant::OpenSsl0Length)),
-        }
-
         let variant = PoodleVariant::OpenSsl0Length;
-        let mut suites = CbcSuites::Sha384;
-        let mut rounds = Vec::with_capacity(ZERO_LENGTH_ROUNDS);
-        for _ in 0..ZERO_LENGTH_ROUNDS {
-            let valid = CraftedRecord::ZeroLength {
+        let scan = match self.testable_families(target, variant).await? {
+            Ok(scan) => scan,
+            Err(result) => return Ok(result),
+        };
+        let records = [
+            CraftedRecord::ZeroLength {
                 valid_padding: true,
-            };
-            let invalid = CraftedRecord::ZeroLength {
+            },
+            CraftedRecord::ZeroLength {
                 valid_padding: false,
+            },
+        ];
+        let mut results = Vec::with_capacity(scan.tested.len());
+        for &family in &scan.tested {
+            let rounds = self
+                .record_rounds(target, variant, family, records, ZERO_LENGTH_ROUNDS)
+                .await;
+            let result = match rounds {
+                Ok(rounds) => zero_length_result(family, &rounds),
+                Err(reason) => crafted_record_inconclusive(variant, &reason),
             };
-            let valid = self
-                .crafted_reaction(target, variant, valid, &mut suites, OBSERVE_WINDOW)
-                .await;
-            let invalid = self
-                .crafted_reaction(target, variant, invalid, &mut suites, OBSERVE_WINDOW)
-                .await;
-            match (valid, invalid) {
-                (Ok(valid), Ok(invalid)) => rounds.push((valid.reaction, invalid.reaction)),
-                (Err(reason), _) | (_, Err(reason)) => {
-                    return Ok(crafted_record_inconclusive(variant, &reason));
-                }
-            }
+            results.push((family, result));
         }
-        Ok(zero_length_result(&rounds))
+        Ok(combine_family_results(variant, results, scan))
     }
 
-    /// One crafted-record probe, falling back from the SHA-384 suites to any
-    /// AES-CBC suite when the server negotiates none of them. `Err` holds
-    /// the reason the probe could not complete.
+    /// One crafted-record probe over `family`, retried once after a
+    /// transport failure (a lost packet or a slow handshake among the many
+    /// probe connections). `Err` holds the reason the probe could not complete.
     async fn crafted_reaction(
         &self,
         target: &Target,
         variant: PoodleVariant,
         record: CraftedRecord,
-        suites: &mut CbcSuites,
+        family: CbcFamily,
         window: Duration,
     ) -> std::result::Result<RecordObservation, String> {
+        let mut retried = false;
         loop {
             let outcome = self
                 .probe_backend
-                .crafted_record_reaction(target, record, *suites, self.probe_options(), window)
+                .crafted_record_reaction(target, record, family, self.probe_options(), window)
                 .await;
             match outcome {
                 Ok(Some(observation)) => return Ok(observation),
-                Ok(None) if *suites == CbcSuites::Sha384 => {
-                    *suites = CbcSuites::AnyAesCbc;
-                }
                 Ok(None) => {
-                    return Err("no AES-CBC suite could be negotiated over TLS 1.1/1.2 (the server refused or closed the handshake)".to_string());
+                    return Err(format!(
+                        "the server refused the {family} suites it had accepted during discovery"
+                    ));
                 }
                 Err(error) => {
-                    log_crafted_record_probe_failed(variant, &error);
-                    return Err(format!("a probe connection failed: {error}"));
+                    log_crafted_record_probe_failed(variant, &error, retried);
+                    if retried {
+                        return Err(format!("a probe connection failed twice: {error}"));
+                    }
+                    retried = true;
                 }
             }
         }
@@ -592,9 +588,10 @@ const ORACLE_ROUNDS: usize = 3;
 const SLEEPING_WINDOW: Duration = Duration::from_secs(2);
 
 /// Record a crafted-record probe that could not complete.
-fn log_crafted_record_probe_failed(variant: PoodleVariant, error: &crate::TlsError) {
+fn log_crafted_record_probe_failed(variant: PoodleVariant, error: &crate::TlsError, retried: bool) {
+    let outcome = if retried { "inconclusive" } else { "retrying" };
     #[rustfmt::skip]
-    tracing::debug!(event_name = "vulnerability.poodle.crafted_record.probe_failed", variant = variant.name(), error_code = error.observability_code(), outcome = "inconclusive", "POODLE crafted-record probe failed");
+    tracing::debug!(event_name = "vulnerability.poodle.crafted_record.probe_failed", variant = variant.name(), error_code = error.observability_code(), retried, outcome, "POODLE crafted-record probe failed");
 }
 
 fn crafted_record_inconclusive(variant: PoodleVariant, reason: &str) -> PoodleVariantResult {
@@ -637,6 +634,7 @@ fn describe_reaction(reaction: &RecordReaction) -> String {
 /// inconclusive otherwise.
 fn response_oracle_result(
     variant: PoodleVariant,
+    family: CbcFamily,
     oracle: MalformedRecordType,
     control: MalformedRecordType,
     rounds: &[(RecordReaction, RecordReaction)],
@@ -677,7 +675,14 @@ fn response_oracle_result(
             ),
         ),
     };
-    log_response_oracle_verdict(variant, vulnerable, inconclusive, differing, identical);
+    log_response_oracle_verdict(
+        variant,
+        family,
+        vulnerable,
+        inconclusive,
+        differing,
+        identical,
+    );
     PoodleVariantResult {
         variant,
         vulnerable,
@@ -689,13 +694,14 @@ fn response_oracle_result(
 
 fn log_response_oracle_verdict(
     variant: PoodleVariant,
+    family: CbcFamily,
     vulnerable: bool,
     inconclusive: bool,
     differing: usize,
     same: usize,
 ) {
     #[rustfmt::skip]
-    tracing::info!(event_name = "vulnerability.poodle.response_oracle.verdict", variant = variant.name(), vulnerable, inconclusive, differing, same, "POODLE response-oracle verdict");
+    tracing::info!(event_name = "vulnerability.poodle.response_oracle.verdict", variant = variant.name(), family = %family, vulnerable, inconclusive, differing, same, "POODLE response-oracle verdict");
 }
 
 /// Verdict from (valid padding, invalid padding) reactions: vulnerable only
@@ -703,7 +709,10 @@ fn log_response_oracle_verdict(
 /// with an alert, the connection left open for valid padding and closed for
 /// invalid padding); not vulnerable when the two records always get the same
 /// reaction; inconclusive otherwise.
-fn zero_length_result(rounds: &[(RecordReaction, RecordReaction)]) -> PoodleVariantResult {
+fn zero_length_result(
+    family: CbcFamily,
+    rounds: &[(RecordReaction, RecordReaction)],
+) -> PoodleVariantResult {
     let signature = rounds.iter().filter(|(valid, invalid)| {
         valid.alerted && invalid.alerted && !valid.closed && invalid.closed
     });
@@ -735,7 +744,7 @@ fn zero_length_result(rounds: &[(RecordReaction, RecordReaction)]) -> PoodleVari
             ),
         )
     };
-    log_zero_length_verdict(vulnerable, inconclusive, signature, identical);
+    log_zero_length_verdict(family, vulnerable, inconclusive, signature, identical);
     PoodleVariantResult {
         variant: PoodleVariant::OpenSsl0Length,
         vulnerable,
@@ -745,9 +754,15 @@ fn zero_length_result(rounds: &[(RecordReaction, RecordReaction)]) -> PoodleVari
     }
 }
 
-fn log_zero_length_verdict(vulnerable: bool, inconclusive: bool, matched: usize, same: usize) {
+fn log_zero_length_verdict(
+    family: CbcFamily,
+    vulnerable: bool,
+    inconclusive: bool,
+    matched: usize,
+    same: usize,
+) {
     #[rustfmt::skip]
-    tracing::info!(event_name = "vulnerability.poodle.openssl_0length.verdict", vulnerable, inconclusive, matched, same, "OpenSSL 0-Length verdict");
+    tracing::info!(event_name = "vulnerability.poodle.openssl_0length.verdict", family = %family, vulnerable, inconclusive, matched, same, "OpenSSL 0-Length verdict");
 }
 
 // ── Internal types ──────────────────────────────────────────────────────────
@@ -767,3 +782,7 @@ pub(crate) enum MalformedRecordType {
 #[cfg(test)]
 #[path = "tests.rs"]
 mod tests;
+
+#[cfg_attr(coverage_nightly, coverage(off))]
+#[cfg(test)]
+mod test_servers;

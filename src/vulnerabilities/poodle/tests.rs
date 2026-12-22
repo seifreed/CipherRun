@@ -1,17 +1,37 @@
 use super::*;
 use crate::utils::test_support::example_com_loopback_target;
+use cbc_suites::{CbcProtocol, CipherKind, Mac};
 use std::sync::Arc;
 
 struct ScriptedProbeBackend {
     ssl3_supported: Option<bool>,
-    cbc_connection: Option<bool>,
+    /// The families discovery finds, in the server's order.
+    families: Vec<CbcFamily>,
+    /// Discovery fails after the scripted families.
+    discovery_error: bool,
     cbc_supported: Option<bool>,
     script: RecordScript,
     calls: std::sync::atomic::AtomicUsize,
 }
 
 /// Scripted reaction to the `call`-th crafted record.
-type RecordScript = fn(CraftedRecord, CbcSuites, usize) -> Result<Option<RecordObservation>>;
+type RecordScript = fn(CraftedRecord, CbcFamily, usize) -> Result<Option<RecordObservation>>;
+
+const TLS12_AES_SHA: CbcFamily = CbcFamily {
+    protocol: CbcProtocol::Tls12,
+    cipher: CipherKind::Aes,
+    mac: Mac::Sha1,
+};
+const TLS12_AES_SHA384: CbcFamily = CbcFamily {
+    protocol: CbcProtocol::Tls12,
+    cipher: CipherKind::Aes,
+    mac: Mac::Sha384,
+};
+const TLS10_3DES_SHA: CbcFamily = CbcFamily {
+    protocol: CbcProtocol::Tls10,
+    cipher: CipherKind::TripleDes,
+    mac: Mac::Sha1,
+};
 
 const ALERT_CLOSE: RecordReaction = RecordReaction {
     alerted: true,
@@ -43,7 +63,7 @@ fn observed(reaction: RecordReaction, response_ms: f64) -> Result<Option<RecordO
 /// closed, in 1 ms.
 fn identical_reactions(
     _: CraftedRecord,
-    _: CbcSuites,
+    _: CbcFamily,
     _: usize,
 ) -> Result<Option<RecordObservation>> {
     observed(ALERT_CLOSE, 1.0)
@@ -53,7 +73,7 @@ fn identical_reactions(
 /// padding leaves the connection open, a valid MAC closes it silently.
 fn oracle_reactions(
     record: CraftedRecord,
-    _: CbcSuites,
+    _: CbcFamily,
     _: usize,
 ) -> Result<Option<RecordObservation>> {
     match record {
@@ -78,14 +98,6 @@ impl network_probes::ProbeBackend for ScriptedProbeBackend {
         Ok(self.ssl3_supported)
     }
 
-    async fn cbc_connection_outcome(
-        &self,
-        _target: &Target,
-        _options: network_probes::ProbeOptions<'_>,
-    ) -> Result<Option<bool>> {
-        Ok(self.cbc_connection)
-    }
-
     async fn supports_cbc_ciphers(
         &self,
         _target: &Target,
@@ -94,16 +106,35 @@ impl network_probes::ProbeBackend for ScriptedProbeBackend {
         Ok(self.cbc_supported)
     }
 
+    async fn accepted_cbc_family(
+        &self,
+        _target: &Target,
+        protocol: CbcProtocol,
+        excluded: &[CbcFamily],
+        _options: network_probes::ProbeOptions<'_>,
+    ) -> Result<Option<CbcFamily>> {
+        let next = self
+            .families
+            .iter()
+            .find(|family| family.protocol == protocol && !excluded.contains(family));
+        match (next, self.discovery_error) {
+            (None, true) => Err(crate::TlsError::Other(
+                "scripted discovery failure".to_string(),
+            )),
+            (next, _) => Ok(next.copied()),
+        }
+    }
+
     async fn crafted_record_reaction(
         &self,
         _target: &Target,
         record: CraftedRecord,
-        suites: CbcSuites,
+        family: CbcFamily,
         _options: network_probes::ProbeOptions<'_>,
         _window: Duration,
     ) -> Result<Option<RecordObservation>> {
         let call = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        (self.script)(record, suites, call)
+        (self.script)(record, family, call)
     }
 }
 
@@ -151,6 +182,8 @@ fn scripted_tester(
     )
 }
 
+/// A tester whose server accepts one TLS 1.2 AES-CBC family when
+/// `cbc_connection` is `Some(true)` and none otherwise.
 fn script_tester(
     target: &Target,
     ssl3_supported: Option<bool>,
@@ -158,10 +191,32 @@ fn script_tester(
     cbc_supported: Option<bool>,
     script: RecordScript,
 ) -> PoodleTester<'_> {
+    let families = match cbc_connection {
+        Some(true) => vec![TLS12_AES_SHA],
+        _ => Vec::new(),
+    };
     PoodleTester::new(target).with_probe_backend(Arc::new(ScriptedProbeBackend {
         ssl3_supported,
-        cbc_connection,
+        families,
+        discovery_error: false,
         cbc_supported,
+        script,
+        calls: Default::default(),
+    }))
+}
+
+/// A tester whose CBC server accepts `families`.
+fn family_tester(
+    target: &Target,
+    families: Vec<CbcFamily>,
+    discovery_error: bool,
+    script: RecordScript,
+) -> PoodleTester<'_> {
+    PoodleTester::new(target).with_probe_backend(Arc::new(ScriptedProbeBackend {
+        ssl3_supported: Some(false),
+        families,
+        discovery_error,
+        cbc_supported: Some(true),
         script,
         calls: Default::default(),
     }))
@@ -474,12 +529,12 @@ async fn zero_length_inconsistent_reactions_are_inconclusive() {
     // The oracle signature in the first round only.
     fn first_round_oracle(
         record: CraftedRecord,
-        suites: CbcSuites,
+        family: CbcFamily,
         call: usize,
     ) -> Result<Option<RecordObservation>> {
         match call {
-            0 | 1 => oracle_reactions(record, suites, call),
-            _ => identical_reactions(record, suites, call),
+            0 | 1 => oracle_reactions(record, family, call),
+            _ => identical_reactions(record, family, call),
         }
     }
     let target = example_com_loopback_target(443);
@@ -495,49 +550,293 @@ async fn zero_length_inconsistent_reactions_are_inconclusive() {
     );
 }
 
+/// The 0-Length oracle shows only on unstitched suites (SHA-384 MACs,
+/// 3DES): one such family is enough for a vulnerable verdict.
 #[tokio::test]
-async fn zero_length_falls_back_from_sha384_to_any_aes_cbc() {
-    fn sha384_unsupported(
+async fn zero_length_oracle_on_one_family_is_vulnerable() {
+    fn sha384_only(
         record: CraftedRecord,
-        suites: CbcSuites,
+        family: CbcFamily,
         call: usize,
     ) -> Result<Option<RecordObservation>> {
-        match suites {
-            CbcSuites::Sha384 => Ok(None),
-            CbcSuites::AnyAesCbc => oracle_reactions(record, suites, call),
+        match family {
+            TLS12_AES_SHA384 => oracle_reactions(record, family, call),
+            _ => identical_reactions(record, family, call),
         }
     }
     let target = example_com_loopback_target(443);
-    let result = zero_length_tester(&target, sha384_unsupported)
-        .test_openssl_0length(&target)
-        .await
-        .unwrap();
-    assert!(result.vulnerable, "{}", result.details);
+    let result = family_tester(
+        &target,
+        vec![TLS12_AES_SHA, TLS12_AES_SHA384],
+        false,
+        sha384_only,
+    )
+    .test_openssl_0length(&target)
+    .await
+    .unwrap();
+    assert!(result.vulnerable && !result.inconclusive, "{result:?}");
+    assert!(
+        result.details.contains("[TLS 1.2 AES-CBC/SHA-384]; per CBC family: TLS 1.2 AES-CBC/SHA-1 not vulnerable, TLS 1.2 AES-CBC/SHA-384 vulnerable"),
+        "{}",
+        result.details
+    );
 }
 
 #[tokio::test]
-async fn zero_length_without_aes_cbc_suite_is_inconclusive() {
-    fn no_suite(_: CraftedRecord, _: CbcSuites, _: usize) -> Result<Option<RecordObservation>> {
-        Ok(None)
-    }
+async fn no_testable_family_is_inconclusive() {
     let target = example_com_loopback_target(443);
-    let result = zero_length_tester(&target, no_suite)
+    // CBC suites exist (wire probe), but none of a family the probe can
+    // encrypt: TLS-1.0-only single-DES, say.
+    let result = family_tester(&target, Vec::new(), false, identical_reactions)
         .test_openssl_0length(&target)
         .await
         .unwrap();
     assert!(!result.vulnerable && result.inconclusive);
     assert!(
-        result.details.contains("no AES-CBC suite"),
+        result
+            .details
+            .contains("accepted no CBC suite the probe can encrypt"),
         "{}",
         result.details
     );
+    // A discovery failure is the reason given.
+    let result = family_tester(&target, Vec::new(), true, identical_reactions)
+        .test_zombie_poodle(&target)
+        .await
+        .unwrap();
+    assert!(!result.vulnerable && result.inconclusive);
+    assert!(
+        result
+            .details
+            .contains("CBC suite discovery over Tls12 failed: scripted discovery failure"),
+        "{}",
+        result.details
+    );
+    // TLS POODLE cannot be judged without a testable family.
+    let tester = family_tester(&target, Vec::new(), false, identical_reactions);
+    assert_eq!(tester.test_tls_poodle(&target).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_family_refused_after_discovery_is_inconclusive() {
+    fn refused(_: CraftedRecord, _: CbcFamily, _: usize) -> Result<Option<RecordObservation>> {
+        Ok(None)
+    }
+    let target = example_com_loopback_target(443);
+    let result = zero_length_tester(&target, refused)
+        .test_openssl_0length(&target)
+        .await
+        .unwrap();
+    assert!(!result.vulnerable && result.inconclusive);
+    assert!(
+        result.details.contains(
+            "the server refused the TLS 1.2 AES-CBC/SHA-1 suites it had accepted during discovery"
+        ),
+        "{}",
+        result.details
+    );
+}
+
+/// Regression: only the server's preferred AES-CBC suite over TLS 1.1/1.2
+/// was tested, so an oracle limited to TLS 1.0 or 3DES (as on the Citrix
+/// and F5 devices of CVE-2019-5592) was missed. Every accepted family is
+/// tested now, and a vulnerable one decides the verdict even when another
+/// family's probe fails.
+#[tokio::test]
+async fn an_oracle_limited_to_tls10_3des_is_found() {
+    fn tls10_3des_oracle(
+        record: CraftedRecord,
+        family: CbcFamily,
+        call: usize,
+    ) -> Result<Option<RecordObservation>> {
+        match family {
+            TLS10_3DES_SHA => oracle_reactions(record, family, call),
+            TLS12_AES_SHA384 => Err(crate::TlsError::Other("scripted reset".to_string())),
+            _ => identical_reactions(record, family, call),
+        }
+    }
+    let target = example_com_loopback_target(443);
+    let tester = family_tester(
+        &target,
+        vec![TLS12_AES_SHA, TLS12_AES_SHA384, TLS10_3DES_SHA],
+        true,
+        tls10_3des_oracle,
+    );
+    let zombie = tester.test_zombie_poodle(&target).await.unwrap();
+    assert!(zombie.vulnerable && !zombie.inconclusive, "{zombie:?}");
+    assert!(
+        zombie.details.starts_with("Vulnerable to Zombie POODLE"),
+        "{}",
+        zombie.details
+    );
+    assert!(
+        zombie.details.ends_with("; CBC family discovery incomplete: CBC suite discovery over Tls12 failed: scripted discovery failure"),
+        "{}",
+        zombie.details
+    );
+    assert!(
+        zombie.details.contains("leaks MAC validity [TLS 1.0 3DES-CBC/SHA-1]; per CBC family: TLS 1.2 AES-CBC/SHA-1 not vulnerable, TLS 1.0 3DES-CBC/SHA-1 vulnerable, TLS 1.2 AES-CBC/SHA-384 inconclusive"),
+        "{}",
+        zombie.details
+    );
+    // Without the oracle family, a failed family makes the verdict
+    // inconclusive rather than not vulnerable.
+    let tester = family_tester(
+        &target,
+        vec![TLS12_AES_SHA, TLS12_AES_SHA384],
+        false,
+        tls10_3des_oracle,
+    );
+    let golden = tester.test_goldendoodle(&target).await.unwrap();
+    assert!(!golden.vulnerable && golden.inconclusive, "{golden:?}");
+    assert!(
+        golden
+            .details
+            .contains("scripted reset [TLS 1.2 AES-CBC/SHA-384]"),
+        "{}",
+        golden.details
+    );
+}
+
+/// A probe that fails once (a lost packet among many connections) is
+/// retried; only a second failure makes the family inconclusive.
+#[test]
+fn transient_probe_failures_are_retried_once() {
+    fn first_call_fails(
+        record: CraftedRecord,
+        family: CbcFamily,
+        call: usize,
+    ) -> Result<Option<RecordObservation>> {
+        match call {
+            0 => Err(crate::TlsError::Other("transient".to_string())),
+            _ => identical_reactions(record, family, call),
+        }
+    }
+    let target = example_com_loopback_target(443);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let mut result = None;
+    let logs = capture_logs(|| {
+        result = Some(
+            runtime
+                .block_on(zero_length_tester(&target, first_call_fails).test_zombie_poodle(&target))
+                .unwrap(),
+        );
+    });
+    let result = result.unwrap();
+    assert!(!result.vulnerable && !result.inconclusive, "{result:?}");
+    assert!(logs.contains("\"outcome\":\"retrying\""), "{logs}");
+    assert!(!logs.contains("\"outcome\":\"inconclusive\""), "{logs}");
+}
+
+/// Discovery takes the first family per protocol, then one per other
+/// (protocol, cipher) pair, then the MAC variants, and tests at most
+/// `MAX_TESTED_FAMILIES`: a server with AES and 3DES over TLS 1.0-1.2 gets
+/// its TLS 1.0 3DES family tested before a second TLS 1.2 AES MAC.
+#[tokio::test]
+async fn families_are_ordered_and_bounded() {
+    let family = |protocol, cipher, mac| CbcFamily {
+        protocol,
+        cipher,
+        mac,
+    };
+    let (aes, des) = (CipherKind::Aes, CipherKind::TripleDes);
+    let accepted = vec![
+        family(CbcProtocol::Tls12, aes, Mac::Sha256),
+        family(CbcProtocol::Tls12, aes, Mac::Sha384),
+        family(CbcProtocol::Tls12, aes, Mac::Sha1),
+        family(CbcProtocol::Tls12, des, Mac::Sha1),
+        family(CbcProtocol::Tls11, aes, Mac::Sha1),
+        family(CbcProtocol::Tls11, des, Mac::Sha1),
+        family(CbcProtocol::Tls10, aes, Mac::Sha1),
+        family(CbcProtocol::Tls10, des, Mac::Sha1),
+    ];
+    let target = example_com_loopback_target(443);
+    let tester = family_tester(&target, accepted.clone(), false, identical_reactions);
+    let scan = tester.cbc_families(&target).await;
+    assert_eq!(
+        scan.tested,
+        [
+            accepted[0],
+            accepted[4],
+            accepted[6],
+            accepted[3],
+            accepted[5],
+            accepted[7]
+        ]
+    );
+    assert_eq!(scan.untested, [accepted[1], accepted[2]]);
+    let result = tester.test_goldendoodle(&target).await.unwrap();
+    assert!(!result.vulnerable && !result.inconclusive, "{result:?}");
+    assert!(
+        result.details.contains("; 2 more accepted CBC families not tested (limit 6): TLS 1.2 AES-CBC/SHA-384, TLS 1.2 AES-CBC/SHA-1"),
+        "{}",
+        result.details
+    );
+    // Each check reuses the discovery.
+    assert!(std::ptr::eq(scan, tester.cbc_families(&target).await));
+}
+
+/// A backend that keeps returning an already excluded family cannot make
+/// discovery loop.
+#[tokio::test]
+async fn discovery_stops_when_a_family_repeats() {
+    /// Fails its first discovery probe, then repeats one family.
+    struct Repeating(std::sync::atomic::AtomicUsize);
+    #[async_trait::async_trait]
+    impl network_probes::ProbeBackend for Repeating {
+        async fn ssl3_supported(
+            &self,
+            _: &Target,
+            _: network_probes::ProbeOptions<'_>,
+        ) -> Result<Option<bool>> {
+            Ok(Some(false))
+        }
+        async fn supports_cbc_ciphers(
+            &self,
+            _: &Target,
+            _: network_probes::ProbeOptions<'_>,
+        ) -> Result<Option<bool>> {
+            Ok(Some(true))
+        }
+        async fn accepted_cbc_family(
+            &self,
+            _: &Target,
+            _: CbcProtocol,
+            _: &[CbcFamily],
+            _: network_probes::ProbeOptions<'_>,
+        ) -> Result<Option<CbcFamily>> {
+            match self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+                0 => Err(crate::TlsError::Other("transient".to_string())),
+                _ => Ok(Some(TLS12_AES_SHA)),
+            }
+        }
+        async fn crafted_record_reaction(
+            &self,
+            _: &Target,
+            _: CraftedRecord,
+            _: CbcFamily,
+            _: network_probes::ProbeOptions<'_>,
+            _: Duration,
+        ) -> Result<Option<RecordObservation>> {
+            observed(ALERT_CLOSE, 1.0)
+        }
+    }
+    let target = example_com_loopback_target(443);
+    let tester =
+        PoodleTester::new(&target).with_probe_backend(Arc::new(Repeating(Default::default())));
+    let scan = tester.cbc_families(&target).await;
+    assert_eq!(scan.tested, [TLS12_AES_SHA]);
+    // The transient discovery failure was retried, so discovery is complete.
+    assert_eq!(scan.failure, None);
 }
 
 #[test]
 fn zero_length_probe_failure_is_logged_and_inconclusive() {
     fn fails_on_invalid(
         record: CraftedRecord,
-        _: CbcSuites,
+        _: CbcFamily,
         _: usize,
     ) -> Result<Option<RecordObservation>> {
         match record {
@@ -585,7 +884,7 @@ fn zero_length_probe_failure_is_logged_and_inconclusive() {
 
     // A completed verdict is logged too.
     let logs = capture_logs(|| {
-        zero_length_result(&[(ALERT_OPEN, ALERT_CLOSE)]);
+        zero_length_result(TLS12_AES_SHA, &[(ALERT_OPEN, ALERT_CLOSE)]);
     });
     assert!(
         logs.contains("vulnerability.poodle.openssl_0length.verdict"),
@@ -625,7 +924,7 @@ async fn test_variant_probe_outcomes_cover_unsupported_and_inconclusive_cbc() {
 
 #[tokio::test(start_paused = true)]
 async fn failed_individual_probes_leave_response_and_timing_checks_inconclusive() {
-    fn fails(_: CraftedRecord, _: CbcSuites, _: usize) -> Result<Option<RecordObservation>> {
+    fn fails(_: CraftedRecord, _: CbcFamily, _: usize) -> Result<Option<RecordObservation>> {
         Err(crate::TlsError::InvalidInput {
             message: "scripted probe failure".to_string(),
         })
@@ -741,6 +1040,7 @@ fn inconsistent_record_reactions_are_inconclusive_and_logged() {
         let logs = capture_logs(|| {
             result = Some(response_oracle_result(
                 PoodleVariant::GoldenDoodle,
+                TLS12_AES_SHA,
                 MalformedRecordType::ValidPaddingOnly,
                 MalformedRecordType::BothInvalid,
                 &rounds,

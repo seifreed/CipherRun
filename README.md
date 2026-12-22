@@ -966,36 +966,67 @@ address), and the per-address verdicts are merged worst-case: a variant is
 vulnerable if any address is, and inconclusive when any address is
 inconclusive and none is vulnerable.
 Every padding-oracle check sends encrypted records the server actually
-decrypts: CipherRun completes a real TLS 1.1/1.2 handshake with an AES-CBC
-suite, derives the session keys from the master secret (TLS PRF, RFC 5246
-§6.3), writes one crafted application_data record and records the reaction
-(the alert, decrypted with the server write key; application data; whether the
-connection closes; the time to the first reaction). Zombie POODLE and
+decrypts. CipherRun runs the TLS 1.0, 1.1 or 1.2 handshake itself (RSA, DHE or
+ECDHE over X25519/P-256/P-384; extended master secret when the server agrees,
+never encrypt-then-MAC), derives the session keys with the TLS PRF (RFC 5246
+§6.3; the MD5/SHA-1 PRF for TLS 1.0/1.1), checks them by decrypting the
+server's Finished message, writes one crafted application_data record (with an
+explicit IV on TLS 1.1/1.2, continuing the CBC chain of the Finished record on
+TLS 1.0) and records the reaction (the alert, decrypted with the server write
+key; application data; whether the connection closes; the time to the first
+reaction). As the handshake does not go through OpenSSL's TLS stack, any CBC
+suite whose block cipher the linked OpenSSL library provides can be tested:
+AES and 3DES-EDE always, Camellia and SEED only when the library has them (the
+default vendored build has neither, so a Camellia- or SEED-only server is
+Inconclusive; ARIA-CBC is not supported).
+A padding oracle can be limited to one record-layer configuration (one
+cipher's hardware offload, the TLS 1.0 implicit-IV path), so the checks test
+each CBC family the server accepts: a protocol version, a block cipher and a
+MAC (SHA-1, SHA-256, SHA-384). Discovery offers every testable suite per
+protocol and excludes the family of the server's pick until it refuses (one
+ClientHello per accepted family, plus one per protocol); up to 6 families are
+tested, the server's first pick on each protocol first, then one family per
+other (protocol, cipher) pair, then MAC variants. The details lead with the
+deciding family's evidence, list every family's verdict and name the accepted
+families left untested. A probe connection that fails (a lost packet, a slow
+handshake) is retried once, as is a failed discovery probe; a second failure
+makes that family inconclusive, and an incomplete discovery is noted in the
+details.
+Zombie POODLE and
 GOLDENDOODLE use the record vectors of Tripwire's padcheck (Black Hat Asia
 2019) and RUB-NDS TLS-Padding-Oracles: an HTTP request (a NOOP over STARTTLS)
 with a valid MAC under POODLE-style padding (right length byte, wrong padding
 bytes), the same record with a wrong MAC, and a record with valid padding and
-a wrong MAC. Zombie POODLE compares the first two (the server leaks MAC
-validity despite invalid padding), GOLDENDOODLE the last two (it leaks padding
-validity despite an invalid MAC). The same difference in 3/3 rounds, on fresh
-connections, is Vulnerable; identical reactions in every round are Not
-vulnerable; mixed reactions, failed connections and no AES-CBC suite over TLS
-1.1/1.2 (for example a TLS-1.0-only or 3DES-only server) are Inconclusive.
+a wrong MAC (one cipher block of padding: 16 bytes, 8 for 3DES). Zombie POODLE
+compares the first two (the server leaks MAC validity despite invalid
+padding), GOLDENDOODLE the last two (it leaks padding validity despite an
+invalid MAC). The same difference in 3/3 rounds, on fresh connections, in any
+family is Vulnerable; identical reactions in every round of every tested
+family are Not vulnerable; mixed reactions, failed connections and no testable
+CBC family are Inconclusive.
 Sleeping POODLE times the valid-padding and invalid-padding records the same
-way and, as a remote timing signal, is at most a suspected (inconclusive)
-finding. Failures are logged under `vulnerability.poodle.crafted_record.*`
-and verdicts under `vulnerability.poodle.response_oracle.verdict`.
+way over the first tested family and, as a remote timing signal, is at most a
+suspected (inconclusive) finding. Failures are logged under
+`vulnerability.poodle.crafted_record.*`, discovery under
+`vulnerability.poodle.cbc_families.*`, and per-family verdicts under
+`vulnerability.poodle.response_oracle.verdict` and
+`vulnerability.poodle.openssl_0length.verdict` (with a `family` field).
 OpenSSL 0-Length is CVE-2019-1559 (the zero-length record padding oracle in
 OpenSSL 1.0.2 before 1.0.2r, as SSL Labs names it), not the SSL 3.0-only
-CVE-2011-4576. It offers SHA-384 suites first (they are never stitched) and
-sends an encrypted record holding only a wrong MAC plus padding, once with
-valid and once with invalid padding. An affected server (OpenSSL 1.0.2 before 1.0.2r in an
-application that calls `SSL_shutdown()` twice after an error) keeps the
-connection open after the valid-padding record and closes it after the invalid
-one; that pattern in all 3 rounds is Vulnerable, the same reaction in all rounds
-is Not vulnerable, and mixed reactions, failed connections or no AES-CBC suite
-over TLS 1.1/1.2 are Inconclusive (no CBC suite: not vulnerable). Each probe
-waits up to 3 s for the server to close.
+CVE-2011-4576. It sends an encrypted record holding only a wrong MAC plus
+padding, once with valid and once with invalid padding, over every tested
+family (the oracle only shows on suites without a stitched AES-NI
+implementation: SHA-384 MACs, 3DES, Camellia). An affected server (OpenSSL
+1.0.2 before 1.0.2r in an application that calls `SSL_shutdown()` twice after
+an error) keeps the connection open after the valid-padding record and closes
+it after the invalid one; that pattern in all 3 rounds of a family is
+Vulnerable, the same reaction in all rounds of every family is Not vulnerable,
+and mixed reactions, failed connections or no testable CBC family are
+Inconclusive (no CBC suite: not vulnerable). Probe cost: Zombie POODLE,
+GOLDENDOODLE and 0-Length open 6 connections per tested family each (at most
+36), Sleeping POODLE 60, discovery at most one per accepted family plus 3; each
+probe waits up to 3 s for the server to react, so a server that never closes
+takes longer.
 Padding Oracle 2016 checks report an inconclusive finding when the closed target
 cannot accept TCP connections.
 The TLS 1.2 protocol probe is also exercised against a local server with

@@ -380,18 +380,23 @@ API policy IDs are per tenant (two tenants can both own `pci`); admins add
   or accepted MS14-066 AES-GCM suites (0x9C-0x9F), otherwise Inconclusive.
   Like every check, the POODLE padding-oracle probes run once per resolved
   address (one scan per IP, merged worst-case), with or without `--test-all-ips`. Zombie POODLE /
-  GOLDENDOODLE / Sleeping POODLE send padcheck's encrypted record vectors over a real TLS 1.1/1.2
-  AES-CBC session (alerts decrypted): Vulnerable only on the same reaction difference in 3/3
-  rounds (Zombie: valid vs invalid MAC under invalid padding; GOLDENDOODLE: valid vs invalid
-  padding under an invalid MAC), Not vulnerable when identical, Inconclusive on errors or without
-  an AES-CBC suite over TLS 1.1/1.2 (TLS-1.0-only/3DES-only); Sleeping POODLE is never more than
-  inconclusive. OpenSSL 0-Length is
+  GOLDENDOODLE / Sleeping POODLE send padcheck's encrypted record vectors over CipherRun's own
+  TLS 1.0-1.2 CBC handshake (RSA/DHE/ECDHE; AES and 3DES, Camellia/SEED only if the linked
+  OpenSSL has them, not the vendored build; alerts decrypted), once per accepted CBC family
+  (protocol x cipher x MAC; up to 6 tested: first pick per protocol, then other
+  protocol/cipher pairs, then MAC variants; untested ones are named in the details):
+  Vulnerable when any family shows the same reaction difference in 3/3 rounds (Zombie: valid
+  vs invalid MAC under invalid padding; GOLDENDOODLE: valid vs invalid padding under an invalid
+  MAC), Not vulnerable when every tested family is identical, Inconclusive on errors or with no
+  testable family (e.g. Camellia-only); the details name the deciding family (a failed probe
+  is retried once; a second failure makes that family inconclusive). Sleeping POODLE
+  (first family only) is never more than inconclusive. OpenSSL 0-Length is
   CVE-2019-1559 (TLS CBC zero-length padding oracle, not SSL 3.0), tested with
-  encrypted valid/invalid-padding records over a real TLS 1.1/1.2 AES-CBC
-  session: Vulnerable only when valid padding keeps the connection open and
-  invalid padding closes it in 3/3 rounds (needs an app that calls
-  SSL_shutdown twice, e.g. not `openssl s_server`); TLS-1.0-only CBC is
-  Inconclusive. Adds up to ~20 s on servers that never close.
+  encrypted valid/invalid-padding records over every tested family: Vulnerable only when valid
+  padding keeps the connection open and invalid padding closes it in 3/3 rounds of a family
+  (needs an app that calls SSL_shutdown twice, e.g. not `openssl s_server`). Cost: 6
+  connections per family per check (<=36), Sleeping 60; each probe waits up to 3 s, so servers
+  that never close take minutes.
   CCS injection needs a ServerHello before injecting and STARTTLS injection a
   completed TLS handshake after STARTTLS; without them the check is
   Inconclusive, not clean. Ticketbleed "not applicable" means a full TLS 1.2
