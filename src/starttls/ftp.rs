@@ -5,6 +5,35 @@ use super::response;
 use crate::{Result, tls_bail};
 use async_trait::async_trait;
 use tokio::io::{AsyncWriteExt, BufReader};
+use tokio::net::TcpStream;
+
+/// Most lines read for one FTP reply before giving up.
+const MAX_FTP_REPLY_LINES: usize = 100;
+
+/// Read one FTP reply (RFC 959 section 4.2).
+///
+/// A multi-line reply starts with `NNN-` and ends with a line starting with
+/// the same code followed by a space. Unlike SMTP, the lines in between "may
+/// begin with anything" (RFC 959), so banners whose continuation lines carry
+/// no code (or another code) must not be rejected as malformed.
+async fn read_ftp_reply(reader: &mut BufReader<&mut TcpStream>) -> Result<(u16, String)> {
+    let (code, first) = response::read_status_line(reader, "FTP").await?;
+    if first.as_bytes().get(3) != Some(&b'-') {
+        return Ok((code, first));
+    }
+
+    let terminator = format!("{code} ");
+    let bare_terminator = code.to_string();
+    let mut full = first;
+    for _ in 1..MAX_FTP_REPLY_LINES {
+        let line = response::read_line(reader).await?;
+        full.push_str(&line);
+        if line.starts_with(&terminator) || line.trim_end_matches(['\r', '\n']) == bare_terminator {
+            return Ok((code, full));
+        }
+    }
+    tls_bail!("FTP reply exceeded {} lines", MAX_FTP_REPLY_LINES);
+}
 
 /// FTP STARTTLS negotiator
 #[derive(Default)]
@@ -18,11 +47,11 @@ impl FtpNegotiator {
 
 #[async_trait]
 impl StarttlsNegotiator for FtpNegotiator {
-    async fn negotiate_starttls(&self, stream: &mut tokio::net::TcpStream) -> Result<()> {
+    async fn negotiate_starttls(&self, stream: &mut TcpStream) -> Result<()> {
         let mut reader = BufReader::new(stream);
 
         // 1. Read server greeting (220)
-        let (code, _response) = response::read_multiline_status(&mut reader, "FTP", 100).await?;
+        let (code, _response) = read_ftp_reply(&mut reader).await?;
         if code != 220 {
             tls_bail!("FTP greeting failed: expected 220, got {}", code);
         }
@@ -32,7 +61,7 @@ impl StarttlsNegotiator for FtpNegotiator {
         reader.get_mut().flush().await?;
 
         // 3. Read AUTH TLS response (234)
-        let (code, response) = response::read_multiline_status(&mut reader, "FTP", 100).await?;
+        let (code, response) = read_ftp_reply(&mut reader).await?;
         if code != 234 {
             // Some servers return 500/501/502/504 when AUTH TLS is not implemented
             // or not recognized. Treat the command-implementation family as
@@ -306,5 +335,70 @@ mod tests {
         assert!(format!("{err}").contains("534"));
 
         server.await.expect("test server task should complete");
+    }
+
+    /// Serve `greeting`, read AUTH TLS, answer `auth_reply`; return the verdict.
+    async fn negotiate_with(greeting: &'static [u8], auth_reply: &'static [u8]) -> Result<()> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            stream.write_all(greeting).await.unwrap();
+            let mut buf = [0u8; 10];
+            stream.read_exact(&mut buf).await.unwrap();
+            assert_eq!(&buf, b"AUTH TLS\r\n");
+            stream.write_all(auth_reply).await.unwrap();
+        });
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        let result = FtpNegotiator::new().negotiate_starttls(&mut client).await;
+        server.await.unwrap();
+        result
+    }
+
+    #[tokio::test]
+    async fn test_ftp_multiline_greeting_with_uncoded_continuation_lines() {
+        // RFC 959 4.2: intermediate lines of a multi-line reply "may begin with
+        // anything", including text without a code or another code + space.
+        negotiate_with(
+            b"220-Welcome to the archive\r\n  free-form banner line\r\n123 numbers inside\r\n220 Ready\r\n",
+            b"234-AUTH TLS ok\r\nnegotiating\r\n234\r\n",
+        )
+        .await
+        .expect("RFC 959 multi-line replies must be accepted");
+    }
+
+    /// Serve only `greeting` and return the negotiation error.
+    async fn greeting_error(greeting: Vec<u8>) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            stream.write_all(&greeting).await.unwrap();
+            stream
+        });
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        let err = FtpNegotiator::new()
+            .negotiate_starttls(&mut client)
+            .await
+            .unwrap_err();
+        drop(server.await.unwrap());
+        format!("{err}")
+    }
+
+    #[tokio::test]
+    async fn test_ftp_multiline_reply_without_final_line_is_bounded() {
+        let mut greeting = b"220-start\r\n".to_vec();
+        greeting.extend(b"more\r\n".repeat(MAX_FTP_REPLY_LINES));
+        assert!(
+            greeting_error(greeting)
+                .await
+                .contains("FTP reply exceeded")
+        );
+    }
+
+    #[tokio::test]
+    async fn test_ftp_multiline_greeting_with_wrong_code_fails() {
+        let err = greeting_error(b"421-busy\r\n421 later\r\n".to_vec()).await;
+        assert!(err.contains("expected 220, got 421"));
     }
 }
