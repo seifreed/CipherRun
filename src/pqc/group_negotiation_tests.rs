@@ -472,7 +472,7 @@ fn tls12_key_exchange_parameters_are_named() {
     }
     let cut = tls12(KeyExchangeFlight::Undetermined);
     assert!(cut.detail.as_deref().unwrap().contains("flight ended"));
-    assert_eq!(tls12(KeyExchangeFlight::Alert).detail, cut.detail);
+    assert_eq!(tls12(KeyExchangeFlight::Alert(Some(40))).detail, cut.detail);
 }
 
 fn at(address: &str, group: Option<&str>, post_quantum: Option<bool>) -> GroupNegotiationResult {

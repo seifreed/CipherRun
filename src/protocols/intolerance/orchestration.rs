@@ -1,10 +1,10 @@
 use super::client_hello::{HelloKind, HelloProfile};
+use super::dh_prime::DhOffer;
 use super::network::HelloReply;
 use super::{IntoleranceTestResult, IntoleranceTester};
 use crate::Result;
 use crate::constants::{
-    ALERT_PROTOCOL_VERSION, ALERT_UNRECOGNIZED_NAME, CONTENT_TYPE_HANDSHAKE,
-    HANDSHAKE_TYPE_SERVER_HELLO,
+    ALERT_UNRECOGNIZED_NAME, CONTENT_TYPE_HANDSHAKE, HANDSHAKE_TYPE_SERVER_HELLO,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -166,25 +166,9 @@ impl IntoleranceTester {
 
     async fn test_common_dh_primes(&self) -> Result<IntoleranceProbe> {
         let common_primes = Self::load_common_primes()?;
-
-        match self.extract_dh_prime().await {
-            Err(error) if self.refuses_tls12().await? => {
-                tracing::debug!(event_name = "intolerance.dh_prime.not_applicable", outcome = "tls12_refused", error = %error, "Server refuses TLS 1.2, so it negotiates no finite-field DHE prime");
-                Ok(IntoleranceProbe::NotDetected)
-            }
-            result => Ok(classify_common_dh_prime(result, &common_primes)),
-        }
-    }
-
-    /// Whether the server answers a TLS 1.2 offer with a `protocol_version`
-    /// alert, i.e. it negotiates TLS 1.3 only. Such a server has no DHE suite
-    /// and so no server-chosen DH prime (TLS 1.3 FFDHE uses the fixed RFC 7919
-    /// groups).
-    async fn refuses_tls12(&self) -> Result<bool> {
-        let hello = self.build_hello(HelloKind::Extended, HelloProfile::Tls12)?;
-        Ok(matches!(
-            self.send_and_read_alert(&hello).await,
-            Ok(Some(ALERT_PROTOCOL_VERSION))
+        Ok(classify_common_dh_prime(
+            self.extract_dh_prime().await,
+            &common_primes,
         ))
     }
 }
@@ -246,16 +230,37 @@ fn classify_sni_alert(
     }
 }
 
-fn classify_common_dh_prime(
-    result: Result<Option<String>>,
-    common_primes: &[String],
-) -> IntoleranceProbe {
+/// A weak common prime is reported only when the server sent one in answer
+/// to the DHE-only offer. A server that refuses DHE (or TLS 1.2 altogether)
+/// has no such prime; a probe that never got an answer, or got one that says
+/// nothing about DHE, leaves the check inconclusive.
+fn classify_common_dh_prime(result: Result<DhOffer>, common_primes: &[String]) -> IntoleranceProbe {
     match result {
-        Ok(Some(prime_hex)) if common_primes.contains(&prime_hex.to_uppercase()) => {
-            IntoleranceProbe::Detected
+        Ok(offer) if offer.uses_weak_common_prime(common_primes) => IntoleranceProbe::Detected,
+        Ok(DhOffer::Prime { bits, .. }) => {
+            #[rustfmt::skip]
+            tracing::debug!(event_name = "intolerance.dh_prime.measured", outcome = "not_weak_common", dh_bits = bits, "Server DHE prime is not a weak common prime");
+            IntoleranceProbe::NotDetected
         }
-        Ok(_) => IntoleranceProbe::NotDetected,
-        Err(_) => IntoleranceProbe::Inconclusive(BASELINE_INCOMPLETE),
+        Ok(DhOffer::NoDhe) => {
+            #[rustfmt::skip]
+            tracing::debug!(event_name = "intolerance.dh_prime.not_applicable", outcome = "no_dhe", "Server refuses every DHE suite, so it sends no DH prime");
+            IntoleranceProbe::NotDetected
+        }
+        Ok(DhOffer::Tls12Refused) => {
+            #[rustfmt::skip]
+            tracing::debug!(event_name = "intolerance.dh_prime.not_applicable", outcome = "tls12_refused", "Server refuses TLS 1.2, so it negotiates no finite-field DHE prime");
+            IntoleranceProbe::NotDetected
+        }
+        Ok(DhOffer::Undetermined(reason)) => {
+            #[rustfmt::skip]
+            tracing::warn!(event_name = "intolerance.dh_prime.undetermined", outcome = "inconclusive", reason, "DHE-only offer did not reveal the server's DH prime");
+            IntoleranceProbe::Inconclusive(reason)
+        }
+        Err(error) => {
+            tracing::warn!(event_name = "intolerance.dh_prime.failed", outcome = "inconclusive", error = %error, "DHE-only offer got no answer; check left inconclusive");
+            IntoleranceProbe::Inconclusive(BASELINE_INCOMPLETE)
+        }
     }
 }
 
@@ -721,24 +726,152 @@ mod tests {
     }
 
     #[test]
-    fn common_dh_prime_outcomes_are_classified_case_insensitively() {
+    fn common_dh_prime_outcomes_are_classified() {
+        use crate::protocols::intolerance::dh_prime::DhOffer;
+
         let primes = vec!["ABCD".to_string()];
-        let failed = || Err(crate::TlsError::Other("handshake failed".into()));
+        let prime = |hex: &str, bits| {
+            Ok(DhOffer::Prime {
+                hex: hex.to_string(),
+                bits,
+            })
+        };
         assert_eq!(
-            classify_common_dh_prime(Ok(Some("abcd".to_string())), &primes),
+            classify_common_dh_prime(prime("abcd", 1024), &primes),
             IntoleranceProbe::Detected
         );
         assert_eq!(
-            classify_common_dh_prime(Ok(Some("1234".to_string())), &primes),
+            classify_common_dh_prime(prime("ABCD", 2048), &primes),
             IntoleranceProbe::NotDetected
         );
         assert_eq!(
-            classify_common_dh_prime(Ok(None), &primes),
+            classify_common_dh_prime(prime("1234", 1024), &primes),
             IntoleranceProbe::NotDetected
         );
         assert_eq!(
-            classify_common_dh_prime(failed(), &primes),
+            classify_common_dh_prime(Ok(DhOffer::NoDhe), &primes),
+            IntoleranceProbe::NotDetected
+        );
+        assert_eq!(
+            classify_common_dh_prime(Ok(DhOffer::Tls12Refused), &primes),
+            IntoleranceProbe::NotDetected
+        );
+        assert_eq!(
+            classify_common_dh_prime(Ok(DhOffer::Undetermined("why")), &primes),
+            IntoleranceProbe::Inconclusive("why")
+        );
+        assert_eq!(
+            classify_common_dh_prime(
+                Err(crate::TlsError::Other("handshake failed".into())),
+                &primes
+            ),
             IntoleranceProbe::Inconclusive(BASELINE_INCOMPLETE)
+        );
+    }
+
+    #[test]
+    fn inconclusive_dh_prime_outcomes_are_logged_as_warnings() {
+        use crate::protocols::intolerance::dh_prime::DhOffer;
+        use std::io::Write;
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Clone)]
+        struct Captured(Arc<Mutex<Vec<u8>>>);
+        impl Write for Captured {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().expect("log buffer").extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let writer = Captured(output.clone());
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .without_time()
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(move || writer.clone())
+            .finish();
+        crate::test_tracing::with_subscriber(subscriber, || {
+            classify_common_dh_prime(Ok(DhOffer::NoDhe), &[]);
+            classify_common_dh_prime(Ok(DhOffer::Undetermined("cut short")), &[]);
+            classify_common_dh_prime(Err(crate::TlsError::NoSocketAddresses), &[]);
+        });
+
+        let output = String::from_utf8(output.lock().expect("log buffer").clone())
+            .expect("logs should be UTF-8");
+        let events: Vec<serde_json::Value> = output
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("log line should be JSON"))
+            .collect();
+        assert_eq!(events.len(), 2, "{output}");
+        assert_eq!(
+            events[0]["fields"]["event_name"],
+            "intolerance.dh_prime.undetermined"
+        );
+        assert_eq!(events[0]["fields"]["reason"], "cut short");
+        assert_eq!(
+            events[1]["fields"]["event_name"],
+            "intolerance.dh_prime.failed"
+        );
+        assert!(events[1]["fields"]["error"].is_string());
+        for event in &events {
+            assert_eq!(event["level"], "WARN");
+            assert_eq!(event["fields"]["outcome"], "inconclusive");
+        }
+    }
+
+    #[tokio::test]
+    async fn common_dh_prime_check_reaches_dhe_behind_an_ecdhe_preference() {
+        use crate::protocols::intolerance::dh_prime::tests::spawn_tls12_server;
+
+        let probe = |cipher_list: &'static str,
+                     dh: Option<openssl::dh::Dh<openssl::pkey::Params>>| async move {
+            let addr = spawn_tls12_server(cipher_list, dh, 1);
+            let mut tester = crate::protocols::intolerance::IntoleranceTester::new(
+                crate::utils::network::Target::with_ips(
+                    "example.test".to_string(),
+                    addr.port(),
+                    vec![addr.ip()],
+                )
+                .expect("loopback target should be valid"),
+            );
+            tester.read_timeout = std::time::Duration::from_secs(2);
+            tester
+                .test_common_dh_primes()
+                .await
+                .expect("check should complete")
+        };
+        let both = "ECDHE-RSA-AES128-GCM-SHA256:DHE-RSA-AES128-GCM-SHA256:@SECLEVEL=0";
+
+        // RFC 5114 1024-bit group: common and small enough to be weak.
+        assert_eq!(
+            probe(both, Some(openssl::dh::Dh::get_1024_160().expect("group"))).await,
+            IntoleranceProbe::Detected
+        );
+        // RFC 3526 group 14 (2048 bits): common, but too large to precompute.
+        assert_eq!(
+            probe(
+                both,
+                Some(
+                    openssl::dh::Dh::from_pqg(
+                        openssl::bn::BigNum::get_rfc3526_prime_2048().expect("RFC 3526 prime"),
+                        None,
+                        openssl::bn::BigNum::from_u32(2).expect("generator"),
+                    )
+                    .expect("RFC 3526 group")
+                )
+            )
+            .await,
+            IntoleranceProbe::NotDetected
+        );
+        // No DHE suite at all: handshake_failure.
+        assert_eq!(
+            probe("ECDHE-RSA-AES128-GCM-SHA256", None).await,
+            IntoleranceProbe::NotDetected
         );
     }
 

@@ -35,8 +35,9 @@ pub enum KeyExchangeFlight {
     KeyExchange { ecdhe: bool, body: Vec<u8> },
     /// ServerHelloDone arrived without a ServerKeyExchange (RSA key transport).
     NoKeyExchange,
-    /// The server refused the ClientHello with an alert.
-    Alert,
+    /// The server refused the ClientHello with an alert carrying this
+    /// description (`None` when the alert record is cut short).
+    Alert(Option<u8>),
     /// The flight ended, or could not be parsed, first.
     Undetermined,
 }
@@ -61,7 +62,7 @@ where
     match read_key_exchange(stream).await {
         KeyExchangeFlight::KeyExchange { ecdhe, body } => ske_signature_scheme(&body, ecdhe)
             .map_or(ServerFlight::Undetermined, ServerFlight::Signed),
-        KeyExchangeFlight::Alert => ServerFlight::Alert,
+        KeyExchangeFlight::Alert(_) => ServerFlight::Alert,
         KeyExchangeFlight::NoKeyExchange | KeyExchangeFlight::Undetermined => {
             ServerFlight::Undetermined
         }
@@ -92,7 +93,9 @@ where
         }
 
         match header[0] {
-            CONTENT_TYPE_ALERT if !seen_handshake_record => return KeyExchangeFlight::Alert,
+            CONTENT_TYPE_ALERT if !seen_handshake_record => {
+                return KeyExchangeFlight::Alert(body.get(1).copied());
+            }
             CONTENT_TYPE_HANDSHAKE => {
                 seen_handshake_record = true;
                 handshake.extend_from_slice(&body);
@@ -285,6 +288,15 @@ pub(super) mod tests {
             ServerFlight::Alert
         );
         assert_eq!(read(Vec::new()).await, ServerFlight::Undetermined);
+        // The alert description is kept for callers that tell refusals apart.
+        assert_eq!(
+            read_key_exchange(&mut record(CONTENT_TYPE_ALERT, &[2, 40]).as_slice()).await,
+            KeyExchangeFlight::Alert(Some(40))
+        );
+        assert_eq!(
+            read_key_exchange(&mut record(CONTENT_TYPE_ALERT, &[2]).as_slice()).await,
+            KeyExchangeFlight::Alert(None)
+        );
         assert_eq!(
             read(vec![0x16, 0x03, 0x03, 0xff, 0xff]).await,
             ServerFlight::Undetermined

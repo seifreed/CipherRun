@@ -24,17 +24,10 @@ impl HelloReply {
     }
 }
 
-fn map_dh_extraction_result<T>(
-    result: std::result::Result<T, openssl::error::ErrorStack>,
-    operation: &str,
-) -> Result<T> {
-    result.map_err(|error| crate::TlsError::Other(format!("failed to {operation}: {error}")))
-}
-
 impl IntoleranceTester {
     /// Open a probe connection positioned at the start of the TLS handshake,
     /// negotiating STARTTLS first when the target is a plaintext-first service.
-    async fn connect_probe_stream(
+    pub(super) async fn connect_probe_stream(
         &self,
         addr: std::net::SocketAddr,
     ) -> Result<tokio::net::TcpStream> {
@@ -170,94 +163,6 @@ impl IntoleranceTester {
             Err(e) => Err(e),
         }
     }
-
-    #[cfg_attr(coverage_nightly, inline(never))]
-    pub(super) async fn extract_dh_prime(&self) -> Result<Option<String>> {
-        let addr = self
-            .target
-            .socket_addrs()
-            .first()
-            .copied()
-            .ok_or(crate::TlsError::NoSocketAddresses)?;
-
-        let stream = self.connect_probe_stream(addr).await?;
-
-        let std_stream =
-            crate::utils::network::into_blocking_std_stream(stream, self.read_timeout)?;
-
-        let (hostname, use_sni) = crate::utils::network::openssl_hostname_and_sni(
-            &self.target.hostname,
-            self.sni_hostname.as_deref(),
-        );
-        crate::utils::task::spawn_blocking_with_current_span(move || -> Result<Option<String>> {
-            let builder = build_dh_prime_connector_builder()?;
-
-            let connector = builder.build();
-            match connector
-                .configure()?
-                .use_server_name_indication(use_sni)
-                .connect(&hostname, std_stream)
-            {
-                Ok(ssl_stream) => {
-                    let cipher = ssl_stream.ssl().current_cipher();
-                    if let Some(c) = cipher
-                        && c.name().starts_with("DHE-")
-                    {
-                        // Extract the DH prime from the negotiated connection
-                        let tmp_key = map_dh_extraction_result(
-                            ssl_stream.ssl().peer_tmp_key(),
-                            "extract temporary key",
-                        )?;
-                        let dh = map_dh_extraction_result(
-                            tmp_key.dh(),
-                            "interpret temporary key as DH",
-                        )?;
-                        let hex_str =
-                            map_dh_extraction_result(dh.prime_p().to_hex_str(), "encode DH prime")?;
-                        return Ok(Some(hex_str.to_string().to_uppercase()));
-                    }
-                    Ok(None)
-                }
-                Err(error) => Err(crate::TlsError::Other(format!(
-                    "DH prime extraction handshake failed: {error}"
-                ))),
-            }
-        })
-        .await
-        .map_err(map_dh_prime_task_error)?
-    }
-
-    pub(super) fn load_common_primes() -> Result<Vec<String>> {
-        let primes_data = include_str!("../../../data/common-primes.txt");
-        let mut primes = Vec::new();
-
-        for line in primes_data.lines() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() || trimmed.starts_with('#') {
-                continue;
-            }
-            primes.push(trimmed.to_uppercase());
-        }
-
-        Ok(primes)
-    }
-}
-
-fn map_dh_prime_task_error(error: tokio::task::JoinError) -> crate::TlsError {
-    crate::TlsError::Other(format!("DH prime extraction task failed: {error}"))
-}
-
-fn build_dh_prime_connector_builder() -> Result<openssl::ssl::SslConnectorBuilder> {
-    use openssl::ssl::{SslConnector, SslMethod, SslVerifyMode, SslVersion};
-
-    let mut builder = SslConnector::builder(SslMethod::tls())?;
-    // Certificate validity is irrelevant to the negotiated DH prime; a
-    // verifying connector would fail the handshake at cert validation on
-    // bad-cert hosts and leave a weak/known DH prime undetected.
-    builder.set_verify(SslVerifyMode::NONE);
-    builder.set_cipher_list("DHE:EDH:ECDHE:EECDH:!aNULL:!eNULL")?;
-    builder.set_max_proto_version(Some(SslVersion::TLS1_2))?;
-    Ok(builder)
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -265,134 +170,8 @@ fn build_dh_prime_connector_builder() -> Result<openssl::ssl::SslConnectorBuilde
 mod tests {
     use super::*;
     use crate::utils::network::Target;
-    use openssl::ssl::SslVersion;
     use std::time::Duration;
     use tokio::io::AsyncWriteExt;
-
-    fn local_tls_acceptor(cipher_list: &str, use_dh_parameters: bool) -> openssl::ssl::SslAcceptor {
-        use openssl::asn1::Asn1Time;
-        use openssl::bn::BigNum;
-        use openssl::hash::MessageDigest;
-        use openssl::pkey::PKey;
-        use openssl::rsa::Rsa;
-        use openssl::ssl::{SslAcceptor, SslMethod};
-        use openssl::x509::{X509, X509NameBuilder};
-
-        let key = PKey::from_rsa(Rsa::generate(2048).expect("RSA key should generate"))
-            .expect("private key should build");
-        let mut name = X509NameBuilder::new().expect("certificate name should build");
-        name.append_entry_by_text("CN", "example.test")
-            .expect("certificate common name should be set");
-        let name = name.build();
-        let mut certificate = X509::builder().expect("certificate builder should build");
-        certificate
-            .set_version(2)
-            .expect("certificate version should be set");
-        let serial = BigNum::from_u32(1)
-            .expect("serial should build")
-            .to_asn1_integer()
-            .expect("serial should convert");
-        certificate
-            .set_serial_number(&serial)
-            .expect("serial should be set");
-        certificate
-            .set_subject_name(&name)
-            .expect("subject should be set");
-        certificate
-            .set_issuer_name(&name)
-            .expect("issuer should be set");
-        certificate
-            .set_pubkey(&key)
-            .expect("public key should be set");
-        certificate
-            .set_not_before(&Asn1Time::days_from_now(0).expect("start time should build"))
-            .expect("start time should be set");
-        certificate
-            .set_not_after(&Asn1Time::days_from_now(1).expect("end time should build"))
-            .expect("end time should be set");
-        certificate
-            .sign(&key, MessageDigest::sha256())
-            .expect("certificate should be signed");
-
-        let mut acceptor =
-            SslAcceptor::mozilla_intermediate(SslMethod::tls()).expect("TLS acceptor should build");
-        acceptor
-            .set_private_key(&key)
-            .expect("server private key should be set");
-        acceptor
-            .set_certificate(&certificate.build())
-            .expect("server certificate should be set");
-        if use_dh_parameters {
-            acceptor
-                .set_tmp_dh(&openssl::dh::Dh::get_2048_256().expect("DH parameters should load"))
-                .expect("server DH parameters should be set");
-        }
-        acceptor
-            .set_cipher_list(cipher_list)
-            .expect("TLS cipher should be enabled");
-        acceptor
-            .set_min_proto_version(Some(SslVersion::TLS1_2))
-            .expect("minimum TLS version should be set");
-        acceptor
-            .set_max_proto_version(Some(SslVersion::TLS1_2))
-            .expect("maximum TLS version should be set");
-        acceptor.build()
-    }
-
-    async fn start_local_tls_server(
-        acceptor: openssl::ssl::SslAcceptor,
-    ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("loopback listener should bind");
-        let addr = listener.local_addr().expect("bound address should exist");
-        let server = tokio::spawn(async move {
-            let (socket, _) = tokio::time::timeout(Duration::from_secs(3), listener.accept())
-                .await
-                .expect("TLS client should connect")
-                .expect("connection should be accepted");
-            let stream = socket.into_std().expect("socket should convert");
-            stream
-                .set_nonblocking(false)
-                .expect("OpenSSL stream should be blocking");
-            tokio::task::spawn_blocking(move || {
-                acceptor
-                    .accept(stream)
-                    .expect("TLS handshake should succeed")
-            })
-            .await
-            .expect("server handshake task should complete");
-        });
-        (addr, server)
-    }
-
-    #[test]
-    fn test_dh_prime_connector_is_limited_to_tls12() {
-        let mut builder =
-            build_dh_prime_connector_builder().expect("DH prime connector should build");
-
-        assert_eq!(builder.max_proto_version(), Some(SslVersion::TLS1_2));
-    }
-
-    #[test]
-    fn dh_prime_extraction_errors_keep_the_failing_operation() {
-        for operation in [
-            "extract temporary key",
-            "interpret temporary key as DH",
-            "encode DH prime",
-        ] {
-            let source = openssl::bn::BigNum::from_hex_str("invalid")
-                .expect_err("invalid hexadecimal input should produce an OpenSSL error");
-            let error = map_dh_extraction_result::<()>(Err(source), operation)
-                .expect_err("OpenSSL errors should remain observable")
-                .to_string();
-
-            assert!(
-                error.starts_with(&format!("failed to {operation}:")),
-                "unexpected error context: {error}"
-            );
-        }
-    }
 
     #[tokio::test]
     async fn network_probes_report_missing_socket_addresses() {
@@ -404,10 +183,6 @@ mod tests {
 
         assert!(matches!(
             tester.send_client_hello(&[0x01]).await,
-            Err(crate::TlsError::NoSocketAddresses)
-        ));
-        assert!(matches!(
-            tester.extract_dh_prime().await,
             Err(crate::TlsError::NoSocketAddresses)
         ));
     }
@@ -787,82 +562,5 @@ mod tests {
             );
             server.await.expect("server task should complete");
         }
-    }
-
-    #[tokio::test]
-    async fn test_extract_dh_prime_handshake_failure_is_error() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("listener should bind");
-        let addr = listener.local_addr().expect("local addr should exist");
-
-        tokio::spawn(async move {
-            if let Ok((socket, _)) = listener.accept().await {
-                drop(socket);
-            }
-        });
-
-        let target = Target::with_ips("example.test".to_string(), addr.port(), vec![addr.ip()])
-            .expect("target should build");
-        let mut tester = IntoleranceTester::new(target).with_sni(Some("example.test".to_string()));
-        tester.connect_timeout = Duration::from_secs(1);
-        tester.read_timeout = Duration::from_secs(1);
-
-        let err = tester
-            .extract_dh_prime()
-            .await
-            .expect_err("handshake failure should not be reported as no DH prime");
-
-        assert!(err.to_string().contains("handshake failed"));
-    }
-
-    #[tokio::test]
-    async fn dh_prime_task_panics_are_reported_with_operation_context() {
-        let join_error = tokio::spawn(async { panic!("synthetic task panic") })
-            .await
-            .expect_err("synthetic task should panic");
-
-        assert!(
-            map_dh_prime_task_error(join_error)
-                .to_string()
-                .contains("DH prime extraction task failed")
-        );
-    }
-
-    #[tokio::test]
-    async fn test_extract_dh_prime_skips_ecdhe_cipher() {
-        let acceptor = local_tls_acceptor("ECDHE-RSA-AES128-GCM-SHA256:@SECLEVEL=0", false);
-        let (addr, server) = start_local_tls_server(acceptor).await;
-        let target = Target::with_ips("example.test".to_string(), addr.port(), vec![addr.ip()])
-            .expect("loopback TLS target should be valid");
-
-        let prime = IntoleranceTester::new(target)
-            .with_sni(Some("example.test".to_string()))
-            .extract_dh_prime()
-            .await
-            .expect("ECDHE handshake should not fail DH extraction");
-        server.await.expect("server task should complete");
-
-        assert_eq!(prime, None);
-    }
-
-    #[tokio::test]
-    async fn test_extract_dh_prime_from_local_dhe_handshake() {
-        let acceptor = local_tls_acceptor("DHE-RSA-AES128-SHA:@SECLEVEL=0", true);
-        let (addr, server) = start_local_tls_server(acceptor).await;
-
-        let target = Target::with_ips("example.test".to_string(), addr.port(), vec![addr.ip()])
-            .expect("loopback TLS target should be valid");
-        let tester = IntoleranceTester::new(target).with_sni(Some("example.test".to_string()));
-        let prime = tester
-            .extract_dh_prime()
-            .await
-            .expect("DHE handshake should return a prime")
-            .expect("DHE cipher should expose a prime");
-        server.await.expect("server task should complete");
-
-        assert!(prime.len() >= 512);
-        assert!(prime.bytes().all(|byte| byte.is_ascii_hexdigit()));
-        assert_eq!(prime, prime.to_ascii_uppercase());
     }
 }

@@ -241,6 +241,8 @@ database history (`--db-config`, `--store`, `--history`, ...). See `--help`.
   refused/timed out twice, e.g. rate limiting) or the baseline re-check after a
   refused variant failed (details say which), not that it is tolerant or
   intolerant. A refused variant counts only if the baseline re-check passes.
+  `uses_common_dh_primes` offers DHE suites only (ECDHE preference can't hide
+  DHE) and flags only known primes <= 1024 bits; ffdhe2048/RFC 3526 = clean.
 - **`--no-check-certificate`** ignores trust only in the grade; the certificate
   facts are still reported.
 - **Verify discrepancies with openssl before calling them bugs**, for example

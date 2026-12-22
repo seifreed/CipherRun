@@ -2,6 +2,8 @@
 
 #[path = "intolerance/client_hello.rs"]
 mod client_hello;
+#[path = "intolerance/dh_prime.rs"]
+mod dh_prime;
 #[path = "intolerance/network.rs"]
 mod network;
 #[path = "intolerance/orchestration.rs"]

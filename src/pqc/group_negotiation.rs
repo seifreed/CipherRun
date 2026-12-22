@@ -228,7 +228,7 @@ fn tls12_group(flight: KeyExchangeFlight) -> ReadGroup {
         KeyExchangeFlight::NoKeyExchange => {
             return (None, None, Some("TLS 1.2 RSA key transport: no ephemeral key exchange group (no forward secrecy)".to_string()));
         }
-        KeyExchangeFlight::Alert | KeyExchangeFlight::Undetermined => {
+        KeyExchangeFlight::Alert(_) | KeyExchangeFlight::Undetermined => {
             return (None, None, Some("TLS 1.2 ServerHello, but the flight ended before a ServerKeyExchange could be read".to_string()));
         }
     };
