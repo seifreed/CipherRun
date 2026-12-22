@@ -12,6 +12,7 @@ pub enum OutputFormat {
 
 pub(crate) mod cipher_tables;
 pub mod csv;
+pub(crate) mod delegated_credential_tables;
 pub(crate) mod ech_tables;
 pub mod hello_export;
 pub mod html;

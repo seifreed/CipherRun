@@ -1,6 +1,7 @@
 // CSV Output Module
 
 use super::cipher_tables::cipher_tables;
+use super::delegated_credential_tables::delegated_credential_tables;
 use super::ech_tables::ech_tables;
 use super::mail_security_tables::mail_security_tables;
 use super::pqc_tables::{ReportTable, pqc_tables};
@@ -402,6 +403,7 @@ pub fn generate_csv(results: &ScanResults) -> Result<String> {
         .chain(tls_detail_tables(results))
         .chain(mail_security_tables(results))
         .chain(ech_tables(results))
+        .chain(delegated_credential_tables(results))
     {
         write_report_table(&mut output, &table);
     }

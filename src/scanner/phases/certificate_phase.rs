@@ -7,6 +7,7 @@
 // - Parse certificate chain from TLS handshake
 // - Validate certificate chain against platform trust stores
 // - Check revocation status (OCSP/CRL) if enabled
+// - Offer RFC 9345 delegated credentials and validate any the server returns
 // - Store certificate analysis results in scan context
 //
 // Dependencies:
@@ -19,6 +20,7 @@ use super::{ScanContext, ScanPhase};
 use crate::Result;
 use crate::application::ScanRequest;
 use crate::certificates::{
+    delegated_credentials::DelegatedCredentialProbe,
     parser::{CertificateChain, CertificateParser},
     revocation::{RevocationChecker, RevocationResult},
     revocation_strict::StrictRevocationCheckerBuilder,
@@ -49,6 +51,7 @@ const LEGACY_FALLBACK_CIPHERS: &str = "ALL:COMPLEMENTOFALL:@SECLEVEL=0";
 /// - Certificate chain parsing (leaf, intermediates, root)
 /// - Chain validation (expiry, trust, hostname matching)
 /// - Revocation status checking (OCSP, CRL)
+/// - RFC 9345 delegated-credential probe (one TLS 1.3 handshake)
 ///
 /// Configuration sources (from ScanRequest):
 /// - Certificate validation (--no-check-certificate disables validation)
@@ -568,6 +571,19 @@ impl CertificatePhase {
         records
     }
 
+    /// Delegated-credential handshake to the scanned address with the scan's
+    /// SNI and STARTTLS settings.
+    fn delegated_credential_probe(context: &ScanContext) -> DelegatedCredentialProbe {
+        DelegatedCredentialProbe {
+            target: context.target(),
+            sni: Some(Self::tls_hostname(context)),
+            starttls: context.args.starttls_protocol(),
+            starttls_hostname: context.args.starttls.xmpphost.clone(),
+            starttls_server_mode: context.args.starttls_server_mode(),
+            timeout: Self::fallback_timeout(context),
+        }
+    }
+
     fn fallback_timeout(context: &ScanContext) -> Duration {
         Duration::from_secs(
             context
@@ -614,6 +630,10 @@ impl ScanPhase for CertificatePhase {
             .check_revocation_status(context, completed.as_ref().unwrap_or(&chain))
             .await?;
         record_must_staple_unmet(&mut validation, revocation.as_ref());
+
+        // Phase 4: Offer RFC 9345 delegated credentials (one extra handshake)
+        context.results.delegated_credential =
+            Some(Self::delegated_credential_probe(context).run().await);
 
         // Store results in context
         context.results.certificate_chain = Some(crate::scanner::CertificateAnalysisResult {
@@ -1818,6 +1838,8 @@ mod tests {
         args.tls.ssl_native = true;
         args.tls.openssl_path = Some(openssl);
         args.scan.certs.no_check_certificate = true;
+        // The delegated-credential probe dials the target; fail it fast.
+        args.connection.connect_timeout = Some(1);
         let mut context = ScanContext::new(example_com_target(), Arc::new(args), None, None);
 
         CertificatePhase::new()
@@ -1857,12 +1879,19 @@ mod tests {
         let address = listener
             .local_addr()
             .expect("TLS listener address should exist");
+        // The certificate fetch, then the delegated-credential probe.
         let server = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.expect("client should connect");
-            tokio::time::timeout(std::time::Duration::from_secs(2), acceptor.accept(stream))
+            for _ in 0..2 {
+                let (stream, _) = listener.accept().await.expect("client should connect");
+                let tls = tokio::time::timeout(
+                    std::time::Duration::from_secs(2),
+                    acceptor.accept(stream),
+                )
                 .await
                 .expect("TLS handshake should finish")
                 .expect("TLS handshake should succeed");
+                drop(tls);
+            }
         });
 
         let mut args = ScanRequest::default();
@@ -1894,6 +1923,14 @@ mod tests {
         // Self-signed: reported as untrusted even with --no-check-certificate.
         assert!(!analysis.validation.trust_chain_valid);
         assert!(analysis.revocation.is_none());
+        let credential = context
+            .results
+            .delegated_credential
+            .expect("the delegated-credential verdict should be stored");
+        assert_eq!(
+            credential.status,
+            crate::certificates::delegated_credentials::DelegatedCredentialStatus::NotOffered
+        );
     }
 
     #[tokio::test]

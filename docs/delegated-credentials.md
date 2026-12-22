@@ -1,39 +1,59 @@
 # Delegated Credentials
 
-CipherRun recognizes and validates the RFC 9345 delegated-credentials
-contract, including the wire-level `Certificate` handshake when the OpenSSL
-certificate probe is used.
+CipherRun checks RFC 9345 delegated credentials as part of the certificate
+phase (any scan that analyzes certificates; no flag needed). It costs one
+extra handshake per scanned address, sent with the scan's SNI and STARTTLS
+settings.
 
-When a caller supplies a captured `CertificateEntry` extension, the pure
-`analyze_delegated_credential_entry` parser validates the RFC 9345 length
-fields, including the three-byte `SubjectPublicKeyInfo` vector, `valid_time`,
-both signature schemes, and the signature vector. For supported RSA PKCS#1,
-RSA-PSS, and ECDSA schemes it also verifies the delegation signature over the
-RFC 9345 context, certificate, credential, and delegation algorithm. Use
-`analyze_delegated_credential_entry_with_role` for client credentials; the
-short entry point defaults to the server context.
+## How the probe works
 
-`CertificateAdvancedTester::test_delegated_credentials()` installs an OpenSSL
-message callback, parses the decrypted TLS `Certificate` handshake, and checks
-extension type `34` on each TLS 1.3 `CertificateEntry`. TLS 1.2 handshakes use
-the legacy certificate-list format and are skipped for delegated-credential
-parsing; the probe falls back to the X.509 `DelegationUsage` prerequisite. The
-captured extension is validated structurally and, for supported RSA/ECDSA
-schemes, its RFC 9345 signature is verified against the certificate key. If the
-backend completes a handshake without exposing a `Certificate` transcript, the
-probe falls back to the X.509 `DelegationUsage` prerequisite and reports
-`not_observed`.
+The probe sends a ClientHello with the `delegated_credential` extension
+(type 34) listing the signature schemes it accepts for the credential key:
+`ecdsa_secp256r1_sha256`, `ecdsa_secp384r1_sha384`, `ecdsa_secp521r1_sha512`,
+`rsa_pss_rsae_sha256/384/512` and `ed25519`. It reads the decrypted TLS 1.3
+`Certificate` message through OpenSSL's message callback and looks for
+extension 34 on the end-entity `CertificateEntry`.
 
-Therefore:
+A credential the server returns is checked the way RFC 9345 section 4.1.3 tells a
+client to check it:
 
-- `certificate_allows_delegation` is a prerequisite signal only.
-- `credential_observed: false` is not proof that the peer lacks delegated
-  credentials.
-- An `observed` entry with an unsupported signature scheme still requires
-  signature and certificate-key binding verification before it can be treated
-  as trusted; a `verified` entry has passed the offline signature check.
-- The rustls certificate parser still exposes only the peer certificate chain;
-  wire-level delegated-credential capture is currently implemented by the
-  OpenSSL certificate probe.
-- Full positive/negative interoperability validation still requires dedicated
-  RFC 9345 server fixtures.
+- the leaf certificate carries the DelegationUsage extension
+  (`1.3.6.1.4.1.44363.44`);
+- the leaf's keyUsage allows `digitalSignature` (a leaf with no keyUsage
+  passes, as in NSS);
+- the credential has not expired (`notBefore` of the leaf plus `valid_time`)
+  and stays valid for no more than 7 days from now;
+- the credential key's scheme (`dc_cert_verify_algorithm`) is one the probe
+  offered;
+- the leaf key's signature over the credential verifies (RSA PKCS#1, RSA-PSS
+  and ECDSA with SHA-256/384/512).
+
+## Verdicts
+
+`delegated_credential.status` in JSON (also shown in the terminal, XML, CSV and
+HTML):
+
+| Status | Meaning |
+|---|---|
+| `not_offered` | The server sent its TLS 1.3 certificate without a credential, or it negotiated TLS 1.2 or older (credentials need TLS 1.3). |
+| `verified` | A credential that passed every check above. |
+| `invalid` | A credential a conforming client rejects; `issues` lists why. |
+| `unverified` | A well-formed credential signed with a scheme the verifier does not support (e.g. `ed25519`). |
+| `inconclusive` | The handshake failed before the Certificate message; `error_code` says why. |
+
+On multi-IP scans the most noteworthy backend wins
+(`invalid` > `verified`/`unverified` > `inconclusive` > `not_offered`).
+
+## Limits
+
+- A server that uses a credential signs CertificateVerify with the delegated
+  key, which OpenSSL checks against the leaf key and rejects. The probe reads
+  the credential before that point, so the verdict still holds, but it does
+  not check the CertificateVerify signature made with the delegated key.
+- The delegated public key itself is not parsed or checked against
+  `dc_cert_verify_algorithm`.
+- No public server serving delegated credentials was found to test against
+  (December 2026: cloudflare.com, www.facebook.com and example.com return
+  `not_offered`, and none of their leaf certificates carries DelegationUsage).
+  The positive path is tested against a local OpenSSL server that attaches a
+  signed credential to its leaf `CertificateEntry`.

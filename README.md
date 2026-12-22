@@ -1457,12 +1457,15 @@ clients), and the protocol the server selects is reported as `alpn` in JSON,
 an `ALPN` column in CSV/HTML and `/ ALPN h2` in the terminal. A server that
 requires a protocol the client does not offer refuses that client, as it would
 the real one.
-Delegated-credential checks parse OpenSSL's decrypted TLS 1.3 `Certificate`
-handshake and verify RFC 9345 extension 34 when present; TLS 1.2 uses the
-X.509 prerequisite fallback and certificate-only backends conservatively report
-`not_observed`. Full positive/negative
-interoperability validation still requires dedicated RFC 9345 server fixtures.
-See [delegated credentials](docs/delegated-credentials.md).
+The certificate phase offers RFC 9345 delegated credentials in one extra TLS 1.3
+handshake and validates any credential the server returns (DelegationUsage
+extension and digitalSignature key usage on the leaf, expiry and the 7-day
+maximum, offered key scheme, and the leaf key's signature). The verdict
+(`not_offered`, `verified`, `invalid`, `unverified` or `inconclusive`) is shown
+in the terminal and in the `delegated_credential` JSON field, XML, CSV and HTML.
+No public server serving credentials was found to test against; the positive
+path is tested with a local OpenSSL server. See
+[delegated credentials](docs/delegated-credentials.md).
 
 `remediate` generates configuration snippets for nginx, Apache, HAProxy, Envoy,
 or Caddy. It never changes a running service, and it deliberately leaves

@@ -61,6 +61,7 @@ impl Scanner {
                 .filter_map(|result| result.scan_result.dh_group.clone())
                 .reduce(crate::protocols::intolerance::DhGroupSize::worst),
             ech: weakest_ech(&successful),
+            delegated_credential: worst_delegated_credential(&successful),
             scan_metadata: ScanMetadata {
                 pre_handshake_used: Scanner::aggregate_pre_handshake_used(&report.per_ip_results),
                 probe_status: Scanner::aggregate_probe_status(report),
@@ -179,6 +180,19 @@ fn weakest_ech(successful: &[&IpResult]) -> Option<crate::protocols::ech::EchRep
         .into_iter()
         .filter_map(|result| result.scan_result.ech.clone())
         .reduce(crate::protocols::ech::EchReport::worst)
+}
+
+/// Delegated-credential verdict of the most noteworthy backend (lowest IP on
+/// ties), so one backend serving an invalid credential is not hidden.
+fn worst_delegated_credential(
+    successful: &[&IpResult],
+) -> Option<crate::certificates::delegated_credentials::DelegatedCredentialReport> {
+    let mut by_ip: Vec<&&IpResult> = successful.iter().collect();
+    by_ip.sort_by_key(|result| result.ip);
+    by_ip
+        .into_iter()
+        .filter_map(|result| result.scan_result.delegated_credential.clone())
+        .reduce(crate::certificates::delegated_credentials::DelegatedCredentialReport::worst)
 }
 
 /// PQC readiness score of one backend; a backend without an assessment sorts last.
@@ -389,7 +403,7 @@ fn advanced_is_empty(advanced: &AdvancedResults) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{comparable, per_ip_human_warnings, weakest_ech};
+    use super::{comparable, per_ip_human_warnings, weakest_ech, worst_delegated_credential};
     use crate::protocols::ech::{EchReport, EchStatus};
     use serde_json::json;
 
@@ -416,6 +430,31 @@ mod tests {
             Some(EchStatus::Rejected)
         );
         assert_eq!(weakest_ech(&[&unprobed]), None);
+    }
+
+    #[test]
+    fn one_backend_with_an_invalid_credential_is_the_aggregated_verdict() {
+        use crate::certificates::delegated_credentials::{
+            DelegatedCredentialReport, DelegatedCredentialStatus,
+        };
+        let with_status = |ip: &str, status: Option<DelegatedCredentialStatus>| {
+            let mut result = backend(ip, None);
+            result.scan_result.delegated_credential =
+                status.map(|status| DelegatedCredentialReport {
+                    status,
+                    ..DelegatedCredentialReport::inconclusive("unused")
+                });
+            result
+        };
+        let valid = with_status("192.0.2.1", Some(DelegatedCredentialStatus::Verified));
+        let invalid = with_status("192.0.2.2", Some(DelegatedCredentialStatus::Invalid));
+        let unprobed = with_status("192.0.2.3", None);
+        let verdict = worst_delegated_credential(&[&unprobed, &invalid, &valid]);
+        assert_eq!(
+            verdict.map(|report| report.status),
+            Some(DelegatedCredentialStatus::Invalid)
+        );
+        assert_eq!(worst_delegated_credential(&[&unprobed]), None);
     }
 
     #[test]

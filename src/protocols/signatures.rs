@@ -69,6 +69,14 @@ const SIGNATURE_SCHEMES: &[(u16, &str, bool)] = &[
     (0x0906, "mldsa87", false),
 ];
 
+/// IANA name of a TLS signature scheme code point.
+pub(crate) fn signature_scheme_name(scheme: u16) -> Option<&'static str> {
+    SIGNATURE_SCHEMES
+        .iter()
+        .find(|(value, _, _)| *value == scheme)
+        .map(|(_, name, _)| *name)
+}
+
 /// TLS 1.3 forbids RSA PKCS#1 v1.5 in CertificateVerify (RFC 8446 4.2.3).
 fn is_tls13_scheme(scheme: u16) -> bool {
     !matches!(scheme, 0x0401 | 0x0501 | 0x0601)

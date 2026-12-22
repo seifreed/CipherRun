@@ -201,6 +201,11 @@ pub struct ScanResults {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ech: Option<crate::protocols::ech::EchReport>,
 
+    /// RFC 9345 delegated-credential verdict of the certificate phase
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delegated_credential:
+        Option<crate::certificates::delegated_credentials::DelegatedCredentialReport>,
+
     /// MTA-STS, TLS-RPT and per-MX DANE of an `--mx` domain (aggregated
     /// MX results only)
     #[serde(default, skip_serializing_if = "Option::is_none")]

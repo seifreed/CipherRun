@@ -13,6 +13,7 @@ mod advanced_tls;
 mod certificates;
 mod ciphers;
 mod client_simulation;
+mod delegated_credential;
 mod dns_only;
 mod dnssec;
 mod ech;

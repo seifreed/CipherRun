@@ -262,6 +262,13 @@ option took effect.
   cloudflare.com, github.com) or `inconclusive` (`error_code`). The TLS 1.3 row
   no longer changes with `--ech`. Accepted live: crypto.cloudflare.com, defo.ie.
 
+- **Delegated credentials (RFC 9345).** Every certificate-phase scan does one
+  extra TLS 1.3 handshake offering them; `delegated_credential.status` is
+  `not_offered` (normal: no public server found serving them, Dec 2026),
+  `verified`, `invalid` (`issues` say why), `unverified` (scheme the verifier
+  lacks, e.g. ed25519) or `inconclusive` (`error_code`). It does not affect
+  the grade.
+
 - **Grades.** The grade follows SSL Labs' published rules and caps: 3DES with
   TLS 1.1+ gives C, no TLS 1.3 caps at A-, TLS 1.0/1.1 at B, SSL 3.0 at C (each
   cap is named in the rating warnings; an inconclusive TLS 1.3 probe only warns

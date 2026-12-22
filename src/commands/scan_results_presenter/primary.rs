@@ -16,6 +16,9 @@ impl ScanResultsPresenter<'_> {
         if let Some(cert_data) = view.certificate_results() {
             formatter.display_certificate_results(cert_data);
         }
+        if let Some(report) = view.delegated_credential() {
+            formatter.display_delegated_credential(report);
+        }
         if let Some(headers) = view.http_header_results() {
             formatter.display_http_headers_results(headers);
         }

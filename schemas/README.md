@@ -19,6 +19,12 @@ The current JSON output contract is schema `1.1`:
 
 ### 1.1
 
+- Added optional `delegated_credential` (certificate phase): RFC 9345
+  `status` (`not_offered`, `inconclusive`, `unverified`, `verified`,
+  `invalid`), `certificate_allows_delegation`,
+  `certificate_digital_signature`, `valid_time_seconds`, `expires_at`,
+  `credential_scheme`, `signature_scheme`, `signature_verified`, `issues`,
+  `error_code` and `details`.
 - Added optional `ech` (`--ech`): `status` (`accepted`,
   `accepted_after_retry`, `rejected`, `not_published`, `inconclusive`),
   `published_configs` and `retry_configs` (config ID, HPKE KEM, KDF/AEAD

@@ -961,6 +961,73 @@
       "description": "Bundled scanner data version",
       "type": "string"
     },
+    "delegated_credential": {
+      "description": "RFC 9345 delegated credential: the certificate phase offers the delegated_credential extension in one TLS 1.3 handshake and validates any credential the server attaches to its leaf certificate (DelegationUsage extension, digitalSignature key usage, expiry and the 7-day maximum, offered key scheme, leaf signature); omitted when the certificate phase did not run",
+      "properties": {
+        "certificate_allows_delegation": {
+          "description": "The leaf certificate carries the DelegationUsage extension (1.3.6.1.4.1.44363.44)",
+          "type": "boolean"
+        },
+        "certificate_digital_signature": {
+          "description": "The leaf certificate's keyUsage allows digitalSignature (or it has no keyUsage)",
+          "type": "boolean"
+        },
+        "credential_scheme": {
+          "description": "dc_cert_verify_algorithm: TLS SignatureScheme of the delegated key",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "details": {
+          "type": "string"
+        },
+        "error_code": {
+          "description": "Why the probe was inconclusive (e.g. connection_failed, tls_error)",
+          "type": "string"
+        },
+        "expires_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "issues": {
+          "description": "Reasons a conforming client rejects the credential",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "signature_scheme": {
+          "description": "TLS SignatureScheme of the leaf key's signature over the credential",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "signature_verified": {
+          "type": "boolean"
+        },
+        "status": {
+          "description": "unverified: well-formed, signed with a scheme the verifier lacks (e.g. ed25519)",
+          "enum": [
+            "not_offered",
+            "inconclusive",
+            "unverified",
+            "verified",
+            "invalid"
+          ],
+          "type": "string"
+        },
+        "valid_time_seconds": {
+          "description": "Credential lifetime in seconds after the leaf's notBefore",
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "status",
+        "details"
+      ],
+      "type": "object"
+    },
     "dh_group": {
       "description": "Size of the server's finite-field DH group, read from the prime it sends to a DHE-only offer; measured when the cipher scan accepted a DHE suite (smallest across probed addresses, IPs or MX hosts), omitted otherwise. Below 1024 bits grades F, below 2048 caps at B (SSL Labs); undetermined adds a rating warning",
       "properties": {

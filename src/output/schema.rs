@@ -512,6 +512,7 @@ impl CipherRunSchema {
                 },
                 "mail_security": Self::get_mail_security_schema(),
                 "ech": Self::get_ech_schema(),
+                "delegated_credential": Self::get_delegated_credential_schema(),
                 "dh_group": {
                     "type": "object",
                     "description": "Size of the server's finite-field DH group, read from the prime it sends to a DHE-only offer; measured when the cipher scan accepted a DHE suite (smallest across probed addresses, IPs or MX hosts), omitted otherwise. Below 1024 bits grades F, below 2048 caps at B (SSL Labs); undetermined adds a rating warning",
@@ -633,6 +634,30 @@ impl CipherRunSchema {
                     "items": configs["items"].clone()
                 },
                 "error_code": { "type": "string", "description": "Why the probe was inconclusive (e.g. dns_lookup_failed, connect_failed, handshake_timeout)" }
+            }
+        })
+    }
+
+    /// Schema of `delegated_credential`, the RFC 9345 verdict of the
+    /// certificate phase.
+    pub fn get_delegated_credential_schema() -> Value {
+        let scheme = |description: &str| json!({ "type": "integer", "minimum": 0, "maximum": 65535, "description": description });
+        json!({
+            "type": "object",
+            "description": "RFC 9345 delegated credential: the certificate phase offers the delegated_credential extension in one TLS 1.3 handshake and validates any credential the server attaches to its leaf certificate (DelegationUsage extension, digitalSignature key usage, expiry and the 7-day maximum, offered key scheme, leaf signature); omitted when the certificate phase did not run",
+            "required": ["status", "details"],
+            "properties": {
+                "status": { "type": "string", "enum": ["not_offered", "inconclusive", "unverified", "verified", "invalid"], "description": "unverified: well-formed, signed with a scheme the verifier lacks (e.g. ed25519)" },
+                "certificate_allows_delegation": { "type": "boolean", "description": "The leaf certificate carries the DelegationUsage extension (1.3.6.1.4.1.44363.44)" },
+                "certificate_digital_signature": { "type": "boolean", "description": "The leaf certificate's keyUsage allows digitalSignature (or it has no keyUsage)" },
+                "valid_time_seconds": { "type": "integer", "minimum": 1, "description": "Credential lifetime in seconds after the leaf's notBefore" },
+                "expires_at": { "type": "string", "format": "date-time" },
+                "credential_scheme": scheme("dc_cert_verify_algorithm: TLS SignatureScheme of the delegated key"),
+                "signature_scheme": scheme("TLS SignatureScheme of the leaf key's signature over the credential"),
+                "signature_verified": { "type": "boolean" },
+                "issues": { "type": "array", "items": { "type": "string" }, "description": "Reasons a conforming client rejects the credential" },
+                "error_code": { "type": "string", "description": "Why the probe was inconclusive (e.g. connection_failed, tls_error)" },
+                "details": { "type": "string" }
             }
         })
     }
@@ -1023,6 +1048,44 @@ mod tests {
             EchStatus::Rejected,
             EchStatus::NotPublished,
             EchStatus::Inconclusive,
+        ] {
+            let status = serde_json::to_value(status).unwrap();
+            assert!(statuses.contains(&status), "{status}");
+        }
+    }
+
+    #[test]
+    fn test_delegated_credential_schema_matches_serialized_report() {
+        use crate::certificates::delegated_credentials::{
+            DelegatedCredentialReport, DelegatedCredentialStatus,
+        };
+        let schema = CipherRunSchema::get_schema();
+        let credential = &schema["properties"]["delegated_credential"];
+        let mut report = DelegatedCredentialReport::inconclusive("tls_error");
+        report.certificate_allows_delegation = Some(true);
+        report.certificate_digital_signature = Some(true);
+        report.valid_time_seconds = Some(3600);
+        report.expires_at = chrono::DateTime::from_timestamp(1_700_000_000, 0);
+        report.credential_scheme = Some(0x0403);
+        report.signature_scheme = Some(0x0403);
+        report.signature_verified = Some(true);
+        report.issues = vec!["expired".to_string()];
+        let value = serde_json::to_value(&report).expect("report serializes");
+        for key in value.as_object().expect("object").keys() {
+            assert!(
+                credential["properties"].get(key).is_some(),
+                "delegated_credential.{key}"
+            );
+        }
+        let statuses = credential["properties"]["status"]["enum"]
+            .as_array()
+            .unwrap();
+        for status in [
+            DelegatedCredentialStatus::NotOffered,
+            DelegatedCredentialStatus::Inconclusive,
+            DelegatedCredentialStatus::Unverified,
+            DelegatedCredentialStatus::Verified,
+            DelegatedCredentialStatus::Invalid,
         ] {
             let status = serde_json::to_value(status).unwrap();
             assert!(statuses.contains(&status), "{status}");

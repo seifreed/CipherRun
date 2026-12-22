@@ -69,6 +69,12 @@ impl<'a> ScanPrimaryTlsView<'a> {
         self.results.certificate_chain.as_ref()
     }
 
+    pub fn delegated_credential(
+        &self,
+    ) -> Option<&'a crate::certificates::delegated_credentials::DelegatedCredentialReport> {
+        self.results.delegated_credential.as_ref()
+    }
+
     pub fn http_header_results(&self) -> Option<&'a crate::http::tester::HeaderAnalysisResult> {
         self.results.http_headers()
     }

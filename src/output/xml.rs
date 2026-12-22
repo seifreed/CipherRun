@@ -297,6 +297,9 @@ pub fn generate_xml_report(results: &ScanResults) -> Result<String> {
     if let Some(ech) = &results.ech {
         write_serde_section(&mut xml, "ech", ech)?;
     }
+    if let Some(credential) = &results.delegated_credential {
+        write_serde_section(&mut xml, "delegated_credential", credential)?;
+    }
 
     xml.push_str("</document>\n");
 
