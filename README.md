@@ -854,7 +854,17 @@ X-Content-Type-Options (-5), X-Frame-Options (missing or invalid -20,
 DENY/SAMEORIGIN or CSP `frame-ancestors` +5), CORP (same-site/same-origin +10,
 invalid -5), COOP (same-origin, same-origin-allow-popups,
 noopener-allow-popups +10, invalid -5), COEP (require-corp, credentialless
-+10, invalid -5) and CORS (0). The score starts at 100; bonuses count only when
++10, invalid -5) and CORS (`Access-Control-Allow-Origin` echoing the origin
+with `Access-Control-Allow-Credentials: true` -50, otherwise 0). CORS is read
+from a separate preflight sent like Observatory's: `OPTIONS` to the final URL
+with `Origin: https://http-observatory.security.mozilla.org` and
+`Access-Control-Request-Method: GET` (same `--sni-name`, `--proxy` and SSRF
+rules as redirects; a failed or non-2xx preflight counts as no CORS, and a
+redirected preflight is not followed). Observatory v2 no longer reads
+`crossdomain.xml` or `clientaccesspolicy.xml`, and neither does CipherRun. The
+live Observatory never reports the -50 (a bug in how it reads back the
+`Origin` it sent), so origin-reflecting sites such as httpbin.org score 50
+points lower here; CipherRun follows Observatory's test as written. The score starts at 100; bonuses count only when
 the penalties leave at least 90, so it can exceed 100, and it never goes below
 0. Grades follow Observatory's chart: A+ from 100, A from 90, A- 85, B+ 80,
 B 70, B- 65, C+ 60, C 50, C- 45, D+ 40, D 30, D- 25, F below. The findings
@@ -863,8 +873,7 @@ from Observatory: HSTS is judged on the scanned host's first HTTPS response
 (Observatory reads the response after redirects); the `redirection` test
 (plain-HTTP request) and `subresource-integrity` (HTML body) are not run and
 count 0; `<meta>` CSP and Referrer-Policy tags are not read; cookies come from
-the HTTPS chain only; the CORS penalty for credentialed origin reflection
-needs an `Origin` request and is not checked; `hsts-preloaded` needs
+the HTTPS chain only; `hsts-preloaded` needs
 `--hsts-preload`.
 `Set-Cookie` attributes are read as browsers do (RFC 6265 §5.2, RFC 6265bis):
 names are case-insensitive, `Secure` and `HttpOnly` ignore any value

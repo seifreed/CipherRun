@@ -2,6 +2,8 @@ use super::*;
 use crate::http::cookie_score::cookie_test;
 use crate::http::hsts_preload::{PreloadSource, PreloadState, PreloadStatus};
 
+const NO_CORS: (&str, i16) = ("cross-origin-resource-sharing-not-implemented", 0);
+
 fn h(pairs: &[(&str, &str)]) -> HashMap<String, String> {
     pairs
         .iter()
@@ -38,7 +40,7 @@ fn preload(state: PreloadState) -> PreloadStatus {
 fn bare_response_scores_like_observatory_example_com() {
     // example.com on Observatory: CSP -25, HSTS -20, XCTO -5, XFO -20
     // (plus redirection -20, which CipherRun does not model).
-    let result = score(&h(&[]), ("cookies-not-found", 0), None);
+    let result = score(&h(&[]), ("cookies-not-found", 0), NO_CORS, None);
     assert_eq!(result.score, 30);
     assert_eq!(result.grade, SecurityGrade::D);
     assert_eq!(result.tests.len(), 10);
@@ -60,6 +62,7 @@ fn bonuses_count_only_when_penalties_leave_ninety() {
     let result = score(
         &strong,
         ("cookies-secure-with-httponly-sessions-and-samesite", 5),
+        NO_CORS,
         None,
     );
     assert_eq!(result.score, 135);
@@ -69,7 +72,7 @@ fn bonuses_count_only_when_penalties_leave_ninety() {
     weak.remove("content-security-policy");
     weak.remove("strict-transport-security");
     // Penalties leave 55 (< 90): the +5/+10 bonuses are dropped.
-    let result = score(&weak, ("cookies-not-found", 0), None);
+    let result = score(&weak, ("cookies-not-found", 0), NO_CORS, None);
     assert_eq!(result.score, 35);
     assert_eq!(
         result_of(&result, "referrer-policy"),
@@ -86,7 +89,12 @@ fn heavy_penalties_floor_the_score_at_zero() {
         ("referrer-policy", "bogus"),
         ("cross-origin-resource-policy", "bogus"),
     ]);
-    let result = score(&headers, ("cookies-session-without-secure-flag", -40), None);
+    let result = score(
+        &headers,
+        ("cookies-session-without-secure-flag", -40),
+        NO_CORS,
+        None,
+    );
     assert_eq!(result.score, 0);
     assert_eq!(result.grade, SecurityGrade::F);
 }
@@ -194,13 +202,13 @@ fn csp_results_follow_observatory_order() {
 
 #[test]
 fn csp_absent_or_report_only_or_combined() {
-    let none = score(&h(&[]), ("cookies-not-found", 0), None);
+    let none = score(&h(&[]), ("cookies-not-found", 0), NO_CORS, None);
     assert_eq!(
         result_of(&none, "content-security-policy"),
         "csp-not-implemented"
     );
     let report_only = h(&[("content-security-policy-report-only", "default-src 'self'")]);
-    let result = score(&report_only, ("cookies-not-found", 0), None);
+    let result = score(&report_only, ("cookies-not-found", 0), NO_CORS, None);
     assert_eq!(
         result_of(&result, "content-security-policy"),
         "csp-not-implemented-but-reporting-enabled"
@@ -220,25 +228,11 @@ fn csp_absent_or_report_only_or_combined() {
 #[test]
 fn single_header_tests() {
     let run = |pairs: &[(&str, &str)], test: &str| {
-        result_of(&score(&h(pairs), ("cookies-not-found", 0), None), test)
+        result_of(
+            &score(&h(pairs), ("cookies-not-found", 0), NO_CORS, None),
+            test,
+        )
     };
-    let cors = "cross-origin-resource-sharing";
-    assert_eq!(
-        run(&[], cors),
-        "cross-origin-resource-sharing-not-implemented"
-    );
-    assert_eq!(
-        run(&[("access-control-allow-origin", "*")], cors),
-        "cross-origin-resource-sharing-implemented-with-public-access"
-    );
-    assert_eq!(
-        run(
-            &[("Access-Control-Allow-Origin", "https://a.example")],
-            cors
-        ),
-        "cross-origin-resource-sharing-implemented-with-restricted-access"
-    );
-
     let rp = "referrer-policy";
     assert_eq!(run(&[], rp), "referrer-policy-not-implemented");
     assert_eq!(
@@ -377,13 +371,18 @@ fn single_header_tests() {
 fn preloaded_host_gets_the_hsts_bonus() {
     let headers = h(&[]);
     let preloaded = preload(PreloadState::Preloaded);
-    let result = score(&headers, ("cookies-not-found", 0), Some(&preloaded));
+    let result = score(
+        &headers,
+        ("cookies-not-found", 0),
+        NO_CORS,
+        Some(&preloaded),
+    );
     assert_eq!(
         result_of(&result, "strict-transport-security"),
         "hsts-preloaded"
     );
     let pending = preload(PreloadState::Pending);
-    let result = score(&headers, ("cookies-not-found", 0), Some(&pending));
+    let result = score(&headers, ("cookies-not-found", 0), NO_CORS, Some(&pending));
     assert_eq!(
         result_of(&result, "strict-transport-security"),
         "hsts-not-implemented"
@@ -419,4 +418,82 @@ fn cookie_test_reports_observatory_results_and_bonus() {
             "{cookie}"
         );
     }
+}
+
+#[test]
+fn cors_follows_observatory_preflight_results() {
+    let run = |pairs: &[(&str, &str)]| cors_result(Some(&h(pairs)));
+    assert_eq!(cors_result(None), NO_CORS);
+    assert_eq!(run(&[]), NO_CORS);
+    assert_eq!(
+        run(&[("access-control-allow-origin", " * ")]),
+        (
+            "cross-origin-resource-sharing-implemented-with-public-access",
+            0
+        )
+    );
+    let restricted = (
+        "cross-origin-resource-sharing-implemented-with-restricted-access",
+        0,
+    );
+    assert_eq!(
+        run(&[("Access-Control-Allow-Origin", "https://a.example")]),
+        restricted
+    );
+    // Reflection without credentials, or credentials for another origin,
+    // stay restricted.
+    assert_eq!(
+        run(&[("access-control-allow-origin", CORS_ORIGIN)]),
+        restricted
+    );
+    assert_eq!(
+        run(&[
+            ("access-control-allow-origin", "https://a.example"),
+            ("access-control-allow-credentials", "true"),
+        ]),
+        restricted
+    );
+    assert_eq!(
+        run(&[
+            ("access-control-allow-origin", CORS_ORIGIN),
+            ("access-control-allow-credentials", "false"),
+        ]),
+        restricted
+    );
+    assert_eq!(
+        run(&[
+            ("Access-Control-Allow-Origin", CORS_ORIGIN),
+            ("Access-Control-Allow-Credentials", " TRUE "),
+        ]),
+        (
+            "cross-origin-resource-sharing-implemented-with-universal-access",
+            -50
+        )
+    );
+}
+
+#[test]
+fn cors_universal_access_takes_fifty_points() {
+    let universal = (
+        "cross-origin-resource-sharing-implemented-with-universal-access",
+        -50,
+    );
+    let headers = h(&[
+        (
+            "content-security-policy",
+            "default-src 'none'; frame-ancestors 'none'",
+        ),
+        ("strict-transport-security", "max-age=31536000"),
+        ("x-content-type-options", "nosniff"),
+    ]);
+    let clean = score(&headers, ("cookies-not-found", 0), NO_CORS, None);
+    assert!(clean.score >= 100, "{}", clean.score);
+    // The penalty drops the score below 90, so the bonuses are lost too.
+    let result = score(&headers, ("cookies-not-found", 0), universal, None);
+    assert_eq!(result.score, 50);
+    assert_eq!(result.grade, SecurityGrade::C);
+    assert_eq!(
+        result_of(&result, "cross-origin-resource-sharing"),
+        universal.0
+    );
 }

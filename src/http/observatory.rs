@@ -8,9 +8,20 @@
 //! chart (A+ at 100 or more, A from 90, A- from 85 ... D- from 25, F below).
 //!
 //! Not modelled: the `redirection` test (it needs a plain-HTTP request) and
-//! `subresource-integrity` (it needs the HTML body); both count 0 here. The
-//! CORS test needs an `Origin` request, so its one penalty (credentialed
-//! origin reflection) is not reported. CSP in `<meta>` tags is not read.
+//! `subresource-integrity` (it needs the HTML body); both count 0 here. CSP
+//! in `<meta>` tags is not read.
+//!
+//! The CORS test grades a separate preflight, as Observatory's retriever
+//! sends it: `OPTIONS` to the final URL with `Origin:` [`CORS_ORIGIN`] and
+//! `Access-Control-Request-Method: GET`. Echoing that origin together with
+//! `Access-Control-Allow-Credentials: true` is universal access (-50); a
+//! failed or non-2xx preflight is no CORS. The live Observatory never reports
+//! universal access: `cors.js` reads the `Origin` it sent from
+//! `response.request.headers`, which axios's Node request object lacks, so
+//! reflecting sites get restricted access there. CipherRun follows the test
+//! as written (and as Observatory's own unit test expects).
+//! Observatory v2 no longer reads `crossdomain.xml` or
+//! `clientaccesspolicy.xml`, so neither is fetched.
 
 use super::hsts_preload::{PreloadState, PreloadStatus};
 use super::tester::SecurityGrade;
@@ -53,18 +64,23 @@ const DANGEROUSLY_BROAD: [&str; 8] = [
 ];
 const NONCES_HASHES: [&str; 4] = ["'sha256-", "'sha384-", "'sha512-", "'nonce-"];
 
-/// Score the graded response headers. `cookies` is the `cookies` test
-/// result and modifier; `preload` the opt-in `--hsts-preload` lookup.
+/// Observatory's `retriever.corsOrigin`, sent as `Origin` in the preflight.
+pub const CORS_ORIGIN: &str = "https://http-observatory.security.mozilla.org";
+
+/// Score the graded response headers. `cookies` and `cors` are the `cookies`
+/// and [`cors_result`] test results and modifiers; `preload` the opt-in
+/// `--hsts-preload` lookup.
 pub fn score(
     headers: &HashMap<String, String>,
     cookies: (&'static str, i16),
+    cors: (&'static str, i16),
     preload: Option<&PreloadStatus>,
 ) -> ObservatoryScore {
     let csp = parse_csp_header(header(headers, "content-security-policy"));
     let results: [(&str, (&'static str, i16)); 10] = [
         ("content-security-policy", csp_result(headers, csp.as_ref())),
         ("cookies", cookies),
-        ("cross-origin-resource-sharing", cors_result(headers)),
+        ("cross-origin-resource-sharing", cors),
         ("referrer-policy", referrer_result(headers)),
         ("strict-transport-security", hsts_result(headers, preload)),
         ("x-content-type-options", xcto_result(headers)),
@@ -287,17 +303,33 @@ fn csp_result(
 
 /// Without an `Origin` request only public (`*`) and restricted access can
 /// be told apart; both score 0.
-fn cors_result(headers: &HashMap<String, String>) -> (&'static str, i16) {
-    match first_value(headers, "access-control-allow-origin").as_deref() {
-        None => ("cross-origin-resource-sharing-not-implemented", 0),
-        Some("*") => (
+/// Observatory's `cross-origin-resource-sharing` test on the preflight
+/// response headers (`None` when the preflight failed): `*` is public
+/// access; the exact [`CORS_ORIGIN`] echoed with credentials allowed is
+/// universal access; any other value is restricted access.
+pub fn cors_result(preflight: Option<&HashMap<String, String>>) -> (&'static str, i16) {
+    let Some(acao) = preflight.and_then(|headers| header(headers, "access-control-allow-origin"))
+    else {
+        return ("cross-origin-resource-sharing-not-implemented", 0);
+    };
+    let credentials = preflight
+        .and_then(|headers| header(headers, "access-control-allow-credentials"))
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case("true"));
+    if acao.trim() == "*" {
+        (
             "cross-origin-resource-sharing-implemented-with-public-access",
             0,
-        ),
-        Some(_) => (
+        )
+    } else if acao == CORS_ORIGIN && credentials {
+        (
+            "cross-origin-resource-sharing-implemented-with-universal-access",
+            -50,
+        )
+    } else {
+        (
             "cross-origin-resource-sharing-implemented-with-restricted-access",
             0,
-        ),
+        )
     }
 }
 

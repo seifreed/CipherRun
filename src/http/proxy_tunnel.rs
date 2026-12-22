@@ -5,7 +5,8 @@
 //! while sending an `--sni-name` override as SNI and `Host`. This module opens
 //! the tunnel to the scanned address itself (the same CONNECT plumbing the TLS
 //! probes use), runs TLS over it with the override as SNI, sends one HTTP/1.1
-//! `GET /` and reads only the response head.
+//! request (`GET`, or the `OPTIONS` CORS preflight) and reads only the
+//! response head.
 
 use crate::Result;
 use crate::error::TlsError;
@@ -33,6 +34,8 @@ pub(super) struct TunnelRequest<'a> {
     pub port: u16,
     /// TLS SNI (the `--sni-name` override).
     pub server_name: &'a str,
+    /// Request method (`GET`, or `OPTIONS` for the CORS preflight).
+    pub method: &'a reqwest::Method,
     /// Path and query of the request line (percent-encoded).
     pub path: &'a str,
     /// Complete request headers, `Host` included.
@@ -41,7 +44,7 @@ pub(super) struct TunnelRequest<'a> {
     pub connect_timeout: Duration,
 }
 
-/// Open the tunnel, handshake with `server_name` as SNI, send `GET /` and
+/// Open the tunnel, handshake with `server_name` as SNI, send the request and
 /// return the final (non-informational) status and response headers.
 pub(super) async fn fetch(request: TunnelRequest<'_>) -> Result<(StatusCode, HeaderMap)> {
     let config = client_config(request.identity_pem)?;
@@ -58,8 +61,12 @@ pub(super) async fn fetch(request: TunnelRequest<'_>) -> Result<(StatusCode, Hea
     let mut tls = TlsConnector::from(Arc::new(config))
         .connect(server_name, stream)
         .await?;
-    tls.write_all(&serialize_request(request.path, &request.headers))
-        .await?;
+    tls.write_all(&serialize_request(
+        request.method,
+        request.path,
+        &request.headers,
+    ))
+    .await?;
     read_response_head(&mut tls).await
 }
 
@@ -94,9 +101,10 @@ fn identity_error(error: impl std::fmt::Display) -> TlsError {
     }
 }
 
-/// `GET <path>` request bytes; `Connection: close` unless the headers set it.
-fn serialize_request(path: &str, headers: &HeaderMap) -> Vec<u8> {
-    let mut bytes = format!("GET {path} HTTP/1.1\r\n").into_bytes();
+/// `<method> <path>` request bytes; `Connection: close` unless the headers
+/// set it.
+fn serialize_request(method: &reqwest::Method, path: &str, headers: &HeaderMap) -> Vec<u8> {
+    let mut bytes = format!("{method} {path} HTTP/1.1\r\n").into_bytes();
     for (name, value) in headers {
         bytes.extend_from_slice(name.as_str().as_bytes());
         bytes.extend_from_slice(b": ");
@@ -305,14 +313,17 @@ mod tests {
     fn serializes_headers_and_adds_connection_close_only_when_absent() {
         let mut headers = HeaderMap::new();
         headers.insert("host", HeaderValue::from_static("vhost.test"));
-        let request = String::from_utf8(serialize_request("/", &headers)).unwrap();
+        let request =
+            String::from_utf8(serialize_request(&reqwest::Method::GET, "/", &headers)).unwrap();
         assert_eq!(
             request,
             "GET / HTTP/1.1\r\nhost: vhost.test\r\nconnection: close\r\n\r\n"
         );
 
         headers.insert("connection", HeaderValue::from_static("keep-alive"));
-        let request = String::from_utf8(serialize_request("/", &headers)).unwrap();
+        let request =
+            String::from_utf8(serialize_request(&reqwest::Method::OPTIONS, "/", &headers)).unwrap();
+        assert!(request.starts_with("OPTIONS / HTTP/1.1\r\n"), "{request}");
         assert!(!request.contains("close"), "{request}");
     }
 

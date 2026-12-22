@@ -242,9 +242,10 @@ impl HeaderAnalyzer {
             .unwrap_or(&self.target.hostname);
         let start_url = reqwest::Url::parse(&request_url(request_host, self.target.port, "/"))
             .map_err(fetch_error)?;
-        let first = self.fetch_scanned("/").await?;
+        let first = self.fetch_scanned("/", false).await?;
         let first_hsts = first.headers.get(HSTS_HEADER).cloned();
-        let (metadata, redirect_chain) = self.follow_redirects(first, start_url).await;
+        let (metadata, redirect_chain, final_url) = self.follow_redirects(first, start_url).await;
+        let cors_preflight = self.fetch_cors_preflight(&final_url).await;
         let mut graded_headers = metadata.headers.clone();
         graded_headers.remove(HSTS_HEADER);
         if let Some(hsts) = first_hsts {
@@ -281,8 +282,9 @@ impl HeaderAnalyzer {
         // Score and grade like Mozilla HTTP Observatory v2; the issues above
         // stay as informational findings.
         let cookies = super::cookie_score::cookie_test(&metadata.set_cookie_values, hsts_protects);
+        let cors = super::observatory::cors_result(cors_preflight.as_ref().map(|m| &m.headers));
         let observatory =
-            super::observatory::score(&metadata.headers, cookies, hsts_preload.as_ref());
+            super::observatory::score(&metadata.headers, cookies, cors, hsts_preload.as_ref());
 
         let hsts_analysis = Some(hsts);
 
@@ -343,9 +345,22 @@ impl HeaderAnalyzer {
         status
     }
 
+    /// Observatory's CORS preflight to the graded (final) URL, sent like a
+    /// redirect hop (same SSRF checks and `--sni-name`/`--proxy` handling).
+    /// `None` when it fails or the status is not 2xx (Observatory's client
+    /// rejects other statuses), which Observatory grades as no CORS.
+    async fn fetch_cors_preflight(&self, url: &reqwest::Url) -> Option<ResponseMetadata> {
+        let response = self.fetch_redirect(url, true).await.ok();
+        let status = response.as_ref().map(|meta| meta.status_code);
+        #[rustfmt::skip]
+        tracing::debug!(event_name = "http.headers.cors.preflight", http_status = ?status, "Observatory CORS preflight sent");
+        response.filter(|meta| (200..300).contains(&meta.status_code))
+    }
+
     /// Fetch `path` from the scanned target, through `--proxy` and with the
-    /// `--sni-name` override as SNI and `Host` when set.
-    async fn fetch_scanned(&self, path: &str) -> Result<ResponseMetadata> {
+    /// `--sni-name` override as SNI and `Host` when set; `preflight` sends
+    /// the CORS preflight instead of `GET`.
+    async fn fetch_scanned(&self, path: &str, preflight: bool) -> Result<ResponseMetadata> {
         let proxy = network_runtime::current_proxy();
         let request_host = self
             .sni_hostname
@@ -356,6 +371,7 @@ impl HeaderAnalyzer {
             port: self.target.port,
             path,
             scanned: true,
+            preflight,
         };
         match proxy {
             // reqwest is built without SOCKS support, and it CONNECTs to the URL
@@ -377,12 +393,16 @@ impl HeaderAnalyzer {
     }
 
     /// Follow redirects from `first` (see [`super::redirects`]); returns the
-    /// response to grade and the hops seen.
+    /// response to grade, the hops seen and the graded response's URL.
     async fn follow_redirects(
         &self,
         first: ResponseMetadata,
         mut current_url: reqwest::Url,
-    ) -> (ResponseMetadata, Vec<super::redirects::RedirectHop>) {
+    ) -> (
+        ResponseMetadata,
+        Vec<super::redirects::RedirectHop>,
+        reqwest::Url,
+    ) {
         use super::redirects::{self, RedirectHop, RedirectStop};
         let mut visited = std::collections::HashSet::from([redirects::visit_key(&current_url)]);
         let mut current = first;
@@ -411,7 +431,10 @@ impl HeaderAnalyzer {
                 not_followed: stop,
             };
             let fetched = match (stop, next) {
-                (None, Some(url)) => self.fetch_redirect(&url).await.map(|meta| (meta, url)),
+                (None, Some(url)) => self
+                    .fetch_redirect(&url, false)
+                    .await
+                    .map(|meta| (meta, url)),
                 _ => Err(hop.not_followed.unwrap_or(RedirectStop::FetchFailed)),
             };
             match fetched {
@@ -438,17 +461,18 @@ impl HeaderAnalyzer {
         }
         #[rustfmt::skip]
         tracing::debug!(event_name = "http.headers.redirects.completed", hops = chain.len(), http_status = current.status_code, "HTTP redirect chain resolved");
-        (current, chain)
+        (current, chain, current_url)
     }
 
     /// Fetch one redirect target. The scanned host is fetched as the first
     /// request was; another host is resolved, checked against the SSRF rules
     /// and pinned to the checked address, without the `--reqheader`,
     /// `--basicauth` or `--mtls` credentials (as browsers drop them across
-    /// origins).
+    /// origins). `preflight` sends the CORS preflight instead of `GET`.
     async fn fetch_redirect(
         &self,
         url: &reqwest::Url,
+        preflight: bool,
     ) -> std::result::Result<ResponseMetadata, super::redirects::RedirectStop> {
         use super::redirects::RedirectStop;
         let path = request_path(url);
@@ -458,13 +482,14 @@ impl HeaderAnalyzer {
             .as_deref()
             .unwrap_or(&self.target.hostname);
         let result = if host.eq_ignore_ascii_case(request_host) && port == self.target.port {
-            self.fetch_scanned(&path).await
+            self.fetch_scanned(&path, preflight).await
         } else {
             let hop = HopRequest {
                 host: &host,
                 port,
                 path: &path,
                 scanned: false,
+                preflight,
             };
             let mut result = Err(fetch_error("no address"));
             // Addresses in the scanned target's family first: the other family
@@ -478,8 +503,14 @@ impl HeaderAnalyzer {
             result
         };
         result.map_err(|error| {
-            #[rustfmt::skip]
-            tracing::warn!(event_name = "http.headers.redirect.fetch_failed", error = %error, "Redirect target could not be fetched");
+            if preflight {
+                // Observatory grades a failed preflight as no CORS.
+                #[rustfmt::skip]
+                tracing::debug!(event_name = "http.headers.cors.preflight_failed", error = %error, "CORS preflight could not be fetched");
+            } else {
+                #[rustfmt::skip]
+                tracing::warn!(event_name = "http.headers.redirect.fetch_failed", error = %error, "Redirect target could not be fetched");
+            }
             RedirectStop::FetchFailed
         })
     }
@@ -560,7 +591,10 @@ impl HeaderAnalyzer {
 
         let client = client_builder.build()?;
 
-        let mut request = client.get(&url);
+        let mut request = client.request(hop.method(), &url);
+        for (name, value) in hop.preflight_headers() {
+            request = request.header(*name, *value);
+        }
 
         // Custom headers go to the scanned host only.
         for (name, value) in self.custom_headers_for(hop) {
@@ -587,6 +621,7 @@ impl HeaderAnalyzer {
             connect_host,
             port: hop.port,
             server_name: hop.host,
+            method: &hop.method(),
             path: hop.path,
             headers: self.tunnel_request_headers(hop)?,
             identity_pem: self.identity_for(hop),
@@ -628,6 +663,9 @@ impl HeaderAnalyzer {
             let header_value = HeaderValue::from_str(value).map_err(|_| invalid(name))?;
             headers.append(header_name, header_value);
         }
+        for (name, value) in hop.preflight_headers() {
+            headers.insert(*name, HeaderValue::from_static(value));
+        }
         let user_agent =
             HeaderValue::from_str(&self.user_agent).map_err(|_| invalid("user-agent"))?;
         let host =
@@ -665,6 +703,30 @@ struct HopRequest<'a> {
     path: &'a str,
     /// The scanned host (gets the custom headers and client identity).
     scanned: bool,
+    /// Observatory's CORS preflight instead of `GET`.
+    preflight: bool,
+}
+
+impl HopRequest<'_> {
+    fn method(&self) -> reqwest::Method {
+        if self.preflight {
+            reqwest::Method::OPTIONS
+        } else {
+            reqwest::Method::GET
+        }
+    }
+
+    /// `Origin` and `Access-Control-Request-Method` of the CORS preflight.
+    fn preflight_headers(&self) -> &'static [(&'static str, &'static str)] {
+        if self.preflight {
+            &[
+                ("origin", super::observatory::CORS_ORIGIN),
+                ("access-control-request-method", "GET"),
+            ]
+        } else {
+            &[]
+        }
+    }
 }
 
 /// URL whose host reqwest sends as both the TLS SNI and the HTTP `Host`.
@@ -1561,6 +1623,7 @@ mod tests {
             port: 443,
             path: "/",
             scanned: true,
+            preflight: false,
         }
     }
 
@@ -1584,6 +1647,17 @@ mod tests {
             .tunnel_request_headers(&scanned_hop("vhost.sni.test"))
             .unwrap();
         assert_eq!(headers["host"], "vhost.sni.test");
+        assert!(!headers.contains_key("origin"));
+        let preflight = HopRequest {
+            preflight: true,
+            ..scanned_hop("vhost.sni.test")
+        };
+        assert_eq!(preflight.method(), reqwest::Method::OPTIONS);
+        let headers = HeaderAnalyzer::new(localhost_target(443))
+            .tunnel_request_headers(&preflight)
+            .unwrap();
+        assert_eq!(headers["origin"], super::super::observatory::CORS_ORIGIN);
+        assert_eq!(headers["access-control-request-method"], "GET");
 
         let invalid_name = HeaderAnalyzer::with_custom_headers(
             localhost_target(443),
@@ -1823,6 +1897,119 @@ mod tests {
             }
         });
         port
+    }
+
+    /// HTTPS server that redirects `/` to `/final` and answers the CORS
+    /// preflight by echoing `Origin` with credentials allowed; sends every
+    /// request head it receives.
+    async fn spawn_origin_reflecting_server() -> (u16, tokio::sync::mpsc::UnboundedReceiver<String>)
+    {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let _ = crate::utils::rustls_provider::install_default();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+        let config = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![cert.cert.der().clone()],
+                rustls_pki_types::PrivateKeyDer::Pkcs8(rustls_pki_types::PrivatePkcs8KeyDer::from(
+                    cert.signing_key.serialize_der(),
+                )),
+            )
+            .unwrap();
+        let acceptor = TlsAcceptor::from(std::sync::Arc::new(config));
+        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let (acceptor, sender) = (acceptor.clone(), sender.clone());
+                tokio::spawn(async move {
+                    let mut tls = acceptor.accept(stream).await.unwrap();
+                    let mut buffer = [0u8; 4096];
+                    let read = tls.read(&mut buffer).await.unwrap();
+                    let request = String::from_utf8_lossy(&buffer[..read]).to_lowercase();
+                    let origin = request
+                        .lines()
+                        .find_map(|line| line.strip_prefix("origin: "))
+                        .unwrap_or("none")
+                        .to_string();
+                    let response = if request.starts_with("get / ") {
+                        redirect_to("301 Moved", "/final")
+                    } else if request.starts_with("get ") {
+                        FINAL_PAGE.to_string()
+                    } else {
+                        format!(
+                            "HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: {origin}\r\nAccess-Control-Allow-Credentials: true\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        )
+                    };
+                    sender.send(request).unwrap();
+                    tls.write_all(response.as_bytes()).await.unwrap();
+                    tls.shutdown().await.unwrap();
+                });
+            }
+        });
+        (port, receiver)
+    }
+
+    #[tokio::test]
+    async fn cors_preflight_to_the_final_url_detects_credentialed_origin_reflection() {
+        let (port, mut requests) = spawn_origin_reflecting_server().await;
+
+        let result = HeaderAnalyzer::new(localhost_target(port))
+            .analyze()
+            .await
+            .unwrap();
+
+        let cors = result
+            .observatory_tests
+            .iter()
+            .find(|test| test.test == "cross-origin-resource-sharing")
+            .unwrap();
+        assert_eq!(
+            cors.result,
+            "cross-origin-resource-sharing-implemented-with-universal-access"
+        );
+        assert_eq!(cors.modifier, -50);
+        // The GET responses carry no CORS headers: only the preflight is graded.
+        assert!(!result.headers.contains_key("access-control-allow-origin"));
+        let mut seen = Vec::new();
+        while let Ok(request) = requests.try_recv() {
+            seen.push(request);
+        }
+        let preflight = seen
+            .iter()
+            .find(|request| request.starts_with("options /final http/1.1"))
+            .unwrap_or_else(|| panic!("no preflight in {seen:?}"));
+        assert!(preflight.contains(&format!(
+            "origin: {}",
+            super::super::observatory::CORS_ORIGIN
+        )));
+        assert!(preflight.contains("access-control-request-method: get"));
+        assert!(
+            seen.iter()
+                .filter(|request| request.starts_with("get "))
+                .all(|request| !request.contains("origin:"))
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_cors_preflight_grades_as_not_implemented() {
+        // Another port on a loopback host is refused by the SSRF guard.
+        let port = spawn_routing_server(|_, _| FINAL_PAGE.to_string()).await;
+        let analyzer = HeaderAnalyzer::new(localhost_target(port));
+        let url = reqwest::Url::parse(&format!("https://localhost:{}/", port + 1)).unwrap();
+        assert!(analyzer.fetch_cors_preflight(&url).await.is_none());
+        let url = reqwest::Url::parse(&format!("https://localhost:{port}/")).unwrap();
+        assert!(analyzer.fetch_cors_preflight(&url).await.is_some());
+
+        // Observatory's client rejects a non-2xx preflight, CORS headers or not.
+        let port = spawn_routing_server(|_, _| {
+            "HTTP/1.1 405 Method Not Allowed\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+        })
+        .await;
+        let analyzer = HeaderAnalyzer::new(localhost_target(port));
+        let url = reqwest::Url::parse(&format!("https://localhost:{port}/")).unwrap();
+        assert!(analyzer.fetch_cors_preflight(&url).await.is_none());
     }
 
     fn redirect_to(status: &str, location: &str) -> String {
@@ -2187,6 +2374,7 @@ mod tests {
             port: 443,
             path: "/",
             scanned: false,
+            preflight: false,
         };
         let analyzer = HeaderAnalyzer::with_custom_headers(
             localhost_target(port),
