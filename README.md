@@ -663,7 +663,9 @@ address, and sent without `--reqheader`, `--basicauth` or the `--mtls`
 certificate. The chain (status and target without userinfo, query or fragment
 per hop, and why a hop was not followed: loop, too many redirects, not https,
 invalid Location, private address, fetch failed) is in every output format as
-`redirect_chain`; grading then uses the last response fetched.
+`redirect_chain`; grading then uses the last response fetched. The server-clock
+check adds a cached response's `Age` to its `Date` (RFC 9111 §5.1): a CDN cache
+hit carries the origin's generation time, so `Date` alone is not clock skew.
 `--no-check-certificate` grades as if the certificate were trusted (SSL Labs'
 "trust ignored" grade) but the report keeps the real expiry, hostname and
 trust status, so an expired or untrusted certificate is never shown as valid.

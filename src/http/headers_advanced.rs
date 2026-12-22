@@ -351,20 +351,29 @@ fn is_valid_samesite_value(value: &str) -> bool {
 }
 
 /// Check HTTP Date/Time
+///
+/// A response served from a cache carries the origin's `Date` (when the
+/// origin generated it) plus an `Age` header saying how long it has been
+/// cached (RFC 9111 §5.1, §4.2.3), so the server clock is compared as
+/// `Date + Age`: a CDN hit with `Age: 2600` is not a 43-minute clock skew.
 pub fn check_datetime(headers: &HashMap<String, String>) -> DateTimeCheck {
     if let Some(date_str) = header_value(headers, "date") {
         // Parse HTTP date format
         if let Ok(server_time) = chrono::DateTime::parse_from_rfc2822(date_str) {
             let now = chrono::Utc::now();
-            let skew = (server_time.timestamp() - now.timestamp()).abs();
+            let age = header_value(headers, "age").and_then(parse_age);
+            let skew = (server_time.timestamp() + age.unwrap_or(0) - now.timestamp()).abs();
 
             let synchronized = skew < 300; // Within 5 minutes
 
+            let age_note = age.map_or_else(String::new, |age| {
+                format!(", cached response Age: {age} seconds")
+            });
             let details = if synchronized {
-                format!("Server time synchronized (skew: {} seconds)", skew)
+                format!("Server time synchronized (skew: {skew} seconds{age_note})")
             } else {
                 format!(
-                    "Server time NOT synchronized (skew: {} seconds, {} minutes)",
+                    "Server time NOT synchronized (skew: {} seconds, {} minutes{age_note})",
                     skew,
                     skew / 60
                 )
@@ -386,6 +395,29 @@ pub fn check_datetime(headers: &HashMap<String, String>) -> DateTimeCheck {
         details: "No Date header found".to_string(),
     }
 }
+
+/// Parse an `Age` header (RFC 9111 §5.1: delta-seconds, a non-negative
+/// integer). Repeated fields joined with commas use the first value, as the
+/// RFC directs; an invalid value is ignored and reported as `None`. Values
+/// too large to represent are capped at 2^31, per RFC 9111 §1.2.2.
+fn parse_age(value: &str) -> Option<i64> {
+    let first = value
+        .split_once(',')
+        .map_or(value, |(first, _)| first)
+        .trim();
+    if first.is_empty() || !first.bytes().all(|b| b.is_ascii_digit()) {
+        tracing::debug!(event = "http.age_invalid", "invalid Age header ignored");
+        return None;
+    }
+    Some(
+        first
+            .parse::<i64>()
+            .map_or(MAX_DELTA_SECONDS, |age| age.min(MAX_DELTA_SECONDS)),
+    )
+}
+
+/// RFC 9111 §1.2.2: delta-seconds that overflow are treated as 2^31.
+const MAX_DELTA_SECONDS: i64 = 1 << 31;
 
 /// Detect application banners
 pub fn detect_banners(headers: &HashMap<String, String>) -> BannerDetection {
@@ -766,6 +798,37 @@ mod tests {
         assert!(!unsynchronized.synchronized);
         assert!(unsynchronized.details.contains("NOT synchronized"));
 
+        // A CDN cache hit: Date is the origin's generation time, Age how long
+        // it has sat in the cache; together they match the local clock.
+        let cached_at = chrono::Utc::now() - chrono::Duration::seconds(2604);
+        let cached = HashMap::from([
+            ("Date".to_string(), cached_at.to_rfc2822()),
+            ("Age".to_string(), "2604".to_string()),
+        ]);
+        let cached_check = check_datetime(&cached);
+        assert!(cached_check.synchronized, "{}", cached_check.details);
+        assert!(cached_check.skew_seconds.is_some_and(|skew| skew < 300));
+        assert!(cached_check.details.contains("Age: 2604"));
+
+        // A stale Date with an Age too small to explain it is still skew.
+        let stale_cached = HashMap::from([
+            ("Date".to_string(), cached_at.to_rfc2822()),
+            ("age".to_string(), "10".to_string()),
+        ]);
+        let stale_check = check_datetime(&stale_cached);
+        assert!(!stale_check.synchronized);
+        assert!(stale_check.details.contains("NOT synchronized"));
+        assert!(stale_check.details.contains("Age: 10"));
+
+        // An invalid Age is ignored rather than trusted.
+        let bogus_age = HashMap::from([
+            ("Date".to_string(), cached_at.to_rfc2822()),
+            ("Age".to_string(), "-2604".to_string()),
+        ]);
+        let bogus_check = check_datetime(&bogus_age);
+        assert!(!bogus_check.synchronized);
+        assert!(!bogus_check.details.contains("Age"));
+
         let invalid = HashMap::from([("date".to_string(), "not a date".to_string())]);
         assert!(check_datetime(&invalid).server_date.is_none());
         assert!(
@@ -773,6 +836,22 @@ mod tests {
                 .details
                 .contains("No Date header")
         );
+    }
+
+    #[test]
+    fn test_parse_age_follows_rfc9111_delta_seconds() {
+        assert_eq!(parse_age("2604"), Some(2604));
+        assert_eq!(parse_age(" 60 , 120"), Some(60));
+        assert_eq!(parse_age("0"), Some(0));
+        assert_eq!(
+            parse_age("99999999999999999999999"),
+            Some(MAX_DELTA_SECONDS)
+        );
+        assert_eq!(parse_age("4294967296"), Some(MAX_DELTA_SECONDS));
+        assert_eq!(parse_age("-5"), None);
+        assert_eq!(parse_age("1.5"), None);
+        assert_eq!(parse_age(""), None);
+        assert_eq!(parse_age(", 60"), None);
     }
 
     #[test]
