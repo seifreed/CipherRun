@@ -27,6 +27,8 @@ use result_analysis::{StarttlsInjectionProtocol, StarttlsInjectionStatus};
 pub struct StarttlsInjectionTester {
     target: Target,
     starttls: Option<crate::starttls::StarttlsProtocol>,
+    /// SNI override (`--sni-name`); `None` derives it from the target hostname.
+    sni_hostname: Option<String>,
 }
 
 impl StarttlsInjectionTester {
@@ -34,7 +36,19 @@ impl StarttlsInjectionTester {
         Self {
             target,
             starttls: None,
+            sni_hostname: None,
         }
+    }
+
+    /// Send `sni` (from `--sni-name`) instead of the target hostname as SNI
+    /// in the TLS handshake that follows STARTTLS.
+    pub fn with_sni(mut self, sni: Option<String>) -> Self {
+        self.sni_hostname = sni;
+        self
+    }
+
+    fn tls_server_name(&self) -> tls_stage::TlsServerName {
+        tls_stage::TlsServerName::new(&self.target.hostname, self.sni_hostname.as_deref())
     }
 
     /// Use the scan's `--starttls` protocol instead of guessing it from the port.
@@ -88,7 +102,7 @@ impl StarttlsInjectionTester {
             return Ok(StarttlsInjectionStatus::Inconclusive);
         };
 
-        smtp_probe::test_command_injection(stream, &self.target.hostname).await
+        smtp_probe::test_command_injection(stream, &self.tls_server_name()).await
     }
 
     /// Test IMAP STARTTLS injection
@@ -104,7 +118,7 @@ impl StarttlsInjectionTester {
             return Ok(StarttlsInjectionStatus::Inconclusive);
         };
 
-        imap_probe::test_command_injection(stream, &self.target.hostname).await
+        imap_probe::test_command_injection(stream, &self.tls_server_name()).await
     }
 
     /// Test POP3 STARTTLS injection
@@ -120,7 +134,7 @@ impl StarttlsInjectionTester {
             return Ok(StarttlsInjectionStatus::Inconclusive);
         };
 
-        pop3_probe::test_command_injection(stream, &self.target.hostname).await
+        pop3_probe::test_command_injection(stream, &self.tls_server_name()).await
     }
 
     /// Test all STARTTLS injection vectors
@@ -509,12 +523,13 @@ mod tests {
 
     /// Plaintext exchange as scripted, then a real TLS handshake; inside TLS
     /// the server sends `tls_reply` (a CVE-2011-0411 server answering the
-    /// command pipelined behind STARTTLS) or nothing.
+    /// command pipelined behind STARTTLS) or nothing. The server returns the
+    /// ClientHello record it received.
     fn start_tls_scripted_server(
         greeting: &'static [u8],
         responses: Vec<&'static [u8]>,
         tls_reply: Option<&'static [u8]>,
-    ) -> (u16, std::thread::JoinHandle<()>) {
+    ) -> (u16, std::thread::JoinHandle<Vec<u8>>) {
         use std::io::{Read, Write};
 
         let acceptor = crate::vulnerabilities::test_support::tls12_acceptor(false);
@@ -528,6 +543,7 @@ mod tests {
                 let _ = stream.read(&mut buf).unwrap();
                 stream.write_all(response).unwrap();
             }
+            let client_hello = peek_client_hello(&stream);
             let mut tls = acceptor
                 .accept(stream)
                 .expect("TLS handshake after STARTTLS");
@@ -536,8 +552,50 @@ mod tests {
             }
             // Keep the session open until the client is done.
             let _ = tls.read(&mut buf);
+            client_hello
         });
         (port, server)
+    }
+
+    /// The first TLS record on `stream`, left unread for the TLS acceptor.
+    fn peek_client_hello(stream: &std::net::TcpStream) -> Vec<u8> {
+        let mut record = vec![0u8; 16 * 1024];
+        loop {
+            let peeked = stream.peek(&mut record).unwrap();
+            if peeked >= 5 && peeked >= 5 + usize::from(u16::from_be_bytes([record[3], record[4]]))
+            {
+                record.truncate(peeked);
+                return record;
+            }
+        }
+    }
+
+    /// Regression: the TLS handshake after STARTTLS ignored `--sni-name` and
+    /// presented the target hostname, so an SNI-routed mail server answered
+    /// from the wrong virtual host.
+    #[tokio::test]
+    async fn test_tls_stage_sends_the_sni_override() {
+        let contains = |hello: &[u8], name: &[u8]| hello.windows(name.len()).any(|w| w == name);
+        for (sni, expected) in [(None, false), (Some("mail.example.net"), true)] {
+            let (port, server) = start_tls_scripted_server(
+                b"220 mail ESMTP\r\n",
+                vec![b"250-mail\r\n250 STARTTLS\r\n", b"220 Ready\r\n"],
+                None,
+            );
+            let status = loopback_tester(port)
+                .with_sni(sni.map(str::to_string))
+                .test_smtp_injection_status()
+                .await
+                .unwrap();
+            let client_hello = server.join().unwrap();
+
+            assert_eq!(status, StarttlsInjectionStatus::NotVulnerable);
+            assert_eq!(
+                contains(&client_hello, b"mail.example.net"),
+                expected,
+                "{sni:?}"
+            );
+        }
     }
 
     /// Regression: a vulnerable server answers the injected command inside

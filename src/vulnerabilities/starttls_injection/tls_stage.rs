@@ -12,13 +12,32 @@ use tokio::net::TcpStream;
 /// How long to wait inside TLS for the answer to the injected command.
 const REPLY_WAIT: Duration = Duration::from_secs(2);
 
+/// Name the TLS handshake presents: the `--sni-name` override when given,
+/// otherwise the target hostname (no SNI for an IP literal).
+#[derive(Debug, Clone)]
+pub(super) struct TlsServerName {
+    hostname: String,
+    use_sni: bool,
+}
+
+impl TlsServerName {
+    pub(super) fn new(target_hostname: &str, sni_override: Option<&str>) -> Self {
+        let (hostname, use_sni) =
+            crate::utils::network::openssl_hostname_and_sni(target_hostname, sni_override);
+        Self { hostname, use_sni }
+    }
+}
+
 /// Completes the TLS handshake the server agreed to and returns what it sends
 /// unprompted. The probe sends nothing inside TLS and SMTP, IMAP and POP3
 /// servers say nothing first after STARTTLS, so any data answers the injected
 /// command.
-pub(super) async fn unsolicited_reply(stream: TcpStream, hostname: &str) -> Result<Option<String>> {
+pub(super) async fn unsolicited_reply(
+    stream: TcpStream,
+    server_name: &TlsServerName,
+) -> Result<Option<String>> {
     let stream = crate::utils::network::into_blocking_std_stream(stream, REPLY_WAIT)?;
-    let (hostname, use_sni) = crate::utils::network::openssl_hostname_and_sni(hostname, None);
+    let TlsServerName { hostname, use_sni } = server_name.clone();
     let task = crate::utils::task::spawn_blocking_with_current_span(move || {
         read_after_handshake(stream, &hostname, use_sni)
     });

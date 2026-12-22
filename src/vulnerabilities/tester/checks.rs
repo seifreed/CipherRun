@@ -39,6 +39,7 @@ impl VulnerabilityScanner {
 
         let result = StarttlsInjectionTester::new(self.target.clone())
             .with_starttls(self.starttls)
+            .with_sni(self.sni_hostname.clone())
             .test_all()
             .await?;
         Ok(VulnerabilityResult {

@@ -8,7 +8,7 @@ use tokio::time::{Duration, timeout};
 
 pub(super) async fn test_command_injection(
     mut stream: TcpStream,
-    hostname: &str,
+    server_name: &super::tls_stage::TlsServerName,
 ) -> Result<StarttlsInjectionStatus> {
     let mut reader = BufReader::new(&mut stream);
     let response = match timeout(Duration::from_secs(2), response::read_line(&mut reader)).await {
@@ -66,6 +66,6 @@ pub(super) async fn test_command_injection(
         return Ok(StarttlsInjectionStatus::NotVulnerable);
     }
     Ok(super::tls_stage::verdict(
-        super::tls_stage::unsolicited_reply(stream, hostname).await,
+        super::tls_stage::unsolicited_reply(stream, server_name).await,
     ))
 }

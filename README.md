@@ -800,8 +800,8 @@ ECDSA-only or GCM-only TLS 1.2 servers (for example github.com and
 microsoft.com) receive a conclusive verdict instead of an inconclusive one.
 Every vulnerability probe sends the target hostname, or the `--sni-name`
 override, as TLS SNI (ROBOT, CRIME, CCS injection, Ticketbleed, Lucky13, the
-POODLE variants, CVE-2016-2107, renegotiation, Winshock and 0-RTT
-included), and GREASE negotiates STARTTLS first like the other detectors.
+POODLE variants, CVE-2016-2107, renegotiation, Winshock, 0-RTT and the TLS
+handshake after STARTTLS in the STARTTLS injection check included), and GREASE negotiates STARTTLS first like the other detectors.
 The Opossum check (CVE-2025-49812, "universal TLS desynchronization") is the
 one `-U` probe that leaves the scanned port: it sends `GET /` with
 `Upgrade: TLS/1.0` and `Connection: Upgrade` to cleartext port 80 of the
