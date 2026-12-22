@@ -212,22 +212,24 @@ with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
 PY
         ;;
     ticketbleed|ticketbleed-patched)
-        exec python3 - "${profile}" <<'PY'
+        exec python3 - "${profile}" "$workdir/cert.pem" "$workdir/key.pem" <<'PY'
 import socket
+import ssl
 import sys
 
 vulnerable = sys.argv[1] == "ticketbleed"
 marker = bytes.fromhex("cafebabedeadbeef0123456789abcdef")
 
+# Full TLS 1.2 handshakes get a real RFC 5077 ticket from OpenSSL.
+context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+context.maximum_version = ssl.TLSVersion.TLSv1_2
+context.load_cert_chain(sys.argv[2], sys.argv[3])
+
 def handshake_record(message):
     return b"\x16\x03\x03" + len(message).to_bytes(2, "big") + message
 
-def new_session_ticket():
-    body = b"\x00\x00\x00\x00" + b"\x00\x06ticket"
-    message = b"\x04" + len(body).to_bytes(3, "big") + body
-    return handshake_record(message)
-
 def server_hello():
+    # A vulnerable F5 BIG-IP echoes 32 bytes: the marker plus 16 bytes of memory.
     session_id = marker + (b"\x77" * 16 if vulnerable else b"")
     body = b"\x03\x03" + (b"\x00" * 32) + bytes([len(session_id)]) + session_id + b"\xc0\x2f\x00"
     message = b"\x02" + len(body).to_bytes(3, "big") + body
@@ -242,11 +244,15 @@ with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
         with connection:
             connection.settimeout(3)
             try:
-                connection.recv(16384)
-                connection.sendall(new_session_ticket())
-                connection.recv(16384)
-                connection.sendall(server_hello())
-            except (OSError, TimeoutError):
+                hello = connection.recv(16384, socket.MSG_PEEK)
+                if marker in hello:
+                    # The resumption ClientHello carrying the ticket.
+                    connection.recv(16384)
+                    connection.sendall(server_hello())
+                else:
+                    with context.wrap_socket(connection, server_side=True) as tls:
+                        tls.recv(1)
+            except (OSError, TimeoutError, ssl.SSLError):
                 pass
 PY
         ;;

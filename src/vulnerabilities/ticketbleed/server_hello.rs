@@ -4,8 +4,10 @@ use crate::utils::byte_parse::{read_u16_at, read_u24_at};
 
 use super::client_hello::SESSION_ID_MARKER;
 
-pub(super) fn detect_memory_leak(response: &[u8]) -> Result<bool> {
-    Ok(extract_session_id(response)?.is_some_and(|session_id| {
+/// Whether the ServerHello in `response` echoes the client's marker Session
+/// ID with extra (leaked) bytes; `None` when `response` holds no ServerHello.
+pub(super) fn detect_memory_leak(response: &[u8]) -> Result<Option<bool>> {
+    Ok(extract_session_id(response)?.map(|session_id| {
         session_id.len() > SESSION_ID_MARKER.len() && session_id.starts_with(&SESSION_ID_MARKER)
     }))
 }
@@ -114,8 +116,8 @@ mod tests {
         let server_hello = [handshake(0x0b, &[]), handshake(0x02, &[0; 35])].concat();
         response.extend_from_slice(&server_hello);
 
-        assert!(!detect_memory_leak(&response).unwrap());
-        assert!(!detect_memory_leak(&record(0x15, &[])).unwrap());
+        assert_eq!(detect_memory_leak(&response).unwrap(), Some(false));
+        assert_eq!(detect_memory_leak(&record(0x15, &[])).unwrap(), None);
     }
 
     #[test]
@@ -125,18 +127,24 @@ mod tests {
         body.push((SESSION_ID_MARKER.len() + 1) as u8);
         body.extend_from_slice(&SESSION_ID_MARKER);
         body.push(0xaa);
-        assert!(detect_memory_leak(&handshake(0x02, &body)).unwrap());
+        assert_eq!(
+            detect_memory_leak(&handshake(0x02, &body)).unwrap(),
+            Some(true)
+        );
 
         let mut marker_only_body = vec![0x03, 0x03];
         marker_only_body.extend_from_slice(&[0; 32]);
         marker_only_body.push(SESSION_ID_MARKER.len() as u8);
         marker_only_body.extend_from_slice(&SESSION_ID_MARKER);
-        assert!(!detect_memory_leak(&handshake(0x02, &marker_only_body)).unwrap());
+        assert_eq!(
+            detect_memory_leak(&handshake(0x02, &marker_only_body)).unwrap(),
+            Some(false)
+        );
     }
 
     #[test]
     fn rejects_truncated_record_and_handshake_headers() {
-        assert!(!detect_memory_leak(&[0x15, 0x03]).unwrap());
+        assert_eq!(detect_memory_leak(&[0x15, 0x03]).unwrap(), None);
         parse_error(&[0x16, 0x03], "record header truncated");
         parse_error(
             &record(CONTENT_TYPE_HANDSHAKE, &[0x02, 0]),

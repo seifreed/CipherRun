@@ -1529,7 +1529,7 @@ Scanner summary tests cover response-only target fallback for malformed host/por
 
 Ticketbleed ServerHello parser tests cover non-handshake and unrelated handshake records, marker-length classification, truncated record/handshake headers, and incomplete session IDs. Its fixed-width length reads now rely on the enclosing header bounds, removing impossible "length truncated" errors while malformed and truncated input still returns parse errors.
 
-Ticketbleed session-ticket parsing keeps the wire and containing-slice bounds checks while using the bounded record lengths for offset arithmetic. All 9 parser tests pass for truncated records, malformed handshakes, empty tickets, and concatenated records.
+Ticketbleed obtains a real TLS 1.2 session ticket from a full OpenSSL handshake (read from the encoded session), then resumes it on a new connection with a 16-byte Session ID: an echo of that ID with extra bytes is vulnerable, an exact echo or a fresh ID is not, a server issuing no TLS 1.2 ticket is not applicable, and a failed handshake or a resumption answer without a ServerHello is inconclusive. (The probe used to look for NewSessionTicket in the server's first flight, where no server sends it, so every server was reported as issuing no ticket.)
 
 Target URL parsing treats a successfully parsed HTTP(S) URL's hostname as a URL-parser invariant; the existing target parsing test exercises that access without retaining an unreachable missing-host error branch.
 

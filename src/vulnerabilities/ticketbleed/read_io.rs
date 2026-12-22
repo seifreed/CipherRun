@@ -4,33 +4,6 @@ use crate::constants::TLS_RECORD_HEADER_SIZE;
 use tokio::io::AsyncReadExt;
 use tokio::time::timeout;
 
-use super::session_ticket;
-
-pub(super) async fn until_new_session_ticket(
-    stream: &mut tokio::net::TcpStream,
-    buffer: &mut [u8],
-    per_read_timeout: Duration,
-) -> usize {
-    let mut total = 0usize;
-    loop {
-        if total >= buffer.len() {
-            break;
-        }
-        let n = match timeout(per_read_timeout, stream.read(&mut buffer[total..])).await {
-            Ok(Ok(n)) => n,
-            _ => break,
-        };
-        if n == 0 {
-            break;
-        }
-        total += n;
-        if let Ok(true) = session_ticket::is_present(&buffer[..total]) {
-            break;
-        }
-    }
-    total
-}
-
 pub(super) async fn complete_tls_record(
     stream: &mut tokio::net::TcpStream,
     buffer: &mut [u8],

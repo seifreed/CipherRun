@@ -15,7 +15,7 @@ mod client_hello;
 mod outcome;
 mod read_io;
 mod server_hello;
-mod session_ticket;
+mod ticket_source;
 
 use outcome::TicketbleedProbeOutcome;
 pub use outcome::TicketbleedTestResult;
@@ -117,91 +117,73 @@ impl TicketbleedTester {
         outcome.ok_or(crate::TlsError::NoSocketAddresses)
     }
 
+    /// Obtain a ticket through a full handshake, then resume it with a short
+    /// Session ID: a vulnerable F5 BIG-IP echoes 32 bytes, the rest of them
+    /// uninitialized memory.
     async fn test_session_ticket_leak_addr(
         &self,
         addr: std::net::SocketAddr,
     ) -> Result<TicketbleedProbeOutcome> {
-        match self.starttls_connect(addr, TLS_HANDSHAKE_TIMEOUT).await {
-            Ok(mut stream) => {
-                let client_hello = client_hello::with_empty_session_ticket(self.sni().as_deref())?;
-                stream.write_all(&client_hello).await?;
-
-                let mut buffer = vec![0u8; BUFFER_SIZE_MAX_WITH_OVERHEAD];
-                let n = read_io::until_new_session_ticket(
-                    &mut stream,
-                    &mut buffer,
-                    Duration::from_secs(3),
-                )
-                .await;
-                match n {
-                    n if n > 0 => {
-                        // The reader only returns the number of bytes written into `buffer`.
-                        let server_response = &buffer[..n];
-                        let has_new_ticket = match session_ticket::is_present(server_response) {
-                            Ok(value) => value,
-                            Err(_) => {
-                                return Ok(TicketbleedProbeOutcome::Inconclusive(
-                                    "Malformed session ticket response",
-                                ));
-                            }
-                        };
-
-                        if has_new_ticket {
-                            let client_hello2 = match client_hello::with_received_ticket(
-                                server_response,
-                                session_ticket::extract,
-                                self.sni().as_deref(),
-                            ) {
-                                Ok(value) => value,
-                                Err(_) => {
-                                    return Ok(TicketbleedProbeOutcome::Inconclusive(
-                                        "Malformed session ticket response",
-                                    ));
-                                }
-                            };
-                            stream.write_all(&client_hello2).await?;
-
-                            let mut response = vec![0u8; BUFFER_SIZE_MAX_WITH_OVERHEAD];
-                            match read_io::complete_tls_record(
-                                &mut stream,
-                                &mut response,
-                                Duration::from_secs(3),
-                            )
-                            .await
-                            {
-                                Ok(m) if m > 0 => {
-                                    // `complete_tls_record` also returns only bytes read into the
-                                    // provided response buffer.
-                                    let resumed_response = &response[..m];
-                                    let leaked =
-                                        server_hello::detect_memory_leak(resumed_response)?;
-                                    if leaked {
-                                        Ok(TicketbleedProbeOutcome::Vulnerable)
-                                    } else {
-                                        Ok(TicketbleedProbeOutcome::NotVulnerable(
-                                            "No memory leak detected in session ticket handling",
-                                        ))
-                                    }
-                                }
-                                _ => Ok(TicketbleedProbeOutcome::Inconclusive(
-                                    "No response to follow-up ClientHello with session ticket",
-                                )),
-                            }
-                        } else {
-                            Ok(TicketbleedProbeOutcome::NotVulnerable(
-                                "Server did not issue a session ticket; vulnerability not applicable",
-                            ))
-                        }
-                    }
-                    _ => Ok(TicketbleedProbeOutcome::Inconclusive(
-                        "Timeout or empty read while waiting for ServerHello/NewSessionTicket",
-                    )),
-                }
+        let ticket = match self.obtain_ticket(addr).await {
+            Ok(Some(ticket)) => ticket,
+            Ok(None) => {
+                return Ok(TicketbleedProbeOutcome::NotVulnerable(
+                    "Server issued no TLS 1.2 session ticket; vulnerability not applicable",
+                ));
             }
-            _ => Ok(TicketbleedProbeOutcome::Inconclusive(
+            Err(error) => {
+                #[rustfmt::skip]
+                tracing::debug!(event_name = "vulnerability.ticketbleed.ticket_handshake.failed", error_code = error.observability_code(), "Ticketbleed full handshake failed");
+                return Ok(TicketbleedProbeOutcome::Inconclusive(
+                    "Full TLS 1.2 handshake to obtain a session ticket failed",
+                ));
+            }
+        };
+
+        let Ok(mut stream) = self.starttls_connect(addr, TLS_HANDSHAKE_TIMEOUT).await else {
+            return Ok(TicketbleedProbeOutcome::Inconclusive(
                 "Failed to establish TCP connection to target",
-            )),
-        }
+            ));
+        };
+        let client_hello = client_hello::resuming_ticket(&ticket, self.sni().as_deref())?;
+        stream.write_all(&client_hello).await?;
+
+        let mut response = vec![0u8; BUFFER_SIZE_MAX_WITH_OVERHEAD];
+        let read =
+            read_io::complete_tls_record(&mut stream, &mut response, Duration::from_secs(3)).await;
+        let Some(server_response) = read.ok().filter(|&n| n > 0).map(|n| &response[..n]) else {
+            return Ok(TicketbleedProbeOutcome::Inconclusive(
+                "No response to follow-up ClientHello with session ticket",
+            ));
+        };
+        Ok(match server_hello::detect_memory_leak(server_response) {
+            Ok(Some(true)) => TicketbleedProbeOutcome::Vulnerable,
+            Ok(Some(false)) => TicketbleedProbeOutcome::NotVulnerable(
+                "No memory leak detected in session ticket handling",
+            ),
+            Ok(None) | Err(_) => TicketbleedProbeOutcome::Inconclusive(
+                "No well-formed ServerHello answered the session ticket ClientHello",
+            ),
+        })
+    }
+
+    /// The ticket a full TLS 1.2 handshake yields (`None`: none issued).
+    async fn obtain_ticket(&self, addr: std::net::SocketAddr) -> Result<Option<Vec<u8>>> {
+        let stream = self
+            .starttls_connect(addr, TLS_HANDSHAKE_TIMEOUT)
+            .await?
+            .into_std()?;
+        stream.set_nonblocking(false)?;
+        stream.set_read_timeout(Some(TLS_HANDSHAKE_TIMEOUT))?;
+        stream.set_write_timeout(Some(TLS_HANDSHAKE_TIMEOUT))?;
+        let (hostname, use_sni) = crate::utils::network::openssl_hostname_and_sni(
+            &self.target.hostname,
+            self.sni_hostname.as_deref(),
+        );
+        let task = crate::utils::task::spawn_blocking_with_current_span(move || {
+            ticket_source::full_handshake_ticket(stream, &hostname, use_sni)
+        });
+        crate::utils::task::await_blocking_task(task, "Ticketbleed handshake").await
     }
 }
 
@@ -209,22 +191,19 @@ impl TicketbleedTester {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::constants::{BUFFER_SIZE_MAX_TLS_RECORD, CONTENT_TYPE_HANDSHAKE};
+    use crate::constants::CONTENT_TYPE_HANDSHAKE;
     use crate::vulnerabilities::test_support::{
         localhost_target, two_ip_localhost_target, write_u24_at,
     };
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use openssl::ssl::{SslAcceptor, SslMethod, SslOptions, SslVersion};
+    use std::io::{Read, Write};
+    use tokio::io::AsyncWriteExt;
 
-    async fn local_listener() -> (tokio::net::TcpListener, u16) {
+    async fn local_tcp_pair() -> (tokio::net::TcpStream, tokio::net::TcpStream) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("listener");
         let port = listener.local_addr().expect("local addr").port();
-        (listener, port)
-    }
-
-    async fn local_tcp_pair() -> (tokio::net::TcpStream, tokio::net::TcpStream) {
-        let (listener, port) = local_listener().await;
         let client = tokio::net::TcpStream::connect(("127.0.0.1", port))
             .await
             .expect("connect local client");
@@ -232,54 +211,76 @@ mod tests {
         (client, server)
     }
 
+    /// TLS 1.2 OpenSSL acceptor with a fresh self-signed P-256 certificate.
+    fn tls12_acceptor(issue_tickets: bool) -> SslAcceptor {
+        use openssl::asn1::Asn1Time;
+        use openssl::ec::{EcGroup, EcKey};
+        use openssl::hash::MessageDigest;
+        use openssl::nid::Nid;
+        use openssl::pkey::PKey;
+        use openssl::x509::{X509Builder, X509NameBuilder};
+
+        let group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).unwrap();
+        let key = PKey::from_ec_key(EcKey::generate(&group).unwrap()).unwrap();
+        let mut name = X509NameBuilder::new().unwrap();
+        name.append_entry_by_text("CN", "localhost").unwrap();
+        let name = name.build();
+        let mut cert = X509Builder::new().unwrap();
+        cert.set_version(2).unwrap();
+        cert.set_subject_name(&name).unwrap();
+        cert.set_issuer_name(&name).unwrap();
+        cert.set_pubkey(&key).unwrap();
+        cert.set_not_before(&Asn1Time::days_from_now(0).unwrap())
+            .unwrap();
+        cert.set_not_after(&Asn1Time::days_from_now(1).unwrap())
+            .unwrap();
+        cert.sign(&key, MessageDigest::sha256()).unwrap();
+
+        let mut acceptor = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls()).unwrap();
+        acceptor.set_private_key(&key).unwrap();
+        acceptor.set_certificate(&cert.build()).unwrap();
+        acceptor
+            .set_max_proto_version(Some(SslVersion::TLS1_2))
+            .unwrap();
+        if !issue_tickets {
+            acceptor.set_options(SslOptions::NO_TICKET);
+        }
+        acceptor.build()
+    }
+
+    /// First connection: a real TLS 1.2 handshake (issuing a ticket when
+    /// `issue_tickets`). Second connection, when `resumed_response` is set:
+    /// read the resumption ClientHello and answer with `resumed_response`.
+    /// Returns the resumption ClientHello.
+    fn spawn_ticket_server(
+        issue_tickets: bool,
+        resumed_response: Option<Vec<u8>>,
+    ) -> (u16, std::thread::JoinHandle<Vec<u8>>) {
+        let acceptor = tls12_acceptor(issue_tickets);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut tls = acceptor.accept(stream).expect("full handshake");
+            let _ = tls.shutdown();
+            let Some(response) = resumed_response else {
+                return Vec::new();
+            };
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut hello = vec![0u8; 4096];
+            let read = stream.read(&mut hello).unwrap();
+            hello.truncate(read);
+            stream.write_all(&response).unwrap();
+            hello
+        });
+        (port, server)
+    }
+
     async fn test_ticketbleed_port(port: u16) -> TicketbleedTestResult {
         TicketbleedTester::new(localhost_target(port))
             .test()
             .await
             .unwrap()
-    }
-
-    fn spawn_ticketbleed_peer(
-        listener: tokio::net::TcpListener,
-        first_response: Vec<u8>,
-        resumed_response: Option<Vec<u8>>,
-    ) -> tokio::task::JoinHandle<()> {
-        tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.expect("client should connect");
-            let mut hello = vec![0; 4096];
-            let read = socket
-                .read(&mut hello)
-                .await
-                .expect("ClientHello should arrive");
-            assert!(read > 0);
-            socket
-                .write_all(&first_response)
-                .await
-                .expect("initial server response should be sent");
-
-            if let Some(response) = resumed_response {
-                let read = socket
-                    .read(&mut hello)
-                    .await
-                    .expect("resumption ClientHello should arrive");
-                assert!(read > 0);
-                socket
-                    .write_all(&response)
-                    .await
-                    .expect("resumption response should be sent");
-            }
-        })
-    }
-
-    async fn run_ticketbleed_peer(
-        first_response: Vec<u8>,
-        resumed_response: Option<Vec<u8>>,
-    ) -> TicketbleedTestResult {
-        let (listener, port) = local_listener().await;
-        let server = spawn_ticketbleed_peer(listener, first_response, resumed_response);
-        let result = test_ticketbleed_port(port).await;
-        server.await.expect("server task should complete");
-        result
     }
 
     #[test]
@@ -296,55 +297,6 @@ mod tests {
 
         assert_eq!(single.len(), 1);
         assert_eq!(all.len(), 2);
-    }
-
-    #[test]
-    fn test_client_hello_with_session_ticket() {
-        let hello =
-            client_hello::with_empty_session_ticket(None).expect("ClientHello should build");
-
-        assert!(hello.len() > 50);
-        assert_eq!(hello.first(), Some(&0x16)); // Handshake
-        assert_eq!(hello.get(5), Some(&0x01)); // ClientHello
-
-        // Check for SessionTicket extension (0x0023)
-        let has_ticket_ext = hello.windows(2).any(|w| w == [0x00, 0x23]);
-        assert!(has_ticket_ext);
-    }
-
-    #[test]
-    fn test_parse_new_session_ticket_detection() {
-        // Well-formed TLS record: content_type=0x16, version=0x03 0x03, record_len=0x00 0x01
-        // Handshake: type=0x04 (NewSessionTicket)
-        let mut response = vec![0u8; 16];
-        response
-            .get_mut(..6)
-            .expect("test response should contain TLS header")
-            .copy_from_slice(&[
-                0x16, // content_type: Handshake
-                0x03, // version hi
-                0x03, // version lo
-                0x00, // record_len hi
-                0x0b, // record_len lo = 11 (enough to hold hs type byte)
-                0x04, // hs_type: NewSessionTicket
-            ]);
-
-        assert!(session_ticket::is_present(&response).unwrap());
-        assert!(session_ticket::is_present(&[0x00, 0x01, 0x02]).is_err());
-    }
-
-    #[test]
-    fn test_new_session_ticket_inside_combined_record() {
-        let response = handshake_record(&[
-            handshake_message(0x0b, &[]),
-            new_session_ticket_message(b"ticket"),
-        ]);
-
-        assert!(session_ticket::is_present(&response).unwrap());
-        assert_eq!(
-            session_ticket::extract(&response).unwrap().as_deref(),
-            Some(&b"ticket"[..])
-        );
     }
 
     fn handshake_message(handshake_type: u8, body: &[u8]) -> Vec<u8> {
@@ -364,13 +316,6 @@ mod tests {
         record
     }
 
-    fn new_session_ticket_message(ticket: &[u8]) -> Vec<u8> {
-        let mut body = vec![0, 0, 0, 0];
-        body.extend_from_slice(&(ticket.len() as u16).to_be_bytes());
-        body.extend_from_slice(ticket);
-        handshake_message(0x04, &body)
-    }
-
     fn server_hello_message_with_session_id(session_id: &[u8]) -> Vec<u8> {
         let mut body = Vec::new();
         body.extend_from_slice(&[0x03, 0x03]); // version TLS 1.2
@@ -388,118 +333,66 @@ mod tests {
         handshake_record(&[handshake_message(0x02, &body)])
     }
 
+    fn leaked_session_id() -> Vec<u8> {
+        let mut session_id = client_hello::SESSION_ID_MARKER.to_vec();
+        session_id.extend_from_slice(&[0x77u8; 16]);
+        session_id
+    }
+
     #[test]
     fn test_detect_memory_leak_flags_padded_session_id_echo() {
         // Vulnerable F5: echoes a 32-byte Session ID that begins with our marker,
         // the trailing 16 bytes being leaked memory.
-        let mut session_id = client_hello::SESSION_ID_MARKER.to_vec();
-        session_id.extend_from_slice(&[0x77u8; 16]);
-        let response = server_hello_record_with_session_id(&session_id);
-        assert!(server_hello::detect_memory_leak(&response).unwrap());
+        let response = server_hello_record_with_session_id(&leaked_session_id());
+        assert_eq!(
+            server_hello::detect_memory_leak(&response).unwrap(),
+            Some(true)
+        );
     }
 
     #[test]
     fn test_detect_memory_leak_finds_serverhello_inside_combined_record() {
-        let mut session_id = client_hello::SESSION_ID_MARKER.to_vec();
-        session_id.extend_from_slice(&[0x77u8; 16]);
-
         let response = handshake_record(&[
             handshake_message(0x0b, &[]),
-            handshake_message(0x02, &server_hello_message_with_session_id(&session_id)),
+            handshake_message(
+                0x02,
+                &server_hello_message_with_session_id(&leaked_session_id()),
+            ),
         ]);
 
-        assert!(server_hello::detect_memory_leak(&response).unwrap());
+        assert_eq!(
+            server_hello::detect_memory_leak(&response).unwrap(),
+            Some(true)
+        );
     }
 
     #[test]
-    fn test_detect_memory_leak_clears_exact_marker_echo() {
-        // Healthy resumption: server echoes the marker at its exact length.
+    fn test_detect_memory_leak_clears_exact_marker_echo_and_fresh_session_id() {
+        // Healthy resumption: the marker echoed at its exact length.
         let response = server_hello_record_with_session_id(&client_hello::SESSION_ID_MARKER);
-        assert!(!server_hello::detect_memory_leak(&response).unwrap());
-    }
-
-    #[test]
-    fn test_detect_memory_leak_clears_fresh_session_id() {
+        assert_eq!(
+            server_hello::detect_memory_leak(&response).unwrap(),
+            Some(false)
+        );
         // Fresh full handshake: a 32-byte Session ID not beginning with the marker.
         let fresh: Vec<u8> = (0..32u8).map(|i| 0x10 ^ i).collect();
         let response = server_hello_record_with_session_id(&fresh);
-        assert!(!server_hello::detect_memory_leak(&response).unwrap());
+        assert_eq!(
+            server_hello::detect_memory_leak(&response).unwrap(),
+            Some(false)
+        );
     }
 
     #[test]
     fn test_detect_memory_leak_rejects_truncated_record() {
-        // A record claiming more bytes than are present must not be parsed.
-        let mut session_id = client_hello::SESSION_ID_MARKER.to_vec();
-        session_id.extend_from_slice(&[0x77u8; 16]);
-        let mut response = server_hello_record_with_session_id(&session_id);
-        *response
-            .get_mut(4)
-            .expect("test response should contain record length byte") = 0xff; // inflate the record length past the buffer
-        assert!(
-            server_hello::detect_memory_leak(&response)
-                .expect_err("truncated record should fail")
-                .to_string()
-                .contains("record length exceeds available data"),
-            "a record longer than the buffer must be rejected"
-        );
-    }
-
-    #[test]
-    fn test_parse_new_session_ticket_rejects_truncated_responses() {
-        for (case, response, expected) in [
-            (
-                "partial TLS record",
-                vec![0x16, 0x03],
-                "Ticketbleed TLS record header truncated",
-            ),
-            (
-                "truncated NewSessionTicket",
-                vec![0x16, 0x03, 0x03, 0x00, 0x01, 0x04],
-                "Ticketbleed NewSessionTicket header truncated",
-            ),
-        ] {
-            let err = session_ticket::is_present(&response).expect_err(case);
-            assert!(err.to_string().contains(expected), "{case}");
-        }
-    }
-
-    #[test]
-    fn test_extract_session_ticket_rejects_truncated_ticket() {
-        let mut response = vec![
-            CONTENT_TYPE_HANDSHAKE,
-            0x03,
-            0x03,
-            0x00,
-            0x20, // record length 32
-            0x04,
-            0x00,
-            0x00,
-            0x04, // NewSessionTicket handshake length 4
-            0x00,
-            0x00,
-            0x00,
-            0x01, // lifetime
-            0x00,
-            0x02, // bytes outside the declared handshake body
-            0xaa,
-            0xbb, // ticket bytes that should be ignored
-        ];
-        response.extend_from_slice(&[0xcc; 16]); // trailing record bytes
-
-        let err = session_ticket::extract(&response).expect_err("truncated ticket should fail");
-        let err = err.to_string();
-        assert!(
-            err.contains("Ticketbleed ticket length truncated")
-                || err.contains("Ticketbleed ticket data exceeds handshake")
-                || err.contains("Ticketbleed ticket TLS record length exceeds available data")
-        );
+        let mut response = server_hello_record_with_session_id(&leaked_session_id());
+        response[4] = 0xff; // inflate the record length past the buffer
+        assert!(server_hello::detect_memory_leak(&response).is_err());
     }
 
     #[test]
     fn test_ticketbleed_connection_refused_is_inconclusive() {
-        // V1 regression: connection failures must yield inconclusive=true, not a
-        // clean "not vulnerable" verdict. We exercise the branch by targeting a
-        // port guaranteed to be closed.
+        // Connection failures must yield inconclusive, not a clean verdict.
         let target = localhost_target(1);
 
         let rt = tokio::runtime::Runtime::new().expect("runtime");
@@ -510,257 +403,136 @@ mod tests {
                 .expect("probe should not error")
         });
         assert!(!result.vulnerable);
-        assert!(
-            result.inconclusive,
-            "connection-level failure must be reported as inconclusive; got details={}",
-            result.details
-        );
+        assert!(result.inconclusive, "{result:?}");
     }
 
+    /// Regression: the ticket used to be looked for in the server's first
+    /// flight, where no server sends one, so every ticket-issuing server was
+    /// reported as "did not issue a session ticket".
     #[tokio::test]
-    async fn test_ticketbleed_reads_past_first_record_for_new_session_ticket() {
-        let (listener, port) = local_listener().await;
-
-        let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.expect("accept");
-            let mut buf = vec![0u8; 4096];
-            let _ = socket.read(&mut buf).await.expect("read initial hello");
-
-            socket
-                .write_all(&handshake_record(&[handshake_message(0x0b, &[])]))
-                .await
-                .expect("write first response");
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            socket
-                .write_all(&handshake_record(&[new_session_ticket_message(b"ticket")]))
-                .await
-                .expect("write delayed ticket");
-
-            let _ = socket.read(&mut buf).await.expect("read follow-up hello");
-        });
-
-        let result = test_ticketbleed_port(port).await;
-        server.await.expect("server task");
-
-        assert!(!result.vulnerable);
-        assert!(
-            result.inconclusive,
-            "delayed NewSessionTicket must be consumed before the follow-up probe; got {result:?}"
-        );
-        assert!(result.details.contains("follow-up ClientHello"));
-    }
-
-    #[tokio::test]
-    async fn test_ticketbleed_reads_past_max_size_record_for_new_session_ticket() {
-        let (listener, port) = local_listener().await;
-
-        let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.expect("accept");
-            let mut buf = vec![0u8; 4096];
-            let _ = socket.read(&mut buf).await.expect("read initial hello");
-
-            let max_record_payload = vec![0u8; BUFFER_SIZE_MAX_TLS_RECORD - 4];
-            socket
-                .write_all(&handshake_record(&[handshake_message(
-                    0x0b,
-                    &max_record_payload,
-                )]))
-                .await
-                .expect("write max-size response");
-            socket
-                .write_all(&handshake_record(&[new_session_ticket_message(b"ticket")]))
-                .await
-                .expect("write ticket response");
-
-            let _ = socket.read(&mut buf).await.expect("read follow-up hello");
-        });
-
-        let result = test_ticketbleed_port(port).await;
-        server.await.expect("server task");
-
-        assert!(!result.vulnerable);
-        assert!(
-            result.inconclusive,
-            "max-size TLS record before NewSessionTicket must not truncate ticket probe; got {result:?}"
-        );
-        assert!(result.details.contains("follow-up ClientHello"));
-    }
-
-    #[tokio::test]
-    async fn test_ticketbleed_reports_clean_server_without_session_ticket() {
-        let result = run_ticketbleed_peer(
-            handshake_record(&[handshake_message(
-                0x02,
-                &server_hello_message_with_session_id(&[]),
-            )]),
-            None,
-        )
-        .await;
-
-        assert!(!result.vulnerable);
-        assert!(!result.inconclusive);
-        assert!(result.details.contains("did not issue a session ticket"));
-    }
-
-    #[tokio::test]
-    async fn test_ticketbleed_classifies_clean_and_leaked_resumed_session_ids() {
+    async fn test_ticketbleed_resumes_ticket_from_full_handshake() {
         for (session_id, expected_vulnerable) in [
             (client_hello::SESSION_ID_MARKER.to_vec(), false),
-            (
-                {
-                    let mut leaked = client_hello::SESSION_ID_MARKER.to_vec();
-                    leaked.extend_from_slice(&[0x77; 16]);
-                    leaked
-                },
-                true,
-            ),
+            (leaked_session_id(), true),
         ] {
-            let result = run_ticketbleed_peer(
-                handshake_record(&[new_session_ticket_message(b"ticket")]),
-                Some(server_hello_record_with_session_id(&session_id)),
-            )
-            .await;
+            let (port, server) =
+                spawn_ticket_server(true, Some(server_hello_record_with_session_id(&session_id)));
+
+            let result = test_ticketbleed_port(port).await;
+            let resumption_hello = server.join().unwrap();
 
             assert_eq!(result.vulnerable, expected_vulnerable, "{result:?}");
             assert!(!result.inconclusive, "{result:?}");
+            // The resumption ClientHello presents a real ticket (a non-empty
+            // session_ticket extension) and the marker Session ID.
+            let ticket_ext = resumption_hello
+                .windows(4)
+                .position(|w| w[..2] == [0x00, 0x23])
+                .expect("session_ticket extension");
+            let ticket_len = u16::from_be_bytes([
+                resumption_hello[ticket_ext + 2],
+                resumption_hello[ticket_ext + 3],
+            ]);
+            assert!(ticket_len > 0);
+            assert_eq!(&resumption_hello[44..60], &client_hello::SESSION_ID_MARKER);
         }
     }
 
     #[tokio::test]
-    async fn test_ticketbleed_merges_clean_and_unreachable_ip_results() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("loopback listener should bind");
-        let port = listener
-            .local_addr()
-            .expect("loopback address should exist")
-            .port();
-        let clean_server = spawn_ticketbleed_peer(
-            listener,
-            handshake_record(&[handshake_message(
-                0x02,
-                &server_hello_message_with_session_id(&[]),
-            )]),
-            None,
-        );
+    async fn test_ticketbleed_reports_server_without_tickets_as_not_applicable() {
+        let (port, server) = spawn_ticket_server(false, None);
 
+        let result = test_ticketbleed_port(port).await;
+        server.join().unwrap();
+
+        assert!(!result.vulnerable);
+        assert!(!result.inconclusive);
+        assert!(result.details.contains("issued no TLS 1.2 session ticket"));
+    }
+
+    #[tokio::test]
+    async fn test_ticketbleed_resumption_answers_without_server_hello_are_inconclusive() {
+        for response in [
+            vec![0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28],
+            vec![0x16, 0x03, 0x03, 0x00, 0x01, 0x02],
+            Vec::new(),
+        ] {
+            let empty = response.is_empty();
+            let (port, server) = spawn_ticket_server(true, Some(response));
+
+            let result = test_ticketbleed_port(port).await;
+            server.join().unwrap();
+
+            assert!(!result.vulnerable, "{result:?}");
+            assert!(result.inconclusive, "{result:?}");
+            let expected = if empty {
+                "No response to follow-up ClientHello"
+            } else {
+                "No well-formed ServerHello"
+            };
+            assert!(result.details.contains(expected), "{result:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_ticketbleed_failed_full_handshake_is_inconclusive() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut hello = [0u8; 4096];
+            let _ = stream.read(&mut hello).unwrap();
+            stream
+                .write_all(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28])
+                .unwrap();
+        });
+
+        let result = test_ticketbleed_port(port).await;
+        server.join().unwrap();
+
+        assert!(!result.vulnerable);
+        assert!(result.inconclusive);
+        assert!(result.details.contains("Full TLS 1.2 handshake"));
+    }
+
+    #[tokio::test]
+    async fn test_ticketbleed_merges_clean_and_unreachable_ip_results() {
+        let (port, server) = spawn_ticket_server(false, None);
         let target = Target::with_ips(
             "localhost".to_string(),
             port,
             vec!["127.0.0.1".parse().unwrap(), "127.0.0.2".parse().unwrap()],
         )
         .expect("two-IP target should be valid");
+
         let result = TicketbleedTester::new(target)
             .with_test_all_ips(true)
             .test()
             .await
             .expect("both local IPs should be probed");
-        clean_server.await.expect("clean server should complete");
+        server.join().unwrap();
 
         assert!(!result.vulnerable, "{result:?}");
         assert!(result.inconclusive, "{result:?}");
-        assert!(
-            result
-                .details
-                .contains("Failed to establish TCP connection")
-        );
     }
 
     #[tokio::test]
-    async fn test_ticketbleed_reports_malformed_ticket_responses_as_inconclusive() {
-        let malformed_responses = [
-            handshake_record(&[handshake_message(0x04, &[0, 0, 0, 0])]),
-            vec![0x16, 0x03, 0x03, 0x00, 0x01, 0x04],
-        ];
-
-        for response in malformed_responses {
-            let result = run_ticketbleed_peer(response, None).await;
-            assert!(!result.vulnerable, "{result:?}");
-            assert!(result.inconclusive, "{result:?}");
-            assert!(result.details.contains("Malformed session ticket response"));
-        }
-    }
-
-    #[tokio::test]
-    async fn test_ticketbleed_reports_empty_initial_response_as_inconclusive() {
-        let (listener, port) = local_listener().await;
-        let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.expect("client should connect");
-            let mut hello = vec![0; 4096];
-            let read = socket
-                .read(&mut hello)
-                .await
-                .expect("ClientHello should arrive");
-            assert!(read > 0);
-        });
-
-        let result = test_ticketbleed_port(port).await;
-        server.await.expect("server task should complete");
-        assert!(!result.vulnerable, "{result:?}");
-        assert!(result.inconclusive, "{result:?}");
-        assert!(result.details.contains("Timeout or empty read"));
-    }
-
-    #[tokio::test]
-    async fn test_ticketbleed_reads_split_resumed_response_record() {
-        use tokio::io::AsyncWriteExt;
-        let (listener, port) = local_listener().await;
-
-        let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.expect("accept");
-            let mut buf = vec![0u8; 4096];
-            let _ = socket.read(&mut buf).await.expect("read request");
-
-            let response = handshake_record(&[server_hello_record_with_session_id(
-                &client_hello::SESSION_ID_MARKER,
-            )]);
-            socket
-                .write_all(&response[..4])
-                .await
-                .expect("write first chunk");
+    async fn ticketbleed_record_reader_reassembles_split_record() {
+        let (mut client, mut server) = local_tcp_pair().await;
+        let response = server_hello_record_with_session_id(&client_hello::SESSION_ID_MARKER);
+        let writer = tokio::spawn(async move {
+            server.write_all(&response[..4]).await.unwrap();
             tokio::time::sleep(Duration::from_millis(50)).await;
-            socket
-                .write_all(&response[4..])
-                .await
-                .expect("write second chunk");
+            server.write_all(&response[4..]).await.unwrap();
+            response.len()
         });
-
-        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
-            .await
-            .expect("connect");
-        stream.write_all(b"hello").await.expect("write request");
         let mut buffer = vec![0u8; BUFFER_SIZE_MAX_WITH_OVERHEAD];
-        let n = read_io::complete_tls_record(&mut stream, &mut buffer, Duration::from_secs(2))
+
+        let n = read_io::complete_tls_record(&mut client, &mut buffer, Duration::from_secs(2))
             .await
             .expect("record should read");
-        assert!(n >= 5);
 
-        server.await.expect("server task");
-    }
-
-    #[tokio::test]
-    async fn ticketbleed_reader_stops_when_buffer_is_full_and_times_out() {
-        let (mut client, mut server) = local_tcp_pair().await;
-        server
-            .write_all(&[0x15, 0x03, 0x03, 0x00, 0x01, 0x00])
-            .await
-            .expect("write complete non-ticket record");
-        drop(server);
-        let mut buffer = [0; 6];
-
-        assert_eq!(
-            read_io::until_new_session_ticket(&mut client, &mut buffer, Duration::from_secs(1))
-                .await,
-            buffer.len()
-        );
-
-        let (mut client, _server) = local_tcp_pair().await;
-        let mut buffer = [0; 8];
-        assert_eq!(
-            read_io::until_new_session_ticket(&mut client, &mut buffer, Duration::from_millis(1))
-                .await,
-            0
-        );
+        assert_eq!(n, writer.await.unwrap());
     }
 
     #[tokio::test]
@@ -817,67 +589,5 @@ mod tests {
             .expect_err("oversized record should be rejected");
 
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
-    }
-
-    #[tokio::test]
-    async fn test_ticketbleed_malformed_ticket_response_is_inconclusive() {
-        let (listener, port) = local_listener().await;
-
-        let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.expect("accept");
-            let mut buf = vec![0u8; 4096];
-            let _ = socket.read(&mut buf).await.expect("read initial hello");
-
-            let malformed_ticket = vec![CONTENT_TYPE_HANDSHAKE, 0x03, 0x03, 0x00, 0x01, 0x04];
-            socket
-                .write_all(&malformed_ticket)
-                .await
-                .expect("write malformed ticket");
-        });
-
-        let result = test_ticketbleed_port(port).await;
-        server.await.expect("server task");
-
-        assert!(!result.vulnerable);
-        assert!(result.inconclusive);
-        assert!(result.details.contains("Malformed session ticket response"));
-    }
-
-    #[tokio::test]
-    async fn test_ticketbleed_fragmented_new_session_ticket_is_reassembled() {
-        let (listener, port) = local_listener().await;
-
-        let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.expect("accept");
-            let mut buf = vec![0u8; 4096];
-            let _ = socket.read(&mut buf).await.expect("read initial hello");
-
-            let ticket = handshake_record(&[new_session_ticket_message(b"ticket")]);
-            let split = 6;
-            socket
-                .write_all(&ticket[..split])
-                .await
-                .expect("write first ticket chunk");
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            socket
-                .write_all(&ticket[split..])
-                .await
-                .expect("write second ticket chunk");
-
-            let _ = socket.read(&mut buf).await.expect("read follow-up hello");
-            socket
-                .write_all(&server_hello_record_with_session_id(
-                    &client_hello::SESSION_ID_MARKER,
-                ))
-                .await
-                .expect("write follow-up server hello");
-        });
-
-        let result = test_ticketbleed_port(port).await;
-        server.await.expect("server task");
-
-        assert!(!result.vulnerable);
-        assert!(!result.inconclusive);
-        assert!(result.details.contains("No memory leak detected"));
     }
 }
