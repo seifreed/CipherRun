@@ -1747,7 +1747,9 @@ and the Mozilla profiles, whose sources admit no EdDSA server certificates.
 Certificate key sizes cover every key type: RSASSA-PSS keys (`rsassaPss`)
 report their modulus and are held to the RSA thresholds in key strength,
 compliance, `--policy` `min_key_size` and client simulation; DSA keys report
-the size of p and are held to the RSA minimums (NIST SP 800-57 equivalence);
+the size of p and are held to the RSA minimums in compliance and `--policy`
+(NIST SP 800-57 equivalence), but the rating treats them as unsupported like
+GOST keys (below), since no major browser accepts DSA server certificates;
 Ed25519 and X25519 keys report 256 bits, Ed448 456 and X448 448 (their encoded
 length) and are judged as elliptic-curve keys.
 ML-DSA (FIPS 204), SLH-DSA (FIPS 205) and composite ML-DSA keys (RFC 10073,
@@ -1757,7 +1759,7 @@ and `--policy` `min_key_size`. GOST keys (`gost2001`, `gost2012_256`,
 `gost2012_512`) and keys of an unrecognised OID (shown as the OID) still parse,
 with their HPKP pin taken from the certificate's SubjectPublicKeyInfo, but fail
 compliance key-size rules closed as `Unrecognized Key Type`. No major browser
-accepts them in WebPKI, so a GOST or unrecognised key on the leaf or an
+accepts them in WebPKI, so a DSA, GOST or unrecognised key on the leaf or an
 intermediate raises a Critical `UnsupportedKeyAlgorithm` certificate issue and
 the rating grades the certificate as not trusted: grade T, score 0, certificate
 score 0 (as SSL Labs does for a certificate clients cannot use). Post-quantum

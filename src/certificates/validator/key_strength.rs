@@ -41,7 +41,13 @@ impl CertificateValidator {
             .unwrap_or_default();
         let advisories = intermediate.is_none() && !self.skip_warnings;
         let family = crate::certificates::parser::PublicKeyFamily::of(&cert.public_key_algorithm);
-        if family == crate::certificates::parser::PublicKeyFamily::Other {
+        // GOST, unknown and DSA keys: no major browser accepts them in
+        // WebPKI and CA/B Forum BR 6.1.5 admits only RSA and ECDSA.
+        if matches!(
+            family,
+            crate::certificates::parser::PublicKeyFamily::Other
+                | crate::certificates::parser::PublicKeyFamily::Dsa
+        ) {
             issues.push(ValidationIssue {
                 severity: IssueSeverity::Critical,
                 issue_type: IssueType::UnsupportedKeyAlgorithm,
@@ -360,7 +366,16 @@ mod tests {
                 "2025-01-01 00:00:00 +0000".to_string(),
             )
         };
-        for (cert, name) in [(&unknown, "1.3.101.127"), (&gost, "gost2012_256")] {
+        let dsa = crate::certificates::parser::CertificateParser::parse_certificate(
+            include_bytes!("../../../fixtures/certificates/public-key/dsa-2048.der"),
+        )
+        .unwrap();
+        assert_eq!(dsa.public_key_size, Some(2048));
+        for (cert, name) in [
+            (&unknown, "1.3.101.127"),
+            (&gost, "gost2012_256"),
+            (&dsa, "dsaEncryption"),
+        ] {
             let mut issues = Vec::new();
             assert!(!validator.check_key_strength(cert, &mut issues));
             assert_eq!(issues.len(), 1, "{issues:?}");
