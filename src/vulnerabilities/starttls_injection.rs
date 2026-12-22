@@ -85,7 +85,12 @@ impl StarttlsInjectionTester {
 
         match crate::utils::network::connect_with_timeout(addr, TLS_HANDSHAKE_TIMEOUT, None).await {
             Ok(stream) => Ok(Some(stream)),
-            Err(_) => Ok(None),
+            Err(error) => {
+                // Nothing was learned about the server: the caller reports
+                // the probe as inconclusive.
+                log_connect_failed(&error);
+                Ok(None)
+            }
         }
     }
 
@@ -155,6 +160,11 @@ impl StarttlsInjectionTester {
 
         Ok(result)
     }
+}
+
+fn log_connect_failed(error: &crate::TlsError) {
+    #[rustfmt::skip]
+    tracing::warn!(event_name = "vulnerability.starttls_injection.connect_failed", error_code = error.observability_code(), outcome = "inconclusive", "Connection for the STARTTLS injection probe failed");
 }
 
 fn record_probe_result(
@@ -894,6 +904,50 @@ mod tests {
 
         let status = tester.test_smtp_injection_status().await.unwrap();
         assert_eq!(status, StarttlsInjectionStatus::Inconclusive);
+    }
+
+    struct LogBuffer(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for LogBuffer {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Regression: a refused connection was dropped without a trace, so an
+    /// inconclusive STARTTLS injection verdict could not be diagnosed.
+    #[tokio::test]
+    async fn test_connect_failure_is_logged_and_reported_inconclusive() {
+        let logs = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer({
+                let logs = std::sync::Arc::clone(&logs);
+                move || LogBuffer(std::sync::Arc::clone(&logs))
+            })
+            .finish();
+        let _guard = crate::test_tracing::set_subscriber(subscriber);
+
+        let result = loopback_tester(inactive_loopback_port().await)
+            .with_starttls(Some(crate::starttls::StarttlsProtocol::SMTP))
+            .test_all()
+            .await
+            .unwrap();
+
+        assert!(result.inconclusive && !result.vulnerable, "{result:?}");
+        let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+        assert!(
+            logs.contains("vulnerability.starttls_injection.connect_failed"),
+            "{logs}"
+        );
+        assert!(logs.contains("\"level\":\"WARN\""), "{logs}");
+        assert!(logs.contains("\"error_code\":\""), "{logs}");
     }
 
     #[tokio::test]
