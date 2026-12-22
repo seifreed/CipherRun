@@ -207,14 +207,31 @@ impl RevocationChecker {
         let must_staple = self.check_must_staple(cert)?;
         let mut failed_methods = Vec::new();
 
+        // OCSP answer that is neither Good nor Revoked (an unverifiable, stale
+        // or "unknown" response): kept as the result only if the CRL cannot
+        // give a definite answer either.
+        let mut inconclusive_ocsp = None;
+
         // Try OCSP first (faster and preferred)
         if let Some(ocsp_url) = self.extract_ocsp_url(cert)? {
             match methods.check_ocsp(cert, issuer, &ocsp_url).await {
-                Ok(status) => {
+                Ok(status @ (RevocationStatus::Good | RevocationStatus::Revoked)) => {
                     return Ok(RevocationResult {
                         status,
                         method: RevocationMethod::OCSP,
                         details: format!("OCSP check via {}", ocsp_url),
+                        ocsp_stapling: false,
+                        ocsp_stapling_details: None,
+                        must_staple,
+                    });
+                }
+                Ok(status) => {
+                    #[rustfmt::skip]
+                    tracing::debug!(event_name = "certificate.revocation.ocsp.inconclusive", outcome = "fallback_to_crl", status = ?status, "OCSP gave no definite answer; falling back to CRL");
+                    inconclusive_ocsp = Some(RevocationResult {
+                        status,
+                        method: RevocationMethod::OCSP,
+                        details: format!("OCSP check via {ocsp_url} returned {status:?}"),
                         ocsp_stapling: false,
                         ocsp_stapling_details: None,
                         must_staple,
@@ -233,10 +250,14 @@ impl RevocationChecker {
             let started = std::time::Instant::now();
             match methods.check_crl(cert, issuer, &crl_url).await {
                 Ok(status) => {
+                    let ocsp_note = inconclusive_ocsp
+                        .as_ref()
+                        .map(|ocsp| format!(" ({}; CRL used instead)", ocsp.details))
+                        .unwrap_or_default();
                     return Ok(RevocationResult {
                         status,
                         method: RevocationMethod::CRL,
-                        details: format!("CRL check via {}", crl_url),
+                        details: format!("CRL check via {crl_url}{ocsp_note}"),
                         ocsp_stapling: false,
                         ocsp_stapling_details: None,
                         must_staple,
@@ -250,6 +271,17 @@ impl RevocationChecker {
                     failed_methods.push((RevocationMethod::CRL, e.to_string()));
                 }
             }
+        }
+
+        // The CRL could not settle it: report the OCSP answer as it was.
+        if let Some(mut ocsp) = inconclusive_ocsp {
+            let crl_failure: String = failed_methods
+                .iter()
+                .filter(|(method, _)| *method == RevocationMethod::CRL)
+                .map(|(_, error)| format!("; CRL fallback failed: {error}"))
+                .collect();
+            ocsp.details.push_str(&crl_failure);
+            return Ok(ocsp);
         }
 
         // If both methods unavailable or failed
@@ -629,6 +661,58 @@ mod tests {
         assert_eq!(
             methods.crl_calls.load(std::sync::atomic::Ordering::SeqCst),
             1
+        );
+    }
+
+    #[tokio::test]
+    async fn inconclusive_ocsp_answers_fall_back_to_crl() {
+        let checker = RevocationChecker::new(true);
+        let cert = certificate_with_revocation_endpoints();
+        for ocsp in [RevocationStatus::Error, RevocationStatus::Unknown] {
+            // The CRL answers: it decides, and the OCSP answer is noted.
+            let methods = TestRevocationMethodChecks::new(Some(ocsp), Some(RevocationStatus::Good));
+            let result = checker
+                .check_revocation_status_with(&cert, None, &methods)
+                .await
+                .expect("CRL fallback");
+            assert_eq!(result.status, RevocationStatus::Good, "{ocsp:?}");
+            assert_eq!(result.method, RevocationMethod::CRL);
+            assert!(result.details.contains(&format!("returned {ocsp:?}")));
+            assert!(result.details.contains("CRL used instead"));
+            assert_eq!(
+                methods.crl_calls.load(std::sync::atomic::Ordering::SeqCst),
+                1
+            );
+
+            // The CRL fails too: the OCSP answer stands, never "not revoked".
+            let methods = TestRevocationMethodChecks::new(Some(ocsp), None);
+            let result = checker
+                .check_revocation_status_with(&cert, None, &methods)
+                .await
+                .expect("OCSP answer kept");
+            assert_eq!(result.status, ocsp);
+            assert_eq!(result.method, RevocationMethod::OCSP);
+            assert!(result.details.contains(&format!("returned {ocsp:?}")));
+            assert!(
+                result
+                    .details
+                    .contains("CRL fallback failed: fixture CRL failure")
+            );
+        }
+
+        // A definite OCSP answer is never second-guessed by the CRL.
+        let methods = TestRevocationMethodChecks::new(
+            Some(RevocationStatus::Revoked),
+            Some(RevocationStatus::Good),
+        );
+        let result = checker
+            .check_revocation_status_with(&cert, None, &methods)
+            .await
+            .expect("OCSP answer");
+        assert_eq!(result.status, RevocationStatus::Revoked);
+        assert_eq!(
+            methods.crl_calls.load(std::sync::atomic::Ordering::SeqCst),
+            0
         );
     }
 

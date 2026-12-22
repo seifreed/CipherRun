@@ -501,6 +501,10 @@ routing. OCSP responses are trusted only when signed by the certificate's
 issuer (usually an intermediate CA, which serves as the trust anchor) or by a
 responder it delegated with `id-kp-OCSPSigning`; any other signer, a stale
 response or a bad signature makes the check an error, never `good`.
+OCSP is tried first; when it gives no definite answer (an error or `unknown`)
+the CRL is checked instead and its answer is reported with method `CRL` and a
+note of the OCSP outcome. If the CRL cannot answer either, the OCSP outcome
+stands; it is never reported as not revoked.
 A certificate confirmed revoked under `--phone-out` grades `F`, as
 SSL Labs does; `T`, `M`, and `Unverified` grades are kept. `--hardfail` makes
 an unknown or failed revocation check fail the grade the same way

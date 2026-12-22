@@ -304,7 +304,8 @@ impl<'a> ScannerFormatter<'a> {
             }
         } else if matches!(revocation.method, RevocationMethod::CRL) {
             println!("    Method:       Certificate Revocation List (CRL)");
-            println!("    OCSP:         Not used");
+            // Names the CRL used and, after an inconclusive OCSP answer, why.
+            println!("    Details:      {}", revocation.details);
         } else {
             println!("    Method:       None");
             println!("    OCSP:         Not configured");
