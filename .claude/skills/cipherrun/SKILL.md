@@ -31,7 +31,8 @@ cipherrun --mx example.com             # every MX host on port 25 (SMTP STARTTLS
 - Private and loopback addresses are refused (SSRF guard). Pass `--allow-private`
   or `--allow-cidr <CIDR>` only for authorized internal targets.
 - A hostname resolving to several IPs is scanned per IP, then aggregated
-  conservatively. Use `--first-ip-only` for one address, or `--ip <IP>` to pin one.
+  conservatively. Use `--first-ip-only` for one address, or `--ip <IP>` to pin one
+  (refused with `--cidr`/`--asn`/`--mx`; with `-f` every listed name is scanned at that IP).
 - If the scanner's DNS fails in a sandbox, resolve the name yourself and pass `--ip`.
 - Unicode IDNs (`bücher.de`, also in `--mx`, `--sni-name`, `-f`, the API) are
   converted to punycode (`xn--bcher-kva.de`) at input; results, SNI and cert

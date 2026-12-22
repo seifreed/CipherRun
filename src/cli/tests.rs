@@ -82,6 +82,26 @@ fn test_safe_profile_rejects_fail_on() {
 }
 
 #[test]
+fn test_ip_override_is_rejected_with_multi_host_sources() {
+    for configure in [
+        (|args: &mut Args| args.cidr = Some("192.0.2.0/30".to_string())) as fn(&mut Args),
+        |args| args.asn = Some("AS64496".to_string()),
+        |args| args.mx_domain = Some("example.com".to_string()),
+    ] {
+        let mut args = with_valid_compliance(Args {
+            ip: Some("192.0.2.10".to_string()),
+            ..Default::default()
+        });
+        configure(&mut args);
+        let error = args.validate().expect_err("--ip would pin every host");
+        assert!(
+            error.to_string().contains("--ip pins one address"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn test_starttls_protocol_enables_protocol_phase() {
     let mut args = Args {
         target: Some("mail.example.com".to_string()),

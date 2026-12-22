@@ -299,6 +299,16 @@ impl Args {
             );
         }
 
+        // CIDR/ASN targets are addresses already and MX hosts are separate
+        // servers: one pinned address would be scanned under every name.
+        if self.ip.is_some()
+            && (self.cidr.is_some() || self.asn.is_some() || self.mx_domain.is_some())
+        {
+            crate::tls_bail!(
+                "--ip pins one address and cannot be combined with --cidr, --asn or --mx"
+            );
+        }
+
         if self.database.store_results && self.database.config.is_none() {
             crate::tls_bail!("--store requires --db-config <FILE>");
         }
