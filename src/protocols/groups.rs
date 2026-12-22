@@ -254,20 +254,19 @@ const PROBE_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const PROBE_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// TLS 1.2-and-below suites offered with an elliptic-curve or post-quantum
-/// group: ECDHE only, so a completed handshake used one of the offered curves
-/// (OpenSSL rejects any other). Offering DHE as well let servers lacking the
-/// group fall back to their own DH parameters and read as supporting it.
-/// TLS 1.3 ciphersuites are not governed by this list and always use a named
-/// group.
-const GROUP_ECDHE_CIPHER_LIST: &str = "ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:\
-ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:\
-ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305";
+/// group: every ECDHE suite (CBC, 3DES, RC4 and NULL included) at security
+/// level 0, so TLS 1.0/1.1-only and CBC-only servers are measured too. ECDHE
+/// only, so a completed handshake used one of the offered curves (OpenSSL
+/// rejects any other); offering DHE as well let servers lacking the group
+/// fall back to their own DH parameters. TLS 1.3 ciphersuites are not
+/// governed by this list and always use a named group.
+const GROUP_ECDHE_CIPHER_LIST: &str = "ECDHE:@SECLEVEL=0";
 
-/// TLS 1.2-and-below suites offered with an ffdhe group: DHE only. The server
-/// picks the DH prime, so the handshake proves the group only when the prime
-/// is the offered RFC 7919 one (see `completed_handshake_outcome`).
-const GROUP_FFDHE_CIPHER_LIST: &str =
-    "DHE-RSA-AES256-GCM-SHA384:DHE-RSA-AES128-GCM-SHA256:DHE-RSA-CHACHA20-POLY1305";
+/// TLS 1.2-and-below suites offered with an ffdhe group: every DHE suite, at
+/// security level 0. The server picks the DH prime, so the handshake proves
+/// the group only when the prime is the offered RFC 7919 one (see
+/// `completed_handshake_outcome`).
+const GROUP_FFDHE_CIPHER_LIST: &str = "DHE:@SECLEVEL=0";
 
 /// The TLS 1.2 cipher list that can only complete with `group`.
 fn group_kx_cipher_list(group: &str) -> &'static str {
@@ -1428,6 +1427,31 @@ ssbzSibBsu/6iGtCOGEoXJf//////////wIBAg==
         );
         assert_eq!(
             tester.probe_group("ffdhe3072").await,
+            GroupProbeOutcome::NotSupported
+        );
+    }
+
+    #[tokio::test]
+    async fn tls10_cbc_only_ecdhe_server_supports_its_curve() {
+        // Legacy servers (TLS 1.0 only, ECDHE with CBC suites) were reported
+        // with no group: the probe offered only TLS 1.2 AEAD suites.
+        let addr = crate::utils::test_support::spawn_rsa_tls12_server(2, |acceptor| {
+            acceptor
+                .set_max_proto_version(Some(openssl::ssl::SslVersion::TLS1))
+                .expect("TLS 1.0 only");
+            acceptor
+                .set_cipher_list("ECDHE-RSA-AES128-SHA:@SECLEVEL=0")
+                .expect("CBC suite");
+            acceptor.set_groups_list("P-384").expect("curve");
+        });
+        let tester = GroupTester::new(loopback_target(addr));
+
+        assert_eq!(
+            tester.probe_group("P-384").await,
+            GroupProbeOutcome::Supported
+        );
+        assert_eq!(
+            tester.probe_group("P-256").await,
             GroupProbeOutcome::NotSupported
         );
     }
