@@ -20,17 +20,40 @@ pub(super) fn record_shape(data: &[u8]) -> Option<(usize, usize, usize)> {
     }
 }
 
+/// Every SSLv2 cipher kind (RFC draft-hickman-netscape-ssl-00 plus the
+/// DES-CBC3/DES-CBC SHA variants some servers shipped). A SERVER-HELLO is
+/// only sent when the client offers a kind the server enables, so offering a
+/// subset reports SSLv2 servers limited to the other kinds as not supporting
+/// SSLv2 (an OpenSSL server restricted to DES-CBC3-MD5 answered with an
+/// ERROR to an RC4/RC2-only offer).
+const SSLV2_CIPHER_KINDS: [[u8; 3]; 9] = [
+    [0x07, 0x00, 0xC0], // DES-CBC3-MD5
+    [0x07, 0x01, 0xC0], // DES-CBC3-SHA
+    [0x05, 0x00, 0x80], // IDEA-CBC-MD5
+    [0x03, 0x00, 0x80], // RC2-CBC-MD5
+    [0x01, 0x00, 0x80], // RC4-MD5
+    [0x06, 0x00, 0x40], // DES-CBC-MD5
+    [0x06, 0x01, 0x40], // DES-CBC-SHA
+    [0x04, 0x00, 0x80], // EXP-RC2-CBC-MD5
+    [0x02, 0x00, 0x80], // EXP-RC4-MD5
+];
+
 pub(in crate::protocols::tester) fn build_client_hello() -> crate::Result<Vec<u8>> {
+    build_client_hello_offering(&SSLV2_CIPHER_KINDS)
+}
+
+/// An SSLv2 CLIENT-HELLO (version 2) offering `kinds`, with a 16-byte
+/// challenge and no session id.
+fn build_client_hello_offering(kinds: &[[u8; 3]]) -> crate::Result<Vec<u8>> {
+    let cipher_spec_len = u16::try_from(kinds.len() * 3)
+        .map_err(|_| crate::TlsError::Other("SSLv2 ClientHello too long".to_string()))?;
     let mut body = vec![0x01, 0x00, 0x02];
-    body.push(0x00);
-    body.push(0x09); // cipher_spec_length: 9 bytes (3 ciphers x 3 bytes each)
-    body.push(0x00);
-    body.push(0x00);
-    body.push(0x00);
-    body.push(0x10);
-    body.extend_from_slice(&[0x01, 0x00, 0x80]);
-    body.extend_from_slice(&[0x02, 0x00, 0x80]);
-    body.extend_from_slice(&[0x03, 0x00, 0x80]);
+    body.extend_from_slice(&cipher_spec_len.to_be_bytes());
+    body.extend_from_slice(&[0x00, 0x00]); // session_id_length
+    body.extend_from_slice(&[0x00, 0x10]); // challenge_length
+    for kind in kinds {
+        body.extend_from_slice(kind);
+    }
     body.extend_from_slice(&[
         0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
         0x10,
@@ -125,6 +148,23 @@ mod tests {
         assert_eq!(record_shape(&[0x16, 0x03, 0x03]), None);
         assert_eq!(record_shape(&[0x80, 0x03]), Some((2, 3, 5)));
         assert_eq!(record_shape(&[0x01, 0x02]), Some((3, 258, 261)));
+    }
+
+    #[test]
+    fn client_hello_offers_every_sslv2_cipher_kind() {
+        // Regression: the probe offered only RC4-MD5, EXP-RC4-MD5 and
+        // RC2-CBC-MD5, so a server limited to DES-CBC3-MD5 answered with an
+        // ERROR and SSLv2 was reported as not supported.
+        let hello = build_client_hello().expect("fixed ClientHello should build");
+        let spec_len = usize::from(u16::from_be_bytes([hello[5], hello[6]]));
+        let challenge_len = usize::from(u16::from_be_bytes([hello[9], hello[10]]));
+        let (specs, rest) = hello[11..11 + spec_len].as_chunks::<3>();
+
+        assert!(rest.is_empty());
+        assert_eq!(specs, SSLV2_CIPHER_KINDS);
+        assert!(specs.contains(&[0x07, 0x00, 0xC0]));
+        assert_eq!(challenge_len, 16);
+        assert_eq!(hello.len(), 11 + spec_len + challenge_len);
     }
 
     #[test]
