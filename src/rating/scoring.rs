@@ -169,7 +169,8 @@ impl RatingCalculator {
             score = score.min(Grade::B.max_score());
         }
 
-        let cipher_caps = Self::legacy_cipher_caps(protocols, ciphers);
+        let mut cipher_caps = Self::legacy_cipher_caps(protocols, ciphers);
+        cipher_caps.extend(certificate_key_cap(certificate));
         for (cap, _) in &cipher_caps {
             score = score.min(cap.max_score());
         }
@@ -198,6 +199,11 @@ impl RatingCalculator {
                 score = 0;
             } else if !cert.trust_chain_valid {
                 grade = Grade::T; // Trust chain invalid
+                score = 0;
+            } else if !cert.signature_valid {
+                // SHA-1 or MD5 signed leaf or intermediate: SSL Labs 2009n
+                // no longer trusts it (T).
+                grade = Grade::T;
                 score = 0;
             } else if !cert.hostname_match {
                 grade = Grade::M; // Certificate name mismatch
@@ -579,6 +585,27 @@ fn ssl_labs_vulnerability_grading(
         | V::EarlyDataReplay
         | V::GREASE => VulnerabilityGrading::Severity,
     }
+}
+
+/// SSL Labs caps for the certificate key (2009e): an RSA/DSA key below 1024
+/// bits is insecure (F), one below 2048 bits (or an EC key below 224) is weak
+/// (B). The certificate validator reports them as Critical and High
+/// `ShortKeyLength` issues.
+fn certificate_key_cap(certificate: Option<&ValidationResult>) -> Option<(Grade, &'static str)> {
+    use crate::certificates::validator::{IssueSeverity, IssueType};
+    let severities = certificate.into_iter().flat_map(|cert| {
+        cert.issues
+            .iter()
+            .filter(|issue| matches!(issue.issue_type, IssueType::ShortKeyLength))
+            .map(|issue| issue.severity)
+    });
+    severities
+        .filter_map(|severity| match severity {
+            IssueSeverity::Critical => Some((Grade::F, "Insecure certificate key - grade F")),
+            IssueSeverity::High => Some((Grade::B, "Weak certificate key - grade capped at B")),
+            _ => None,
+        })
+        .min_by_key(|(grade, _)| *grade)
 }
 
 /// One warning per protocol with failed cipher probes (connection errors,

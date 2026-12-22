@@ -39,8 +39,20 @@ impl CertificateValidator {
                     });
                 }
             } else {
-                // RSA/DSA keys: below 2048 is always a High severity finding regardless of skip_warnings
-                if key_size < 2048 {
+                // RSA/DSA keys: below 1024 is insecure (Critical; SSL Labs F),
+                // below 2048 weak (High; SSL Labs caps at B), regardless of
+                // skip_warnings.
+                if key_size < 1024 {
+                    issues.push(ValidationIssue {
+                        severity: IssueSeverity::Critical,
+                        issue_type: IssueType::ShortKeyLength,
+                        description: format!(
+                            "Insecure public key: {} bits (minimum recommended: 2048)",
+                            key_size
+                        ),
+                    });
+                    return false;
+                } else if key_size < 2048 {
                     issues.push(ValidationIssue {
                         severity: IssueSeverity::High,
                         issue_type: IssueType::ShortKeyLength,
@@ -88,6 +100,23 @@ mod tests {
 
         assert!(!issues.is_empty());
         assert!(matches!(issues[0].issue_type, IssueType::ShortKeyLength));
+    }
+
+    #[test]
+    fn rsa_key_below_1024_bits_is_critical() {
+        let validator = CertificateValidator::new("example.com".to_string());
+        let mut cert = base_cert(
+            "2024-01-01 00:00:00 +0000".to_string(),
+            "2025-01-01 00:00:00 +0000".to_string(),
+        );
+        cert.public_key_size = Some(512);
+        let mut issues = Vec::new();
+
+        assert!(!validator.check_key_strength(&cert, &mut issues));
+        assert_eq!(issues.len(), 1);
+        assert!(matches!(issues[0].severity, IssueSeverity::Critical));
+        assert!(matches!(issues[0].issue_type, IssueType::ShortKeyLength));
+        assert!(issues[0].description.contains("512 bits"));
     }
 
     #[test]

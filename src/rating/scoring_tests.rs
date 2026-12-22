@@ -1083,3 +1083,63 @@ fn partially_enumerated_protocol_warns_and_blocks_a_plus_without_lowering_grade(
     RatingCalculator::apply_hsts_bonus(&mut rating, Some(APLUS_MIN_HSTS_MAX_AGE));
     assert_eq!(rating.grade, Grade::A);
 }
+
+#[test]
+fn sha1_signed_certificate_grades_t_like_ssl_labs() {
+    let protocols = [
+        protocol_result(Protocol::TLS12, false, 1),
+        protocol_result(Protocol::TLS13, true, 1),
+    ];
+    let cert = ValidationResult {
+        signature_valid: false,
+        ..valid_certificate()
+    };
+
+    let rating = RatingCalculator::calculate(&protocols, &HashMap::new(), Some(&cert), &[]);
+
+    assert_eq!(rating.grade, Grade::T);
+    assert_eq!(rating.score, 0);
+}
+
+#[test]
+fn short_certificate_keys_cap_like_ssl_labs() {
+    use crate::certificates::validator::{IssueSeverity, IssueType, ValidationIssue};
+
+    let protocols = [
+        protocol_result(Protocol::TLS12, false, 1),
+        protocol_result(Protocol::TLS13, true, 1),
+    ];
+    let key_issue = |severity| ValidationIssue {
+        severity,
+        issue_type: IssueType::ShortKeyLength,
+        description: "short key".to_string(),
+    };
+    let unrelated = ValidationIssue {
+        severity: IssueSeverity::Critical,
+        issue_type: IssueType::ExpiringSoon,
+        description: "unrelated".to_string(),
+    };
+
+    for (severities, grade, warning) in [
+        (
+            vec![IssueSeverity::High],
+            Grade::B,
+            Some("Weak certificate key - grade capped at B"),
+        ),
+        (
+            vec![IssueSeverity::High, IssueSeverity::Critical],
+            Grade::F,
+            Some("Insecure certificate key - grade F"),
+        ),
+        (vec![IssueSeverity::Low], Grade::A, None),
+    ] {
+        let mut cert = valid_certificate();
+        cert.issues = severities.into_iter().map(key_issue).collect();
+        cert.issues.push(unrelated.clone());
+
+        let rating = RatingCalculator::calculate(&protocols, &HashMap::new(), Some(&cert), &[]);
+
+        assert_eq!(rating.grade, grade);
+        assert_eq!(rating.warnings.first().map(String::as_str), warning);
+    }
+}

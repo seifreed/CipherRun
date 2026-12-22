@@ -232,7 +232,8 @@ database history (`--db-config`, `--store`, `--history`, ...). See `--help`.
   Sleeping POODLE, GOLDENDOODLE, 0-length padding oracle or insecure renegotiation
   gives F; CRIME caps at C, Logjam (DH < 2048) at B. POODLE (SSL 3.0), RC4,
   SWEET32, NULL, FREAK, BEAST and TLS_FALLBACK_SCSV add nothing beyond their
-  protocol/cipher rule. Cipher strength is effective: 3DES/IDEA/RC2 (64-bit block) and
+  protocol/cipher rule. A certificate key below 2048 bits caps at B (below 1024: F);
+  a SHA-1/MD5-signed leaf or intermediate grades T. Cipher strength is effective: 3DES/IDEA/RC2 (64-bit block) and
   RC4 are `LOW`, not `MEDIUM`, despite 128/168-bit nominal keys. "Unverified" means the certificate or cipher suites could not be
   retrieved. A+ is an A with no warnings plus HSTS with `max-age` >= 180 days,
   as in SSL Labs; targets without an HTTP response (STARTTLS, RDP, `--mx`, or a

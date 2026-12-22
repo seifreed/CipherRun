@@ -517,6 +517,10 @@ padding oracle and insecure renegotiation grade `F`; CRIME caps the grade at
 SWEET32, NULL and FREAK are graded once, by their protocol or cipher rule.
 Vulnerabilities SSL Labs does not test (BREACH, Lucky13, Winshock, ...) deduct
 points by severity. Inconclusive findings never change the grade.
+The certificate key follows the same guide: an RSA/DSA key below 2048 bits (or
+an EC key below 224 bits) caps the grade at `B`, an RSA/DSA key below 1024 bits
+grades `F`, and a SHA-1 or MD5 signature on the leaf or an intermediate grades
+`T`, as SSL Labs no longer trusts it.
 Cipher strength uses effective security, not the nominal key size: 3DES
 (nominal 168-bit key, 112 bits effective) and the other 64-bit block ciphers
 (IDEA, RC2) are `LOW`, like RC4, never `MEDIUM`, as sslscan and testssl.sh
