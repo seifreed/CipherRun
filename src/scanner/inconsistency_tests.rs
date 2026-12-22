@@ -646,3 +646,70 @@ fn matching_client_simulations_and_intolerance_are_not_flagged() {
     let results = HashMap::from([same("192.0.2.1"), same("192.0.2.2")]);
     assert!(InconsistencyDetector::new(results).detect_all().is_empty());
 }
+
+#[test]
+fn heartbeat_and_secure_renegotiation_differences_are_flagged() {
+    let row = |heartbeat, renegotiation| ProtocolTestResult {
+        protocol: Protocol::TLS12,
+        supported: true,
+        inconclusive: false,
+        preferred: false,
+        ciphers_count: 0,
+        handshake_time_ms: None,
+        heartbeat_enabled: heartbeat,
+        session_resumption_caching: None,
+        session_resumption_tickets: None,
+        secure_renegotiation: renegotiation,
+    };
+    let backend = |ip: &str, rows: Vec<ProtocolTestResult>| {
+        let ip: IpAddr = ip.parse().unwrap();
+        let result = SingleIpScanResult {
+            ip,
+            scan_result: ScanResults {
+                protocols: rows,
+                ..Default::default()
+            },
+            scan_duration_ms: 0,
+            error: None,
+        };
+        (ip, result)
+    };
+    let unsupported = ProtocolTestResult {
+        supported: false,
+        ..row(Some(true), Some(false))
+    };
+    let results = HashMap::from([
+        backend("192.0.2.1", vec![row(Some(false), Some(true))]),
+        backend("192.0.2.2", vec![row(Some(true), Some(false))]),
+        backend("192.0.2.3", vec![row(None, None)]),
+        backend("192.0.2.4", vec![unsupported]),
+    ]);
+    let found: Vec<_> = InconsistencyDetector::new(results)
+        .detect_all()
+        .into_iter()
+        .filter(|i| i.inconsistency_type == InconsistencyType::ProtocolFeature)
+        .collect();
+    let described: Vec<_> = found
+        .iter()
+        .map(|i| (i.description.as_str(), i.severity, i.ips_affected.len()))
+        .collect();
+    assert_eq!(
+        described,
+        vec![
+            (
+                "TLS 1.2 heartbeat extension differs across backends (2 distinct results)",
+                Severity::Low,
+                2
+            ),
+            (
+                "TLS 1.2 secure renegotiation differs across backends (2 distinct results)",
+                Severity::Medium,
+                2
+            ),
+        ]
+    );
+    assert_eq!(
+        InconsistencyType::ProtocolFeature.to_string(),
+        "Protocol Feature"
+    );
+}

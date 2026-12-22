@@ -40,6 +40,8 @@ pub enum InconsistencyType {
     ClientSimulation,
     /// Different TLS intolerance results
     Intolerance,
+    /// Different heartbeat or secure renegotiation support for a protocol
+    ProtocolFeature,
 }
 
 impl std::fmt::Display for InconsistencyType {
@@ -54,6 +56,7 @@ impl std::fmt::Display for InconsistencyType {
             InconsistencyType::Alpn => write!(f, "ALPN Support"),
             InconsistencyType::ClientSimulation => write!(f, "Client Simulation"),
             InconsistencyType::Intolerance => write!(f, "Intolerance"),
+            InconsistencyType::ProtocolFeature => write!(f, "Protocol Feature"),
         }
     }
 }
@@ -183,6 +186,7 @@ impl InconsistencyDetector {
 
         inconsistencies.extend(self.detect_client_simulation_inconsistencies());
         inconsistencies.extend(self.detect_intolerance_inconsistencies());
+        inconsistencies.extend(self.detect_protocol_feature_inconsistencies());
 
         inconsistencies
     }
@@ -711,6 +715,44 @@ impl InconsistencyDetector {
                 )
             })
             .collect()
+    }
+
+    /// Heartbeat or secure renegotiation measured differently on the
+    /// backends that accept a protocol.
+    fn detect_protocol_feature_inconsistencies(&self) -> Vec<Inconsistency> {
+        type Feature = fn(&crate::protocols::ProtocolTestResult) -> Option<bool>;
+        let features: [(&str, Severity, Feature); 2] = [
+            ("heartbeat extension", Severity::Low, |p| {
+                p.heartbeat_enabled
+            }),
+            ("secure renegotiation", Severity::Medium, |p| {
+                p.secure_renegotiation
+            }),
+        ];
+        let mut found = Vec::new();
+        for protocol in Protocol::all() {
+            for (name, severity, feature) in &features {
+                let values = self
+                    .successful()
+                    .filter_map(|result| {
+                        let row = result
+                            .scan_result
+                            .protocols
+                            .iter()
+                            .find(|p| p.protocol == protocol && p.supported)?;
+                        let value = if feature(row)? { "yes" } else { "no" };
+                        Some((result.ip, value.to_string()))
+                    })
+                    .collect();
+                found.extend(values_inconsistency(
+                    InconsistencyType::ProtocolFeature,
+                    *severity,
+                    format!("{} {name}", protocol.name()),
+                    values,
+                ));
+            }
+        }
+        found
     }
 
     /// An intolerance check that fails on some backends only.

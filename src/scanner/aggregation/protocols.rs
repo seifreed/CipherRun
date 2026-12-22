@@ -76,29 +76,33 @@ impl ConservativeAggregator {
                     .iter()
                     .filter_map(|result| result.handshake_time_ms)
                     .max();
-                let heartbeat_enabled = consensus_optional_bool(
+                let heartbeat_enabled = worst_optional_bool(
                     protocol_results
                         .iter()
                         .copied()
                         .map(|result| result.heartbeat_enabled),
+                    true,
                 );
-                let session_resumption_caching = consensus_optional_bool(
+                let session_resumption_caching = worst_optional_bool(
                     protocol_results
                         .iter()
                         .copied()
                         .map(|result| result.session_resumption_caching),
+                    false,
                 );
-                let session_resumption_tickets = consensus_optional_bool(
+                let session_resumption_tickets = worst_optional_bool(
                     protocol_results
                         .iter()
                         .copied()
                         .map(|result| result.session_resumption_tickets),
+                    false,
                 );
-                let secure_renegotiation = consensus_optional_bool(
+                let secure_renegotiation = worst_optional_bool(
                     protocol_results
                         .iter()
                         .copied()
                         .map(|result| result.secure_renegotiation),
+                    false,
                 );
 
                 aggregated.push(ProtocolTestResult {
@@ -139,18 +143,22 @@ impl ConservativeAggregator {
     }
 }
 
-fn consensus_optional_bool(values: impl IntoIterator<Item = Option<bool>>) -> Option<bool> {
-    let mut seen: Option<bool> = None;
-
+/// The worst value across backends: `worst` as soon as any backend reports
+/// it (heartbeat enabled, no secure renegotiation, no resumption), else the
+/// other value when every backend measured it, else `None`. Taking `None` on
+/// disagreement hid, for example, a backend that still allows insecure
+/// renegotiation behind others that do not.
+fn worst_optional_bool(
+    values: impl IntoIterator<Item = Option<bool>>,
+    worst: bool,
+) -> Option<bool> {
+    let mut all_measured = true;
     for value in values {
-        let value = value?;
-
-        match seen {
-            None => seen = Some(value),
-            Some(existing) if existing == value => {}
-            Some(_) => return None,
+        match value {
+            Some(value) if value == worst => return Some(worst),
+            Some(_) => {}
+            None => all_measured = false,
         }
     }
-
-    seen
+    all_measured.then_some(!worst)
 }

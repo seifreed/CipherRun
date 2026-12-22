@@ -40,9 +40,9 @@ cipherrun --mx example.com --port 465  # SMTPS: implicit TLS on 465; any other -
 - A hostname resolving to several IPs is scanned per IP, then aggregated
   conservatively. Use `--first-ip-only` for one address, or `--ip <IP>` to pin one
   (refused with `--cidr`/`--asn`/`--mx`; with `-f` every listed name is scanned at that IP).
-  Client simulations, intolerance and ALPN are merged worst-case (a client failing
-  on one address fails, naming it); check `scan_metadata.inconsistencies` to see
-  which address differs.
+  Client simulations, intolerance, ALPN and per-protocol heartbeat / secure
+  renegotiation / resumption are merged worst-case (a client failing on one address
+  fails, naming it); check `scan_metadata.inconsistencies` to see which address differs.
 - If the scanner's DNS fails in a sandbox, resolve the name yourself and pass `--ip`.
 - Unicode IDNs (`bücher.de`, also in `--mx`, `--sni-name`, `-f`, the API) are
   converted to punycode (`xn--bcher-kva.de`) at input; results, SNI and cert

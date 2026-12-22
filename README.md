@@ -97,7 +97,11 @@ the protocols, HTTP/2 and HTTP/3 support every address offers, with one
 report makes the merged one inconclusive. Each such difference is also listed
 in `scan_metadata.inconsistencies` (types `ClientSimulation` and
 `Intolerance`, with `details.Values` giving each address's result; ALPN keeps
-its `Alpn` entry).
+its `Alpn` entry). Per protocol, the heartbeat extension counts as enabled
+and secure renegotiation and session resumption as missing when any address
+says so (`null` only when an address did not measure it and none is worse);
+heartbeat and secure renegotiation differences are listed as
+`ProtocolFeature` inconsistencies.
 
 `--json-multi-ip FILE` writes that per-address report. Every resolved address
 is scanned by default, so it needs no `--test-all-ips`; it is refused with

@@ -974,8 +974,70 @@ fn test_aggregate_protocols_conservative_uses_consensus_metadata() {
     assert_eq!(tls13_b.session_resumption_caching, Some(true));
     assert_eq!(tls13_a.session_resumption_tickets, Some(true));
     assert_eq!(tls13_b.session_resumption_tickets, Some(true));
-    assert_eq!(tls13_a.secure_renegotiation, None);
-    assert_eq!(tls13_b.secure_renegotiation, None);
+    // One backend without secure renegotiation decides the fleet.
+    assert_eq!(tls13_a.secure_renegotiation, Some(false));
+    assert_eq!(tls13_b.secure_renegotiation, Some(false));
+}
+
+#[test]
+fn protocol_features_take_the_worst_backend_in_any_order() {
+    let ip1: IpAddr = Ipv4Addr::new(192, 0, 2, 1).into();
+    let ip2: IpAddr = Ipv4Addr::new(192, 0, 2, 2).into();
+    let ip3: IpAddr = Ipv4Addr::new(192, 0, 2, 3).into();
+    let row = |heartbeat, tickets, renegotiation| ProtocolTestResult {
+        heartbeat_enabled: heartbeat,
+        session_resumption_caching: Some(true),
+        session_resumption_tickets: tickets,
+        secure_renegotiation: renegotiation,
+        ..protocol_result(Protocol::TLS12, true, true, 1)
+    };
+    let scan = |row| make_scan_result(vec![row], HashMap::new(), "fp", Grade::A, 90, vec![]);
+    let backends = [
+        (ip1, scan(row(Some(false), Some(true), Some(true)))),
+        (ip2, scan(row(Some(true), None, Some(true)))),
+        (ip3, scan(row(None, Some(false), None))),
+    ];
+    let tls12 = |order: &[usize]| {
+        let results = order
+            .iter()
+            .map(|&i| {
+                (
+                    backends[i].0,
+                    successful_scan(backends[i].0, backends[i].1.clone(), 1),
+                )
+            })
+            .collect();
+        ConservativeAggregator::new(results, vec![])
+            .aggregate()
+            .protocols
+            .into_iter()
+            .find(|p| p.protocol == Protocol::TLS12)
+            .unwrap()
+    };
+    for order in [[0, 1, 2], [2, 1, 0]] {
+        let all = tls12(&order);
+        assert_eq!(all.heartbeat_enabled, Some(true));
+        assert_eq!(all.session_resumption_caching, Some(true));
+        assert_eq!(all.session_resumption_tickets, Some(false));
+        assert_eq!(all.secure_renegotiation, None);
+    }
+    // Measured and agreeing everywhere: the shared value.
+    let two = tls12(&[0, 1]);
+    assert_eq!(two.secure_renegotiation, Some(true));
+    // Not measured on one backend and not worse anywhere: unknown.
+    let pair = [
+        (ip1, backends[0].1.clone()),
+        (ip3, scan(row(Some(false), None, Some(true)))),
+    ];
+    let results = pair
+        .into_iter()
+        .map(|(ip, scan)| (ip, successful_scan(ip, scan, 1)))
+        .collect();
+    let row = &ConservativeAggregator::new(results, vec![])
+        .aggregate()
+        .protocols[0];
+    assert_eq!(row.session_resumption_tickets, None);
+    assert_eq!(row.heartbeat_enabled, Some(false));
 }
 
 #[test]
