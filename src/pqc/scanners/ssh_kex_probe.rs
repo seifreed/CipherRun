@@ -857,6 +857,7 @@ fn build_result(
         &negotiable,
         preferred_kex_is_pq_hybrid,
         &quantum_vulnerable_host_keys,
+        &pqc_host_keys,
     );
     SshKexProbeResult {
         host: host.to_string(),
@@ -898,6 +899,7 @@ fn build_notes(
     negotiable_kex: &str,
     preferred_kex_is_pq_hybrid: bool,
     vulnerable_host_keys: &[String],
+    pqc_host_keys: &[String],
 ) -> Vec<String> {
     let mut notes = Vec::new();
     match exposure {
@@ -916,7 +918,12 @@ fn build_notes(
             "The server lists a classical key exchange first. SSH negotiates the client's first mutually supported choice, so PQ-capable OpenSSH clients still pick PQ; list the PQ hybrid first anyway.".to_string(),
         );
     }
-    if !vulnerable_host_keys.is_empty() {
+    if !vulnerable_host_keys.is_empty() && !pqc_host_keys.is_empty() {
+        notes.push(format!(
+            "Classical host-key signature algorithms are offered next to PQ ones ({}): clients without PQ host-key support authenticate the server classically. This is an authentication risk once a quantum computer exists, not a harvest-now-decrypt-later exposure.",
+            pqc_host_keys.join(", ")
+        ));
+    } else if !vulnerable_host_keys.is_empty() {
         notes.push(
             "Host-key signature algorithms are classical (quantum-vulnerable). This is an authentication risk once a quantum computer exists, not a harvest-now-decrypt-later exposure; no standard PQ SSH host-key algorithm is deployed yet.".to_string(),
         );

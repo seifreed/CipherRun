@@ -238,6 +238,12 @@ async fn pq_only_server_is_mitigated_and_pq_host_keys_are_split_out() {
     assert!(!result.has_findings());
     assert_eq!(result.pqc_host_keys, vec!["ssh-mldsa65"]);
     assert!(result.notes[0].contains("Only PQ hybrid"));
+    // ssh-ed25519 next to ssh-mldsa65: the note must not deny the PQ host key.
+    assert_eq!(
+        result.notes[1],
+        "Classical host-key signature algorithms are offered next to PQ ones (ssh-mldsa65): clients without PQ host-key support authenticate the server classically. This is an authentication risk once a quantum computer exists, not a harvest-now-decrypt-later exposure."
+    );
+    assert_eq!(result.notes.len(), 2);
 }
 
 #[tokio::test]
