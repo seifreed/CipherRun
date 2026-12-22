@@ -19,12 +19,8 @@ fn log_client_ca_probe_failure(
     stage: &'static str,
     error: &crate::TlsError,
 ) -> Option<Option<Vec<ClientCA>>> {
-    tracing::debug!(
-        event_name = "client_cas.probe.failed",
-        stage,
-        error_code = error.observability_code(),
-        "Client CA probe could not read the server's CertificateRequest"
-    );
+    #[rustfmt::skip]
+    tracing::debug!(event_name = "client_cas.probe.failed", stage, error_code = error.observability_code(), "Client CA probe could not read the server's CertificateRequest");
     None
 }
 
@@ -1314,6 +1310,74 @@ mod tests {
 
         assert!(result.inconclusive);
         assert!(!result.requires_client_auth);
+    }
+
+    #[derive(Clone)]
+    struct LogBuffer(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for LogBuffer {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogBuffer {
+        type Writer = Self;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    #[tokio::test]
+    async fn test_unreadable_server_flight_logs_the_failed_probe_stage() {
+        use tracing::instrument::WithSubscriber;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let addr = listener.local_addr().expect("local addr should exist");
+        tokio::spawn(async move {
+            if let Ok((mut socket, _)) = listener.accept().await {
+                // A record header announcing 32 bytes, then the connection closes
+                // before the record body arrives.
+                let _ = socket
+                    .write_all(&[0x16, 0x03, 0x03, 0x00, 0x20, 0x02])
+                    .await;
+            }
+        });
+        let target = Target::with_ips("localhost".to_string(), addr.port(), vec![addr.ip()])
+            .expect("target should build");
+        let logs = LogBuffer(std::sync::Arc::new(std::sync::Mutex::new(Vec::new())));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .without_time()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(logs.clone())
+            .finish();
+
+        let result = ClientCAsTester::new(target)
+            .enumerate_client_cas()
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
+            .await
+            .expect("client CA probe should return result");
+
+        assert!(result.inconclusive);
+        let output = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+        let event = output
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .find(|event| event["fields"]["event_name"] == "client_cas.probe.failed")
+            .expect("the failed probe should be logged");
+        assert_eq!(event["level"], "DEBUG");
+        assert_eq!(event["fields"]["stage"], "read");
+        assert!(event["fields"]["error_code"].is_string(), "{event}");
+        assert!(!event.to_string().contains("localhost"), "{event}");
     }
 
     #[tokio::test]

@@ -411,11 +411,8 @@ impl<'a> EarlyDataTester<'a> {
         let addr = self.probe_addr()?;
 
         if let Err(error) = self.warm_up_session(addr, &config, domain.clone()).await {
-            tracing::debug!(
-                event_name = "vulnerability.early_data.replay.warm_up_failed",
-                error_code = error.observability_code(),
-                "0-RTT replay warm-up handshake failed"
-            );
+            #[rustfmt::skip]
+            tracing::debug!(event_name = "vulnerability.early_data.replay.warm_up_failed", error_code = error.observability_code(), "0-RTT replay warm-up handshake failed");
             return Ok(replay::inconclusive_with_size(&early_data_info));
         }
 
@@ -439,11 +436,8 @@ impl<'a> EarlyDataTester<'a> {
         let stream = match self.starttls_connect(addr, TLS_HANDSHAKE_TIMEOUT).await {
             Ok(s) => s,
             Err(error) => {
-                tracing::debug!(
-                    event_name = "vulnerability.early_data.tls13.connect_failed",
-                    error_code = error.observability_code(),
-                    "TLS 1.3 support probe could not connect"
-                );
+                #[rustfmt::skip]
+                tracing::debug!(event_name = "vulnerability.early_data.tls13.connect_failed", error_code = error.observability_code(), "TLS 1.3 support probe could not connect");
                 return Ok(Tls13SupportStatus::Inconclusive);
             }
         };
