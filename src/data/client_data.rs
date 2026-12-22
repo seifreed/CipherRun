@@ -491,18 +491,37 @@ impl ClientDatabase {
     /// Find the most recent current client in a family.
     ///
     /// Clients are grouped by the `<family>_` prefix of their `short_id`
-    /// (e.g. `chrome_101_win10` -> family `chrome`), and the one with the
-    /// highest leading version number is returned. This lets callers select
-    /// representative recent clients without hard-coding version IDs that go
-    /// stale as the bundled client database is updated.
+    /// (e.g. `chrome_101_win10` -> family `chrome`; Chrome also covers the
+    /// `chromium_` profiles, the same browser engine and handshake), and the
+    /// one with the highest version in its display name is returned. The
+    /// short ID drops the dots of a version (`android_90` is Android 9.0), so
+    /// its digits would rank Android 9.0 above Android 15. This lets callers
+    /// select representative recent clients without hard-coding version IDs
+    /// that go stale as the bundled client database is updated.
     pub fn latest_by_family(&self, family: &str) -> Option<&ClientProfile> {
-        let prefix = format!("{family}_");
         self.clients
             .iter()
-            .filter(|client| client.current && client.short_id.starts_with(&prefix))
-            .max_by_key(|client| {
-                Self::leading_version(client.short_id.strip_prefix(&prefix).unwrap_or_default())
-            })
+            .filter(|client| client.current && Self::in_family(&client.short_id, family))
+            .max_by_key(|client| Self::name_version(&client.name))
+    }
+
+    fn in_family(short_id: &str, family: &str) -> bool {
+        let prefix = short_id.split('_').next().unwrap_or_default();
+        prefix == family || (family == "chrome" && prefix == "chromium")
+    }
+
+    /// Dotted version that follows the product in a display name:
+    /// "Android 9.0 (native)" -> [9, 0], "Android 11/12" -> [11].
+    fn name_version(name: &str) -> Vec<u32> {
+        let word = name.split_whitespace().nth(1).unwrap_or_default();
+        let dotted: String = word
+            .chars()
+            .take_while(|c| c.is_ascii_digit() || *c == '.')
+            .collect();
+        dotted
+            .split('.')
+            .map_while(|part| part.parse().ok())
+            .collect()
     }
 
     /// Parse the leading integer of `rest` (digits up to the first non-digit).
@@ -641,24 +660,32 @@ service+=(HTTP # trailing comment
         // The bundled database must resolve every popular family, otherwise
         // simulate_popular_clients would silently run zero simulations.
         let db = client_db().expect("embedded client database should load");
-        for family in ["chrome", "firefox", "safari", "edge", "android"] {
-            let client = db
-                .latest_by_family(family)
-                .expect("a bundled client should exist for each popular family");
-            assert!(
-                client.short_id.starts_with(&format!("{family}_")),
-                "expected {family} short_id, got {}",
-                client.short_id
-            );
-        }
-        // Within chrome, the highest version must win over older ones.
-        let chrome = db.latest_by_family("chrome").expect("chrome present");
-        let version = ClientDatabase::leading_version(&chrome.short_id["chrome_".len()..]);
-        assert!(
-            version >= 101,
-            "expected recent chrome, got {}",
-            chrome.short_id
+        let latest = |family| {
+            db.latest_by_family(family)
+                .expect("a bundled client should exist for each popular family")
+                .short_id
+                .as_str()
+        };
+        // Chromium 137 is newer than Chrome 101, and Android 15 than Android
+        // 9.0, whose short ID `android_90` used to win on its digits.
+        assert_eq!(latest("chrome"), "chromium_137_win11");
+        assert_eq!(latest("firefox"), "firefox_137_win11");
+        assert_eq!(latest("edge"), "edge_133_win11_23h2");
+        assert_eq!(latest("android"), "android_15");
+        assert!(latest("safari").starts_with("safari_184_"));
+    }
+
+    #[test]
+    fn name_version_reads_the_dotted_version_after_the_product() {
+        assert_eq!(ClientDatabase::name_version("Android 9.0 (native)"), [9, 0]);
+        assert_eq!(ClientDatabase::name_version("Android 11/12 (native)"), [11]);
+        assert_eq!(
+            ClientDatabase::name_version("Firefox 10.0.12 ESR Win 7"),
+            [10, 0, 12]
         );
+        assert!(ClientDatabase::name_version("Android").is_empty());
+        assert!(ClientDatabase::in_family("chromium_137_win11", "chrome"));
+        assert!(!ClientDatabase::in_family("chromium_137_win11", "firefox"));
     }
 
     #[test]

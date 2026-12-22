@@ -1567,6 +1567,10 @@ rustls and metadata-only limitations; see
 client whose rustls handshake the server refuses, while the real client also
 offers suites or groups rustls cannot send (CBC, static RSA, DHE, FFDHE), is
 reported as inconclusive rather than failed.
+`-c` simulates the newest current profile of Chrome, Firefox, Safari, Edge and
+Android, ranked by the version in the profile name: Chromium 137 (Win 11) for
+Chrome and Android 15, not Chrome 101 and Android 9.0, which the digits of
+their short IDs (`android_90`) used to put first.
 Each simulated client also offers the ALPN list from its captured ClientHello
 (`h2`, `http/1.1` for current browsers; none for Java, OpenSSL and mail
 clients), and the protocol the server selects is reported as `alpn` in JSON,
