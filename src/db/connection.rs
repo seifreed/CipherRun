@@ -393,12 +393,19 @@ impl DatabasePool {
                     .collect()
             }
             DatabasePool::Sqlite(pool) => {
+                // datetime() normalises RFC 3339 and SQLite timestamp text for
+                // the window comparison but yields NULL for unparseable text.
+                // Keep those rows and surface them as last_scan so the decoder
+                // reports the corrupt value instead of silently dropping it.
                 let rows = sqlx::query(
                     r#"
                     SELECT target_hostname, COUNT(*) as scan_count,
-                           MAX(scan_timestamp) as last_scan
+                           COALESCE(MAX(CASE WHEN datetime(scan_timestamp) IS NULL
+                                             THEN scan_timestamp END),
+                                    MAX(scan_timestamp)) as last_scan
                     FROM scans
-                    WHERE datetime(scan_timestamp) > datetime('now', '-30 days')
+                    WHERE datetime(scan_timestamp) IS NULL
+                       OR datetime(scan_timestamp) > datetime('now', '-30 days')
                     GROUP BY target_hostname
                     ORDER BY scan_count DESC
                     LIMIT ?
@@ -483,9 +490,13 @@ impl DatabasePool {
             DatabasePool::Sqlite(pool) => {
                 let rows = sqlx::query(
                     r#"
-                    SELECT target_hostname, COUNT(*) AS scan_count, MAX(scan_timestamp) AS last_scan
+                    SELECT target_hostname, COUNT(*) AS scan_count,
+                           COALESCE(MAX(CASE WHEN datetime(scan_timestamp) IS NULL
+                                             THEN scan_timestamp END),
+                                    MAX(scan_timestamp)) AS last_scan
                     FROM scans
-                    WHERE datetime(scan_timestamp) > datetime('now', '-30 days')
+                    WHERE (datetime(scan_timestamp) IS NULL
+                           OR datetime(scan_timestamp) > datetime('now', '-30 days'))
                       AND principal_id = ? AND tenant_id IS ?
                     GROUP BY target_hostname ORDER BY scan_count DESC LIMIT ?
                     "#,
@@ -1285,6 +1296,35 @@ mod tests {
             .expect_err("an invalid owned aggregate timestamp must be rejected");
         assert!(
             owned_timestamp_error
+                .to_string()
+                .contains("Invalid owned top domain timestamp")
+        );
+
+        // datetime() returns NULL for text it cannot parse. Such a row must
+        // still reach the decoder (and fail) instead of being dropped by the
+        // 30-day filter, even when the same host also has valid scans.
+        pool.execute("DELETE FROM scans", Vec::new()).await.unwrap();
+        pool.execute(
+            "INSERT INTO scans VALUES ('valid.example', datetime('now'), 'principal', 'tenant'), ('valid.example', 'not-a-timestamp', 'principal', 'tenant')",
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+        let global_unparseable = pool
+            .get_top_domains(10)
+            .await
+            .expect_err("an unparseable stored timestamp must be rejected");
+        assert!(
+            global_unparseable
+                .to_string()
+                .contains("Invalid top domain field last_scan")
+        );
+        let owned_unparseable = pool
+            .get_top_domains_for_owner(10, "principal", Some("tenant"))
+            .await
+            .expect_err("an unparseable owned timestamp must be rejected");
+        assert!(
+            owned_unparseable
                 .to_string()
                 .contains("Invalid owned top domain timestamp")
         );
