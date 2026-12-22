@@ -782,6 +782,10 @@ invalid Location, private address, fetch failed) is in every output format as
 `redirect_chain`; grading then uses the last response fetched. The server-clock
 check adds a cached response's `Age` to its `Date` (RFC 9111 §5.1): a CDN cache
 hit carries the origin's generation time, so `Date` alone is not clock skew.
+`Set-Cookie` attributes are read as browsers do (RFC 6265 §5.2, RFC 6265bis):
+names are case-insensitive, `Secure` and `HttpOnly` ignore any value
+(`Secure=true` is Secure), a repeated attribute keeps its last value and an
+unknown `SameSite` value counts as no SameSite.
 `--no-check-certificate` grades as if the certificate were trusted (SSL Labs'
 "trust ignored" grade) but the report keeps the real expiry, hostname and
 trust status, so an expired or untrusted certificate is never shown as valid.

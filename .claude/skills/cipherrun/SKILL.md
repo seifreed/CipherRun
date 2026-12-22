@@ -443,6 +443,8 @@ API policy IDs are per tenant (two tenants can both own `pci`); admins add
   with `not_followed` (loop, not_https, private_address without
   `--allow-private`, fetch_failed...) means the grade is for that 3xx response.
   The server-time check uses `Date + Age`, so a CDN cache hit is not skew.
+  Cookie attributes parse like browsers: `Secure=true` is Secure, names are
+  case-insensitive, last `SameSite` wins, unknown SameSite = none.
 - **`--no-check-certificate`** ignores trust only in the grade; the certificate
   facts are still reported.
 - **Compliance** fails closed: a missing certificate fails key-size and

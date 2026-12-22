@@ -302,52 +302,66 @@ pub fn parse_cookies(set_cookie_headers: &[String]) -> CookieAnalysis {
     }
 }
 
+/// Parse one `Set-Cookie` value the way browsers do (RFC 6265 §5.2 and
+/// RFC 6265bis §5.6): each attribute name is the text before its first `=`,
+/// matched case-insensitively; `Secure` and `HttpOnly` ignore any value
+/// (`Secure=true` is Secure); a repeated attribute takes its last value.
 fn parse_single_cookie(cookie_str: &str) -> CookieInfo {
-    let parts: Vec<&str> = cookie_str.split(';').collect();
+    let mut parts = cookie_str.split(';');
+    let name_value = parts.next().unwrap_or_default();
+    // RFC 6265bis §5.6 step 3: without `=` the whole pair is the value and
+    // the name is empty.
+    let name = name_value
+        .split_once('=')
+        .map_or("", |(name, _)| name)
+        .trim()
+        .to_string();
 
-    let name = parts[0].split('=').next().unwrap_or("").trim().to_string();
+    let mut cookie = CookieInfo {
+        name,
+        secure: false,
+        httponly: false,
+        samesite: None,
+        domain: None,
+        path: None,
+        expires: None,
+    };
 
-    let mut secure = false;
-    let mut httponly = false;
-    let mut samesite = None;
-    let mut domain = None;
-    let mut path = None;
-    let mut expires = None;
-
-    for part in parts.iter().skip(1) {
-        let part = part.trim();
-        if part.eq_ignore_ascii_case("Secure") {
-            secure = true;
-        } else if part.eq_ignore_ascii_case("HttpOnly") {
-            httponly = true;
-        } else if let Some(value) = directive_value(part, "SameSite")
-            && is_valid_samesite_value(value)
-        {
-            samesite = Some(value.to_string());
-        } else if let Some(value) = directive_value(part, "Domain") {
-            domain = Some(value.to_string());
-        } else if let Some(value) = directive_value(part, "Path") {
-            path = Some(value.to_string());
-        } else if let Some(value) = directive_value(part, "Expires") {
-            expires = Some(value.to_string());
+    for part in parts {
+        let (attribute, value) = part.split_once('=').unwrap_or((part, ""));
+        let attribute = attribute.trim();
+        let value = value.trim();
+        if attribute.eq_ignore_ascii_case("Secure") {
+            cookie.secure = true;
+        } else if attribute.eq_ignore_ascii_case("HttpOnly") {
+            cookie.httponly = true;
+        } else if attribute.eq_ignore_ascii_case("SameSite") {
+            // RFC 6265bis §5.6.7: an unrecognised value means the default
+            // enforcement, and the last SameSite attribute wins.
+            cookie.samesite = samesite_enforcement(value).map(str::to_string);
+        } else if attribute.eq_ignore_ascii_case("Domain") {
+            // RFC 6265 §5.2.3: an empty Domain is ignored, a leading dot dropped.
+            let domain = value.strip_prefix('.').unwrap_or(value);
+            if !domain.is_empty() {
+                cookie.domain = Some(domain.to_ascii_lowercase());
+            }
+        } else if attribute.eq_ignore_ascii_case("Path") {
+            // RFC 6265 §5.2.4: a Path not starting with `/` means the default path.
+            cookie.path = value.starts_with('/').then(|| value.to_string());
+        } else if attribute.eq_ignore_ascii_case("Expires") {
+            cookie.expires = Some(value.to_string());
         }
     }
 
-    CookieInfo {
-        name,
-        secure,
-        httponly,
-        samesite,
-        domain,
-        path,
-        expires,
-    }
+    cookie
 }
 
-fn is_valid_samesite_value(value: &str) -> bool {
-    value.eq_ignore_ascii_case("Strict")
-        || value.eq_ignore_ascii_case("Lax")
-        || value.eq_ignore_ascii_case("None")
+/// RFC 6265bis §5.6.7 SameSite enforcement for a recognised value
+/// (case-insensitive), as its canonical spelling.
+fn samesite_enforcement(value: &str) -> Option<&'static str> {
+    ["Strict", "Lax", "None"]
+        .into_iter()
+        .find(|known| value.eq_ignore_ascii_case(known))
 }
 
 /// Check HTTP Date/Time
@@ -651,6 +665,46 @@ mod tests {
         assert_eq!(analysis.insecure_count, 0);
         assert_eq!(analysis.cookies[0].domain.as_deref(), Some("example.com"));
         assert_eq!(analysis.cookies[0].path.as_deref(), Some("/"));
+    }
+
+    #[test]
+    fn cookie_attributes_follow_browser_parsing() {
+        let cookies = vec![
+            "id=1; Secure=true; HTTPONLY=yes; samesite=lax; SameSite=STRICT; Domain=.Example.COM; Path=/app; Path=/a; Expires=Wed, 21 Oct 2037 07:28:00 GMT".to_string(),
+            "lonevalue; SameSite=Strict; samesite=Banana; Domain=; Path=relative".to_string(),
+        ];
+
+        let analysis = parse_cookies(&cookies);
+
+        let first = &analysis.cookies[0];
+        assert_eq!(first.name, "id");
+        assert!(first.secure, "Secure ignores its value (RFC 6265 §5.2.5)");
+        assert!(
+            first.httponly,
+            "HttpOnly ignores its value (RFC 6265 §5.2.6)"
+        );
+        assert_eq!(
+            first.samesite.as_deref(),
+            Some("Strict"),
+            "last SameSite wins"
+        );
+        assert_eq!(first.domain.as_deref(), Some("example.com"));
+        assert_eq!(first.path.as_deref(), Some("/a"));
+        assert_eq!(
+            first.expires.as_deref(),
+            Some("Wed, 21 Oct 2037 07:28:00 GMT")
+        );
+
+        let second = &analysis.cookies[1];
+        assert_eq!(second.name, "", "a pair without '=' has an empty name");
+        assert_eq!(
+            second.samesite, None,
+            "a later unknown SameSite means the default"
+        );
+        assert_eq!(second.domain, None);
+        assert_eq!(second.path, None);
+        assert_eq!(analysis.secure_count, 1);
+        assert_eq!(analysis.samesite_count, 1);
     }
 
     #[test]
