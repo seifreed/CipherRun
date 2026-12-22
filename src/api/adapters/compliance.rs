@@ -1,3 +1,4 @@
+use crate::api::adapters::map_scan_error;
 use crate::api::models::error::ApiError;
 use crate::api::presenters::target_input::full_scan_request_from_target;
 use crate::application::ports::ScannerPort;
@@ -38,9 +39,10 @@ pub async fn run_compliance_check(
 ) -> Result<(ScanAssessment, crate::compliance::ComplianceReport), ApiError> {
     let request = full_scan_request_from_target(target)?;
 
-    let scan_results = scanner.scan(request).await.map_err(|error| {
-        ApiError::internal_with_diagnostic("scan_for_compliance", error.observability_code())
-    })?;
+    let scan_results = scanner
+        .scan(request)
+        .await
+        .map_err(|error| map_scan_error("scan_for_compliance", error))?;
 
     let assessment = ScanAssessment::from_scan_results(&scan_results);
     let report =
@@ -109,6 +111,20 @@ mod tests {
             _request: crate::application::ScanRequest,
         ) -> crate::Result<crate::scanner::ScanResults> {
             Err(crate::TlsError::Other("scanner failed".to_string()))
+        }
+    }
+
+    struct RefusingScanner;
+
+    #[async_trait]
+    impl ScannerPort for RefusingScanner {
+        async fn scan(
+            &self,
+            _request: crate::application::ScanRequest,
+        ) -> crate::Result<crate::scanner::ScanResults> {
+            Err(crate::TlsError::InvalidInput {
+                message: "Resolved target uses private/reserved address ::1".to_string(),
+            })
         }
     }
 
@@ -188,6 +204,26 @@ mod tests {
         let failure = load_framework(&FailingFrameworkSource("storage failed"), "test")
             .expect_err("unexpected source error should be reported");
         assert!(matches!(failure, ApiError::Internal(_)));
+    }
+
+    #[tokio::test]
+    async fn target_refused_by_the_scanner_is_a_bad_request() {
+        // A hostname that resolves to a private address passes the submit-time
+        // check and is refused only by the scanner: that is the caller's
+        // error, as for policy evaluation, not a 500.
+        let error = run_compliance_check(
+            &RefusingScanner,
+            &PassThroughEvaluator,
+            &test_framework(),
+            "example.com:443",
+        )
+        .await
+        .expect_err("refused target should be reported");
+
+        match error {
+            ApiError::BadRequest(message) => assert!(message.contains("private")),
+            other => panic!("unexpected error: {other:?}"),
+        }
     }
 
     #[tokio::test]

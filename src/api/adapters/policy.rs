@@ -1,16 +1,10 @@
+use crate::api::adapters::map_scan_error;
 use crate::api::models::error::ApiError;
 use crate::application::ports::{PolicyEvaluatorPort, ScannerPort};
 use crate::application::use_cases::EvaluatePolicy;
 use crate::application::{ScanAssessment, ScanRequest};
 use crate::policy::{Policy, PolicyResult};
 use crate::scanner::ScanResults;
-
-fn map_scan_error(operation: &'static str, error: crate::TlsError) -> ApiError {
-    match error {
-        crate::TlsError::InvalidInput { message } => ApiError::BadRequest(message),
-        other => ApiError::internal_with_diagnostic(operation, other.observability_code()),
-    }
-}
 
 /// Run a full policy check using the provided scanner and evaluator port implementations.
 pub async fn run_policy_check(
