@@ -5,7 +5,7 @@
 use super::scan_exporter::{ExportKind, ScanExporter};
 use super::{Command, CommandExit};
 use crate::utils::anycast::{AnycastScanResults, AnycastScanner};
-use crate::utils::network::{Target, split_target_host_port};
+use crate::utils::network::split_target_host_port;
 use crate::{Args, Result, TlsError};
 use async_trait::async_trait;
 
@@ -74,19 +74,14 @@ impl Command for AnycastScanCommand {
             message: "--scan-all-ips requires a target".to_string(),
         })?;
 
-        let request = self.args.to_scan_request()?;
-        let (_, embedded_port) = split_target_host_port(target_input)?;
-        let target = Target::parse_with_port_override_and_private(
-            target_input,
-            Self::port_override(&self.args, embedded_port),
-            request.network.permits_private_resolution(),
-        )
-        .await?;
-        request
-            .network
-            .validate_resolved_ips(&target.ip_addresses)?;
+        let (hostname, embedded_port) = split_target_host_port(target_input)?;
+        let port = Self::port_override(&self.args, embedded_port)
+            .or(embedded_port)
+            .unwrap_or(crate::constants::PORT_HTTPS);
 
-        let scanner = AnycastScanner::new(target.hostname.clone(), target.port, self.args.clone());
+        // The scanner resolves the name itself (with --resolvers and -4/-6) and
+        // SSRF-checks every address, so no system DNS lookup happens here.
+        let scanner = AnycastScanner::new(hostname, port, self.args.clone());
         let results = scanner.scan_all_ips().await?;
         if !self.args.output.quiet {
             results.display_summary();
@@ -266,6 +261,30 @@ mod tests {
         assert!(
             matches!(error, TlsError::InvalidInput { message } if message.contains("requires a target"))
         );
+    }
+
+    #[tokio::test]
+    async fn anycast_execution_resolves_through_the_configured_resolvers() {
+        // The name only exists on the loopback DNS server, whose A answer is a
+        // loopback address: reaching the SSRF check proves the custom resolver
+        // was used and the system resolver was never asked.
+        let (address, server) =
+            crate::utils::test_support::spawn_local_dns_server(Some([127, 0, 0, 1]), 0).await;
+        let mut args = Args {
+            target: Some("only-local.example.test:8443".to_string()),
+            ..Default::default()
+        };
+        args.network.resolvers = vec![address.to_string()];
+
+        let error = AnycastScanCommand::new(args)
+            .execute()
+            .await
+            .expect_err("a loopback answer must be refused");
+        server.abort();
+
+        let message = error.to_string();
+        assert!(message.contains("SSRF validation failed"), "{message}");
+        assert!(message.contains("only-local.example.test"), "{message}");
     }
 
     #[test]

@@ -9,6 +9,7 @@ use crate::Result;
 use crate::error::TlsError;
 use crate::scanner::ScanResults;
 use crate::security::input_validation::validate_resolved_ips;
+use crate::utils::custom_resolvers::CustomResolver;
 use crate::utils::network::{
     Target, build_system_resolver, canonical_target, normalize_dns_hostname,
 };
@@ -28,8 +29,13 @@ pub struct AnycastScanner {
 }
 
 impl AnycastScanner {
-    fn build_resolver() -> Result<TokioResolver> {
-        build_system_resolver().map_err(anycast_resolver_config_error)
+    /// `--resolvers` when given, otherwise the system configuration.
+    fn build_resolver(&self) -> Result<TokioResolver> {
+        if self.args.network.resolvers.is_empty() {
+            build_system_resolver().map_err(anycast_resolver_config_error)
+        } else {
+            CustomResolver::new(self.args.network.resolvers.clone())?.build_resolver()
+        }
     }
 
     /// Create new anycast scanner
@@ -140,7 +146,7 @@ impl AnycastScanner {
             }
         })?;
 
-        let resolver = Self::build_resolver()?;
+        let resolver = self.build_resolver()?;
         self.resolve_all_ips_with_resolver(&resolver).await
     }
 
@@ -716,6 +722,31 @@ mod tests {
             .await
             .expect_err("invalid anycast hostname should fail before lookup");
         assert!(err.to_string().contains("Invalid anycast hostname"));
+    }
+
+    #[tokio::test]
+    async fn resolve_all_ips_queries_the_configured_resolvers() {
+        // The name exists only on the loopback DNS server, so an answer proves
+        // --resolvers was used instead of the system configuration.
+        let (address, server) =
+            crate::utils::test_support::spawn_local_dns_server(Some([8, 8, 4, 4]), 0).await;
+        let mut args = Args::default();
+        args.network.resolvers = vec![address.to_string()];
+        let scanner = AnycastScanner::new("only-local.example.test".to_string(), 443, args);
+
+        let addresses = scanner
+            .resolve_all_ips()
+            .await
+            .expect("the configured resolver should answer");
+        server.abort();
+
+        assert!(addresses.contains(&"8.8.4.4".parse().unwrap()));
+        assert!(addresses.contains(&"2001:4860:4860::8888".parse().unwrap()));
+
+        let mut args = Args::default();
+        args.network.resolvers = vec!["not-a-resolver".to_string()];
+        let scanner = AnycastScanner::new("example.com".to_string(), 443, args);
+        assert!(scanner.resolve_all_ips().await.is_err());
     }
 
     #[tokio::test]

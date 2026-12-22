@@ -8,6 +8,23 @@ pub(crate) async fn spawn_local_dns_resolver(
     answer: Option<[u8; 4]>,
     response_code: u8,
 ) -> (TokioResolver, tokio::task::JoinHandle<()>) {
+    let (address, server) = spawn_local_dns_server(answer, response_code).await;
+    let mut connection = ConnectionConfig::udp();
+    connection.port = address.port();
+    let name_server = NameServerConfig::new(address.ip(), true, vec![connection]);
+    let config = ResolverConfig::from_parts(None, Vec::new(), vec![name_server]);
+    let resolver = TokioResolver::builder_with_config(config, TokioRuntimeProvider::default())
+        .build()
+        .expect("local DNS resolver should build");
+    (resolver, server)
+}
+
+/// Loopback DNS server answering A queries with `answer` (AAAA with a fixed
+/// public address) and every query with `response_code`.
+pub(crate) async fn spawn_local_dns_server(
+    answer: Option<[u8; 4]>,
+    response_code: u8,
+) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
     let socket = tokio::net::UdpSocket::bind("127.0.0.1:0")
         .await
         .expect("local DNS socket should bind");
@@ -58,15 +75,7 @@ pub(crate) async fn spawn_local_dns_resolver(
             let _ = socket.send_to(&response, peer).await;
         }
     });
-
-    let mut connection = ConnectionConfig::udp();
-    connection.port = address.port();
-    let name_server = NameServerConfig::new(address.ip(), true, vec![connection]);
-    let config = ResolverConfig::from_parts(None, Vec::new(), vec![name_server]);
-    let resolver = TokioResolver::builder_with_config(config, TokioRuntimeProvider::default())
-        .build()
-        .expect("local DNS resolver should build");
-    (resolver, server)
+    (address, server)
 }
 
 pub(crate) fn example_target() -> Target {
