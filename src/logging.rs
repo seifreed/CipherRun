@@ -156,6 +156,7 @@ pub fn initialize(args: &Args) -> Result<LoggingGuard> {
                         .try_init(),
                 )?;
                 opentelemetry::global::set_tracer_provider(provider.clone());
+                report_telemetry_exporter(crate::telemetry::exporter_configured_from_env());
                 Some(provider)
             }
             Err(error) => {
@@ -497,6 +498,18 @@ fn join_drop_monitor(monitor: JoinHandle<usize>) -> usize {
 
 #[cfg(feature = "otel")]
 #[cfg_attr(coverage_nightly, inline(never))]
+fn report_telemetry_exporter(exporting: bool) {
+    if exporting {
+        #[rustfmt::skip]
+        tracing::info!(event_name = "telemetry.exporter.enabled", exporter = "otlp", outcome = "exporting", "OpenTelemetry span export enabled over OTLP/HTTP");
+    } else {
+        #[rustfmt::skip]
+        tracing::debug!(event_name = "telemetry.exporter.disabled", exporter = "none", outcome = "local_spans_only", "OpenTelemetry export not configured; spans stay local");
+    }
+}
+
+#[cfg(feature = "otel")]
+#[cfg_attr(coverage_nightly, inline(never))]
 fn report_telemetry_shutdown(result: std::result::Result<(), impl fmt::Debug>) {
     if result.is_err() {
         #[rustfmt::skip]
@@ -821,10 +834,12 @@ mod tests {
         };
 
         let guard = super::initialize(&args).expect("logging should initialize in a child process");
-        tracing::info!(
-            event_name = "logging.initialize.child",
-            "Child logger is ready"
-        );
+        tracing::info_span!("logging.initialize.child.span").in_scope(|| {
+            tracing::info!(
+                event_name = "logging.initialize.child",
+                "Child logger is ready"
+            )
+        });
         if mode == "reuse" {
             let reused_args = crate::Args {
                 output: crate::cli::OutputArgs {
@@ -853,6 +868,7 @@ mod tests {
             .env("CIPHERRUN_LOG_FORMAT", "json")
             .env("RUST_LOG", "info")
             // An unknown compression algorithm makes the OTLP exporter build fail.
+            .env("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:1")
             .env("OTEL_EXPORTER_OTLP_COMPRESSION", "bogus")
             .output()
             .unwrap();
@@ -873,6 +889,86 @@ mod tests {
         assert_eq!(event["level"], "WARN");
         assert_eq!(event["fields"]["outcome"], "local_logging_only");
         assert!(output.contains("logging.initialize.child"));
+    }
+
+    #[cfg(feature = "otel")]
+    fn run_otel_child(environment: &[(&str, &str)]) -> (Vec<serde_json::Value>, String) {
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "logging::tests::logging_initialize_child",
+                "--nocapture",
+            ])
+            .env("CIPHERRUN_INITIALIZE_CHILD", "json")
+            .env("CIPHERRUN_LOG_FORMAT", "json")
+            .env("RUST_LOG", "debug");
+        for name in [
+            "OTEL_SDK_DISABLED",
+            "OTEL_TRACES_EXPORTER",
+            "OTEL_EXPORTER_OTLP_ENDPOINT",
+            "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+        ] {
+            command.env_remove(name);
+        }
+        command.envs(environment.iter().copied());
+        let child = command.output().unwrap();
+        assert!(child.status.success(), "{child:?}");
+        let output = format!(
+            "{}{}",
+            String::from_utf8(child.stdout).unwrap(),
+            String::from_utf8(child.stderr).unwrap()
+        );
+        let events = output
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        (events, output)
+    }
+
+    #[cfg(feature = "otel")]
+    #[test]
+    fn default_run_without_otel_configuration_exports_nothing_and_logs_no_error() {
+        let (events, output) = run_otel_child(&[]);
+        assert!(output.contains("logging.initialize.child"), "{output}");
+        assert!(
+            events.iter().all(|event| event["level"] != "ERROR"),
+            "{output}"
+        );
+        assert!(!output.contains("BatchSpanProcessor"), "{output}");
+        assert!(!output.contains("telemetry.export.failed"), "{output}");
+        assert!(
+            events
+                .iter()
+                .any(|event| event["fields"]["event_name"] == "telemetry.exporter.disabled"),
+            "{output}"
+        );
+    }
+
+    #[cfg(feature = "otel")]
+    #[test]
+    fn unreachable_configured_collector_is_one_warning_not_an_error() {
+        let (events, output) = run_otel_child(&[
+            ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:1"),
+            ("OTEL_EXPORTER_OTLP_TIMEOUT", "2000"),
+        ]);
+        assert!(
+            events
+                .iter()
+                .any(|event| event["fields"]["event_name"] == "telemetry.exporter.enabled"),
+            "{output}"
+        );
+        assert!(
+            events.iter().all(|event| event["level"] != "ERROR"),
+            "{output}"
+        );
+        let warnings: Vec<_> = events
+            .iter()
+            .filter(|event| event["fields"]["event_name"] == "telemetry.export.failed")
+            .collect();
+        assert_eq!(warnings.len(), 1, "{output}");
+        assert_eq!(warnings[0]["level"], "WARN");
+        assert_eq!(warnings[0]["fields"]["error_code"], "export_failed");
     }
 
     #[test]
@@ -1995,6 +2091,38 @@ mod production_coverage_tests {
         .expect_err("a failed stderr with no file destination is an error");
         assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
         assert!(!failure_reported);
+    }
+
+    #[cfg(feature = "otel")]
+    #[test]
+    fn telemetry_exporter_state_is_reported_with_stable_event_names() {
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let writer = output.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(move || Sink(writer.clone()))
+            .finish();
+        crate::test_tracing::with_subscriber(subscriber, || {
+            super::report_telemetry_exporter(true);
+            super::report_telemetry_exporter(false);
+        });
+        let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        let events: Vec<serde_json::Value> = output
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("event is JSON"))
+            .collect();
+        assert_eq!(events.len(), 2, "{output}");
+        assert_eq!(events[0]["level"], "INFO");
+        assert_eq!(
+            events[0]["fields"]["event_name"],
+            "telemetry.exporter.enabled"
+        );
+        assert_eq!(events[1]["level"], "DEBUG");
+        assert_eq!(
+            events[1]["fields"]["event_name"],
+            "telemetry.exporter.disabled"
+        );
     }
 
     #[cfg(feature = "otel")]

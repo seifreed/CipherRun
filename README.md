@@ -475,8 +475,14 @@ caller's own hostnames. Administrator credentials retain global visibility; proc
 non-admin callers.
 
 Build with `--features otel` to export tracing spans through the standard OTLP
-HTTP exporter. The exporter follows `OTEL_EXPORTER_OTLP_*` environment variables;
-without that feature, no telemetry backend is contacted. The application only
+HTTP exporter. Export is opt-in even in that build: it starts only when
+`OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` is set or
+`OTEL_TRACES_EXPORTER` lists `otlp` (`OTEL_TRACES_EXPORTER=none` or
+`OTEL_SDK_DISABLED=true` turn it off). Otherwise spans keep their trace context
+for log and job correlation but no collector is contacted, and the startup log
+records `telemetry.exporter.disabled` at DEBUG (`telemetry.exporter.enabled` at
+INFO when exporting). The exporter follows the other `OTEL_EXPORTER_OTLP_*`
+environment variables; without the feature, no telemetry backend is contacted. The application only
 installs the global OpenTelemetry provider after its tracing subscriber starts
 successfully; constructing the telemetry layer alone has no global side effect.
 
@@ -965,11 +971,14 @@ propagation helper, so their diagnostics remain attached to the active scan or
 monitor operation. The standalone worker's executor and monitor's per-domain
 scans and signal handlers also retain the invoking command span.
 
-With the `otel` feature enabled, tracing spans are exported through OTLP over
-HTTP. Export failures produce sanitized SDK error events through `tracing`; the
-collector's response body is not included. Transient HTTP failures are retried
-up to three times with exponential backoff and jitter; after the initial attempt
-and retries are exhausted, the batch is reported as failed and may be lost.
+With the `otel` feature enabled and an OTLP endpoint or exporter configured,
+tracing spans are exported through OTLP over HTTP. Transient HTTP failures are
+retried up to three times with exponential backoff and jitter; after the initial
+attempt and retries are exhausted, the batch is lost. A collector outage is
+reported once as a `telemetry.export.failed` WARN with a stable `error_code`
+(later failed batches of the same outage log at DEBUG), and
+`telemetry.export.recovered` is logged at INFO when export works again; neither
+includes the collector's response body.
 `OTEL_EXPORTER_OTLP_TIMEOUT` (or `OTEL_EXPORTER_OTLP_TRACES_TIMEOUT`) limits
 each HTTP request attempt. This uses the Rust OTLP SDK's opt-in
 `experimental-http-retry` feature. Without `otel`, logs and spans remain local

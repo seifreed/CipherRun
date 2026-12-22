@@ -289,7 +289,7 @@ async fn constructing_telemetry_layer_does_not_replace_the_global_provider() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn otlp_collector_failure_is_reported_for_each_batch_without_panicking() {
+async fn otlp_collector_outage_is_one_warning_not_an_error_per_batch() {
     let _environment_lock = OTLP_ENV_LOCK.lock().await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
@@ -340,12 +340,21 @@ async fn otlp_collector_failure_is_reported_for_each_batch_without_panicking() {
         Err(mpsc::TryRecvError::Empty)
     ));
     let logs = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
-    assert_eq!(
-        logs.matches("BatchSpanProcessor.ExportError").count(),
-        3,
+    let records = logs
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .collect::<Vec<_>>();
+    let export_failures = records
+        .iter()
+        .filter(|record| record["fields"]["event_name"] == "telemetry.export.failed")
+        .map(|record| record["level"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(export_failures, ["WARN", "DEBUG", "DEBUG"], "{logs}");
+    assert!(
+        records.iter().all(|record| record["level"] != "ERROR"),
         "{logs}"
     );
-    assert!(logs.contains("HTTP export failed"), "{logs}");
+    assert!(!logs.contains("BatchSpanProcessor.ExportError"), "{logs}");
     assert!(!logs.contains("collector-secret"), "{logs}");
     collector.abort();
 }
