@@ -330,19 +330,11 @@ impl Alert {
             ChangeSeverity::Low
         };
 
-        let message = if days_remaining < 0 {
-            format!(
-                "Certificate for {} expired {} days ago",
-                hostname, -days_remaining
-            )
-        } else if days_remaining == 0 {
-            format!("Certificate for {} expires today", hostname)
-        } else {
-            format!(
-                "Certificate for {} expires in {} days",
-                hostname, days_remaining
-            )
-        };
+        let message = format!(
+            "Certificate for {} {}",
+            hostname,
+            formatting::expiry_phrase(days_remaining)
+        );
 
         Self {
             hostname,

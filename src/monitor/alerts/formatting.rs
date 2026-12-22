@@ -13,6 +13,21 @@ pub fn severity_color(severity: &ChangeSeverity) -> &'static str {
     }
 }
 
+/// Human phrase for a certificate's remaining lifetime, e.g. "expires in 3
+/// days", "expires today" or "expired 2 days ago" (negative means expired).
+pub fn expiry_phrase(days_remaining: i64) -> String {
+    let plural = |days: i64| if days == 1 { "day" } else { "days" };
+    match days_remaining {
+        ..0 => format!(
+            "expired {} {} ago",
+            -days_remaining,
+            plural(-days_remaining)
+        ),
+        0 => "expires today".to_string(),
+        _ => format!("expires in {days_remaining} {}", plural(days_remaining)),
+    }
+}
+
 /// HTML-escape a string for safe interpolation into email alert bodies.
 ///
 /// Certificate-derived values (issuer/subject DNs, SANs, serials) and scan
@@ -48,7 +63,7 @@ pub fn severity_emoji(severity: &ChangeSeverity) -> &'static str {
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
-    use super::{escape_html, severity_color, severity_emoji};
+    use super::{escape_html, expiry_phrase, severity_color, severity_emoji};
     use crate::monitor::detector::ChangeSeverity;
 
     #[test]
@@ -65,6 +80,15 @@ mod tests {
             assert_eq!(severity_color(&severity), color);
             assert_eq!(severity_emoji(&severity), emoji);
         }
+    }
+
+    #[test]
+    fn expiry_phrase_reads_correctly_before_on_and_after_expiry() {
+        assert_eq!(expiry_phrase(3), "expires in 3 days");
+        assert_eq!(expiry_phrase(1), "expires in 1 day");
+        assert_eq!(expiry_phrase(0), "expires today");
+        assert_eq!(expiry_phrase(-1), "expired 1 day ago");
+        assert_eq!(expiry_phrase(-4), "expired 4 days ago");
     }
 
     #[test]

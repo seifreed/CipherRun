@@ -156,8 +156,8 @@ impl EmailChannel {
             }
             AlertType::ExpiryWarning { days_remaining } => {
                 body.push_str(&format!(
-                    "Certificate expires in {} days.\n",
-                    days_remaining
+                    "Certificate {}.\n",
+                    formatting::expiry_phrase(*days_remaining)
                 ));
             }
             AlertType::ValidationFailure { reason } => {
@@ -269,8 +269,8 @@ fn alert_type_html(alert_type: &AlertType) -> String {
         }
         AlertType::ExpiryWarning { days_remaining } => {
             format!(
-                "<h3>Certificate Expiry Warning</h3><p>Certificate expires in <strong>{}</strong> days.</p>",
-                days_remaining
+                "<h3>Certificate Expiry Warning</h3><p>Certificate <strong>{}</strong>.</p>",
+                formatting::expiry_phrase(*days_remaining)
             )
         }
         AlertType::ValidationFailure { reason } => {
@@ -588,6 +588,19 @@ mod tests {
         ] {
             assert!(channel.format_html_body(alert).contains(html_marker));
             assert!(channel.format_text_body(alert).contains(text_marker));
+        }
+
+        let expired = Alert::expiry_warning(
+            "example.com".to_string(),
+            -3,
+            Alert::scan_failure(String::new(), String::new()).details,
+        );
+        for body in [
+            channel.format_text_body(&expired),
+            channel.format_html_body(&expired),
+        ] {
+            assert!(body.contains("expired 3 days ago"), "{body}");
+            assert!(!body.contains("-3"), "{body}");
         }
 
         let html = channel.format_html_body(&changed);
