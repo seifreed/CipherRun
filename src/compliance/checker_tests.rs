@@ -471,10 +471,12 @@ fn test_check_signature_denied_matches_hyphenated_alias() {
 
 #[test]
 fn test_signature_algorithm_match_rejects_empty_configured_alias() {
-    assert!(!ComplianceChecker::signature_algorithm_matches(
-        "  -_ ",
-        "SHA256-RSA"
-    ));
+    assert!(
+        !crate::certificates::signature_algorithm::signature_algorithm_matches(
+            "  -_ ",
+            "SHA256-RSA"
+        )
+    );
 }
 
 #[test]

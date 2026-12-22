@@ -3,7 +3,7 @@
 use crate::Result;
 use crate::application::ScanAssessment;
 use crate::certificates::revocation::RevocationStatus;
-use crate::certificates::signature_algorithm::normalize_signature_algorithm_name;
+use crate::certificates::signature_algorithm::signature_algorithm_matches;
 use crate::certificates::validator::parse_cert_date;
 use crate::compliance::{Rule, Severity, Violation};
 use crate::protocols::Protocol;
@@ -103,34 +103,6 @@ impl ComplianceChecker {
                     .parse::<Protocol>()
                     .is_ok_and(|configured_protocol| configured_protocol == protocol)
         })
-    }
-
-    fn signature_algorithm_aliases(value: &str) -> Vec<String> {
-        let mut aliases = vec![normalize_signature_algorithm_name(value)];
-        // The certificate parser emits OID short names such as
-        // `sha256WithRSAEncryption`, which carry no separator between the hash
-        // and the key algorithm: split on the `With` joiner too, so `sha1`
-        // matches `sha1WithRSAEncryption` the way it matches `ecdsa-with-SHA1`.
-        let parts: Vec<String> = value
-            .split(|c: char| !c.is_ascii_alphanumeric())
-            .map(normalize_signature_algorithm_name)
-            .flat_map(|part| part.split("WITH").map(str::to_string).collect::<Vec<_>>())
-            .filter(|part| !part.is_empty())
-            .collect();
-        aliases.extend(parts.iter().cloned());
-        aliases.extend(parts.windows(2).map(|pair| pair.concat()));
-        aliases
-    }
-
-    fn signature_algorithm_matches(configured: &str, observed: &str) -> bool {
-        let configured = normalize_signature_algorithm_name(configured);
-        if configured.is_empty() {
-            return false;
-        }
-
-        Self::signature_algorithm_aliases(observed)
-            .iter()
-            .any(|alias| alias == &configured)
     }
 
     /// Check cipher suite compliance
@@ -319,7 +291,7 @@ impl ComplianceChecker {
         if rule
             .denied
             .iter()
-            .any(|denied| Self::signature_algorithm_matches(denied, &leaf_cert.signature_algorithm))
+            .any(|denied| signature_algorithm_matches(denied, &leaf_cert.signature_algorithm))
         {
             violations.push(Violation {
                 violation_type: "Prohibited Signature Algorithm".to_string(),
@@ -340,7 +312,7 @@ impl ComplianceChecker {
         // Check if signature algorithm is in allowed list
         if !rule.allowed.is_empty() {
             let is_allowed = rule.allowed.iter().any(|allowed| {
-                Self::signature_algorithm_matches(allowed, &leaf_cert.signature_algorithm)
+                signature_algorithm_matches(allowed, &leaf_cert.signature_algorithm)
             });
 
             if !is_allowed {

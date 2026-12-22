@@ -2,7 +2,7 @@
 
 use crate::Result;
 use crate::certificates::revocation::RevocationStatus;
-use crate::certificates::signature_algorithm::normalize_signature_algorithm_name;
+use crate::certificates::signature_algorithm::signature_algorithm_matches;
 use crate::certificates::validator::parse_cert_date;
 use crate::policy::violation::PolicyViolation;
 use crate::policy::{CertificatePolicy, PolicyAction};
@@ -143,7 +143,7 @@ impl<'a> CertificateRule<'a> {
                     continue;
                 }
 
-                if signature_algorithm_matches(&leaf_cert.signature_algorithm, prohibited) {
+                if signature_algorithm_matches(prohibited, &leaf_cert.signature_algorithm) {
                     violations.push(
                         PolicyViolation::new(
                             "certificates.prohibited_signature_algorithms",
@@ -284,29 +284,6 @@ fn ec_rsa_equivalent_bits(ec_bits: usize) -> usize {
         160.. => 1024,
         _ => 0,
     }
-}
-
-fn signature_algorithm_aliases(value: &str) -> Vec<String> {
-    let mut aliases = vec![normalize_signature_algorithm_name(value)];
-    let parts: Vec<String> = value
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|part| !part.is_empty())
-        .map(normalize_signature_algorithm_name)
-        .collect();
-    aliases.extend(parts.iter().cloned());
-    aliases.extend(parts.windows(2).map(|pair| pair.concat()));
-    aliases
-}
-
-fn signature_algorithm_matches(signature_algorithm: &str, prohibited: &str) -> bool {
-    let prohibited = normalize_signature_algorithm_name(prohibited);
-    if prohibited.is_empty() {
-        return false;
-    }
-
-    signature_algorithm_aliases(signature_algorithm)
-        .iter()
-        .any(|alias| alias == &prohibited)
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -569,6 +546,9 @@ mod tests {
             ("SHA1", "SHA1-RSA"),
             (" sha1 ", "SHA1-RSA"),
             ("SHA1", "SHA-1-RSA"),
+            // The parser's OID short names, as shipped policies spell them.
+            ("SHA1", "sha1WithRSAEncryption"),
+            ("MD5", "md5WithRSAEncryption"),
         ] {
             let violations = prohibited_signature_violations(prohibited, signature_algorithm);
 
@@ -589,7 +569,7 @@ mod tests {
 
     #[test]
     fn signature_algorithm_matching_rejects_empty_policy_value() {
-        assert!(!signature_algorithm_matches("SHA256-RSA", ""));
+        assert!(!signature_algorithm_matches("", "SHA256-RSA"));
     }
 
     #[test]
