@@ -121,6 +121,11 @@ impl MonitorDaemon {
             tracing::warn!(event_name = "monitor.initialization.failed", stage = "configuration_validation", duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX), error_type = "TlsError", error_code = error.observability_code(), outcome = "failed", "Monitoring daemon initialization failed");
             return Err(error);
         }
+        if config.monitor.database_url.is_some() {
+            // Never log the URL itself: it usually carries a password.
+            #[rustfmt::skip]
+            tracing::warn!(event_name = "monitor.configuration.field_ignored", field = "monitor.database_url", outcome = "ignored", "monitor.database_url is not used: monitoring state is kept in memory only");
+        }
         let max_concurrent = config.monitor.max_concurrent_scans;
         let alert_manager = match AlertManager::from_config(&config).await {
             Ok(alert_manager) => Arc::new(alert_manager),
@@ -1425,6 +1430,33 @@ mod tests {
         assert!(event["fields"]["error_code"].is_string());
         assert!(event["fields"]["duration_ms"].is_number());
         assert!(!output.contains("18446744073709551615"));
+    }
+
+    #[tokio::test]
+    async fn unused_database_url_is_reported_without_its_credentials() {
+        let output = CapturedOutput(Arc::new(StdMutex::new(Vec::new())));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(output.clone())
+            .finish();
+        let mut config = MonitorConfig::default();
+        config.monitor.database_url = Some("postgres://monitor:s3cret@db.example/monitor".into());
+
+        MonitorDaemon::new(config)
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
+            .await
+            .expect("an ignored database_url must not stop the daemon");
+
+        let output = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
+        let event: serde_json::Value = serde_json::from_str(output.trim()).unwrap();
+        assert_eq!(event["level"], "WARN");
+        assert_eq!(
+            event["fields"]["event_name"],
+            "monitor.configuration.field_ignored"
+        );
+        assert_eq!(event["fields"]["field"], "monitor.database_url");
+        assert!(!output.contains("s3cret"));
     }
 
     #[tokio::test]

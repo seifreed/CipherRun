@@ -9,9 +9,9 @@ default_interval_seconds = 3600  # 1 hour
 # Maximum number of concurrent scans
 max_concurrent_scans = 10
 
-# Database connection (optional - for storing scan history)
-# database_url = "postgres://cipherrun:password@localhost/cipherrun"
-# database_url = "sqlite:///var/lib/cipherrun/monitor.db"
+# database_url is accepted but not used yet: monitoring state (the last seen
+# certificate per domain) is kept in memory, so a restart re-baselines every
+# domain. Setting it only logs a warning (monitor.configuration.field_ignored).
 
 # Expiry warning thresholds
 [monitor.thresholds]
