@@ -142,6 +142,37 @@ pub(crate) fn provider_for_profile(
     }
 }
 
+/// Profile cipher suites and groups the rustls simulator cannot offer, in
+/// profile order and without duplicates (e.g. CBC, static-RSA and DHE suites,
+/// or FFDHE groups). A server that accepts only those rejects the simulated
+/// ClientHello even though the real client connects.
+pub(crate) fn unemulated_offers(profile: &ClientProfile) -> Vec<String> {
+    let base = crate::utils::insecure_tls::default_crypto_provider();
+    let emulated_suite = |name: &str| {
+        SUITE_NAMES.iter().any(|(suite, known)| {
+            *known == name && base.cipher_suites.iter().any(|s| s.suite() == *suite)
+        })
+    };
+    let emulated_group = |curve: &str| {
+        group_for_curve(curve)
+            .is_some_and(|group| base.kx_groups.iter().any(|kx| kx.name() == group))
+    };
+    let suites =
+        profile_cipher_names(profile).filter(|name| !name.is_empty() && !emulated_suite(name));
+    let groups = profile
+        .curves
+        .iter()
+        .map(String::as_str)
+        .filter(|curve| !emulated_group(curve));
+    let mut missing: Vec<String> = Vec::new();
+    for name in suites.chain(groups) {
+        if !missing.iter().any(|seen| seen == name) {
+            missing.push(name.to_string());
+        }
+    }
+    missing
+}
+
 fn config_error(short_id: &str, error: rustls::Error) -> crate::TlsError {
     crate::TlsError::InvalidInput {
         message: format!("Client profile '{short_id}' cannot be simulated: {error}"),
@@ -275,5 +306,26 @@ mod tests {
             group_for_curve("X25519MLKEM768"),
             Some(NamedGroup::X25519MLKEM768)
         );
+    }
+    #[test]
+    fn unemulated_offers_lists_suites_and_groups_rustls_cannot_send() {
+        let chrome = profile(
+            Some("TLS_AES_128_GCM_SHA256:TLS_AES_128_CCM_SHA256"),
+            Some(
+                "ECDHE-RSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-SHA::AES128-SHA:ECDHE-RSA-AES128-SHA",
+            ),
+            &["X25519", "secp256r1", "ffdhe2048"],
+        );
+        assert_eq!(
+            unemulated_offers(&chrome),
+            [
+                "TLS_AES_128_CCM_SHA256",
+                "ECDHE-RSA-AES128-SHA",
+                "AES128-SHA",
+                "ffdhe2048"
+            ]
+        );
+        let modern = profile(Some("TLS_AES_128_GCM_SHA256"), None, &["x25519"]);
+        assert!(unemulated_offers(&modern).is_empty());
     }
 }

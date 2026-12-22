@@ -7,18 +7,22 @@ impl<'a> ScannerFormatter<'a> {
 
         let mut successful = 0;
         let mut failed = 0;
+        let mut inconclusive = 0;
 
         for result in results {
             if result.is_success() {
                 successful += 1;
                 self.display_successful_client_sim(result);
+            } else if result.inconclusive {
+                inconclusive += 1;
+                self.display_inconclusive_client_sim(result);
             } else {
                 failed += 1;
                 self.display_failed_client_sim(result);
             }
         }
 
-        self.display_client_sim_totals(results.len(), successful, failed);
+        self.display_client_sim_totals(results.len(), successful, failed, inconclusive);
     }
 
     /// Display successful client simulation
@@ -56,14 +60,32 @@ impl<'a> ScannerFormatter<'a> {
         );
     }
 
+    /// Display a simulation the rustls simulator could not emulate faithfully
+    fn display_inconclusive_client_sim(&self, result: &ClientSimulationResult) {
+        let reason = result.error.as_deref().unwrap_or("Inconclusive");
+        println!(
+            "  {} {} - {}",
+            "?".yellow(),
+            result.client_name.cyan(),
+            reason.yellow()
+        );
+    }
+
     /// Display client simulation totals
-    fn display_client_sim_totals(&self, total: usize, successful: usize, failed: usize) {
+    fn display_client_sim_totals(
+        &self,
+        total: usize,
+        successful: usize,
+        failed: usize,
+        inconclusive: usize,
+    ) {
         println!("\n{}", self.divider(50));
         println!(
-            "  Total: {} | {} Successful | {} Failed",
+            "  Total: {} | {} Successful | {} Failed | {} Inconclusive",
             total,
             successful.to_string().green(),
-            failed.to_string().red()
+            failed.to_string().red(),
+            inconclusive.to_string().yellow()
         );
 
         if successful == total {

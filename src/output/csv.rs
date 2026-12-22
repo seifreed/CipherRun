@@ -416,7 +416,11 @@ pub fn generate_csv(results: &ScanResults) -> Result<String> {
             output.push_str(&format!(
                 "{},{},{},{},{}\n",
                 csv_cell(&client.client_name),
-                client.success,
+                if client.inconclusive {
+                    "inconclusive".to_string()
+                } else {
+                    client.success.to_string()
+                },
                 csv_cell(
                     &client
                         .protocol
@@ -952,6 +956,7 @@ mod tests {
             advanced: Some(AdvancedResults {
                 client_simulations: Some(vec![ClientSimulationResult {
                     client_name: "Firefox".to_string(),
+                    inconclusive: false,
                     client_id: "fx".to_string(),
                     success: true,
                     protocol: Some(Protocol::TLS13),
@@ -1278,6 +1283,7 @@ mod tests {
             advanced: Some(AdvancedResults {
                 client_simulations: Some(vec![ClientSimulationResult {
                     client_name: "TestClient".to_string(),
+                    inconclusive: false,
                     client_id: "tc".to_string(),
                     success: false,
                     protocol: None,
@@ -1298,6 +1304,33 @@ mod tests {
         assert!(csv.contains("CLIENT COMPATIBILITY"));
         assert!(csv.contains("TestClient,false,N/A,N/A,N/A"));
         assert!(!csv.contains("TestClient,false,N/A,N/A,0"));
+    }
+
+    #[test]
+    fn test_generate_csv_marks_inconclusive_client_simulation() {
+        let results = ScanResults {
+            advanced: Some(AdvancedResults {
+                client_simulations: Some(vec![ClientSimulationResult {
+                    client_name: "Chrome".to_string(),
+                    inconclusive: true,
+                    client_id: "chrome".to_string(),
+                    success: false,
+                    protocol: None,
+                    cipher: None,
+                    error: Some("Inconclusive".to_string()),
+                    handshake_time_ms: None,
+                    alpn: None,
+                    key_exchange: None,
+                    forward_secrecy: false,
+                    certificate_type: None,
+                }]),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+
+        let csv = generate_csv(&results).expect("CSV should render");
+        assert!(csv.contains("Chrome,inconclusive,N/A,N/A,N/A"));
     }
 
     #[test]

@@ -80,11 +80,16 @@ impl<'a> ScannerFormatter<'a> {
     }
 
     /// Display client simulation summary in results
-    fn display_client_sim_summary(&self, clients: Option<&Vec<ClientSimulationResult>>) {
+    pub(super) fn display_client_sim_summary(&self, clients: Option<&Vec<ClientSimulationResult>>) {
         if let Some(clients) = clients {
             let successful = clients.iter().filter(|c| c.success).count();
+            let inconclusive = clients.iter().filter(|c| c.inconclusive).count();
             let status_str = format_client_sim_summary(successful, clients.len());
-            println!("Client Sims:     {}", status_str);
+            if inconclusive > 0 {
+                println!("Client Sims:     {status_str} ({inconclusive} inconclusive)");
+            } else {
+                println!("Client Sims:     {}", status_str);
+            }
         }
     }
 

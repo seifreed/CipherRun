@@ -13,6 +13,7 @@ mod tests {
     fn test_client_simulation_result_serialization() {
         let result = ClientSimulationResult {
             client_name: "Test Client".to_string(),
+            inconclusive: false,
             client_id: "test".to_string(),
             success: true,
             protocol: Some(Protocol::TLS12),

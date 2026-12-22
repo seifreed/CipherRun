@@ -91,6 +91,7 @@ fn test_scan_results_accessors_and_mutators() {
     });
     results.advanced_mut().client_simulations = Some(vec![ClientSimulationResult {
         client_name: "TestClient".to_string(),
+        inconclusive: false,
         client_id: "test".to_string(),
         success: true,
         protocol: None,
@@ -129,6 +130,7 @@ fn test_scan_results_connection_evidence_requires_successful_subtests() {
     });
     results.advanced_mut().client_simulations = Some(vec![ClientSimulationResult {
         client_name: "TestClient".to_string(),
+        inconclusive: false,
         client_id: "test".to_string(),
         success: false,
         protocol: None,
@@ -191,6 +193,7 @@ fn test_scan_results_connection_evidence_requires_successful_subtests() {
 
     results.advanced_mut().client_simulations = Some(vec![ClientSimulationResult {
         client_name: "TestClient".to_string(),
+        inconclusive: false,
         client_id: "test".to_string(),
         success: true,
         protocol: Some(Protocol::TLS13),
@@ -1648,6 +1651,7 @@ fn test_build_conservative_multi_ip_result_keeps_only_sections_every_backend_agr
     });
     scan_result.advanced_mut().client_simulations = Some(vec![ClientSimulationResult {
         client_name: "TestClient".to_string(),
+        inconclusive: false,
         client_id: "test".to_string(),
         success: true,
         protocol: None,

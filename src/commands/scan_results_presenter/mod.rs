@@ -205,6 +205,7 @@ mod tests {
                 client_simulations: Some(vec![
                     crate::client_sim::simulator::ClientSimulationResult {
                         client_name: "test client".to_string(),
+                        inconclusive: false,
                         client_id: "test-client".to_string(),
                         success: true,
                         protocol: Some(Protocol::TLS12),

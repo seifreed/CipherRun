@@ -38,6 +38,11 @@ pub struct ClientSimulationResult {
     pub forward_secrecy: bool,
     /// Certificate type and key information (e.g., "RSA 2048 (SHA256)", "ECDSA P-256")
     pub certificate_type: Option<String>,
+    /// The server rejected the simulated handshake, but the client also offers
+    /// cipher suites or groups the rustls simulator cannot send, so whether
+    /// the real client connects is unknown (`success` is then `false`).
+    #[serde(default)]
+    pub inconclusive: bool,
 }
 
 /// Major client families simulated by [`ClientSimulator::simulate_popular_clients`].
@@ -134,21 +139,67 @@ impl ClientSimulator {
                     key_exchange: handshake_info.key_exchange,
                     forward_secrecy: has_fs,
                     certificate_type: handshake_info.certificate_type,
+                    inconclusive: false,
                 }
             }
-            Err(e) => ClientSimulationResult {
-                client_name: client.name.clone(),
-                client_id: client.short_id.clone(),
-                success: false,
-                protocol: None,
-                cipher: None,
-                error: Some(e.to_string()),
-                handshake_time_ms: None,
-                alpn: None,
-                key_exchange: None,
-                forward_secrecy: false,
-                certificate_type: None,
-            },
+            Err(e) => {
+                let unemulated = Self::unemulated_rejection(client, &e);
+                ClientSimulationResult {
+                    client_name: client.name.clone(),
+                    client_id: client.short_id.clone(),
+                    success: false,
+                    protocol: None,
+                    cipher: None,
+                    inconclusive: unemulated.is_some(),
+                    error: Some(unemulated.unwrap_or_else(|| e.to_string())),
+                    handshake_time_ms: None,
+                    alpn: None,
+                    key_exchange: None,
+                    forward_secrecy: false,
+                    certificate_type: None,
+                }
+            }
+        }
+    }
+
+    /// Explain a handshake the server rejected when the profile also offers
+    /// suites/groups the rustls simulator cannot send: the server may accept
+    /// only those (e.g. CBC or DHE suites), so the real client may connect.
+    fn unemulated_rejection(client: &ClientProfile, error: &crate::TlsError) -> Option<String> {
+        let crate::TlsError::IoError { source } = error else {
+            return None;
+        };
+        if !Self::is_server_rejection(source) {
+            return None;
+        }
+        let missing = super::profile_crypto::unemulated_offers(client);
+        let example = missing.first()?;
+        #[rustfmt::skip]
+        tracing::debug!(event_name = "client_sim.unemulated_rejection", client = %client.short_id, unemulated = missing.len(), "Client simulation inconclusive");
+        Some(format!(
+            "Inconclusive: server rejected the simulated handshake ({source}); this client also offers {} cipher suite(s)/group(s) the simulator cannot send (e.g. {example}), so the real client may still connect",
+            missing.len()
+        ))
+    }
+
+    /// Whether a handshake I/O error is the server refusing the offered
+    /// parameters (handshake_failure / insufficient_security alert, or closing
+    /// the connection mid-handshake) rather than a version or transport issue.
+    fn is_server_rejection(error: &std::io::Error) -> bool {
+        use rustls::AlertDescription;
+        match error
+            .get_ref()
+            .and_then(|inner| inner.downcast_ref::<rustls::Error>())
+        {
+            Some(rustls::Error::AlertReceived(alert)) => matches!(
+                alert,
+                AlertDescription::HandshakeFailure | AlertDescription::InsufficientSecurity
+            ),
+            Some(_) => false,
+            None => matches!(
+                error.kind(),
+                std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::ConnectionReset
+            ),
         }
     }
 
@@ -583,6 +634,7 @@ mod tests {
     fn test_client_simulation_result_summary() {
         let result = ClientSimulationResult {
             client_name: "Chrome 120".to_string(),
+            inconclusive: false,
             client_id: "chrome_120".to_string(),
             success: true,
             protocol: Some(Protocol::TLS13),
@@ -604,6 +656,7 @@ mod tests {
     fn test_failed_simulation_result() {
         let result = ClientSimulationResult {
             client_name: "Old Client".to_string(),
+            inconclusive: false,
             client_id: "old_client".to_string(),
             success: false,
             protocol: None,
@@ -625,6 +678,7 @@ mod tests {
     fn test_simulation_summaries_use_fallbacks_for_missing_details() {
         let success = ClientSimulationResult {
             client_name: "Client".to_string(),
+            inconclusive: false,
             client_id: "client".to_string(),
             success: true,
             protocol: None,
@@ -1137,6 +1191,112 @@ mod tests {
         assert!(result.forward_secrecy);
         assert!(result.handshake_time_ms.is_some());
         assert!(result.certificate_type.is_some());
+    }
+
+    /// Loopback server that answers the ClientHello with `reply` and closes.
+    async fn rejecting_server(reply: &'static [u8]) -> (Target, tokio::task::JoinHandle<()>) {
+        use tokio::io::AsyncReadExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test listener should bind");
+        let port = listener.local_addr().expect("listener address").port();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("client connects");
+            let mut hello = [0u8; 5];
+            stream
+                .read_exact(&mut hello)
+                .await
+                .expect("ClientHello header");
+            stream.write_all(reply).await.expect("reply written");
+        });
+        let target = Target::with_ips(
+            "localhost".to_string(),
+            port,
+            vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+        )
+        .expect("loopback target");
+        (target, server)
+    }
+
+    const HANDSHAKE_FAILURE_ALERT: &[u8] = &[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28];
+    const PROTOCOL_VERSION_ALERT: &[u8] = &[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x46];
+
+    fn cbc_capable_profile() -> ClientProfile {
+        let mut profile = sample_profile(Some("tls1_2"));
+        profile.cipher_string =
+            Some("ECDHE-RSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-SHA".to_string());
+        profile
+    }
+
+    #[tokio::test]
+    async fn rejection_is_inconclusive_when_profile_offers_unemulated_suites() {
+        // Regression: a CBC-only TLS 1.2 server that real browsers reach was
+        // reported as "0/5 clients" because rustls cannot offer CBC suites.
+        let (target, server) = rejecting_server(HANDSHAKE_FAILURE_ALERT).await;
+        let result = ClientSimulator::new(target)
+            .simulate_client(&cbc_capable_profile())
+            .await;
+        server.await.expect("fixture finishes");
+
+        assert!(!result.success);
+        assert!(result.inconclusive);
+        let error = result.error.expect("inconclusive results explain why");
+        assert!(error.contains("ECDHE-RSA-AES128-SHA"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn rejection_is_a_failure_when_everything_was_offered() {
+        let (target, server) = rejecting_server(HANDSHAKE_FAILURE_ALERT).await;
+        let result = ClientSimulator::new(target)
+            .simulate_client(&sample_profile(Some("tls1_2")))
+            .await;
+        server.await.expect("fixture finishes");
+
+        assert!(!result.success);
+        assert!(!result.inconclusive);
+    }
+
+    #[tokio::test]
+    async fn version_rejection_and_eof_are_classified() {
+        let (target, server) = rejecting_server(PROTOCOL_VERSION_ALERT).await;
+        let result = ClientSimulator::new(target)
+            .simulate_client(&cbc_capable_profile())
+            .await;
+        server.await.expect("fixture finishes");
+        assert!(!result.inconclusive, "a version mismatch is a real failure");
+
+        let (target, server) = rejecting_server(b"").await;
+        let result = ClientSimulator::new(target)
+            .simulate_client(&cbc_capable_profile())
+            .await;
+        server.await.expect("fixture finishes");
+        assert!(
+            result.inconclusive,
+            "closing on the ClientHello is a rejection"
+        );
+    }
+
+    #[test]
+    fn server_rejection_classification_covers_error_shapes() {
+        let wrap =
+            |error: rustls::Error| std::io::Error::new(std::io::ErrorKind::InvalidData, error);
+        assert!(ClientSimulator::is_server_rejection(&wrap(
+            rustls::Error::AlertReceived(rustls::AlertDescription::InsufficientSecurity)
+        )));
+        assert!(!ClientSimulator::is_server_rejection(&wrap(
+            rustls::Error::DecryptError
+        )));
+        assert!(ClientSimulator::is_server_rejection(&std::io::Error::from(
+            std::io::ErrorKind::ConnectionReset
+        )));
+        assert!(!ClientSimulator::is_server_rejection(
+            &std::io::Error::from(std::io::ErrorKind::TimedOut)
+        ));
+        let profile = cbc_capable_profile();
+        assert!(
+            ClientSimulator::unemulated_rejection(&profile, &crate::TlsError::NoSocketAddresses)
+                .is_none()
+        );
     }
 
     #[tokio::test]

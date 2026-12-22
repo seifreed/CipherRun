@@ -81,6 +81,7 @@ fn test_client_simulation_results_with_uniform_outcomes() {
     let formatter = ScannerFormatter::new(&args);
     let result = |success| ClientSimulationResult {
         client_name: "TestClient".to_string(),
+        inconclusive: false,
         client_id: "test".to_string(),
         success,
         protocol: None,
@@ -95,6 +96,14 @@ fn test_client_simulation_results_with_uniform_outcomes() {
 
     formatter.display_client_simulation_results(&[result(true)]);
     formatter.display_client_simulation_results(&[result(false)]);
+
+    let mut inconclusive = result(false);
+    inconclusive.inconclusive = true;
+    let mut explained = inconclusive.clone();
+    explained.error = Some("Inconclusive: rejected".to_string());
+    formatter.display_client_simulation_results(&[inconclusive.clone(), explained]);
+    formatter.display_client_sim_summary(Some(&vec![result(true), inconclusive]));
+    formatter.display_client_sim_summary(Some(&vec![result(true)]));
 }
 
 #[test]
@@ -1170,6 +1179,7 @@ fn test_display_sections_smoke() {
     let clients = vec![
         ClientSimulationResult {
             client_name: "Firefox".to_string(),
+            inconclusive: false,
             client_id: "fx".to_string(),
             success: true,
             protocol: Some(Protocol::TLS13),
@@ -1183,6 +1193,7 @@ fn test_display_sections_smoke() {
         },
         ClientSimulationResult {
             client_name: "OldBrowser".to_string(),
+            inconclusive: false,
             client_id: "old".to_string(),
             success: false,
             protocol: None,

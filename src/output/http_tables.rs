@@ -92,7 +92,7 @@ pub(crate) fn http_tables(results: &ScanResults) -> Vec<ReportTable> {
                 .map(|client| {
                     vec![
                         client.client_name.clone(),
-                        if client.success { "Success" } else { "Failed" }.to_string(),
+                        client_status(client).to_string(),
                         or_na(client.protocol.map(|protocol| protocol.to_string())),
                         or_na(client.cipher.clone()),
                         or_na(client.handshake_time_ms.map(|ms| ms.to_string())),
@@ -104,6 +104,16 @@ pub(crate) fn http_tables(results: &ScanResults) -> Vec<ReportTable> {
     }
 
     tables
+}
+
+fn client_status(client: &crate::client_sim::simulator::ClientSimulationResult) -> &'static str {
+    if client.success {
+        "Success"
+    } else if client.inconclusive {
+        "Inconclusive"
+    } else {
+        "Failed"
+    }
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -139,6 +149,7 @@ mod tests {
     fn client(success: bool) -> ClientSimulationResult {
         ClientSimulationResult {
             client_name: "Chrome 101 (Win 10)".to_string(),
+            inconclusive: false,
             client_id: "chrome_101_win10".to_string(),
             success,
             protocol: success.then_some(Protocol::TLS13),
@@ -159,6 +170,15 @@ mod tests {
             }),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn client_status_distinguishes_inconclusive_simulations() {
+        let mut inconclusive = client(false);
+        inconclusive.inconclusive = true;
+        assert_eq!(client_status(&client(true)), "Success");
+        assert_eq!(client_status(&client(false)), "Failed");
+        assert_eq!(client_status(&inconclusive), "Inconclusive");
     }
 
     #[test]

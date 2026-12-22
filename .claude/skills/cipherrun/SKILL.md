@@ -240,6 +240,10 @@ true` in the API config admits loopback IP literals for local testing only.
   retrieved. A+ is an A with no warnings plus HSTS with `max-age` >= 180 days,
   as in SSL Labs; targets without an HTTP response (STARTTLS, RDP, `--mx`, or a
   failed header fetch) top out at A.
+- **Client simulation uses rustls**, which cannot send CBC, static-RSA, DHE or
+  FFDHE offers. When the server refuses the rustls subset and the client also
+  offers such suites, the client is `inconclusive` (`?`, "Inconclusive" in CSV/
+  HTML, `inconclusive: true` in JSON), not failed: the real client may connect.
 - **`--proxy` with `--sni-name`.** The TLS probes CONNECT to the scanned IP;
   the HTTP header request does too and sends the override as SNI and `Host`
   inside the tunnel (HTTP/1.1, response head only), so HSTS/A+ is read from the

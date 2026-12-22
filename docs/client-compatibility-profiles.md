@@ -18,3 +18,11 @@ whose highest protocol is TLS 1.0/1.1/SSLv3 and profiles requiring QUIC are
 therefore classified as metadata-only. Updating
 `data/client-simulation.txt` requires running the client-data tests and checking
 the generated profile classifications before release.
+
+At runtime the rustls simulator can only offer the AEAD ECDHE/TLS 1.3 suites
+and the groups rustls implements. When a server refuses that subset
+(`handshake_failure`/`insufficient_security` alert, or it closes the
+connection) and the profile also lists suites or groups the simulator cannot
+send (CBC, static RSA, DHE, FFDHE, ...), the result is reported as
+`inconclusive: true` with `success: false` and an explanation naming the
+unemulated offers, instead of claiming the client cannot connect.
