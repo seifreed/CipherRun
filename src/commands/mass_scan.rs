@@ -590,6 +590,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_build_mass_scanner_uses_telnet_and_rdp_default_ports_for_cidr() {
+        let telnet = Args {
+            cidr: Some("198.51.100.5/32".to_string()),
+            starttls: crate::cli::StarttlsArgs {
+                protocol: Some("telnet".to_string()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let (scanner, _) = build_scanner(telnet).await;
+        assert_eq!(scanner.targets, vec!["198.51.100.5:23".to_string()]);
+
+        let rdp = Args {
+            cidr: Some("198.51.100.5/32".to_string()),
+            starttls: crate::cli::StarttlsArgs {
+                rdp: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let (scanner, _) = build_scanner(rdp).await;
+        assert_eq!(scanner.targets, vec!["198.51.100.5:3389".to_string()]);
+    }
+
+    #[tokio::test]
     async fn test_build_mass_scanner_expands_asn_from_local_ripestat() {
         use axum::{Json, Router, routing::get};
 

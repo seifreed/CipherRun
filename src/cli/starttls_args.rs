@@ -81,112 +81,53 @@ pub struct StarttlsArgs {
 }
 
 impl StarttlsArgs {
+    /// The STARTTLS part of a scan request.
+    pub fn to_scan_request_starttls(
+        &self,
+    ) -> crate::application::scan_request::ScanRequestStarttls {
+        crate::application::scan_request::ScanRequestStarttls {
+            protocol: self.protocol.clone(),
+            xmpphost: self.xmpphost.clone(),
+            smtp: self.smtp,
+            imap: self.imap,
+            pop3: self.pop3,
+            ftp: self.ftp,
+            ldap: self.ldap,
+            xmpp: self.xmpp,
+            psql: self.psql,
+            mysql: self.mysql,
+            irc: self.irc,
+            xmpp_server: self.xmpp_server,
+            rdp: self.rdp,
+            nntp: self.nntp,
+            sieve: self.sieve,
+            lmtp: self.lmtp,
+        }
+    }
+
+    /// A request carrying only these options, so the flag-to-protocol and
+    /// protocol-to-port mappings have one definition (`ScanRequest`) instead
+    /// of a CLI copy that drifts (it once missed `-t telnet` and `--rdp`).
+    fn as_scan_request(&self) -> crate::application::scan_request::ScanRequest {
+        crate::application::scan_request::ScanRequest {
+            starttls: self.to_scan_request_starttls(),
+            ..Default::default()
+        }
+    }
+
     /// Detect which STARTTLS protocol is requested
     pub fn starttls_protocol(&self) -> Option<crate::starttls::StarttlsProtocol> {
-        use crate::starttls::StarttlsProtocol;
-
-        if self.smtp {
-            Some(StarttlsProtocol::SMTP)
-        } else if self.imap {
-            Some(StarttlsProtocol::IMAP)
-        } else if self.pop3 {
-            Some(StarttlsProtocol::POP3)
-        } else if self.ftp {
-            Some(StarttlsProtocol::FTP)
-        } else if self.ldap {
-            Some(StarttlsProtocol::LDAP)
-        } else if self.xmpp || self.xmpp_server {
-            Some(StarttlsProtocol::XMPP)
-        } else if self.psql {
-            Some(StarttlsProtocol::POSTGRES)
-        } else if self.mysql {
-            Some(StarttlsProtocol::MYSQL)
-        } else if self.irc {
-            Some(StarttlsProtocol::IRC)
-        } else if self.nntp {
-            Some(StarttlsProtocol::NNTP)
-        } else if self.sieve {
-            Some(StarttlsProtocol::SIEVE)
-        } else if self.lmtp {
-            Some(StarttlsProtocol::LMTP)
-        } else {
-            let protocol = self.protocol.as_deref()?.trim().to_ascii_lowercase();
-            match protocol.as_str() {
-                "smtp" => Some(StarttlsProtocol::SMTP),
-                "imap" => Some(StarttlsProtocol::IMAP),
-                "pop3" => Some(StarttlsProtocol::POP3),
-                "ftp" => Some(StarttlsProtocol::FTP),
-                "ldap" => Some(StarttlsProtocol::LDAP),
-                "xmpp" | "xmpp-server" => Some(StarttlsProtocol::XMPP),
-                "postgres" | "postgresql" | "psql" => Some(StarttlsProtocol::POSTGRES),
-                "mysql" => Some(StarttlsProtocol::MYSQL),
-                "irc" => Some(StarttlsProtocol::IRC),
-                "nntp" => Some(StarttlsProtocol::NNTP),
-                "sieve" => Some(StarttlsProtocol::SIEVE),
-                "lmtp" => Some(StarttlsProtocol::LMTP),
-                "telnet" => Some(StarttlsProtocol::Telnet),
-                _ => None,
-            }
-        }
+        self.as_scan_request().starttls_protocol()
     }
 
     /// Detect which port should be used for the requested STARTTLS mode.
     pub fn starttls_port(&self) -> Option<u16> {
-        if self.smtp {
-            Some(25)
-        } else if self.imap {
-            Some(143)
-        } else if self.pop3 {
-            Some(110)
-        } else if self.ftp {
-            Some(21)
-        } else if self.ldap {
-            Some(389)
-        } else if self.xmpp {
-            Some(5222)
-        } else if self.xmpp_server {
-            Some(5269)
-        } else if self.psql {
-            Some(5432)
-        } else if self.mysql {
-            Some(3306)
-        } else if self.irc {
-            Some(6667)
-        } else if self.nntp {
-            Some(119)
-        } else if self.sieve {
-            Some(4190)
-        } else if self.lmtp {
-            Some(24)
-        } else {
-            let protocol = self.protocol.as_deref()?.trim().to_ascii_lowercase();
-            match protocol.as_str() {
-                "smtp" => Some(25),
-                "imap" => Some(143),
-                "pop3" => Some(110),
-                "ftp" => Some(21),
-                "ldap" => Some(389),
-                "xmpp" => Some(5222),
-                "xmpp-server" => Some(5269),
-                "postgres" | "postgresql" | "psql" => Some(5432),
-                "mysql" => Some(3306),
-                "irc" => Some(6667),
-                "nntp" => Some(119),
-                "sieve" => Some(4190),
-                "lmtp" => Some(24),
-                _ => None,
-            }
-        }
+        self.as_scan_request().starttls_port()
     }
 
     /// Whether the requested XMPP STARTTLS mode is the server-to-server variant.
     pub fn xmpp_server_mode(&self) -> bool {
-        self.xmpp_server
-            || self
-                .protocol
-                .as_deref()
-                .map(str::trim)
-                .is_some_and(|protocol| protocol.eq_ignore_ascii_case("xmpp-server"))
+        self.as_scan_request().starttls_server_mode()
     }
 }
 
@@ -466,6 +407,22 @@ mod tests {
             }
             .xmpp_server_mode()
         );
+    }
+
+    #[test]
+    fn test_starttls_port_covers_telnet_and_rdp() {
+        let telnet = StarttlsArgs {
+            protocol: Some("telnet".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(telnet.starttls_port(), Some(23));
+
+        let rdp = StarttlsArgs {
+            rdp: true,
+            ..Default::default()
+        };
+        assert_eq!(rdp.starttls_protocol(), Some(StarttlsProtocol::RDP));
+        assert_eq!(rdp.starttls_port(), Some(3389));
     }
 
     #[test]

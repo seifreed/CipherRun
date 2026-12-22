@@ -1328,6 +1328,8 @@ SMTP and LMTP identify themselves with `EHLO`/`LHLO` and the target name (or
 `--xmpphost`). For a target given as an IP address the argument is the RFC 5321
 address literal (`[192.0.2.1]`, `[IPv6:2001:db8::1]`): a bare IPv6 address is
 rejected by MTAs such as Exim ("501 Syntactically invalid EHLO argument(s)").
+With `--cidr`/`--asn` and no `--port`, every expanded address is scanned on the
+STARTTLS mode's default port (`-t telnet` 23, `--rdp` 3389, `-t smtp` 25, ...).
 
 With `--pq-readiness`, `--show-groups` or `--full`, `--mx` adds a "Mail
 Transport PQC" table: per MX host (in priority order) whether a hybrid

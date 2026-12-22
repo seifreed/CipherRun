@@ -150,6 +150,8 @@ port (25/587/143/110) and calls other ports not applicable.
 SMTP/LMTP say `EHLO`/`LHLO` with `--xmpphost` or the target name; an IP
 target is sent as an address literal (`[192.0.2.1]`, `[IPv6:2001:db8::1]`),
 since Exim rejects a bare IPv6 address with 501.
+`--cidr`/`--asn` without `--port` use the mode's default port (`-t telnet` 23,
+`--rdp` 3389, `-t smtp` 25, ...), else 443.
 
 `cipherrun --mx example.com --pq-readiness --show-groups` adds a "Mail
 Transport PQC" table (and `pqc_summary` in the `--json` MX report): per MX
