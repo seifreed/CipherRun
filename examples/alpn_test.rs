@@ -1,16 +1,15 @@
-// ALPN/NPN Protocol Negotiation Test
+// ALPN Protocol Negotiation Test
 //
 // This example demonstrates how to test for ALPN (Application-Layer Protocol
-// Negotiation) and NPN (Next Protocol Negotiation) support on a target server.
+// Negotiation) support on a target server.
 //
 // Usage:
-//   cargo run --example alpn_npn_test -- <hostname>
+//   cargo run --example alpn_test -- <hostname>
 //
 // Example:
-//   cargo run --example alpn_npn_test -- www.google.com
+//   cargo run --example alpn_test -- www.google.com
 
 use cipherrun::protocols::alpn::AlpnTester;
-use cipherrun::protocols::npn::NpnTester;
 use cipherrun::utils::network::Target;
 use std::env;
 
@@ -27,7 +26,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     let port = 443;
-    println!("Testing ALPN/NPN on {}:{}", hostname, port);
+    println!("Testing ALPN on {}:{}", hostname, port);
     println!("{}", "=".repeat(60));
 
     // Parse target
@@ -70,33 +69,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    // Test NPN
-    println!("\n{}", "=".repeat(60));
-    println!("\nTesting NPN (Next Protocol Negotiation - Deprecated)...");
-    let npn_tester = NpnTester::new(target);
-
-    match npn_tester.test().await {
-        Ok(result) => {
-            println!("NPN Supported: {}", result.supported);
-
-            if result.supported {
-                println!("Protocols: {:?}", result.protocols);
-                println!("\n⚠ WARNING: NPN is deprecated. Server should use ALPN instead.");
-            } else {
-                println!("✓ Good: NPN is not supported (ALPN should be used instead)");
-            }
-
-            println!("\nDetails: {}", result.details);
-        }
-        Err(e) => {
-            println!("Failed to test NPN: {}", e);
-        }
-    }
-
     println!("\n{}", "=".repeat(60));
     println!("\nSSL Labs comparison:");
     println!("  ALPN: Check if output matches SSL Labs 'ALPN' field");
-    println!("  NPN:  Check if output matches SSL Labs 'NPN' field");
 
     Ok(())
 }

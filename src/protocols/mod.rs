@@ -63,7 +63,6 @@ pub mod fallback_scsv;
 pub mod groups;
 pub mod handshake;
 pub mod intolerance;
-pub mod npn;
 pub mod pq_client_hello;
 pub mod pre_handshake;
 pub mod rdp;
