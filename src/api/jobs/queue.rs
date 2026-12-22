@@ -31,7 +31,7 @@ pub struct ScanJob {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tenant_id: Option<String>,
 
-    /// Client-supplied idempotency key, scoped to `principal_id`.
+    /// Client-supplied idempotency key, scoped to `tenant_id` and `principal_id`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idempotency_key: Option<String>,
 
@@ -509,6 +509,7 @@ impl JobQueue for InMemoryJobQueue {
         if let Some(idempotency_key) = job.idempotency_key.as_deref()
             && let Some(existing) = jobs.values().find(|existing| {
                 existing.principal_id == job.principal_id
+                    && existing.tenant_id == job.tenant_id
                     && existing.idempotency_key.as_deref() == Some(idempotency_key)
             })
         {
@@ -1660,6 +1661,32 @@ mod tests {
         other_principal.idempotency_key = Some("request-1".to_string());
         other_principal.request_fingerprint = Some("fingerprint-2".to_string());
         assert_ne!(queue.enqueue(other_principal).await.unwrap(), first_id);
+
+        // The same principal name in another tenant is a different owner: an
+        // identical replay must create its own job, not return (and hide) the
+        // first tenant's scan.
+        let mut other_tenant = ScanJob::new_owned(
+            "example.com:443".to_string(),
+            ScanOptions::default(),
+            None,
+            "principal-1".to_string(),
+            "key-3".to_string(),
+            Some("tenant-b".to_string()),
+        );
+        other_tenant.idempotency_key = Some("request-1".to_string());
+        other_tenant.request_fingerprint = Some("fingerprint-1".to_string());
+        let other_tenant_id = queue.enqueue(other_tenant).await.unwrap();
+        assert_ne!(other_tenant_id, first_id);
+        assert_eq!(
+            queue
+                .get_job(&other_tenant_id)
+                .await
+                .unwrap()
+                .expect("tenant job should exist")
+                .tenant_id
+                .as_deref(),
+            Some("tenant-b")
+        );
     }
 
     #[tokio::test]
