@@ -65,8 +65,9 @@ pub struct AggregatedScanResult {
     #[serde(serialize_with = "serialize_sorted_map")]
     pub ciphers: HashMap<Protocol, ProtocolCipherSummary>,
 
-    /// Overall grade (WORST grade from all IPs)
-    pub grade: (String, u8),
+    /// Overall grade and score (WORST grade from all IPs); `None` when no
+    /// address was graded (rating not requested)
+    pub grade: Option<(String, u8)>,
 
     /// Most common certificate chain (leaf returned, or indication of differences)
     pub certificate_info: Option<CertificateInfo>,

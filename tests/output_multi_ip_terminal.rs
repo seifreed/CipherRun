@@ -34,7 +34,7 @@ fn aggregated_result(inconsistencies: &[Inconsistency]) -> AggregatedScanResult 
     AggregatedScanResult {
         protocols: vec![aggregated_protocol_result()],
         ciphers: HashMap::new(),
-        grade: ("B".to_string(), 85),
+        grade: Some(("B".to_string(), 85)),
         certificate_info: None,
         certificate_consistent: false,
         inconsistencies: inconsistencies.to_vec(),

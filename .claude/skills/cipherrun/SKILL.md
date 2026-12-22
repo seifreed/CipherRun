@@ -217,6 +217,8 @@ alone = `certificate_unavailable`). System resolver stripping DNSSEC =
   `--json-multi-ip` works without `--test-all-ips` (all addresses are scanned by
   default), is refused with `--first-ip-only`/`--ip`, and is only written when
   the host resolves to several addresses (otherwise a `scan.export.skipped` warning).
+  Its `aggregated.grade` is `[grade, score]` of the weakest address, `null`
+  when no rating was computed (`-p` alone, `--disable-rating`).
 - **Which address?** `--json` has `scanned_ip` (and findings' `affected_ip`)
   only for single-address scans (`--ip`, `--first-ip-only`, one A/AAAA); a
   multi-IP aggregate lists `scanned_ips` and leaves `affected_ip` null.

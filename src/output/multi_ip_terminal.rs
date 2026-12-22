@@ -349,13 +349,14 @@ impl MultiIpScanReport {
         f: &mut fmt::Formatter<'_>,
         aggregated: &AggregatedScanResult,
     ) -> fmt::Result {
-        let grade_colored = Self::color_grade(&aggregated.grade.0, aggregated.grade.1);
-        writeln!(
-            f,
-            "  Overall Grade: {} ({}/100)",
-            grade_colored, aggregated.grade.1
-        )?;
-        writeln!(f, "  {} Based on WORST backend performance\n", "ℹ".cyan())?;
+        match &aggregated.grade {
+            Some((grade, score)) => {
+                let grade_colored = Self::color_grade(grade, *score);
+                writeln!(f, "  Overall Grade: {} ({}/100)", grade_colored, score)?;
+                writeln!(f, "  {} Based on WORST backend performance\n", "ℹ".cyan())?;
+            }
+            None => writeln!(f, "  Overall Grade: not rated\n")?,
+        }
 
         writeln!(f, "  Protocols (supported by ALL backends):")?;
         for protocol_result in &aggregated.protocols {
@@ -523,7 +524,7 @@ mod tests {
         AggregatedScanResult {
             protocols: Vec::new(),
             ciphers: HashMap::new(),
-            grade: (grade.to_string(), score),
+            grade: Some((grade.to_string(), score)),
             certificate_info: None,
             certificate_consistent,
             inconsistencies: Vec::new(),
@@ -683,6 +684,23 @@ mod tests {
         assert!(!output.contains("INCONSISTENCIES DETECTED"));
         assert!(!output.contains("Recommendations:"));
         assert!(output.contains("Aggregated Results"));
+    }
+
+    #[test]
+    fn test_display_report_without_a_grade_says_not_rated() {
+        let mut aggregated = aggregated_result("A", 95, true);
+        aggregated.grade = None;
+        let report = report(
+            example_target("192.0.2.14"),
+            (1, 1, 0, 5),
+            aggregated,
+            Vec::new(),
+        );
+
+        let output = format!("{}", report);
+        assert!(output.contains("Overall Grade: not rated"));
+        assert!(!output.contains("Based on WORST backend performance"));
+        assert_write_failures_are_propagated(&report);
     }
 
     #[test]

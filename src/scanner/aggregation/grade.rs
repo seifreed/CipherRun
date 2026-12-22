@@ -27,52 +27,37 @@ impl ConservativeAggregator {
     ///
     /// The worst grade has the lowest rank number (see `grade_rank`), so
     /// we select the grade with the smallest rank. If two grades have the
-    /// same rank, the one with the lower score is worse.
-    pub(super) fn aggregate_grade_conservative(&self) -> (String, u8) {
-        let mut worst_grade: Option<(String, u8, usize)> = None;
-
-        for result in self.results.values() {
-            if result.error.is_some() {
-                continue;
-            }
-
-            if let Some(rating) = result.scan_result.ssl_rating() {
-                let current_grade = (
-                    format!("{}", rating.grade),
-                    rating.score,
-                    grade_rank(rating.grade),
-                );
-
-                match worst_grade {
-                    None => worst_grade = Some(current_grade),
-                    Some((ref _grade, score, rank)) => {
-                        // Select lower rank (= worse grade), or same rank with lower score
-                        if current_grade.2 < rank
-                            || (current_grade.2 == rank && current_grade.1 < score)
-                        {
-                            worst_grade = Some(current_grade);
-                        }
-                    }
-                }
-            } else {
-                // Backend completed successfully but has no rating — treat as worst case
-                let current_grade = ("T".to_string(), 0, grade_rank(crate::rating::Grade::T));
-                match worst_grade {
-                    None => worst_grade = Some(current_grade),
-                    Some((ref _grade, score, rank)) => {
-                        if current_grade.2 < rank
-                            || (current_grade.2 == rank && current_grade.1 < score)
-                        {
-                            worst_grade = Some(current_grade);
-                        }
-                    }
-                }
-            }
+    /// same rank, the one with the lower score is worse; a remaining tie
+    /// (T and Unverified share a rank) goes to the lowest address. A
+    /// successful backend without a rating counts as T when another backend
+    /// was graded. `None` when no backend was graded (rating not requested,
+    /// e.g. `-p` alone, or `--disable-rating`): there is no grade to report.
+    pub(super) fn aggregate_grade_conservative(&self) -> Option<(String, u8)> {
+        let mut successful: Vec<_> = self
+            .results
+            .iter()
+            .filter(|(_, result)| result.error.is_none())
+            .collect();
+        successful.sort_by_key(|(ip, _)| **ip);
+        if successful
+            .iter()
+            .all(|(_, result)| result.scan_result.ssl_rating().is_none())
+        {
+            return None;
         }
 
-        worst_grade
-            .map(|(grade, score, _)| (grade, score))
-            .unwrap_or_else(|| ("F".to_string(), 0))
+        successful
+            .into_iter()
+            .map(|(_, result)| {
+                result
+                    .scan_result
+                    .ssl_rating()
+                    .map_or((crate::rating::Grade::T, 0), |rating| {
+                        (rating.grade, rating.score)
+                    })
+            })
+            .min_by_key(|(grade, score)| (grade_rank(*grade), *score))
+            .map(|(grade, score)| (grade.to_string(), score))
     }
 }
 

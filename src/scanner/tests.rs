@@ -915,7 +915,7 @@ fn test_build_conservative_multi_ip_result() {
     let aggregated = crate::scanner::aggregation::AggregatedScanResult {
         protocols: Vec::new(),
         ciphers: HashMap::new(),
-        grade: ("F".to_string(), 0),
+        grade: None,
         certificate_info: Some(leaf),
         certificate_consistent: true,
         inconsistencies: Vec::new(),
@@ -1032,7 +1032,7 @@ fn multi_ip_result_keeps_advanced_http_and_fingerprints_from_the_weakest_pqc_bac
         aggregated: crate::scanner::aggregation::AggregatedScanResult {
             protocols: Vec::new(),
             ciphers: HashMap::new(),
-            grade: ("A".to_string(), 90),
+            grade: Some(("A".to_string(), 90)),
             certificate_info: None,
             certificate_consistent: true,
             inconsistencies: Vec::new(),
@@ -1363,7 +1363,7 @@ fn test_build_conservative_multi_ip_result_saturates_probe_attempts() {
         aggregated: crate::scanner::aggregation::AggregatedScanResult {
             protocols: Vec::new(),
             ciphers: HashMap::new(),
-            grade: ("F".to_string(), 0),
+            grade: None,
             certificate_info: None,
             certificate_consistent: true,
             inconsistencies: Vec::new(),

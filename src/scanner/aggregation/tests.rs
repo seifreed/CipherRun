@@ -49,7 +49,7 @@ fn test_empty_aggregation() {
     let aggregator = ConservativeAggregator::new(HashMap::new(), Vec::new());
     let result = aggregator.aggregate();
     assert!(result.protocols.is_empty());
-    assert_eq!(result.grade, ("F".to_string(), 0));
+    assert_eq!(result.grade, None);
 }
 
 #[test]
@@ -133,7 +133,7 @@ fn test_aggregate_grade_conservative_prefers_certificate_over_low_numeric_score(
     let aggregator = ConservativeAggregator::new(results, vec![]);
     assert_eq!(
         aggregator.aggregate_grade_conservative(),
-        ("T".to_string(), 95)
+        Some(("T".to_string(), 95))
     );
 }
 
@@ -166,7 +166,7 @@ fn test_aggregate_grade_replaces_current_worst_deterministically() {
 
     assert_eq!(
         ConservativeAggregator::new(rated, Vec::new()).aggregate_grade_conservative(),
-        ("T".to_string(), 1)
+        Some(("T".to_string(), 1))
     );
 
     let mut missing_rating = HashMap::from([
@@ -185,7 +185,7 @@ fn test_aggregate_grade_replaces_current_worst_deterministically() {
 
     assert_eq!(
         ConservativeAggregator::new(missing_rating, Vec::new()).aggregate_grade_conservative(),
-        ("T".to_string(), 0)
+        Some(("T".to_string(), 0))
     );
 }
 
@@ -210,7 +210,60 @@ fn test_aggregate_grade_without_a_rating_uses_worst_case() {
     let aggregator = ConservativeAggregator::new(results, Vec::new());
     assert_eq!(
         aggregator.aggregate_grade_conservative(),
-        ("T".to_string(), 0)
+        Some(("T".to_string(), 0))
+    );
+}
+
+#[test]
+fn test_aggregate_grade_is_absent_when_no_backend_was_graded() {
+    // `-p` alone or `--disable-rating`: no address computes a rating, and
+    // the multi-IP report must not invent a T grade for the fleet.
+    let ip1: IpAddr = Ipv4Addr::new(127, 0, 0, 1).into();
+    let ip2: IpAddr = Ipv4Addr::new(127, 0, 0, 2).into();
+    let results = HashMap::from([
+        (ip1, successful_scan(ip1, ScanResults::default(), 0)),
+        (ip2, successful_scan(ip2, ScanResults::default(), 0)),
+    ]);
+
+    assert_eq!(
+        ConservativeAggregator::new(results, Vec::new()).aggregate_grade_conservative(),
+        None
+    );
+}
+
+#[test]
+fn test_aggregate_grade_tie_between_t_and_unverified_goes_to_lowest_address() {
+    let ip1: IpAddr = Ipv4Addr::new(127, 0, 0, 1).into();
+    let ip2: IpAddr = Ipv4Addr::new(127, 0, 0, 2).into();
+    let results = HashMap::from([
+        (
+            ip2,
+            successful_scan(
+                ip2,
+                make_scan_result(Vec::new(), HashMap::new(), "b", Grade::T, 0, Vec::new()),
+                0,
+            ),
+        ),
+        (
+            ip1,
+            successful_scan(
+                ip1,
+                make_scan_result(
+                    Vec::new(),
+                    HashMap::new(),
+                    "a",
+                    Grade::Unverified,
+                    0,
+                    Vec::new(),
+                ),
+                0,
+            ),
+        ),
+    ]);
+
+    assert_eq!(
+        ConservativeAggregator::new(results, Vec::new()).aggregate_grade_conservative(),
+        Some(("Unverified".to_string(), 0))
     );
 }
 
@@ -502,7 +555,7 @@ fn test_conservative_aggregation_merges_results() {
     assert_eq!(summary.counts.high_strength, 1);
     assert_eq!(summary.counts.medium_strength, 1);
 
-    assert_eq!(aggregated.grade, ("B".to_string(), 80));
+    assert_eq!(aggregated.grade, Some(("B".to_string(), 80)));
     assert!(aggregated.certificate_info.is_some());
     assert!(!aggregated.certificate_consistent);
     assert_eq!(aggregated.alpn_protocols, vec!["http/1.1".to_string()]);

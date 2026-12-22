@@ -42,7 +42,7 @@ pub(crate) fn empty_aggregated_result() -> AggregatedScanResult {
     AggregatedScanResult {
         protocols: Vec::new(),
         ciphers: HashMap::new(),
-        grade: ("F".to_string(), 0),
+        grade: None,
         certificate_info: None,
         certificate_consistent: true,
         inconsistencies: Vec::new(),

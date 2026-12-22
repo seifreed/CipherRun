@@ -86,7 +86,9 @@ address was scanned with the same name.
 `--json-multi-ip FILE` writes that per-address report. Every resolved address
 is scanned by default, so it needs no `--test-all-ips`; it is refused with
 `--first-ip-only` or `--ip`, and on a host that resolves to one address it is
-skipped with a `scan.export.skipped` warning.
+skipped with a `scan.export.skipped` warning. Its `aggregated.grade` is the
+`[grade, score]` of the weakest address, or `null` when the scan computed no
+rating (for example `-p` alone or `--disable-rating`).
 
 The workspace also publishes `cipherrun-core`, a dependency-light crate with
 the stable finding status, detection method, vulnerability identifiers, and
