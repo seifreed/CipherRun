@@ -70,6 +70,19 @@ pub(super) fn analyze_response(data: &[u8]) -> Result<Sslv2Status> {
     }
 }
 
+/// Length of the cipher-specs list of an SSLv2 SERVER-HELLO (`None` for any
+/// other or a truncated message). The server lists the offered ciphers it
+/// enables, so an empty list means none of them is.
+pub(super) fn server_hello_cipher_specs_len(data: &[u8]) -> Option<usize> {
+    let (header_len, _, _) = record_shape(data)?;
+    let message = data.get(header_len..)?;
+    if message.first() != Some(&0x04) {
+        return None;
+    }
+    let length = message.get(7..9)?;
+    Some(usize::from(u16::from_be_bytes([length[0], length[1]])))
+}
+
 pub(super) fn client_hello() -> Vec<u8> {
     const CIPHERS: &[[u8; 3]] = &[
         [0x07, 0x00, 0xC0],
@@ -157,6 +170,20 @@ mod tests {
             .finish();
         let result = crate::test_tracing::with_subscriber(subscriber, || analyze_response(data));
         (result, output.0)
+    }
+
+    #[test]
+    fn reads_server_hello_cipher_specs_length() {
+        let mut hello = vec![0x80, 0x0b, 0x04, 0, 1, 0, 2, 0, 0, 0, 3, 0, 0];
+        assert_eq!(server_hello_cipher_specs_len(&hello), Some(3));
+        hello[2] = 0x05;
+        assert_eq!(server_hello_cipher_specs_len(&hello), None);
+        assert_eq!(
+            server_hello_cipher_specs_len(&[0x80, 0x03, 0x04, 0, 1]),
+            None
+        );
+        assert_eq!(server_hello_cipher_specs_len(&[0x16, 0x03, 0x01]), None);
+        assert_eq!(server_hello_cipher_specs_len(&[0x80, 0x03]), None);
     }
 
     #[test]

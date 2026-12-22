@@ -761,6 +761,10 @@ and recognises sub-512-bit groups ("modulus too small") as weak DH.
 DROWN's SSLv2 probe reports a close or reset after the SSLv2 CLIENT-HELLO as
 "SSLv2 not supported" (matching the protocol phase); only an idle peer is
 inconclusive.
+"Export ciphers enabled" requires the SSLv2 SERVER-HELLO answering the
+export-only CLIENT-HELLO to list a cipher: OpenSSL before 1.0.2f with SSLv2
+ciphers disabled answers with an empty list (still DROWN-exploitable through
+CVE-2015-3197, so still vulnerable) and no longer gets the export claim.
 Heartbleed reports a server that negotiates the heartbeat extension and then
 silently discards the oversized request (RFC 6520 behaviour of patched
 implementations) as not vulnerable instead of inconclusive.

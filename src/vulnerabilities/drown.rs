@@ -258,7 +258,16 @@ impl DrownTester {
         {
             Ok(Ok(n)) if n >= 2 => {
                 let response = &buffer[..n];
-                sslv2::analyze_response(response)
+                match sslv2::analyze_response(response)? {
+                    // A SERVER-HELLO listing no cipher (OpenSSL with SSLv2
+                    // ciphers disabled) enables none of the export suites.
+                    Sslv2Status::Confirmed
+                        if sslv2::server_hello_cipher_specs_len(response) == Some(0) =>
+                    {
+                        Ok(Sslv2Status::NotSupported)
+                    }
+                    status => Ok(status),
+                }
             }
             _ => Ok(Sslv2Status::Inconclusive),
         }
@@ -377,6 +386,71 @@ mod tests {
         sslv2_response(0x04)
     }
 
+    /// SSLv2 SERVER-HELLO listing `cipher_specs` (no certificate).
+    fn sslv2_server_hello_with_ciphers(cipher_specs: &[u8]) -> Vec<u8> {
+        let mut message = vec![0x04, 0x00, 0x01, 0x00, 0x02, 0x00, 0x00];
+        message.extend((cipher_specs.len() as u16).to_be_bytes());
+        message.extend([0x00, 0x10]);
+        message.extend_from_slice(cipher_specs);
+        message.extend([0xab; 16]);
+        let mut record = vec![0x80 | (message.len() >> 8) as u8, message.len() as u8];
+        record.extend(message);
+        record
+    }
+
+    async fn spawn_two_phase_server(responses: [Vec<u8>; 2]) -> (u16, tokio::task::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+        let port = listener.local_addr().expect("local addr").port();
+        let server = tokio::spawn(async move {
+            for response in responses {
+                let (mut socket, _) = listener.accept().await.expect("accept");
+                let mut buf = [0u8; 128];
+                let n = socket.read(&mut buf).await.expect("read client hello");
+                assert!(n > 0, "client hello should be sent");
+                socket.write_all(&response).await.expect("write response");
+            }
+        });
+        (port, server)
+    }
+
+    /// OpenSSL < 1.0.2f with SSLv2 ciphers disabled answers SSLv2 with a
+    /// SERVER-HELLO listing no cipher (still DROWN-exploitable through
+    /// CVE-2015-3197), which used to be reported as "export ciphers enabled".
+    #[tokio::test]
+    async fn test_server_hello_without_ciphers_does_not_claim_export_ciphers() {
+        let hello = sslv2_server_hello_with_ciphers(&[]);
+        let (port, server) = spawn_two_phase_server([hello.clone(), hello]).await;
+
+        let result = DrownTester::new(localhost_target(port))
+            .test()
+            .await
+            .expect("SSLv2 probes should complete");
+        server.await.expect("two-phase server");
+
+        assert!(result.vulnerable);
+        assert!(!result.sslv2_export_ciphers);
+        assert_eq!(result.sslv2_export_status, Some(Sslv2Status::NotSupported));
+        assert!(!result.details.contains("export"), "{}", result.details);
+    }
+
+    #[tokio::test]
+    async fn test_server_hello_listing_an_export_cipher_confirms_export_ciphers() {
+        let (port, server) = spawn_two_phase_server([
+            sslv2_server_hello_with_ciphers(&[0x07, 0x00, 0xc0]),
+            sslv2_server_hello_with_ciphers(&[0x02, 0x00, 0x80]),
+        ])
+        .await;
+
+        let result = DrownTester::new(localhost_target(port))
+            .test()
+            .await
+            .expect("SSLv2 probes should complete");
+        server.await.expect("two-phase server");
+
+        assert!(result.sslv2_export_ciphers);
+        assert!(result.details.contains("export ciphers enabled"));
+    }
+
     async fn spawn_sslv2_response_server(response: Vec<u8>) -> (u16, tokio::task::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
         let port = listener.local_addr().expect("local addr").port();
@@ -386,24 +460,6 @@ mod tests {
             let mut buf = [0u8; 128];
             let _ = socket.read(&mut buf).await.expect("read client hello");
             socket.write_all(&response).await.expect("write response");
-        });
-
-        (port, server)
-    }
-
-    async fn spawn_confirmed_two_phase_server() -> (u16, tokio::task::JoinHandle<()>) {
-        let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
-        let port = listener.local_addr().expect("local addr").port();
-        let response = sslv2_server_hello_response();
-
-        let server = tokio::spawn(async move {
-            for _ in 0..2 {
-                let (mut socket, _) = listener.accept().await.expect("accept");
-                let mut buf = [0u8; 128];
-                let n = socket.read(&mut buf).await.expect("read client hello");
-                assert!(n > 0, "client hello should be sent");
-                socket.write_all(&response).await.expect("write response");
-            }
         });
 
         (port, server)
@@ -512,24 +568,6 @@ mod tests {
         server.await.expect("server task");
 
         assert_eq!(result, Sslv2Status::Confirmed);
-    }
-
-    #[tokio::test]
-    async fn test_confirmed_sslv2_runs_export_cipher_probe() {
-        let (port, server) = spawn_confirmed_two_phase_server().await;
-
-        let result = DrownTester::new(localhost_target(port))
-            .test()
-            .await
-            .expect("confirmed SSLv2 probes should complete");
-        server.await.expect("two-phase server");
-
-        assert!(result.vulnerable);
-        assert!(result.sslv2_supported);
-        assert!(result.sslv2_export_ciphers);
-        assert_eq!(result.sslv2_status, Some(Sslv2Status::Confirmed));
-        assert_eq!(result.sslv2_export_status, Some(Sslv2Status::Confirmed));
-        assert!(result.details.contains("export ciphers enabled"));
     }
 
     #[tokio::test]
@@ -649,7 +687,9 @@ mod production_coverage_tests {
             .expect("test listener should bind");
         let port = listener.local_addr().expect("listener address").port();
         let server = tokio::spawn(async move {
-            let mut response = vec![0x80, 0x40, 0x04];
+            // SERVER-HELLO listing one cipher spec (RC4_128_EXPORT40).
+            let mut response = vec![0x80, 0x40, 0x04, 0, 1, 0, 2, 0, 0, 0, 3, 0, 0];
+            response.extend([0x02, 0x00, 0x80]);
             response.resize(66, 0);
             for _ in 0..2 {
                 let (mut socket, _) = listener.accept().await.expect("probe should connect");
