@@ -684,7 +684,8 @@ mod tests {
                     && detection.cdn_provider.as_deref() == Some("Cloudflare")
                     && detection
                         .indicators
-                        .contains(&"Server header contains 'cloudflare'".to_string())
+                        .iter()
+                        .any(|indicator| indicator == "Server header contains 'cloudflare'")
             })
         }));
         assert!(
