@@ -263,6 +263,9 @@ true` in the API config admits loopback IP literals for local testing only.
   DHE) and flags only known primes <= 1024 bits; ffdhe2048/RFC 3526 = clean.
 - **`--no-check-certificate`** ignores trust only in the grade; the certificate
   facts are still reported.
+- **Compliance** fails closed: a missing certificate fails key-size and
+  signature rules, a protocol denied on any backend of a multi-IP host fails,
+  and NIST SP 800-52r2 compliance (and FIPS PQC) fails a TLS 1.2-only server.
 - **Verify discrepancies with openssl before calling them bugs**, for example
   `openssl s_client -connect h:443 -servername h -tls1_2 -cipher 'NULL:@SECLEVEL=0'`.
   For 3DES, RC4 or export ciphers you need a legacy OpenSSL 1.0.2 build. sslscan and
