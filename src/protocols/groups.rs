@@ -68,10 +68,6 @@ fn raw_group_outcome(
 /// IANA code point of the X25519MLKEM768 hybrid group (draft-ietf-tls-ecdhe-mlkem).
 pub(crate) const X25519_MLKEM768: u16 = 0x11EC;
 
-/// ML-KEM-768 (FIPS 203) encapsulation key size: k=3 polynomials of 256
-/// 12-bit coefficients (1152 bytes) plus the 32-byte matrix seed rho.
-pub(crate) const MLKEM768_ENCAPSULATION_KEY_LEN: usize = 1184;
-
 const MLKEM_Q: u16 = 3329;
 
 /// Display name of a probed group's IANA code point, if CipherRun knows it.
@@ -87,11 +83,17 @@ pub(crate) fn group_name(iana_value: u16) -> Option<&'static str> {
 /// encapsulating. The matching decapsulation key is never needed because the
 /// probes stop at the ServerHello.
 pub(crate) fn mlkem768_encapsulation_key() -> Vec<u8> {
+    mlkem_encapsulation_key(3)
+}
+
+/// A well-formed ML-KEM encapsulation key of rank `k` (FIPS 203 Table 2:
+/// 2 for ML-KEM-512, 3 for ML-KEM-768, 4 for ML-KEM-1024), 384*k+32 bytes.
+pub(crate) fn mlkem_encapsulation_key(k: usize) -> Vec<u8> {
     use rand::{Rng, RngExt};
     let mut rng = rand::rng();
-    let mut key = Vec::with_capacity(MLKEM768_ENCAPSULATION_KEY_LEN);
+    let mut key = Vec::with_capacity(384 * k + 32);
     // ByteEncode12 packs two coefficients into three bytes.
-    for _ in 0..(3 * 256 / 2) {
+    for _ in 0..(k * 256 / 2) {
         let a = rng.random_range(0..MLKEM_Q);
         let b = rng.random_range(0..MLKEM_Q);
         key.push(a as u8);

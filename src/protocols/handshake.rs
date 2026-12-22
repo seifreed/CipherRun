@@ -5,9 +5,8 @@ mod client_hello;
 #[path = "handshake/server_hello.rs"]
 mod server_hello;
 
-pub use client_hello::ClientHelloBuilder;
 pub(crate) use client_hello::{
     BROAD_PROBE_CIPHERS, RAW_PROBE_COMPATIBILITY_EXTENSIONS, TLS13_SIGNATURE_ALGORITHMS,
-    x25519_public_key,
 };
+pub use client_hello::{ClientHelloBuilder, key_share_public_key};
 pub use server_hello::{ServerHello, ServerHelloParser};

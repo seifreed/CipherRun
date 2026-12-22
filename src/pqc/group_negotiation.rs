@@ -15,7 +15,8 @@
 // X25519MLKEM768 and X25519. Only the groups and key shares follow OpenSSL;
 // cipher suites and other extensions are CipherRun's raw ClientHello.
 
-use crate::protocols::groups::{X25519_MLKEM768, group_name, mlkem768_encapsulation_key};
+use crate::protocols::groups::{X25519_MLKEM768, group_name};
+use crate::protocols::handshake::key_share_public_key;
 use crate::protocols::pq_client_hello::{
     GroupPreferenceProbe, HelloProbeOutcome, KeyExchangeFlight, PqClientHelloTester,
 };
@@ -227,52 +228,37 @@ async fn negotiate_with_shares(
     result
 }
 
+/// One valid share for each of `groups`.
+fn shares_for(groups: &[u16]) -> crate::Result<KeyShares> {
+    groups
+        .iter()
+        .map(|&group| Ok((group, key_share_public_key(group)?)))
+        .collect()
+}
+
 /// X25519MLKEM768 (ML-KEM-768 key then X25519 key) and X25519 shares.
 fn key_shares() -> crate::Result<KeyShares> {
-    let mut hybrid = mlkem768_encapsulation_key();
-    hybrid.extend_from_slice(&crate::protocols::handshake::x25519_public_key()?);
-    Ok(vec![
-        (X25519_MLKEM768, hybrid),
-        (X25519, crate::protocols::handshake::x25519_public_key()?),
-    ])
+    shares_for(&[X25519_MLKEM768, X25519])
 }
 
-/// A single X25519 share.
 fn x25519_share() -> crate::Result<KeyShares> {
-    Ok(vec![(
-        X25519,
-        crate::protocols::handshake::x25519_public_key()?,
-    )])
-}
-
-/// A single NIST curve share: the uncompressed point (RFC 8446 §4.2.8.2).
-fn ec_share(group: u16, curve: openssl::nid::Nid) -> crate::Result<KeyShares> {
-    use openssl::ec::{EcGroup, EcKey, PointConversionForm};
-    let curve = EcGroup::from_curve_name(curve)?;
-    let key = EcKey::generate(&curve)?;
-    let mut ctx = openssl::bn::BigNumContext::new()?;
-    let point = key
-        .public_key()
-        .to_bytes(&curve, PointConversionForm::UNCOMPRESSED, &mut ctx)?;
-    Ok(vec![(group, point)])
+    shares_for(&[X25519])
 }
 
 fn p256_share() -> crate::Result<KeyShares> {
-    ec_share(0x0017, openssl::nid::Nid::X9_62_PRIME256V1)
+    shares_for(&[0x0017])
 }
 
 fn p384_share() -> crate::Result<KeyShares> {
-    ec_share(0x0018, openssl::nid::Nid::SECP384R1)
+    shares_for(&[0x0018])
 }
 
 fn p521_share() -> crate::Result<KeyShares> {
-    ec_share(0x0019, openssl::nid::Nid::SECP521R1)
+    shares_for(&[0x0019])
 }
 
-/// A single x448 share (RFC 7748 public key).
 fn x448_share() -> crate::Result<KeyShares> {
-    let key = openssl::pkey::PKey::generate_x448()?;
-    Ok(vec![(0x001e, key.raw_public_key()?)])
+    shares_for(&[0x001e])
 }
 
 fn not_sent(profile: &ClientGroupProfile, detail: String) -> GroupNegotiationResult {

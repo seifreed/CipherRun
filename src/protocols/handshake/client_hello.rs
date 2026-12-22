@@ -2,10 +2,13 @@
 mod defaults;
 #[path = "client_hello/encoding.rs"]
 mod encoding;
+#[path = "client_hello/key_share.rs"]
+mod key_share;
 
 pub(crate) use defaults::{
     BROAD_PROBE_CIPHERS, RAW_PROBE_COMPATIBILITY_EXTENSIONS, TLS13_SIGNATURE_ALGORITHMS,
 };
+pub use key_share::key_share_public_key;
 
 use crate::constants::{
     COMPRESSION_DEFLATE, COMPRESSION_NULL, EXTENSION_ALPN, EXTENSION_EC_POINT_FORMATS,
@@ -23,32 +26,6 @@ fn checked_alpn_total_len(total: usize, protocol_len: usize) -> Result<usize> {
         .checked_add(1)
         .and_then(|total| total.checked_add(protocol_len))
         .ok_or_else(|| TlsError::Other("ALPN protocols exceed maximum length".to_string()))
-}
-
-fn map_x25519_failure<T>(
-    result: std::result::Result<T, ring::error::Unspecified>,
-    message: &'static str,
-) -> Result<T> {
-    result.map_err(|_| TlsError::Other(message.to_string()))
-}
-
-/// Generate an ephemeral X25519 public key. The private half is dropped:
-/// raw probes only classify the server's reply and never finish the handshake.
-pub(crate) fn x25519_public_key() -> Result<Vec<u8>> {
-    // Use ring for X25519 key generation to avoid rand_core version conflicts
-    use ring::agreement;
-    use ring::rand::SystemRandom;
-    let rng = SystemRandom::new();
-    let private_key = map_x25519_failure(
-        agreement::EphemeralPrivateKey::generate(&agreement::X25519, &rng),
-        "X25519 key generation failed",
-    )?;
-    Ok(map_x25519_failure(
-        private_key.compute_public_key(),
-        "X25519 public key derivation failed",
-    )?
-    .as_ref()
-    .to_vec())
 }
 
 /// ClientHello message builder
@@ -222,20 +199,10 @@ impl ClientHelloBuilder {
         Ok(self)
     }
 
+    /// Offer one key share for `group` with a freshly generated valid public
+    /// key; fails for groups [`key_share_public_key`] cannot generate.
     pub fn add_key_share(&mut self, group: u16) -> crate::Result<&mut Self> {
-        let public_key = if group == 0x001d {
-            x25519_public_key()?
-        } else if group == 0x0017 {
-            use rand::Rng;
-            let mut key = vec![0u8; 65];
-            rand::rng().fill_bytes(&mut key);
-            key
-        } else {
-            use rand::Rng;
-            let mut key = vec![0u8; 32];
-            rand::rng().fill_bytes(&mut key);
-            key
-        };
+        let public_key = key_share_public_key(group)?;
         self.add_key_shares(&[(group, public_key)])
     }
 
@@ -442,18 +409,6 @@ mod tests {
     }
 
     #[test]
-    fn x25519_crypto_failures_keep_actionable_error_context() {
-        for message in [
-            "X25519 key generation failed",
-            "X25519 public key derivation failed",
-        ] {
-            let error = map_x25519_failure::<()>(Err(ring::error::Unspecified), message)
-                .expect_err("ring failures should map to the operation-specific error");
-            assert_eq!(error.to_string(), message);
-        }
-    }
-
-    #[test]
     fn test_client_hello_rejects_oversized_extension_data() {
         let mut builder = ClientHelloBuilder::new(Protocol::TLS12);
         builder.add_cipher(0xc02f);
@@ -464,8 +419,8 @@ mod tests {
     }
 
     #[test]
-    fn test_key_share_encoding_supports_x25519_p256_and_unknown_groups() {
-        for group in [0x001d, 0x0017, 0x1234] {
+    fn test_key_share_encoding_supports_x25519_and_p256() {
+        for group in [0x001d, 0x0017] {
             let mut builder = ClientHelloBuilder::new(Protocol::TLS13);
             builder.add_cipher(0x1301);
             builder
@@ -480,6 +435,14 @@ mod tests {
                 "key share extension should exist for group {group:#06x}"
             );
         }
+    }
+
+    #[test]
+    fn test_key_share_for_an_unknown_group_is_refused() {
+        let mut builder = ClientHelloBuilder::new(Protocol::TLS13);
+        let error = builder.add_key_share(0x1234).err().expect("no generator");
+        assert!(error.to_string().contains("0x1234"), "{error}");
+        assert!(builder.extensions.is_empty());
     }
 
     #[test]

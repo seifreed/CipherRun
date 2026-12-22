@@ -569,9 +569,10 @@ fn completion_event_is_logged_with_the_verdict() {
 
 #[test]
 fn mlkem768_share_is_a_well_formed_encapsulation_key() {
-    use crate::protocols::groups::MLKEM768_ENCAPSULATION_KEY_LEN;
+    use crate::protocols::groups::mlkem768_encapsulation_key;
     let key = mlkem768_encapsulation_key();
-    assert_eq!(key.len(), MLKEM768_ENCAPSULATION_KEY_LEN);
+    // k=3 polynomials of 256 12-bit coefficients plus the 32-byte seed rho.
+    assert_eq!(key.len(), 1184);
     for chunk in key[..1152].chunks(3) {
         let a = u16::from(chunk[0]) | (u16::from(chunk[1] & 0x0f) << 8);
         let b = u16::from(chunk[1] >> 4) | (u16::from(chunk[2]) << 4);

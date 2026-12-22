@@ -28,7 +28,8 @@ use crate::constants::{
     TLS_RECORD_HEADER_SIZE, VERSION_TLS_1_2, VERSION_TLS_1_3,
 };
 use crate::protocols::Protocol;
-use crate::protocols::groups::{X25519_MLKEM768, group_name, mlkem768_encapsulation_key};
+use crate::protocols::groups::{X25519_MLKEM768, group_name};
+use crate::protocols::handshake::key_share_public_key;
 use crate::protocols::handshake::{ClientHelloBuilder, TLS13_SIGNATURE_ALGORITHMS};
 pub use crate::protocols::signatures::server_flight::KeyExchangeFlight;
 use crate::protocols::signatures::server_flight::read_key_exchange;
@@ -375,14 +376,12 @@ impl PqClientHelloTester {
     fn records(&self, kind: HelloProbeKind) -> crate::Result<Vec<u8>> {
         if kind == HelloProbeKind::Baseline {
             return self
-                .builder(&[(X25519, crate::protocols::handshake::x25519_public_key()?)])?
+                .builder(&[(X25519, key_share_public_key(X25519)?)])?
                 .build();
         }
-        let mut hybrid = mlkem768_encapsulation_key();
-        hybrid.extend_from_slice(&crate::protocols::handshake::x25519_public_key()?);
         let shares = [
-            (X25519_MLKEM768, hybrid),
-            (X25519, crate::protocols::handshake::x25519_public_key()?),
+            (X25519_MLKEM768, key_share_public_key(X25519_MLKEM768)?),
+            (X25519, key_share_public_key(X25519)?),
         ];
         let unpadded = self.builder(&shares)?.build()?.len();
         let mut builder = self.builder(&shares)?;
