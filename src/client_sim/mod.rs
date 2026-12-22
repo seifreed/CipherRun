@@ -2,6 +2,7 @@
 
 mod profile_alpn;
 mod profile_crypto;
+mod profile_limits;
 pub mod simulator;
 
 #[cfg_attr(coverage_nightly, coverage(off))]

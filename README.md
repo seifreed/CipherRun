@@ -1628,7 +1628,13 @@ rustls and metadata-only limitations; see
 [client compatibility profiles](docs/client-compatibility-profiles.md). A simulated
 client whose rustls handshake the server refuses, while the real client also
 offers suites or groups rustls cannot send (CBC, static RSA, DHE, FFDHE), is
-reported as inconclusive rather than failed.
+reported as inconclusive rather than failed. Each profile's server-key and
+signature limits from the client data are enforced as SSL Labs' handshake
+simulation does: an RSA leaf key outside the client's size range (OpenSSL 3.5
+needs 2048 bits), an ECDSA key below its minimum, or a SHA-1/MD5 signature on
+the verified chain for a client that requires SHA-2 (Chrome 101+, Edge 101+,
+Android 15, Java 8u442/17/21, OpenSSL 1.1.1+) fails that client with the reason, even though the
+rustls handshake completed.
 `-c` simulates the newest current profile of Chrome, Firefox, Safari, Edge and
 Android, ranked by the version in the profile name: Chromium 137 (Win 11) for
 Chrome and Android 15, not Chrome 101 and Android 9.0, which the digits of

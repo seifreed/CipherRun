@@ -226,3 +226,161 @@ async fn profile_without_alpn_reports_none() {
     assert!(result.success, "simulation failed: {:?}", result.error);
     assert_eq!(result.alpn, None);
 }
+
+/// `subject`'s certificate for `key`, issued by `issuer` with `digest`.
+fn issued_certificate(
+    subject: &str,
+    key: &PKey<Private>,
+    issuer: (&str, &PKey<Private>),
+    digest: MessageDigest,
+) -> Vec<u8> {
+    let name = |cn: &str| {
+        let mut builder = X509NameBuilder::new().expect("name builder");
+        builder.append_entry_by_text("CN", cn).expect("CN");
+        builder.build()
+    };
+    let mut cert = X509::builder().expect("certificate builder");
+    cert.set_version(2).expect("version");
+    cert.set_subject_name(&name(subject)).expect("subject");
+    cert.set_issuer_name(&name(issuer.0)).expect("issuer");
+    cert.set_pubkey(key).expect("public key");
+    cert.set_not_before(&openssl::asn1::Asn1Time::days_from_now(0).expect("start"))
+        .expect("not before");
+    cert.set_not_after(&openssl::asn1::Asn1Time::days_from_now(30).expect("end"))
+        .expect("not after");
+    cert.sign(issuer.1, digest).expect("sign");
+    cert.build().to_der().expect("DER")
+}
+
+/// Loopback rustls server presenting an ECDSA P-256 leaf whose issuing CA
+/// signed it with SHA-1; it answers `connections` handshakes.
+async fn sha1_signed_leaf_server(connections: usize) -> (Target, tokio::task::JoinHandle<()>) {
+    let _ = crate::utils::rustls_provider::install_default();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("test listener should bind");
+    let port = listener.local_addr().expect("listener address").port();
+    let ca_key = PKey::from_rsa(openssl::rsa::Rsa::generate(2048).unwrap()).unwrap();
+    let group = openssl::ec::EcGroup::from_curve_name(openssl::nid::Nid::X9_62_PRIME256V1).unwrap();
+    let leaf_key = PKey::from_ec_key(openssl::ec::EcKey::generate(&group).unwrap()).unwrap();
+    let ca = issued_certificate(
+        "SHA1 CA",
+        &ca_key,
+        ("SHA1 CA", &ca_key),
+        MessageDigest::sha1(),
+    );
+    let leaf = issued_certificate(
+        "localhost",
+        &leaf_key,
+        ("SHA1 CA", &ca_key),
+        MessageDigest::sha1(),
+    );
+    let server_config = rustls::ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![leaf.into(), ca.into()],
+            rustls::pki_types::PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(
+                leaf_key.private_key_to_pkcs8().unwrap(),
+            )),
+        )
+        .expect("test server config should build");
+    let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(server_config));
+    let server = tokio::spawn(async move {
+        for _ in 0..connections {
+            let (stream, _) = listener.accept().await.expect("client connects");
+            assert!(acceptor.accept(stream).await.is_ok(), "handshake completes");
+        }
+    });
+    let target = Target::with_ips(
+        "localhost".to_string(),
+        port,
+        vec![std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)],
+    )
+    .expect("loopback target");
+    (target, server)
+}
+
+#[tokio::test]
+async fn sha2_only_client_fails_on_a_sha1_signed_certificate() {
+    // OpenSSL 3.5 requires SHA-2 signatures; Firefox 137 does not. The
+    // rustls handshake completes for both, so only the profile limit can
+    // tell them apart, as SSL Labs' handshake simulation does.
+    let (target, server) = sha1_signed_leaf_server(2).await;
+    let simulator = ClientSimulator::new(target);
+    let strict = simulator
+        .simulate_client(&bundled_profile("OpenSSL 3.5"))
+        .await;
+    let lenient = simulator
+        .simulate_client(&bundled_profile("Firefox 137"))
+        .await;
+    server.await.expect("server task");
+
+    assert!(!strict.success);
+    assert!(!strict.inconclusive);
+    assert_eq!(
+        strict.error.as_deref(),
+        Some(
+            "Client rejects the server certificate chain: CN=localhost is signed with sha1WithRSAEncryption, but this client requires SHA-2 signatures"
+        )
+    );
+    assert_eq!(strict.protocol, None);
+    assert_eq!(strict.cipher, None);
+    assert_eq!(
+        strict.certificate_type.as_deref(),
+        Some("ECDSA P-256 (SHA1)")
+    );
+    assert!(strict.key_exchange.is_some());
+    assert!(lenient.success, "simulation failed: {:?}", lenient.error);
+}
+
+#[tokio::test]
+async fn unparseable_server_certificate_fails_limited_clients() {
+    // rustls does not parse the certificate when verification is off, so a
+    // malformed one reaches the limit check, which must report it.
+    let _ = crate::utils::rustls_provider::install_default();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("test listener should bind");
+    let port = listener.local_addr().expect("listener address").port();
+    let generated = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
+        .expect("test certificate should generate");
+    let mut der = generated.cert.der().to_vec();
+    der.push(0);
+    // with_single_cert parses the certificate; CertifiedKey::new does not.
+    let signing_key = rustls::crypto::aws_lc_rs::sign::any_supported_type(
+        &rustls::pki_types::PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(
+            generated.signing_key.serialize_der(),
+        )),
+    )
+    .expect("signing key");
+    let certified = rustls::sign::CertifiedKey::new(vec![der.into()], signing_key);
+    let server_config = rustls::ServerConfig::builder()
+        .with_no_client_auth()
+        .with_cert_resolver(std::sync::Arc::new(rustls::sign::SingleCertAndKey::from(
+            certified,
+        )));
+    let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(server_config));
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.expect("client connects");
+        acceptor.accept(stream).await.is_ok()
+    });
+    let target = Target::with_ips(
+        "localhost".to_string(),
+        port,
+        vec![std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)],
+    )
+    .expect("loopback target");
+    let result = ClientSimulator::new(target)
+        .simulate_client(&bundled_profile("OpenSSL 3.5"))
+        .await;
+    assert!(server.await.expect("server task"));
+    assert!(!result.success);
+    assert!(
+        result
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("trailing bytes")),
+        "got: {:?}",
+        result.error
+    );
+}

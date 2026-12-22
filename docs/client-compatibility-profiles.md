@@ -34,3 +34,13 @@ current Chrome, Firefox, Edge and Safari, `http/1.1` only for Android 11-14,
 LibreSSL and mail clients. The negotiated protocol is reported in `alpn`; a
 server that enforces ALPN and shares no protocol with the profile refuses the
 handshake (`no_application_protocol`), which is reported as a failure.
+
+After the handshake completes, the profile's certificate limits are applied as
+SSL Labs' handshake simulation applies them: `minRsaBits`/`maxRsaBits` to an
+RSA leaf key, `minEcdsaBits` to an ECDSA leaf key, and `requiresSha2` to every
+certificate on the path the client verifies (the leaf and intermediates, not a
+self-signed root or a stored root's cross-signed copy). A violation reports the
+client as failed (`success: false`, `inconclusive: false`) with an `error`
+naming the key size or signature, and keeps `certificate_type` and
+`key_exchange`. `minDhBits`/`maxDhBits` are not applied: the simulator never
+negotiates finite-field DH.

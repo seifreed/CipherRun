@@ -18,6 +18,9 @@ struct HandshakeInfo {
     alpn: Option<String>,
     key_exchange: Option<String>,
     certificate_type: Option<String>,
+    /// Why the client aborts the completed handshake (server key size or
+    /// signature outside its limits), if it does.
+    client_rejection: Option<String>,
 }
 
 /// Client simulation result
@@ -132,6 +135,29 @@ impl ClientSimulator {
         let start = std::time::Instant::now();
 
         match self.try_connect_as_client(client).await {
+            Ok(HandshakeInfo {
+                client_rejection: Some(reason),
+                key_exchange,
+                certificate_type,
+                ..
+            }) => {
+                #[rustfmt::skip]
+                tracing::debug!(event_name = "client_sim.certificate_rejected", client = %client.short_id, reason = %reason, "Client profile rejects the server certificate");
+                ClientSimulationResult {
+                    client_name: client.name.clone(),
+                    client_id: client.short_id.clone(),
+                    success: false,
+                    protocol: None,
+                    cipher: None,
+                    error: Some(reason),
+                    handshake_time_ms: None,
+                    alpn: None,
+                    key_exchange,
+                    forward_secrecy: false,
+                    certificate_type,
+                    inconclusive: false,
+                }
+            }
             Ok(handshake_info) => {
                 let has_fs = Self::cipher_has_forward_secrecy(handshake_info.cipher.as_deref());
 
@@ -293,10 +319,12 @@ impl ClientSimulator {
         );
 
         // Extract certificate information
-        let certificate_type = connection
-            .peer_certificates()
-            .and_then(|certs| certs.first())
+        let peer_certificates = connection.peer_certificates().unwrap_or(&[]);
+        let certificate_type = peer_certificates
+            .first()
             .and_then(|cert| Self::extract_certificate_info(cert));
+        let client_rejection =
+            super::profile_limits::certificate_rejection(client, peer_certificates)?;
 
         Ok(HandshakeInfo {
             protocol,
@@ -304,6 +332,7 @@ impl ClientSimulator {
             alpn,
             key_exchange,
             certificate_type,
+            client_rejection,
         })
     }
 
