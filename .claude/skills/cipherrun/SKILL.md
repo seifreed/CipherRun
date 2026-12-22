@@ -243,7 +243,7 @@ true` in the API config admits loopback IP literals for local testing only.
   protocol/cipher rule. A certificate key below 2048 bits caps at B (below 1024: F), leaf or intermediate;
   a SHA-1/MD5-signed leaf or intermediate grades T. Chains are checked along the
   path clients build: out-of-order or extra certificates are only a Low `ChainOrder`
-  issue, and a final cross-signed copy of a stored root is not checked for expiry/SHA-1. Cipher strength is effective: 3DES/IDEA/RC2 (64-bit block) and
+  issue, and a final cross-signed copy of a stored root is not checked for expiry/SHA-1. A publicly trusted leaf valid > 398 days is a High `ValidityTooLong` issue (Chrome/Apple reject it; grade unchanged, `--add-ca` roots exempt). Cipher strength is effective: 3DES/IDEA/RC2 (64-bit block) and
   RC4 are `LOW`, not `MEDIUM`, despite 128/168-bit nominal keys. "Unverified" means the certificate or cipher suites could not be
   retrieved. A+ is an A with no warnings plus HSTS with `max-age` >= 180 days,
   as in SSL Labs; targets without an HTTP response (STARTTLS, RDP, `--mx`, or a

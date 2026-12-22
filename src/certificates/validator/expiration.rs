@@ -1,6 +1,49 @@
 use super::*;
 
+/// Longest validity, in days, that Chrome and Apple platforms accept for a
+/// publicly trusted TLS server certificate (CA/Browser Forum limit for
+/// certificates issued on or after 2020-09-01). Chrome rejects a longer one
+/// with ERR_CERT_VALIDITY_TOO_LONG.
+const MAX_PUBLIC_LEAF_VALIDITY_DAYS: i64 = 398;
+
 impl CertificateValidator {
+    /// Flag a publicly trusted leaf whose validity period (notAfter minus
+    /// notBefore) exceeds 398 days. Chrome applies the limit to every
+    /// certificate chaining to a known root (older, longer limits can no
+    /// longer matter: such certificates have all expired) and Apple to those
+    /// issued since 2020-09-01, so a current one is rejected either way.
+    /// Private roots (`--add-ca`) are exempt, as in both clients; an untrusted
+    /// path is already reported. Returns `false` when the limit is exceeded.
+    pub(crate) fn check_validity_period(
+        &self,
+        leaf: &CertificateInfo,
+        public_anchor: Option<&str>,
+        issues: &mut Vec<ValidationIssue>,
+    ) -> bool {
+        if public_anchor.is_none_or(|anchor| anchor.starts_with(ADDITIONAL_CA_ANCHOR_PREFIX)) {
+            return true;
+        }
+        // Unparseable dates are already reported by `check_expiration`.
+        let (Some(not_before), Some(not_after)) = (
+            parse_cert_date(&leaf.not_before),
+            parse_cert_date(&leaf.not_after),
+        ) else {
+            return true;
+        };
+        if not_after - not_before <= chrono::Duration::days(MAX_PUBLIC_LEAF_VALIDITY_DAYS) {
+            return true;
+        }
+        issues.push(ValidationIssue {
+            severity: IssueSeverity::High,
+            issue_type: IssueType::ValidityTooLong,
+            description: format!(
+                "Certificate validity period is {} days; Chrome and Apple platforms reject publicly trusted TLS certificates valid for more than {MAX_PUBLIC_LEAF_VALIDITY_DAYS} days",
+                (not_after - not_before).num_days()
+            ),
+        });
+        false
+    }
+
     /// Check the validity period of every intermediate certificate in the chain.
     ///
     /// The leaf is checked separately by [`Self::check_expiration`]. A self-signed
@@ -368,5 +411,41 @@ mod tests {
                 .iter()
                 .any(|issue| issue.issue_type == IssueType::NotYetValid)
         );
+    }
+
+    #[test]
+    fn publicly_trusted_leaf_valid_for_more_than_398_days_is_rejected() {
+        let validator = CertificateValidator::new("example.com".to_string());
+        let leaf = |days: i64| {
+            let start = Utc::now() - chrono::Duration::days(10);
+            base_cert(
+                start.format("%Y-%m-%d %H:%M:%S +0000").to_string(),
+                (start + chrono::Duration::days(days))
+                    .format("%Y-%m-%d %H:%M:%S +0000")
+                    .to_string(),
+            )
+        };
+        let public = Some("Mozilla");
+        let mut issues = Vec::new();
+
+        // Exactly 398 days is the limit (Chrome: `duration > 398 days`).
+        assert!(validator.check_validity_period(&leaf(398), public, &mut issues));
+        assert!(issues.is_empty());
+
+        assert!(!validator.check_validity_period(&leaf(399), public, &mut issues));
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].issue_type, IssueType::ValidityTooLong);
+        assert_eq!(issues[0].severity, IssueSeverity::High);
+        assert!(issues[0].description.contains("399 days"));
+
+        // Private anchors and untrusted paths are exempt; bad dates are
+        // reported by the expiration check instead.
+        issues.clear();
+        let private = Some("Additional CA (/etc/ca.pem)");
+        assert!(validator.check_validity_period(&leaf(825), private, &mut issues));
+        assert!(validator.check_validity_period(&leaf(825), None, &mut issues));
+        let unparseable = base_cert("garbage".to_string(), "garbage".to_string());
+        assert!(validator.check_validity_period(&unparseable, public, &mut issues));
+        assert!(issues.is_empty());
     }
 }

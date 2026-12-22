@@ -11,7 +11,7 @@ impl CertificateValidator {
             .filter(|custom_ca| custom_ca.subject == subject)
             .map(|custom_ca| {
                 (
-                    format!("Additional CA ({})", custom_ca.source),
+                    format!("{ADDITIONAL_CA_ANCHOR_PREFIX}{})", custom_ca.source),
                     custom_ca.der.clone(),
                 )
             });
@@ -75,7 +75,7 @@ impl CertificateValidator {
             for custom_ca in &self.additional_ca_entries {
                 if custom_ca.subject == subject {
                     return Some((
-                        format!("Additional CA ({})", custom_ca.source),
+                        format!("{ADDITIONAL_CA_ANCHOR_PREFIX}{})", custom_ca.source),
                         custom_ca.der.clone(),
                     ));
                 }

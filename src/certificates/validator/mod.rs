@@ -125,6 +125,9 @@ pub enum IssueType {
     /// that are not part of the path. Clients reorder it, so trust is
     /// unaffected (SSL Labs reports "Incorrect order" / "Contains extra certs").
     ChainOrder,
+    /// A publicly trusted leaf valid for more than 398 days, which Chrome and
+    /// Apple platforms reject.
+    ValidityTooLong,
 }
 
 /// Certificate validator
@@ -142,6 +145,9 @@ pub(crate) struct AdditionalCaEntry {
     pub subject: String,
     pub der: Vec<u8>,
 }
+
+/// Start of the `trusted_ca` label of a path anchored by an `--add-ca` root.
+pub(crate) const ADDITIONAL_CA_ANCHOR_PREFIX: &str = "Additional CA (";
 
 const MAX_ADDITIONAL_CA_FILE_BYTES: u64 = 1024 * 1024;
 const MAX_ADDITIONAL_CA_FILES: usize = 1024;
@@ -350,6 +356,10 @@ impl CertificateValidator {
         // 5. Validate trust chain
         let (trust_chain_valid, trusted_ca) = self.validate_trust_chain(chain, &mut issues);
         valid &= trust_chain_valid;
+
+        // 5b. Browser limit on the leaf's validity period (public roots only).
+        let public_anchor = trusted_ca.as_deref().filter(|_| trust_chain_valid);
+        valid &= self.check_validity_period(leaf, public_anchor, &mut issues);
 
         // 6. Check chain completeness. Omitting the self-signed root is correct
         //    server practice (RFC 8446 §4.4.2): a chain that already links to a

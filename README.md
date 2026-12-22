@@ -554,6 +554,11 @@ issue (SSL Labs "Incorrect order" / "Contains extra certs"). A last
 certificate that is a cross-signed copy of a stored root (for example ISRG
 Root X1 issued by the expired DST Root CA X3) is not checked for expiry or
 SHA-1, since clients anchor at the stored root instead.
+A publicly trusted leaf valid for more than 398 days (notAfter minus
+notBefore) is reported as a `High` `ValidityTooLong` issue and the certificate
+as not valid: Chrome and Apple platforms reject such certificates (CA/Browser
+Forum limit since 2020-09-01). The grade is unchanged, and roots added with
+`--add-ca` are exempt, as in those clients.
 Cipher strength uses effective security, not the nominal key size: 3DES
 (nominal 168-bit key, 112 bits effective) and the other 64-bit block ciphers
 (IDEA, RC2) are `LOW`, like RC4, never `MEDIUM`, as sslscan and testssl.sh
