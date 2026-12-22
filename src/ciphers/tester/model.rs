@@ -13,6 +13,7 @@ pub struct CipherTestResult {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(from = "ProtocolCipherSummaryWire")]
 pub struct ProtocolCipherSummary {
     pub protocol: Protocol,
     pub supported_ciphers: Vec<CipherSuite>,
@@ -20,7 +21,6 @@ pub struct ProtocolCipherSummary {
     /// Who picks the suite: `server` (own order), `client` (follows the
     /// ClientHello order) or `undetermined` (the probes disagreed or failed).
     /// `server_ordered` is false for both of the last two.
-    #[serde(default)]
     pub cipher_order: CipherOrder,
     pub server_preference: Vec<String>,
     pub preferred_cipher: Option<CipherSuite>,
@@ -31,6 +31,46 @@ pub struct ProtocolCipherSummary {
     /// Non-zero means `supported_ciphers` may be missing suites.
     #[serde(default)]
     pub failed_probes: usize,
+}
+
+/// Deserialization shape of [`ProtocolCipherSummary`]. Reports stored before
+/// `cipher_order` existed only carry `server_ordered`; for those the order is
+/// derived from it (true means `server`, false stays `undetermined` because
+/// old reports folded mixed probes into false).
+#[derive(Deserialize)]
+struct ProtocolCipherSummaryWire {
+    protocol: Protocol,
+    supported_ciphers: Vec<CipherSuite>,
+    server_ordered: bool,
+    #[serde(default)]
+    cipher_order: Option<CipherOrder>,
+    server_preference: Vec<String>,
+    preferred_cipher: Option<CipherSuite>,
+    counts: CipherCounts,
+    avg_handshake_time_ms: Option<u64>,
+    #[serde(default)]
+    failed_probes: usize,
+}
+
+impl From<ProtocolCipherSummaryWire> for ProtocolCipherSummary {
+    fn from(wire: ProtocolCipherSummaryWire) -> Self {
+        let legacy_order = if wire.server_ordered {
+            CipherOrder::Server
+        } else {
+            CipherOrder::Undetermined
+        };
+        Self {
+            protocol: wire.protocol,
+            supported_ciphers: wire.supported_ciphers,
+            server_ordered: wire.server_ordered,
+            cipher_order: wire.cipher_order.unwrap_or(legacy_order),
+            server_preference: wire.server_preference,
+            preferred_cipher: wire.preferred_cipher,
+            counts: wire.counts,
+            avg_handshake_time_ms: wire.avg_handshake_time_ms,
+            failed_probes: wire.failed_probes,
+        }
+    }
 }
 
 /// Cipher order measured by the preference probes. Like SSL Labs'
@@ -82,7 +122,35 @@ pub struct CipherCounts {
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
-    use super::CipherOrder;
+    use super::{CipherCounts, CipherOrder, ProtocolCipherSummary};
+    use crate::protocols::Protocol;
+
+    #[test]
+    fn legacy_summary_without_cipher_order_derives_it_from_server_ordered() {
+        let mut value = serde_json::to_value(ProtocolCipherSummary {
+            protocol: Protocol::TLS12,
+            supported_ciphers: Vec::new(),
+            server_ordered: true,
+            cipher_order: CipherOrder::Server,
+            server_preference: Vec::new(),
+            preferred_cipher: None,
+            counts: CipherCounts::default(),
+            avg_handshake_time_ms: None,
+            failed_probes: 0,
+        })
+        .unwrap();
+        value.as_object_mut().unwrap().remove("cipher_order");
+        let legacy: ProtocolCipherSummary = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(legacy.cipher_order, CipherOrder::Server);
+
+        value["server_ordered"] = serde_json::Value::Bool(false);
+        let legacy: ProtocolCipherSummary = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(legacy.cipher_order, CipherOrder::Undetermined);
+
+        value["cipher_order"] = serde_json::Value::from("client");
+        let current: ProtocolCipherSummary = serde_json::from_value(value).unwrap();
+        assert_eq!(current.cipher_order, CipherOrder::Client);
+    }
 
     #[test]
     fn cipher_order_names_match_their_serialized_form() {
