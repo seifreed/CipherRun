@@ -342,9 +342,10 @@ API policy IDs are per tenant (two tenants can both own `pci`); admins add
   and the server's answer is the result: an alert/close is a definitive failure
   (DHE-only servers fail every current browser, as in SSL Labs), a ServerHello
   gives protocol, cipher, `key_exchange` (`DH 1024`) and certificate, with the
-  profile's DH/RSA/ECDSA/SHA-2 limits applied. Only a replay transport error
-  (or no capture) leaves it `inconclusive` (`?`, "Inconclusive" in CSV/HTML,
-  `inconclusive: true` in JSON).
+  profile's DH/RSA/ECDSA/SHA-2 limits applied. TLS 1.0-only profiles (IE 8,
+  Java 7u25; only in the full client list) are always replayed. Only a replay
+  transport error (or no capture) leaves it `inconclusive` (`?`,
+  "Inconclusive" in CSV/HTML, `inconclusive: true` in JSON).
   Each client offers its captured ALPN list, so `alpn` (JSON), the CSV/HTML
   `ALPN` column and `/ ALPN h2` (terminal) show what the server picked; `null`
   means no ALPN agreed or the client offers none (Java, OpenSSL, mail clients).

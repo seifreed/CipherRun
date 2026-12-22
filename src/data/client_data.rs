@@ -83,8 +83,8 @@ pub struct ClientProfile {
 
 /// Stable metadata describing how a bundled client profile can be exercised.
 ///
-/// The source database contains historical ClientHello metadata, while the
-/// runtime simulator uses a rustls-generated ClientHello. Keeping this
+/// The source database contains historical ClientHello captures, while the
+/// runtime simulator mostly uses a rustls-generated ClientHello. Keeping this
 /// distinction explicit prevents a profile from being mistaken for a byte-
 /// exact browser emulation.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
@@ -115,17 +115,37 @@ impl ClientProfile {
             .protocol_flags
             .iter()
             .any(|flag| flag.eq_ignore_ascii_case("quic"));
-        let mut limitations = vec![
-            "Runtime simulation uses a rustls-generated ClientHello; the captured ClientHello is replayed only when the server refuses it"
-                .to_string(),
-        ];
+        // A TLS-record capture (not an SSLv2-format hello) can be replayed.
+        let replayable_capture = self
+            .handshake_bytes
+            .as_deref()
+            .is_some_and(|capture| capture.starts_with("16"));
+        let mut limitations = Vec::new();
         let simulation_support = if quic_profile {
             limitations
                 .push("QUIC transport is metadata-only in the TCP TLS simulator".to_string());
             "metadata_only"
+        } else if legacy_protocol && replayable_capture {
+            limitations.push(
+                "TLS 1.0/1.1 and SSLv3 profiles are simulated by replaying the captured ClientHello"
+                    .to_string(),
+            );
+            "captured_client_hello"
         } else if legacy_protocol {
-            limitations.push("TLS 1.0/1.1 and SSLv3 profiles are metadata-only".to_string());
+            limitations.push(
+                "TLS 1.0/1.1 and SSLv3 profiles without a TLS-record ClientHello capture are metadata-only"
+                    .to_string(),
+            );
             "metadata_only"
+        } else {
+            limitations.push(
+                "Runtime simulation uses a rustls-generated ClientHello; the captured ClientHello is replayed only when the server refuses it"
+                    .to_string(),
+            );
+            "rustls"
+        };
+        let simulation_backend = if simulation_support == "captured_client_hello" {
+            "captured_client_hello"
         } else {
             "rustls"
         };
@@ -137,7 +157,7 @@ impl ClientProfile {
             version,
             display_name: self.name.clone(),
             lifecycle: if self.current { "current" } else { "legacy" }.to_string(),
-            simulation_backend: "rustls".to_string(),
+            simulation_backend: simulation_backend.to_string(),
             simulation_support: simulation_support.to_string(),
             limitations,
         }
@@ -748,12 +768,27 @@ service+=(
             .iter()
             .find(|profile| profile.id == "android_237")
             .expect("legacy Android profile should be present");
-        assert_eq!(legacy.simulation_support, "metadata_only");
+        assert_eq!(legacy.simulation_support, "captured_client_hello");
+        assert_eq!(legacy.simulation_backend, "captured_client_hello");
         assert!(
             legacy
                 .limitations
                 .iter()
-                .any(|limitation| limitation.contains("TLS 1.0/1.1"))
+                .any(|limitation| limitation.contains("replaying the captured ClientHello"))
+        );
+
+        // An SSLv2-format hello (IE 6) cannot be replayed.
+        let sslv2 = profiles
+            .iter()
+            .find(|profile| profile.id == "ie_6_xp")
+            .expect("IE 6 profile should be present");
+        assert_eq!(sslv2.simulation_support, "metadata_only");
+        assert_eq!(sslv2.simulation_backend, "rustls");
+        assert!(
+            sslv2
+                .limitations
+                .iter()
+                .any(|limitation| limitation.contains("metadata-only"))
         );
     }
 

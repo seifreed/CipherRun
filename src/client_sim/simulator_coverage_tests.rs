@@ -389,7 +389,22 @@ async fn unparseable_server_certificate_fails_limited_clients() {
 /// DHE-RSA-AES128-GCM-SHA256 with `dh`, like dh1024.badssl.com, for
 /// `connections` connections.
 fn dhe_only_server(dh: openssl::dh::Dh<openssl::pkey::Params>, connections: usize) -> Target {
-    use openssl::ssl::{SslAcceptor, SslMethod, SslVersion};
+    openssl_server(
+        dh,
+        "DHE-RSA-AES128-GCM-SHA256",
+        openssl::ssl::SslVersion::TLS1_2,
+        connections,
+    )
+}
+
+/// Loopback OpenSSL server limited to `version` and `ciphers`.
+fn openssl_server(
+    dh: openssl::dh::Dh<openssl::pkey::Params>,
+    ciphers: &str,
+    version: openssl::ssl::SslVersion,
+    connections: usize,
+) -> Target {
+    use openssl::ssl::{SslAcceptor, SslMethod};
     let key = PKey::from_rsa(openssl::rsa::Rsa::generate(2048).unwrap()).unwrap();
     let certificate = issued_certificate(
         "localhost",
@@ -404,15 +419,9 @@ fn dhe_only_server(dh: openssl::dh::Dh<openssl::pkey::Params>, connections: usiz
         .unwrap();
     acceptor.set_security_level(0);
     acceptor.set_tmp_dh(&dh).unwrap();
-    acceptor
-        .set_cipher_list("DHE-RSA-AES128-GCM-SHA256")
-        .unwrap();
-    acceptor
-        .set_min_proto_version(Some(SslVersion::TLS1_2))
-        .unwrap();
-    acceptor
-        .set_max_proto_version(Some(SslVersion::TLS1_2))
-        .unwrap();
+    acceptor.set_cipher_list(ciphers).unwrap();
+    acceptor.set_min_proto_version(Some(version)).unwrap();
+    acceptor.set_max_proto_version(Some(version)).unwrap();
     let acceptor = acceptor.build();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -518,5 +527,61 @@ async fn failed_replay_keeps_the_result_inconclusive() {
         error.contains("replaying the client's captured ClientHello failed")
             && error.contains("TLS record type 23"),
         "{error}"
+    );
+}
+
+#[tokio::test]
+async fn tls10_profiles_are_simulated_from_their_captured_hello() {
+    // IE 8 and Java 7u25 top out at TLS 1.0, which rustls cannot offer;
+    // they were reported as failed with "not supported by rustls".
+    let target = openssl_server(
+        openssl::dh::Dh::get_2048_256().unwrap(),
+        "DHE-RSA-AES128-SHA:AES128-SHA:@SECLEVEL=0",
+        openssl::ssl::SslVersion::TLS1,
+        2,
+    );
+    let simulator = ClientSimulator::new(target);
+
+    let ie8 = simulator
+        .simulate_client(&bundled_profile("IE 8 Win 7"))
+        .await;
+    assert!(ie8.success, "simulation failed: {:?}", ie8.error);
+    assert_eq!(ie8.protocol, Some(crate::protocols::Protocol::TLS10));
+    assert!(
+        ie8.cipher
+            .as_deref()
+            .is_some_and(|cipher| cipher.contains("AES_128_CBC_SHA"))
+    );
+
+    // Java 7 cannot use DH groups larger than 1024 bits.
+    let java7 = simulator
+        .simulate_client(&bundled_profile("Java 7u25"))
+        .await;
+    assert!(!java7.success);
+    assert!(!java7.inconclusive);
+    assert_eq!(
+        java7.error.as_deref(),
+        Some("Client rejects the server's 2048-bit DH group: above its 1024-bit maximum")
+    );
+}
+
+#[tokio::test]
+async fn legacy_profile_without_a_capture_is_inconclusive() {
+    let mut profile = bundled_profile("Java 7u25");
+    profile.handshake_bytes = None;
+    let target = Target::with_ips(
+        "localhost".to_string(),
+        9,
+        vec![std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)],
+    )
+    .unwrap();
+    let result = ClientSimulator::new(target).simulate_client(&profile).await;
+    assert!(!result.success);
+    assert!(result.inconclusive);
+    assert_eq!(
+        result.error.as_deref(),
+        Some(
+            "Inconclusive: this client's highest protocol is TLS 1.0, which the rustls simulator cannot offer, and its captured ClientHello cannot be replayed"
+        )
     );
 }

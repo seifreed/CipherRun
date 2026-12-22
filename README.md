@@ -1636,7 +1636,9 @@ with `key_exchange` `DH 1024` and the cipher the server picked. The profile's
 `minDhBits`/`maxDhBits` apply to the server's DH prime (OpenSSL 3.5 refuses
 groups below 2048 bits) and its certificate limits to the certificates in the
 replayed flight. The client stays inconclusive only when the replay fails in
-transport or the profile has no usable capture. Each profile's server-key and
+transport or the profile has no usable capture. Profiles that top out at TLS
+1.0 (IE 8 on Windows 7, Java 7u25), which rustls cannot offer, are simulated by
+replaying their capture too instead of being reported as failed. Each profile's server-key and
 signature limits from the client data are enforced as SSL Labs' handshake
 simulation does: an RSA leaf key outside the client's size range (OpenSSL 3.5
 needs 2048 bits), an ECDSA key below its minimum, or a SHA-1/MD5 signature on

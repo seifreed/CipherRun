@@ -134,6 +134,9 @@ impl ClientSimulator {
     async fn simulate_client(&self, client: &ClientProfile) -> ClientSimulationResult {
         let start = std::time::Instant::now();
 
+        if let Some(reason) = Self::legacy_protocol_reason(client) {
+            return self.replay_captured_hello(client, reason, start).await;
+        }
         match self.try_connect_as_client(client).await {
             Ok(handshake_info) => Self::handshake_result(client, handshake_info, start),
             Err(e) => match Self::unemulated_rejection(client, &e) {
@@ -141,6 +144,21 @@ impl ClientSimulator {
                 None => Self::failed_result(client, e.to_string(), false),
             },
         }
+    }
+
+    /// Profiles whose highest protocol is TLS 1.1 or older (IE 8, Java 7):
+    /// rustls cannot offer it, so only their captured ClientHello can be sent.
+    /// The reason is reported (inconclusive) when that capture is unusable.
+    fn legacy_protocol_reason(client: &ClientProfile) -> Option<String> {
+        let Ok(Some(
+            highest @ (Protocol::SSLv2 | Protocol::SSLv3 | Protocol::TLS10 | Protocol::TLS11),
+        )) = Self::parse_highest_protocol(client.highest_protocol.as_deref())
+        else {
+            return None;
+        };
+        Some(format!(
+            "Inconclusive: this client's highest protocol is {highest}, which the rustls simulator cannot offer, and its captured ClientHello cannot be replayed"
+        ))
     }
 
     fn failed_result(

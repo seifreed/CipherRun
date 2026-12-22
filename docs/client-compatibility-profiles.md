@@ -10,16 +10,21 @@ Each profile records:
   major version from the display name (`Android 9.0` is 9, `OpenSSL 3.5.0` is
   3, `Thunderbird (91.9)` is 91), not the digits of the short ID
   (`android_90`); it is `null` when the name carries none (`Baidu Jan 2015`).
-- `simulation_backend`: currently `rustls`.
-- `simulation_support`: `rustls` for TLS 1.2/1.3 profiles or `metadata_only`
-  when the transport/protocol cannot be exercised by the runtime simulator.
+- `simulation_backend`: `rustls`, or `captured_client_hello` for profiles
+  simulated only by replaying their captured ClientHello.
+- `simulation_support`: `rustls` for TLS 1.2/1.3 profiles,
+  `captured_client_hello` for TLS 1.0/1.1/SSLv3 profiles whose capture is a
+  TLS record (IE 8, Java 7u25, Android 4.x, ...), or `metadata_only` when the
+  transport/protocol cannot be exercised (QUIC, SSLv2-format captures such as
+  IE 6 and Java 6u45).
 - `limitations`: explicit reasons a profile is not byte-for-byte emulated.
 
 The source file remains useful for historical ClientHello metadata, but its
 captured bytes are not presented as a browser emulation guarantee; they are
-sent only when the server refuses the rustls ClientHello (see below). Profiles
-whose highest protocol is TLS 1.0/1.1/SSLv3 and profiles requiring QUIC are
-therefore classified as metadata-only. Updating
+sent when the server refuses the rustls ClientHello (see below) and for
+profiles whose highest protocol is TLS 1.0/1.1/SSLv3, which rustls cannot
+offer. Such a profile without a replayable capture is reported as
+inconclusive. Profiles requiring QUIC are classified as metadata-only. Updating
 `data/client-simulation.txt` requires running the client-data tests and checking
 the generated profile classifications before release.
 
@@ -68,4 +73,5 @@ naming the key size or signature, and keeps `certificate_type` and
 `key_exchange`. `minDhBits`/`maxDhBits` apply to finite-field DH agreed by a
 replayed ClientHello (a DHE ServerKeyExchange prime or an FFDHE TLS 1.3 group):
 "Client rejects the server's 1024-bit DH group: below its 2048-bit minimum"
-for OpenSSL 3.5.
+for OpenSSL 3.5, "... 2048-bit DH group: above its 1024-bit maximum" for
+Java 7u25.
