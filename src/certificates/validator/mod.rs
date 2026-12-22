@@ -317,8 +317,9 @@ impl CertificateValidator {
         let hostname_match = self.check_hostname(leaf, &mut issues);
         valid &= hostname_match;
 
-        // 3. Check key strength
-        let key_strength_ok = self.check_key_strength(leaf, &mut issues);
+        // 3. Check key strength (leaf, then every intermediate on the path)
+        let key_strength_ok = self.check_key_strength(leaf, &mut issues)
+            & self.check_chain_key_strength(chain, &mut issues);
         valid &= key_strength_ok;
 
         // 3b. Leaf must be usable for TLS server authentication. A leaf whose

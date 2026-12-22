@@ -538,7 +538,7 @@ Vulnerabilities SSL Labs does not test (BREACH, Lucky13, Winshock, ...) deduct
 points by severity. Inconclusive findings never change the grade.
 The certificate key follows the same guide: an RSA/DSA key below 2048 bits (or
 an EC key below 224 bits) caps the grade at `B`, an RSA/DSA key below 1024 bits
-grades `F`, and a SHA-1 or MD5 signature on the leaf or an intermediate grades
+grades `F`, whether it is the leaf's key or an intermediate's on the path, and a SHA-1 or MD5 signature on the leaf or an intermediate grades
 `T`, as SSL Labs no longer trusts it.
 Certificate checks follow the issuance path clients build from the presented
 certificates: intermediates sent out of order, duplicates or unrelated extra

@@ -7,6 +7,39 @@ impl CertificateValidator {
         cert: &CertificateInfo,
         issues: &mut Vec<ValidationIssue>,
     ) -> bool {
+        self.check_key_strength_labeled(cert, None, issues)
+    }
+
+    /// Check the key of every intermediate on the issuance path against the
+    /// leaf thresholds. A weak CA key lets an attacker forge any certificate
+    /// below it, so it weakens the path exactly like a weak leaf key; NSS and
+    /// Chrome reject RSA keys under 1024 bits anywhere in the chain. The
+    /// "3072+ recommended" advisory is leaf-only: 2048-bit CA keys are the
+    /// norm. Self-issued roots and stored-root copies are skipped (their trust
+    /// comes from the store).
+    pub(crate) fn check_chain_key_strength(
+        &self,
+        chain: &CertificateChain,
+        issues: &mut Vec<ValidationIssue>,
+    ) -> bool {
+        let mut all_ok = true;
+        for cert in self.path_certificates_above_leaf(chain) {
+            all_ok &= self.check_key_strength_labeled(cert, Some(&cert.subject), issues);
+        }
+        all_ok
+    }
+
+    /// `intermediate` names the CA certificate when the key is not the leaf's.
+    fn check_key_strength_labeled(
+        &self,
+        cert: &CertificateInfo,
+        intermediate: Option<&str>,
+        issues: &mut Vec<ValidationIssue>,
+    ) -> bool {
+        let prefix = intermediate
+            .map(|subject| format!("Intermediate CA certificate '{subject}': "))
+            .unwrap_or_default();
+        let advisories = intermediate.is_none() && !self.skip_warnings;
         if let Some(key_size) = cert.public_key_size {
             let alg = cert.public_key_algorithm.to_lowercase();
             let is_ec = alg.starts_with("ec")
@@ -23,12 +56,11 @@ impl CertificateValidator {
                         severity: IssueSeverity::High,
                         issue_type: IssueType::ShortKeyLength,
                         description: format!(
-                            "Weak EC public key: {} bits (minimum recommended: 224)",
-                            key_size
+                            "{prefix}Weak EC public key: {key_size} bits (minimum recommended: 224)"
                         ),
                     });
                     return false;
-                } else if key_size < 256 && !self.skip_warnings {
+                } else if key_size < 256 && advisories {
                     issues.push(ValidationIssue {
                         severity: IssueSeverity::Low,
                         issue_type: IssueType::ShortKeyLength,
@@ -47,8 +79,7 @@ impl CertificateValidator {
                         severity: IssueSeverity::Critical,
                         issue_type: IssueType::ShortKeyLength,
                         description: format!(
-                            "Insecure public key: {} bits (minimum recommended: 2048)",
-                            key_size
+                            "{prefix}Insecure public key: {key_size} bits (minimum recommended: 2048)"
                         ),
                     });
                     return false;
@@ -57,12 +88,11 @@ impl CertificateValidator {
                         severity: IssueSeverity::High,
                         issue_type: IssueType::ShortKeyLength,
                         description: format!(
-                            "Weak public key: {} bits (minimum recommended: 2048)",
-                            key_size
+                            "{prefix}Weak public key: {key_size} bits (minimum recommended: 2048)"
                         ),
                     });
                     return false;
-                } else if key_size < 3072 && !self.skip_warnings {
+                } else if key_size < 3072 && advisories {
                     issues.push(ValidationIssue {
                         severity: IssueSeverity::Low,
                         issue_type: IssueType::ShortKeyLength,
@@ -201,5 +231,86 @@ mod tests {
 
         assert!(validator.check_key_strength(&cert, &mut issues));
         assert!(issues.is_empty());
+    }
+
+    #[test]
+    fn intermediate_keys_on_the_path_are_held_to_the_leaf_thresholds() {
+        let cert = |subject: &str, issuer: &str, alg: &str, bits: usize| CertificateInfo {
+            subject: subject.to_string(),
+            issuer: issuer.to_string(),
+            public_key_algorithm: alg.to_string(),
+            public_key_size: Some(bits),
+            ..base_cert(
+                "2024-01-01 00:00:00 +0000".to_string(),
+                "2035-01-01 00:00:00 +0000".to_string(),
+            )
+        };
+        let chain = CertificateChain {
+            certificates: vec![
+                cert("CN=leaf", "CN=Weak RSA", "rsaEncryption", 2048),
+                cert("CN=Weak RSA", "CN=Tiny RSA", "rsaEncryption", 1024),
+                cert("CN=Tiny RSA", "CN=Small EC", "rsaEncryption", 512),
+                cert("CN=Small EC", "CN=Fine", "id-ecPublicKey", 192),
+                cert("CN=Fine", "CN=Root", "rsaEncryption", 2048),
+                // A self-issued root is anchored by the store: never checked.
+                cert("CN=Root", "CN=Root", "rsaEncryption", 512),
+            ],
+            chain_length: 6,
+            chain_size_bytes: 0,
+        };
+        let validator = CertificateValidator::new("leaf".to_string());
+        let mut issues = Vec::new();
+
+        assert!(!validator.check_chain_key_strength(&chain, &mut issues));
+        let found: Vec<(IssueSeverity, &str)> = issues
+            .iter()
+            .map(|issue| (issue.severity, issue.description.as_str()))
+            .collect();
+        assert_eq!(found.len(), 3, "{found:?}");
+        assert_eq!(found[0].0, IssueSeverity::High);
+        assert!(
+            found[0].1.starts_with(
+                "Intermediate CA certificate 'CN=Weak RSA': Weak public key: 1024 bits"
+            )
+        );
+        assert_eq!(found[1].0, IssueSeverity::Critical);
+        assert!(
+            found[1]
+                .1
+                .contains("'CN=Tiny RSA': Insecure public key: 512 bits")
+        );
+        assert_eq!(found[2].0, IssueSeverity::High);
+        assert!(
+            found[2]
+                .1
+                .contains("'CN=Small EC': Weak EC public key: 192 bits")
+        );
+        assert!(
+            issues
+                .iter()
+                .all(|i| i.issue_type == IssueType::ShortKeyLength)
+        );
+
+        // Strong intermediates pass without the leaf-only 3072/256 advisories.
+        let strong = CertificateChain {
+            certificates: vec![
+                cert("CN=leaf", "CN=EC CA", "rsaEncryption", 4096),
+                cert("CN=EC CA", "CN=RSA CA", "id-ecPublicKey", 224),
+                cert("CN=RSA CA", "CN=Root", "rsaEncryption", 2048),
+            ],
+            chain_length: 3,
+            chain_size_bytes: 0,
+        };
+        issues.clear();
+        assert!(validator.check_chain_key_strength(&strong, &mut issues));
+        assert!(issues.is_empty(), "{issues:?}");
+
+        // validate_chain fails the certificate and carries the issue the
+        // rating turns into the SSL Labs key cap.
+        let result = validator.validate_chain(&chain).expect("validation");
+        assert!(!result.valid);
+        assert!(result.issues.iter().any(|issue| {
+            issue.severity == IssueSeverity::Critical && issue.description.contains("'CN=Tiny RSA'")
+        }));
     }
 }
