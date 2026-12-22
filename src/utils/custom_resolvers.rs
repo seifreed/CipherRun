@@ -660,8 +660,8 @@ mod tests {
         assert!(err.to_string().contains("Invalid custom resolver hostname"));
     }
 
-    /// Answers an A query with 127.0.0.1 and any other query with no records.
-    fn loopback_dns_response(query: &[u8]) -> Vec<u8> {
+    /// Answers an A query with `answer` and any other query with no records.
+    fn a_record_dns_response(query: &[u8], answer: [u8; 4]) -> Vec<u8> {
         let mut question_end = 12;
         while query[question_end] != 0 {
             question_end += usize::from(query[question_end]) + 1;
@@ -675,15 +675,17 @@ mod tests {
         response[8..12].fill(0);
         if is_a {
             response.extend_from_slice(&[
-                0xc0, 0x0c, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x3c, 0x00, 0x04, 127, 0, 0,
-                1,
+                0xc0, 0x0c, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x3c, 0x00, 0x04,
             ]);
+            response.extend_from_slice(&answer);
         }
         response
     }
 
-    #[tokio::test]
-    async fn resolve_rejects_private_answers_and_resolve_addresses_leaves_them_to_the_caller() {
+    /// Serves `answer` for every A query on a local UDP DNS fixture.
+    async fn spawn_a_record_dns_fixture(
+        answer: [u8; 4],
+    ) -> (SocketAddr, tokio::task::JoinHandle<()>) {
         let socket = tokio::net::UdpSocket::bind("127.0.0.1:0")
             .await
             .expect("local DNS fixture should bind");
@@ -691,12 +693,31 @@ mod tests {
         let server = tokio::spawn(async move {
             let mut query = [0; 512];
             while let Ok((length, peer)) = socket.recv_from(&mut query).await {
-                let response = loopback_dns_response(&query[..length]);
+                let response = a_record_dns_response(&query[..length], answer);
                 if socket.send_to(&response, peer).await.is_err() {
                     break;
                 }
             }
         });
+        (address, server)
+    }
+
+    #[tokio::test]
+    async fn resolve_returns_public_answers() {
+        let (address, server) = spawn_a_record_dns_fixture([8, 8, 8, 8]).await;
+        let resolver = CustomResolver::new(vec![address.to_string()]).expect("resolver");
+
+        let ips = resolver
+            .resolve("public.example.test")
+            .await
+            .expect("a public answer passes the private-address check");
+        assert_eq!(ips, vec![IpAddr::from([8, 8, 8, 8])]);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn resolve_rejects_private_answers_and_resolve_addresses_leaves_them_to_the_caller() {
+        let (address, server) = spawn_a_record_dns_fixture([127, 0, 0, 1]).await;
         let resolver = CustomResolver::new(vec![address.to_string()]).expect("resolver");
 
         let error = resolver
