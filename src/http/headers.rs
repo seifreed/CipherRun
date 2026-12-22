@@ -363,8 +363,10 @@ impl SecurityHeaderChecker {
         let key = Self::find_header_case_insensitive(headers, "referrer-policy");
 
         if let Some((_, value)) = key {
-            let value_lower = value.trim().to_lowercase();
-            if value_lower.contains("unsafe-url") || value_lower == "no-referrer-when-downgrade" {
+            if matches!(
+                effective_referrer_policy(value).as_deref(),
+                Some("unsafe-url" | "no-referrer-when-downgrade")
+            ) {
                 issues.push(HeaderIssue {
                     header_name: "Referrer-Policy".to_string(),
                     severity: IssueSeverity::Low,
@@ -536,6 +538,27 @@ fn csp_allows_all_inline(csp_lower: &str) -> bool {
                         .any(|prefix| source.starts_with(prefix))
             })
     })
+}
+
+/// The referrer policy a browser applies from a Referrer-Policy value
+/// (repeated headers joined with commas): the last recognised token wins and
+/// unknown tokens are skipped (Referrer Policy §8.1), which is what lets sites
+/// list a fallback before the policy they want.
+fn effective_referrer_policy(value: &str) -> Option<String> {
+    const POLICIES: [&str; 8] = [
+        "no-referrer",
+        "no-referrer-when-downgrade",
+        "same-origin",
+        "origin",
+        "strict-origin",
+        "origin-when-cross-origin",
+        "strict-origin-when-cross-origin",
+        "unsafe-url",
+    ];
+    value
+        .split(',')
+        .map(|token| token.trim().to_ascii_lowercase())
+        .rfind(|token| POLICIES.contains(&token.as_str()))
 }
 
 /// Whether an X-Frame-Options value (repeated headers joined with commas)

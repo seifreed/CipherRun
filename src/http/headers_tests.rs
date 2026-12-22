@@ -708,3 +708,20 @@ fn test_csp_unsafe_inline_neutralized_by_nonce_hash_or_strict_dynamic_is_not_fla
         );
     }
 }
+
+#[test]
+fn test_referrer_policy_uses_last_recognised_token() {
+    let weak = |value: &str| {
+        SecurityHeaderChecker::check_all_headers(&headers(&[("Referrer-Policy", value)]))
+            .iter()
+            .any(|i| i.header_name == "Referrer-Policy")
+    };
+    // A weak fallback listed before the policy browsers apply is not weak.
+    assert!(!weak("unsafe-url, strict-origin-when-cross-origin"));
+    assert!(!weak("no-referrer-when-downgrade, no-referrer"));
+    // Unknown tokens are skipped, so a weak policy before them still applies.
+    assert!(weak("strict-origin, unsafe-url, future-policy"));
+    assert!(weak("Strict-Origin, No-Referrer-When-Downgrade"));
+    // Nothing recognised: the browser default (strict-origin-when-cross-origin).
+    assert!(!weak("not-a-policy"));
+}
