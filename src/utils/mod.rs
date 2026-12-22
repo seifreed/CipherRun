@@ -42,10 +42,7 @@ pub mod rate_limiter;
 pub use path_ext::PathExt;
 
 // Re-export SSL connection helpers for vulnerability testing
-pub use network::{
-    VulnSslConfig, VulnSslResult, test_cipher_support, test_vuln_ssl_connection,
-    test_vuln_ssl_connection_outcome, try_vuln_ssl_connection,
-};
+pub use network::{VulnSslConfig, VulnSslResult, try_vuln_ssl_connection};
 
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]

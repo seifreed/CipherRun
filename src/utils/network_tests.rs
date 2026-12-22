@@ -1,11 +1,5 @@
 use super::*;
 
-#[test]
-fn inconclusive_vulnerability_probe_is_classified_separately() {
-    assert!(VulnSslResult::Inconclusive.is_inconclusive());
-    assert!(!VulnSslResult::Failed.is_inconclusive());
-}
-
 #[tokio::test]
 async fn blocking_tls_stream_sets_socket_mode_and_timeouts() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -940,8 +934,29 @@ fn test_socket_addrs_multiple_ips() {
     assert_eq!(addrs[1].ip(), ips[1]);
 }
 
+/// A probe config naming one cipher, with a short timeout.
+fn cipher_probe(cipher_list: &'static str, timeout_secs: u64) -> VulnSslConfig {
+    VulnSslConfig {
+        cipher_list: Some(cipher_list),
+        timeout_secs,
+        ..VulnSslConfig::default()
+    }
+}
+
+/// `Some(true)` connected, `Some(false)` conclusively refused, `None` inconclusive.
+async fn probe_outcome(target: &Target, config: VulnSslConfig) -> Option<bool> {
+    match try_vuln_ssl_connection(target, config)
+        .await
+        .expect("the probe should produce an outcome")
+    {
+        VulnSslResult::Connected(_) => Some(true),
+        VulnSslResult::Failed => Some(false),
+        VulnSslResult::Inconclusive => None,
+    }
+}
+
 #[tokio::test]
-async fn test_cipher_support_outcome_closed_port_is_inconclusive() {
+async fn vuln_ssl_probe_closed_port_is_inconclusive() {
     let target = Target::with_ips(
         "example.com".to_string(),
         9,
@@ -949,158 +964,13 @@ async fn test_cipher_support_outcome_closed_port_is_inconclusive() {
     )
     .expect("test assertion should succeed");
 
-    let outcome = test_cipher_support_outcome(&target, "AES128-SHA", false, 1)
-        .await
-        .expect("test assertion should succeed");
-
-    assert_eq!(outcome, CipherSupportOutcome::Inconclusive);
-}
-
-#[cfg_attr(windows, ignore = "TCP reset semantics differ on Windows")]
-#[tokio::test]
-async fn test_cipher_support_outcome_closed_handshake_is_inconclusive() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("test assertion should succeed");
-    let port = listener
-        .local_addr()
-        .expect("test assertion should succeed")
-        .port();
-    let accept_task = tokio::spawn(async move {
-        let _ = listener.accept().await;
-    });
-
-    let target = Target::with_ips(
-        "localhost".to_string(),
-        port,
-        vec!["127.0.0.1".parse().expect("valid IP")],
-    )
-    .expect("test assertion should succeed");
-
-    let outcome = test_cipher_support_outcome(&target, "AES128-SHA", false, 1)
-        .await
-        .expect("test assertion should succeed");
-    accept_task.await.expect("test assertion should succeed");
-
-    assert_eq!(outcome, CipherSupportOutcome::Inconclusive);
-}
-
-#[tokio::test]
-async fn test_cipher_support_outcome_tls_alert_is_not_supported() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("loopback listener should bind");
-    let address = listener
-        .local_addr()
-        .expect("loopback listener should have an address");
-    let responder = tokio::spawn(async move {
-        let (mut stream, _) = listener.accept().await.expect("TLS probe should connect");
-        let mut client_hello = [0; 512];
-        let _ = stream.read(&mut client_hello).await;
-        stream
-            .write_all(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28])
-            .await
-            .expect("TLS alert should be sent");
-    });
-    let target = Target::with_ips(
-        "localhost".to_string(),
-        address.port(),
-        vec![IpAddr::from([127, 0, 0, 1])],
-    )
-    .expect("loopback target should be valid");
-
-    let outcome = test_cipher_support_outcome(&target, "AES128-SHA", false, 1)
-        .await
-        .expect("a TLS alert is a conclusive cipher rejection");
-    responder.await.expect("responder should finish");
-
-    assert_eq!(outcome, CipherSupportOutcome::NotSupported);
-}
-
-#[tokio::test]
-async fn test_cipher_support_outcome_ssl3_setup_failure_is_inconclusive() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("test assertion should succeed");
-    let port = listener
-        .local_addr()
-        .expect("test assertion should succeed")
-        .port();
-    let accept_task = tokio::spawn(async move {
-        let _ = listener.accept().await;
-    });
-
-    let target = Target::with_ips(
-        "localhost".to_string(),
-        port,
-        vec!["127.0.0.1".parse().expect("valid IP")],
-    )
-    .expect("test assertion should succeed");
-
-    let outcome = test_cipher_support_outcome(&target, "EXP-RC4-MD5", true, 1)
-        .await
-        .expect("test assertion should succeed");
-    accept_task.await.expect("test assertion should succeed");
-
-    assert_eq!(outcome, CipherSupportOutcome::Inconclusive);
-}
-
-#[test]
-fn ssl3_minimum_configuration_is_skipped_or_classified_as_inconclusive() {
-    assert_eq!(
-        configure_ssl3_minimum(false, || -> std::io::Result<()> {
-            panic!("SSL3 must not be configured when it is disabled")
-        }),
-        Ok(())
-    );
-    assert_eq!(
-        configure_ssl3_minimum(true, || Err("unsupported SSL3")),
-        Err(CipherSupportOutcome::Inconclusive)
-    );
-    assert_eq!(configure_ssl3_minimum(true, || Ok::<_, ()>(())), Ok(()));
-}
-
-#[test]
-fn ssl3_configuration_failure_skips_the_network_probe() {
-    let result = run_after_ssl3_configuration(
-        Err(CipherSupportOutcome::Inconclusive),
-        Ok::<_, crate::TlsError>(CipherSupportOutcome::Inconclusive),
-        Box::new(|| panic!("a failed SSL3 setup must skip the network probe")),
-    );
-
-    assert!(matches!(result, Ok(CipherSupportOutcome::Inconclusive)));
-
-    let result = run_after_ssl3_configuration(
-        Ok(()),
-        Ok::<_, crate::TlsError>(CipherSupportOutcome::Inconclusive),
-        Box::new(|| Ok(CipherSupportOutcome::Supported)),
-    );
-    assert!(matches!(result, Ok(CipherSupportOutcome::Supported)));
-}
-
-#[tokio::test]
-async fn test_vuln_ssl_connection_outcome_closed_port_is_inconclusive() {
-    let target = Target::with_ips(
-        "example.com".to_string(),
-        9,
-        vec!["127.0.0.1".parse().expect("valid IP")],
-    )
-    .expect("test assertion should succeed");
-
-    let outcome = test_vuln_ssl_connection_outcome(
-        &target,
-        VulnSslConfig::with_ciphers("AES128-SHA").with_timeout(1),
-    )
-    .await
-    .expect("test assertion should succeed");
+    let outcome = probe_outcome(&target, cipher_probe("AES128-SHA", 1)).await;
 
     assert_eq!(outcome, None);
 }
 
 #[tokio::test]
-async fn ssl_and_cipher_probes_reject_targets_without_addresses() {
+async fn ssl_probe_rejects_targets_without_addresses() {
     let target = Target {
         hostname: "example.test".to_string(),
         port: 443,
@@ -1108,11 +978,7 @@ async fn ssl_and_cipher_probes_reject_targets_without_addresses() {
     };
 
     assert!(matches!(
-        try_vuln_ssl_connection(&target, VulnSslConfig::with_ciphers("AES128-SHA")).await,
-        Err(TlsError::NoSocketAddresses)
-    ));
-    assert!(matches!(
-        test_cipher_support_outcome(&target, "AES128-SHA", false, 1).await,
+        try_vuln_ssl_connection(&target, cipher_probe("AES128-SHA", 1)).await,
         Err(TlsError::NoSocketAddresses)
     ));
 }
@@ -1138,7 +1004,7 @@ fn vuln_ssl_want_write_handshake_error_is_inconclusive() {
 }
 
 #[tokio::test]
-async fn test_vuln_ssl_connection_outcome_handshake_failure_is_inconclusive() {
+async fn vuln_ssl_probe_handshake_failure_is_inconclusive() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("test assertion should succeed");
@@ -1161,17 +1027,18 @@ async fn test_vuln_ssl_connection_outcome_handshake_failure_is_inconclusive() {
     )
     .expect("test assertion should succeed");
 
-    let outcome =
-        test_vuln_ssl_connection_outcome(&target, VulnSslConfig::ssl3_only().with_timeout(1))
-            .await
-            .expect("test assertion should succeed");
+    let config = VulnSslConfig {
+        timeout_secs: 1,
+        ..VulnSslConfig::default()
+    };
+    let outcome = probe_outcome(&target, config).await;
     accept_task.await.expect("test assertion should succeed");
 
     assert_eq!(outcome, None);
 }
 
 #[tokio::test]
-async fn test_vuln_ssl_connection_outcome_tls_alert_is_failed() {
+async fn vuln_ssl_probe_tls_alert_is_failed() {
     use tokio::io::AsyncWriteExt;
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -1195,12 +1062,7 @@ async fn test_vuln_ssl_connection_outcome_tls_alert_is_failed() {
     )
     .expect("test assertion should succeed");
 
-    let outcome = test_vuln_ssl_connection_outcome(
-        &target,
-        VulnSslConfig::with_ciphers("AES128-SHA").with_timeout(1),
-    )
-    .await
-    .expect("TLS alert should be a conclusive handshake failure");
+    let outcome = probe_outcome(&target, cipher_probe("AES128-SHA", 1)).await;
     accept_task.await.expect("test assertion should succeed");
 
     assert_eq!(outcome, Some(false));
@@ -1215,19 +1077,9 @@ async fn successful_loopback_tls_handshake_reports_cipher_support() {
         vec![IpAddr::from([127, 0, 0, 1])],
     )
     .expect("test target should be valid");
-    let config = VulnSslConfig::with_ciphers("AES128-GCM-SHA256").with_timeout(2);
-
     assert_eq!(
-        test_vuln_ssl_connection_outcome(&target, config)
-            .await
-            .expect("TLS probe should complete"),
+        probe_outcome(&target, cipher_probe("AES128-GCM-SHA256", 2)).await,
         Some(true)
-    );
-    assert_eq!(
-        test_cipher_support_outcome(&target, "AES128-GCM-SHA256", false, 2)
-            .await
-            .expect("cipher probe should complete"),
-        CipherSupportOutcome::Supported
     );
 }
 
@@ -1246,20 +1098,9 @@ async fn unavailable_local_cipher_configuration_is_inconclusive() {
     )
     .expect("loopback target should be valid");
 
-    assert!(matches!(
-        try_vuln_ssl_connection(
-            &target,
-            VulnSslConfig::with_ciphers("INVALID-CIPHER-NOT-IN-OPENSSL").with_timeout(1),
-        )
-        .await
-        .expect("local cipher configuration failure should remain a probe outcome"),
-        VulnSslResult::Inconclusive
-    ));
     assert_eq!(
-        test_cipher_support_outcome(&target, "INVALID-CIPHER-NOT-IN-OPENSSL", false, 1)
-            .await
-            .expect("unsupported local cipher should remain inconclusive"),
-        CipherSupportOutcome::Inconclusive
+        probe_outcome(&target, cipher_probe("INVALID-CIPHER-NOT-IN-OPENSSL", 1)).await,
+        None
     );
 }
 
@@ -1345,68 +1186,13 @@ fn transport_anomaly_classifier_does_not_mistake_tls_alerts_for_transport_errors
 }
 
 #[test]
-fn vuln_ssl_config_builders_preserve_probe_options() {
+fn vuln_ssl_config_defaults_to_a_direct_five_second_probe() {
     let default = VulnSslConfig::default();
     assert_eq!(default.timeout_secs, 5);
-    assert!(default.min_version.is_none());
-    assert!(default.max_version.is_none());
     assert!(default.cipher_list.is_none());
-    assert!(default.verify_hostname);
     assert!(default.starttls.is_none());
     assert!(default.starttls_hostname.is_none());
     assert!(!default.starttls_server_mode);
-
-    let ssl3 = VulnSslConfig::ssl3_only();
-    assert_eq!(ssl3.min_version, Some(openssl::ssl::SslVersion::SSL3));
-    assert_eq!(ssl3.max_version, Some(openssl::ssl::SslVersion::SSL3));
-
-    let tls10 = VulnSslConfig::tls10_with_ciphers("AES128-SHA");
-    assert_eq!(tls10.min_version, Some(openssl::ssl::SslVersion::TLS1));
-    assert_eq!(tls10.max_version, Some(openssl::ssl::SslVersion::TLS1));
-    assert_eq!(tls10.cipher_list, Some("AES128-SHA"));
-
-    let export = VulnSslConfig::export_cipher("EXP-RC4-MD5")
-        .with_timeout(9)
-        .with_starttls(Some(crate::starttls::StarttlsProtocol::SMTP))
-        .with_starttls_hostname(Some("mail.example.test".to_string()))
-        .with_starttls_server_mode(true);
-    assert_eq!(export.min_version, Some(openssl::ssl::SslVersion::SSL3));
-    assert_eq!(export.cipher_list, Some("EXP-RC4-MD5"));
-    assert_eq!(export.timeout_secs, 9);
-    assert_eq!(
-        export.starttls,
-        Some(crate::starttls::StarttlsProtocol::SMTP)
-    );
-    assert_eq!(
-        export.starttls_hostname.as_deref(),
-        Some("mail.example.test")
-    );
-    assert!(export.starttls_server_mode);
-    assert_eq!(
-        VulnSslConfig::with_ciphers("AES128-SHA").cipher_list,
-        Some("AES128-SHA")
-    );
-}
-
-#[tokio::test]
-async fn vulnerability_and_cipher_boolean_helpers_return_false_for_closed_ports() {
-    let target = Target::with_ips(
-        "example.com".to_string(),
-        9,
-        vec!["127.0.0.1".parse().expect("valid IP")],
-    )
-    .expect("test assertion should succeed");
-
-    assert!(
-        !test_vuln_ssl_connection(&target, VulnSslConfig::default())
-            .await
-            .expect("unavailable connection is a probe outcome")
-    );
-    assert!(
-        !test_cipher_support(&target, "AES128-SHA", false, 1)
-            .await
-            .expect("unavailable connection is a probe outcome")
-    );
 }
 
 #[test]

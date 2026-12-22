@@ -5,9 +5,7 @@ use crate::error::TlsError;
 use hickory_resolver::TokioResolver;
 use hickory_resolver::config::*;
 use hickory_resolver::net::runtime::TokioRuntimeProvider;
-use openssl::ssl::{
-    ErrorCode, HandshakeError, SslConnector, SslMethod, SslStream, SslVerifyMode, SslVersion,
-};
+use openssl::ssl::{ErrorCode, HandshakeError, SslConnector, SslMethod, SslStream, SslVerifyMode};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream as StdTcpStream};
 use std::time::Duration;
 use tokio::net::TcpStream;
@@ -593,11 +591,8 @@ pub fn default_starttls_protocol(port: u16) -> Option<&'static str> {
 /// Configuration for SSL connection attempts in vulnerability testing
 #[derive(Debug, Clone)]
 pub struct VulnSslConfig {
-    pub min_version: Option<SslVersion>,
-    pub max_version: Option<SslVersion>,
     pub cipher_list: Option<&'static str>,
     pub timeout_secs: u64,
-    pub verify_hostname: bool,
     /// STARTTLS protocol to negotiate before the TLS handshake (plaintext-first
     /// services); `None` connects directly.
     pub starttls: Option<crate::starttls::StarttlsProtocol>,
@@ -606,84 +601,17 @@ pub struct VulnSslConfig {
     pub starttls_hostname: Option<String>,
     /// Whether STARTTLS should use the XMPP server-to-server stream dialect.
     pub starttls_server_mode: bool,
-    /// SNI override (`--sni-name`) for the TLS handshake.
-    pub sni_hostname: Option<String>,
 }
 
 impl Default for VulnSslConfig {
     fn default() -> Self {
         Self {
-            min_version: None,
-            max_version: None,
             cipher_list: None,
             timeout_secs: 5,
-            verify_hostname: true,
             starttls: None,
             starttls_hostname: None,
             starttls_server_mode: false,
-            sni_hostname: None,
         }
-    }
-}
-
-impl VulnSslConfig {
-    /// Create config for testing SSL 3.0 support
-    pub fn ssl3_only() -> Self {
-        Self {
-            min_version: Some(SslVersion::SSL3),
-            max_version: Some(SslVersion::SSL3),
-            ..Default::default()
-        }
-    }
-
-    /// Create config for testing TLS 1.0 with specific ciphers
-    pub fn tls10_with_ciphers(cipher_list: &'static str) -> Self {
-        Self {
-            min_version: Some(SslVersion::TLS1),
-            max_version: Some(SslVersion::TLS1),
-            cipher_list: Some(cipher_list),
-            ..Default::default()
-        }
-    }
-
-    /// Create config for testing specific cipher support
-    pub fn with_ciphers(cipher_list: &'static str) -> Self {
-        Self {
-            cipher_list: Some(cipher_list),
-            ..Default::default()
-        }
-    }
-
-    /// Create config for testing export ciphers (requires SSL3 minimum)
-    pub fn export_cipher(cipher_list: &'static str) -> Self {
-        Self {
-            min_version: Some(SslVersion::SSL3),
-            cipher_list: Some(cipher_list),
-            timeout_secs: 3,
-            ..Default::default()
-        }
-    }
-
-    /// Create config with custom timeout
-    pub fn with_timeout(mut self, timeout_secs: u64) -> Self {
-        self.timeout_secs = timeout_secs;
-        self
-    }
-
-    /// Negotiate STARTTLS before the handshake (for plaintext-first services).
-    pub fn with_starttls(mut self, starttls: Option<crate::starttls::StarttlsProtocol>) -> Self {
-        self.starttls = starttls;
-        self
-    }
-
-    pub fn with_starttls_hostname(mut self, hostname: Option<String>) -> Self {
-        self.starttls_hostname = hostname;
-        self
-    }
-
-    pub fn with_starttls_server_mode(mut self, server_mode: bool) -> Self {
-        self.starttls_server_mode = server_mode;
-        self
     }
 }
 
@@ -698,23 +626,12 @@ pub enum VulnSslResult {
     Failed,
 }
 
-impl VulnSslResult {
-    /// Check if the connection was successful
-    pub fn is_connected(&self) -> bool {
-        matches!(self, VulnSslResult::Connected(_))
-    }
-
-    pub fn is_inconclusive(&self) -> bool {
-        matches!(self, VulnSslResult::Inconclusive)
-    }
-}
-
 /// Attempt an SSL connection with the given configuration for vulnerability testing.
 ///
 /// This helper consolidates the common pattern used across vulnerability testers:
 /// 1. TCP connect with timeout
 /// 2. Convert to std stream and set blocking mode
-/// 3. Configure SSL builder with version/cipher constraints
+/// 3. Configure the SSL builder with the cipher constraint
 /// 4. Attempt SSL handshake
 ///
 /// Returns `VulnSslResult::Connected` with the stream if successful, allowing
@@ -748,11 +665,8 @@ pub async fn try_vuln_ssl_connection(
     };
 
     let std_stream = into_blocking_std_stream(stream, Duration::from_secs(config.timeout_secs))?;
-    let sni_override = config
-        .sni_hostname
-        .as_deref()
-        .or(config.starttls_hostname.as_deref());
-    let (hostname, use_sni) = openssl_hostname_and_sni(&target.hostname, sni_override);
+    let (hostname, use_sni) =
+        openssl_hostname_and_sni(&target.hostname, config.starttls_hostname.as_deref());
 
     // Wrap blocking SSL operations in spawn_blocking to avoid blocking async runtime
     let result =
@@ -770,14 +684,6 @@ pub async fn try_vuln_ssl_connection(
             // capability, so lower the client policy here rather than reporting a
             // local-policy failure as a remote negative.
             builder.set_security_level(0);
-
-            if let Some(min_ver) = config.min_version {
-                builder.set_min_proto_version(Some(min_ver))?;
-            }
-
-            if let Some(max_ver) = config.max_version {
-                builder.set_max_proto_version(Some(max_ver))?;
-            }
 
             if let Some(ciphers) = config.cipher_list
                 && builder.set_cipher_list(ciphers).is_err()
@@ -821,155 +727,6 @@ fn classify_vuln_ssl_error(error_code: ErrorCode, message: &str) -> VulnSslResul
         | ErrorCode::WANT_WRITE => VulnSslResult::Inconclusive,
         _ if is_transport_anomaly_error(message) => VulnSslResult::Inconclusive,
         _ => VulnSslResult::Failed,
-    }
-}
-
-/// Simplified helper that returns a boolean for basic vulnerability checks.
-///
-/// Use this when you only need to know if the connection succeeded with
-/// the given configuration (e.g., checking if SSL3 is supported).
-pub async fn test_vuln_ssl_connection(target: &Target, config: VulnSslConfig) -> Result<bool> {
-    let result = try_vuln_ssl_connection(target, config).await?;
-    Ok(result.is_connected())
-}
-
-pub async fn test_vuln_ssl_connection_outcome(
-    target: &Target,
-    config: VulnSslConfig,
-) -> Result<Option<bool>> {
-    match try_vuln_ssl_connection(target, config).await? {
-        VulnSslResult::Connected(_) => Ok(Some(true)),
-        VulnSslResult::Failed => Ok(Some(false)),
-        VulnSslResult::Inconclusive => Ok(None),
-    }
-}
-
-/// Outcome for single-cipher support probes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CipherSupportOutcome {
-    Supported,
-    NotSupported,
-    Inconclusive,
-}
-
-impl CipherSupportOutcome {
-    pub fn is_supported(self) -> bool {
-        matches!(self, Self::Supported)
-    }
-}
-
-/// Test if a specific cipher is supported by the target.
-///
-/// This is a convenience function for vulnerability testers that need to check
-/// support for individual ciphers (e.g., FREAK testing export ciphers, LOGJAM
-/// testing DHE ciphers).
-///
-/// The `allow_ssl3` parameter enables SSL3 for export cipher testing.
-pub async fn test_cipher_support(
-    target: &Target,
-    cipher: &str,
-    allow_ssl3: bool,
-    timeout_secs: u64,
-) -> Result<bool> {
-    Ok(
-        test_cipher_support_outcome(target, cipher, allow_ssl3, timeout_secs)
-            .await?
-            .is_supported(),
-    )
-}
-
-/// Test if a specific cipher is supported, preserving inconclusive probe failures.
-pub async fn test_cipher_support_outcome(
-    target: &Target,
-    cipher: &str,
-    allow_ssl3: bool,
-    timeout_secs: u64,
-) -> Result<CipherSupportOutcome> {
-    let addr = target
-        .socket_addrs()
-        .first()
-        .copied()
-        .ok_or(TlsError::NoSocketAddresses)?;
-    let cipher = cipher.to_string();
-
-    let stream = match timeout(Duration::from_secs(timeout_secs), TcpStream::connect(addr)).await {
-        Ok(Ok(s)) => s,
-        Ok(Err(_)) | Err(_) => return Ok(CipherSupportOutcome::Inconclusive),
-    };
-
-    let std_stream = into_blocking_std_stream(stream, Duration::from_secs(timeout_secs))?;
-    let (hostname, use_sni) = openssl_hostname_and_sni(&target.hostname, None);
-
-    // Wrap blocking SSL operations in spawn_blocking to avoid blocking async runtime
-    let result = crate::utils::task::spawn_blocking_with_current_span(
-        move || -> Result<CipherSupportOutcome> {
-            let mut builder = SslConnector::builder(SslMethod::tls())?;
-            // Cipher support is independent of certificate validity (assessed
-            // separately); a verifying connector would false-negative on bad-cert
-            // hosts by failing the handshake at cert validation.
-            builder.set_verify(SslVerifyMode::NONE);
-
-            run_after_ssl3_configuration(
-                configure_ssl3_minimum(allow_ssl3, || {
-                    builder.set_min_proto_version(Some(SslVersion::SSL3))
-                }),
-                Ok(CipherSupportOutcome::Inconclusive),
-                Box::new(|| {
-                    // A `set_cipher_list` failure means the local OpenSSL build cannot offer
-                    // this cipher (e.g. RC4/3DES/export are compiled out of the vendored
-                    // build), so the server's support is undeterminable — not "unsupported".
-                    // Reporting NotSupported here would be a false negative.
-                    if builder.set_cipher_list(&cipher).is_err() {
-                        return Ok(CipherSupportOutcome::Inconclusive);
-                    }
-
-                    let connector = builder.build();
-
-                    match connector
-                        .configure()?
-                        .use_server_name_indication(use_sni)
-                        .connect(&hostname, std_stream)
-                    {
-                        Ok(_) => Ok(CipherSupportOutcome::Supported),
-                        Err(error) => {
-                            if is_transport_anomaly_error(&error.to_string()) {
-                                Ok(CipherSupportOutcome::Inconclusive)
-                            } else {
-                                Ok(CipherSupportOutcome::NotSupported)
-                            }
-                        }
-                    }
-                }),
-            )
-        },
-    )
-    .await
-    .map_err(map_blocking_join_error)??;
-
-    Ok(result)
-}
-
-fn configure_ssl3_minimum<E>(
-    allow_ssl3: bool,
-    set_minimum: impl FnOnce() -> std::result::Result<(), E>,
-) -> std::result::Result<(), CipherSupportOutcome> {
-    if allow_ssl3 {
-        set_minimum().map_err(|_| CipherSupportOutcome::Inconclusive)?;
-    }
-    Ok(())
-}
-
-/// The probe continuation is boxed so the shipped probe and its tests share a
-/// single instantiation (the continuation type would otherwise be unique to
-/// each call site).
-fn run_after_ssl3_configuration<T>(
-    configuration: std::result::Result<(), CipherSupportOutcome>,
-    configuration_failure: T,
-    continue_probe: Box<dyn FnOnce() -> T + '_>,
-) -> T {
-    match configuration {
-        Ok(()) => continue_probe(),
-        Err(_) => configuration_failure,
     }
 }
 

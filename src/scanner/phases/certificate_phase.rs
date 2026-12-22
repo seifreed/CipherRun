@@ -119,7 +119,6 @@ impl CertificatePhase {
             starttls: context.args.starttls_protocol(),
             starttls_hostname: context.args.starttls.xmpphost.clone(),
             starttls_server_mode: context.args.starttls_server_mode(),
-            ..Default::default()
         };
         let timeout = Duration::from_secs(config.timeout_secs);
         let started = std::time::Instant::now();
