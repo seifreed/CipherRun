@@ -107,7 +107,20 @@ impl Grade {
 
 /// Parse HSTS header
 pub fn parse_hsts(headers: &HashMap<String, String>) -> HstsAnalysis {
-    if let Some(hsts) = header_value(headers, "strict-transport-security").map(first_field_value) {
+    let hsts = header_value(headers, "strict-transport-security").map(first_field_value);
+    if let Some(directive) = hsts.and_then(repeated_hsts_directive) {
+        return HstsAnalysis {
+            enabled: false,
+            max_age: None,
+            include_subdomains: false,
+            preload: false,
+            details: format!(
+                "HSTS header ignored by browsers: the '{directive}' directive appears more than once (RFC 6797 §6.1)"
+            ),
+            grade: Grade::F,
+        };
+    }
+    if let Some(hsts) = hsts {
         let mut max_age = None;
         let mut include_subdomains = false;
         let mut preload = false;
@@ -147,6 +160,24 @@ pub fn parse_hsts(headers: &HashMap<String, String>) -> HstsAnalysis {
             grade: Grade::F,
         }
     }
+}
+
+/// First directive an HSTS value repeats, lowercased. RFC 6797 §6.1 lets
+/// each directive appear only once, and a header that breaks this is not
+/// valid STS syntax, so browsers (Chromium's `ParseHSTSHeader`) ignore the
+/// whole header.
+pub(crate) fn repeated_hsts_directive(value: &str) -> Option<String> {
+    let mut seen = std::collections::HashSet::new();
+    value
+        .split(';')
+        .map(|part| {
+            part.split_once('=')
+                .map_or(part, |(name, _)| name)
+                .trim()
+                .to_ascii_lowercase()
+        })
+        .filter(|name| !name.is_empty())
+        .find(|name| !seen.insert(name.clone()))
 }
 
 fn grade_hsts(max_age: Option<u64>, include_subdomains: bool, preload: bool) -> Grade {
@@ -608,6 +639,33 @@ mod tests {
         let hsts = parse_hsts(&headers);
         assert_eq!(hsts.max_age, Some(31536000));
         assert_eq!(hsts.grade, Grade::A);
+    }
+
+    #[test]
+    fn hsts_with_a_repeated_directive_is_ignored_like_browsers_do() {
+        let mut headers = HashMap::new();
+        headers.insert(
+            "strict-transport-security".to_string(),
+            "max-age=31536000; includeSubDomains; MAX-AGE=600; ;".to_string(),
+        );
+
+        let hsts = parse_hsts(&headers);
+
+        assert!(!hsts.enabled);
+        assert_eq!(hsts.max_age, None);
+        assert_eq!(hsts.grade, Grade::F);
+        assert!(
+            hsts.details
+                .contains("'max-age' directive appears more than once")
+        );
+        assert_eq!(
+            repeated_hsts_directive("preload; ; Preload"),
+            Some("preload".to_string())
+        );
+        assert_eq!(
+            repeated_hsts_directive("max-age=1; ; includeSubDomains"),
+            None
+        );
     }
 
     #[test]

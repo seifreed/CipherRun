@@ -433,7 +433,8 @@ API policy IDs are per tenant (two tenants can both own `pci`); admins add
   DHE) and flags only known primes <= 1024 bits; ffdhe2048/RFC 3526 = clean.
 - **HTTP header grade (`--headers`)** reads headers the way browsers do:
   repeated headers use the first HSTS / X-Content-Type-Options value, the
-  X-Frame-Options value set and the last known Referrer-Policy token; CSP
+  X-Frame-Options value set and the last known Referrer-Policy token; an HSTS
+  header repeating a directive is invalid (browsers drop it: no HSTS, no A+); CSP
   `frame-ancestors` replaces X-Frame-Options; `'unsafe-inline'` next to a
   nonce, hash or `'strict-dynamic'` is not flagged, and inline style alone
   (no inline script) is only `INFO`, like `Access-Control-Allow-Origin: *`

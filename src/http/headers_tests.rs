@@ -288,6 +288,28 @@ fn test_hsts_max_age_zero_is_high_severity_disabled() {
 }
 
 #[test]
+fn test_hsts_with_a_repeated_directive_is_invalid() {
+    let headers = headers(&[(
+        "Strict-Transport-Security",
+        "max-age=31536000; max-age=0; includeSubDomains",
+    )]);
+
+    let issues = SecurityHeaderChecker::check_all_headers(&headers);
+    let hsts: Vec<_> = issues
+        .iter()
+        .filter(|i| i.header_name == "Strict-Transport-Security")
+        .collect();
+    assert_eq!(hsts.len(), 1, "only the invalid-header finding: {hsts:?}");
+    assert_eq!(hsts[0].severity, IssueSeverity::High);
+    assert_eq!(hsts[0].issue_type, IssueType::Invalid);
+    assert!(
+        hsts[0]
+            .description
+            .contains("repeats the 'max-age' directive")
+    );
+}
+
+#[test]
 fn test_hsts_invalid_max_age() {
     let headers = headers(&[("Strict-Transport-Security", "max-age=abc")]);
 

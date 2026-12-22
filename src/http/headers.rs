@@ -94,6 +94,21 @@ impl SecurityHeaderChecker {
         if let Some((_, value)) = key {
             // Only the first of duplicated HSTS headers applies (RFC 6797 §8.1).
             let value = super::headers_advanced::first_field_value(value);
+            if let Some(directive) = super::headers_advanced::repeated_hsts_directive(value) {
+                issues.push(HeaderIssue {
+                    header_name: "Strict-Transport-Security".to_string(),
+                    severity: IssueSeverity::High,
+                    issue_type: IssueType::Invalid,
+                    description: format!(
+                        "HSTS header repeats the '{directive}' directive; RFC 6797 §6.1 allows each directive once, so browsers ignore the whole header"
+                    ),
+                    recommendation:
+                        "Send each directive once: 'max-age=31536000; includeSubDomains; preload'"
+                            .to_string(),
+                    preload_status: None,
+                });
+                return;
+            }
             let max_age = Self::extract_directive(value, "max-age");
             let includes_subdomains = Self::has_semicolon_directive(value, "includeSubDomains");
             let preload = Self::has_semicolon_directive(value, "preload");

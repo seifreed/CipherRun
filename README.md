@@ -758,7 +758,10 @@ The HTTP header check (`--headers`) interprets headers as browsers do. Repeated
 headers arrive joined with commas: only the first Strict-Transport-Security
 and X-Content-Type-Options value counts, X-Frame-Options values form a set
 (`DENY, DENY` is DENY) and the last recognised Referrer-Policy token is the
-policy. An enforced CSP `frame-ancestors` directive replaces X-Frame-Options,
+policy. An HSTS header that repeats a directive (two `max-age`, say) breaks
+RFC 6797 §6.1 and browsers ignore all of it, so it is graded as an invalid
+HSTS header (`HIGH`), reported as not enabled and earns no `A+`.
+An enforced CSP `frame-ancestors` directive replaces X-Frame-Options,
 and `'unsafe-inline'` is not reported in a CSP source list that also has a
 nonce, a hash or `'strict-dynamic'` (CSP3 ignores it there). `'unsafe-inline'`
 costs points only when it lets inline script run (script-src-elem/-attr,
