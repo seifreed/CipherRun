@@ -60,7 +60,9 @@ where
             jitter_ms: 100,
         })
         .build()
-        .map_err(|_| crate::TlsError::Other("Failed to build OTLP exporter".to_string()))?;
+        .map_err(|error| {
+            crate::TlsError::Other(format!("Failed to build OTLP exporter: {error}"))
+        })?;
     let provider = SdkTracerProvider::builder()
         .with_resource(telemetry_resource(
             std::env::var("OTEL_SERVICE_NAME").ok(),

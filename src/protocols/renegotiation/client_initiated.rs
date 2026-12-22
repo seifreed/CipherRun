@@ -112,11 +112,8 @@ fn renegotiate_once(tls: &mut SslStream<TcpStream>) -> Step {
     let ssl = tls.ssl().as_ptr();
     // SAFETY: `ssl` is the live SSL owned by `tls` for the whole call.
     if unsafe { SSL_renegotiate(ssl) } != 1 {
-        tracing::warn!(
-            event_name = "protocol.renegotiation.local_refusal",
-            outcome = "inconclusive",
-            "Local OpenSSL refused to start a renegotiation"
-        );
+        #[rustfmt::skip]
+        tracing::warn!(event_name = "protocol.renegotiation.local_refusal", outcome = "inconclusive", "Local OpenSSL refused to start a renegotiation");
         return Step::LocalRefusal;
     }
     match tls.do_handshake() {
@@ -220,6 +217,27 @@ mod tests {
         let outcome = attempt(stream, "localhost", true, false).unwrap();
         done_tx.send(()).unwrap();
         assert_eq!(outcome, RenegotiationAttempt::Ignored);
+    }
+
+    #[test]
+    fn server_resetting_the_renegotiation_is_refused() {
+        let acceptor = crate::vulnerabilities::test_support::tls12_acceptor(false);
+        let ssl = openssl::ssl::Ssl::new(acceptor.context()).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let (socket, _) = listener.accept().unwrap();
+            let mut tls = ssl.accept(socket).unwrap();
+            // Wait for the renegotiation ClientHello, then abort with a RST.
+            let mut buf = [0u8; 1];
+            tls.get_mut().read_exact(&mut buf).unwrap();
+            socket2::SockRef::from(tls.get_ref())
+                .set_linger(Some(Duration::ZERO))
+                .unwrap();
+        });
+        // A transport error that is not a timeout means the server refused.
+        let outcome = attempt(client(addr), "localhost", true, false).unwrap();
+        assert_eq!(outcome, RenegotiationAttempt::Refused);
     }
 
     #[test]

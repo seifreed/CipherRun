@@ -273,6 +273,12 @@ mod tests {
         let error = encode_client_hello_body(vec![0; usize::from(u8::MAX) + 1])
             .expect_err("body length does not fit the SSLv2 header");
         assert!(error.to_string().contains("SSLv2 ClientHello too long"));
+
+        // A cipher list whose byte length overflows the u16 length field.
+        let kinds = vec![[0x01, 0x00, 0x80]; usize::from(u16::MAX) / 3 + 1];
+        let error = build_client_hello_offering(&kinds)
+            .expect_err("cipher spec length does not fit the u16 field");
+        assert!(error.to_string().contains("SSLv2 ClientHello too long"));
     }
 
     #[tokio::test]

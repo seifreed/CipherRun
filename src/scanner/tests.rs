@@ -2118,6 +2118,17 @@ fn multi_ip_grade_counts_an_invalid_certificate_served_by_one_backend() {
     // The displayed chain is still the one most backends serve.
     let shown = result.certificate_chain.as_ref().expect("chain");
     assert!(shown.validation.valid);
+
+    // A second, equally valid certificate on one backend grades no worse:
+    // the displayed chain's rating stands.
+    let result = multi_ip_result_of(vec![
+        backend(trusted_chain("AA", true)),
+        backend(trusted_chain("BB", true)),
+        backend(trusted_chain("AA", true)),
+    ]);
+    let rating = result.ssl_rating().expect("multi-IP scan is rated");
+    assert_ne!(rating.grade, crate::rating::Grade::T, "{rating:?}");
+    assert_eq!(rating.grade, crate::rating::Grade::A, "{rating:?}");
 }
 
 #[test]

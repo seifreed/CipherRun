@@ -169,13 +169,9 @@ impl TicketbleedTester {
 
     /// The ticket a full TLS 1.2 handshake yields (`None`: none issued).
     async fn obtain_ticket(&self, addr: std::net::SocketAddr) -> Result<Option<Vec<u8>>> {
-        let stream = self
-            .starttls_connect(addr, TLS_HANDSHAKE_TIMEOUT)
-            .await?
-            .into_std()?;
-        stream.set_nonblocking(false)?;
-        stream.set_read_timeout(Some(TLS_HANDSHAKE_TIMEOUT))?;
-        stream.set_write_timeout(Some(TLS_HANDSHAKE_TIMEOUT))?;
+        let stream = self.starttls_connect(addr, TLS_HANDSHAKE_TIMEOUT).await?;
+        let stream =
+            crate::utils::network::into_blocking_std_stream(stream, TLS_HANDSHAKE_TIMEOUT)?;
         let (hostname, use_sni) = crate::utils::network::openssl_hostname_and_sni(
             &self.target.hostname,
             self.sni_hostname.as_deref(),
@@ -236,6 +232,32 @@ mod tests {
             hello
         });
         (port, server)
+    }
+
+    #[tokio::test]
+    async fn refused_resumption_connection_is_inconclusive() {
+        let acceptor = crate::vulnerabilities::test_support::tls12_acceptor(true);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            // Close the port before the ticket is issued: the resumption
+            // connection that follows is refused.
+            drop(listener);
+            acceptor.accept(stream).expect("full handshake")
+        });
+
+        let result = test_ticketbleed_port(port).await;
+        drop(server.join().unwrap());
+
+        assert!(result.inconclusive && !result.vulnerable, "{result:?}");
+        assert!(
+            result
+                .details
+                .contains("Failed to establish TCP connection"),
+            "{}",
+            result.details
+        );
     }
 
     async fn test_ticketbleed_port(port: u16) -> TicketbleedTestResult {

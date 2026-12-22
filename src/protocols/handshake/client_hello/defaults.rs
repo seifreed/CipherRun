@@ -69,16 +69,6 @@ impl ClientHelloBuilder {
         self
     }
 
-    pub fn for_vulnerability_testing(&mut self) -> &mut Self {
-        self.add_ciphers(&[0xc02f, 0xc030, 0x009e, 0x009c, 0x002f, 0x0035]);
-        self
-    }
-
-    pub fn for_rsa_key_exchange(&mut self) -> &mut Self {
-        self.add_ciphers(&[0x002f, 0x0035, 0x009c]);
-        self
-    }
-
     pub fn for_cbc_ciphers(&mut self) -> &mut Self {
         self.add_ciphers(&[0x002f, 0x0035, 0x003c, 0x003d]);
         self

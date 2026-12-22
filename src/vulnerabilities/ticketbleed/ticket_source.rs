@@ -5,7 +5,7 @@
 //! from a completed handshake.
 
 use crate::Result;
-use openssl::ssl::{SslConnector, SslMethod, SslVerifyMode, SslVersion};
+use openssl::ssl::{SslConnector, SslMethod, SslSessionRef, SslVerifyMode, SslVersion};
 
 const SEQUENCE_TAG: u8 = 0x30;
 const OCTET_STRING_TAG: u8 = 0x04;
@@ -30,11 +30,8 @@ pub(super) fn full_handshake_ticket(
         .configure()?
         .use_server_name_indication(use_sni)
         .connect(hostname, stream)?;
-    let der = ssl_stream
-        .ssl()
-        .session()
-        .map(|session| session.to_der())
-        .transpose()?;
+    let session = ssl_stream.ssl().session();
+    let der = session.map(SslSessionRef::to_der).transpose()?;
     Ok(der.as_deref().and_then(ticket_from_session_der))
 }
 

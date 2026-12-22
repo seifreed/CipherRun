@@ -523,6 +523,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn insecure_attempt_on_every_address_is_inconclusive_when_connects_fail() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+        let port = listener.local_addr().expect("local addr").port();
+        async fn answer_without_extension(socket: &mut tokio::net::TcpStream) {
+            let mut header = [0; 5];
+            socket.read_exact(&mut header).await.expect("ClientHello");
+            let mut body = vec![0; usize::from(u16::from_be_bytes([header[3], header[4]]))];
+            socket
+                .read_exact(&mut body)
+                .await
+                .expect("ClientHello body");
+            // extended_master_secret only: no RFC 5746 renegotiation_info.
+            let response = test_server_hello(&[0x00, 0x17, 0x00, 0x00]);
+            socket.write_all(&response).await.expect("ServerHello");
+        }
+        let server = tokio::spawn(async move {
+            let (mut first, _) = listener.accept().await.expect("first probe");
+            answer_without_extension(&mut first).await;
+            let (mut second, _) = listener.accept().await.expect("second probe");
+            // Close the port before the last answer: every renegotiation
+            // attempt that follows is refused.
+            drop(listener);
+            answer_without_extension(&mut second).await;
+            (first, second)
+        });
+        let loopback: std::net::IpAddr = "127.0.0.1".parse().unwrap();
+        let target = Target::with_ips("localhost".to_string(), port, vec![loopback, loopback])
+            .expect("two-address target");
+
+        let result = RenegotiationTester::new(&target)
+            .with_test_all_ips(true)
+            .test()
+            .await
+            .expect("probe should complete");
+        drop(server.await.expect("server task"));
+
+        assert_eq!(result.support, RenegotiationSupport::NotSupported);
+        assert!(!result.secure_extension);
+        assert_eq!(
+            result.client_initiated,
+            Some(RenegotiationAttempt::Inconclusive)
+        );
+        assert!(result.inconclusive && !result.vulnerable);
+    }
+
+    #[tokio::test]
     async fn test_renegotiation_probe_inconclusive_when_secure_extension_probe_fails() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await

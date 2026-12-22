@@ -356,6 +356,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_smtp_injection_refused_starttls_is_not_vulnerable() {
+        let port = start_scripted_server(
+            b"220 smtp.example\r\n",
+            vec![
+                b"250 smtp.example\r\n",
+                b"454 TLS not available\r\n503 Bad sequence of commands\r\n",
+            ],
+        )
+        .await;
+        let status = loopback_tester(port)
+            .test_smtp_injection_status()
+            .await
+            .expect("probe should return a status");
+        assert_eq!(status, StarttlsInjectionStatus::NotVulnerable);
+    }
+
+    #[tokio::test]
     async fn test_smtp_injection_rejected_greeting_is_not_vulnerable() {
         let port = start_scripted_server(b"554 service unavailable\r\n", Vec::new()).await;
         let status = loopback_tester(port)

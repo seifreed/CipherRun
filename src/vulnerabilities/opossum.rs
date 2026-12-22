@@ -365,6 +365,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reply_cut_short_by_eof_is_classified_from_what_arrived() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut buf = [0u8; 512];
+            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = stream.read(&mut buf).await.unwrap();
+                assert!(n > 0, "the request ended early");
+                request.extend_from_slice(&buf[..n]);
+            }
+            // A status line, then EOF before the end of the head.
+            stream.write_all(b"HTTP/1.1 200 OK\r\n").await.unwrap();
+            stream.shutdown().await.unwrap();
+            stream
+        });
+        let (status, evidence) = OpossumTester::new(local_target(443)).probe_addr(addr).await;
+        drop(server.await.unwrap());
+        assert_eq!(status, OpossumStatus::NotVulnerable, "{evidence}");
+        assert!(evidence.contains("200 OK"), "{evidence}");
+    }
+
+    #[tokio::test]
     async fn peer_resetting_after_the_request_is_inconclusive() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();

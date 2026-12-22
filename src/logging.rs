@@ -840,6 +840,41 @@ mod tests {
         drop(guard);
     }
 
+    #[cfg(feature = "otel")]
+    #[test]
+    fn otlp_exporter_failure_keeps_local_logging() {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "logging::tests::logging_initialize_child",
+                "--nocapture",
+            ])
+            .env("CIPHERRUN_INITIALIZE_CHILD", "json")
+            .env("CIPHERRUN_LOG_FORMAT", "json")
+            .env("RUST_LOG", "info")
+            // An unknown compression algorithm makes the OTLP exporter build fail.
+            .env("OTEL_EXPORTER_OTLP_COMPRESSION", "bogus")
+            .output()
+            .unwrap();
+        assert!(child.status.success(), "{child:?}");
+        let output = format!(
+            "{}{}",
+            String::from_utf8(child.stdout).unwrap(),
+            String::from_utf8(child.stderr).unwrap()
+        );
+        let event = output
+            .lines()
+            .find_map(|line| {
+                let event: serde_json::Value = serde_json::from_str(line).ok()?;
+                (event["fields"]["event_name"] == "telemetry.exporter.initialization_failed")
+                    .then_some(event)
+            })
+            .unwrap_or_else(|| panic!("exporter failure should be logged: {output}"));
+        assert_eq!(event["level"], "WARN");
+        assert_eq!(event["fields"]["outcome"], "local_logging_only");
+        assert!(output.contains("logging.initialize.child"));
+    }
+
     #[test]
     fn logger_initializes_in_isolated_process_and_falls_back_on_invalid_file_path() {
         let run_child = |mode, format| {

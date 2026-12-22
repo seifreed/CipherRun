@@ -113,24 +113,34 @@ where
         let mut unknown = Vec::new();
         let parsed: T = serde_ignored::deserialize(value, |path| unknown.push(field_path(&path)))
             .map_err(data_error)?;
-        let warnings = unknown_field_warnings(&unknown);
-        if warnings.is_empty() || mode == FieldValidation::Ignore {
-            return Ok(Self(parsed));
-        }
-        #[rustfmt::skip]
-        debug!(event_name = "api.request.unknown_fields", mode = ?mode, unknown_field_count = unknown.len(), outcome = if mode == FieldValidation::Strict { "rejected" } else { "warned" }, "Request body has unknown fields");
-        if mode == FieldValidation::Strict {
-            return Err(ApiError::BadRequest(format!(
-                "strict decoding error: {}",
-                warnings.join(", ")
-            ))
-            .into_response());
-        }
-        if let Some(sink) = sink {
-            sink.extend(warnings);
-        }
+        apply_field_validation(mode, &unknown, sink).map_err(IntoResponse::into_response)?;
         Ok(Self(parsed))
     }
+}
+
+/// Act on the unknown fields of a parsed body: drop them (`Ignore`), reject
+/// the request (`Strict`) or record warnings in `sink` (`Warn`).
+fn apply_field_validation(
+    mode: FieldValidation,
+    unknown: &[String],
+    sink: Option<WarningSink>,
+) -> Result<(), ApiError> {
+    let warnings = unknown_field_warnings(unknown);
+    if warnings.is_empty() || mode == FieldValidation::Ignore {
+        return Ok(());
+    }
+    #[rustfmt::skip]
+    debug!(event_name = "api.request.unknown_fields", mode = ?mode, unknown_field_count = unknown.len(), outcome = if mode == FieldValidation::Strict { "rejected" } else { "warned" }, "Request body has unknown fields");
+    if mode == FieldValidation::Strict {
+        return Err(ApiError::BadRequest(format!(
+            "strict decoding error: {}",
+            warnings.join(", ")
+        )));
+    }
+    if let Some(sink) = sink {
+        sink.extend(warnings);
+    }
+    Ok(())
 }
 
 /// Render a field path the way Kubernetes does: `options.full_scan`, `items[0].name`.
@@ -266,6 +276,15 @@ mod tests {
         items: Vec<Item>,
     }
 
+    #[derive(Debug, Deserialize)]
+    struct Wrapped(Item);
+
+    #[derive(Debug, Deserialize)]
+    struct Optional {
+        item: Option<Item>,
+        wrapped: Wrapped,
+    }
+
     fn json_request(uri: &str, body: &str) -> Request {
         Request::builder()
             .uri(uri)
@@ -311,6 +330,18 @@ mod tests {
             serde_ignored::deserialize(value, |path| paths.push(field_path(&path))).unwrap();
         assert_eq!(outer.items[0].name, "a");
         assert_eq!(paths, vec!["items[0].nmae", "x"]);
+
+        // `Some` and newtype wrappers add no path segment.
+        let mut paths = Vec::new();
+        let value = serde_json::json!({
+            "item": { "name": "a", "extra": 1 },
+            "wrapped": { "name": "b", "other": 2 }
+        });
+        let optional: Optional =
+            serde_ignored::deserialize(value, |path| paths.push(field_path(&path))).unwrap();
+        assert_eq!(optional.item.unwrap().name, "a");
+        assert_eq!(optional.wrapped.0.name, "b");
+        assert_eq!(paths, vec!["item.extra", "wrapped.other"]);
     }
 
     #[test]
@@ -355,6 +386,76 @@ mod tests {
                 .await
                 .unwrap();
         assert!(outer.items.is_empty());
+    }
+
+    #[tokio::test]
+    async fn invalid_mode_and_strict_unknown_fields_are_rejected() {
+        let rejection = ValidatedJson::<Outer>::from_request(
+            json_request("/?fieldValidation=Loose", r#"{"items":[]}"#),
+            &(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(rejection.status(), StatusCode::BAD_REQUEST);
+        assert!(
+            body_text(rejection)
+                .await
+                .contains("invalid fieldValidation")
+        );
+
+        let rejection = ValidatedJson::<Outer>::from_request(
+            json_request("/?fieldValidation=Strict", r#"{"items":[],"y":1}"#),
+            &(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(rejection.status(), StatusCode::BAD_REQUEST);
+        assert!(
+            body_text(rejection)
+                .await
+                .contains(r#"strict decoding error: unknown field \"y\""#)
+        );
+
+        let ValidatedJson(outer) = ValidatedJson::<Outer>::from_request(
+            json_request("/?fieldValidation=Ignore", r#"{"items":[],"y":1}"#),
+            &(),
+        )
+        .await
+        .unwrap();
+        assert!(outer.items.is_empty());
+    }
+
+    #[test]
+    fn warn_mode_records_warnings_in_the_installed_sink() {
+        let sink = WarningSink::default();
+        let unknown = vec!["a".to_string(), "b.c".to_string()];
+        apply_field_validation(FieldValidation::Warn, &unknown, Some(sink.clone())).unwrap();
+        assert_eq!(
+            sink.take(),
+            vec!["unknown field \"a\"", "unknown field \"b.c\""]
+        );
+        apply_field_validation(FieldValidation::Warn, &unknown, None).unwrap();
+        apply_field_validation(FieldValidation::Strict, &[], None).unwrap();
+    }
+
+    #[tokio::test]
+    async fn json_object_bodies_get_a_warnings_array() {
+        let object = Response::builder()
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::CONTENT_LENGTH, "8")
+            .body(Body::from(r#"{"id":1}"#))
+            .unwrap();
+        let response = attach_warnings(object, vec!["w1".to_string(), "w2".to_string()]).await;
+        assert_eq!(
+            response.headers().get_all(header::WARNING).iter().count(),
+            2
+        );
+        assert!(response.headers().get(header::CONTENT_LENGTH).is_none());
+        let body: serde_json::Value = serde_json::from_str(&body_text(response).await).unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({ "id": 1, "warnings": ["w1", "w2"] })
+        );
     }
 
     #[tokio::test]

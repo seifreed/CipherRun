@@ -483,9 +483,7 @@ impl HeaderAnalyzer {
         crate::security::input_validation::ssrf::validate_resolved_ips(&ips, self.allow_private)
             .map_err(|_| RedirectStop::PrivateAddress)?;
         let scanned_ipv4 = self.target.ip_addresses.first().is_none_or(IpAddr::is_ipv4);
-        let mut ips = ips;
-        ips.sort_by_key(|ip| ip.is_ipv4() != scanned_ipv4);
-        Ok(ips)
+        Ok(scanned_family_first(ips, scanned_ipv4))
     }
 
     /// Fetch through reqwest, pinned to `connect_addr` when set so the request
@@ -762,6 +760,13 @@ fn resolved_connect_addr(target: &Target, request_host: &str) -> Result<Option<S
     }
 }
 
+/// `ips` with the scanned target's address family first, keeping the
+/// resolver's order within each family.
+fn scanned_family_first(mut ips: Vec<IpAddr>, scanned_ipv4: bool) -> Vec<IpAddr> {
+    ips.sort_by_key(|ip| ip.is_ipv4() != scanned_ipv4);
+    ips
+}
+
 impl HeaderAnalysisResult {
     /// Get summary text
     pub fn summary(&self) -> String {
@@ -817,6 +822,21 @@ mod tests {
     use std::net::{Ipv4Addr, Ipv6Addr};
     use tokio::net::TcpListener;
     use tokio_rustls::TlsAcceptor;
+
+    #[test]
+    fn redirect_addresses_put_the_scanned_family_first() {
+        let v4 = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1));
+        let v6 = IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1));
+        let v6b = IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 2));
+        assert_eq!(
+            scanned_family_first(vec![v6, v4, v6b], true),
+            vec![v4, v6, v6b]
+        );
+        assert_eq!(
+            scanned_family_first(vec![v6, v4, v6b], false),
+            vec![v6, v6b, v4]
+        );
+    }
 
     async fn spawn_https_server(response: String) -> u16 {
         spawn_https_server_bytes(response.into_bytes()).await
