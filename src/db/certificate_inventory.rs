@@ -365,6 +365,11 @@ fn certificate_record_from_sqlite_row(row: SqliteRow) -> crate::Result<Certifica
     let hostnames_str: Option<String> = row
         .try_get("hostnames")
         .map_err(|e| certificate_field_error("hostnames", e))?;
+    // GROUP_CONCAT keeps scan order; sort like PostgreSQL's ARRAY_AGG(DISTINCT).
+    let mut hostnames: Vec<String> = hostnames_str
+        .map(|s| s.split(',').map(|h| h.to_string()).collect())
+        .unwrap_or_default();
+    hostnames.sort();
 
     Ok(CertificateInventoryRecord {
         fingerprint,
@@ -373,9 +378,7 @@ fn certificate_record_from_sqlite_row(row: SqliteRow) -> crate::Result<Certifica
         not_before,
         not_after,
         san_json,
-        hostnames: hostnames_str
-            .map(|s| s.split(',').map(|h| h.to_string()).collect())
-            .unwrap_or_default(),
+        hostnames,
     })
 }
 
@@ -899,7 +902,7 @@ mod tests {
             .expect("test certificate should insert");
         database
             .execute(
-                "INSERT INTO scans VALUES (1, 'alice.example', 'alice', 'tenant-a'), (2, 'bob-internal.example', 'bob', NULL)",
+                "INSERT INTO scans VALUES (1, 'bob-internal.example', 'bob', NULL), (2, 'alice.example', 'alice', 'tenant-a')",
                 Vec::new(),
             )
             .await
@@ -941,13 +944,12 @@ mod tests {
             .expect("tenantless owner should see the certificate");
         assert_eq!(tenantless.hostnames, ["bob-internal.example"]);
 
-        let mut admin = get_certificate(database, "aabb")
+        // Hostnames are sorted on both backends, whatever the scan order.
+        let admin = get_certificate(database, "aabb")
             .await
             .expect("admin detail should succeed")
-            .expect("admin should see the certificate")
-            .hostnames;
-        admin.sort();
-        assert_eq!(admin, ["alice.example", "bob-internal.example"]);
+            .expect("admin should see the certificate");
+        assert_eq!(admin.hostnames, ["alice.example", "bob-internal.example"]);
     }
 
     #[tokio::test]
