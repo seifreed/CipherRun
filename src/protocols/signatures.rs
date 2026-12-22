@@ -24,19 +24,23 @@ pub struct SignatureEnumerationResult {
 
 /// Forward-secret RSA-authenticated suites offered when probing RSA schemes
 /// (PKCS#1 and PSS). Only (EC)DHE key exchanges carry a signed
-/// ServerKeyExchange.
+/// ServerKeyExchange. The legacy 3DES, RC4, NULL, Camellia and SEED suites
+/// are included so servers offering only those (rc4/3des/null.badssl.com)
+/// are measured instead of refusing every probe.
 const RSA_SIGNATURE_PROBE_CIPHERS: &[u16] = &[
-    0xc030, 0xc02f, 0xcca8, 0xc028, 0xc027, 0xc014, 0xc013, 0x009f, 0x009e, 0x006b, 0x0067, 0x0039,
-    0x0033,
+    0xc030, 0xc02f, 0xcca8, 0xc028, 0xc027, 0xc014, 0xc013, 0x009f, 0x009e, 0xccaa, 0x006b, 0x0067,
+    0x0039, 0x0033, 0x0088, 0x0045, 0x009a, 0xc012, 0x0016, 0xc011, 0xc010,
 ];
 
 /// DHE-DSS suites offered when probing DSA schemes.
 const DSA_SIGNATURE_PROBE_CIPHERS: &[u16] =
     &[0x00a3, 0x00a2, 0x006a, 0x0040, 0x0038, 0x0032, 0x0013];
 
-/// ECDHE-ECDSA suites offered when probing ECDSA and EdDSA schemes.
-const ECDSA_SIGNATURE_PROBE_CIPHERS: &[u16] =
-    &[0xc02c, 0xc02b, 0xcca9, 0xc024, 0xc023, 0xc00a, 0xc009];
+/// ECDHE-ECDSA suites offered when probing ECDSA and EdDSA schemes, legacy
+/// 3DES, RC4 and NULL included.
+const ECDSA_SIGNATURE_PROBE_CIPHERS: &[u16] = &[
+    0xc02c, 0xc02b, 0xcca9, 0xc024, 0xc023, 0xc00a, 0xc009, 0xc008, 0xc007, 0xc006,
+];
 
 /// Suites matching the certificate type a scheme needs. Offering both
 /// authentication types at once lets dual-certificate servers (google.com)
@@ -388,6 +392,37 @@ mod tests {
             ["rsa_pkcs1_sha1", "rsa_pkcs1_sha224", "rsa_pkcs1_sha256"]
         );
         assert_eq!(result.algorithms.len(), 27);
+    }
+
+    #[tokio::test]
+    async fn servers_with_only_unlisted_dhe_suites_are_measured() {
+        // A server whose only forward-secret suite was not in the probe list
+        // refused every probe and was reported as signing with nothing.
+        let addr = crate::utils::test_support::spawn_rsa_tls12_server(35, |acceptor| {
+            acceptor
+                .set_cipher_list("DHE-RSA-CHACHA20-POLY1305")
+                .expect("ChaCha20 DHE suite");
+            let dh = openssl::dh::Dh::get_2048_256().expect("RFC 5114 group");
+            acceptor.set_tmp_dh(&dh).expect("DH parameters");
+            acceptor
+                .set_sigalgs_list("RSA+SHA256")
+                .expect("signature algorithms");
+        });
+        let target = Target::with_ips("localhost".to_string(), addr.port(), vec![addr.ip()])
+            .expect("target should build");
+
+        let result = SignatureTester::new(target)
+            .enumerate_signatures()
+            .await
+            .expect("enumeration should run");
+
+        let supported: Vec<&str> = result
+            .algorithms
+            .iter()
+            .filter(|algorithm| algorithm.supported)
+            .map(|algorithm| algorithm.name.as_str())
+            .collect();
+        assert_eq!(supported, ["rsa_pkcs1_sha256"]);
     }
 
     #[test]
