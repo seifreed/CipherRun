@@ -497,6 +497,7 @@ dependencies = [
  "hex",
  "hickory-resolver",
  "http",
+ "idna",
  "indicatif",
  "ipnetwork",
  "lettre",

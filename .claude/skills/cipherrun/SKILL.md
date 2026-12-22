@@ -32,6 +32,9 @@ cipherrun --mx example.com             # every MX host on port 25 (SMTP STARTTLS
 - A hostname resolving to several IPs is scanned per IP, then aggregated
   conservatively. Use `--first-ip-only` for one address, or `--ip <IP>` to pin one.
 - If the scanner's DNS fails in a sandbox, resolve the name yourself and pass `--ip`.
+- Unicode IDNs (`bücher.de`, also in `--mx`, `--sni-name`, `-f`, the API) are
+  converted to punycode (`xn--bcher-kva.de`) at input; results, SNI and cert
+  matching use that ASCII form. IDNA-invalid names are rejected; homographs are not.
 
 ## What a scan runs
 

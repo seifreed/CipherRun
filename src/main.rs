@@ -156,6 +156,8 @@ async fn run_cli() -> cipherrun::Result<CommandExit> {
         return Ok(CommandExit::success());
     }
 
+    args.normalize_idn_hostnames()?;
+
     // Handle --no-colour / --no-color (disable colored output)
     if args.output.no_colour || args.output.no_color {
         args.output.color = 0;

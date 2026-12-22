@@ -27,8 +27,8 @@ pub(crate) mod url;
 pub mod webhook;
 
 pub use input_validation::{
-    ValidationError, is_private_ip, sanitize_path, validate_cipher, validate_hostname,
-    validate_port, validate_starttls_protocol, validate_target,
+    ValidationError, hostname_to_ascii, is_private_ip, sanitize_path, validate_cipher,
+    validate_hostname, validate_port, validate_starttls_protocol, validate_target,
 };
 
 #[cfg_attr(coverage_nightly, coverage(off))]

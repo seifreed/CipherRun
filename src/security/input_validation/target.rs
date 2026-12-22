@@ -1,5 +1,5 @@
 use super::ValidationError;
-use super::hostname::validate_hostname;
+use super::hostname::{hostname_to_ascii, validate_hostname};
 use super::port::validate_port;
 use super::ssrf::is_private_ip;
 use std::net::{IpAddr, Ipv6Addr};
@@ -30,7 +30,7 @@ pub fn validate_target(
     } else {
         parse_host_port(target)?
     };
-    let hostname = normalize_target_hostname(hostname);
+    let hostname = hostname_to_ascii(&normalize_target_hostname(hostname))?;
 
     validate_hostname(&hostname)?;
 
@@ -260,6 +260,31 @@ mod tests {
         assert!(validate_target("2130706433", false).is_err());
         assert!(validate_target("127.1", false).is_err());
         assert!(validate_target("0x7f.0x0.0x0.0x1", false).is_err());
+    }
+
+    #[test]
+    fn test_validate_target_converts_idn_to_ascii_before_ssrf_checks() {
+        assert_eq!(
+            validate_target("bücher.de:8443", false).unwrap(),
+            ("xn--bcher-kva.de".to_string(), Some(8443))
+        );
+        assert_eq!(
+            validate_target("münchen.de.", false).unwrap(),
+            ("xn--mnchen-3ya.de".to_string(), None)
+        );
+        // Full-width forms fold to the ASCII private name before SSRF checks.
+        assert!(matches!(
+            validate_target("ｌｏｃａｌｈｏｓｔ", false),
+            Err(ValidationError::SsrfAttempt(_))
+        ));
+        assert!(matches!(
+            validate_target("dienst.ｌｏｃａｌ", false),
+            Err(ValidationError::SsrfAttempt(_))
+        ));
+        assert!(matches!(
+            validate_target("bü cher.de", false),
+            Err(ValidationError::InvalidHostname(_))
+        ));
     }
 
     #[test]

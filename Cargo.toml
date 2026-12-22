@@ -118,6 +118,8 @@ foreign-types-shared = "0.1.1"
 # Public Suffix List compiled into the binary (registrable-domain scoping).
 psl = "2.1"
 hickory-resolver = { version = "0.26", features = ["dnssec-ring"] }
+# UTS-46 / IDNA2008 conversion of Unicode hostnames (already in the tree via url).
+idna = "1.1"
 ipnetwork = { version = "0.21", features = ["serde"] }
 
 # HTTP client

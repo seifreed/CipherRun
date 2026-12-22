@@ -1410,3 +1410,34 @@ fn discover_hosts_flags_map_to_the_scan_request() {
         .is_err()
     );
 }
+
+#[test]
+fn normalize_idn_hostnames_converts_flag_values_to_ascii() {
+    let mut args = Args {
+        mx_domain: Some("münchen.de".to_string()),
+        ..Args::default()
+    };
+    args.tls.sni_name = Some("bücher.de".to_string());
+    args.starttls.xmpphost = Some("例え.jp".to_string());
+    args.normalize_idn_hostnames().expect("valid IDNs convert");
+    assert_eq!(args.mx_domain.as_deref(), Some("xn--mnchen-3ya.de"));
+    assert_eq!(args.tls.sni_name.as_deref(), Some("xn--bcher-kva.de"));
+    assert_eq!(args.starttls.xmpphost.as_deref(), Some("xn--r8jz45g.jp"));
+
+    let mut ascii = Args::default();
+    ascii.tls.sni_name = Some("Example.COM".to_string());
+    ascii
+        .normalize_idn_hostnames()
+        .expect("ASCII names pass through");
+    assert_eq!(ascii.tls.sni_name.as_deref(), Some("Example.COM"));
+
+    let mut invalid = Args::default();
+    invalid.tls.sni_name = Some("bü cher.de".to_string());
+    let error = invalid.normalize_idn_hostnames().unwrap_err();
+    assert!(matches!(error, crate::TlsError::InvalidInput { .. }));
+    assert!(
+        error
+            .to_string()
+            .contains("not a valid internationalized domain name")
+    );
+}

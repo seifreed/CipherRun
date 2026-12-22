@@ -556,6 +556,49 @@ fn target_accepting_no_tcp_connection_fails_fast_with_an_explanation() {
 }
 
 #[test]
+fn unicode_idn_target_is_scanned_by_its_ascii_form() {
+    let closed_port = std::net::TcpListener::bind("127.0.0.1:0")
+        .expect("bind local port")
+        .local_addr()
+        .expect("local address")
+        .port();
+    let target = format!("bücher.de:{closed_port}");
+    let output = Command::new(env!("CARGO_BIN_EXE_cipherrun"))
+        .args([target.as_str(), "--ip", "127.0.0.1", "--allow-private"])
+        .args(["--sni-name", "münchen.de", "--connect-timeout", "1"])
+        .output()
+        .expect("CLI should execute");
+
+    // The IDN passed validation and the scan reached the connect step.
+    let stderr = String::from_utf8(output.stderr).expect("diagnostics should be UTF-8");
+    let expected = format!(
+        "Error: cannot connect to xn--bcher-kva.de:{closed_port} (127.0.0.1: connection refused)"
+    );
+    assert!(stderr.lines().any(|line| line == expected), "{stderr}");
+}
+
+#[test]
+fn invalid_unicode_idns_are_rejected_with_an_idna_error() {
+    for args in [
+        vec!["bü|cher.de", "-p"],
+        vec!["example.com", "-p", "--sni-name", "bü cher.de"],
+        vec!["--mx", "bü cher.de"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_cipherrun"))
+            .args(&args)
+            .output()
+            .expect("CLI should execute");
+
+        assert!(!output.status.success(), "{args:?}");
+        let stderr = String::from_utf8(output.stderr).expect("diagnostics should be UTF-8");
+        assert!(
+            stderr.contains("is not a valid internationalized domain name"),
+            "{args:?}: {stderr}"
+        );
+    }
+}
+
+#[test]
 fn closed_stdout_reader_does_not_crash_the_cli() {
     use std::process::Stdio;
 

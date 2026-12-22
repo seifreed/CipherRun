@@ -3,7 +3,7 @@
 // Licensed under GPL-3.0
 
 use crate::scanner::mass::MAX_MASS_PARALLEL;
-use crate::security::validate_hostname;
+use crate::security::{hostname_to_ascii, validate_hostname};
 use crate::utils::{
     custom_resolvers::CustomResolver, network::normalize_dns_hostname, proxy::ProxyConfig,
 };
@@ -218,6 +218,26 @@ impl Args {
         matches
             .value_source(id)
             .is_some_and(|source| source != ValueSource::DefaultValue)
+    }
+
+    /// Convert Unicode (IDN) hostname flags to their ASCII (punycode) form.
+    ///
+    /// Runs once, right after parsing, so validation, SNI, DNS and output all
+    /// see the same ASCII name. Positional and `-f` targets are converted by
+    /// the target parser instead.
+    pub fn normalize_idn_hostnames(&mut self) -> crate::Result<()> {
+        let flags = [
+            &mut self.mx_domain,
+            &mut self.tls.sni_name,
+            &mut self.starttls.xmpphost,
+        ];
+        for value in flags.into_iter().flatten() {
+            *value =
+                hostname_to_ascii(value).map_err(|error| crate::error::TlsError::InvalidInput {
+                    message: error.to_string(),
+                })?;
+        }
+        Ok(())
     }
 
     /// Validate CLI arguments for mutual exclusivity and logical consistency

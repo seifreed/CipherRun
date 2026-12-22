@@ -862,6 +862,17 @@ cipherrun --profile standard example.com
 cipherrun --profile aggressive example.com
 ```
 
+Internationalized domain names can be given in Unicode (`cipherrun bücher.de`,
+`cipherrun https://例え.jp`, `--mx münchen.de`, `--sni-name`, `--xmpphost`,
+`-f` target files, API `target` values). CipherRun converts them once, at
+input, to their ASCII (punycode) form with strict UTS-46 / IDNA2008 rules
+(`bücher.de` becomes `xn--bcher-kva.de`), and uses that form for DNS, SNI,
+certificate name matching, the SSRF checks and every report. A name that
+IDNA rejects (a disallowed code point, a Bidi or joiner-rule violation, an
+over-long label) is refused with `... is not a valid internationalized domain
+name`. These rules do not flag look-alike (homograph) names made of valid
+characters, so check the punycode form in the output when that matters.
+
 Before scanning, CipherRun makes one TCP connect to each resolved address,
 bounded by `--connect-timeout` (or `--socket-timeout`, default 10 s). If no
 address accepts a connection the scan is not started: the CLI prints, for

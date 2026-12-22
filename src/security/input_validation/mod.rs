@@ -62,7 +62,7 @@ impl std::error::Error for ValidationError {}
 
 // Re-export all public functions to preserve the existing API
 pub use cipher::validate_cipher;
-pub use hostname::validate_hostname;
+pub use hostname::{hostname_to_ascii, validate_hostname};
 pub use path::sanitize_path;
 pub use port::validate_port;
 pub use protocol::validate_starttls_protocol;

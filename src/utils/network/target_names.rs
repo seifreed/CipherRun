@@ -1,6 +1,6 @@
 use crate::Result;
 use crate::error::TlsError;
-use crate::security::input_validation::looks_like_obfuscated_ip;
+use crate::security::input_validation::{hostname_to_ascii, looks_like_obfuscated_ip};
 use std::net::{IpAddr, Ipv6Addr};
 
 /// Canonical target formatter.
@@ -127,14 +127,21 @@ pub fn split_target_host_port(input: &str) -> Result<(String, Option<u16>)> {
         if host.is_empty() {
             crate::tls_bail!("Target host cannot be empty");
         }
-        return Ok((host.to_string(), Some(parse_port(port_str.trim())?)));
+        return Ok((ascii_target_host(host)?, Some(parse_port(port_str.trim())?)));
     }
 
     if input.contains(':') {
         crate::tls_bail!("Invalid target format: use [IPv6]:port for IPv6 addresses with ports");
     }
 
-    Ok((input.to_string(), None))
+    Ok((ascii_target_host(input)?, None))
+}
+
+/// Map a Unicode (IDN) target host to its ASCII form; ASCII is unchanged.
+fn ascii_target_host(host: &str) -> Result<String> {
+    hostname_to_ascii(host).map_err(|error| TlsError::InvalidInput {
+        message: error.to_string(),
+    })
 }
 
 /// Parse port from string.
@@ -204,6 +211,22 @@ fn unbracket_host(hostname: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::split_target_host_port;
+
+    #[test]
+    fn split_target_converts_unicode_hosts_to_ascii() {
+        for (input, expected) in [
+            ("bücher.de", ("xn--bcher-kva.de", None)),
+            ("münchen.de:8443", ("xn--mnchen-3ya.de", Some(8443))),
+            ("https://例え.jp", ("xn--r8jz45g.jp", Some(443))),
+        ] {
+            let (host, port) = split_target_host_port(input).expect(input);
+            assert_eq!((host.as_str(), port), expected, "{input}");
+        }
+        let error = split_target_host_port("bü cher.de:443").unwrap_err();
+        assert!(matches!(error, crate::TlsError::InvalidInput { .. }));
+        assert!(error.to_string().contains("internationalized domain name"));
+        assert!(split_target_host_port("bü|cher.de").is_err());
+    }
 
     #[test]
     fn split_https_target_uses_explicit_port() {
