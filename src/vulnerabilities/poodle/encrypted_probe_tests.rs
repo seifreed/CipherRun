@@ -367,3 +367,41 @@ fn records_are_classified_along_the_tls10_chain() {
         }
     );
 }
+
+/// An IP-literal target gets no SNI, and its application request names the
+/// address itself.
+#[tokio::test]
+async fn ip_literal_target_sends_no_sni_and_names_the_address() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let target = Target::with_ips("127.0.0.1".to_string(), addr.port(), vec![addr.ip()]).unwrap();
+    let (_stream, host, sni) = connect(&target, ProbeOptions::default()).await.unwrap();
+    assert_eq!(host, "127.0.0.1");
+    assert_eq!(sni, None);
+}
+
+/// With no observation window left the read loop stops before reading: the
+/// connection is reported open and silent, reacting after the (empty) window.
+#[test]
+fn exhausted_window_observes_an_open_silent_connection() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut stream = StdTcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let suite = CBC_SUITES
+        .iter()
+        .find(|suite| suite.name == "TLS_RSA_WITH_AES_128_CBC_SHA")
+        .unwrap();
+    let mut keys = SessionKeys::derive(CbcProtocol::Tls12, suite, &[1; 48], &[2; 64]).unwrap();
+    let observation = observe_reaction(&mut stream, Duration::ZERO, &mut keys).unwrap();
+    assert_eq!(
+        observation,
+        RecordObservation {
+            reaction: RecordReaction {
+                alerted: false,
+                alert_description: None,
+                app_data: false,
+                closed: false,
+            },
+            response_ms: 0.0,
+        }
+    );
+}

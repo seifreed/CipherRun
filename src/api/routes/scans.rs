@@ -1644,6 +1644,26 @@ mod tests {
         let _ = shutdown.send(());
     }
 
+    /// A plain GET (no `Connection: upgrade`) to the stream route is answered
+    /// with the API's JSON error body, not axum's plain-text rejection.
+    #[tokio::test]
+    async fn test_websocket_handler_rejects_a_plain_http_request() {
+        let state = build_state();
+        let (base_url, shutdown) = start_ws_test_server(state, true).await;
+        let url = format!("{base_url}/missing/stream").replacen("ws://", "http://", 1);
+        let response = reqwest::get(url).await.expect("request should complete");
+
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body: serde_json::Value = response.json().await.expect("JSON error body");
+        assert_eq!(body["status"], 400);
+        assert_eq!(
+            body["error"],
+            crate::api::extract::INVALID_WEBSOCKET_UPGRADE
+        );
+
+        let _ = shutdown.send(());
+    }
+
     #[tokio::test]
     async fn test_websocket_handler_returns_not_found_for_missing_scan() {
         let state = build_state();

@@ -1764,9 +1764,42 @@ mod tests {
             chain_length: 1,
             chain_size_bytes: 0,
         };
-        let report = CertificatePhase::record_sct_delivery(&mut chain, Some(&flight))
-            .expect("SCTs parse")
-            .expect("leaf present");
+        #[derive(Clone)]
+        struct Logs(Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Logs {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let logs = Logs(Arc::default());
+        let writer = logs.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(move || writer.clone())
+            .finish();
+        let report = crate::test_tracing::with_subscriber(subscriber, || {
+            CertificatePhase::record_sct_delivery(&mut chain, Some(&flight))
+        })
+        .expect("SCTs parse")
+        .expect("leaf present");
+        let logs = String::from_utf8(logs.0.lock().unwrap().clone()).expect("UTF-8 logs");
+        let event: serde_json::Value = logs
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("JSON event"))
+            .find(|event: &serde_json::Value| {
+                event["fields"]["event_name"] == "certificate.sct.delivery"
+            })
+            .expect("SCT delivery event");
+        assert_eq!(event["level"], "DEBUG");
+        assert_eq!(event["fields"]["embedded"], 1);
+        assert_eq!(event["fields"]["tls_extension"], 1);
+        assert_eq!(event["fields"]["ocsp_response"], 1);
+        assert_eq!(event["fields"]["has_scts"], true);
         assert_eq!(report.embedded.count, 1);
         assert_eq!(report.tls_extension.map(|source| source.count), Some(1));
         assert_eq!(report.ocsp_response.map(|source| source.count), Some(1));

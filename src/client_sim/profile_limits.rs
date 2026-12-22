@@ -270,6 +270,24 @@ mod tests {
         assert_eq!(reason(&strict, &[leaf]), None);
     }
 
+    /// The client data has RSA and ECDSA limits only: a sized key of
+    /// another type (DSA here) is not held to either.
+    #[test]
+    fn sized_keys_of_other_types_are_not_judged() {
+        let dsa_leaf = CertificateInfo {
+            public_key_algorithm: "dsaEncryption".to_string(),
+            public_key_size: Some(1024),
+            ..CertificateInfo::default()
+        };
+        let strict = ClientProfile {
+            min_rsa_bits: Some(2048),
+            max_rsa_bits: Some(512),
+            min_ecdsa_bits: Some(4096),
+            ..profile()
+        };
+        assert_eq!(leaf_key_rejection(&strict, &dsa_leaf), None);
+    }
+
     #[test]
     fn sha1_signature_on_the_verified_path_fails_sha2_clients() {
         let root_key = rsa_key(2048);

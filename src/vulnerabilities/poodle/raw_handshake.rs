@@ -325,35 +325,26 @@ pub(super) fn establish(
     flight.transcript.extend(&messages);
 
     let digest = tls12_prf(protocol, hello.suite);
-    let master = match hello.extended_master_secret {
-        true => prf(
-            digest,
-            &premaster,
+    // RFC 7627 §4: the extended master secret is keyed to the session hash.
+    let (label, seed): (&[u8], Vec<u8>) = match hello.extended_master_secret {
+        true => (
             b"extended master secret",
-            &transcript_hash(digest, &flight.transcript)?,
-            48,
-        )?,
-        false => prf(
-            digest,
-            &premaster,
+            transcript_hash(digest, &flight.transcript)?,
+        ),
+        false => (
             b"master secret",
-            &[&client_random[..], &hello.server_random].concat(),
-            48,
-        )?,
+            [&client_random[..], &hello.server_random].concat(),
+        ),
     };
+    let master = prf(digest, &premaster, label, &seed, 48)?;
     let mut keys = SessionKeys::derive(
         protocol,
         hello.suite,
         &master,
         &[&hello.server_random[..], &client_random].concat(),
     )?;
-    let verify_data = prf(
-        digest,
-        &master,
-        b"client finished",
-        &transcript_hash(digest, &flight.transcript)?,
-        12,
-    )?;
+    let finished_hash = transcript_hash(digest, &flight.transcript)?;
+    let verify_data = prf(digest, &master, b"client finished", &finished_hash, 12)?;
     let finished = handshake_message(HANDSHAKE_TYPE_FINISHED, &verify_data);
     let mut flight_out = record(CONTENT_TYPE_HANDSHAKE, protocol, &messages);
     flight_out.extend(record(CONTENT_TYPE_CHANGE_CIPHER_SPEC, protocol, &[1]));
