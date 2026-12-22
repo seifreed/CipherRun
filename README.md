@@ -1592,6 +1592,11 @@ reported as inconclusive rather than failed.
 Android, ranked by the version in the profile name: Chromium 137 (Win 11) for
 Chrome and Android 15, not Chrome 101 and Android 9.0, which the digits of
 their short IDs (`android_90`) used to put first.
+Profiles that list the X25519MLKEM768 hybrid (Chromium 137, Edge 133, Firefox
+137, Android 15) offer it first, so against a post-quantum server their key
+exchange is `ECDH X25519MLKEM768`, as SSL Labs reports for Chrome 131 and
+Firefox 135; the simulator builds its ClientHellos with rustls' aws-lc-rs
+provider for this, since ring has no ML-KEM.
 Each simulated client also offers the ALPN list from its captured ClientHello
 (`h2`, `http/1.1` for current browsers; none for Java, OpenSSL and mail
 clients), and the protocol the server selects is reported as `alpn` in JSON,

@@ -142,12 +142,21 @@ pub(crate) fn provider_for_profile(
     }
 }
 
+/// The provider simulated ClientHellos are built from. aws-lc-rs, unlike the
+/// ring provider the rest of the scanner installs, implements X25519MLKEM768,
+/// the hybrid group current Chrome, Edge, Firefox and Android offer first; with
+/// ring those clients were simulated with X25519 and the report missed the
+/// post-quantum key exchange they negotiate (SSL Labs: Chrome 131, Firefox 135).
+pub(crate) fn simulator_crypto_provider() -> CryptoProvider {
+    rustls::crypto::aws_lc_rs::default_provider()
+}
+
 /// Profile cipher suites and groups the rustls simulator cannot offer, in
 /// profile order and without duplicates (e.g. CBC, static-RSA and DHE suites,
 /// or FFDHE groups). A server that accepts only those rejects the simulated
 /// ClientHello even though the real client connects.
 pub(crate) fn unemulated_offers(profile: &ClientProfile) -> Vec<String> {
-    let base = crate::utils::insecure_tls::default_crypto_provider();
+    let base = simulator_crypto_provider();
     let emulated_suite = |name: &str| {
         SUITE_NAMES.iter().any(|(suite, known)| {
             *known == name && base.cipher_suites.iter().any(|s| s.suite() == *suite)
@@ -184,10 +193,7 @@ pub(crate) fn profile_client_config(
     profile: &ClientProfile,
     versions: &[&'static rustls::SupportedProtocolVersion],
 ) -> crate::Result<rustls::ClientConfig> {
-    let provider = provider_for_profile(
-        profile,
-        crate::utils::insecure_tls::default_crypto_provider(),
-    );
+    let provider = provider_for_profile(profile, simulator_crypto_provider());
     crate::utils::insecure_tls::insecure_client_config_with_provider(provider, versions)
         .map_err(|error| config_error(&profile.short_id, error))
 }
@@ -236,10 +242,7 @@ mod tests {
             &["X25519", "prime256v1", "secp384r1", "sect571r1"],
         );
 
-        let provider = provider_for_profile(
-            &chrome,
-            crate::utils::insecure_tls::default_crypto_provider(),
-        );
+        let provider = provider_for_profile(&chrome, simulator_crypto_provider());
 
         assert_eq!(
             suites(&provider),
@@ -263,10 +266,32 @@ mod tests {
     }
 
     #[test]
+    fn post_quantum_profiles_offer_x25519mlkem768_first() {
+        let firefox = profile(
+            Some("TLS_AES_128_GCM_SHA256"),
+            None,
+            &["X25519MLKEM768", "x25519", "secp256r1", "ffdhe2048"],
+        );
+
+        let provider = provider_for_profile(&firefox, simulator_crypto_provider());
+
+        let groups: Vec<NamedGroup> = provider.kx_groups.iter().map(|kx| kx.name()).collect();
+        assert_eq!(
+            groups,
+            vec![
+                NamedGroup::X25519MLKEM768,
+                NamedGroup::X25519,
+                NamedGroup::secp256r1
+            ]
+        );
+        assert_eq!(unemulated_offers(&firefox), ["ffdhe2048"]);
+    }
+
+    #[test]
     fn config_errors_name_the_profile() {
         let empty = CryptoProvider {
             cipher_suites: Vec::new(),
-            ..crate::utils::insecure_tls::default_crypto_provider()
+            ..simulator_crypto_provider()
         };
         let error = crate::utils::insecure_tls::insecure_client_config_with_provider(
             empty,
@@ -291,13 +316,10 @@ mod tests {
 
     #[test]
     fn profile_without_shared_suites_or_groups_keeps_rustls_defaults() {
-        let base = crate::utils::insecure_tls::default_crypto_provider();
+        let base = simulator_crypto_provider();
         let legacy = profile(None, Some("AES128-SHA:DES-CBC3-SHA"), &["sect571r1"]);
 
-        let provider = provider_for_profile(
-            &legacy,
-            crate::utils::insecure_tls::default_crypto_provider(),
-        );
+        let provider = provider_for_profile(&legacy, simulator_crypto_provider());
 
         assert_eq!(suites(&provider), suites(&base));
         assert_eq!(provider.kx_groups.len(), base.kx_groups.len());

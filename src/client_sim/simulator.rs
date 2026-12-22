@@ -1210,6 +1210,51 @@ mod tests {
         assert!(result.certificate_type.is_some());
     }
 
+    #[tokio::test]
+    async fn post_quantum_profile_negotiates_x25519mlkem768() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test listener should bind");
+        let port = listener.local_addr().expect("listener address").port();
+        let generated = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
+            .expect("test certificate should generate");
+        let server_config = rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .expect("aws-lc-rs supports the default versions")
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![generated.cert.der().clone()],
+            rustls::pki_types::PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(
+                generated.signing_key.serialize_der(),
+            )),
+        )
+        .expect("test server config should build");
+        let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(server_config));
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("client should connect");
+            acceptor
+                .accept(stream)
+                .await
+                .expect("simulated TLS handshake should complete");
+        });
+        let target = Target::with_ips(
+            "localhost".to_string(),
+            port,
+            vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+        )
+        .expect("loopback target should be valid");
+        let mut profile = sample_profile(Some("tls1_3"));
+        profile.curves = vec!["X25519MLKEM768".to_string(), "x25519".to_string()];
+
+        let result = ClientSimulator::new(target).simulate_client(&profile).await;
+        server.await.expect("test TLS server should complete");
+
+        assert!(result.success, "simulation failed: {:?}", result.error);
+        assert_eq!(result.key_exchange.as_deref(), Some("ECDH X25519MLKEM768"));
+    }
+
     /// Loopback server that answers the ClientHello with `reply` and closes.
     async fn rejecting_server(reply: &'static [u8]) -> (Target, tokio::task::JoinHandle<()>) {
         use tokio::io::AsyncReadExt;

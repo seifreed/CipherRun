@@ -331,6 +331,9 @@ API policy IDs are per tenant (two tenants can both own `pci`); admins add
   Each client offers its captured ALPN list, so `alpn` (JSON), the CSV/HTML
   `ALPN` column and `/ ALPN h2` (terminal) show what the server picked; `null`
   means no ALPN agreed or the client offers none (Java, OpenSSL, mail clients).
+  `-c` simulates the newest Chrome (Chromium 137), Firefox, Safari, Edge and
+  Android (15) profiles; PQ-capable ones offer X25519MLKEM768 first, so
+  `key_exchange` is `ECDH X25519MLKEM768` on PQ servers (Cloudflare, Google).
 - **`--proxy` with `--sni-name`.** The TLS probes CONNECT to the scanned IP;
   the HTTP header request does too and sends the override as SNI and `Host`
   inside the tunnel (HTTP/1.1, response head only), so HSTS/A+ is read from the

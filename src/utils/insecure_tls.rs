@@ -52,14 +52,6 @@ pub fn insecure_client_config_with_provider(
         .with_no_client_auth())
 }
 
-/// The process-default crypto provider (installing the bundled one first).
-pub(crate) fn default_crypto_provider() -> rustls::crypto::CryptoProvider {
-    ensure_ring_provider();
-    rustls::crypto::CryptoProvider::get_default()
-        .map(|provider| provider.as_ref().clone())
-        .expect("ensure_ring_provider installs a process-default crypto provider")
-}
-
 /// Like [`insecure_client_config`] but presenting a client certificate for
 /// mutual TLS.
 ///
