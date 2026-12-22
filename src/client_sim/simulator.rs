@@ -57,6 +57,7 @@ pub struct ClientSimulator {
     starttls: Option<crate::starttls::StarttlsProtocol>,
     starttls_server_mode: bool,
     starttls_hostname: Option<String>,
+    sni_override: Option<String>,
 }
 
 impl ClientSimulator {
@@ -69,7 +70,16 @@ impl ClientSimulator {
             starttls: None,
             starttls_server_mode: false,
             starttls_hostname: None,
+            sni_override: None,
         }
+    }
+
+    /// Send this name as TLS SNI (`--sni-name`) instead of the target host.
+    ///
+    /// Without an override an IP-literal target sends no SNI, like a browser.
+    pub fn with_sni(mut self, sni: Option<String>) -> Self {
+        self.sni_override = sni;
+        self
     }
 
     /// Configure STARTTLS negotiation before each simulated handshake.
@@ -243,7 +253,11 @@ impl ClientSimulator {
         let connector = TlsConnector::from(Arc::new(config));
 
         // Connect with TLS
-        let domain = crate::utils::network::server_name_for_hostname(&self.target.hostname)?;
+        let sni = self
+            .sni_override
+            .as_deref()
+            .unwrap_or(&self.target.hostname);
+        let domain = crate::utils::network::server_name_for_hostname(sni)?;
 
         let tls_stream = timeout(self.read_timeout, connector.connect(domain, stream)).await??;
 

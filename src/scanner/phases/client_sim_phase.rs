@@ -72,7 +72,8 @@ impl ScanPhase for ClientSimPhase {
                 context.args.starttls_protocol(),
                 context.args.starttls.xmpphost.clone(),
             )
-            .with_starttls_server_mode(context.args.starttls_server_mode());
+            .with_starttls_server_mode(context.args.starttls_server_mode())
+            .with_sni(context.args.tls.sni_name.clone());
 
         // Simulate popular clients for faster scanning
         // This tests a representative sample of:
@@ -173,5 +174,45 @@ mod tests {
             .expect("phase should store its simulation results");
         assert_eq!(results.len(), 5);
         assert!(results.iter().all(|result| !result.success));
+    }
+
+    #[tokio::test]
+    async fn execute_sends_sni_override_in_simulated_client_hello() {
+        use crate::vulnerabilities::test_support::{sni_capture_target, spawn_sni_capture};
+
+        let (addr, captured) = spawn_sni_capture().await;
+        let mut args = ScanRequest::default();
+        args.tls.sni_name = Some("vhost.example.test".to_string());
+        let mut context = ScanContext::new(sni_capture_target(addr), Arc::new(args), None, None);
+
+        ClientSimPhase::new()
+            .execute(&mut context)
+            .await
+            .expect("connection failures should be recorded per client");
+
+        assert_eq!(
+            captured
+                .await
+                .expect("capture task should finish")
+                .as_deref(),
+            Some("vhost.example.test")
+        );
+    }
+
+    #[tokio::test]
+    async fn ip_literal_target_without_override_sends_no_sni() {
+        use crate::vulnerabilities::test_support::spawn_sni_capture;
+
+        let (addr, captured) = spawn_sni_capture().await;
+        let target = Target::with_ips("127.0.0.1".to_string(), addr.port(), vec![addr.ip()])
+            .expect("localhost target should be valid");
+        let mut context = ScanContext::new(target, Arc::new(ScanRequest::default()), None, None);
+
+        ClientSimPhase::new()
+            .execute(&mut context)
+            .await
+            .expect("connection failures should be recorded per client");
+
+        assert_eq!(captured.await.expect("capture task should finish"), None);
     }
 }
