@@ -73,9 +73,11 @@ file of `--mx` (`scan_type: mx_records`) and of mass scans (`--file`, `--asn`,
 `--cidr`; `scan_type: mass_scan`) is an envelope whose `results[].scan_results`
 (MX) or `results[].results` (mass) entries follow the schema.
 
-In `--json` output (and in each result of the `--mx` and mass-scan JSON
-collections and of the API's `GET /api/v1/scan/{id}/results`) every finding's
-`evidence` names the `port` and `sni` it was observed on. A scan that used one
+In `--json` output (and in each result of the `--mx`, mass-scan and
+`--scan-all-ips` JSON collections and of the API's
+`GET /api/v1/scan/{id}/results`) every finding's `evidence` names the `port`
+and `sni` it was observed on; per-address results (`scanned_ips[].results`,
+`ip_results[].results`) also name their address in `affected_ip`. A scan that used one
 address (`--ip`, `--first-ip-only`, or a host resolving to one address)
 records it in `scanned_ip` and fills each finding's `evidence.affected_ip`
 with it. A multi-IP scan lists every address
@@ -616,9 +618,9 @@ note of the OCSP outcome. If the CRL cannot answer either, the OCSP outcome
 stands; it is never reported as not revoked.
 A leaf carrying OCSP Must-Staple (TLS Feature `status_request`, RFC 7633) is
 always probed for a stapled response, even without `--ocsp`; when the TLS 1.2
-probe completes without one, the certificate gets a `High`
-`MustStapleNotStapled` issue and is not valid, since Firefox refuses such a
-connection. If the probe fails (for example on a TLS 1.3-only server) no
+probe (or, on TLS 1.3-only servers, the OpenSSL SCT handshake) completes
+without one, the certificate gets a `High` `MustStapleNotStapled` issue and is
+not valid, since Firefox refuses such a connection. If both probes fail no
 verdict is given. The grade is unchanged.
 A certificate confirmed revoked under `--phone-out` grades `F`, as
 SSL Labs does; `T`, `M`, and `Unverified` grades are kept. `--hardfail` makes
@@ -761,7 +763,10 @@ The HTTP header check (`--headers`) interprets headers as browsers do. Repeated
 headers arrive joined with commas: only the first Strict-Transport-Security
 and X-Content-Type-Options value counts, X-Frame-Options values form a set
 (`DENY, DENY` is DENY) and the last recognised Referrer-Policy token is the
-policy. An enforced CSP `frame-ancestors` directive replaces X-Frame-Options,
+policy. An HSTS header that repeats a directive (two `max-age`, say) breaks
+RFC 6797 §6.1 and browsers ignore all of it, so it is graded as an invalid
+HSTS header (`HIGH`), reported as not enabled and earns no `A+`.
+An enforced CSP `frame-ancestors` directive replaces X-Frame-Options,
 and `'unsafe-inline'` is not reported in a CSP source list that also has a
 nonce, a hash or `'strict-dynamic'` (CSP3 ignores it there). `'unsafe-inline'`
 costs points only when it lets inline script run (script-src-elem/-attr,
@@ -770,11 +775,14 @@ allowing only inline style is an `INFO` finding, as Mozilla Observatory scores
 it neutral. `Access-Control-Allow-Origin: *` (a public resource, neutral on
 Observatory) and its combination with `Access-Control-Allow-Credentials: true`
 (which browsers refuse, so credentials are never exposed) are `INFO` findings
-too. Redirects are
+too. `X-XSS-Protection` costs no points either (Observatory v2 dropped the
+test): an enabling value such as `1; mode=block` is an `INFO` finding that
+recommends `0` or removing the header (OWASP). Redirects are
 followed like securityheaders.com and Mozilla Observatory do: up to 10
 301/302/303/307/308 hops, https only. Content headers (CSP, X-Frame-Options,
 Referrer-Policy, Permissions-Policy, COOP/COEP/CORP, X-Content-Type-Options)
-and cookies are graded on the final response; HSTS is judged on the first
+are graded on the final response and cookies on every response of the chain
+(a browser keeps them all); HSTS is judged on the first
 response of the scanned host (RFC 6797 §8.1), so HSTS set only after a redirect
 does not count. A redirect to another host is resolved, refused when it points
 to a private or local address without `--allow-private`, pinned to the checked
@@ -785,6 +793,27 @@ invalid Location, private address, fetch failed) is in every output format as
 `redirect_chain`; grading then uses the last response fetched. The server-clock
 check adds a cached response's `Age` to its `Date` (RFC 9111 §5.1): a CDN cache
 hit carries the origin's generation time, so `Date` alone is not clock skew.
+Cookies and the cross-origin policies count toward the header score the way
+Mozilla HTTP Observatory v2 scores them. Observatory's single cookie result,
+the most serious one, becomes one `Set-Cookie` finding that names the cookie
+and the Observatory test: a session cookie (name containing `sess` or `login`)
+without `Secure` and no HSTS is `CRITICAL` (-40 on Observatory), without
+`HttpOnly` `CRITICAL` (-30), a cookie without `Secure`, an invalid SameSite or
+`SameSite=None` without `Secure`, and an anti-CSRF cookie without SameSite are
+`HIGH` (-20), a session cookie without `Secure` behind HSTS is `MEDIUM` (-10)
+and another cookie without `Secure` behind HSTS is `LOW` (-5). HSTS counts when
+the first response sends a `max-age` of at least six months or the host is
+preloaded (known with `--hsts-preload`). Cookies only missing SameSite, and
+`__Host-`/`__Secure-` cookies that break their prefix rules (browsers reject
+them), are `INFO`. A Cross-Origin-Resource-Policy, -Opener-Policy or
+-Embedder-Policy value browsers do not recognise (tokens are case-sensitive; a
+repeated header is not one token) is `LOW` (-5 on Observatory); an absent one
+costs nothing. Observatory's bonus points are not modelled: the score stays
+within 0-100.
+`Set-Cookie` attributes are read as browsers do (RFC 6265 §5.2, RFC 6265bis):
+names are case-insensitive, `Secure` and `HttpOnly` ignore any value
+(`Secure=true` is Secure), a repeated attribute keeps its last value and an
+unknown `SameSite` value counts as no SameSite.
 `--no-check-certificate` grades as if the certificate were trusted (SSL Labs'
 "trust ignored" grade) but the report keeps the real expiry, hostname and
 trust status, so an expired or untrusted certificate is never shown as valid.
@@ -807,9 +836,10 @@ read from one OpenSSL handshake offering both extensions
 travel in the leaf's entry of the encrypted Certificate message. Only when
 that handshake fails too are the TLS-extension and OCSP SCT channels reported
 as not checked (`null`, "No (TLS extension and OCSP not checked)" when the
-certificate has none). Stapling detection on TLS 1.3-only servers still falls
-back to the pre-handshake capture, where a stapled response is encrypted and
-cannot be observed.
+certificate has none). The same handshake feeds OCSP stapling detection on
+TLS 1.3-only servers, whose staple is encrypted and invisible to the
+pre-handshake capture; that capture remains the fallback only when both
+probes fail.
 OCSP now uses the same injectable URL-validation boundary as CRL, so its full
 validated HTTP flow is tested against a signed loopback responder without
 relaxing production URL validation or making external network requests.
@@ -1062,6 +1092,9 @@ successful negotiation as supported, and keeps a silent post-ClientHello peer
 inconclusive when its read deadline expires.
 BREACH response reads preserve partial data on recoverable EOF/timeouts and
 distinguish fatal read errors; deterministic unit tests cover each outcome.
+The BREACH compression probe offers `gzip, deflate, br, zstd` (what current
+browsers send), so a server that compresses only with Brotli or Zstandard is
+seen as compressing.
 The BREACH reflection and secret probes ask for an uncompressed body
 (`Accept-Encoding: identity`, compression has its own probe), so a compressing
 server that reflects input is still seen; a body compressed anyway leaves that
