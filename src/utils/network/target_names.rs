@@ -166,10 +166,12 @@ fn split_url_target(input: &str) -> Result<(String, Option<u16>)> {
     if url.path() != "/" || url.query().is_some() || url.fragment().is_some() {
         crate::tls_bail!("Target URL must not include a path, query, or fragment");
     }
-    let host = url
-        .host_str()
-        .expect("parsed HTTP(S) URLs always have a host")
-        .to_string();
+    // `host_str()` keeps the brackets of an IPv6 literal (`[2001:db8::1]`),
+    // which no later stage accepts; take the address itself instead.
+    let host = match url.host().expect("parsed HTTP(S) URLs always have a host") {
+        url::Host::Ipv6(address) => address.to_string(),
+        host => host.to_string(),
+    };
     if matches!(url.port(), Some(0)) {
         crate::tls_bail!("Port must be between 1 and 65535");
     }
@@ -226,6 +228,25 @@ mod tests {
         assert!(matches!(error, crate::TlsError::InvalidInput { .. }));
         assert!(error.to_string().contains("internationalized domain name"));
         assert!(split_target_host_port("bü|cher.de").is_err());
+    }
+
+    #[test]
+    fn split_url_target_unbrackets_ipv6_hosts() {
+        for (input, port) in [
+            ("https://[2606:4700::6810:84e5]", Some(443)),
+            ("https://[2606:4700::6810:84E5]:8443/", Some(8443)),
+            ("http://[2606:4700::6810:84e5]", Some(80)),
+        ] {
+            assert_eq!(
+                split_target_host_port(input).expect(input),
+                ("2606:4700::6810:84e5".to_string(), port),
+                "{input}"
+            );
+        }
+        assert_eq!(
+            split_target_host_port("https://192.0.2.1:8443").unwrap(),
+            ("192.0.2.1".to_string(), Some(8443))
+        );
     }
 
     #[test]
