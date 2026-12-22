@@ -30,6 +30,10 @@ const RSA_SIGNATURE_PROBE_CIPHERS: &[u16] = &[
     0x0033,
 ];
 
+/// DHE-DSS suites offered when probing DSA schemes.
+const DSA_SIGNATURE_PROBE_CIPHERS: &[u16] =
+    &[0x00a3, 0x00a2, 0x006a, 0x0040, 0x0038, 0x0032, 0x0013];
+
 /// ECDHE-ECDSA suites offered when probing ECDSA and EdDSA schemes.
 const ECDSA_SIGNATURE_PROBE_CIPHERS: &[u16] =
     &[0xc02c, 0xc02b, 0xcca9, 0xc024, 0xc023, 0xc00a, 0xc009];
@@ -42,14 +46,28 @@ fn signature_probe_ciphers(scheme: u16) -> &'static [u16] {
     match scheme {
         // ecdsa_* (0x??03), ed25519 (0x0807), ed448 (0x0808)
         s if s & 0xff == 0x03 || s == 0x0807 || s == 0x0808 => ECDSA_SIGNATURE_PROBE_CIPHERS,
+        // dsa_* (0x??02)
+        s if s & 0xff == 0x02 => DSA_SIGNATURE_PROBE_CIPHERS,
         _ => RSA_SIGNATURE_PROBE_CIPHERS,
     }
 }
 
 /// Enumerated signature schemes: (IANA code point, IANA name, probed over
 /// TLS 1.2). The name is also the OpenSSL name for the TLS 1.3 probe. PSS
-/// keys and ML-DSA (draft-ietf-tls-mldsa) are probed over TLS 1.3 only.
+/// keys and ML-DSA (draft-ietf-tls-mldsa) are probed over TLS 1.3 only; the
+/// legacy MD5, SHA-1, SHA-224 and DSA schemes (RFC 5246, deprecated by
+/// RFC 9155) over TLS 1.2 only, as sslscan and testssl do.
 const SIGNATURE_SCHEMES: &[(u16, &str, bool)] = &[
+    (0x0101, "rsa_pkcs1_md5", true),
+    (0x0201, "rsa_pkcs1_sha1", true),
+    (0x0202, "dsa_sha1", true),
+    (0x0203, "ecdsa_sha1", true),
+    (0x0301, "rsa_pkcs1_sha224", true),
+    (0x0302, "dsa_sha224", true),
+    (0x0303, "ecdsa_sha224", true),
+    (0x0402, "dsa_sha256", true),
+    (0x0502, "dsa_sha384", true),
+    (0x0602, "dsa_sha512", true),
     (0x0401, "rsa_pkcs1_sha256", true),
     (0x0501, "rsa_pkcs1_sha384", true),
     (0x0601, "rsa_pkcs1_sha512", true),
@@ -77,9 +95,11 @@ pub(crate) fn signature_scheme_name(scheme: u16) -> Option<&'static str> {
         .map(|(_, name, _)| *name)
 }
 
-/// TLS 1.3 forbids RSA PKCS#1 v1.5 in CertificateVerify (RFC 8446 4.2.3).
+/// TLS 1.3 CertificateVerify allows only curve-bound ECDSA and the 0x08xx and
+/// later schemes: RSA PKCS#1 v1.5, DSA, MD5, SHA-1 and SHA-224 are forbidden
+/// (RFC 8446 4.2.3).
 fn is_tls13_scheme(scheme: u16) -> bool {
-    !matches!(scheme, 0x0401 | 0x0501 | 0x0601)
+    matches!(scheme, 0x0403 | 0x0503 | 0x0603) || scheme >= 0x0800
 }
 
 pub struct SignatureTester {
@@ -316,8 +336,8 @@ mod tests {
 
     #[tokio::test]
     async fn tls13_only_ml_dsa_server_reports_its_ml_dsa_scheme() {
-        // 11 TLS 1.2 probes (refused) and 14 single-scheme TLS 1.3 probes.
-        let addr = crate::utils::test_support::spawn_ml_dsa_tls13_server(25);
+        // 21 TLS 1.2 probes (refused) and 14 single-scheme TLS 1.3 probes.
+        let addr = crate::utils::test_support::spawn_ml_dsa_tls13_server(35);
         let target = Target::with_ips("localhost".to_string(), addr.port(), vec![addr.ip()])
             .expect("target should build");
 
@@ -337,9 +357,45 @@ mod tests {
         assert!(result.algorithms.iter().any(|a| a.iana_value == 0x0905));
     }
 
+    #[tokio::test]
+    async fn legacy_sha1_and_sha224_schemes_are_enumerated() {
+        // sslscan and testssl list SHA-1/SHA-224 signatures (github.com
+        // signs with rsa_pkcs1_sha224 when offered); they were never probed.
+        let addr = crate::utils::test_support::spawn_rsa_tls12_server(35, |acceptor| {
+            acceptor
+                .set_cipher_list("ECDHE-RSA-AES128-GCM-SHA256:@SECLEVEL=0")
+                .expect("ECDHE suite");
+            acceptor
+                .set_sigalgs_list("RSA+SHA1:RSA+SHA224:RSA+SHA256")
+                .expect("signature algorithms");
+        });
+        let target = Target::with_ips("localhost".to_string(), addr.port(), vec![addr.ip()])
+            .expect("target should build");
+
+        let result = SignatureTester::new(target)
+            .enumerate_signatures()
+            .await
+            .expect("enumeration should run");
+
+        let supported: Vec<&str> = result
+            .algorithms
+            .iter()
+            .filter(|algorithm| algorithm.supported)
+            .map(|algorithm| algorithm.name.as_str())
+            .collect();
+        assert_eq!(
+            supported,
+            ["rsa_pkcs1_sha1", "rsa_pkcs1_sha224", "rsa_pkcs1_sha256"]
+        );
+        assert_eq!(result.algorithms.len(), 27);
+    }
+
     #[test]
     fn rsa_pkcs1_is_not_probed_over_tls13() {
         assert!(!is_tls13_scheme(0x0401));
+        assert!(!is_tls13_scheme(0x0201));
+        assert!(!is_tls13_scheme(0x0203));
+        assert!(!is_tls13_scheme(0x0402));
         assert!(is_tls13_scheme(0x0403));
         assert!(is_tls13_scheme(0x0905));
     }
@@ -385,7 +441,7 @@ mod tests {
             .expect("test listener address should exist");
 
         let server = tokio::spawn(async move {
-            for probe_index in 0..11 {
+            for probe_index in 0..21 {
                 let (mut socket, _) = listener
                     .accept()
                     .await
@@ -558,8 +614,19 @@ mod tests {
                 ECDSA_SIGNATURE_PROBE_CIPHERS
             );
         }
-        for scheme in [0x0401, 0x0501, 0x0601, 0x0804, 0x0805, 0x0806] {
+        for scheme in [
+            0x0401, 0x0501, 0x0601, 0x0804, 0x0805, 0x0806, 0x0101, 0x0201,
+        ] {
             assert_eq!(signature_probe_ciphers(scheme), RSA_SIGNATURE_PROBE_CIPHERS);
+        }
+        for scheme in [0x0203, 0x0303] {
+            assert_eq!(
+                signature_probe_ciphers(scheme),
+                ECDSA_SIGNATURE_PROBE_CIPHERS
+            );
+        }
+        for scheme in [0x0202, 0x0302, 0x0402, 0x0502, 0x0602] {
+            assert_eq!(signature_probe_ciphers(scheme), DSA_SIGNATURE_PROBE_CIPHERS);
         }
         assert!(
             RSA_SIGNATURE_PROBE_CIPHERS

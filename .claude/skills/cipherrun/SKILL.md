@@ -120,7 +120,7 @@ cipherrun pqc --ssh-host github.com [--ssh-port 22] [--json]           # live SS
 - ML-DSA-only servers (TLS 1.3) are detected; certificates show `ML-DSA-65` /
   `SLH-DSA-*` names, not OIDs. All client simulations failing against them is
   real: the simulated browsers offer no ML-DSA scheme.
-- `--show-sigs` lists 17 schemes: TLS 1.2 via ServerKeyExchange, TLS 1.3 via a
+- `--show-sigs` lists 27 schemes (legacy MD5/SHA-1/SHA-224/DSA ones TLS 1.2 only): TLS 1.2 via ServerKeyExchange, TLS 1.3 via a
   one-scheme OpenSSL handshake each (incl. `rsa_pss_pss_*`, `mldsa44/65/87`).
 - `client_hello_tolerance`: baseline vs 1800 B X25519MLKEM768 ClientHello in one
   record vs split across two records. `intolerant` = PQ browsers can't connect
@@ -227,9 +227,8 @@ alone = `certificate_unavailable`). System resolver stripping DNSSEC =
 - **Which address?** `--json` has `scanned_ip` (and findings' `affected_ip`)
   only for single-address scans (`--ip`, `--first-ip-only`, one A/AAAA); a
   multi-IP aggregate lists `scanned_ips` and leaves `affected_ip` null.
-  Findings' `evidence.port`/`sni` are filled in `--json`, the `--mx`/mass/
-  `--scan-all-ips` collections and the API results alike; per-address results
-  (`scanned_ips[].results`) carry their own `affected_ip`.
+  Findings' `evidence.port`/`sni` are filled in `--json`, the `--mx`/mass
+  collections and the API results alike.
 - **Ciphers and rating in files:** XML (`<ciphers>`), CSV and HTML (Cipher
   Suites + Cipher Order tables) list every accepted suite per protocol; all
   formats carry the rating warnings that explain a capped grade.
@@ -341,7 +340,7 @@ API policy IDs are per tenant (two tenants can both own `pci`); admins add
   leaf RSA exponent 1 gives F (Critical `InsecureRsaExponent` issue);
   a SHA-1/MD5-signed leaf or intermediate grades T. Chains are checked along the
   path clients build: out-of-order or extra certificates are only a Low `ChainOrder`
-  issue, and a final cross-signed copy of a stored root is not checked for expiry/SHA-1. An untrusted chain is completed through AIA caIssuers downloads (HTTP, SSRF-guarded, no `--phone-out` needed): then trusted, Medium `ChainIncomplete`, grade capped at B like SSL Labs (badssl incomplete-chain = B, not T; offline/blocked HTTP = T). A publicly trusted leaf valid > 398 days is a High `ValidityTooLong` issue (Chrome/Apple reject it; grade unchanged, `--add-ca` roots exempt). A Must-Staple leaf served without a staple (TLS 1.2 probe, or the OpenSSL SCT handshake on TLS 1.3-only servers, which also feeds stapling detection there; runs without `--ocsp`) is a High `MustStapleNotStapled` issue (Firefox hard-fails); probe failure = no verdict. "Cert Transparency" counts SCTs from the certificate, the TLS `signed_certificate_timestamp` extension and the stapled OCSP response (same TLS 1.2 probe; TLS 1.3-only servers get an OpenSSL handshake that reads them from the encrypted Certificate message; per-channel counts, log IDs and log operator/description (bundled Google list; unknown logs keep the base64 ID) in JSON `certificate_chain.sct_delivery`, "SCT Logs" line in the terminal); only if both probes fail are the last two not checked (`null`), so "No (TLS extension and OCSP not checked)" is not a confirmed absence. OCSP error/unknown falls back to the CRL (method shows which answered). Cipher strength is effective: 3DES/IDEA/RC2 (64-bit block) and
+  issue, and a final cross-signed copy of a stored root is not checked for expiry/SHA-1. An untrusted chain is completed through AIA caIssuers downloads (HTTP, SSRF-guarded, no `--phone-out` needed): then trusted, Medium `ChainIncomplete`, grade capped at B like SSL Labs (badssl incomplete-chain = B, not T; offline/blocked HTTP = T). A publicly trusted leaf valid > 398 days is a High `ValidityTooLong` issue (Chrome/Apple reject it; grade unchanged, `--add-ca` roots exempt). A Must-Staple leaf served without a staple (TLS 1.2 probe, runs without `--ocsp`) is a High `MustStapleNotStapled` issue (Firefox hard-fails); probe failure = no verdict. "Cert Transparency" counts SCTs from the certificate, the TLS `signed_certificate_timestamp` extension and the stapled OCSP response (same TLS 1.2 probe; TLS 1.3-only servers get an OpenSSL handshake that reads them from the encrypted Certificate message; per-channel counts, log IDs and log operator/description (bundled Google list; unknown logs keep the base64 ID) in JSON `certificate_chain.sct_delivery`, "SCT Logs" line in the terminal); only if both probes fail are the last two not checked (`null`), so "No (TLS extension and OCSP not checked)" is not a confirmed absence. OCSP error/unknown falls back to the CRL (method shows which answered). Cipher strength is effective: 3DES/IDEA/RC2 (64-bit block) and
   RC4 are `LOW`, not `MEDIUM`, despite 128/168-bit nominal keys. "Unverified" means the certificate or cipher suites could not be
   retrieved. A+ is an A with no warnings plus HSTS with `max-age` >= 180 days,
   as in SSL Labs; targets without an HTTP response (STARTTLS, RDP, `--mx`, or a
@@ -434,25 +433,16 @@ API policy IDs are per tenant (two tenants can both own `pci`); admins add
   DHE) and flags only known primes <= 1024 bits; ffdhe2048/RFC 3526 = clean.
 - **HTTP header grade (`--headers`)** reads headers the way browsers do:
   repeated headers use the first HSTS / X-Content-Type-Options value, the
-  X-Frame-Options value set and the last known Referrer-Policy token; an HSTS
-  header repeating a directive is invalid (browsers drop it: no HSTS, no A+); CSP
+  X-Frame-Options value set and the last known Referrer-Policy token; CSP
   `frame-ancestors` replaces X-Frame-Options; `'unsafe-inline'` next to a
   nonce, hash or `'strict-dynamic'` is not flagged, and inline style alone
   (no inline script) is only `INFO`, like `Access-Control-Allow-Origin: *`
-  (with or without credentials, which browsers refuse with `*`) and
-  `X-XSS-Protection: 1; mode=block` (not scored). Redirects are followed (max
-  10, https only): content headers are graded on the final page, cookies on
-  every hop,
+  (with or without credentials, which browsers refuse with `*`). Redirects are followed (max
+  10, https only): content headers and cookies are graded on the final page,
   HSTS on the first response of the scanned host. Check `redirect_chain`: a hop
   with `not_followed` (loop, not_https, private_address without
   `--allow-private`, fetch_failed...) means the grade is for that 3xx response.
   The server-time check uses `Date + Age`, so a CDN cache hit is not skew.
-  Cookies and invalid CORP/COOP/COEP values cost points as on Observatory v2
-  (one `Set-Cookie` finding = the worst cookie; session cookie without
-  Secure/HttpOnly is CRITICAL; HSTS >= 6 months softens Secure findings);
-  Observatory bonuses are not modelled, so scores can sit below Observatory's.
-  Cookie attributes parse like browsers: `Secure=true` is Secure, names are
-  case-insensitive, last `SameSite` wins, unknown SameSite = none.
 - **`--no-check-certificate`** ignores trust only in the grade; the certificate
   facts are still reported.
 - **Compliance** fails closed: a missing certificate fails key-size and
