@@ -826,6 +826,29 @@ async fn test_inactive_target_does_not_trigger_other_vulnerability_verdicts() {
     }
 }
 
+#[tokio::test]
+async fn test_tls_fallback_result_carries_no_cve() {
+    // CVE-2014-8730 is POODLE TLS (F5/A10 padding checks), not a missing
+    // TLS_FALLBACK_SCSV, which has no CVE.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let target = Target::with_ips(
+        "localhost".to_string(),
+        port,
+        vec!["127.0.0.1".parse().unwrap()],
+    )
+    .unwrap();
+
+    let result = super::VulnerabilityScanner::new(target)
+        .test_tls_fallback()
+        .await
+        .unwrap();
+
+    assert_eq!(result.cve, None);
+    assert_eq!(result.cwe.as_deref(), Some("CWE-757"));
+}
+
 #[test]
 fn evaluate_beast_with_tls10_cbc_ciphers() {
     let ciphers = vec![make_cipher("AES128-CBC", 128, false)];

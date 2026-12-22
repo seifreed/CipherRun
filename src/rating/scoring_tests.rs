@@ -183,7 +183,7 @@ fn test_user_reported_issue_fix() {
         vulnerable: true, // This should NOT affect grade anymore
         inconclusive: false,
         details: "TLS_FALLBACK_SCSV not supported".to_string(),
-        cve: Some("CVE-2014-8730".to_string()),
+        cve: None,
         cwe: Some("CWE-757".to_string()),
         severity: crate::vulnerabilities::Severity::High,
     }];

@@ -278,7 +278,9 @@ impl VulnerabilityScanner {
             vulnerable: result.vulnerable,
             inconclusive: result.inconclusive,
             details: result.details,
-            cve: Some("CVE-2014-8730".to_string()),
+            // A missing TLS_FALLBACK_SCSV (RFC 7507) has no CVE of its own;
+            // CVE-2014-8730 is the F5/A10 POODLE-TLS padding flaw.
+            cve: None,
             cwe: Some("CWE-757".to_string()),
             severity: tls_fallback_severity(result.vulnerable, result.has_tls13_or_higher),
         })
