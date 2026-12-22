@@ -1010,6 +1010,8 @@ cipherrun remediate results.json --format envoy --output envoy-tls.yaml
 # Explicitly authorized internal-network scans (local CLI only)
 cipherrun --allow-private intranet.example.internal
 cipherrun --allow-cidr 10.20.0.0/16 host.internal
+# The monitor takes the same opt-ins, for addresses and local names alike
+cipherrun --monitor --monitor-domain intranet.example.internal --allow-private
 
 # Live SSH post-quantum key-exchange check (reads the server KEXINIT, no login)
 cipherrun pqc --ssh-host github.com

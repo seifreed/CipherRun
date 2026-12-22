@@ -84,7 +84,11 @@ impl MonitorCommand {
         use crate::monitor::MonitoredDomain;
 
         if let Some(domain_str) = &self.args.monitoring.domain {
-            let parsed = HostPortInput::parse_with_default_port(domain_str, 443)?;
+            let parsed = HostPortInput::parse_with_default_port_and_private(
+                domain_str,
+                443,
+                daemon.permits_private_targets(),
+            )?;
             let domain = MonitoredDomain::new(parsed.hostname, parsed.port)
                 .with_interval(default_interval_seconds);
             daemon.add_domain(domain).await?;
@@ -341,6 +345,28 @@ mod tests {
             .expect("private opt-ins should be accepted");
         assert!(daemon.target_network().allow_private);
         assert_eq!(daemon.target_network().allow_cidrs.len(), 1);
+
+        let directory = tempfile::tempdir().unwrap();
+        let domains_file = directory.path().join("domains.txt");
+        std::fs::write(&domains_file, "files.corp.internal\n").unwrap();
+        let mut args = Args::default();
+        args.network.allow_cidrs = vec!["10.0.0.0/8".to_string()];
+        args.monitoring.domains_file = Some(domains_file);
+        args.monitoring.domain = Some("intranet.example.internal".to_string());
+        let daemon = MonitorCommand::new(args)
+            .prepare_monitor(crate::monitor::MonitorConfig::default())
+            .await
+            .expect("private opt-ins should admit private hostnames, like a scan");
+        assert_eq!(daemon.stats().await.total_domains, 2);
+
+        let mut args = Args::default();
+        args.monitoring.domain = Some("intranet.example.internal".to_string());
+        let err = MonitorCommand::new(args)
+            .prepare_monitor(crate::monitor::MonitorConfig::default())
+            .await
+            .err()
+            .expect("private hostnames still need an opt-in");
+        assert!(err.to_string().contains("Private/local hostnames"));
 
         let mut args = Args::default();
         args.network.allow_cidrs = vec!["not-a-cidr".to_string()];

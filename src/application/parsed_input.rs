@@ -2,15 +2,16 @@ use crate::security::input_validation::validate_hostname;
 use crate::utils::network::{normalize_dns_hostname, split_target_host_port};
 use crate::{Result, TlsError};
 
-fn normalize_host_for_input(hostname: String) -> Result<String> {
+fn normalize_host_for_input(hostname: String, allow_private: bool) -> Result<String> {
     let hostname = normalize_dns_hostname(hostname);
     validate_hostname(&hostname).map_err(|error| TlsError::InvalidInput {
         message: error.to_string(),
     })?;
     let normalized_host = hostname.trim_end_matches('.').to_ascii_lowercase();
-    if normalized_host == "localhost"
-        || normalized_host.ends_with(".local")
-        || normalized_host.ends_with(".internal")
+    if !allow_private
+        && (normalized_host == "localhost"
+            || normalized_host.ends_with(".local")
+            || normalized_host.ends_with(".internal"))
     {
         return Err(TlsError::InvalidInput {
             message: "Private/local hostnames are not allowed".to_string(),
@@ -121,7 +122,7 @@ impl HostPortDaysInput {
         };
 
         Ok(Self {
-            hostname: normalize_host_for_input(hostname)?,
+            hostname: normalize_host_for_input(hostname, false)?,
             port,
             days,
         })
@@ -136,6 +137,17 @@ pub struct HostPortInput {
 
 impl HostPortInput {
     pub fn parse_with_default_port(raw: &str, default_port: u16) -> Result<Self> {
+        Self::parse_with_default_port_and_private(raw, default_port, false)
+    }
+
+    /// Like [`Self::parse_with_default_port`], but `allow_private` admits
+    /// `localhost`, `*.local` and `*.internal` names (`--allow-private` /
+    /// `--allow-cidr`); their addresses are SSRF-checked when resolved.
+    pub fn parse_with_default_port_and_private(
+        raw: &str,
+        default_port: u16,
+        allow_private: bool,
+    ) -> Result<Self> {
         if default_port == 0 {
             return Err(TlsError::InvalidInput {
                 message: "Default port must be between 1 and 65535".to_string(),
@@ -147,7 +159,7 @@ impl HostPortInput {
         })?;
 
         Ok(Self {
-            hostname: normalize_host_for_input(hostname)?,
+            hostname: normalize_host_for_input(hostname, allow_private)?,
             port: port.unwrap_or(default_port),
         })
     }

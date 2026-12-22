@@ -163,10 +163,16 @@ impl MonitorDaemon {
         self
     }
 
+    /// Whether `--allow-private` / `--allow-cidr` admit private targets.
+    pub fn permits_private_targets(&self) -> bool {
+        self.target_network.permits_private_resolution()
+    }
+
     /// Load domains from file
     pub async fn load_domains(&self, path: impl AsRef<Path>) -> Result<()> {
         let path = path.as_ref();
         let mut inventory = self.inventory.lock().await;
+        inventory.set_allow_private_hostnames(self.permits_private_targets());
         inventory.load_from_file(path, self.config.monitor.default_interval_seconds)?;
         // The file format has no per-domain thresholds, so apply the configured
         // ones; otherwise the [thresholds] config section would be ignored.
@@ -181,6 +187,7 @@ impl MonitorDaemon {
         let started = Instant::now();
         domain.alert_thresholds = (&self.config.monitor.thresholds).into();
         let mut inventory = self.inventory.lock().await;
+        inventory.set_allow_private_hostnames(self.permits_private_targets());
         inventory.add_domain(domain)?;
         let inventory_domains = inventory.len();
         drop(inventory);

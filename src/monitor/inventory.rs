@@ -132,6 +132,7 @@ impl MonitoredDomain {
 /// Certificate inventory - manages monitored domains
 pub struct CertificateInventory {
     domains: HashMap<String, MonitoredDomain>,
+    allow_private_hostnames: bool,
 }
 
 impl CertificateInventory {
@@ -139,7 +140,15 @@ impl CertificateInventory {
     pub fn new() -> Self {
         Self {
             domains: HashMap::new(),
+            allow_private_hostnames: false,
         }
+    }
+
+    /// Admit `localhost`, `*.local` and `*.internal` names, as a scan does
+    /// under `--allow-private` / `--allow-cidr`. Their addresses are still
+    /// checked against those opt-ins when the domain is scanned.
+    pub fn set_allow_private_hostnames(&mut self, allow: bool) {
+        self.allow_private_hostnames = allow;
     }
 
     /// Add a domain to the inventory
@@ -169,9 +178,10 @@ impl CertificateInventory {
             message: error.to_string(),
         })?;
         let normalized_hostname = hostname.trim_end_matches('.').to_ascii_lowercase();
-        if normalized_hostname == "localhost"
-            || normalized_hostname.ends_with(".local")
-            || normalized_hostname.ends_with(".internal")
+        if !self.allow_private_hostnames
+            && (normalized_hostname == "localhost"
+                || normalized_hostname.ends_with(".local")
+                || normalized_hostname.ends_with(".internal"))
         {
             return Err(TlsError::InvalidInput {
                 message: format!(
@@ -294,6 +304,7 @@ impl CertificateInventory {
         let mut domain_count = 0;
         let mut staged = CertificateInventory {
             domains: self.domains.clone(),
+            allow_private_hostnames: self.allow_private_hostnames,
         };
 
         for line in reader.lines() {
@@ -384,6 +395,7 @@ impl CertificateInventory {
         validate_json_domain_count(domains.len())?;
 
         let mut normalized_inventory = Self::new();
+        normalized_inventory.set_allow_private_hostnames(self.allow_private_hostnames);
         for domain in domains.into_values() {
             normalized_inventory.add_domain(domain)?;
         }
@@ -826,6 +838,26 @@ mod tests {
         let result = inventory.load_from_file(temp_file.path(), 3600);
 
         assert!(result.is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn private_hostname_opt_in_admits_local_names_from_every_source() -> Result<()> {
+        let mut temp_file = NamedTempFile::new()?;
+        writeln!(temp_file, "localhost\nfiles.corp.internal:8443")?;
+        let mut inventory = CertificateInventory::new();
+        inventory.set_allow_private_hostnames(true);
+        inventory.load_from_file(temp_file.path(), 3600)?;
+        inventory.add_domain(MonitoredDomain::new("printer.local".to_string(), 443))?;
+        assert_eq!(inventory.len(), 3);
+
+        let json_file = NamedTempFile::new()?;
+        inventory.save_to_file(json_file.path())?;
+        let mut reloaded = CertificateInventory::new();
+        assert!(reloaded.load_from_json(json_file.path()).is_err());
+        reloaded.set_allow_private_hostnames(true);
+        reloaded.load_from_json(json_file.path())?;
+        assert!(reloaded.get_domain("files.corp.internal:8443").is_some());
         Ok(())
     }
 
