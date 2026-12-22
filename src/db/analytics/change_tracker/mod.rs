@@ -604,7 +604,9 @@ impl ChangeTracker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::analytics::test_support::{insert_protocol, insert_scan, setup_db};
+    use crate::db::analytics::test_support::{
+        insert_cipher, insert_protocol, insert_scan, setup_db,
+    };
 
     #[test]
     fn test_change_severity_ordering() {
@@ -776,6 +778,63 @@ mod tests {
             ),
             Ordering::Less
         );
+    }
+
+    #[tokio::test]
+    async fn scans_without_cipher_or_protocol_data_are_not_diffed_against() {
+        let db = setup_db("change-tracker-unmeasured").await;
+        let tracker = ChangeTracker::new(db.clone());
+        let now = Utc::now();
+        // Full scan, protocol-only scan (`-p`), and a scan that tested neither.
+        let full = insert_scan(
+            &db,
+            "phases.example",
+            443,
+            now - chrono::Duration::hours(3),
+            None,
+            None,
+        )
+        .await;
+        let protocols_only = insert_scan(
+            &db,
+            "phases.example",
+            443,
+            now - chrono::Duration::hours(2),
+            None,
+            None,
+        )
+        .await;
+        let neither = insert_scan(
+            &db,
+            "phases.example",
+            443,
+            now - chrono::Duration::hours(1),
+            None,
+            None,
+        )
+        .await;
+        insert_protocol(&db, full, "TLS 1.2", true, true).await;
+        insert_protocol(&db, protocols_only, "TLS 1.2", true, true).await;
+        insert_cipher(&db, full, "TLS 1.2", "TLS_RSA_WITH_3DES_EDE_CBC_SHA", "low").await;
+
+        for (older, newer) in [
+            (full, protocols_only),
+            (protocols_only, full),
+            (protocols_only, neither),
+            (neither, protocols_only),
+        ] {
+            let changes = tracker
+                .detect_changes_between(older, newer)
+                .await
+                .expect("scans should compare");
+            assert!(
+                changes
+                    .iter()
+                    .all(|change| change.change_type != ChangeType::Cipher
+                        && change.change_type != ChangeType::Protocol),
+                "{changes:?}"
+            );
+        }
     }
 
     #[tokio::test]

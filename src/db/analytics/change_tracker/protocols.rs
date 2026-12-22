@@ -11,6 +11,16 @@ impl ChangeTracker {
     ) -> crate::Result<Vec<ChangeEvent>> {
         let protocols1 = self.get_protocols(scan_id_1).await?;
         let protocols2 = self.get_protocols(scan_id_2).await?;
+        // A scan that did not test protocols stores no protocol rows; it is
+        // not evidence that every protocol was disabled or enabled.
+        if protocols1.is_empty() || protocols2.is_empty() {
+            tracing::debug!(
+                event_name = "database.change_tracker.protocols_not_compared",
+                outcome = "protocol_data_missing",
+                "A scan has no protocol data; protocol changes not detected"
+            );
+            return Ok(Vec::new());
+        }
 
         let mut changes = Vec::new();
 

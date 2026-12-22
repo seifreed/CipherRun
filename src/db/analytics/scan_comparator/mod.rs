@@ -289,7 +289,9 @@ impl ScanComparator {
 mod tests {
     use super::*;
     use crate::db::DatabaseConfig;
-    use crate::db::analytics::test_support::{insert_scan, setup_db};
+    use crate::db::analytics::test_support::{
+        insert_cipher, insert_protocol, insert_scan, setup_db,
+    };
     use std::path::PathBuf;
 
     #[test]
@@ -352,6 +354,54 @@ mod tests {
         assert!(comparison.vulnerability_diff.unchanged.is_empty());
         assert!(!comparison.rating_diff.overall_changed);
         assert_eq!(comparison.summary.time_between_scans, 60);
+    }
+
+    #[tokio::test]
+    async fn compare_scans_does_not_diff_against_scans_without_that_data() {
+        let db = setup_db("scan-comparator-unmeasured").await;
+        let comparator = ScanComparator::new(db.clone());
+        let now = Utc::now();
+        let full = insert_scan(
+            &db,
+            "phases.example",
+            443,
+            now - chrono::Duration::hours(2),
+            None,
+            None,
+        )
+        .await;
+        let protocols_only = insert_scan(
+            &db,
+            "phases.example",
+            443,
+            now - chrono::Duration::hours(1),
+            None,
+            None,
+        )
+        .await;
+        let neither = insert_scan(&db, "phases.example", 443, now, None, None).await;
+        insert_protocol(&db, full, "TLS 1.2", true, true).await;
+        insert_protocol(&db, protocols_only, "TLS 1.2", true, true).await;
+        insert_cipher(&db, full, "TLS 1.2", "TLS_AES_128_GCM_SHA256", "high").await;
+
+        for (left, right) in [
+            (full, protocols_only),
+            (protocols_only, full),
+            (protocols_only, neither),
+            (neither, protocols_only),
+        ] {
+            let comparison = comparator
+                .compare_scans(left, right)
+                .await
+                .expect("scans should compare");
+            assert!(comparison.cipher_diff.added.is_empty());
+            assert!(comparison.cipher_diff.removed.is_empty());
+            assert!(comparison.protocol_diff.added.is_empty());
+            assert!(comparison.protocol_diff.removed.is_empty());
+            assert!(comparison.protocol_diff.preferred_change.is_none());
+            assert_eq!(comparison.summary.cipher_changes, 0);
+            assert_eq!(comparison.summary.protocol_changes, 0);
+        }
     }
 
     #[tokio::test]

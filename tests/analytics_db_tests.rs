@@ -1784,6 +1784,8 @@ async fn test_change_tracker_treats_added_low_cipher_as_weak() {
     )
     .await;
 
+    insert_cipher(&db, scan1, "TLS 1.2", "CIPHER_STRONG", "high", true).await;
+    insert_cipher(&db, scan2, "TLS 1.2", "CIPHER_STRONG", "high", true).await;
     insert_cipher(&db, scan2, "TLS 1.2", "CIPHER_LOW", "low", false).await;
 
     let tracker = ChangeTracker::new(Arc::clone(&db));

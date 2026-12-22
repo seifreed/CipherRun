@@ -26,6 +26,21 @@ impl ScanComparator {
     ) -> crate::Result<ProtocolDiff> {
         let protocols1 = self.get_protocols(scan_id_1).await?;
         let protocols2 = self.get_protocols(scan_id_2).await?;
+        // A scan that did not test protocols stores no protocol rows; diffing
+        // against it would report every protocol as added or removed.
+        if protocols1.is_empty() || protocols2.is_empty() {
+            tracing::debug!(
+                event_name = "database.scan_comparison.protocols_not_compared",
+                outcome = "protocol_data_missing",
+                "A scan has no protocol data; protocols not compared"
+            );
+            return Ok(ProtocolDiff {
+                added: Vec::new(),
+                removed: Vec::new(),
+                unchanged: Vec::new(),
+                preferred_change: None,
+            });
+        }
 
         let protocol_names1 = enabled_protocol_names_by_identity(&protocols1);
         let protocol_names2 = enabled_protocol_names_by_identity(&protocols2);

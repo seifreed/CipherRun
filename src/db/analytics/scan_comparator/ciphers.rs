@@ -109,6 +109,23 @@ fn to_cipher_change_info(previous: &CipherRecord, current: &CipherRecord) -> Cip
 }
 
 fn compare_cipher_records(ciphers1: &[CipherRecord], ciphers2: &[CipherRecord]) -> CipherDiff {
+    // A scan without cipher enumeration (for example `-p`) stores no cipher
+    // rows. It says nothing about the server's ciphers, so diffing against it
+    // would report every cipher of the other scan as added or removed.
+    if ciphers1.is_empty() || ciphers2.is_empty() {
+        tracing::debug!(
+            event_name = "database.scan_comparison.ciphers_not_compared",
+            outcome = "cipher_data_missing",
+            "A scan has no cipher data; ciphers not compared"
+        );
+        return CipherDiff {
+            added: Vec::new(),
+            removed: Vec::new(),
+            unchanged: Vec::new(),
+            changed: Vec::new(),
+        };
+    }
+
     let set1: BTreeMap<(String, String), &CipherRecord> = ciphers1
         .iter()
         .map(|cipher| (cipher_identity(cipher), cipher))

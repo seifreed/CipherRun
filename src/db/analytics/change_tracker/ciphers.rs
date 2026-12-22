@@ -12,6 +12,16 @@ impl ChangeTracker {
     ) -> crate::Result<Vec<ChangeEvent>> {
         let ciphers1 = self.get_ciphers(scan_id_1).await?;
         let ciphers2 = self.get_ciphers(scan_id_2).await?;
+        // A scan without cipher enumeration (for example `-p`) stores no cipher
+        // rows; it is not evidence that every cipher was added or removed.
+        if ciphers1.is_empty() || ciphers2.is_empty() {
+            tracing::debug!(
+                event_name = "database.change_tracker.ciphers_not_compared",
+                outcome = "cipher_data_missing",
+                "A scan has no cipher data; cipher changes not detected"
+            );
+            return Ok(Vec::new());
+        }
 
         let mut changes = Vec::new();
 
