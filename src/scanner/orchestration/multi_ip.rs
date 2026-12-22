@@ -91,7 +91,8 @@ impl Scanner {
                 &mut aggregated.protocols,
                 protocols_for_rating(&report.aggregated.protocols, &successful),
             );
-            let ssl_rating = self.calculate_rating_with_hsts(&aggregated, hsts_max_age);
+            let ssl_rating =
+                self.rating_over_served_chains(&mut aggregated, &successful, hsts_max_age);
             aggregated.protocols = displayed_protocols;
             aggregated.rating = Some(RatingResults {
                 ssl_rating: Some(ssl_rating),
@@ -99,6 +100,54 @@ impl Scanner {
         }
 
         Ok(aggregated)
+    }
+
+    /// Rating of `aggregated` graded with each distinct certificate chain a
+    /// backend served; the worst grade wins (lower score on a tie, then the
+    /// displayed chain, then the lowest address). The displayed chain is the
+    /// one most backends serve, so grading only it hid an expired or
+    /// untrusted certificate left on one backend of a load balancer. The
+    /// displayed chain is restored afterwards.
+    fn rating_over_served_chains(
+        &self,
+        aggregated: &mut ScanResults,
+        successful: &[&IpResult],
+        hsts_max_age: Option<u64>,
+    ) -> crate::rating::RatingResult {
+        let displayed = aggregated.certificate_chain.take();
+        let mut by_ip = successful.to_vec();
+        by_ip.sort_by_key(|result| result.ip);
+        let mut candidates = vec![displayed.clone()];
+        for chain in by_ip
+            .iter()
+            .filter_map(|result| result.scan_result.certificate_chain.as_ref())
+        {
+            let signature = crate::scanner::aggregation::certificate_chain_signature(&chain.chain);
+            let already_graded = candidates.iter().flatten().any(|candidate| {
+                crate::scanner::aggregation::certificate_chain_signature(&candidate.chain)
+                    == signature
+                    && candidate.validation.valid == chain.validation.valid
+            });
+            if !already_graded {
+                candidates.push(Some(chain.clone()));
+            }
+        }
+        let mut worst: Option<crate::rating::RatingResult> = None;
+        for candidate in candidates {
+            aggregated.certificate_chain = candidate;
+            let rating = self.calculate_rating_with_hsts(aggregated, hsts_max_age);
+            let rank = |r: &crate::rating::RatingResult| {
+                (crate::scanner::aggregation::grade_rank(r.grade), r.score)
+            };
+            if worst
+                .as_ref()
+                .is_none_or(|current| rank(&rating) < rank(current))
+            {
+                worst = Some(rating);
+            }
+        }
+        aggregated.certificate_chain = displayed;
+        worst.expect("the displayed chain is always graded")
     }
 
     /// Advanced sections of several successful backends (IPs or MX hosts):

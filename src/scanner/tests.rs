@@ -1947,6 +1947,42 @@ fn two_backend_multi_ip_result(
     first: Vec<ProtocolTestResult>,
     second: Vec<ProtocolTestResult>,
 ) -> ScanResults {
+    let backend = |protocols: Vec<ProtocolTestResult>| ScanResults {
+        protocols,
+        certificate_chain: Some(trusted_chain("AA", true)),
+        ..Default::default()
+    };
+    multi_ip_result_of(vec![backend(first), backend(second)])
+}
+
+/// A one-certificate chain with fingerprint `fingerprint`; `valid` false
+/// makes it expired.
+fn trusted_chain(fingerprint: &str, valid: bool) -> CertificateAnalysisResult {
+    CertificateAnalysisResult {
+        chain: CertificateChain {
+            certificates: vec![CertificateInfo {
+                fingerprint_sha256: Some(fingerprint.to_string()),
+                ..Default::default()
+            }],
+            chain_length: 1,
+            chain_size_bytes: 0,
+        },
+        validation: ValidationResult {
+            valid,
+            issues: Vec::new(),
+            trust_chain_valid: true,
+            hostname_match: true,
+            not_expired: valid,
+            signature_valid: true,
+            trusted_ca: None,
+            platform_trust: None,
+        },
+        revocation: None,
+    }
+}
+
+/// Multi-IP result of one backend per entry, at 192.0.2.1, 192.0.2.2...
+fn multi_ip_result_of(backends: Vec<ScanResults>) -> ScanResults {
     let scanner = Scanner::new(
         Args {
             target: Some("example.com".to_string()),
@@ -1960,40 +1996,14 @@ fn two_backend_multi_ip_result(
         .expect("scan request should build"),
     )
     .expect("scanner should build");
-    let chain = CertificateAnalysisResult {
-        chain: CertificateChain {
-            certificates: vec![CertificateInfo {
-                fingerprint_sha256: Some("AA".to_string()),
-                ..Default::default()
-            }],
-            chain_length: 1,
-            chain_size_bytes: 0,
-        },
-        validation: ValidationResult {
-            valid: true,
-            issues: Vec::new(),
-            trust_chain_valid: true,
-            hostname_match: true,
-            not_expired: true,
-            signature_valid: true,
-            trusted_ca: None,
-            platform_trust: None,
-        },
-        revocation: None,
-    };
-    let backend = |protocols: Vec<ProtocolTestResult>| ScanResults {
-        protocols,
-        certificate_chain: Some(chain.clone()),
-        ..Default::default()
-    };
-    let first_ip: std::net::IpAddr = "192.0.2.1".parse().unwrap();
-    let second_ip: std::net::IpAddr = "192.0.2.2".parse().unwrap();
-    let mut per_ip_results = HashMap::new();
-    per_ip_results.insert(first_ip, successful_ip_scan(first_ip, backend(first), 10));
-    per_ip_results.insert(
-        second_ip,
-        successful_ip_scan(second_ip, backend(second), 10),
-    );
+    let ips: Vec<std::net::IpAddr> = (1..=backends.len())
+        .map(|n| format!("192.0.2.{n}").parse().unwrap())
+        .collect();
+    let per_ip_results: HashMap<_, _> = ips
+        .iter()
+        .zip(backends)
+        .map(|(ip, backend)| (*ip, successful_ip_scan(*ip, backend, 10)))
+        .collect();
     let inconsistencies =
         crate::scanner::inconsistency::InconsistencyDetector::new(per_ip_results.clone())
             .detect_all();
@@ -2003,10 +2013,10 @@ fn two_backend_multi_ip_result(
     )
     .aggregate();
     let report = crate::scanner::multi_ip::MultiIpScanReport {
-        target: example_target(vec![first_ip, second_ip]),
+        target: example_target(ips.clone()),
+        total_ips: ips.len(),
+        successful_scans: ips.len(),
         per_ip_results,
-        total_ips: 2,
-        successful_scans: 2,
         failed_scans: 0,
         total_duration_ms: 10,
         inconsistencies,
@@ -2065,4 +2075,47 @@ fn multi_ip_grade_counts_a_legacy_protocol_accepted_on_one_backend() {
             .any(|w| w.contains("TLS 1.3 not supported")),
         "{rating:?}"
     );
+}
+
+#[test]
+fn multi_ip_grade_counts_an_invalid_certificate_served_by_one_backend() {
+    let protocols = vec![
+        successful_protocol_result(Protocol::TLS12, 1),
+        successful_protocol_result(Protocol::TLS13, 1),
+    ];
+    let ciphers = HashMap::from([(
+        Protocol::TLS12,
+        crate::ciphers::tester::ProtocolCipherSummary {
+            protocol: Protocol::TLS12,
+            supported_ciphers: vec![crate::scanner::test_support::make_cipher(
+                "ECDHE-RSA-AES256-GCM-SHA384",
+                256,
+                "ECDHE",
+                "AESGCM",
+            )],
+            server_ordered: true,
+            server_preference: Vec::new(),
+            preferred_cipher: None,
+            counts: Default::default(),
+            avg_handshake_time_ms: None,
+            failed_probes: 0,
+        },
+    )]);
+    let backend = |chain| ScanResults {
+        protocols: protocols.clone(),
+        ciphers: ciphers.clone(),
+        certificate_chain: Some(chain),
+        ..Default::default()
+    };
+    // Two backends serve the valid certificate, one a stale expired one.
+    let result = multi_ip_result_of(vec![
+        backend(trusted_chain("AA", true)),
+        backend(trusted_chain("BB", false)),
+        backend(trusted_chain("AA", true)),
+    ]);
+    let rating = result.ssl_rating().expect("multi-IP scan is rated");
+    assert_eq!(rating.grade, crate::rating::Grade::T, "{rating:?}");
+    // The displayed chain is still the one most backends serve.
+    let shown = result.certificate_chain.as_ref().expect("chain");
+    assert!(shown.validation.valid);
 }

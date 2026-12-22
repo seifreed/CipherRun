@@ -19,6 +19,8 @@ mod grade;
 mod protocols;
 mod session;
 
+pub(crate) use grade::grade_rank;
+
 use crate::certificates::parser::{CertificateChain, CertificateInfo};
 use crate::ciphers::tester::ProtocolCipherSummary;
 use crate::protocols::{Protocol, ProtocolTestResult};

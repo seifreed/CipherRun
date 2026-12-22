@@ -546,7 +546,9 @@ warning "TLS 1.3 support inconclusive - grade based on incomplete data", which
 withholds A+. On a multi-IP host the protocol table shows a protocol as
 supported only when every address accepts it, but the grade counts SSL 2.0,
 SSL 3.0, TLS 1.0 and TLS 1.1 when any address accepts them (TLS 1.2/1.3 still
-need every address).
+need every address). The certificate shown is the chain most addresses serve,
+but the grade is computed with every distinct chain served and the worst one
+wins, so an expired certificate left on one address grades `T`.
 Confirmed vulnerabilities follow the SSL Labs rating guide: Heartbleed, CCS
 injection (CVE-2014-0224), Ticketbleed, ROBOT, DROWN, POODLE TLS,
 CVE-2016-2107, Zombie POODLE, GOLDENDOODLE, Sleeping POODLE, the 0-length

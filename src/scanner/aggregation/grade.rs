@@ -7,7 +7,7 @@ use crate::rating::grader::Grade;
 
 /// Map grade to rank where lower rank = worse grade (T→0, APlus→9).
 /// Finding the minimum rank IS finding the worst grade.
-fn grade_rank(grade: Grade) -> usize {
+pub(crate) fn grade_rank(grade: Grade) -> usize {
     match grade {
         Grade::T | Grade::Unverified => 0,
         Grade::M => 1,
