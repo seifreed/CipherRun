@@ -311,21 +311,29 @@ impl AlpnTester {
                 };
 
             // Attempt TLS handshake with ALPN
-            if let Ok(Ok(tls_stream)) = timeout(
+            match timeout(
                 Duration::from_secs(10),
                 connector.connect(server_name, stream),
             )
             .await
             {
-                // Check which protocol was negotiated
-                let (_, connection) = tls_stream.get_ref();
-                if let Some(protocol) = connection.alpn_protocol() {
-                    let proto_str = String::from_utf8_lossy(protocol).to_string();
-                    #[rustfmt::skip]
-                    tracing::debug!(event_name = "alpn.probe.completed", requested_protocols = ?protocols, negotiated_protocol = %proto_str, outcome = "negotiated", address_count, duration_ms = started.elapsed().as_millis() as u64, "ALPN probe completed");
-                    return Ok(AlpnProbeOutcome::Negotiated(proto_str));
+                Ok(Ok(tls_stream)) => {
+                    // Check which protocol was negotiated
+                    let (_, connection) = tls_stream.get_ref();
+                    if let Some(protocol) = connection.alpn_protocol() {
+                        let proto_str = String::from_utf8_lossy(protocol).to_string();
+                        #[rustfmt::skip]
+                        tracing::debug!(event_name = "alpn.probe.completed", requested_protocols = ?protocols, negotiated_protocol = %proto_str, outcome = "negotiated", address_count, duration_ms = started.elapsed().as_millis() as u64, "ALPN probe completed");
+                        return Ok(AlpnProbeOutcome::Negotiated(proto_str));
+                    }
+                    saw_not_negotiated = true;
                 }
-                saw_not_negotiated = true;
+                // RFC 7301 section 3.2: a server that supports none of the
+                // offered protocols answers with a no_application_protocol
+                // alert (nginx, rustls). That is a definitive "not supported",
+                // not an incomplete probe.
+                Ok(Err(error)) if server_rejected_alpn(&error) => saw_not_negotiated = true,
+                _ => {}
             }
         }
 
@@ -414,6 +422,18 @@ impl AlpnTester {
 
         recommendations
     }
+}
+
+/// Whether a failed handshake was the server's RFC 7301 `no_application_protocol` alert.
+fn server_rejected_alpn(error: &std::io::Error) -> bool {
+    matches!(
+        error
+            .get_ref()
+            .and_then(|inner| inner.downcast_ref::<rustls::Error>()),
+        Some(rustls::Error::AlertReceived(
+            rustls::AlertDescription::NoApplicationProtocol
+        ))
+    )
 }
 
 fn build_http3_client(host: &str, address: std::net::SocketAddr) -> Result<reqwest::Client> {
@@ -1134,6 +1154,58 @@ mod tests {
                 None,
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn spdy_probe_is_conclusive_when_server_rejects_with_no_application_protocol() {
+        // Regression: nginx (and rustls) answer an ALPN list with no overlap
+        // with a no_application_protocol alert; the SPDY and h2 probes used to
+        // count that as an incomplete probe and report SPDY "inconclusive".
+        crate::utils::insecure_tls::ensure_ring_provider();
+        let certificate = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
+            .expect("test certificate should be generated");
+        let key = rustls_pki_types::PrivateKeyDer::Pkcs8(
+            rustls_pki_types::PrivatePkcs8KeyDer::from(certificate.signing_key.serialize_der()),
+        );
+        let mut config = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(vec![certificate.cert.der().clone()], key)
+            .expect("test TLS server configuration should be valid");
+        config.alpn_protocols = vec![b"http/1.1".to_vec()];
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("TLS listener should bind");
+        let address = listener
+            .local_addr()
+            .expect("TLS listener should expose its address");
+        let server = tokio::spawn(async move {
+            for _ in 0..4 {
+                let (stream, _) = listener.accept().await.expect("connection accepted");
+                acceptor
+                    .accept(stream)
+                    .await
+                    .expect_err("no ALPN overlap must abort the handshake");
+            }
+        });
+        let target = Target::with_ips("localhost".to_string(), address.port(), vec![address.ip()])
+            .expect("loopback target should be valid");
+        let tester = AlpnTester::new(target);
+
+        assert!(
+            !tester
+                .test_spdy()
+                .await
+                .expect("a no_application_protocol alert is a conclusive answer")
+        );
+        assert_eq!(
+            tester
+                .test_protocol(vec![b"h2".to_vec()])
+                .await
+                .expect("probe should complete"),
+            AlpnProbeOutcome::NotNegotiated
+        );
+        server.await.expect("TLS server should finish");
     }
 
     #[tokio::test]
