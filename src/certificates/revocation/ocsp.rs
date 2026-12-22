@@ -9,6 +9,7 @@ use openssl::ocsp::{OcspCertId, OcspFlag, OcspRequest, OcspResponse, OcspRespons
 use openssl::stack::Stack;
 use openssl::x509::X509;
 use openssl::x509::store::X509StoreBuilder;
+use openssl::x509::verify::X509VerifyFlags;
 use std::future::Future;
 use std::pin::Pin;
 use tokio::time::timeout;
@@ -336,16 +337,32 @@ impl RevocationChecker {
         // issuing CA — either the issuer signs directly, or a delegated responder cert
         // embedded in the response chains to it. Unverifiable responses are reported
         // as an error (problematic) rather than trusted.
+        //
+        // The issuer is almost always an intermediate CA, not a self-signed root,
+        // so it is trusted as a partial-chain anchor: without PARTIAL_CHAIN,
+        // OpenSSL looks for the intermediate's own issuer, fails with "unable to
+        // get local issuer certificate", and every real-world response reads as
+        // an error. The issuer is also offered as a candidate signer because
+        // responders that sign directly with the CA key need not embed it.
         let mut store_builder =
             map_openssl_error("Failed to build OCSP trust store", X509StoreBuilder::new())?;
         map_openssl_error(
             "Failed to add issuer to OCSP trust store",
             store_builder.add_cert(issuer_x509.clone()),
         )?;
+        map_openssl_error(
+            "Failed to set OCSP trust store flags",
+            store_builder.set_flags(X509VerifyFlags::PARTIAL_CHAIN),
+        )?;
         let store = store_builder.build();
-        let empty_chain = map_openssl_error("Failed to allocate OCSP cert stack", Stack::new())?;
+        let mut signer_candidates =
+            map_openssl_error("Failed to allocate OCSP cert stack", Stack::new())?;
+        map_openssl_error(
+            "Failed to add issuer to OCSP signer candidates",
+            signer_candidates.push(issuer_x509.clone()),
+        )?;
         if basic_response
-            .verify(&empty_chain, &store, OcspFlag::empty())
+            .verify(&signer_candidates, &store, OcspFlag::empty())
             .is_err()
         {
             #[rustfmt::skip]
@@ -784,6 +801,79 @@ mod tests {
                 .expect("trusted, fresh OCSP response should produce a verdict"),
             RevocationStatus::Good
         );
+    }
+
+    fn intermediate_ocsp_certificates() -> (CertificateInfo, CertificateInfo) {
+        let issuer = CertificateInfo {
+            der_bytes: include_bytes!("testdata/ocsp/intermediate-issuer.der").to_vec(),
+            ..Default::default()
+        };
+        let cert = CertificateInfo {
+            der_bytes: include_bytes!("testdata/ocsp/intermediate-leaf.der").to_vec(),
+            ..Default::default()
+        };
+        (cert, issuer)
+    }
+
+    /// Real responders sign with (or delegate from) an intermediate CA, not a
+    /// self-signed root. The issuer must be trusted as a partial-chain anchor,
+    /// and a response that does not embed the signing CA certificate must still
+    /// verify against the issuer we already hold.
+    #[test]
+    fn test_parse_response_signed_by_intermediate_issuer_is_trusted() {
+        let checker = RevocationChecker::new(false);
+        let (cert, issuer) = intermediate_ocsp_certificates();
+
+        for (case, response) in [
+            (
+                "embedded signer",
+                &include_bytes!("testdata/ocsp/intermediate-good-response.der")[..],
+            ),
+            (
+                "no embedded certificates",
+                &include_bytes!("testdata/ocsp/intermediate-good-response-no-certs.der")[..],
+            ),
+            (
+                "delegated responder with id-kp-OCSPSigning",
+                &include_bytes!("testdata/ocsp/intermediate-delegated-response.der")[..],
+            ),
+        ] {
+            assert_eq!(
+                checker
+                    .parse_ocsp_response(response, &cert, Some(&issuer))
+                    .expect("an intermediate-signed OCSP response should produce a verdict"),
+                RevocationStatus::Good,
+                "{case}"
+            );
+        }
+    }
+
+    /// Trusting the intermediate as a partial-chain anchor must not admit
+    /// signers the issuer never authorised: a same-name impostor CA, or a
+    /// certificate issued by the CA without the OCSP signing purpose.
+    #[test]
+    fn test_parse_response_from_unauthorised_signer_is_not_trusted() {
+        let checker = RevocationChecker::new(false);
+        let (cert, issuer) = intermediate_ocsp_certificates();
+
+        for (case, response) in [
+            (
+                "impostor CA with the issuer's name",
+                &include_bytes!("testdata/ocsp/intermediate-impostor-response.der")[..],
+            ),
+            (
+                "issued responder without id-kp-OCSPSigning",
+                &include_bytes!("testdata/ocsp/intermediate-delegated-no-eku-response.der")[..],
+            ),
+        ] {
+            assert_eq!(
+                checker
+                    .parse_ocsp_response(response, &cert, Some(&issuer))
+                    .expect("an unauthorised OCSP signer must not produce a verdict"),
+                RevocationStatus::Error,
+                "{case}"
+            );
+        }
     }
 
     #[test]

@@ -485,7 +485,11 @@ CRL revocation checks emit `certificate.revocation.crl.completed` with `good` or
 duration without logging the distribution-point URL.
 Revocation downloads pin the distribution-point host to every validated
 address (IPv4 first) so CRL/OCSP checks also work on hosts without IPv6
-routing. A certificate confirmed revoked under `--phone-out` grades `F`, as
+routing. OCSP responses are trusted only when signed by the certificate's
+issuer (usually an intermediate CA, which serves as the trust anchor) or by a
+responder it delegated with `id-kp-OCSPSigning`; any other signer, a stale
+response or a bad signature makes the check an error, never `good`.
+A certificate confirmed revoked under `--phone-out` grades `F`, as
 SSL Labs does; `T`, `M`, and `Unverified` grades are kept. `--hardfail` makes
 an unknown or failed revocation check fail the grade the same way
 (`certificate.revocation.hard_fail`) while the certificate analysis and its
