@@ -935,13 +935,13 @@ mod tests {
             DaneStatus::MxBogus,
             DaneStatus::MxIndeterminate,
             DaneStatus::AnchorNotPresented,
+            DaneStatus::AddressInsecure,
+            DaneStatus::AddressBogus,
+            DaneStatus::AddressIndeterminate,
         ] {
             assert!(dane_enum.contains(&serde_json::to_value(status).expect("status")));
         }
         let sts_enum = mail["properties"]["mta_sts"]["properties"]["status"]["enum"]
-            DaneStatus::AddressInsecure,
-            DaneStatus::AddressBogus,
-            DaneStatus::AddressIndeterminate,
             .as_array()
             .expect("enum");
         for status in [
