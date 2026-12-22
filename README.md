@@ -1468,6 +1468,9 @@ its STARTTLS acceptance and before the handshake fails the negotiation with
 "server sent N unexpected byte(s) after the STARTTLS reply" (SMTP, LMTP, IMAP,
 POP3, NNTP, Sieve, FTP and IRC) instead of having those bytes dropped or read as
 TLS.
+An LDAP server that refuses StartTLS is quoted with its LDAPResult resultCode,
+the RFC 4511 name and its diagnosticMessage (control characters escaped, cut at
+200 characters), e.g. "StartTLS refused with resultCode 52 (unavailable): ...".
 
 Mail servers often limit TLS handshakes per client (Postfix
 `smtpd_client_new_tls_session_rate_limit` answers STARTTLS with `454 4.7.0

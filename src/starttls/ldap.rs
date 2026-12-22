@@ -6,6 +6,84 @@ use async_trait::async_trait;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
+/// Most characters of a server diagnosticMessage quoted in an error.
+const MAX_DIAGNOSTIC_CHARS: usize = 200;
+
+/// LDAPResult resultCode names (RFC 4511 section 4.1.9).
+const RESULT_CODE_NAMES: &[(u8, &str)] = &[
+    (0, "success"),
+    (1, "operationsError"),
+    (2, "protocolError"),
+    (3, "timeLimitExceeded"),
+    (4, "sizeLimitExceeded"),
+    (5, "compareFalse"),
+    (6, "compareTrue"),
+    (7, "authMethodNotSupported"),
+    (8, "strongerAuthRequired"),
+    (10, "referral"),
+    (11, "adminLimitExceeded"),
+    (12, "unavailableCriticalExtension"),
+    (13, "confidentialityRequired"),
+    (14, "saslBindInProgress"),
+    (16, "noSuchAttribute"),
+    (17, "undefinedAttributeType"),
+    (18, "inappropriateMatching"),
+    (19, "constraintViolation"),
+    (20, "attributeOrValueExists"),
+    (21, "invalidAttributeSyntax"),
+    (32, "noSuchObject"),
+    (33, "aliasProblem"),
+    (34, "invalidDNSyntax"),
+    (36, "aliasDereferencingProblem"),
+    (48, "inappropriateAuthentication"),
+    (49, "invalidCredentials"),
+    (50, "insufficientAccessRights"),
+    (51, "busy"),
+    (52, "unavailable"),
+    (53, "unwillingToPerform"),
+    (54, "loopDetect"),
+    (64, "namingViolation"),
+    (65, "objectClassViolation"),
+    (66, "notAllowedOnNonLeaf"),
+    (67, "notAllowedOnRDN"),
+    (68, "entryAlreadyExists"),
+    (69, "objectClassModsProhibited"),
+    (71, "affectsMultipleDSAs"),
+    (80, "other"),
+];
+
+/// The resultCode and diagnosticMessage of a StartTLS ExtendedResponse.
+#[derive(Debug, PartialEq, Eq)]
+struct LdapResult {
+    code: u8,
+    diagnostic: Vec<u8>,
+}
+
+impl LdapResult {
+    /// The refusal as quoted in errors: code, RFC 4511 name and the server's
+    /// diagnosticMessage without control characters, truncated.
+    fn refusal(&self) -> String {
+        let name = RESULT_CODE_NAMES
+            .iter()
+            .find(|(code, _)| *code == self.code)
+            .map_or("unknown", |(_, name)| name);
+        let text = String::from_utf8_lossy(&self.diagnostic);
+        let mut diagnostic: String = text.chars().take(MAX_DIAGNOSTIC_CHARS).collect();
+        if text.chars().count() > MAX_DIAGNOSTIC_CHARS {
+            diagnostic.push_str("...");
+        }
+        let diagnostic = super::response::reply_for_display(&diagnostic);
+        if diagnostic.is_empty() {
+            format!("StartTLS refused with resultCode {} ({name})", self.code)
+        } else {
+            format!(
+                "StartTLS refused with resultCode {} ({name}): {diagnostic}",
+                self.code
+            )
+        }
+    }
+}
+
 /// LDAP STARTTLS negotiator
 #[derive(Default)]
 pub struct LdapNegotiator;
@@ -71,7 +149,7 @@ impl LdapNegotiator {
         Ok(Some((len, 1 + len_bytes)))
     }
 
-    fn parse_starttls_response(bytes: &[u8]) -> Result<Option<bool>> {
+    fn parse_starttls_response(bytes: &[u8]) -> Result<Option<LdapResult>> {
         if bytes.len() < 2 {
             return Ok(None);
         }
@@ -226,6 +304,7 @@ impl LdapNegotiator {
             return Ok(None);
         };
         offset += diag_len_bytes;
+        let diag_start = offset;
         offset =
             offset
                 .checked_add(diag_len)
@@ -236,11 +315,10 @@ impl LdapNegotiator {
             return Ok(None);
         }
 
-        if result_code == 0 {
-            Ok(Some(true))
-        } else {
-            Ok(Some(false))
-        }
+        Ok(Some(LdapResult {
+            code: result_code,
+            diagnostic: bytes[diag_start..offset].to_vec(),
+        }))
     }
 }
 
@@ -272,16 +350,18 @@ impl StarttlsNegotiator for LdapNegotiator {
             }
 
             match Self::parse_starttls_response(&response)? {
-                Some(true) => return Ok(()),
-                Some(false) => break,
+                Some(result) if result.code == 0 => return Ok(()),
+                // RFC 4511 section 4.14.2: a non-zero resultCode refuses
+                // StartTLS; quote why so the cause is diagnosable.
+                Some(result) => {
+                    return Err(crate::error::TlsError::StarttlsError {
+                        protocol: "LDAP".to_string(),
+                        details: result.refusal(),
+                    });
+                }
                 None => continue,
             }
         }
-
-        Err(crate::error::TlsError::StarttlsError {
-            protocol: "LDAP".to_string(),
-            details: "STARTTLS negotiation failed".to_string(),
-        })
     }
 
     fn protocol(&self) -> StarttlsProtocol {
@@ -459,7 +539,10 @@ mod tests {
         rejected[9] = 2;
         assert_eq!(
             LdapNegotiator::parse_starttls_response(&rejected).unwrap(),
-            Some(false)
+            Some(LdapResult {
+                code: 2,
+                diagnostic: Vec::new()
+            })
         );
 
         let cases: &[(&[u8], &str)] = &[
@@ -668,5 +751,80 @@ mod tests {
             .expect_err("oversized response should be rejected");
         assert!(err.to_string().contains("exceeds maximum length"));
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_ldap_refusal_reports_result_code_name_and_diagnostic() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = vec![0; 64];
+            let _ = stream.read(&mut request).await.unwrap();
+            // ExtendedResponse resultCode=52 (unavailable), matchedDN "",
+            // diagnosticMessage "TLS off\r\n\x1b[2J".
+            let diagnostic = b"TLS off\r\n\x1b[2J";
+            let mut response = vec![
+                0x30,
+                0x0c + diagnostic.len() as u8,
+                0x02,
+                0x01,
+                0x01,
+                0x78,
+                0x07 + diagnostic.len() as u8,
+                0x0a,
+                0x01,
+                52,
+                0x04,
+                0x00,
+                0x04,
+                diagnostic.len() as u8,
+            ];
+            response.extend_from_slice(diagnostic);
+            stream.write_all(&response).await.unwrap();
+        });
+
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        let err = LdapNegotiator::new()
+            .negotiate_starttls(&mut client)
+            .await
+            .expect_err("resultCode 52 must refuse StartTLS")
+            .to_string();
+        server.await.unwrap();
+        assert!(
+            err.contains(
+                "StartTLS refused with resultCode 52 (unavailable): TLS off\\r\\n\\u{1b}[2J"
+            ),
+            "{err}"
+        );
+        assert!(!err.contains(['\r', '\n', '\x1b']), "{err:?}");
+    }
+
+    #[test]
+    fn test_ldap_refusal_names_unknown_codes_omits_empty_and_truncates_diagnostics() {
+        let unknown = LdapResult {
+            code: 99,
+            diagnostic: Vec::new(),
+        };
+        assert_eq!(
+            unknown.refusal(),
+            "StartTLS refused with resultCode 99 (unknown)"
+        );
+
+        let long = LdapResult {
+            code: 1,
+            diagnostic: vec![b'x'; MAX_DIAGNOSTIC_CHARS + 50],
+        };
+        let refusal = long.refusal();
+        assert!(refusal.starts_with("StartTLS refused with resultCode 1 (operationsError): xxx"));
+        assert!(refusal.ends_with(&format!("{}...", "x".repeat(10))));
+        assert_eq!(refusal.matches('x').count(), MAX_DIAGNOSTIC_CHARS);
+
+        let exact = LdapResult {
+            code: 2,
+            diagnostic: vec![b'y'; MAX_DIAGNOSTIC_CHARS],
+        };
+        assert!(!exact.refusal().ends_with("..."));
+        assert!(exact.refusal().contains("(protocolError)"));
     }
 }
