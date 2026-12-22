@@ -21,8 +21,23 @@ use std::process::ExitCode;
 use tracing::Instrument;
 use tracing::info;
 
-#[tokio::main]
-async fn main() -> ExitCode {
+/// Stack for each tokio worker thread. The default 2 MiB is too small for the
+/// deepest scan futures in unoptimized builds (a parallel mass scan of a
+/// multi-IP host overflowed it in `ProtocolTester::test_protocol_on_ip`).
+// ponytail: fixed size; box the largest futures if this ever needs to grow.
+const WORKER_STACK_BYTES: usize = 16 * 1024 * 1024;
+
+fn main() -> ExitCode {
+    // Same failure behaviour as `#[tokio::main]`, plus a larger worker stack.
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_stack_size(WORKER_STACK_BYTES)
+        .build()
+        .expect("Failed building the Runtime")
+        .block_on(async_main())
+}
+
+async fn async_main() -> ExitCode {
     cipherrun::logging::install_safe_panic_hook();
     match run_cli().await {
         Ok(exit) => ExitCode::from(process_exit_code(exit)),
