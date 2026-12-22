@@ -284,6 +284,10 @@ true` in the API config admits loopback IP literals for local testing only.
   or accepted MS14-066 AES-GCM suites (0x9C-0x9F), otherwise Inconclusive.
   `--test-all-ips` also runs the POODLE padding-oracle probes on every IP
   (vulnerable if any IP is; details name the IP).
+  CCS injection needs a ServerHello before injecting and STARTTLS injection a
+  completed TLS handshake after STARTTLS; without them the check is
+  Inconclusive, not clean. Ticketbleed "not applicable" means a full TLS 1.2
+  handshake yielded no session ticket.
 - **Session resumption** (protocol rows, `session_resumption_caching` /
   `_tickets`) is a server-level answer repeated on each row. Caching = a TLS 1.2
   resume with tickets disabled; tickets = a ticket the server issued and then
