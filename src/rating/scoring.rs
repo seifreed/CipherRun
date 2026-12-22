@@ -144,32 +144,8 @@ impl RatingCalculator {
             cipher_strength_score,
         );
 
-        // Apply TLS 1.3 cap to OVERALL score (not just protocol score)
-        // SSL Labs 2025: "If TLS 1.3 is not supported, the minimum grade is capped at A-"
-        let has_tls13 = protocols
-            .iter()
-            .any(|p| p.supported && p.protocol == Protocol::TLS13);
-        if !has_tls13 {
-            score = score.min(Grade::AMinus.max_score());
-        }
-
-        // SSL Labs deprecated-protocol grade caps (version 2009q, 2020):
-        // supporting SSL 3.0 caps the grade at C; supporting TLS 1.0 or TLS 1.1
-        // caps it at B. These are hard caps on the overall score, independent of
-        // the weighted component average — a strong cipher/key-exchange
-        // configuration cannot lift a server that still offers deprecated
-        // protocols above the capped grade. The lowest applicable cap wins via
-        // `min`, so a server offering both SSL 3.0 and TLS 1.0 is capped at C.
-        let supports =
-            |proto: Protocol| protocols.iter().any(|p| p.supported && p.protocol == proto);
-        if supports(Protocol::SSLv3) {
-            score = score.min(Grade::C.max_score());
-        }
-        if supports(Protocol::TLS10) || supports(Protocol::TLS11) {
-            score = score.min(Grade::B.max_score());
-        }
-
-        let mut cipher_caps = Self::legacy_cipher_caps(protocols, ciphers);
+        let mut cipher_caps = protocol_caps(protocols);
+        cipher_caps.extend(Self::legacy_cipher_caps(protocols, ciphers));
         cipher_caps.extend(certificate_key_cap(certificate));
         for (cap, _) in &cipher_caps {
             score = score.min(cap.max_score());
@@ -184,6 +160,13 @@ impl RatingCalculator {
                 .map(|(_, reason)| reason.to_string()),
         );
         warnings.extend(unenumerated_cipher_warnings(ciphers));
+        if protocols
+            .iter()
+            .any(|p| p.inconclusive && !p.supported && p.protocol == Protocol::TLS13)
+        {
+            warnings
+                .push("TLS 1.3 support inconclusive - grade based on incomplete data".to_string());
+        }
         let mut score = score_after_vulns;
 
         // Determine grade
@@ -626,6 +609,30 @@ fn ssl_labs_vulnerability_grading(
         | V::EarlyDataReplay
         | V::GREASE => VulnerabilityGrading::Severity,
     }
+}
+
+/// SSL Labs protocol caps: no TLS 1.3 caps at A- (2009r), TLS 1.0 or 1.1 at
+/// B (2009q) and SSL 3.0 at C (POODLE, 2009g). These are hard caps on the
+/// overall score: a strong cipher and key-exchange configuration cannot lift
+/// a server offering deprecated protocols above them. An inconclusive TLS 1.3
+/// probe (timeout, rate limiting) is not proof that TLS 1.3 is missing, so it
+/// does not cap; the grade then carries an incomplete-data warning instead.
+fn protocol_caps(protocols: &[ProtocolTestResult]) -> Vec<(Grade, &'static str)> {
+    let supports = |proto: Protocol| protocols.iter().any(|p| p.supported && p.protocol == proto);
+    let tls13_unknown = protocols
+        .iter()
+        .any(|p| p.inconclusive && p.protocol == Protocol::TLS13);
+    let mut caps = Vec::new();
+    if !supports(Protocol::TLS13) && !tls13_unknown {
+        caps.push((Grade::AMinus, "TLS 1.3 not supported - grade capped at A-"));
+    }
+    if supports(Protocol::SSLv3) {
+        caps.push((Grade::C, "SSL 3.0 supported - grade capped at C"));
+    }
+    if supports(Protocol::TLS10) || supports(Protocol::TLS11) {
+        caps.push((Grade::B, "TLS 1.0 or TLS 1.1 supported - grade capped at B"));
+    }
+    caps
 }
 
 /// SSL Labs caps for the certificate key (2009e): an RSA/DSA key below 1024

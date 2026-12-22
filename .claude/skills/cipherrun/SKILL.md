@@ -229,7 +229,9 @@ true` in the API config admits loopback IP literals for local testing only.
 ## Reading results correctly (gotchas)
 
 - **Grades.** The grade follows SSL Labs' published rules and caps: 3DES with
-  TLS 1.1+ gives C, RC4-only gives F, NULL/EXPORT gives F, SSL 3.0 as best protocol
+  TLS 1.1+ gives C, no TLS 1.3 caps at A-, TLS 1.0/1.1 at B, SSL 3.0 at C (each
+  cap is named in the rating warnings; an inconclusive TLS 1.3 probe only warns
+  and withholds A+), RC4-only gives F, NULL/EXPORT gives F, SSL 3.0 as best protocol
   gives F, no forward secrecy or no AEAD suite caps at B (only on complete lists). A confirmed Heartbleed,
   CCS injection, Ticketbleed, ROBOT, DROWN, POODLE TLS, CVE-2016-2107, Zombie/
   Sleeping POODLE, GOLDENDOODLE, 0-length padding oracle or insecure renegotiation

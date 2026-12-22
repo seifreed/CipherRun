@@ -829,7 +829,8 @@ fn findings_graded_by_protocol_and_cipher_rules_are_not_counted_twice() {
     let rating = RatingCalculator::calculate(&protocols, &HashMap::new(), None, &vulns);
     assert_eq!(rating.grade, Grade::C);
     assert_eq!(rating.score, Grade::C.max_score());
-    assert!(rating.warnings.is_empty());
+    // Only the SSL 3.0 cap explains the grade; no vulnerability warning.
+    assert_eq!(rating.warnings, ["SSL 3.0 supported - grade capped at C"]);
 }
 
 #[test]
@@ -1215,4 +1216,47 @@ fn ssl3_as_best_protocol_fails_unless_tls_may_be_supported() {
     let protocols = [protocol_result(Protocol::SSLv3, false, 1), tls10_unknown];
     let rating = graded_results(&protocols, &[(Protocol::SSLv3, aes)]);
     assert_ne!(rating.grade, Grade::F, "{rating:?}");
+}
+
+#[test]
+fn protocol_caps_are_explained_and_inconclusive_tls13_does_not_cap() {
+    let aes = suite("ECDHE-RSA-AES128-GCM-SHA256", "AESGCM(128)");
+
+    // cloudflare.com: TLS 1.0-1.3, graded B by SSL Labs with this reason.
+    let legacy = graded(
+        &[
+            Protocol::TLS10,
+            Protocol::TLS11,
+            Protocol::TLS12,
+            Protocol::TLS13,
+        ],
+        &[(Protocol::TLS12, aes.clone())],
+    );
+    assert_eq!(legacy.grade, Grade::B);
+    assert_eq!(
+        legacy.warnings,
+        ["TLS 1.0 or TLS 1.1 supported - grade capped at B"]
+    );
+
+    let no_tls13 = graded(&[Protocol::TLS12], &[(Protocol::TLS12, aes.clone())]);
+    assert_eq!(no_tls13.grade, Grade::AMinus);
+    assert_eq!(
+        no_tls13.warnings,
+        ["TLS 1.3 not supported - grade capped at A-"]
+    );
+
+    // A TLS 1.3 probe that timed out is not proof TLS 1.3 is missing: no A-
+    // cap, but an incomplete-data warning that withholds A+.
+    let mut tls13_unknown = protocol_result(Protocol::TLS13, false, 0);
+    tls13_unknown.supported = false;
+    tls13_unknown.inconclusive = true;
+    let protocols = [protocol_result(Protocol::TLS12, true, 1), tls13_unknown];
+    let mut rating = graded_results(&protocols, &[(Protocol::TLS12, aes)]);
+    assert_eq!(rating.grade, Grade::A);
+    assert_eq!(
+        rating.warnings,
+        ["TLS 1.3 support inconclusive - grade based on incomplete data"]
+    );
+    RatingCalculator::apply_hsts_bonus(&mut rating, Some(APLUS_MIN_HSTS_MAX_AGE));
+    assert_eq!(rating.grade, Grade::A);
 }

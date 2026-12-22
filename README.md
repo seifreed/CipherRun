@@ -528,6 +528,11 @@ SSL 3.0 as the best protocol grades `F`; no forward-secrecy suite, or no AEAD
 suite, caps the grade at `B` (applied only when no cipher probe failed, since
 an incomplete list does not prove the suites are missing);
 each cap is listed in the rating warnings.
+Protocol caps are listed the same way: no TLS 1.3 caps the grade at `A-`,
+TLS 1.0 or TLS 1.1 at `B` and SSL 3.0 at `C`. A TLS 1.3 probe that was
+inconclusive (timeout, rate limiting) does not cap the grade; it adds the
+warning "TLS 1.3 support inconclusive - grade based on incomplete data", which
+withholds A+.
 Confirmed vulnerabilities follow the SSL Labs rating guide: Heartbleed, CCS
 injection (CVE-2014-0224), Ticketbleed, ROBOT, DROWN, POODLE TLS,
 CVE-2016-2107, Zombie POODLE, GOLDENDOODLE, Sleeping POODLE, the 0-length
