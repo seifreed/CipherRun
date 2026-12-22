@@ -401,6 +401,12 @@ impl MxTester {
                             vuln_count.to_string().green()
                         }
                     ));
+                    // Why a host shows "Grade Unverified" or "Cert ?" (e.g. its
+                    // certificate fetch refused with SMTP "454 too many new TLS
+                    // sessions"): the per-host report is not printed by --mx.
+                    for warning in &scan_result.scan_metadata.human_warnings {
+                        summary.push_str(&format!("    ! {}\n", warning.yellow()));
+                    }
                 }
                 Err(e) => {
                     summary.push_str(&format!(

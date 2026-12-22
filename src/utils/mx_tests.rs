@@ -553,12 +553,13 @@ fn test_generate_mx_summary() {
         warnings: vec![],
     };
 
-    let ok_result = ScanResults {
+    let mut ok_result = ScanResults {
         rating: Some(RatingResults {
             ssl_rating: Some(rating),
         }),
         ..Default::default()
     };
+    ok_result.add_human_warning("Analyzing Certificate could not complete: 454 4.7.0");
 
     let results: Vec<(MxRecord, Result<ScanResults>)> = vec![
         (mx1, Ok(ok_result)),
@@ -566,6 +567,8 @@ fn test_generate_mx_summary() {
     ];
 
     let summary = MxTester::generate_mx_summary(&results);
+    // A host's scan warnings explain its row (the per-host report is not shown).
+    assert!(summary.contains("    ! ") && summary.contains("could not complete: 454 4.7.0"));
     assert!(summary.contains("MX RECORDS SCAN SUMMARY"));
     assert!(summary.contains("Successful"));
     assert!(summary.contains("Failed"));
