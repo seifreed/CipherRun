@@ -337,7 +337,7 @@ pub fn parse_cookies(set_cookie_headers: &[String]) -> CookieAnalysis {
 /// RFC 6265bis §5.6): each attribute name is the text before its first `=`,
 /// matched case-insensitively; `Secure` and `HttpOnly` ignore any value
 /// (`Secure=true` is Secure); a repeated attribute takes its last value.
-fn parse_single_cookie(cookie_str: &str) -> CookieInfo {
+pub(crate) fn parse_single_cookie(cookie_str: &str) -> CookieInfo {
     let mut parts = cookie_str.split(';');
     let name_value = parts.next().unwrap_or_default();
     // RFC 6265bis §5.6 step 3: without `=` the whole pair is the value and

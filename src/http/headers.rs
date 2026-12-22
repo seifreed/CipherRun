@@ -79,6 +79,7 @@ impl SecurityHeaderChecker {
         Self::check_expect_ct(headers, &mut issues);
         Self::check_expect_staple(headers, &mut issues);
         Self::check_cors(headers, &mut issues);
+        Self::check_cross_origin_policies(headers, &mut issues);
 
         issues
     }
@@ -519,6 +520,65 @@ impl SecurityHeaderChecker {
                     .to_string(),
                 preload_status: None,
             });
+        }
+    }
+
+    /// Check CORP, COOP and COEP values. Mozilla Observatory v2 deducts 5
+    /// points for a value browsers do not recognise (`corp-header-invalid`,
+    /// `coop-header-invalid`, `coep-header-invalid`) and nothing when the
+    /// header is absent. Browsers compare the token case-sensitively (Fetch
+    /// CORP check, HTML COOP/COEP structured-field token), and a repeated
+    /// header, joined with a comma, is not a single token.
+    fn check_cross_origin_policies(
+        headers: &HashMap<String, String>,
+        issues: &mut Vec<HeaderIssue>,
+    ) {
+        const POLICIES: [(&str, bool, &[&str]); 3] = [
+            (
+                "Cross-Origin-Resource-Policy",
+                false,
+                &["same-origin", "same-site", "cross-origin"],
+            ),
+            (
+                "Cross-Origin-Opener-Policy",
+                true,
+                &[
+                    "same-origin",
+                    "same-origin-allow-popups",
+                    "noopener-allow-popups",
+                    "unsafe-none",
+                ],
+            ),
+            (
+                "Cross-Origin-Embedder-Policy",
+                true,
+                &["require-corp", "credentialless", "unsafe-none"],
+            ),
+        ];
+        for (name, has_parameters, allowed) in POLICIES {
+            let Some((_, value)) = Self::find_header_case_insensitive(headers, name) else {
+                continue;
+            };
+            // COOP/COEP are structured-field tokens that may carry
+            // parameters (`same-origin; report-to="x"`); CORP has none.
+            let token = if has_parameters {
+                value.split(';').next().unwrap_or_default()
+            } else {
+                value.as_str()
+            }
+            .trim();
+            if !allowed.contains(&token) {
+                issues.push(HeaderIssue {
+                    header_name: name.to_string(),
+                    severity: IssueSeverity::Low,
+                    issue_type: IssueType::Invalid,
+                    description: format!(
+                        "{name} value '{value}' is not recognised, so browsers ignore it"
+                    ),
+                    recommendation: format!("Use one of: {}", allowed.join(", ")),
+                    preload_status: None,
+                });
+            }
         }
     }
 

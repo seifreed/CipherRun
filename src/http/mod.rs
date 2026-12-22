@@ -1,5 +1,6 @@
 // HTTP module - HTTP security headers testing
 
+mod cookie_score;
 pub mod headers;
 pub mod headers_advanced;
 pub mod hsts_preload;

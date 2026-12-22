@@ -805,3 +805,42 @@ fn test_x_content_type_options_uses_first_value() {
     assert!(!flagged("NoSniff"));
     assert!(flagged("sniff, nosniff"));
 }
+
+#[test]
+fn cross_origin_policies_score_only_unrecognised_values() {
+    let valid = headers(&[
+        ("Cross-Origin-Resource-Policy", " same-site "),
+        (
+            "Cross-Origin-Opener-Policy",
+            "same-origin; report-to=\"coop\"",
+        ),
+        ("Cross-Origin-Embedder-Policy", "credentialless"),
+    ]);
+    let issues = SecurityHeaderChecker::check_all_headers(&valid);
+    assert!(
+        !issues
+            .iter()
+            .any(|i| i.header_name.starts_with("Cross-Origin")),
+        "{issues:?}"
+    );
+
+    let invalid = headers(&[
+        ("Cross-Origin-Resource-Policy", "same-origin; x=1"),
+        ("Cross-Origin-Opener-Policy", "same-origin, same-origin"),
+        ("Cross-Origin-Embedder-Policy", "Require-Corp"),
+    ]);
+    let issues = SecurityHeaderChecker::check_all_headers(&invalid);
+    let cross_origin: Vec<_> = issues
+        .iter()
+        .filter(|i| i.header_name.starts_with("Cross-Origin"))
+        .collect();
+    assert_eq!(cross_origin.len(), 3, "{cross_origin:?}");
+    assert!(cross_origin.iter().all(|i| i.severity == IssueSeverity::Low
+        && i.issue_type == IssueType::Invalid
+        && i.description.contains("browsers ignore it")));
+    assert!(
+        cross_origin
+            .iter()
+            .any(|i| i.recommendation == "Use one of: require-corp, credentialless, unsafe-none")
+    );
+}

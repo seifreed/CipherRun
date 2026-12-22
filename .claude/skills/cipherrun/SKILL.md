@@ -441,11 +441,16 @@ API policy IDs are per tenant (two tenants can both own `pci`); admins add
   (no inline script) is only `INFO`, like `Access-Control-Allow-Origin: *`
   (with or without credentials, which browsers refuse with `*`) and
   `X-XSS-Protection: 1; mode=block` (not scored). Redirects are followed (max
-  10, https only): content headers and cookies are graded on the final page,
+  10, https only): content headers are graded on the final page, cookies on
+  every hop,
   HSTS on the first response of the scanned host. Check `redirect_chain`: a hop
   with `not_followed` (loop, not_https, private_address without
   `--allow-private`, fetch_failed...) means the grade is for that 3xx response.
   The server-time check uses `Date + Age`, so a CDN cache hit is not skew.
+  Cookies and invalid CORP/COOP/COEP values cost points as on Observatory v2
+  (one `Set-Cookie` finding = the worst cookie; session cookie without
+  Secure/HttpOnly is CRITICAL; HSTS >= 6 months softens Secure findings);
+  Observatory bonuses are not modelled, so scores can sit below Observatory's.
   Cookie attributes parse like browsers: `Secure=true` is Secure, names are
   case-insensitive, last `SameSite` wins, unknown SameSite = none.
 - **`--no-check-certificate`** ignores trust only in the grade; the certificate

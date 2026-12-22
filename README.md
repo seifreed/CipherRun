@@ -778,7 +778,8 @@ recommends `0` or removing the header (OWASP). Redirects are
 followed like securityheaders.com and Mozilla Observatory do: up to 10
 301/302/303/307/308 hops, https only. Content headers (CSP, X-Frame-Options,
 Referrer-Policy, Permissions-Policy, COOP/COEP/CORP, X-Content-Type-Options)
-and cookies are graded on the final response; HSTS is judged on the first
+are graded on the final response and cookies on every response of the chain
+(a browser keeps them all); HSTS is judged on the first
 response of the scanned host (RFC 6797 §8.1), so HSTS set only after a redirect
 does not count. A redirect to another host is resolved, refused when it points
 to a private or local address without `--allow-private`, pinned to the checked
@@ -789,6 +790,23 @@ invalid Location, private address, fetch failed) is in every output format as
 `redirect_chain`; grading then uses the last response fetched. The server-clock
 check adds a cached response's `Age` to its `Date` (RFC 9111 §5.1): a CDN cache
 hit carries the origin's generation time, so `Date` alone is not clock skew.
+Cookies and the cross-origin policies count toward the header score the way
+Mozilla HTTP Observatory v2 scores them. Observatory's single cookie result,
+the most serious one, becomes one `Set-Cookie` finding that names the cookie
+and the Observatory test: a session cookie (name containing `sess` or `login`)
+without `Secure` and no HSTS is `CRITICAL` (-40 on Observatory), without
+`HttpOnly` `CRITICAL` (-30), a cookie without `Secure`, an invalid SameSite or
+`SameSite=None` without `Secure`, and an anti-CSRF cookie without SameSite are
+`HIGH` (-20), a session cookie without `Secure` behind HSTS is `MEDIUM` (-10)
+and another cookie without `Secure` behind HSTS is `LOW` (-5). HSTS counts when
+the first response sends a `max-age` of at least six months or the host is
+preloaded (known with `--hsts-preload`). Cookies only missing SameSite, and
+`__Host-`/`__Secure-` cookies that break their prefix rules (browsers reject
+them), are `INFO`. A Cross-Origin-Resource-Policy, -Opener-Policy or
+-Embedder-Policy value browsers do not recognise (tokens are case-sensitive; a
+repeated header is not one token) is `LOW` (-5 on Observatory); an absent one
+costs nothing. Observatory's bonus points are not modelled: the score stays
+within 0-100.
 `Set-Cookie` attributes are read as browsers do (RFC 6265 §5.2, RFC 6265bis):
 names are case-insensitive, `Secure` and `HttpOnly` ignore any value
 (`Secure=true` is Secure), a repeated attribute keeps its last value and an

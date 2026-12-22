@@ -240,21 +240,27 @@ impl HeaderAnalyzer {
             None => None,
         };
 
+        // Advanced analysis - integrate headers_advanced.rs functions
+        use super::headers_advanced;
+
+        // Parse HSTS
+        let hsts = headers_advanced::parse_hsts(&metadata.headers);
+
         // Check headers for issues
-        let issues = SecurityHeaderChecker::check_all_headers_with_preload(
+        let mut issues = SecurityHeaderChecker::check_all_headers_with_preload(
             &metadata.headers,
             hsts_preload.as_ref(),
         );
+        issues.extend(super::cookie_score::cookie_findings(
+            &metadata.set_cookie_values,
+            hsts_keeps_cookies_off_http(&hsts, hsts_preload.as_ref()),
+        ));
 
         // Calculate score and grade
         let score = Self::calculate_score(&issues);
         let grade = Self::calculate_grade(score);
 
-        // Advanced analysis - integrate headers_advanced.rs functions
-        use super::headers_advanced;
-
-        // Parse HSTS
-        let hsts_analysis = Some(headers_advanced::parse_hsts(&metadata.headers));
+        let hsts_analysis = Some(hsts);
 
         // Parse HPKP
         let hpkp_analysis = Some(headers_advanced::parse_hpkp(&metadata.headers));
@@ -386,7 +392,14 @@ impl HeaderAnalyzer {
             match fetched {
                 Ok((meta, url)) => {
                     chain.push(hop);
-                    current = meta;
+                    // A browser keeps the cookies every hop sets, as
+                    // Observatory's cookie jar does.
+                    let mut set_cookie_values = std::mem::take(&mut current.set_cookie_values);
+                    set_cookie_values.extend(meta.set_cookie_values);
+                    current = ResponseMetadata {
+                        set_cookie_values,
+                        ..meta
+                    };
                     current_url = url;
                 }
                 Err(stop) => {
@@ -635,6 +648,19 @@ impl HeaderAnalyzer {
 }
 
 const HSTS_HEADER: &str = "strict-transport-security";
+
+/// Observatory's HSTS pass, which softens its cookie penalties: an enabled
+/// policy with a max-age of at least six months (15768000 s), or a host on
+/// the preload list (known only with `--hsts-preload`).
+fn hsts_keeps_cookies_off_http(
+    hsts: &super::headers_advanced::HstsAnalysis,
+    preload: Option<&super::hsts_preload::PreloadStatus>,
+) -> bool {
+    let long_policy = hsts.enabled && hsts.max_age.is_some_and(|age| age >= 15_768_000);
+    let preloaded =
+        preload.is_some_and(|status| status.state == super::hsts_preload::PreloadState::Preloaded);
+    long_policy || preloaded
+}
 
 /// One request of the header check.
 struct HopRequest<'a> {
@@ -1912,6 +1938,88 @@ mod tests {
 
         assert!(!result.headers.contains_key(HSTS_HEADER));
         assert!(!result.hsts_analysis.as_ref().unwrap().enabled);
+    }
+
+    #[tokio::test]
+    async fn cookies_from_every_hop_are_scored_with_the_hsts_of_the_first_response() {
+        use crate::http::headers::IssueSeverity;
+        let port = spawn_routing_server(|path, _| match path {
+            "/" => "HTTP/1.1 302 Found\r\nLocation: /home\r\nStrict-Transport-Security: max-age=31536000\r\nSet-Cookie: sessionid=1; Secure\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
+            _ => "HTTP/1.1 200 OK\r\nSet-Cookie: pref=1; SameSite=Lax\r\nCross-Origin-Resource-Policy: Same-Origin\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
+        })
+        .await;
+
+        let result = HeaderAnalyzer::new(localhost_target(port))
+            .analyze()
+            .await
+            .unwrap();
+
+        let cookie_names: Vec<_> = result
+            .cookie_analysis
+            .as_ref()
+            .unwrap()
+            .cookies
+            .iter()
+            .map(|cookie| cookie.name.as_str())
+            .collect();
+        assert_eq!(cookie_names, ["sessionid", "pref"]);
+        let cookie_issue = result
+            .issues
+            .iter()
+            .find(|issue| issue.header_name == "Set-Cookie")
+            .expect("the session cookie without HttpOnly is scored");
+        assert_eq!(cookie_issue.severity, IssueSeverity::Critical);
+        assert!(cookie_issue.description.contains("'sessionid'"));
+        let corp = result
+            .issues
+            .iter()
+            .find(|issue| issue.header_name == "Cross-Origin-Resource-Policy")
+            .expect("CORP tokens are case-sensitive");
+        assert_eq!(corp.severity, IssueSeverity::Low);
+        assert!(result.score <= 100 - 20 - 5);
+    }
+
+    #[test]
+    fn hsts_protects_cookies_with_six_months_or_a_preloaded_host() {
+        use super::super::headers_advanced::{Grade, HstsAnalysis};
+        use super::super::hsts_preload::{PreloadSource, PreloadState, PreloadStatus};
+        let hsts = |enabled, max_age| HstsAnalysis {
+            enabled,
+            max_age,
+            include_subdomains: false,
+            preload: false,
+            details: String::new(),
+            grade: Grade::F,
+        };
+        let preload = |state| PreloadStatus {
+            domain: "example.com".to_string(),
+            state,
+            list_status: None,
+            preloaded_domain: None,
+            source: PreloadSource::Api,
+        };
+        assert!(hsts_keeps_cookies_off_http(
+            &hsts(true, Some(15_768_000)),
+            None
+        ));
+        assert!(!hsts_keeps_cookies_off_http(
+            &hsts(true, Some(15_767_999)),
+            None
+        ));
+        assert!(!hsts_keeps_cookies_off_http(
+            &hsts(false, Some(31_536_000)),
+            None
+        ));
+        assert!(!hsts_keeps_cookies_off_http(&hsts(true, None), None));
+        let none = hsts(false, None);
+        assert!(hsts_keeps_cookies_off_http(
+            &none,
+            Some(&preload(PreloadState::Preloaded))
+        ));
+        assert!(!hsts_keeps_cookies_off_http(
+            &none,
+            Some(&preload(PreloadState::Pending))
+        ));
     }
 
     async fn single_stop(
