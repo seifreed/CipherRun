@@ -1,0 +1,1788 @@
+{
+  "advanced": {
+    "alpn_result": {
+      "alpn_enabled": true,
+      "alpn_result": {
+        "details": [
+          "\u2713 HTTP/2 (h2) is supported",
+          "\u2713 HTTP/1.1 is supported"
+        ],
+        "http2_supported": true,
+        "http3_supported": true,
+        "inconclusive": false,
+        "negotiated_protocol": "h2",
+        "supported_protocols": [
+          "h2",
+          "http/1.1"
+        ]
+      },
+      "inconclusive": false,
+      "recommendations": [
+        "\u2713 HTTP/2 is enabled - good for performance"
+      ],
+      "spdy_supported": false
+    },
+    "cdn_detection": {
+      "cdn_provider": "Cloudflare",
+      "confidence": 0.800000011920929,
+      "indicators": [
+        "Header: cf-cache-status",
+        "Header: cf-ray"
+      ],
+      "is_cdn": true
+    },
+    "client_cas": null,
+    "client_simulations": [
+      {
+        "alpn": "h2",
+        "certificate_type": "ECDSA P-256 (SHA256)",
+        "cipher": "TLS_AES_128_GCM_SHA256",
+        "client_id": "chrome_101_win10",
+        "client_name": "Chrome 101 (Win 10)",
+        "error": null,
+        "forward_secrecy": true,
+        "handshake_time_ms": 145,
+        "inconclusive": false,
+        "key_exchange": "ECDH X25519",
+        "protocol": "TLS13",
+        "success": true
+      },
+      {
+        "alpn": "h2",
+        "certificate_type": "ECDSA P-256 (SHA256)",
+        "cipher": "TLS_AES_128_GCM_SHA256",
+        "client_id": "firefox_137_win11",
+        "client_name": "Firefox 137 (Win 11)",
+        "error": null,
+        "forward_secrecy": true,
+        "handshake_time_ms": 183,
+        "inconclusive": false,
+        "key_exchange": "ECDH X25519",
+        "protocol": "TLS13",
+        "success": true
+      }
+    ],
+    "intolerance": {
+      "details": {
+        "incorrect_sni_alerts": "Server sends incorrect alert when SNI fails (bad)"
+      },
+      "extension_intolerance": false,
+      "inconclusive": false,
+      "inconclusive_checks": [],
+      "incorrect_sni_alerts": true,
+      "long_handshake_intolerance": false,
+      "uses_common_dh_primes": false,
+      "version_intolerance": false
+    },
+    "key_exchange_groups": {
+      "details": "Supported key exchange groups: secp256r1 (P-256), secp384r1 (P-384), secp521r1 (P-521), x25519, X25519Kyber768Draft00, X25519MLKEM768.",
+      "groups": [
+        {
+          "bits": 256,
+          "group_type": "EllipticCurve",
+          "iana_value": 23,
+          "name": "secp256r1 (P-256)",
+          "quantum_vulnerable": true,
+          "supported": true
+        },
+        {
+          "bits": 384,
+          "group_type": "EllipticCurve",
+          "iana_value": 24,
+          "name": "secp384r1 (P-384)",
+          "quantum_vulnerable": true,
+          "supported": true
+        }
+      ],
+      "measured": true
+    },
+    "load_balancer_info": {
+      "detected": false,
+      "indicators": [],
+      "lb_type": null,
+      "sticky_sessions": false
+    },
+    "pqc_readiness": {
+      "chain_size_projection": {
+        "auth_increase_percent": 541.6,
+        "certificates": [
+          {
+            "already_pqc": false,
+            "current_der_bytes": 989,
+            "current_key": "ECDSA P-256",
+            "level_assumed": false,
+            "projected_der_bytes": 4585,
+            "projected_key": "ML-DSA-44",
+            "projected_signature": "ML-DSA-44",
+            "subject": "CN=cloudflare.com"
+          },
+          {
+            "already_pqc": false,
+            "current_der_bytes": 675,
+            "current_key": "ECDSA P-256",
+            "level_assumed": false,
+            "projected_der_bytes": 5128,
+            "projected_key": "ML-DSA-44",
+            "projected_signature": "ML-DSA-65",
+            "subject": "C=US, O=Google Trust Services, CN=WE1"
+          }
+        ],
+        "chain_increase_percent": 471.6,
+        "current_auth_bytes": 2661,
+        "current_certificate_verify_signature_bytes": 72,
+        "current_chain_bytes": 2558,
+        "leaf_already_pqc": false,
+        "projected_auth_bytes": 17072,
+        "projected_certificate_verify_signature_bytes": 2420,
+        "projected_chain_bytes": 14621,
+        "thresholds": [
+          {
+            "current_exceeds": false,
+            "limit_bytes": 14600,
+            "name": "TCP initial congestion window",
+            "projected_exceeds": true,
+            "reference": "RFC 6928, 10 x 1460 B"
+          },
+          {
+            "current_exceeds": false,
+            "limit_bytes": 3600,
+            "name": "QUIC anti-amplification limit",
+            "projected_exceeds": true,
+            "reference": "RFC 9000 \u00a78.1, 3 x 1200 B Initial"
+          }
+        ]
+      },
+      "client_hello_tolerance": {
+        "addresses": [
+          {
+            "address": "104.16.132.229:443",
+            "details": "A 1800-byte post-quantum ClientHello is accepted in one record and fragmented across two records (ServerHello (X25519MLKEM768)).",
+            "probes": [
+              {
+                "alert": null,
+                "client_hello_bytes": 257,
+                "detail": null,
+                "kind": "baseline",
+                "outcome": "server_hello",
+                "records": 1,
+                "selected_group": "x25519"
+              },
+              {
+                "alert": null,
+                "client_hello_bytes": 1800,
+                "detail": null,
+                "kind": "large_single_record",
+                "outcome": "server_hello",
+                "records": 1,
+                "selected_group": "X25519MLKEM768"
+              }
+            ],
+            "verdict": "tolerant"
+          },
+          {
+            "address": "104.16.133.229:443",
+            "details": "A 1800-byte post-quantum ClientHello is accepted in one record and fragmented across two records (ServerHello (X25519MLKEM768)).",
+            "probes": [
+              {
+                "alert": null,
+                "client_hello_bytes": 257,
+                "detail": null,
+                "kind": "baseline",
+                "outcome": "server_hello",
+                "records": 1,
+                "selected_group": "x25519"
+              },
+              {
+                "alert": null,
+                "client_hello_bytes": 1800,
+                "detail": null,
+                "kind": "large_single_record",
+                "outcome": "server_hello",
+                "records": 1,
+                "selected_group": "X25519MLKEM768"
+              }
+            ],
+            "verdict": "tolerant"
+          }
+        ],
+        "details": "2 addresses probed (tolerant 104.16.132.229:443, 104.16.133.229:443). 104.16.132.229:443: A 1800-byte post-quantum ClientHello is accepted in one record and fragmented across two records (ServerHello (X25519MLKEM768)).",
+        "probes": [],
+        "verdict": "tolerant"
+      },
+      "dnssec": {
+        "algorithms": [
+          {
+            "classical_strength": "recommended",
+            "name": "ECDSAP256SHA256",
+            "number": 13,
+            "quantum_vulnerable": true
+          }
+        ],
+        "dnskeys": [
+          {
+            "algorithm": 13,
+            "flags": 256,
+            "key_size_bits": 256,
+            "key_tag": 34505,
+            "role": "zsk"
+          },
+          {
+            "algorithm": 13,
+            "flags": 257,
+            "key_size_bits": 256,
+            "key_tag": 2371,
+            "role": "ksk"
+          }
+        ],
+        "ds_records": [
+          {
+            "algorithm": 13,
+            "digest_name": "SHA-256",
+            "digest_type": 2,
+            "key_tag": 2371
+          }
+        ],
+        "error": null,
+        "findings": [
+          "DNSSEC signatures use ECDSAP256SHA256 (RSA/ECDSA/EdDSA family), which a cryptographically relevant quantum computer could forge. No post-quantum DNSSEC algorithm is standardised yet; IETF drafts are still exploring post-quantum signatures for DNSSEC, so there is nothing to migrate to today"
+        ],
+        "hostname": "cloudflare.com",
+        "legacy_sha1": false,
+        "quantum_vulnerable": true,
+        "status": "signed",
+        "validation": "secure",
+        "zone": "cloudflare.com"
+      },
+      "hndl_risk": true,
+      "level": "Partial",
+      "negotiated_group": {
+        "addresses": [
+          {
+            "address": "104.16.132.229:443",
+            "client_profile": "openssl-3.5-default",
+            "client_profile_description": "OpenSSL 3.5+ default client groups (Postfix, Exim, curl built against it)",
+            "detail": null,
+            "hello_retry": false,
+            "negotiated_group": "X25519MLKEM768",
+            "outcome": "server_hello",
+            "post_quantum": true,
+            "via": "key_share"
+          },
+          {
+            "address": "104.16.133.229:443",
+            "client_profile": "openssl-3.5-default",
+            "client_profile_description": "OpenSSL 3.5+ default client groups (Postfix, Exim, curl built against it)",
+            "detail": null,
+            "hello_retry": false,
+            "negotiated_group": "X25519MLKEM768",
+            "outcome": "server_hello",
+            "post_quantum": true,
+            "via": "key_share"
+          }
+        ],
+        "client_profile": "openssl-3.5-default",
+        "client_profile_description": "OpenSSL 3.5+ default client groups (Postfix, Exim, curl built against it)",
+        "detail": "2 addresses probed: 104.16.132.229:443 X25519MLKEM768; 104.16.133.229:443 X25519MLKEM768",
+        "hello_retry": false,
+        "negotiated_group": "X25519MLKEM768",
+        "outcome": "server_hello",
+        "post_quantum": true,
+        "via": "key_share"
+      },
+      "pq_safe_groups": [
+        "X25519Kyber768Draft00",
+        "X25519MLKEM768"
+      ],
+      "quantum_vulnerable_only": false,
+      "recommendations": [
+        "Disable X25519Kyber768Draft00 (0x6399): it is the pre-standard Kyber hybrid that browsers removed in 2024-2025; X25519MLKEM768 replaces it.",
+        "Migrate to a hybrid/PQC certificate (ML-DSA, Falcon) when your CA supports it."
+      ],
+      "score": 30,
+      "server_group_preference": {
+        "addresses": [
+          {
+            "detail": "the server chose X25519MLKEM768 (after HelloRetryRequest) although the client listed x25519 first and sent an x25519 key share only",
+            "probe": {
+              "address": "104.16.132.229:443",
+              "client_profile": "classical-first",
+              "client_profile_description": "client listing x25519 before X25519MLKEM768 with an x25519 key share only",
+              "detail": null,
+              "hello_retry": true,
+              "negotiated_group": "X25519MLKEM768",
+              "outcome": "hello_retry_request",
+              "post_quantum": true,
+              "via": "hello_retry_request"
+            },
+            "verdict": "insists_on_pq"
+          },
+          {
+            "detail": "the server chose X25519MLKEM768 (after HelloRetryRequest) although the client listed x25519 first and sent an x25519 key share only",
+            "probe": {
+              "address": "104.16.133.229:443",
+              "client_profile": "classical-first",
+              "client_profile_description": "client listing x25519 before X25519MLKEM768 with an x25519 key share only",
+              "detail": null,
+              "hello_retry": true,
+              "negotiated_group": "X25519MLKEM768",
+              "outcome": "hello_retry_request",
+              "post_quantum": true,
+              "via": "hello_retry_request"
+            },
+            "verdict": "insists_on_pq"
+          }
+        ],
+        "detail": "2 addresses probed: 104.16.132.229:443 Server insists on PQ; 104.16.133.229:443 Server insists on PQ. 104.16.132.229:443: the server chose X25519MLKEM768 (after HelloRetryRequest) although the client listed x25519 first and sent an x25519 key share only",
+        "probe": {
+          "address": "104.16.132.229:443",
+          "client_profile": "classical-first",
+          "client_profile_description": "client listing x25519 before X25519MLKEM768 with an x25519 key share only",
+          "detail": null,
+          "hello_retry": true,
+          "negotiated_group": "X25519MLKEM768",
+          "outcome": "hello_retry_request",
+          "post_quantum": true,
+          "via": "hello_retry_request"
+        },
+        "verdict": "insists_on_pq"
+      }
+    },
+    "signature_algorithms": null
+  },
+  "certificate_chain": {
+    "chain": {
+      "certificates": [
+        {
+          "aia_url": "http://i.pki.goog/we1.crt",
+          "certificate_transparency": "Yes (certificate)",
+          "debian_weak_key": null,
+          "der_bytes": [
+            48,
+            130,
+            3,
+            217,
+            48,
+            130,
+            3,
+            127
+          ],
+          "ev_oids": [
+            "2.23.140.1.2.1"
+          ],
+          "expiry_countdown": "expires in 1 month and 11 days",
+          "extended_key_usage": [
+            "Server Authentication"
+          ],
+          "extended_validation": false,
+          "fingerprint_sha256": "8C:52:54:7F:D8:62:49:98:72:85:F5:5D:10:A7:81:C6:85:D4:1D:AE:12:55:F6:89:C7:53:0E:DC:D8:94:72:D9",
+          "is_ca": false,
+          "issuer": "C=US, O=Google Trust Services, CN=WE1",
+          "key_usage": [
+            "Digital Signature"
+          ],
+          "not_after": "Feb  1 23:47:08 2027 +00:00",
+          "not_before": "Nov  3 22:47:56 2026 +00:00",
+          "pin_sha256": "ubNmbcKKA/c7K2ac9Murhf9coCNTFtokjqg49fWx+SY=",
+          "public_key_algorithm": "id-ecPublicKey",
+          "public_key_size": 256,
+          "rsa_exponent": null,
+          "san": [
+            "cloudflare.com",
+            "ns.cloudflare.com"
+          ],
+          "serial_number": "385c2b2045c32937136c778fd85b1be6",
+          "signature_algorithm": "ecdsa-with-SHA256",
+          "subject": "CN=cloudflare.com"
+        },
+        {
+          "aia_url": "http://i.pki.goog/r4.crt",
+          "certificate_transparency": "No",
+          "debian_weak_key": null,
+          "der_bytes": [
+            48,
+            130,
+            2,
+            159,
+            48,
+            130,
+            2,
+            37
+          ],
+          "ev_oids": [
+            "2.23.140.1.2.1"
+          ],
+          "expiry_countdown": "expires in 2 years and 2 months",
+          "extended_key_usage": [
+            "Server Authentication",
+            "Client Authentication"
+          ],
+          "extended_validation": false,
+          "fingerprint_sha256": "1D:FC:16:05:FB:AD:35:8D:8B:C8:44:F7:6D:15:20:3F:AC:9C:A5:C1:A7:9F:D4:85:7F:FA:F2:86:4F:BE:BF:96",
+          "is_ca": true,
+          "issuer": "C=US, O=Google Trust Services LLC, CN=GTS Root R4",
+          "key_usage": [
+            "Digital Signature",
+            "Certificate Sign"
+          ],
+          "not_after": "Feb 20 14:00:00 2029 +00:00",
+          "not_before": "Dec 13 09:00:00 2023 +00:00",
+          "pin_sha256": "kIdp6NNEd8wsugYyyIYFsi1ylMCED3hZbSR8ZFsa/A4=",
+          "public_key_algorithm": "id-ecPublicKey",
+          "public_key_size": 256,
+          "rsa_exponent": null,
+          "san": [],
+          "serial_number": "7ff31977972c224a76155d13b6d685e3",
+          "signature_algorithm": "ecdsa-with-SHA384",
+          "subject": "C=US, O=Google Trust Services, CN=WE1"
+        }
+      ],
+      "chain_length": 3,
+      "chain_size_bytes": 2558
+    },
+    "revocation": null,
+    "validation": {
+      "hostname_match": true,
+      "issues": [
+        {
+          "description": "Certificate validity exceeds 398 days",
+          "issue_type": "ValidityTooLong",
+          "severity": "Medium"
+        }
+      ],
+      "not_expired": true,
+      "platform_trust": {
+        "overall_trusted": true,
+        "per_certificate": [
+          {
+            "in_trust_stores": false,
+            "issuer": "C=US, O=Google Trust Services, CN=WE1",
+            "platforms": [],
+            "role": "Leaf",
+            "subject": "CN=cloudflare.com"
+          },
+          {
+            "in_trust_stores": false,
+            "issuer": "C=US, O=Google Trust Services LLC, CN=GTS Root R4",
+            "platforms": [],
+            "role": "Intermediate",
+            "subject": "C=US, O=Google Trust Services, CN=WE1"
+          }
+        ],
+        "platform_status": {
+          "Android": {
+            "details": {
+              "chain_verified": true,
+              "root_in_store": true,
+              "signatures_valid": true,
+              "trust_anchor": "C=BE, O=GlobalSign nv-sa, OU=Root CA, CN=GlobalSign Root CA"
+            },
+            "message": "Chain trusted via root CA: C=BE, O=GlobalSign nv-sa, OU=Root CA, CN=GlobalSign Root CA",
+            "platform": "Android",
+            "trusted": true,
+            "trusted_root": "C=BE, O=GlobalSign nv-sa, OU=Root CA, CN=GlobalSign Root CA"
+          },
+          "Apple": {
+            "details": {
+              "chain_verified": true,
+              "root_in_store": true,
+              "signatures_valid": true,
+              "trust_anchor": "C=BE, O=GlobalSign nv-sa, OU=Root CA, CN=GlobalSign Root CA"
+            },
+            "message": "Chain trusted via root CA: C=BE, O=GlobalSign nv-sa, OU=Root CA, CN=GlobalSign Root CA",
+            "platform": "Apple",
+            "trusted": true,
+            "trusted_root": "C=BE, O=GlobalSign nv-sa, OU=Root CA, CN=GlobalSign Root CA"
+          },
+          "Java": {
+            "details": {
+              "chain_verified": true,
+              "root_in_store": true,
+              "signatures_valid": true,
+              "trust_anchor": "C=BE, O=GlobalSign nv-sa, OU=Root CA, CN=GlobalSign Root CA"
+            },
+            "message": "Chain trusted via root CA: C=BE, O=GlobalSign nv-sa, OU=Root CA, CN=GlobalSign Root CA",
+            "platform": "Java",
+            "trusted": true,
+            "trusted_root": "C=BE, O=GlobalSign nv-sa, OU=Root CA, CN=GlobalSign Root CA"
+          },
+          "Mozilla": {
+            "details": {
+              "chain_verified": true,
+              "root_in_store": true,
+              "signatures_valid": true,
+              "trust_anchor": "C=US, O=Google Trust Services LLC, CN=GTS Root R4"
+            },
+            "message": "Chain trusted via intermediate CA: C=US, O=Google Trust Services LLC, CN=GTS Root R4",
+            "platform": "Mozilla",
+            "trusted": true,
+            "trusted_root": "C=US, O=Google Trust Services LLC, CN=GTS Root R4"
+          },
+          "Windows": {
+            "details": {
+              "chain_verified": true,
+              "root_in_store": true,
+              "signatures_valid": true,
+              "trust_anchor": "C=US, O=Google Trust Services LLC, CN=GTS Root R4"
+            },
+            "message": "Chain trusted via intermediate CA: C=US, O=Google Trust Services LLC, CN=GTS Root R4",
+            "platform": "Windows",
+            "trusted": true,
+            "trusted_root": "C=US, O=Google Trust Services LLC, CN=GTS Root R4"
+          }
+        },
+        "total_platforms": 5,
+        "trusted_count": 5
+      },
+      "signature_valid": true,
+      "trust_chain_valid": true,
+      "trusted_ca": "Apple",
+      "valid": true
+    }
+  },
+  "ciphers": {
+    "TLS10": {
+      "avg_handshake_time_ms": 185,
+      "cipher_order": "server",
+      "counts": {
+        "aead": 0,
+        "export_ciphers": 0,
+        "forward_secrecy": 4,
+        "high_strength": 3,
+        "low_strength": 1,
+        "medium_strength": 3,
+        "null_ciphers": 0,
+        "total": 7
+      },
+      "failed_probes": 0,
+      "preferred_cipher": {
+        "authentication": "ECDSA",
+        "bits": 128,
+        "encryption": "AES(128)",
+        "export": false,
+        "hexcode": "c009",
+        "iana_name": "TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA",
+        "key_exchange": "ECDH",
+        "mac": "SHA1",
+        "openssl_name": "ECDHE-ECDSA-AES128-SHA",
+        "protocol": "SSLv3"
+      },
+      "protocol": "TLS10",
+      "server_ordered": true,
+      "server_preference": [
+        "c009",
+        "c00a"
+      ],
+      "supported_ciphers": [
+        {
+          "authentication": "RSA",
+          "bits": 168,
+          "encryption": "3DES(168)",
+          "export": false,
+          "hexcode": "000a",
+          "iana_name": "TLS_RSA_WITH_3DES_EDE_CBC_SHA",
+          "key_exchange": "RSA",
+          "mac": "SHA1",
+          "openssl_name": "DES-CBC3-SHA",
+          "protocol": "SSLv3"
+        },
+        {
+          "authentication": "RSA",
+          "bits": 128,
+          "encryption": "AES(128)",
+          "export": false,
+          "hexcode": "002f",
+          "iana_name": "TLS_RSA_WITH_AES_128_CBC_SHA",
+          "key_exchange": "RSA",
+          "mac": "SHA1",
+          "openssl_name": "AES128-SHA",
+          "protocol": "SSLv3"
+        }
+      ]
+    },
+    "TLS11": {
+      "avg_handshake_time_ms": 159,
+      "cipher_order": "server",
+      "counts": {
+        "aead": 0,
+        "export_ciphers": 0,
+        "forward_secrecy": 4,
+        "high_strength": 3,
+        "low_strength": 0,
+        "medium_strength": 3,
+        "null_ciphers": 0,
+        "total": 6
+      },
+      "failed_probes": 0,
+      "preferred_cipher": {
+        "authentication": "ECDSA",
+        "bits": 128,
+        "encryption": "AES(128)",
+        "export": false,
+        "hexcode": "c009",
+        "iana_name": "TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA",
+        "key_exchange": "ECDH",
+        "mac": "SHA1",
+        "openssl_name": "ECDHE-ECDSA-AES128-SHA",
+        "protocol": "SSLv3"
+      },
+      "protocol": "TLS11",
+      "server_ordered": true,
+      "server_preference": [
+        "c009",
+        "c00a"
+      ],
+      "supported_ciphers": [
+        {
+          "authentication": "RSA",
+          "bits": 128,
+          "encryption": "AES(128)",
+          "export": false,
+          "hexcode": "002f",
+          "iana_name": "TLS_RSA_WITH_AES_128_CBC_SHA",
+          "key_exchange": "RSA",
+          "mac": "SHA1",
+          "openssl_name": "AES128-SHA",
+          "protocol": "SSLv3"
+        },
+        {
+          "authentication": "RSA",
+          "bits": 256,
+          "encryption": "AES(256)",
+          "export": false,
+          "hexcode": "0035",
+          "iana_name": "TLS_RSA_WITH_AES_256_CBC_SHA",
+          "key_exchange": "RSA",
+          "mac": "SHA1",
+          "openssl_name": "AES256-SHA",
+          "protocol": "SSLv3"
+        }
+      ]
+    },
+    "TLS12": {
+      "avg_handshake_time_ms": 176,
+      "cipher_order": "server",
+      "counts": {
+        "aead": 8,
+        "export_ciphers": 0,
+        "forward_secrecy": 14,
+        "high_strength": 11,
+        "low_strength": 0,
+        "medium_strength": 9,
+        "null_ciphers": 0,
+        "total": 20
+      },
+      "failed_probes": 0,
+      "preferred_cipher": {
+        "authentication": "ECDSA",
+        "bits": 128,
+        "encryption": "AESGCM(128)",
+        "export": false,
+        "hexcode": "c02b",
+        "iana_name": "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256",
+        "key_exchange": "ECDH",
+        "mac": "AEAD",
+        "openssl_name": "ECDHE-ECDSA-AES128-GCM-SHA256",
+        "protocol": "TLSv1.2"
+      },
+      "protocol": "TLS12",
+      "server_ordered": true,
+      "server_preference": [
+        "c02b",
+        "cca9"
+      ],
+      "supported_ciphers": [
+        {
+          "authentication": "RSA",
+          "bits": 128,
+          "encryption": "AES(128)",
+          "export": false,
+          "hexcode": "002f",
+          "iana_name": "TLS_RSA_WITH_AES_128_CBC_SHA",
+          "key_exchange": "RSA",
+          "mac": "SHA1",
+          "openssl_name": "AES128-SHA",
+          "protocol": "SSLv3"
+        },
+        {
+          "authentication": "RSA",
+          "bits": 256,
+          "encryption": "AES(256)",
+          "export": false,
+          "hexcode": "0035",
+          "iana_name": "TLS_RSA_WITH_AES_256_CBC_SHA",
+          "key_exchange": "RSA",
+          "mac": "SHA1",
+          "openssl_name": "AES256-SHA",
+          "protocol": "SSLv3"
+        }
+      ]
+    },
+    "TLS13": {
+      "avg_handshake_time_ms": 178,
+      "cipher_order": "client",
+      "counts": {
+        "aead": 3,
+        "export_ciphers": 0,
+        "forward_secrecy": 3,
+        "high_strength": 2,
+        "low_strength": 0,
+        "medium_strength": 1,
+        "null_ciphers": 0,
+        "total": 3
+      },
+      "failed_probes": 0,
+      "preferred_cipher": null,
+      "protocol": "TLS13",
+      "server_ordered": false,
+      "server_preference": [],
+      "supported_ciphers": [
+        {
+          "authentication": "any",
+          "bits": 128,
+          "encryption": "AESGCM(128)",
+          "export": false,
+          "hexcode": "1301",
+          "iana_name": "TLS_AES_128_GCM_SHA256",
+          "key_exchange": "any",
+          "mac": "AEAD",
+          "openssl_name": "TLS_AES_128_GCM_SHA256",
+          "protocol": "TLSv1.3"
+        },
+        {
+          "authentication": "any",
+          "bits": 256,
+          "encryption": "AESGCM(256)",
+          "export": false,
+          "hexcode": "1302",
+          "iana_name": "TLS_AES_256_GCM_SHA384",
+          "key_exchange": "any",
+          "mac": "AEAD",
+          "openssl_name": "TLS_AES_256_GCM_SHA384",
+          "protocol": "TLSv1.3"
+        }
+      ]
+    }
+  },
+  "data_version": "0.5.0",
+  "delegated_credential": {
+    "details": "The server sent its TLS 1.3 certificate without a delegated credential",
+    "status": "not_offered"
+  },
+  "fingerprints": {
+    "client_hello_raw": null,
+    "ja3_fingerprint": {
+      "ciphers": [
+        4865,
+        4866
+      ],
+      "curves": [
+        29,
+        23
+      ],
+      "extensions": [
+        0,
+        10
+      ],
+      "ja3_hash": "d2e06c316b8a28e9a7e4ef2d3f83e461",
+      "ja3_string": "771,4865-4866-4867-49199-49200-49195-49196-52393-52392,0-10-11-13-5-16-43-51,29-23-24,0",
+      "point_formats": [
+        0
+      ],
+      "ssl_version": 771
+    },
+    "ja3_match": null,
+    "ja3s_fingerprint": {
+      "cipher": 4865,
+      "extensions": [
+        51,
+        43
+      ],
+      "ja3s_hash": "eb1d94daa7e0344597e756a1fb6e7054",
+      "ja3s_string": "771,4865,51-43",
+      "ssl_version": 771
+    },
+    "ja3s_match": null,
+    "jarm_fingerprint": {
+      "hash": "27d40d40d00040d1dc42d43d00041d44609a5a9a88e797f466e878a82e8365",
+      "raw_responses": [
+        "c02b|0303|h2|0000-0017-ff01-000b-0023-0010",
+        "cca9|0303|h2|0000-0017-ff01-000b-0023-0010"
+      ],
+      "signature": null
+    },
+    "server_hello_raw": null
+  },
+  "http": {
+    "http_headers": {
+      "banner_detection": {
+        "application": null,
+        "details": "Server: cloudflare, X-Powered-By: not disclosed, Version exposed: false",
+        "framework": null,
+        "grade": "B",
+        "powered_by": null,
+        "server": "cloudflare",
+        "version_exposed": false
+      },
+      "cookie_analysis": {
+        "cookies": [
+          {
+            "domain": "www.cloudflare.com",
+            "expires": "Tue, 22 Dec 2026 15:14:37 GMT",
+            "httponly": true,
+            "name": "__cf_bm",
+            "path": "/",
+            "samesite": "None",
+            "secure": true
+          }
+        ],
+        "details": "1 cookie(s): 1 Secure, 1 HttpOnly, 1 SameSite, 0 insecure",
+        "grade": "A",
+        "httponly_count": 1,
+        "insecure_count": 0,
+        "samesite_count": 1,
+        "secure_count": 1
+      },
+      "datetime_check": {
+        "details": "Server time synchronized (skew: 1 seconds)",
+        "server_date": "Tue, 22 Dec 2026 14:44:37 GMT",
+        "skew_seconds": 1,
+        "synchronized": true
+      },
+      "grade": "C",
+      "headers": {
+        "cache-control": "private, max-age=0, no-store, no-cache, must-revalidate, post-check=0, pre-check=0",
+        "cf-ray": "a6dfe7d50b25d6be-CDG",
+        "content-length": "17",
+        "content-type": "text/plain; charset=UTF-8",
+        "date": "Tue, 22 Dec 2026 14:44:37 GMT",
+        "expires": "Thu, 01 Jan 1970 00:00:01 GMT",
+        "nel": "{\"report_to\":\"cf-nel\",\"success_fraction\":0.0,\"max_age\":604800}",
+        "referrer-policy": "same-origin",
+        "report-to": "{\"group\":\"cf-nel\",\"max_age\":604800,\"endpoints\":[{\"url\":\"https://a.nel.cloudflare.com/report/v4?s=QTLHzPIsPOQ1xvHaChOVb9y%2BXB6VzcxIAIM9jJ9RL5PA4c%2FEMCVJUKYO0cKR63QIuoWx06YKGiWtK0i67KX3iDqW2nrqP48Ys3BNNDsdbfSyzF85nWv%2BJs8%2F%2B8Evqy4l%2BU6q1g%3D%3D\"}]}",
+        "server": "cloudflare",
+        "x-frame-options": "SAMEORIGIN"
+      },
+      "hpkp_analysis": {
+        "backup_pins": [],
+        "details": "HPKP not enabled (good - it's deprecated)",
+        "enabled": false,
+        "include_subdomains": false,
+        "max_age": null,
+        "pins": [],
+        "report_uri": null
+      },
+      "hsts_analysis": {
+        "details": "HSTS not enabled - connections can be downgraded to HTTP",
+        "enabled": false,
+        "grade": "F",
+        "include_subdomains": false,
+        "max_age": null,
+        "preload": false
+      },
+      "hsts_preload": {
+        "domain": "www.cloudflare.com",
+        "list_status": "removed",
+        "source": "Api",
+        "state": "not_preloaded"
+      },
+      "http_status_code": 403,
+      "issues": [
+        {
+          "description": "HSTS header is missing",
+          "header_name": "Strict-Transport-Security",
+          "issue_type": "Missing",
+          "recommendation": "Add 'Strict-Transport-Security: max-age=31536000; includeSubDomains; preload'",
+          "severity": "High"
+        },
+        {
+          "description": "CSP header is missing",
+          "header_name": "Content-Security-Policy",
+          "issue_type": "Missing",
+          "recommendation": "Add Content-Security-Policy header to prevent XSS attacks",
+          "severity": "Medium"
+        }
+      ],
+      "reverse_proxy_detection": {
+        "details": "No reverse proxy detected",
+        "detected": false,
+        "proxy_type": null,
+        "via_header": null,
+        "x_forwarded_for": false,
+        "x_forwarded_proto": false,
+        "x_real_ip": false
+      },
+      "score": 70,
+      "server_hostname": "cloudflare"
+    }
+  },
+  "inconsistencies": [
+    {
+      "description": "Different security grades across IPs",
+      "details": {
+        "Grades": {
+          "grades": {
+            "192.0.2.1": [
+              "A",
+              95
+            ],
+            "192.0.2.2": [
+              "B",
+              80
+            ]
+          }
+        }
+      },
+      "inconsistency_type": "SecurityGrade",
+      "ips_affected": [
+        "192.0.2.1",
+        "192.0.2.2"
+      ],
+      "severity": "Medium"
+    }
+  ],
+  "pre_handshake_used": false,
+  "probe_status": {
+    "attempts": 0,
+    "connection_time_ms": null,
+    "error": "Probe/connectivity preflight failed, but later scan phases established a working connection",
+    "error_type": "Warning",
+    "success": true
+  },
+  "protocols": [
+    {
+      "ciphers_count": 0,
+      "handshake_time_ms": null,
+      "heartbeat_enabled": null,
+      "inconclusive": false,
+      "preferred": false,
+      "protocol": "SSLv2",
+      "secure_renegotiation": null,
+      "session_resumption_caching": null,
+      "session_resumption_tickets": null,
+      "supported": false
+    },
+    {
+      "ciphers_count": 0,
+      "handshake_time_ms": null,
+      "heartbeat_enabled": null,
+      "inconclusive": false,
+      "preferred": false,
+      "protocol": "SSLv3",
+      "secure_renegotiation": null,
+      "session_resumption_caching": null,
+      "session_resumption_tickets": null,
+      "supported": false
+    }
+  ],
+  "rating": {
+    "ssl_rating": {
+      "certificate_score": 100,
+      "cipher_strength_score": 85,
+      "grade": "B",
+      "key_exchange_score": 90,
+      "protocol_score": 92,
+      "score": 79,
+      "warnings": [
+        "TLS 1.0 or TLS 1.1 supported - grade capped at B"
+      ]
+    }
+  },
+  "ruleset_version": "0.5.0",
+  "scan_time_ms": 126981,
+  "scanned_ips": [
+    {
+      "error": null,
+      "ip": "142.251.150.119",
+      "results": {
+        "advanced": {
+          "alpn_result": {
+            "alpn_enabled": true,
+            "alpn_result": {
+              "details": [
+                "\u2713 HTTP/2 (h2) is supported",
+                "\u2713 HTTP/1.1 is supported"
+              ],
+              "http2_supported": true,
+              "http3_supported": true,
+              "inconclusive": false,
+              "negotiated_protocol": "h2",
+              "supported_protocols": [
+                "h2",
+                "http/1.1"
+              ]
+            },
+            "inconclusive": false,
+            "recommendations": [
+              "\u2713 HTTP/2 is enabled - good for performance"
+            ],
+            "spdy_supported": false
+          },
+          "cdn_detection": {
+            "cdn_provider": null,
+            "confidence": 0.0,
+            "indicators": [],
+            "is_cdn": false
+          },
+          "client_cas": null,
+          "client_simulations": [
+            {
+              "alpn": "h2",
+              "certificate_type": "ECDSA P-256 (SHA256)",
+              "cipher": "TLS_AES_128_GCM_SHA256",
+              "client_id": "chrome_101_win10",
+              "client_name": "Chrome 101 (Win 10)",
+              "error": null,
+              "forward_secrecy": true,
+              "handshake_time_ms": 132,
+              "inconclusive": false,
+              "key_exchange": "ECDH X25519",
+              "protocol": "TLS13",
+              "success": true
+            },
+            {
+              "alpn": "h2",
+              "certificate_type": "ECDSA P-256 (SHA256)",
+              "cipher": "TLS_AES_128_GCM_SHA256",
+              "client_id": "firefox_137_win11",
+              "client_name": "Firefox 137 (Win 11)",
+              "error": null,
+              "forward_secrecy": true,
+              "handshake_time_ms": 197,
+              "inconclusive": false,
+              "key_exchange": "ECDH X25519",
+              "protocol": "TLS13",
+              "success": true
+            }
+          ],
+          "intolerance": {
+            "details": {},
+            "extension_intolerance": false,
+            "inconclusive": false,
+            "inconclusive_checks": [],
+            "incorrect_sni_alerts": false,
+            "long_handshake_intolerance": false,
+            "uses_common_dh_primes": false,
+            "version_intolerance": false
+          },
+          "key_exchange_groups": null,
+          "load_balancer_info": {
+            "detected": false,
+            "indicators": [],
+            "lb_type": null,
+            "sticky_sessions": false
+          },
+          "pqc_readiness": null,
+          "signature_algorithms": null
+        },
+        "certificate_chain": {
+          "chain": {
+            "certificates": [
+              {
+                "aia_url": "http://i.pki.goog/wr2.crt",
+                "certificate_transparency": "Yes (certificate)",
+                "debian_weak_key": null,
+                "der_bytes": [
+                  48,
+                  130,
+                  4,
+                  62,
+                  48,
+                  130,
+                  3,
+                  38
+                ],
+                "ev_oids": [
+                  "2.23.140.1.2.1"
+                ],
+                "expiry_countdown": "expires in 2 months and 1 day",
+                "extended_key_usage": [
+                  "Server Authentication"
+                ],
+                "extended_validation": false,
+                "fingerprint_sha256": "4E:B2:EA:5C:51:45:6C:1A:45:F2:8D:17:E0:6F:61:AE:95:75:E3:53:10:77:FF:DC:FF:7D:F8:C2:E5:0F:A9:22",
+                "is_ca": false,
+                "issuer": "C=US, O=Google Trust Services, CN=WR2",
+                "key_usage": [
+                  "Digital Signature"
+                ],
+                "not_after": "Feb 22 08:37:03 2027 +00:00",
+                "not_before": "Nov 30 08:37:04 2026 +00:00",
+                "pin_sha256": "MrsxGAbraVwW6urJYjuU8Uci0gABlF+YKjghzAGRQfE=",
+                "public_key_algorithm": "id-ecPublicKey",
+                "public_key_size": 256,
+                "rsa_exponent": null,
+                "san": [
+                  "www.google.com"
+                ],
+                "serial_number": "fb3a17e4dcc74b6810c9b065269b22b4",
+                "signature_algorithm": "sha256WithRSAEncryption",
+                "subject": "CN=www.google.com"
+              },
+              {
+                "aia_url": "http://i.pki.goog/r1.crt",
+                "certificate_transparency": "No",
+                "debian_weak_key": null,
+                "der_bytes": [
+                  48,
+                  130,
+                  5,
+                  11,
+                  48,
+                  130,
+                  2,
+                  243
+                ],
+                "ev_oids": [
+                  "2.23.140.1.2.1"
+                ],
+                "expiry_countdown": "expires in 2 years and 2 months",
+                "extended_key_usage": [
+                  "Server Authentication",
+                  "Client Authentication"
+                ],
+                "extended_validation": false,
+                "fingerprint_sha256": "E6:FE:22:BF:45:E4:F0:D3:B8:5C:59:E0:2C:0F:49:54:18:E1:EB:8D:32:10:F7:88:D4:8C:D5:E1:CB:54:7C:D4",
+                "is_ca": true,
+                "issuer": "C=US, O=Google Trust Services LLC, CN=GTS Root R1",
+                "key_usage": [
+                  "Digital Signature",
+                  "Certificate Sign"
+                ],
+                "not_after": "Feb 20 14:00:00 2029 +00:00",
+                "not_before": "Dec 13 09:00:00 2023 +00:00",
+                "pin_sha256": "YPtHaftLw6/0vnc2BnNKGF54xiCA28WFcccjkA4ypCM=",
+                "public_key_algorithm": "rsaEncryption",
+                "public_key_size": 2048,
+                "rsa_exponent": "e 65537",
+                "san": [],
+                "serial_number": "7ff005a07c4cded100ad9d66a5107b98",
+                "signature_algorithm": "sha256WithRSAEncryption",
+                "subject": "C=US, O=Google Trust Services, CN=WR2"
+              }
+            ],
+            "chain_length": 3,
+            "chain_size_bytes": 3767
+          },
+          "revocation": null,
+          "validation": {
+            "hostname_match": true,
+            "issues": [],
+            "not_expired": true,
+            "platform_trust": {
+              "overall_trusted": true,
+              "per_certificate": [
+                {
+                  "in_trust_stores": false,
+                  "issuer": "C=US, O=Google Trust Services, CN=WR2",
+                  "platforms": [],
+                  "role": "Leaf",
+                  "subject": "CN=www.google.com"
+                },
+                {
+                  "in_trust_stores": false,
+                  "issuer": "C=US, O=Google Trust Services LLC, CN=GTS Root R1",
+                  "platforms": [],
+                  "role": "Intermediate",
+                  "subject": "C=US, O=Google Trust Services, CN=WR2"
+                }
+              ],
+              "platform_status": {
+                "Android": {
+                  "details": {
+                    "chain_verified": true,
+                    "root_in_store": true,
+                    "signatures_valid": true,
+                    "trust_anchor": "C=BE, O=GlobalSign nv-sa, OU=Root CA, CN=GlobalSign Root CA"
+                  },
+                  "message": "Chain trusted via root CA: C=BE, O=GlobalSign nv-sa, OU=Root CA, CN=GlobalSign Root CA",
+                  "platform": "Android",
+                  "trusted": true,
+                  "trusted_root": "C=BE, O=GlobalSign nv-sa, OU=Root CA, CN=GlobalSign Root CA"
+                },
+                "Apple": {
+                  "details": {
+                    "chain_verified": true,
+                    "root_in_store": true,
+                    "signatures_valid": true,
+                    "trust_anchor": "C=BE, O=GlobalSign nv-sa, OU=Root CA, CN=GlobalSign Root CA"
+                  },
+                  "message": "Chain trusted via root CA: C=BE, O=GlobalSign nv-sa, OU=Root CA, CN=GlobalSign Root CA",
+                  "platform": "Apple",
+                  "trusted": true,
+                  "trusted_root": "C=BE, O=GlobalSign nv-sa, OU=Root CA, CN=GlobalSign Root CA"
+                },
+                "Java": {
+                  "details": {
+                    "chain_verified": true,
+                    "root_in_store": true,
+                    "signatures_valid": true,
+                    "trust_anchor": "C=BE, O=GlobalSign nv-sa, OU=Root CA, CN=GlobalSign Root CA"
+                  },
+                  "message": "Chain trusted via root CA: C=BE, O=GlobalSign nv-sa, OU=Root CA, CN=GlobalSign Root CA",
+                  "platform": "Java",
+                  "trusted": true,
+                  "trusted_root": "C=BE, O=GlobalSign nv-sa, OU=Root CA, CN=GlobalSign Root CA"
+                },
+                "Mozilla": {
+                  "details": {
+                    "chain_verified": true,
+                    "root_in_store": true,
+                    "signatures_valid": true,
+                    "trust_anchor": "C=US, O=Google Trust Services LLC, CN=GTS Root R1"
+                  },
+                  "message": "Chain trusted via intermediate CA: C=US, O=Google Trust Services LLC, CN=GTS Root R1",
+                  "platform": "Mozilla",
+                  "trusted": true,
+                  "trusted_root": "C=US, O=Google Trust Services LLC, CN=GTS Root R1"
+                },
+                "Windows": {
+                  "details": {
+                    "chain_verified": true,
+                    "root_in_store": true,
+                    "signatures_valid": true,
+                    "trust_anchor": "C=BE, O=GlobalSign nv-sa, OU=Root CA, CN=GlobalSign Root CA"
+                  },
+                  "message": "Chain trusted via root CA: C=BE, O=GlobalSign nv-sa, OU=Root CA, CN=GlobalSign Root CA",
+                  "platform": "Windows",
+                  "trusted": true,
+                  "trusted_root": "C=BE, O=GlobalSign nv-sa, OU=Root CA, CN=GlobalSign Root CA"
+                }
+              },
+              "total_platforms": 5,
+              "trusted_count": 5
+            },
+            "signature_valid": true,
+            "trust_chain_valid": true,
+            "trusted_ca": "Apple",
+            "valid": true
+          }
+        },
+        "ciphers": {
+          "TLS10": {
+            "avg_handshake_time_ms": 171,
+            "cipher_order": "server",
+            "counts": {
+              "aead": 0,
+              "export_ciphers": 0,
+              "forward_secrecy": 4,
+              "high_strength": 3,
+              "low_strength": 1,
+              "medium_strength": 3,
+              "null_ciphers": 0,
+              "total": 7
+            },
+            "failed_probes": 0,
+            "preferred_cipher": {
+              "authentication": "ECDSA",
+              "bits": 128,
+              "encryption": "AES(128)",
+              "export": false,
+              "hexcode": "c009",
+              "iana_name": "TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA",
+              "key_exchange": "ECDH",
+              "mac": "SHA1",
+              "openssl_name": "ECDHE-ECDSA-AES128-SHA",
+              "protocol": "SSLv3"
+            },
+            "protocol": "TLS10",
+            "server_ordered": true,
+            "server_preference": [
+              "c009",
+              "c00a"
+            ],
+            "supported_ciphers": [
+              {
+                "authentication": "RSA",
+                "bits": 168,
+                "encryption": "3DES(168)",
+                "export": false,
+                "hexcode": "000a",
+                "iana_name": "TLS_RSA_WITH_3DES_EDE_CBC_SHA",
+                "key_exchange": "RSA",
+                "mac": "SHA1",
+                "openssl_name": "DES-CBC3-SHA",
+                "protocol": "SSLv3"
+              },
+              {
+                "authentication": "RSA",
+                "bits": 128,
+                "encryption": "AES(128)",
+                "export": false,
+                "hexcode": "002f",
+                "iana_name": "TLS_RSA_WITH_AES_128_CBC_SHA",
+                "key_exchange": "RSA",
+                "mac": "SHA1",
+                "openssl_name": "AES128-SHA",
+                "protocol": "SSLv3"
+              }
+            ]
+          },
+          "TLS11": {
+            "avg_handshake_time_ms": 169,
+            "cipher_order": "server",
+            "counts": {
+              "aead": 0,
+              "export_ciphers": 0,
+              "forward_secrecy": 4,
+              "high_strength": 3,
+              "low_strength": 1,
+              "medium_strength": 3,
+              "null_ciphers": 0,
+              "total": 7
+            },
+            "failed_probes": 0,
+            "preferred_cipher": {
+              "authentication": "ECDSA",
+              "bits": 128,
+              "encryption": "AES(128)",
+              "export": false,
+              "hexcode": "c009",
+              "iana_name": "TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA",
+              "key_exchange": "ECDH",
+              "mac": "SHA1",
+              "openssl_name": "ECDHE-ECDSA-AES128-SHA",
+              "protocol": "SSLv3"
+            },
+            "protocol": "TLS11",
+            "server_ordered": true,
+            "server_preference": [
+              "c009",
+              "c00a"
+            ],
+            "supported_ciphers": [
+              {
+                "authentication": "RSA",
+                "bits": 168,
+                "encryption": "3DES(168)",
+                "export": false,
+                "hexcode": "000a",
+                "iana_name": "TLS_RSA_WITH_3DES_EDE_CBC_SHA",
+                "key_exchange": "RSA",
+                "mac": "SHA1",
+                "openssl_name": "DES-CBC3-SHA",
+                "protocol": "SSLv3"
+              },
+              {
+                "authentication": "RSA",
+                "bits": 128,
+                "encryption": "AES(128)",
+                "export": false,
+                "hexcode": "002f",
+                "iana_name": "TLS_RSA_WITH_AES_128_CBC_SHA",
+                "key_exchange": "RSA",
+                "mac": "SHA1",
+                "openssl_name": "AES128-SHA",
+                "protocol": "SSLv3"
+              }
+            ]
+          },
+          "TLS12": {
+            "avg_handshake_time_ms": 190,
+            "cipher_order": "server",
+            "counts": {
+              "aead": 8,
+              "export_ciphers": 0,
+              "forward_secrecy": 10,
+              "high_strength": 8,
+              "low_strength": 1,
+              "medium_strength": 6,
+              "null_ciphers": 0,
+              "total": 15
+            },
+            "failed_probes": 0,
+            "preferred_cipher": {
+              "authentication": "ECDSA",
+              "bits": 128,
+              "encryption": "AESGCM(128)",
+              "export": false,
+              "hexcode": "c02b",
+              "iana_name": "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256",
+              "key_exchange": "ECDH",
+              "mac": "AEAD",
+              "openssl_name": "ECDHE-ECDSA-AES128-GCM-SHA256",
+              "protocol": "TLSv1.2"
+            },
+            "protocol": "TLS12",
+            "server_ordered": true,
+            "server_preference": [
+              "c02b",
+              "cca9"
+            ],
+            "supported_ciphers": [
+              {
+                "authentication": "RSA",
+                "bits": 168,
+                "encryption": "3DES(168)",
+                "export": false,
+                "hexcode": "000a",
+                "iana_name": "TLS_RSA_WITH_3DES_EDE_CBC_SHA",
+                "key_exchange": "RSA",
+                "mac": "SHA1",
+                "openssl_name": "DES-CBC3-SHA",
+                "protocol": "SSLv3"
+              },
+              {
+                "authentication": "RSA",
+                "bits": 128,
+                "encryption": "AES(128)",
+                "export": false,
+                "hexcode": "002f",
+                "iana_name": "TLS_RSA_WITH_AES_128_CBC_SHA",
+                "key_exchange": "RSA",
+                "mac": "SHA1",
+                "openssl_name": "AES128-SHA",
+                "protocol": "SSLv3"
+              }
+            ]
+          },
+          "TLS13": {
+            "avg_handshake_time_ms": 156,
+            "cipher_order": "client",
+            "counts": {
+              "aead": 3,
+              "export_ciphers": 0,
+              "forward_secrecy": 3,
+              "high_strength": 2,
+              "low_strength": 0,
+              "medium_strength": 1,
+              "null_ciphers": 0,
+              "total": 3
+            },
+            "failed_probes": 0,
+            "preferred_cipher": null,
+            "protocol": "TLS13",
+            "server_ordered": false,
+            "server_preference": [],
+            "supported_ciphers": [
+              {
+                "authentication": "any",
+                "bits": 128,
+                "encryption": "AESGCM(128)",
+                "export": false,
+                "hexcode": "1301",
+                "iana_name": "TLS_AES_128_GCM_SHA256",
+                "key_exchange": "any",
+                "mac": "AEAD",
+                "openssl_name": "TLS_AES_128_GCM_SHA256",
+                "protocol": "TLSv1.3"
+              },
+              {
+                "authentication": "any",
+                "bits": 256,
+                "encryption": "AESGCM(256)",
+                "export": false,
+                "hexcode": "1302",
+                "iana_name": "TLS_AES_256_GCM_SHA384",
+                "key_exchange": "any",
+                "mac": "AEAD",
+                "openssl_name": "TLS_AES_256_GCM_SHA384",
+                "protocol": "TLSv1.3"
+              }
+            ]
+          }
+        },
+        "data_version": "0.5.0",
+        "delegated_credential": {
+          "details": "The server sent its TLS 1.3 certificate without a delegated credential",
+          "status": "not_offered"
+        },
+        "fingerprints": {
+          "client_hello_raw": null,
+          "ja3_fingerprint": {
+            "ciphers": [
+              4865,
+              4866
+            ],
+            "curves": [
+              29,
+              23
+            ],
+            "extensions": [
+              0,
+              10
+            ],
+            "ja3_hash": "d2e06c316b8a28e9a7e4ef2d3f83e461",
+            "ja3_string": "771,4865-4866-4867-49199-49200-49195-49196-52393-52392,0-10-11-13-5-16-43-51,29-23-24,0",
+            "point_formats": [
+              0
+            ],
+            "ssl_version": 771
+          },
+          "ja3_match": null,
+          "ja3s_fingerprint": {
+            "cipher": 4865,
+            "extensions": [
+              51,
+              43
+            ],
+            "ja3s_hash": "eb1d94daa7e0344597e756a1fb6e7054",
+            "ja3s_string": "771,4865,51-43",
+            "ssl_version": 771
+          },
+          "ja3s_match": null,
+          "jarm_fingerprint": {
+            "hash": "27d40d40d29d40d1dc42d43d00041df2ab824f795da127b1b1f72786b5ca63",
+            "raw_responses": [
+              "c02b|0303|h2|0017-ff01-000b-0023-0010",
+              "cca9|0303|h2|0017-ff01-000b-0023-0010"
+            ],
+            "signature": null
+          },
+          "server_hello_raw": null
+        },
+        "http": {
+          "http_headers": {
+            "banner_detection": {
+              "application": null,
+              "details": "Server: gws, X-Powered-By: not disclosed, Version exposed: false",
+              "framework": null,
+              "grade": "B",
+              "powered_by": null,
+              "server": "gws",
+              "version_exposed": false
+            },
+            "cookie_analysis": {
+              "cookies": [
+                {
+                  "domain": ".google.com",
+                  "expires": "Sun, 20-Jun-2027 14:28:39 GMT",
+                  "httponly": false,
+                  "name": "SEARCH_SAMESITE",
+                  "path": "/",
+                  "samesite": "strict",
+                  "secure": false
+                },
+                {
+                  "domain": ".google.com",
+                  "expires": "Sun, 20-Jun-2027 14:28:39 GMT",
+                  "httponly": true,
+                  "name": "AEC",
+                  "path": "/",
+                  "samesite": "lax",
+                  "secure": true
+                }
+              ],
+              "details": "3 cookie(s): 2 Secure, 2 HttpOnly, 3 SameSite, 1 insecure",
+              "grade": "C",
+              "httponly_count": 2,
+              "insecure_count": 1,
+              "samesite_count": 3,
+              "secure_count": 2
+            },
+            "datetime_check": {
+              "details": "Server time synchronized (skew: 2 seconds)",
+              "server_date": "Tue, 22 Dec 2026 14:28:39 GMT",
+              "skew_seconds": 2,
+              "synchronized": true
+            },
+            "grade": "B",
+            "headers": {
+              "accept-ch": "Sec-CH-Prefers-Color-Scheme, Downlink, RTT, Sec-CH-UA-Form-Factors, Sec-CH-UA-Platform, Sec-CH-UA-Platform-Version, Sec-CH-UA-Full-Version, Sec-CH-UA-Arch, Sec-CH-UA-Model, Sec-CH-UA-Bitness, Sec-CH-UA-Full-Version-List, Sec-CH-UA-WoW64",
+              "accept-ranges": "none",
+              "alt-svc": "h3=\":443\"; ma=2592000,h3-29=\":443\"; ma=2592000",
+              "cache-control": "private, max-age=0",
+              "content-security-policy-report-only": "object-src 'none';base-uri 'self';script-src 'nonce-YTbaelvmt5boVGILsZwxjw' 'strict-dynamic' 'report-sample' 'unsafe-eval' 'unsafe-inline' https: http:;report-uri https://csp.withgoogle.com/csp/gws/other-hp",
+              "content-type": "text/html; charset=UTF-8",
+              "cross-origin-opener-policy": "same-origin-allow-popups; report-to=\"gws\"",
+              "date": "Tue, 22 Dec 2026 14:28:39 GMT",
+              "expires": "-1",
+              "link": "</shared_dict/homepage/9f7d10e7bc6e5a44611ebe8ea275d679996ca49515a190831332f37ea253b4c9.dict>; rel=\"compression-dictionary\"",
+              "p3p": "CP=\"This is not a P3P policy! See g.co/p3phelp for more info.\"",
+              "permissions-policy": "unload=()",
+              "report-to": "{\"group\":\"gws\",\"max_age\":2592000,\"endpoints\":[{\"url\":\"https://csp.withgoogle.com/csp/report-to/gws/other\"}]}",
+              "server": "gws",
+              "strict-transport-security": "max-age=31536000",
+              "vary": "Accept-Encoding",
+              "x-frame-options": "SAMEORIGIN",
+              "x-xss-protection": "0"
+            },
+            "hpkp_analysis": {
+              "backup_pins": [],
+              "details": "HPKP not enabled (good - it's deprecated)",
+              "enabled": false,
+              "include_subdomains": false,
+              "max_age": null,
+              "pins": [],
+              "report_uri": null
+            },
+            "hsts_analysis": {
+              "details": "HSTS: max-age=31536000 (365 days)",
+              "enabled": true,
+              "grade": "C",
+              "include_subdomains": false,
+              "max_age": 31536000,
+              "preload": false
+            },
+            "hsts_preload": {
+              "domain": "www.google.com",
+              "list_status": "unknown",
+              "source": "Api",
+              "state": "not_preloaded"
+            },
+            "http_status_code": 200,
+            "issues": [
+              {
+                "description": "HSTS does not include subdomains",
+                "header_name": "Strict-Transport-Security",
+                "issue_type": "Weak",
+                "recommendation": "Consider adding 'includeSubDomains' directive",
+                "severity": "Low"
+              },
+              {
+                "description": "HSTS preload not enabled",
+                "header_name": "Strict-Transport-Security",
+                "issue_type": "Weak",
+                "recommendation": "Consider adding 'preload' directive for browser preload lists",
+                "severity": "Info"
+              }
+            ],
+            "reverse_proxy_detection": {
+              "details": "No reverse proxy detected",
+              "detected": false,
+              "proxy_type": null,
+              "via_header": null,
+              "x_forwarded_for": false,
+              "x_forwarded_proto": false,
+              "x_real_ip": false
+            },
+            "score": 75,
+            "server_hostname": "gws"
+          }
+        },
+        "inconsistencies": null,
+        "pre_handshake_used": false,
+        "probe_status": {
+          "attempts": 0,
+          "connection_time_ms": null,
+          "error": "Not attempted",
+          "error_type": "NotAttempted",
+          "success": false
+        },
+        "protocols": [
+          {
+            "ciphers_count": 0,
+            "handshake_time_ms": null,
+            "heartbeat_enabled": null,
+            "inconclusive": false,
+            "preferred": false,
+            "protocol": "SSLv2",
+            "secure_renegotiation": null,
+            "session_resumption_caching": null,
+            "session_resumption_tickets": null,
+            "supported": false
+          },
+          {
+            "ciphers_count": 0,
+            "handshake_time_ms": null,
+            "heartbeat_enabled": null,
+            "inconclusive": false,
+            "preferred": false,
+            "protocol": "SSLv3",
+            "secure_renegotiation": null,
+            "session_resumption_caching": null,
+            "session_resumption_tickets": null,
+            "supported": false
+          }
+        ],
+        "rating": {
+          "ssl_rating": {
+            "certificate_score": 100,
+            "cipher_strength_score": 80,
+            "grade": "B",
+            "key_exchange_score": 90,
+            "protocol_score": 92,
+            "score": 79,
+            "warnings": [
+              "TLS 1.0 or TLS 1.1 supported - grade capped at B"
+            ]
+          }
+        },
+        "ruleset_version": "0.5.0",
+        "scan_time_ms": 69940,
+        "scanned_ip": "142.251.150.119",
+        "scanned_ips": [],
+        "scanner_version": "0.5.0",
+        "schema_version": "1.1",
+        "sni_generation_method": "Hostname",
+        "sni_used": "www.google.com",
+        "target": "www.google.com:443",
+        "vulnerabilities": []
+      }
+    }
+  ],
+  "scanner_version": "0.5.0",
+  "schema_version": "1.1",
+  "sni_generation_method": {
+    "Custom": "www.cloudflare.com"
+  },
+  "sni_used": "www.cloudflare.com",
+  "target": "cloudflare.com:443",
+  "vulnerabilities": [
+    {
+      "confidence": "high",
+      "cve": "CVE-2014-0160",
+      "cwe": "CWE-119",
+      "details": "Not vulnerable - No memory leak detected across TLS 1.0/1.1/1.2",
+      "detection_method": "active_probe",
+      "evidence": {
+        "affected_ip": null,
+        "attempts": null,
+        "cipher_suite": null,
+        "expected_result": "No vulnerable behavior or exposure prerequisites observed.",
+        "limitations": [
+          "The verdict applies only to the tested endpoint and probe version."
+        ],
+        "observed": "Not vulnerable - No memory leak detected across TLS 1.0/1.1/1.2",
+        "port": 443,
+        "potentially_intrusive": true,
+        "probe_version": "0.5.0",
+        "protocol": null,
+        "references": [
+          "https://heartbleed.com/",
+          "https://nvd.nist.gov/vuln/detail/CVE-2014-0160"
+        ],
+        "remediation": "Upgrade OpenSSL to version 1.0.1g or later. Regenerate all private keys, certificates, and user credentials after patching.",
+        "sni": "cloudflare.com"
+      },
+      "finding_id": "CR-TLS-HEARTBLEED-001",
+      "inconclusive": false,
+      "severity": "Info",
+      "status": "not_vulnerable",
+      "vuln_type": "Heartbleed",
+      "vulnerable": false
+    },
+    {
+      "confidence": "high",
+      "cve": "CVE-2014-0224",
+      "cwe": "CWE-310",
+      "details": "Not vulnerable - Server rejects early CCS messages",
+      "detection_method": "active_probe",
+      "evidence": {
+        "affected_ip": null,
+        "attempts": null,
+        "cipher_suite": null,
+        "expected_result": "No vulnerable behavior or exposure prerequisites observed.",
+        "limitations": [
+          "The verdict applies only to the tested endpoint and probe version."
+        ],
+        "observed": "Not vulnerable - Server rejects early CCS messages",
+        "port": 443,
+        "potentially_intrusive": true,
+        "probe_version": "0.5.0",
+        "protocol": null,
+        "references": [
+          "https://nvd.nist.gov/vuln/detail/CVE-2014-0224",
+          "https://cwe.mitre.org/data/definitions/310.html"
+        ],
+        "remediation": "Review for compliance with security policies. No immediate action required.",
+        "sni": "cloudflare.com"
+      },
+      "finding_id": "CR-TLS-CCS-INJECTION-001",
+      "inconclusive": false,
+      "severity": "Info",
+      "status": "not_vulnerable",
+      "vuln_type": "CCSInjection",
+      "vulnerable": false
+    }
+  ]
+}

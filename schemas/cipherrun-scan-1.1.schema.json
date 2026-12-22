@@ -416,6 +416,19 @@
                 "null"
               ]
             },
+            "hndl_risk": {
+              "description": "Harvest-now-decrypt-later risk: no post-quantum key exchange is offered",
+              "type": "boolean"
+            },
+            "level": {
+              "enum": [
+                "None",
+                "Partial",
+                "Hybrid",
+                "Full"
+              ],
+              "type": "string"
+            },
             "negotiated_group": {
               "description": "Group the server selects when one ClientHello offers a modern client's groups in preference order (profile openssl-3.5-default: X25519MLKEM768, x25519, secp256r1, x448, secp384r1, secp521r1, ffdhe2048, ffdhe3072 with X25519MLKEM768 and x25519 key shares), unlike key_exchange_groups which offers each group alone",
               "properties": {
@@ -493,8 +506,28 @@
                 "null"
               ]
             },
+            "pq_safe_groups": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "quantum_vulnerable_only": {
+              "type": "boolean"
+            },
+            "recommendations": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "score": {
+              "maximum": 100,
+              "minimum": 0,
+              "type": "integer"
+            },
             "server_group_preference": {
-              "description": "Whether the server still selects X25519MLKEM768 for a client that lists x25519 first and sends only an x25519 key share (profile classical-first). insists_on_pq: HelloRetryRequest asking for the hybrid group; follows_client: x25519 although the server accepts X25519MLKEM768; classical_only: classical in both probes; not_applicable: TLS 1.2 reply; inconclusive: no group read or hybrid support unknown. In a merged multi-IP result the least post-quantum verdict wins",
+              "description": "Whether the server still selects X25519MLKEM768 for a client that lists x25519 first and sends only an x25519 key share (profile classical-first). insists_on_pq: HelloRetryRequest asking for the hybrid group; follows_client: x25519 although the server accepts X25519MLKEM768; classical_only: classical in both probes; not_applicable: TLS 1.2 reply; inconclusive: no group read, hybrid support unknown, or a HelloRetryRequest to the hybrid from a server that does not accept x25519. In a merged multi-IP result the least post-quantum verdict wins",
               "properties": {
                 "addresses": {
                   "description": "Per-address results sorted by address when several addresses were probed",
@@ -575,6 +608,15 @@
                       "boolean",
                       "null"
                     ]
+                  },
+                  "der_bytes": {
+                    "description": "DER encoding of the certificate",
+                    "items": {
+                      "maximum": 255,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "type": "array"
                   },
                   "ev_oids": {
                     "items": {
@@ -738,6 +780,53 @@
             "hostname_match": {
               "type": "boolean"
             },
+            "issues": {
+              "description": "Certificate validation problems found in the leaf and chain",
+              "items": {
+                "properties": {
+                  "description": {
+                    "type": "string"
+                  },
+                  "issue_type": {
+                    "enum": [
+                      "Expired",
+                      "NotYetValid",
+                      "HostnameMismatch",
+                      "SelfSigned",
+                      "UntrustedCA",
+                      "ChainIncomplete",
+                      "WeakSignature",
+                      "ShortKeyLength",
+                      "InsecureRsaExponent",
+                      "ExpiringSoon",
+                      "MissingExtension",
+                      "InvalidDate",
+                      "ChainOrder",
+                      "ValidityTooLong",
+                      "MustStapleNotStapled"
+                    ],
+                    "type": "string"
+                  },
+                  "severity": {
+                    "enum": [
+                      "Critical",
+                      "High",
+                      "Medium",
+                      "Low",
+                      "Info"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "severity",
+                  "issue_type",
+                  "description"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
             "not_expired": {
               "type": "boolean"
             },
@@ -872,6 +961,14 @@
       "patternProperties": {
         "^.*$": {
           "properties": {
+            "avg_handshake_time_ms": {
+              "description": "Mean handshake time of the accepted cipher probes",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
             "cipher_order": {
               "description": "Who picks the cipher suite: server (own order), client (always the client's first offered suite) or undetermined (the order probes disagreed or failed; SSL Labs reports such a preference as null). Absent in output written before this field existed.",
               "enum": [
@@ -915,9 +1012,78 @@
               "minimum": 0,
               "type": "integer"
             },
+            "preferred_cipher": {
+              "description": "Suite the server picks first; null when not determined",
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "properties": {
+                    "authentication": {
+                      "type": "string"
+                    },
+                    "bits": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "encryption": {
+                      "type": "string"
+                    },
+                    "export": {
+                      "type": "boolean"
+                    },
+                    "hexcode": {
+                      "type": "string"
+                    },
+                    "iana_name": {
+                      "type": "string"
+                    },
+                    "key_exchange": {
+                      "type": "string"
+                    },
+                    "mac": {
+                      "type": "string"
+                    },
+                    "openssl_name": {
+                      "type": "string"
+                    },
+                    "protocol": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "hexcode",
+                    "openssl_name",
+                    "iana_name",
+                    "bits"
+                  ],
+                  "type": "object"
+                }
+              ]
+            },
+            "protocol": {
+              "enum": [
+                "SSLv2",
+                "SSLv3",
+                "TLS10",
+                "TLS11",
+                "TLS12",
+                "TLS13",
+                "QUIC"
+              ],
+              "type": "string"
+            },
             "server_ordered": {
               "description": "True only when the server picks suites by its own order (cipher_order is server).",
               "type": "boolean"
+            },
+            "server_preference": {
+              "description": "Hexcodes of the supported suites in the server's preference order; empty when the order is not server-chosen",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
             },
             "supported_ciphers": {
               "items": {
@@ -1452,21 +1618,391 @@
         "http_headers": {
           "description": "HTTP security headers analysis",
           "properties": {
-            "csp": {
+            "banner_detection": {
+              "properties": {
+                "application": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "details": {
+                  "type": "string"
+                },
+                "framework": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "grade": {
+                  "enum": [
+                    "A",
+                    "B",
+                    "C",
+                    "D",
+                    "F"
+                  ],
+                  "type": "string"
+                },
+                "powered_by": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "server": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "version_exposed": {
+                  "type": "boolean"
+                }
+              },
               "type": "object"
             },
-            "hpkp": {
+            "cookie_analysis": {
+              "properties": {
+                "cookies": {
+                  "items": {
+                    "properties": {
+                      "domain": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "expires": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "httponly": {
+                        "type": "boolean"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "path": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "samesite": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "secure": {
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "details": {
+                  "type": "string"
+                },
+                "grade": {
+                  "enum": [
+                    "A",
+                    "B",
+                    "C",
+                    "D",
+                    "F"
+                  ],
+                  "type": "string"
+                },
+                "httponly_count": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "insecure_count": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "samesite_count": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "secure_count": {
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
               "type": "object"
             },
-            "hsts": {
+            "datetime_check": {
+              "properties": {
+                "details": {
+                  "type": "string"
+                },
+                "server_date": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "skew_seconds": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "synchronized": {
+                  "type": "boolean"
+                }
+              },
+              "type": "object"
+            },
+            "grade": {
+              "enum": [
+                "A",
+                "B",
+                "C",
+                "D",
+                "F"
+              ],
+              "type": "string"
+            },
+            "headers": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "description": "Response headers of the graded response, keyed by lowercase name",
+              "type": "object"
+            },
+            "hpkp_analysis": {
+              "properties": {
+                "backup_pins": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "details": {
+                  "type": "string"
+                },
+                "enabled": {
+                  "type": "boolean"
+                },
+                "include_subdomains": {
+                  "type": "boolean"
+                },
+                "max_age": {
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "pins": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "report_uri": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "type": "object"
+            },
+            "hsts_analysis": {
+              "properties": {
+                "details": {
+                  "type": "string"
+                },
+                "enabled": {
+                  "type": "boolean"
+                },
+                "grade": {
+                  "enum": [
+                    "A",
+                    "B",
+                    "C",
+                    "D",
+                    "F"
+                  ],
+                  "type": "string"
+                },
+                "include_subdomains": {
+                  "type": "boolean"
+                },
+                "max_age": {
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "preload": {
+                  "type": "boolean"
+                }
+              },
               "type": "object"
             },
             "hsts_preload": {
               "description": "HSTS preload list status (only with --hsts-preload)",
-              "type": [
-                "object",
-                "null"
-              ]
+              "properties": {
+                "domain": {
+                  "type": "string"
+                },
+                "list_status": {
+                  "type": "string"
+                },
+                "preloaded_domain": {
+                  "type": "string"
+                },
+                "source": {
+                  "description": "Api, Cache, or {\"Error\": reason} when the lookup failed",
+                  "oneOf": [
+                    {
+                      "enum": [
+                        "Api",
+                        "Cache"
+                      ],
+                      "type": "string"
+                    },
+                    {
+                      "properties": {
+                        "Error": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "Error"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "state": {
+                  "enum": [
+                    "preloaded",
+                    "pending",
+                    "not_preloaded",
+                    "inconclusive"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "domain",
+                "state",
+                "source"
+              ],
+              "type": "object"
+            },
+            "http_status_code": {
+              "maximum": 599,
+              "minimum": 100,
+              "type": "integer"
+            },
+            "issues": {
+              "items": {
+                "properties": {
+                  "description": {
+                    "type": "string"
+                  },
+                  "header_name": {
+                    "type": "string"
+                  },
+                  "issue_type": {
+                    "enum": [
+                      "Missing",
+                      "Insecure",
+                      "Weak",
+                      "Deprecated",
+                      "Invalid"
+                    ],
+                    "type": "string"
+                  },
+                  "preload_status": {
+                    "description": "HSTS preload list status (only with --hsts-preload)",
+                    "properties": {
+                      "domain": {
+                        "type": "string"
+                      },
+                      "list_status": {
+                        "type": "string"
+                      },
+                      "preloaded_domain": {
+                        "type": "string"
+                      },
+                      "source": {
+                        "description": "Api, Cache, or {\"Error\": reason} when the lookup failed",
+                        "oneOf": [
+                          {
+                            "enum": [
+                              "Api",
+                              "Cache"
+                            ],
+                            "type": "string"
+                          },
+                          {
+                            "properties": {
+                              "Error": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "Error"
+                            ],
+                            "type": "object"
+                          }
+                        ]
+                      },
+                      "state": {
+                        "enum": [
+                          "preloaded",
+                          "pending",
+                          "not_preloaded",
+                          "inconclusive"
+                        ],
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "domain",
+                      "state",
+                      "source"
+                    ],
+                    "type": "object"
+                  },
+                  "recommendation": {
+                    "type": "string"
+                  },
+                  "severity": {
+                    "enum": [
+                      "Critical",
+                      "High",
+                      "Medium",
+                      "Low",
+                      "Info"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "header_name",
+                  "severity",
+                  "issue_type",
+                  "description",
+                  "recommendation"
+                ],
+                "type": "object"
+              },
+              "type": "array"
             },
             "redirect_chain": {
               "description": "Redirects followed before the graded response (content headers are graded on the final response, HSTS on the first)",
@@ -1499,13 +2035,58 @@
               },
               "type": "array"
             },
-            "x_content_type_options": {
+            "redirect_location": {
+              "description": "Location header when the graded response is itself a redirect",
+              "type": "string"
+            },
+            "reverse_proxy_detection": {
+              "properties": {
+                "details": {
+                  "type": "string"
+                },
+                "detected": {
+                  "type": "boolean"
+                },
+                "proxy_type": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "via_header": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "x_forwarded_for": {
+                  "type": "boolean"
+                },
+                "x_forwarded_proto": {
+                  "type": "boolean"
+                },
+                "x_real_ip": {
+                  "type": "boolean"
+                }
+              },
               "type": "object"
             },
-            "x_frame_options": {
-              "type": "object"
+            "score": {
+              "maximum": 100,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "server_hostname": {
+              "description": "Value of the Server response header",
+              "type": "string"
             }
           },
+          "required": [
+            "headers",
+            "issues",
+            "score",
+            "grade"
+          ],
           "type": [
             "object",
             "null"
@@ -1514,6 +2095,167 @@
       },
       "type": [
         "object",
+        "null"
+      ]
+    },
+    "inconsistencies": {
+      "description": "Differences between the addresses of a multi-IP scan; null for a single-address scan",
+      "items": {
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "details": {
+            "description": "Exactly one key naming the kind of difference",
+            "maxProperties": 1,
+            "minProperties": 1,
+            "properties": {
+              "Alpn": {
+                "properties": {
+                  "protocols_by_ip": {
+                    "additionalProperties": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "type": "object"
+                  }
+                },
+                "type": "object"
+              },
+              "Certificates": {
+                "properties": {
+                  "fingerprints": {
+                    "additionalProperties": {
+                      "type": "string"
+                    },
+                    "type": "object"
+                  }
+                },
+                "type": "object"
+              },
+              "CipherSuites": {
+                "properties": {
+                  "differences": {
+                    "additionalProperties": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "type": "object"
+                  }
+                },
+                "type": "object"
+              },
+              "Grades": {
+                "properties": {
+                  "grades": {
+                    "additionalProperties": {
+                      "description": "[grade, score]",
+                      "items": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      ],
+                      "type": "array"
+                    },
+                    "type": "object"
+                  }
+                },
+                "type": "object"
+              },
+              "Protocols": {
+                "properties": {
+                  "ips_with_support": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "ips_without_support": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "protocol": {
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "SessionResumption": {
+                "properties": {
+                  "ips_with_caching": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "ips_with_tickets": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "ips_without": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                },
+                "type": "object"
+              }
+            },
+            "type": "object"
+          },
+          "inconsistency_type": {
+            "enum": [
+              "ProtocolSupport",
+              "CipherSuites",
+              "TlsVersions",
+              "Certificates",
+              "SecurityGrade",
+              "SessionResumption",
+              "Alpn"
+            ],
+            "type": "string"
+          },
+          "ips_affected": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "severity": {
+            "enum": [
+              "Info",
+              "Low",
+              "Medium",
+              "High",
+              "Critical"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "inconsistency_type",
+          "severity",
+          "description",
+          "ips_affected",
+          "details"
+        ],
+        "type": "object"
+      },
+      "type": [
+        "array",
         "null"
       ]
     },
@@ -1753,6 +2495,12 @@
           "description": "DNSSEC status of the MX RRset; DANE applies only when secure",
           "type": "string"
         },
+        "port": {
+          "description": "Port the MX hosts were scanned on; DANE uses _<port>._tcp TLSA records and the MTA-STS certificate check covers port 25 only (absent in older reports: 25)",
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "integer"
+        },
         "tls_rpt": {
           "properties": {
             "errors": {
@@ -1796,6 +2544,62 @@
         "object",
         "null"
       ]
+    },
+    "pre_handshake_used": {
+      "description": "True when --pre-handshake fast mode took the certificate from a ClientHello/ServerHello exchange instead of a full handshake",
+      "type": "boolean"
+    },
+    "probe_status": {
+      "description": "Connectivity preflight outcome; error_type Warning with success true means the preflight failed but later phases connected",
+      "properties": {
+        "attempts": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "connection_time_ms": {
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "error_type": {
+          "enum": [
+            "Timeout",
+            "ConnectionRefused",
+            "DnsFailure",
+            "TlsHandshakeFailed",
+            "CertificateError",
+            "ProtocolNotSupported",
+            "NetworkError",
+            "Warning",
+            "NotAttempted",
+            "Unknown",
+            null
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "success": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "success",
+        "error",
+        "error_type",
+        "connection_time_ms",
+        "attempts"
+      ],
+      "type": "object"
     },
     "protocols": {
       "description": "Supported TLS/SSL protocols",
@@ -1946,6 +2750,33 @@
       "description": "Address a single-address scan connected to (--ip, --first-ip-only, or a host resolving to one address); absent for multi-IP scans (see scanned_ips) and behind a socks5h:// proxy",
       "type": "string"
     },
+    "scanned_ips": {
+      "description": "Per-address results of a multi-IP scan, each a complete scan result; empty for a single-address scan",
+      "items": {
+        "properties": {
+          "error": {
+            "description": "Why the scan of this address failed; null on success",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ip": {
+            "type": "string"
+          },
+          "results": {
+            "$ref": "#"
+          }
+        },
+        "required": [
+          "ip",
+          "results",
+          "error"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
     "scanner_version": {
       "description": "CipherRun package version",
       "type": "string"
@@ -1954,6 +2785,40 @@
       "const": "1.1",
       "description": "CipherRun JSON schema version",
       "type": "string"
+    },
+    "sni_generation_method": {
+      "description": "How sni_used was chosen: Hostname (the target name), ReversePTR (PTR record of an IP target), Random, or {\"Custom\": name} for --sni-name",
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "enum": [
+            "Hostname",
+            "ReversePTR",
+            "Random"
+          ],
+          "type": "string"
+        },
+        {
+          "properties": {
+            "Custom": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "Custom"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "sni_used": {
+      "description": "Server name sent in the ClientHello; null when no SNI was sent",
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "target": {
       "description": "Target scanned",

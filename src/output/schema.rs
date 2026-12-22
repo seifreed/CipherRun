@@ -51,6 +51,41 @@ impl CipherRunSchema {
                     "minimum": 0,
                     "description": "Total scan time in milliseconds"
                 },
+                "pre_handshake_used": {
+                    "type": "boolean",
+                    "description": "True when --pre-handshake fast mode took the certificate from a ClientHello/ServerHello exchange instead of a full handshake"
+                },
+                "scanned_ips": {
+                    "type": "array",
+                    "description": "Per-address results of a multi-IP scan, each a complete scan result; empty for a single-address scan",
+                    "items": {
+                        "type": "object",
+                        "required": ["ip", "results", "error"],
+                        "properties": {
+                            "ip": { "type": "string" },
+                            "results": { "$ref": "#" },
+                            "error": { "type": ["string", "null"], "description": "Why the scan of this address failed; null on success" }
+                        }
+                    }
+                },
+                "sni_used": {
+                    "type": ["string", "null"],
+                    "description": "Server name sent in the ClientHello; null when no SNI was sent"
+                },
+                "sni_generation_method": {
+                    "description": "How sni_used was chosen: Hostname (the target name), ReversePTR (PTR record of an IP target), Random, or {\"Custom\": name} for --sni-name",
+                    "oneOf": [
+                        { "type": "null" },
+                        { "type": "string", "enum": ["Hostname", "ReversePTR", "Random"] },
+                        {
+                            "type": "object",
+                            "required": ["Custom"],
+                            "properties": { "Custom": { "type": "string" } }
+                        }
+                    ]
+                },
+                "probe_status": Self::get_probe_status_schema(),
+                "inconsistencies": Self::get_inconsistencies_schema(),
                 "protocols": {
                     "type": "array",
                     "description": "Supported TLS/SSL protocols",
@@ -83,22 +118,25 @@ impl CipherRunSchema {
                             "properties": {
                                 "supported_ciphers": {
                                     "type": "array",
-                                    "items": {
-                                        "type": "object",
-                                        "required": ["hexcode", "openssl_name", "iana_name", "bits"],
-                                        "properties": {
-                                            "hexcode": { "type": "string" },
-                                            "openssl_name": { "type": "string" },
-                                            "iana_name": { "type": "string" },
-                                            "protocol": { "type": "string" },
-                                            "key_exchange": { "type": "string" },
-                                            "authentication": { "type": "string" },
-                                            "encryption": { "type": "string" },
-                                            "mac": { "type": "string" },
-                                            "bits": { "type": "integer", "minimum": 0 },
-                                            "export": { "type": "boolean" }
-                                        }
-                                    }
+                                    "items": Self::get_cipher_suite_schema()
+                                },
+                                "protocol": {
+                                    "type": "string",
+                                    "enum": ["SSLv2", "SSLv3", "TLS10", "TLS11", "TLS12", "TLS13", "QUIC"]
+                                },
+                                "server_preference": {
+                                    "type": "array",
+                                    "description": "Hexcodes of the supported suites in the server's preference order; empty when the order is not server-chosen",
+                                    "items": { "type": "string" }
+                                },
+                                "preferred_cipher": {
+                                    "description": "Suite the server picks first; null when not determined",
+                                    "oneOf": [{ "type": "null" }, Self::get_cipher_suite_schema()]
+                                },
+                                "avg_handshake_time_ms": {
+                                    "type": ["integer", "null"],
+                                    "minimum": 0,
+                                    "description": "Mean handshake time of the accepted cipher probes"
                                 },
                                 "counts": {
                                     "type": "object",
@@ -163,7 +201,12 @@ impl CipherRunSchema {
                                             "fingerprint_sha256": { "type": ["string", "null"] },
                                             "debian_weak_key": { "type": ["boolean", "null"] },
                                             "aia_url": { "type": ["string", "null"] },
-                                            "certificate_transparency": { "type": ["string", "null"] }
+                                            "certificate_transparency": { "type": ["string", "null"] },
+                                            "der_bytes": {
+                                                "type": "array",
+                                                "description": "DER encoding of the certificate",
+                                                "items": { "type": "integer", "minimum": 0, "maximum": 255 }
+                                            }
                                         }
                                     }
                                 },
@@ -180,6 +223,22 @@ impl CipherRunSchema {
                                 "trust_chain_valid": { "type": "boolean" },
                                 "signature_valid": { "type": "boolean" },
                                 "trusted_ca": { "type": ["string", "null"] },
+                                "issues": {
+                                    "type": "array",
+                                    "description": "Certificate validation problems found in the leaf and chain",
+                                    "items": {
+                                        "type": "object",
+                                        "required": ["severity", "issue_type", "description"],
+                                        "properties": {
+                                            "severity": { "type": "string", "enum": ["Critical", "High", "Medium", "Low", "Info"] },
+                                            "issue_type": {
+                                                "type": "string",
+                                                "enum": ["Expired", "NotYetValid", "HostnameMismatch", "SelfSigned", "UntrustedCA", "ChainIncomplete", "WeakSignature", "ShortKeyLength", "InsecureRsaExponent", "ExpiringSoon", "MissingExtension", "InvalidDate", "ChainOrder", "ValidityTooLong", "MustStapleNotStapled"]
+                                            },
+                                            "description": { "type": "string" }
+                                        }
+                                    }
+                                },
                                 "platform_trust": {
                                     "type": ["object", "null"],
                                     "properties": {
@@ -293,6 +352,12 @@ impl CipherRunSchema {
                         "pqc_readiness": {
                             "type": ["object", "null"],
                             "properties": {
+                                "score": { "type": "integer", "minimum": 0, "maximum": 100 },
+                                "level": { "type": "string", "enum": ["None", "Partial", "Hybrid", "Full"] },
+                                "pq_safe_groups": { "type": "array", "items": { "type": "string" } },
+                                "quantum_vulnerable_only": { "type": "boolean" },
+                                "hndl_risk": { "type": "boolean", "description": "Harvest-now-decrypt-later risk: no post-quantum key exchange is offered" },
+                                "recommendations": { "type": "array", "items": { "type": "string" } },
                                 "dnssec": {
                                     "type": ["object", "null"],
                                     "description": "DNSSEC posture of the zone containing the hostname (zone apex found via SOA). Every standardised DNSSEC algorithm is quantum-vulnerable; there is no standardised post-quantum DNSSEC algorithm yet",
@@ -565,39 +630,274 @@ impl CipherRunSchema {
                     "type": ["object", "null"],
                     "description": "HTTP analysis",
                     "properties": {
-                        "http_headers": {
-                            "type": ["object", "null"],
-                            "description": "HTTP security headers analysis",
-                            "properties": {
-                                "hsts": { "type": "object" },
-                                "hsts_preload": {
-                                    "type": ["object", "null"],
-                                    "description": "HSTS preload list status (only with --hsts-preload)"
-                                },
-                                "hpkp": { "type": "object" },
-                                "redirect_chain": {
-                                    "type": "array",
-                                    "description": "Redirects followed before the graded response (content headers are graded on the final response, HSTS on the first)",
-                                    "items": {
-                                        "type": "object",
-                                        "required": ["status", "location"],
-                                        "properties": {
-                                            "status": { "type": "integer" },
-                                            "location": { "type": "string", "description": "Target without userinfo, query or fragment" },
-                                            "not_followed": {
-                                                "type": "string",
-                                                "enum": ["too_many_redirects", "loop", "not_https", "invalid_location", "private_address", "fetch_failed"]
-                                            }
-                                        }
-                                    }
-                                },
-                                "csp": { "type": "object" },
-                                "x_frame_options": { "type": "object" },
-                                "x_content_type_options": { "type": "object" }
+                        "http_headers": Self::get_http_headers_schema()
+                    }
+                }
+            }
+        })
+    }
+
+    /// Schema of one cipher suite in `ciphers.*.supported_ciphers` and
+    /// `ciphers.*.preferred_cipher`.
+    pub fn get_cipher_suite_schema() -> Value {
+        json!({
+            "type": "object",
+            "required": ["hexcode", "openssl_name", "iana_name", "bits"],
+            "properties": {
+                "hexcode": { "type": "string" },
+                "openssl_name": { "type": "string" },
+                "iana_name": { "type": "string" },
+                "protocol": { "type": "string" },
+                "key_exchange": { "type": "string" },
+                "authentication": { "type": "string" },
+                "encryption": { "type": "string" },
+                "mac": { "type": "string" },
+                "bits": { "type": "integer", "minimum": 0 },
+                "export": { "type": "boolean" }
+            }
+        })
+    }
+
+    /// Schema of `probe_status`, the connectivity preflight of the scan.
+    pub fn get_probe_status_schema() -> Value {
+        json!({
+            "type": "object",
+            "description": "Connectivity preflight outcome; error_type Warning with success true means the preflight failed but later phases connected",
+            "required": ["success", "error", "error_type", "connection_time_ms", "attempts"],
+            "properties": {
+                "success": { "type": "boolean" },
+                "error": { "type": ["string", "null"] },
+                "error_type": {
+                    "type": ["string", "null"],
+                    "enum": ["Timeout", "ConnectionRefused", "DnsFailure", "TlsHandshakeFailed", "CertificateError", "ProtocolNotSupported", "NetworkError", "Warning", "NotAttempted", "Unknown", null]
+                },
+                "connection_time_ms": { "type": ["integer", "null"], "minimum": 0 },
+                "attempts": { "type": "integer", "minimum": 0 }
+            }
+        })
+    }
+
+    /// Schema of `inconsistencies`, the differences between the addresses of
+    /// a multi-IP scan.
+    pub fn get_inconsistencies_schema() -> Value {
+        let ips = json!({ "type": "array", "items": { "type": "string" } });
+        let by_ip = |value: Value| json!({ "type": "object", "additionalProperties": value });
+        json!({
+            "type": ["array", "null"],
+            "description": "Differences between the addresses of a multi-IP scan; null for a single-address scan",
+            "items": {
+                "type": "object",
+                "required": ["inconsistency_type", "severity", "description", "ips_affected", "details"],
+                "properties": {
+                    "inconsistency_type": {
+                        "type": "string",
+                        "enum": ["ProtocolSupport", "CipherSuites", "TlsVersions", "Certificates", "SecurityGrade", "SessionResumption", "Alpn"]
+                    },
+                    "severity": { "type": "string", "enum": ["Info", "Low", "Medium", "High", "Critical"] },
+                    "description": { "type": "string" },
+                    "ips_affected": ips,
+                    "details": {
+                        "type": "object",
+                        "description": "Exactly one key naming the kind of difference",
+                        "minProperties": 1,
+                        "maxProperties": 1,
+                        "properties": {
+                            "Protocols": {
+                                "type": "object",
+                                "properties": {
+                                    "protocol": { "type": "string" },
+                                    "ips_with_support": ips,
+                                    "ips_without_support": ips
+                                }
+                            },
+                            "Certificates": {
+                                "type": "object",
+                                "properties": { "fingerprints": by_ip(json!({ "type": "string" })) }
+                            },
+                            "Grades": {
+                                "type": "object",
+                                "properties": {
+                                    "grades": by_ip(json!({
+                                        "type": "array",
+                                        "description": "[grade, score]",
+                                        "items": [{ "type": "string" }, { "type": "integer", "minimum": 0 }]
+                                    }))
+                                }
+                            },
+                            "CipherSuites": {
+                                "type": "object",
+                                "properties": { "differences": by_ip(ips.clone()) }
+                            },
+                            "SessionResumption": {
+                                "type": "object",
+                                "properties": {
+                                    "ips_with_caching": ips,
+                                    "ips_with_tickets": ips,
+                                    "ips_without": ips
+                                }
+                            },
+                            "Alpn": {
+                                "type": "object",
+                                "properties": { "protocols_by_ip": by_ip(ips.clone()) }
                             }
                         }
                     }
                 }
+            }
+        })
+    }
+
+    /// Schema of `http.http_headers`, the HTTP security header analysis.
+    pub fn get_http_headers_schema() -> Value {
+        let grade = json!({ "type": "string", "enum": ["A", "B", "C", "D", "F"] });
+        let optional_string = json!({ "type": ["string", "null"] });
+        let preload_status = json!({
+            "type": "object",
+            "description": "HSTS preload list status (only with --hsts-preload)",
+            "required": ["domain", "state", "source"],
+            "properties": {
+                "domain": { "type": "string" },
+                "state": { "type": "string", "enum": ["preloaded", "pending", "not_preloaded", "inconclusive"] },
+                "list_status": { "type": "string" },
+                "preloaded_domain": { "type": "string" },
+                "source": {
+                    "description": "Api, Cache, or {\"Error\": reason} when the lookup failed",
+                    "oneOf": [
+                        { "type": "string", "enum": ["Api", "Cache"] },
+                        { "type": "object", "required": ["Error"], "properties": { "Error": { "type": "string" } } }
+                    ]
+                }
+            }
+        });
+        json!({
+            "type": ["object", "null"],
+            "description": "HTTP security headers analysis",
+            "required": ["headers", "issues", "score", "grade"],
+            "properties": {
+                "headers": {
+                    "type": "object",
+                    "description": "Response headers of the graded response, keyed by lowercase name",
+                    "additionalProperties": { "type": "string" }
+                },
+                "issues": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "required": ["header_name", "severity", "issue_type", "description", "recommendation"],
+                        "properties": {
+                            "header_name": { "type": "string" },
+                            "severity": { "type": "string", "enum": ["Critical", "High", "Medium", "Low", "Info"] },
+                            "issue_type": { "type": "string", "enum": ["Missing", "Insecure", "Weak", "Deprecated", "Invalid"] },
+                            "description": { "type": "string" },
+                            "recommendation": { "type": "string" },
+                            "preload_status": preload_status
+                        }
+                    }
+                },
+                "score": { "type": "integer", "minimum": 0, "maximum": 100 },
+                "grade": grade,
+                "hsts_analysis": {
+                    "type": "object",
+                    "properties": {
+                        "enabled": { "type": "boolean" },
+                        "max_age": { "type": ["integer", "null"], "minimum": 0 },
+                        "include_subdomains": { "type": "boolean" },
+                        "preload": { "type": "boolean" },
+                        "details": { "type": "string" },
+                        "grade": grade
+                    }
+                },
+                "hsts_preload": preload_status,
+                "hpkp_analysis": {
+                    "type": "object",
+                    "properties": {
+                        "enabled": { "type": "boolean" },
+                        "max_age": { "type": ["integer", "null"], "minimum": 0 },
+                        "include_subdomains": { "type": "boolean" },
+                        "report_uri": optional_string,
+                        "pins": { "type": "array", "items": { "type": "string" } },
+                        "backup_pins": { "type": "array", "items": { "type": "string" } },
+                        "details": { "type": "string" }
+                    }
+                },
+                "cookie_analysis": {
+                    "type": "object",
+                    "properties": {
+                        "cookies": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "name": { "type": "string" },
+                                    "secure": { "type": "boolean" },
+                                    "httponly": { "type": "boolean" },
+                                    "samesite": optional_string,
+                                    "domain": optional_string,
+                                    "path": optional_string,
+                                    "expires": optional_string
+                                }
+                            }
+                        },
+                        "secure_count": { "type": "integer", "minimum": 0 },
+                        "httponly_count": { "type": "integer", "minimum": 0 },
+                        "samesite_count": { "type": "integer", "minimum": 0 },
+                        "insecure_count": { "type": "integer", "minimum": 0 },
+                        "details": { "type": "string" },
+                        "grade": grade
+                    }
+                },
+                "datetime_check": {
+                    "type": "object",
+                    "properties": {
+                        "server_date": optional_string,
+                        "skew_seconds": { "type": ["integer", "null"] },
+                        "synchronized": { "type": "boolean" },
+                        "details": { "type": "string" }
+                    }
+                },
+                "banner_detection": {
+                    "type": "object",
+                    "properties": {
+                        "server": optional_string,
+                        "powered_by": optional_string,
+                        "application": optional_string,
+                        "framework": optional_string,
+                        "version_exposed": { "type": "boolean" },
+                        "details": { "type": "string" },
+                        "grade": grade
+                    }
+                },
+                "reverse_proxy_detection": {
+                    "type": "object",
+                    "properties": {
+                        "detected": { "type": "boolean" },
+                        "via_header": optional_string,
+                        "x_forwarded_for": { "type": "boolean" },
+                        "x_real_ip": { "type": "boolean" },
+                        "x_forwarded_proto": { "type": "boolean" },
+                        "proxy_type": optional_string,
+                        "details": { "type": "string" }
+                    }
+                },
+                "http_status_code": { "type": "integer", "minimum": 100, "maximum": 599 },
+                "redirect_location": { "type": "string", "description": "Location header when the graded response is itself a redirect" },
+                "redirect_chain": {
+                    "type": "array",
+                    "description": "Redirects followed before the graded response (content headers are graded on the final response, HSTS on the first)",
+                    "items": {
+                        "type": "object",
+                        "required": ["status", "location"],
+                        "properties": {
+                            "status": { "type": "integer" },
+                            "location": { "type": "string", "description": "Target without userinfo, query or fragment" },
+                            "not_followed": {
+                                "type": "string",
+                                "enum": ["too_many_redirects", "loop", "not_https", "invalid_location", "private_address", "fetch_failed"]
+                            }
+                        }
+                    }
+                },
+                "server_hostname": { "type": "string", "description": "Value of the Server response header" }
             }
         })
     }

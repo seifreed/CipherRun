@@ -4,7 +4,9 @@ The current JSON output contract is schema `1.1`:
 
 - `cipherrun-scan-1.1.schema.json` is the canonical JSON Schema.
 - `../fixtures/scan-results/1.1-potential-exposure.json` is a readable fixture.
-- `cargo run --example export_schema` regenerates the canonical schema from code.
+- `cargo run --example export_schema` regenerates the canonical schema from code;
+  copy it to `../docs/scan-results.schema.json` (`tests/schema_contract.rs`
+  fails when either file is stale).
 
 ## Compatibility
 
@@ -19,6 +21,22 @@ The current JSON output contract is schema `1.1`:
 
 ### 1.1
 
+- Documented fields CipherRun already emitted but the schema left out, and
+  added a test that fails when the published schema drifts from the
+  generator or misses an emitted field: top-level `pre_handshake_used`,
+  `scanned_ips` (per-address results, each a full scan result), `sni_used`,
+  `sni_generation_method`, `probe_status` and `inconsistencies`;
+  `ciphers.*.protocol`, `server_preference`, `preferred_cipher` and
+  `avg_handshake_time_ms`; certificate `der_bytes`; `validation.issues`;
+  `advanced.pqc_readiness` `score`, `level`, `pq_safe_groups`,
+  `quantum_vulnerable_only`, `hndl_risk` and `recommendations`; and
+  `mail_security.port`. `http.http_headers` now describes the emitted
+  analysis (`headers`, `issues`, `score`, `grade`, `hsts_analysis`,
+  `hpkp_analysis`, `cookie_analysis`, `datetime_check`, `banner_detection`,
+  `reverse_proxy_detection`, `http_status_code`, `redirect_location`,
+  `server_hostname`, typed `hsts_preload`); its former `hsts`, `hpkp`, `csp`,
+  `x_frame_options` and `x_content_type_options` properties were never
+  emitted and are removed.
 - Added optional `delegated_credential` (certificate phase): RFC 9345
   `status` (`not_offered`, `inconclusive`, `unverified`, `verified`,
   `invalid`), `certificate_allows_delegation`,
