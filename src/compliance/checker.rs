@@ -283,47 +283,34 @@ impl ComplianceChecker {
         cert: &crate::certificates::parser::CertificateInfo,
         violations: &mut Vec<Violation>,
     ) {
-        let key_algo = cert.public_key_algorithm.to_lowercase();
-        let is_rsa = key_algo.contains("rsa");
-        let is_ecc = key_algo.starts_with("ec")
-            || key_algo.contains("ecdsa")
-            || key_algo.contains("ecpublickey");
+        use crate::certificates::parser::PublicKeyFamily;
+        // DSA (finite-field) keys share RSA's size thresholds (NIST SP 800-57
+        // Part 1 Table 2), so `min_rsa_bits` applies to them too.
+        let (kind, minimum) = match PublicKeyFamily::of(&cert.public_key_algorithm) {
+            PublicKeyFamily::Rsa => ("RSA", rule.min_rsa_bits),
+            PublicKeyFamily::Dsa => ("DSA", rule.min_rsa_bits),
+            PublicKeyFamily::EllipticCurve => ("ECC", rule.min_ecc_bits),
+            PublicKeyFamily::Other => return,
+        };
 
-        if let Some(key_size) = cert.public_key_size {
-            // Check RSA key size
-            if is_rsa
-                && let Some(min_rsa_bits) = rule.min_rsa_bits
-                && u32::try_from(key_size).unwrap_or(u32::MAX) < min_rsa_bits
-            {
-                violations.push(Violation {
-                    violation_type: "Insufficient Key Size".to_string(),
-                    description: format!(
-                        "{label} RSA key size {key_size} bits is below minimum required {min_rsa_bits} bits"
-                    ),
-                    evidence: format!("{label} uses {key_size}-bit RSA key"),
-                    severity: Severity::High,
-                });
-            }
-
-            // Check ECC key size
-            if is_ecc
-                && let Some(min_ecc_bits) = rule.min_ecc_bits
-                && u32::try_from(key_size).unwrap_or(u32::MAX) < min_ecc_bits
-            {
-                violations.push(Violation {
-                    violation_type: "Insufficient Key Size".to_string(),
-                    description: format!(
-                        "{label} ECC key size {key_size} bits is below minimum required {min_ecc_bits} bits"
-                    ),
-                    evidence: format!("{label} uses {key_size}-bit ECC key"),
-                    severity: Severity::High,
-                });
-            }
-        } else if is_rsa || is_ecc {
+        let Some(key_size) = cert.public_key_size else {
             violations.push(Violation {
                 violation_type: "Unknown Key Size".to_string(),
                 description: format!("{label} key size could not be determined"),
                 evidence: format!("{} key with unknown size", cert.public_key_algorithm),
+                severity: Severity::High,
+            });
+            return;
+        };
+        if let Some(minimum) = minimum
+            && u32::try_from(key_size).unwrap_or(u32::MAX) < minimum
+        {
+            violations.push(Violation {
+                violation_type: "Insufficient Key Size".to_string(),
+                description: format!(
+                    "{label} {kind} key size {key_size} bits is below minimum required {minimum} bits"
+                ),
+                evidence: format!("{label} uses {key_size}-bit {kind} key"),
                 severity: Severity::High,
             });
         }

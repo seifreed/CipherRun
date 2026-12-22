@@ -41,13 +41,9 @@ impl CertificateValidator {
             .unwrap_or_default();
         let advisories = intermediate.is_none() && !self.skip_warnings;
         if let Some(key_size) = cert.public_key_size {
-            let alg = cert.public_key_algorithm.to_lowercase();
-            let is_ec = alg.starts_with("ec")
-                || alg.contains("ecpublickey")
-                || alg.contains("ecdsa")
-                || alg == "id-ecpublickey"
-                || alg.contains("ed25519")
-                || alg.contains("ed448");
+            let is_ec =
+                crate::certificates::parser::PublicKeyFamily::of(&cert.public_key_algorithm)
+                    == crate::certificates::parser::PublicKeyFamily::EllipticCurve;
 
             if is_ec {
                 // EC keys: below 224 is always a High severity finding regardless of skip_warnings
@@ -263,6 +259,40 @@ mod tests {
 
         validator.check_key_strength(&cert, &mut issues);
         assert!(issues.is_empty(), "Low-severity advisory should be skipped");
+    }
+
+    /// Real openssl-issued keys: an RSA-PSS key is held to the RSA
+    /// thresholds (it used to have no size and escaped them), and EdDSA keys
+    /// are curve-sized keys that need no advisory.
+    #[test]
+    fn pss_and_eddsa_keys_are_judged_by_their_family() {
+        let parse = |der: &[u8]| {
+            crate::certificates::parser::CertificateParser::parse_certificate(der).unwrap()
+        };
+        let validator = CertificateValidator::new("example.com".to_string());
+        let pss = parse(include_bytes!(
+            "../../../fixtures/certificates/public-key/rsa-pss-2048.der"
+        ));
+        let mut issues = Vec::new();
+        assert!(validator.check_key_strength(&pss, &mut issues));
+        assert_eq!(issues.len(), 1, "{issues:?}");
+        assert_eq!(issues[0].severity, IssueSeverity::Low);
+        assert!(issues[0].description.contains("2048"), "{issues:?}");
+
+        let mut weak_pss = pss.clone();
+        weak_pss.public_key_size = Some(1024);
+        let mut issues = Vec::new();
+        validator.check_key_strength(&weak_pss, &mut issues);
+        assert_eq!(issues[0].severity, IssueSeverity::High);
+
+        for der in [
+            &include_bytes!("../../../fixtures/certificates/signature/ed25519.der")[..],
+            &include_bytes!("../../../fixtures/certificates/signature/ed448.der")[..],
+        ] {
+            let mut issues = Vec::new();
+            assert!(validator.check_key_strength(&parse(der), &mut issues));
+            assert!(issues.is_empty(), "{issues:?}");
+        }
     }
 
     #[test]

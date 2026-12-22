@@ -124,6 +124,10 @@ impl RoadmapGenerator {
             .certificate_chain
             .as_ref()
             .and_then(|c| c.chain.leaf())
+            .filter(|leaf| {
+                crate::certificates::parser::PublicKeyFamily::of(&leaf.public_key_algorithm)
+                    == crate::certificates::parser::PublicKeyFamily::Rsa
+            })
             .and_then(|leaf| leaf.public_key_size)
             .map(|bits| bits < 3072)
             .unwrap_or(false);
@@ -189,10 +193,18 @@ mod tests {
     }
 
     fn certificate_results(key_size: Option<usize>) -> CertificateAnalysisResult {
+        keyed_certificate_results("rsaEncryption", key_size)
+    }
+
+    fn keyed_certificate_results(
+        algorithm: &str,
+        key_size: Option<usize>,
+    ) -> CertificateAnalysisResult {
         CertificateAnalysisResult {
             sct_delivery: None,
             chain: CertificateChain {
                 certificates: vec![CertificateInfo {
+                    public_key_algorithm: algorithm.to_string(),
                     public_key_size: key_size,
                     ..CertificateInfo::default()
                 }],
@@ -224,6 +236,27 @@ mod tests {
                 .iter()
                 .any(|s| s.title.contains("X25519MLKEM768"))
         );
+    }
+
+    /// The RSA upgrade step is for RSA keys, RSASSA-PSS included: a P-256 or
+    /// Ed25519 key (256 bits) is not an RSA key below 3072 bits.
+    #[test]
+    fn rsa_upgrade_step_only_for_rsa_keys() {
+        let has_rsa_step = |algorithm: &str| {
+            let results = ScanResults {
+                certificate_chain: Some(keyed_certificate_results(algorithm, Some(256))),
+                ..ScanResults::default()
+            };
+            RoadmapGenerator::from_scan(&results)
+                .steps
+                .iter()
+                .any(|step| step.title.contains("RSA certificate key"))
+        };
+        assert!(has_rsa_step("rsaEncryption"));
+        assert!(has_rsa_step("rsassaPss"));
+        assert!(!has_rsa_step("id-ecPublicKey"));
+        assert!(!has_rsa_step("ed25519"));
+        assert!(!has_rsa_step("dsaEncryption"));
     }
 
     #[test]

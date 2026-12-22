@@ -309,12 +309,8 @@ fn key_size_below_minimum(key_size: usize, algorithm: &str, min_key_size: u32) -
 }
 
 fn is_elliptic_curve_algorithm(algorithm: &str) -> bool {
-    let algorithm = algorithm.to_ascii_lowercase();
-    algorithm.starts_with("ec")
-        || algorithm.contains("ecpublickey")
-        || algorithm.contains("ecdsa")
-        || algorithm.contains("ed25519")
-        || algorithm.contains("ed448")
+    crate::certificates::parser::PublicKeyFamily::of(algorithm)
+        == crate::certificates::parser::PublicKeyFamily::EllipticCurve
 }
 
 fn ec_rsa_equivalent_bits(ec_bits: usize) -> usize {
@@ -771,6 +767,45 @@ mod tests {
             Some("Certificate has a RSA key of unknown size")
         );
         assert_eq!(violations[0].action, PolicyAction::Warn);
+    }
+
+    /// Real openssl-issued keys: an RSA-PSS 2048 key meets a 2048-bit
+    /// minimum (it used to fail closed as "size unknown"), a DSA key is held to
+    /// it like RSA, and an Ed25519 key counts with its RSA-equivalent strength.
+    #[test]
+    fn pss_dsa_and_eddsa_keys_are_sized_for_the_minimum() {
+        let policy = CertificatePolicy {
+            min_key_size: Some(2048),
+            ..base_policy()
+        };
+        let min_key_size_violations = |der: &[u8], minimum: u32| {
+            let mut cert_result = create_test_cert_result();
+            let leaf = crate::certificates::parser::CertificateParser::parse_certificate(der)
+                .expect("fixture parses");
+            cert_result.chain.certificates[0].public_key_algorithm = leaf.public_key_algorithm;
+            cert_result.chain.certificates[0].public_key_size = leaf.public_key_size;
+            let policy = CertificatePolicy {
+                min_key_size: Some(minimum),
+                ..policy.clone()
+            };
+            violations(&policy, Some(&cert_result))
+                .into_iter()
+                .filter(|violation| violation.rule_path == "certificates.min_key_size")
+                .map(|violation| violation.description)
+                .collect::<Vec<_>>()
+        };
+        let pss = include_bytes!("../../../fixtures/certificates/public-key/rsa-pss-2048.der");
+        let dsa = include_bytes!("../../../fixtures/certificates/public-key/dsa-2048.der");
+        let ed25519 = include_bytes!("../../../fixtures/certificates/signature/ed25519.der");
+        assert!(min_key_size_violations(pss, 2048).is_empty());
+        assert_eq!(
+            min_key_size_violations(pss, 3072),
+            ["Certificate key size 2048 is below minimum 3072"]
+        );
+        assert!(min_key_size_violations(dsa, 2048).is_empty());
+        assert_eq!(min_key_size_violations(dsa, 3072).len(), 1);
+        assert!(min_key_size_violations(ed25519, 3072).is_empty());
+        assert_eq!(min_key_size_violations(ed25519, 4096).len(), 1);
     }
 
     #[test]

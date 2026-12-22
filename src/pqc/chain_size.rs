@@ -132,7 +132,7 @@ impl KeyClass {
         let alg = cert.public_key_algorithm.as_str();
         let size = cert.public_key_size.unwrap_or(0);
         match alg {
-            "rsaEncryption" => KeyClass::Rsa(size),
+            "rsaEncryption" | "rsassaPss" => KeyClass::Rsa(size),
             "id-ecPublicKey" => KeyClass::Ec(size),
             "ed25519" => KeyClass::Ed25519,
             "ed448" => KeyClass::Ed448,
@@ -723,6 +723,7 @@ mod tests {
         };
         let cases = [
             (info("rsaEncryption", Some(2048)), "RSA-2048", Some(256)),
+            (info("rsassaPss", Some(3072)), "RSA-3072", Some(384)),
             (info("id-ecPublicKey", Some(256)), "ECDSA P-256", Some(72)),
             (info("id-ecPublicKey", Some(384)), "ECDSA P-384", Some(104)),
             (info("id-ecPublicKey", Some(521)), "ECDSA P-521", Some(139)),

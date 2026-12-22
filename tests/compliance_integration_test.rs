@@ -287,3 +287,58 @@ fn test_compliance_summary_calculation() {
     // Verify requirements list matches summary total
     assert_eq!(report.summary.total, report.requirements.len());
 }
+
+/// A certificate with an RSASSA-PSS key (id-RSASSA-PSS, issued by openssl)
+/// has a known 2048-bit size: every shipped framework's key-size rule judges
+/// it like an RSA key instead of failing closed on "size unknown".
+#[test]
+fn rsassa_pss_key_certificate_meets_framework_key_size_rules() {
+    use cipherrun::certificates::parser::{CertificateChain, CertificateParser};
+    use cipherrun::certificates::validator::ValidationResult;
+    use cipherrun::scanner::CertificateAnalysisResult;
+
+    let leaf = CertificateParser::parse_certificate(include_bytes!(
+        "../fixtures/certificates/public-key/rsa-pss-2048.der"
+    ))
+    .unwrap();
+    assert_eq!(leaf.public_key_algorithm, "rsassaPss");
+    assert_eq!(leaf.public_key_size, Some(2048));
+
+    let mut results = ScanResults::default();
+    results.certificate_chain = Some(CertificateAnalysisResult {
+        chain: CertificateChain {
+            chain_size_bytes: leaf.der_bytes.len(),
+            certificates: vec![leaf],
+            chain_length: 1,
+        },
+        validation: ValidationResult {
+            valid: true,
+            issues: Vec::new(),
+            trust_chain_valid: true,
+            hostname_match: true,
+            not_expired: true,
+            signature_valid: true,
+            trusted_ca: None,
+            platform_trust: None,
+        },
+        revocation: None,
+        sct_delivery: None,
+    });
+
+    for framework_id in ["pci-dss-v4", "nist-sp800-52r2", "mozilla-intermediate"] {
+        let framework = FrameworkLoader::load_builtin(framework_id).unwrap();
+        let report = ComplianceEngine::new(framework)
+            .evaluate(&assessment(&results))
+            .unwrap();
+        let key_size_violations: Vec<_> = report
+            .requirements
+            .iter()
+            .flat_map(|requirement| &requirement.violations)
+            .filter(|violation| violation.violation_type.contains("Key Size"))
+            .collect();
+        assert!(
+            key_size_violations.is_empty(),
+            "{framework_id}: {key_size_violations:?}"
+        );
+    }
+}

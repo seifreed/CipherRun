@@ -1098,3 +1098,84 @@ fn shipped_signature_rules_judge_rsassa_pss_by_hash_and_eddsa_per_framework() {
         );
     }
 }
+
+/// Real openssl-issued keys through every shipped CertificateKeySize rule: an
+/// RSASSA-PSS 2048 key is judged like an rsaEncryption 2048 key (it used to
+/// fail closed as "size unknown"), a DSA key meets the RSA minimum, and
+/// EdDSA keys meet the ECC minimum.
+#[test]
+fn shipped_key_size_rules_size_pss_dsa_and_eddsa_keys() {
+    use crate::certificates::parser::CertificateParser;
+    use crate::compliance::FrameworkLoader;
+
+    let parse = |der: &[u8]| CertificateParser::parse_certificate(der).expect("fixture parses");
+    let pss = parse(include_bytes!(
+        "../../fixtures/certificates/public-key/rsa-pss-2048.der"
+    ));
+    let dsa = parse(include_bytes!(
+        "../../fixtures/certificates/public-key/dsa-2048.der"
+    ));
+    let ed25519 = parse(include_bytes!(
+        "../../fixtures/certificates/signature/ed25519.der"
+    ));
+    let ed448 = parse(include_bytes!(
+        "../../fixtures/certificates/signature/ed448.der"
+    ));
+
+    let mut results = create_certificate_assessment("2027-01-01 00:00:00 +0000".to_string(), true);
+    for (framework_id, _) in FrameworkLoader::list_builtin_frameworks() {
+        let framework = FrameworkLoader::load_builtin(framework_id).expect("builtin framework");
+        let rules: Vec<&Rule> = framework
+            .requirements
+            .iter()
+            .flat_map(|requirement| &requirement.rules)
+            .filter(|rule| rule.rule_type == "CertificateKeySize")
+            .collect();
+        let mut check = |cert: &CertificateInfo| -> Vec<String> {
+            let leaf = leaf_certificate_mut(&mut results);
+            leaf.public_key_algorithm = cert.public_key_algorithm.clone();
+            leaf.public_key_size = cert.public_key_size;
+            rules
+                .iter()
+                .flat_map(|rule| ComplianceChecker::check_key_size(rule, &results).expect("check"))
+                .map(|violation| violation.description)
+                .collect()
+        };
+
+        let rsa_2048 = CertificateInfo {
+            public_key_algorithm: "rsaEncryption".to_string(),
+            public_key_size: Some(2048),
+            ..Default::default()
+        };
+        let expected_rsa = check(&rsa_2048);
+        assert_eq!(check(&pss), expected_rsa, "{framework_id}");
+        let expected_dsa: Vec<String> = expected_rsa
+            .iter()
+            .map(|description| description.replace("RSA", "DSA"))
+            .collect();
+        assert_eq!(check(&dsa), expected_dsa, "{framework_id}");
+        assert!(check(&ed25519).is_empty(), "{framework_id}");
+        assert!(check(&ed448).is_empty(), "{framework_id}");
+    }
+
+    // A DSA key below the RSA minimum, and Ed25519 below a 384-bit ECC minimum.
+    let rule = Rule {
+        min_rsa_bits: Some(3072),
+        min_ecc_bits: Some(384),
+        ..base_rule("CertificateKeySize")
+    };
+    let leaf = leaf_certificate_mut(&mut results);
+    leaf.public_key_algorithm = dsa.public_key_algorithm.clone();
+    leaf.public_key_size = dsa.public_key_size;
+    let violations = ComplianceChecker::check_key_size(&rule, &results).expect("check");
+    assert_eq!(violations.len(), 1);
+    assert_eq!(
+        violations[0].description,
+        "Certificate DSA key size 2048 bits is below minimum required 3072 bits"
+    );
+    let leaf = leaf_certificate_mut(&mut results);
+    leaf.public_key_algorithm = ed25519.public_key_algorithm.clone();
+    leaf.public_key_size = ed25519.public_key_size;
+    let violations = ComplianceChecker::check_key_size(&rule, &results).expect("check");
+    assert_eq!(violations[0].evidence, "Certificate uses 256-bit ECC key");
+}

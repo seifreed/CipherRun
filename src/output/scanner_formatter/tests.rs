@@ -446,6 +446,15 @@ fn test_format_key_size_ec_keys_not_flagged_weak() {
         Some(Color::Green)
     );
     assert_eq!(format_key_size(384, "ecdsa").fgcolor, Some(Color::Green));
+    // EdDSA and X25519 keys are curve-sized; an RSA-PSS key is RSA-sized.
+    for (bits, algorithm) in [(256, "ed25519"), (456, "ed448"), (256, "x25519")] {
+        assert_eq!(
+            format_key_size(bits, algorithm).fgcolor,
+            Some(Color::Green),
+            "{algorithm}"
+        );
+    }
+    assert_eq!(format_key_size(1024, "rsassaPss").fgcolor, Some(Color::Red));
     // Genuinely weak EC keys still render red.
     assert_eq!(
         format_key_size(160, "ecPublicKey").fgcolor,

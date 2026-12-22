@@ -9,11 +9,6 @@ use x509_parser::prelude::*;
 
 use super::{CertificateChain, CertificateInfo};
 
-/// Algorithm OID for Ed25519 signing/public keys (RFC 8410).
-const ED25519_OID: &str = "1.3.101.112";
-/// Algorithm OID for Ed448 signing/public keys (RFC 8410).
-const ED448_OID: &str = "1.3.101.113";
-
 /// NIST CSOR post-quantum algorithm OIDs (FIPS 203/204/205) with the names
 /// OpenSSL prints. The OID registry predates them, so without this table the
 /// certificate shows `2.16.840.1.101.3.4.3.18` instead of `ML-DSA-65`. The
@@ -73,7 +68,7 @@ const PQC_ALGORITHM_NAMES: &[(&str, &str)] = &[
 ];
 
 /// Name of a NIST post-quantum algorithm OID, if it is one.
-fn pqc_algorithm_name(oid: &str) -> Option<&'static str> {
+pub(super) fn pqc_algorithm_name(oid: &str) -> Option<&'static str> {
     PQC_ALGORITHM_NAMES
         .iter()
         .find(|(known, _)| *known == oid)
@@ -93,33 +88,6 @@ fn leaf_certificate_from_chain(chain: CertificateChain) -> Result<CertificateInf
         .into_iter()
         .next()
         .ok_or_else(|| crate::error::TlsError::Other("No certificates in chain".into()))
-}
-
-/// Map a certificate's public-key algorithm to a stable, human-readable name.
-///
-/// x509-parser exposes the algorithm only as a numeric OID (e.g.
-/// `1.2.840.10045.2.1`). Downstream key-strength and formatting logic classify
-/// keys by name (`rsaEncryption`, `id-ecPublicKey`, `ed25519`, ...), so emit
-/// those names here at the parse boundary. Ed25519/Ed448 keys parse as
-/// `Unknown`, hence the OID check before falling back to the parsed key type.
-fn public_key_algorithm_name(cert: &X509Certificate) -> String {
-    let oid = cert.public_key().algorithm.algorithm.to_string();
-    match oid.as_str() {
-        ED25519_OID => return "ed25519".to_string(),
-        ED448_OID => return "ed448".to_string(),
-        _ => {}
-    }
-    if let Some(name) = pqc_algorithm_name(&oid) {
-        return name.to_string();
-    }
-
-    use x509_parser::public_key::PublicKey;
-    match cert.public_key().parsed() {
-        Ok(PublicKey::RSA(_)) => "rsaEncryption".to_string(),
-        Ok(PublicKey::EC(_)) => "id-ecPublicKey".to_string(),
-        Ok(PublicKey::DSA(_)) => "dsaEncryption".to_string(),
-        _ => oid,
-    }
 }
 
 /// Map a certificate's signature algorithm to a stable, human-readable name.
@@ -525,12 +493,7 @@ impl CertificateParser {
             }
         }
 
-        // Get public key size (key_size() returns size in bits for RSA modulus)
-        let public_key_size = match cert.public_key().parsed() {
-            Ok(x509_parser::public_key::PublicKey::RSA(rsa)) => Some(rsa.key_size()),
-            Ok(x509_parser::public_key::PublicKey::EC(ec)) => Some(ec.key_size()),
-            _ => None,
-        };
+        let public_key_size = super::public_key::public_key_size(cert.public_key());
 
         // Check for Extended Validation (EV) certificate
         let (extended_validation, ev_oids) = super::extraction::check_extended_validation(&cert)?;
@@ -566,7 +529,7 @@ impl CertificateParser {
             not_after: not_after_str,
             expiry_countdown,
             signature_algorithm: signature_algorithm_name(&cert),
-            public_key_algorithm: public_key_algorithm_name(&cert),
+            public_key_algorithm: super::public_key::public_key_algorithm_name(&cert),
             public_key_size,
             rsa_exponent,
             san,
@@ -1372,7 +1335,7 @@ mod tests {
         let info =
             CertificateParser::parse_certificate(&builder.build().to_der().unwrap()).unwrap();
         assert_eq!(info.public_key_algorithm, "ed25519");
-        assert_eq!(info.public_key_size, None);
+        assert_eq!(info.public_key_size, Some(256));
         assert_eq!(info.rsa_exponent, None);
     }
 
@@ -1490,20 +1453,68 @@ mod tests {
 
         let info = CertificateParser::parse_certificate(&der).unwrap();
         assert_eq!(info.public_key_algorithm, "dsaEncryption");
+        assert_eq!(info.public_key_size, Some(1024));
     }
 
+    /// Real openssl-generated keys: RSASSA-PSS and DSA keys report their
+    /// modulus/prime size like OpenSSL, EdDSA and X25519/X448 their encoded
+    /// key length.
     #[test]
-    fn test_parse_certificate_unsupported_public_key_falls_back_to_oid() {
+    fn public_key_sizes_cover_pss_dsa_eddsa_and_montgomery_keys() {
         use openssl::hash::MessageDigest;
         use openssl::pkey::PKey;
         use openssl::rsa::Rsa;
 
-        let key = PKey::generate_x25519().unwrap();
-        let signer = PKey::from_rsa(Rsa::generate(2048).unwrap()).unwrap();
-        let der = certificate_with_public_key(&key, &signer, MessageDigest::sha256());
+        let pss = CertificateParser::parse_certificate(include_bytes!(
+            "../../../fixtures/certificates/public-key/rsa-pss-2048.der"
+        ))
+        .unwrap();
+        assert_eq!(pss.public_key_algorithm, "rsassaPss");
+        assert_eq!(pss.public_key_size, Some(2048));
+        assert_eq!(pss.rsa_exponent.as_deref(), Some("e 65537"));
 
+        let dsa = CertificateParser::parse_certificate(include_bytes!(
+            "../../../fixtures/certificates/public-key/dsa-2048.der"
+        ))
+        .unwrap();
+        assert_eq!(dsa.public_key_algorithm, "dsaEncryption");
+        assert_eq!(dsa.public_key_size, Some(2048));
+
+        for (der, algorithm, bits) in [
+            (
+                &include_bytes!("../../../fixtures/certificates/signature/ed25519.der")[..],
+                "ed25519",
+                256,
+            ),
+            (
+                &include_bytes!("../../../fixtures/certificates/signature/ed448.der")[..],
+                "ed448",
+                456,
+            ),
+        ] {
+            let info = CertificateParser::parse_certificate(der).unwrap();
+            assert_eq!(info.public_key_algorithm, algorithm);
+            assert_eq!(info.public_key_size, Some(bits));
+        }
+
+        let signer = PKey::from_rsa(Rsa::generate(2048).unwrap()).unwrap();
+        for (key, algorithm, bits) in [
+            (PKey::generate_x25519().unwrap(), "x25519", 256),
+            (PKey::generate_x448().unwrap(), "x448", 448),
+        ] {
+            let der = certificate_with_public_key(&key, &signer, MessageDigest::sha256());
+            let info = CertificateParser::parse_certificate(&der).unwrap();
+            assert_eq!(info.public_key_algorithm, algorithm);
+            assert_eq!(info.public_key_size, Some(bits));
+        }
+
+        // A modulus whose length is not a whole number of bytes keeps its
+        // exact bit length (x509-parser's own key_size() reports 0 for it).
+        let odd = PKey::from_rsa(Rsa::generate(2047).unwrap()).unwrap();
+        let der = certificate_with_public_key(&odd, &odd, MessageDigest::sha256());
         let info = CertificateParser::parse_certificate(&der).unwrap();
-        assert_eq!(info.public_key_algorithm, "1.3.101.110");
+        assert_eq!(info.public_key_algorithm, "rsaEncryption");
+        assert_eq!(info.public_key_size, Some(2047));
     }
 
     #[test]

@@ -447,7 +447,9 @@ API policy IDs are per tenant (two tenants can both own `pci`); admins add
 - **Compliance** fails closed: a missing certificate fails key-size and
   signature rules (which, like `--policy` certificate rules, judge the leaf
   and every intermediate, not the self-signed root; an unknown key size fails
-  both compliance and `--policy` `min_key_size`), a protocol denied on any
+  both compliance and `--policy` `min_key_size`; key types: `rsassaPss` keys
+  are sized and judged as RSA, DSA by p against the RSA minimums, Ed25519/
+  X25519 report 256 bits, Ed448 456, X448 448, judged as EC), a protocol denied on any
   backend of a multi-IP host fails,
   and NIST SP 800-52r2 compliance (and FIPS PQC) fails a TLS 1.2-only server.
   Signature names: RSASSA-PSS is `rsassa-pss-<hash>` and judged by that hash;

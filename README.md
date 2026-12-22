@@ -1685,6 +1685,12 @@ Certificate signature rules judge RSASSA-PSS by the hash in its parameters
 `sha1WithRSAEncryption`). Ed25519/Ed448 signatures pass PCI DSS, GDPR and
 SOC 2, and are reported outside the allowed list by NIST SP 800-52r2, HIPAA
 and the Mozilla profiles, whose sources admit no EdDSA server certificates.
+Certificate key sizes cover every key type: RSASSA-PSS keys (`rsassaPss`)
+report their modulus and are held to the RSA thresholds in key strength,
+compliance, `--policy` `min_key_size` and client simulation; DSA keys report
+the size of p and are held to the RSA minimums (NIST SP 800-57 equivalence);
+Ed25519 and X25519 keys report 256 bits, Ed448 456 and X448 448 (their encoded
+length) and are judged as elliptic-curve keys.
 Trust-store and fingerprint refreshes are traceable through the generated
 [data provenance manifest](docs/data-provenance.md), which records their
 source, revision, counts, and SHA-256 values.

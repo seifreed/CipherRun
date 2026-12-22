@@ -4,8 +4,10 @@ pub mod checks;
 pub mod extraction;
 pub mod fingerprints;
 pub mod parsing;
+pub mod public_key;
 
 pub use parsing::CertificateParser;
+pub use public_key::PublicKeyFamily;
 
 use serde::{Deserialize, Serialize};
 

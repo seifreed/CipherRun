@@ -8,12 +8,8 @@ use colored::{ColoredString, Colorize};
 /// P-384, Ed25519) red. The weak floor mirrors the certificate key-strength
 /// validator: 224 bits for EC, 2048 bits for RSA/DSA.
 pub(crate) fn format_key_size(key_size: usize, public_key_algorithm: &str) -> ColoredString {
-    let alg = public_key_algorithm.to_lowercase();
-    let is_ec = alg.starts_with("ec")
-        || alg.contains("ecpublickey")
-        || alg.contains("ecdsa")
-        || alg.contains("ed25519")
-        || alg.contains("ed448");
+    let is_ec = crate::certificates::parser::PublicKeyFamily::of(public_key_algorithm)
+        == crate::certificates::parser::PublicKeyFamily::EllipticCurve;
 
     let weak_below = if is_ec { 224 } else { 2048 };
 

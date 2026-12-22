@@ -1,7 +1,9 @@
 // Client certificate limits - the server-key and signature constraints a
 // client profile enforces after the handshake parameters are agreed.
 
-use crate::certificates::parser::{CertificateChain, CertificateInfo, CertificateParser};
+use crate::certificates::parser::{
+    CertificateChain, CertificateInfo, CertificateParser, PublicKeyFamily,
+};
 use crate::certificates::signature_algorithm::normalize_signature_algorithm_name;
 use crate::certificates::validator::CertificateValidator;
 use crate::data::client_data::ClientProfile;
@@ -57,8 +59,8 @@ pub(crate) fn certificate_rejection(
 
 fn leaf_key_rejection(profile: &ClientProfile, leaf: &CertificateInfo) -> Option<String> {
     let bits = leaf.public_key_size?;
-    match leaf.public_key_algorithm.as_str() {
-        "rsaEncryption" => {
+    match PublicKeyFamily::of(&leaf.public_key_algorithm) {
+        PublicKeyFamily::Rsa => {
             if let Some(min) = limit(profile.min_rsa_bits).filter(|min| bits < *min) {
                 return Some(format!(
                     "Client rejects the server certificate: RSA key of {bits} bits is below its {min}-bit minimum"
@@ -70,7 +72,7 @@ fn leaf_key_rejection(profile: &ClientProfile, leaf: &CertificateInfo) -> Option
                     "Client rejects the server certificate: RSA key of {bits} bits exceeds its {max}-bit maximum"
                 ))
         }
-        "id-ecPublicKey" => limit(profile.min_ecdsa_bits)
+        _ if leaf.public_key_algorithm == "id-ecPublicKey" => limit(profile.min_ecdsa_bits)
             .filter(|min| bits < *min)
             .map(|min| format!(
                 "Client rejects the server certificate: ECDSA key of {bits} bits is below its {min}-bit minimum"
@@ -258,8 +260,28 @@ mod tests {
         assert_eq!(reason(&ecdsa_only, &[rsa_leaf]), None);
     }
 
+    /// An RSASSA-PSS key is an RSA key: the RSA limits apply to it.
     #[test]
-    fn keys_without_a_size_are_not_judged() {
+    fn rsassa_pss_keys_are_held_to_the_rsa_limits() {
+        let leaf = CertificateParser::parse_certificate(include_bytes!(
+            "../../fixtures/certificates/public-key/rsa-pss-2048.der"
+        ))
+        .expect("RSA-PSS fixture");
+        let strict = ClientProfile {
+            min_rsa_bits: Some(4096),
+            ..profile()
+        };
+        assert_eq!(
+            leaf_key_rejection(&strict, &leaf).as_deref(),
+            Some(
+                "Client rejects the server certificate: RSA key of 2048 bits is below its 4096-bit minimum"
+            )
+        );
+    }
+
+    /// EdDSA keys are neither RSA nor ECDSA keys: neither limit applies.
+    #[test]
+    fn eddsa_keys_are_not_held_to_rsa_or_ecdsa_limits() {
         let key = PKey::generate_ed25519().expect("Ed25519 key");
         let leaf = certificate("ed.test", &key, None, MessageDigest::null());
         let strict = ClientProfile {
