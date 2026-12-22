@@ -63,6 +63,8 @@ fn is_private_ipv6(ip: &Ipv6Addr) -> bool {
         || is_ipv4_compatible_ipv6(ip)
         // 6to4 addresses (2002:V4ADDR::/48) can embed private IPv4 targets.
         || is_6to4_private(ip)
+        // NAT64 translates these to IPv4, so they can reach private IPv4 hosts.
+        || is_nat64_private(ip)
         // Deprecated site-local addresses (fec0::/10, RFC 3879)
         || (ip.segments()[0] & 0xffc0) == 0xfec0
 }
@@ -127,6 +129,34 @@ fn is_6to4_private(ip: &Ipv6Addr) -> bool {
         (segments[1] & 0xff) as u8,
         (segments[2] >> 8) as u8,
         (segments[2] & 0xff) as u8,
+    );
+
+    is_private_ipv4(&ipv4_addr)
+}
+
+/// Check if IPv6 address is a NAT64 address that reaches a non-public IPv4 host.
+///
+/// The well-known prefix 64:ff9b::/96 (RFC 6052) embeds the IPv4 address in
+/// the last 32 bits. The local-use prefix 64:ff9b:1::/48 (RFC 8215) is not
+/// globally reachable and its embedding is set by local policy, so the whole
+/// prefix is blocked.
+fn is_nat64_private(ip: &Ipv6Addr) -> bool {
+    let segments = ip.segments();
+    if segments[0] != 0x0064 || segments[1] != 0xff9b {
+        return false;
+    }
+    if segments[2] == 0x0001 {
+        return true;
+    }
+    if segments[2..6].iter().any(|segment| *segment != 0) {
+        return false;
+    }
+
+    let ipv4_addr = Ipv4Addr::new(
+        (segments[6] >> 8) as u8,
+        (segments[6] & 0xff) as u8,
+        (segments[7] >> 8) as u8,
+        (segments[7] & 0xff) as u8,
     );
 
     is_private_ipv4(&ipv4_addr)
@@ -256,6 +286,27 @@ mod tests {
             !is_private_ip(&"2002:0808:0808::".parse().unwrap()),
             "6to4 address embedding public 8.8.8.8 should not be private"
         );
+    }
+
+    #[test]
+    fn test_is_private_ipv6_nat64_private_embedded_ipv4() {
+        for private in [
+            "64:ff9b::7f00:1",
+            "64:ff9b::a00:1",
+            "64:ff9b::a9fe:a9fe",
+            "64:ff9b:1::808:808",
+        ] {
+            assert!(
+                is_private_ip(&private.parse().unwrap()),
+                "NAT64 address {private} reaches a non-public IPv4 host"
+            );
+        }
+        for public in ["64:ff9b::808:808", "64:ff9b:0:0:1::a00:1", "64:ff9a::a00:1"] {
+            assert!(
+                !is_private_ip(&public.parse().unwrap()),
+                "{public} does not embed a non-public IPv4 host"
+            );
+        }
     }
 
     #[test]
