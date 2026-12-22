@@ -651,6 +651,12 @@ fn classify_quic_response(response: &[u8]) -> Result<ProtocolProbeOutcome> {
         return Ok(ProtocolProbeOutcome::Inconclusive);
     }
     let version = u32::from_be_bytes([response[1], response[2], response[3], response[4]]);
+    // A reserved 0x?a?a?a?a version (RFC 9000 §15) is never spoken, so a
+    // reply carrying one, such as the probe reflected by a UDP echo service,
+    // says nothing about QUIC.
+    if version & 0x0f0f_0f0f == 0x0a0a_0a0a {
+        return Ok(ProtocolProbeOutcome::Inconclusive);
+    }
     if version != 0 {
         return Ok(ProtocolProbeOutcome::Supported);
     }
@@ -1163,6 +1169,17 @@ mod legacy_probe_tests {
     fn test_legacy_empty_response_is_inconclusive() {
         assert_eq!(
             legacy_tls::classify_response(&[], Protocol::TLS10),
+            ProtocolProbeOutcome::Inconclusive
+        );
+    }
+
+    #[test]
+    fn quic_reflected_probe_is_not_quic_support() {
+        // Regression: a UDP echo service returned the probe itself, whose
+        // non-zero reserved version was read as a QUIC answer.
+        let probe = quic_version_probe();
+        assert_eq!(
+            classify_quic_response(&probe).expect("reflected probe should classify"),
             ProtocolProbeOutcome::Inconclusive
         );
     }
