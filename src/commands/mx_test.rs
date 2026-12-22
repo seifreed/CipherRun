@@ -147,21 +147,32 @@ impl MxTestCommand {
         };
 
         use serde_json::json;
+        let json_results = results
+            .iter()
+            .map(|(mx, result)| {
+                // Each host's result as in `--json`: findings name the
+                // endpoint they were observed on.
+                let scan_results = result
+                    .as_ref()
+                    .ok()
+                    .map(crate::output::json::scan_result_value)
+                    .transpose()?;
+                Ok(json!({
+                    "priority": mx.priority,
+                    "hostname": mx.hostname,
+                    "success": result.is_ok(),
+                    "scan_results": scan_results,
+                    "error": result.as_ref().err().map(|e| e.to_string()),
+                }))
+            })
+            .collect::<Result<Vec<_>>>()?;
         let json_data = json!({
             "scan_type": "mx_records",
             "domain": mx_domain,
             "total_mx_servers": results.len(),
             "pqc_summary": pqc_summary,
             "mail_security": mail_security,
-            "results": results.iter().map(|(mx, result)| {
-                json!({
-                    "priority": mx.priority,
-                    "hostname": mx.hostname,
-                    "success": result.is_ok(),
-                    "scan_results": result.as_ref().ok(),
-                    "error": result.as_ref().err().map(|e| e.to_string()),
-                })
-            }).collect::<Vec<_>>(),
+            "results": json_results,
         });
 
         let json_string = if self.args.output.json_pretty {
@@ -395,6 +406,15 @@ mod tests {
                     },
                     Ok(ScanResults {
                         target: "mx1.example.com:25".to_string(),
+                        vulnerabilities: vec![crate::vulnerabilities::VulnerabilityResult {
+                            vuln_type: crate::vulnerabilities::VulnerabilityType::Heartbleed,
+                            vulnerable: false,
+                            inconclusive: false,
+                            details: "no memory leak".to_string(),
+                            cve: None,
+                            cwe: None,
+                            severity: crate::vulnerabilities::Severity::Info,
+                        }],
                         ..Default::default()
                     }),
                 ),
@@ -426,6 +446,10 @@ mod tests {
                 report["results"][0]["scan_results"]["target"],
                 "mx1.example.com:25"
             );
+            // Findings name their endpoint, as in a single-target --json file.
+            let evidence = &report["results"][0]["scan_results"]["vulnerabilities"][0]["evidence"];
+            assert_eq!(evidence["port"], 25);
+            assert_eq!(evidence["sni"], "mx1.example.com");
             assert_eq!(report["results"][1]["success"], false);
             assert_eq!(
                 report["results"][1]["error"],

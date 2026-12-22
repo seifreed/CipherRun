@@ -14,10 +14,23 @@ fn serialize_json<T: serde::Serialize + ?Sized>(value: &T, pretty: bool) -> Resu
 
 /// Generate JSON output from scan results
 pub fn generate_json(results: &ScanResults, pretty: bool) -> Result<String> {
+    serialize_json(&scan_result_value(results)?, pretty)
+}
+
+/// `results` as the JSON scan result every output shares (`--json`, the
+/// `--mx` and mass-scan collections, the API): findings carry the endpoint
+/// they were observed on (see [`attach_finding_endpoints`]).
+pub fn scan_result_value(results: &ScanResults) -> Result<serde_json::Value> {
     let mut value = serde_json::to_value(results)?;
+    attach_finding_endpoints(&mut value, results);
+    Ok(value)
+}
+
+/// Fill each finding's `evidence` in `value`, the serialized `results`,
+/// with the port, SNI and (when unambiguous) address of the scan.
+pub fn attach_finding_endpoints(value: &mut serde_json::Value, results: &ScanResults) {
     let (ip, port, sni) = endpoint_context(results);
-    enrich_finding_endpoints(&mut value, ip, port, &sni);
-    serialize_json(&value, pretty)
+    enrich_finding_endpoints(value, ip, port, &sni);
 }
 
 /// The endpoint every finding of `results` was observed on: the port and SNI

@@ -272,8 +272,9 @@ pub async fn get_scan_results(
         })?,
     };
 
-    // Convert to JSON
-    let json = serialize_scan_results(&results)?;
+    // Convert to JSON, with each finding's endpoint as in `--json`
+    let mut json = serialize_scan_results(&results)?;
+    crate::output::json::attach_finding_endpoints(&mut json, &results);
 
     Ok(Json(json))
 }
@@ -804,6 +805,50 @@ mod tests {
             .expect("completed scan results should be returned");
 
         assert_eq!(results, expected);
+    }
+
+    #[tokio::test]
+    async fn get_scan_results_findings_name_their_endpoint_like_cli_json() {
+        let state = build_state();
+        let mut job = ScanJob::new("example.com:443".to_string(), ScanOptions::full(), None);
+        job.principal_id = "test-principal".to_string();
+        let scan = crate::scanner::ScanResults {
+            target: "example.com:443".to_string(),
+            vulnerabilities: vec![crate::vulnerabilities::VulnerabilityResult {
+                vuln_type: crate::vulnerabilities::VulnerabilityType::Heartbleed,
+                vulnerable: false,
+                inconclusive: false,
+                details: "no memory leak".to_string(),
+                cve: None,
+                cwe: None,
+                severity: crate::vulnerabilities::Severity::Info,
+            }],
+            scan_metadata: crate::scanner::ScanMetadata {
+                scanned_ip: Some("192.0.2.9".parse().unwrap()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let expected: serde_json::Value =
+            serde_json::from_str(&crate::output::json::generate_json(&scan, false).unwrap())
+                .unwrap();
+        job.mark_completed(scan);
+        let id = job.id.clone();
+        state
+            .job_queue
+            .enqueue(job)
+            .await
+            .expect("enqueue should succeed");
+
+        let Json(results) = get_scan_results(State(state), test_auth(), Path(id))
+            .await
+            .expect("completed scan results should be returned");
+
+        assert_eq!(results, expected);
+        let evidence = &results["vulnerabilities"][0]["evidence"];
+        assert_eq!(evidence["affected_ip"], "192.0.2.9");
+        assert_eq!(evidence["port"], 443);
+        assert_eq!(evidence["sni"], "example.com");
     }
 
     #[tokio::test]

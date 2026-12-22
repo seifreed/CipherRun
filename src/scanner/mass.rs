@@ -482,17 +482,24 @@ impl MassScanner {
     ) -> Result<()> {
         use serde_json::json;
 
-        let json_results: Vec<_> = results
+        let json_results = results
             .iter()
             .map(|(target, result)| {
-                json!({
+                // Each target's result as in `--json`: findings name the
+                // endpoint they were observed on.
+                let scan_result = result
+                    .as_ref()
+                    .ok()
+                    .map(crate::output::json::scan_result_value)
+                    .transpose()?;
+                Ok(json!({
                     "target": target,
                     "success": result.is_ok(),
-                    "results": result.as_ref().ok(),
+                    "results": scan_result,
                     "error": result.as_ref().err().map(|e| e.to_string()),
-                })
+                }))
             })
-            .collect();
+            .collect::<Result<Vec<_>>>()?;
 
         let json_data = json!({
             "scan_type": "mass_scan",
@@ -1264,7 +1271,26 @@ mod tests {
         let dir = tempdir().expect("test assertion should succeed");
         let path = dir.path().join("mass_scan_failures.json");
         let results = vec![
-            ("ok.example:443".to_string(), Ok(ScanResults::default())),
+            (
+                "ok.example:443".to_string(),
+                Ok(ScanResults {
+                    target: "ok.example:8443".to_string(),
+                    vulnerabilities: vec![crate::vulnerabilities::VulnerabilityResult {
+                        vuln_type: crate::vulnerabilities::VulnerabilityType::Heartbleed,
+                        vulnerable: false,
+                        inconclusive: false,
+                        details: "no memory leak".to_string(),
+                        cve: None,
+                        cwe: None,
+                        severity: crate::vulnerabilities::Severity::Info,
+                    }],
+                    scan_metadata: crate::scanner::ScanMetadata {
+                        scanned_ip: Some("192.0.2.7".parse().unwrap()),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
+            ),
             (
                 "failed.example:443".to_string(),
                 Err(crate::TlsError::Other("connection refused".to_string())),
@@ -1283,6 +1309,11 @@ mod tests {
         )
         .expect("export is JSON");
         assert_eq!(exported["failed_scans"], 1);
+        // Findings name their endpoint, as in a single-target --json file.
+        let evidence = &exported["results"][0]["results"]["vulnerabilities"][0]["evidence"];
+        assert_eq!(evidence["affected_ip"], "192.0.2.7");
+        assert_eq!(evidence["port"], 8443);
+        assert_eq!(evidence["sni"], "ok.example");
         let failed = &exported["results"][1];
         assert_eq!(failed["target"], "failed.example:443");
         assert_eq!(failed["success"], false);
