@@ -88,7 +88,6 @@ pub struct SignatureTester {
     starttls: Option<crate::starttls::StarttlsProtocol>,
     starttls_hostname: Option<String>,
     starttls_server_mode: bool,
-    test_all_ips: bool,
 }
 
 impl SignatureTester {
@@ -99,7 +98,6 @@ impl SignatureTester {
             starttls: None,
             starttls_hostname: None,
             starttls_server_mode: false,
-            test_all_ips: false,
         }
     }
 
@@ -123,25 +121,82 @@ impl SignatureTester {
         self
     }
 
-    pub fn with_test_all_ips(mut self, enable: bool) -> Self {
-        self.test_all_ips = enable;
-        self
+    fn probe_addr(&self) -> Result<std::net::SocketAddr> {
+        crate::utils::target_addrs::first_socket_addr(&self.target)
     }
 
-    fn probe_addrs(&self) -> Result<Vec<std::net::SocketAddr>> {
-        crate::utils::target_addrs::socket_addrs_for_probe(&self.target, self.test_all_ips)
-    }
-
-    pub async fn enumerate_signatures(&self) -> Result<SignatureEnumerationResult> {
+    /// Offer `iana_value` as the only TLS 1.2 signature scheme: `Some(true)`
+    /// when the server signs its key exchange with it, `Some(false)` when it
+    /// signs with another scheme or refuses, `None` when no answer was read.
+    async fn probe_tls12_signature_scheme(
+        &self,
+        addr: std::net::SocketAddr,
+        iana_value: u16,
+        sni_hostname: Option<&str>,
+        starttls_hostname: &str,
+    ) -> Result<Option<bool>> {
         use crate::protocols::Protocol;
         use crate::protocols::handshake::ClientHelloBuilder;
         use std::time::Duration;
         use tokio::io::AsyncWriteExt;
         use tokio::time::timeout;
 
-        let addrs = self.probe_addrs()?;
         let connect_timeout = Duration::from_secs(10);
         let read_timeout = Duration::from_secs(5);
+        let [hash_byte, sig_byte] = iana_value.to_be_bytes();
+
+        let stream = if let Some(starttls) = self.starttls {
+            crate::utils::network::connect_with_starttls(
+                addr,
+                connect_timeout,
+                Some(starttls),
+                starttls_hostname,
+                self.starttls_server_mode,
+            )
+            .await
+        } else {
+            crate::utils::network::connect_with_timeout(addr, connect_timeout, None).await
+        };
+        let mut stream = match stream {
+            Ok(stream) => stream,
+            Err(error) => {
+                #[rustfmt::skip]
+                tracing::debug!(event_name = "signatures.probe.connect_failed", error_code = error.observability_code(), "Signature-algorithm probe could not connect");
+                return Ok(None);
+            }
+        };
+
+        // Build ClientHello with only this one signature algorithm so the server
+        // must use a certificate signed with a compatible algorithm or reject.
+        let mut builder = ClientHelloBuilder::new(Protocol::TLS12);
+        builder.add_ciphers(signature_probe_ciphers(iana_value));
+        if let Some(sni) = sni_hostname
+            && builder.add_sni(sni).is_err()
+        {
+            return Ok(None);
+        }
+        builder.add_supported_groups(&[0x001d, 0x0017, 0x0018, 0x0019])?;
+        builder.add_signature_algorithms(&[(hash_byte, sig_byte)])?;
+        builder.add_session_ticket();
+        builder.add_renegotiation_info();
+
+        let client_hello = builder.build()?;
+
+        let probe = timeout(read_timeout, async {
+            stream.write_all(&client_hello).await?;
+            Ok::<ServerFlight, std::io::Error>(server_flight::read_server_flight(&mut stream).await)
+        })
+        .await;
+
+        Ok(match probe {
+            Ok(Ok(ServerFlight::Signed(scheme))) => Some(scheme == iana_value),
+            Ok(Ok(ServerFlight::Alert)) => Some(false),
+            Ok(Ok(ServerFlight::Undetermined)) | Ok(Err(_)) | Err(_) => None,
+        })
+    }
+
+    pub async fn enumerate_signatures(&self) -> Result<SignatureEnumerationResult> {
+        let addr = self.probe_addr()?;
 
         let sni_hostname = crate::utils::network::sni_hostname_for_target(
             &self.target.hostname,
@@ -163,73 +218,21 @@ impl SignatureTester {
         let mut saw_conclusive_probe = false;
 
         for &(iana_value, _, _) in SIGNATURE_SCHEMES.iter().filter(|scheme| scheme.2) {
-            let [hash_byte, sig_byte] = iana_value.to_be_bytes();
-            let mut algo_supported = false;
-            let mut algo_conclusive = false;
-
-            for addr in addrs.iter().copied() {
-                let stream = if let Some(starttls) = self.starttls {
-                    crate::utils::network::connect_with_starttls(
-                        addr,
-                        connect_timeout,
-                        Some(starttls),
-                        &starttls_hostname,
-                        self.starttls_server_mode,
-                    )
-                    .await
-                } else {
-                    crate::utils::network::connect_with_timeout(addr, connect_timeout, None).await
-                };
-                let Ok(mut stream) = stream else {
-                    saw_inconclusive_probe = true;
-                    continue;
-                };
-
-                // Build ClientHello with only this one signature algorithm so the server
-                // must use a certificate signed with a compatible algorithm or reject.
-                let mut builder = ClientHelloBuilder::new(Protocol::TLS12);
-                builder.add_ciphers(signature_probe_ciphers(iana_value));
-                if let Some(sni) = sni_hostname.as_deref()
-                    && builder.add_sni(sni).is_err()
-                {
-                    saw_inconclusive_probe = true;
-                    continue;
+            match self
+                .probe_tls12_signature_scheme(
+                    addr,
+                    iana_value,
+                    sni_hostname.as_deref(),
+                    &starttls_hostname,
+                )
+                .await?
+            {
+                Some(true) => {
+                    saw_conclusive_probe = true;
+                    detected_sigs.push(iana_value);
                 }
-                builder.add_supported_groups(&[0x001d, 0x0017, 0x0018, 0x0019])?;
-                builder.add_signature_algorithms(&[(hash_byte, sig_byte)])?;
-                builder.add_session_ticket();
-                builder.add_renegotiation_info();
-
-                let client_hello = builder.build()?;
-
-                let probe = timeout(read_timeout, async {
-                    stream.write_all(&client_hello).await?;
-                    Ok::<ServerFlight, std::io::Error>(
-                        server_flight::read_server_flight(&mut stream).await,
-                    )
-                })
-                .await;
-
-                match probe {
-                    Ok(Ok(ServerFlight::Signed(scheme))) if scheme == iana_value => {
-                        algo_conclusive = true;
-                        algo_supported = true;
-                        break;
-                    }
-                    Ok(Ok(ServerFlight::Signed(_) | ServerFlight::Alert)) => {
-                        algo_conclusive = true;
-                    }
-                    Ok(Ok(ServerFlight::Undetermined)) | Ok(Err(_)) | Err(_) => {
-                        saw_inconclusive_probe = true;
-                    }
-                }
-            }
-
-            if algo_supported {
-                saw_conclusive_probe = true;
-                detected_sigs.push(iana_value);
-            } else if algo_conclusive {
-                saw_conclusive_probe = true;
+                Some(false) => saw_conclusive_probe = true,
+                None => saw_inconclusive_probe = true,
             }
         }
 
@@ -240,8 +243,7 @@ impl SignatureTester {
         let tls13 = crate::protocols::groups::GroupTester::new(self.target.clone())
             .with_sni(self.sni_hostname.clone())
             .with_starttls(self.starttls, self.starttls_hostname.clone())
-            .with_starttls_server_mode(self.starttls_server_mode)
-            .with_test_all_ips(self.test_all_ips);
+            .with_starttls_server_mode(self.starttls_server_mode);
         for &(iana_value, name, _) in SIGNATURE_SCHEMES {
             if detected_sigs.contains(&iana_value) || !is_tls13_scheme(iana_value) {
                 continue;
@@ -605,28 +607,6 @@ mod tests {
             Some("xmpp.example.com")
         );
         assert!(tester.starttls_server_mode);
-    }
-
-    #[test]
-    fn test_probe_addrs_respects_all_ips_flag() {
-        let target = Target::with_ips(
-            "example.com".to_string(),
-            443,
-            vec![
-                std::net::IpAddr::from([127, 0, 0, 1]),
-                std::net::IpAddr::from([127, 0, 0, 2]),
-            ],
-        )
-        .unwrap();
-
-        let single = SignatureTester::new(target.clone()).probe_addrs().unwrap();
-        assert_eq!(single.len(), 1);
-
-        let all = SignatureTester::new(target)
-            .with_test_all_ips(true)
-            .probe_addrs()
-            .unwrap();
-        assert_eq!(all.len(), 2);
     }
 
     #[test]

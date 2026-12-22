@@ -39,7 +39,6 @@ pub struct EarlyDataTester<'a> {
     starttls_hostname: Option<String>,
     /// SNI override (`--sni-name`); `None` derives it from the target hostname.
     sni_hostname: Option<String>,
-    test_all_ips: bool,
     /// Largest early-data allowance rustls reported for a resumed session
     /// (taken from the server's NewSessionTicket `early_data` extension).
     observed_max_early_data: AtomicU32,
@@ -53,7 +52,6 @@ impl<'a> EarlyDataTester<'a> {
             starttls_server_mode: false,
             starttls_hostname: None,
             sni_hostname: None,
-            test_all_ips: false,
             observed_max_early_data: AtomicU32::new(0),
         }
     }
@@ -85,13 +83,8 @@ impl<'a> EarlyDataTester<'a> {
             .unwrap_or(&self.target.hostname)
     }
 
-    pub fn with_test_all_ips(mut self, enable: bool) -> Self {
-        self.test_all_ips = enable;
-        self
-    }
-
-    fn probe_addrs(&self) -> Result<Vec<std::net::SocketAddr>> {
-        crate::utils::target_addrs::socket_addrs_for_probe(self.target, self.test_all_ips)
+    fn probe_addr(&self) -> Result<std::net::SocketAddr> {
+        crate::utils::target_addrs::first_socket_addr(self.target)
     }
 
     /// Connect, upgrading via STARTTLS first for plaintext-first services.
@@ -231,28 +224,14 @@ impl<'a> EarlyDataTester<'a> {
         config.enable_early_data = true;
         let config = Arc::new(config);
 
-        let addrs = match self.probe_addrs() {
-            Ok(addrs) => addrs,
+        let addr = match self.probe_addr() {
+            Ok(addr) => addr,
             Err(_) => return Ok(EarlyDataSupportStatus::Inconclusive),
         };
 
-        let mut saw_inconclusive = false;
-        for addr in addrs {
-            match self
-                .probe_zero_rtt_early_data_on_addr(addr, &config, domain.clone())
-                .await
-            {
-                EarlyDataSupportStatus::Supported => return Ok(EarlyDataSupportStatus::Supported),
-                EarlyDataSupportStatus::NotSupported => {}
-                EarlyDataSupportStatus::Inconclusive => saw_inconclusive = true,
-            }
-        }
-
-        if saw_inconclusive {
-            Ok(EarlyDataSupportStatus::Inconclusive)
-        } else {
-            Ok(EarlyDataSupportStatus::NotSupported)
-        }
+        Ok(self
+            .probe_zero_rtt_early_data_on_addr(addr, &config, domain)
+            .await)
     }
 
     async fn probe_zero_rtt_early_data_on_addr(
@@ -427,78 +406,62 @@ impl<'a> EarlyDataTester<'a> {
         config.enable_early_data = true;
         let config = Arc::new(config);
 
-        // The TLS 1.3 and early-data probes above already required these same
-        // immutable target addresses to be available.
-        let addrs = self.probe_addrs()?;
+        // The TLS 1.3 and early-data probes above already required this same
+        // immutable target address to be available.
+        let addr = self.probe_addr()?;
 
-        for addr in addrs {
-            if self
-                .warm_up_session(addr, &config, domain.clone())
-                .await
-                .is_err()
-            {
-                continue;
-            }
-
-            let first = self
-                .probe_resumed_early_data(addr, &config, domain.clone())
-                .await;
-            let second = self
-                .probe_resumed_early_data(addr, &config, domain.clone())
-                .await;
-
-            match (first, second) {
-                (EarlyDataSupportStatus::Supported, EarlyDataSupportStatus::Supported)
-                | (EarlyDataSupportStatus::Supported, EarlyDataSupportStatus::NotSupported)
-                | (EarlyDataSupportStatus::NotSupported, _) => {
-                    return Ok(replay::classify_pair(first, second));
-                }
-                _ => {}
-            }
+        if let Err(error) = self.warm_up_session(addr, &config, domain.clone()).await {
+            tracing::debug!(
+                event_name = "vulnerability.early_data.replay.warm_up_failed",
+                error_code = error.observability_code(),
+                "0-RTT replay warm-up handshake failed"
+            );
+            return Ok(replay::inconclusive_with_size(&early_data_info));
         }
 
-        Ok(replay::inconclusive_with_size(&early_data_info))
+        let first = self
+            .probe_resumed_early_data(addr, &config, domain.clone())
+            .await;
+        let second = self.probe_resumed_early_data(addr, &config, domain).await;
+
+        match (first, second) {
+            (EarlyDataSupportStatus::Supported, EarlyDataSupportStatus::Supported)
+            | (EarlyDataSupportStatus::Supported, EarlyDataSupportStatus::NotSupported)
+            | (EarlyDataSupportStatus::NotSupported, _) => Ok(replay::classify_pair(first, second)),
+            _ => Ok(replay::inconclusive_with_size(&early_data_info)),
+        }
     }
 
     /// Attempt to connect with TLS 1.3
     async fn connect_tls13(&self) -> Result<Tls13SupportStatus> {
-        let addrs = self.probe_addrs()?;
-
+        let addr = self.probe_addr()?;
         let domain = crate::utils::network::server_name_for_hostname(self.tls_hostname())?;
-        let mut saw_inconclusive = false;
-        for addr in addrs {
-            let stream = match self.starttls_connect(addr, TLS_HANDSHAKE_TIMEOUT).await {
-                Ok(s) => s,
-                Err(_) => {
-                    saw_inconclusive = true;
-                    continue;
-                }
-            };
-
-            // Certificate validity is assessed separately; use the non-verifying connector.
-            let config = crate::utils::insecure_tls::insecure_client_config();
-            let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
-
-            match timeout(
-                TLS_HANDSHAKE_TIMEOUT,
-                connector.connect(domain.clone(), stream),
-            )
-            .await
-            {
-                Ok(Ok(tls_stream)) => {
-                    let (_, connection) = tls_stream.get_ref();
-                    if connection.protocol_version() == Some(rustls::ProtocolVersion::TLSv1_3) {
-                        return Ok(Tls13SupportStatus::Supported);
-                    }
-                }
-                Ok(Err(_)) | Err(_) => saw_inconclusive = true,
+        let stream = match self.starttls_connect(addr, TLS_HANDSHAKE_TIMEOUT).await {
+            Ok(s) => s,
+            Err(error) => {
+                tracing::debug!(
+                    event_name = "vulnerability.early_data.tls13.connect_failed",
+                    error_code = error.observability_code(),
+                    "TLS 1.3 support probe could not connect"
+                );
+                return Ok(Tls13SupportStatus::Inconclusive);
             }
-        }
+        };
 
-        if saw_inconclusive {
-            Ok(Tls13SupportStatus::Inconclusive)
-        } else {
-            Ok(Tls13SupportStatus::NotSupported)
+        // Certificate validity is assessed separately; use the non-verifying connector.
+        let config = crate::utils::insecure_tls::insecure_client_config();
+        let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
+
+        match timeout(TLS_HANDSHAKE_TIMEOUT, connector.connect(domain, stream)).await {
+            Ok(Ok(tls_stream)) => {
+                let (_, connection) = tls_stream.get_ref();
+                if connection.protocol_version() == Some(rustls::ProtocolVersion::TLSv1_3) {
+                    Ok(Tls13SupportStatus::Supported)
+                } else {
+                    Ok(Tls13SupportStatus::NotSupported)
+                }
+            }
+            Ok(Err(_)) | Err(_) => Ok(Tls13SupportStatus::Inconclusive),
         }
     }
 }
@@ -568,7 +531,10 @@ mod tests {
         addr
     }
 
-    async fn spawn_tls13_server_for_replay_fallback() -> SocketAddr {
+    /// A TLS 1.3 server with 0-RTT enabled that accepts `connections`
+    /// connections, answering an HTTP request from the third one on, then
+    /// stops listening.
+    async fn spawn_tls13_server_for_replay_fallback(connections: usize) -> SocketAddr {
         let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
         let cert_der = cert.cert.der().clone();
         let key_der = rustls::pki_types::PrivateKeyDer::Pkcs8(
@@ -584,7 +550,7 @@ mod tests {
         let addr = listener.local_addr().unwrap();
 
         tokio::spawn(async move {
-            for connection_index in 0..5 {
+            for connection_index in 0..connections {
                 let (stream, _) = listener.accept().await.unwrap();
                 let Ok(mut tls) = acceptor.accept(stream).await else {
                     continue;
@@ -732,22 +698,66 @@ mod tests {
         assert!(result.details.contains("Early Data support inconclusive"));
     }
 
-    #[tokio::test]
-    async fn replay_test_retries_after_unreachable_ip_then_reports_inconclusive_pair() {
+    #[derive(Clone)]
+    struct LogBuffer(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for LogBuffer {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogBuffer {
+        type Writer = Self;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    /// Run the replay test against a server accepting `connections`
+    /// connections; returns the result and the captured JSON log lines.
+    async fn replay_against(connections: usize) -> (ReplayTestResult, Vec<serde_json::Value>) {
+        use tracing::instrument::WithSubscriber;
+
         crate::utils::insecure_tls::ensure_ring_provider();
-        let addr = spawn_tls13_server_for_replay_fallback().await;
-        let target = Target::with_ips(
-            "localhost".to_string(),
-            addr.port(),
-            vec![IpAddr::from([127, 0, 0, 2]), addr.ip()],
-        )
-        .unwrap();
+        let addr = spawn_tls13_server_for_replay_fallback(connections).await;
+        let target = localhost_target(addr.port());
+        let logs = LogBuffer(Arc::new(std::sync::Mutex::new(Vec::new())));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .without_time()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(logs.clone())
+            .finish();
 
         let result = EarlyDataTester::new(&target)
-            .with_test_all_ips(true)
             .test_replay_attack()
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
             .await
-            .expect("a replay probe should remain inconclusive if later attempts fail");
+            .expect("a replay probe should return a result");
+        let output = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+        let events = output
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        (result, events)
+    }
+
+    fn has_event(events: &[serde_json::Value], name: &str) -> bool {
+        events
+            .iter()
+            .any(|event| event["fields"]["event_name"] == name)
+    }
+
+    #[tokio::test]
+    async fn replay_test_reports_inconclusive_pair() {
+        let (result, events) = replay_against(5).await;
 
         assert!(!result.tested);
         assert!(!result.vulnerable);
@@ -757,6 +767,30 @@ mod tests {
             "unexpected replay outcome: {}",
             result.details
         );
+        assert!(!has_event(
+            &events,
+            "vulnerability.early_data.replay.warm_up_failed"
+        ));
+    }
+
+    #[tokio::test]
+    async fn replay_warm_up_failure_is_logged_and_inconclusive() {
+        // The server stops listening before the replay warm-up connection.
+        let (result, events) = replay_against(4).await;
+
+        assert!(!result.tested);
+        assert!(!result.vulnerable);
+        assert!(result.inconclusive);
+        assert!(result.details.contains("max: 16384"), "{}", result.details);
+        let event = events
+            .iter()
+            .find(|event| {
+                event["fields"]["event_name"] == "vulnerability.early_data.replay.warm_up_failed"
+            })
+            .expect("the warm-up failure should be logged");
+        assert_eq!(event["level"], "DEBUG");
+        assert!(event["fields"]["error_code"].is_string(), "{event}");
+        assert!(!event.to_string().contains("localhost"), "{event}");
     }
 
     #[tokio::test]
@@ -911,43 +945,6 @@ mod tests {
                 .await
                 .is_err()
         );
-    }
-
-    #[tokio::test]
-    async fn test_probe_zero_rtt_all_ips_uses_any_reachable_ip() {
-        crate::utils::insecure_tls::ensure_ring_provider();
-        let addr = spawn_tls13_server(16384).await;
-        let target = Target::with_ips(
-            "localhost".to_string(),
-            addr.port(),
-            vec![IpAddr::from([127, 0, 0, 2]), addr.ip()],
-        )
-        .unwrap();
-
-        let tester = EarlyDataTester::new(&target).with_test_all_ips(true);
-        let status = tester.probe_zero_rtt_early_data().await.unwrap();
-
-        assert_eq!(status, EarlyDataSupportStatus::Supported);
-    }
-
-    #[tokio::test]
-    async fn test_probe_zero_rtt_keeps_inconclusive_when_an_ip_is_unreachable() {
-        crate::utils::insecure_tls::ensure_ring_provider();
-        let addr = spawn_tls13_server(0).await;
-        let target = Target::with_ips(
-            "localhost".to_string(),
-            addr.port(),
-            vec![IpAddr::from([127, 0, 0, 2]), addr.ip()],
-        )
-        .unwrap();
-
-        let status = EarlyDataTester::new(&target)
-            .with_test_all_ips(true)
-            .probe_zero_rtt_early_data()
-            .await
-            .unwrap();
-
-        assert_eq!(status, EarlyDataSupportStatus::Inconclusive);
     }
 
     #[tokio::test]

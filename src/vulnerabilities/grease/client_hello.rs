@@ -44,25 +44,9 @@ impl GreaseTester {
 
     /// Send raw TLS ClientHello and check server response
     pub(super) async fn send_client_hello(&self, client_hello: &[u8]) -> Result<GreaseTestOutcome> {
-        let mut best = GreaseTestOutcome::Tolerated;
-        let mut last_error = None;
-        for addr in self.probe_addrs()? {
-            match self.send_client_hello_addr(addr, client_hello).await {
-                Ok(outcome) => {
-                    best = best.merge(outcome);
-                    if best == GreaseTestOutcome::Rejected {
-                        return Ok(best);
-                    }
-                }
-                Err(e) => last_error = Some(e.to_string()),
-            }
-        }
-        if let Some(error) = last_error {
-            return Err(crate::TlsError::Other(format!(
-                "GREASE ClientHello failed for at least one address: {error}"
-            )));
-        }
-        Ok(best)
+        self.send_client_hello_addr(self.probe_addr()?, client_hello)
+            .await
+            .map_err(|e| crate::TlsError::Other(format!("GREASE ClientHello failed: {e}")))
     }
 
     async fn send_client_hello_addr(
@@ -1025,10 +1009,6 @@ mod tests {
             .await
             .expect_err("a closed loopback port should fail the probe");
 
-        assert!(
-            error
-                .to_string()
-                .contains("GREASE ClientHello failed for at least one address")
-        );
+        assert!(error.to_string().contains("GREASE ClientHello failed:"));
     }
 }

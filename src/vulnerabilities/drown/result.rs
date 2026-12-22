@@ -41,24 +41,6 @@ impl Sslv2Status {
             _ => Some(self),
         }
     }
-
-    pub(super) fn merge(self, next: Self) -> Self {
-        if next.rank() > self.rank() {
-            next
-        } else {
-            self
-        }
-    }
-
-    fn rank(self) -> u8 {
-        match self {
-            Self::Confirmed => 5,
-            Self::Probable => 4,
-            Self::Suspicious => 3,
-            Self::Inconclusive => 2,
-            Self::NotSupported => 1,
-        }
-    }
 }
 
 fn details(sslv2_status: Sslv2Status, sslv2_export: bool) -> String {
@@ -89,18 +71,6 @@ fn details(sslv2_status: Sslv2Status, sslv2_export: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn merge_keeps_highest_confidence_status() {
-        assert_eq!(
-            Sslv2Status::Suspicious.merge(Sslv2Status::Probable),
-            Sslv2Status::Probable
-        );
-        assert_eq!(
-            Sslv2Status::Confirmed.merge(Sslv2Status::NotSupported),
-            Sslv2Status::Confirmed
-        );
-    }
 
     #[test]
     fn result_marks_confirmed_only_as_vulnerable() {

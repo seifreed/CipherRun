@@ -551,8 +551,8 @@ feature enabled, set a matching `RUST_LOG` directive (for example
 `cipherrun=debug`) to export their duration and parent trace context.
 DNS cache hit/miss events are `TRACE`-level and omit the hostname, avoiding
 per-target debug noise during bulk scans.
-HTTP/3 ALPN probes explicitly send HTTP/3 requests over QUIC and emit one `http3.request.inconclusive` event with aggregate
-timeout, connection, and request failure counts; they omit the target and raw
+HTTP/3 ALPN probes explicitly send HTTP/3 requests over QUIC and emit one `http3.request.inconclusive` event whose
+`error_category` is `timeout`, `connect` or `request`; they omit the target and raw
 HTTP client errors. Host-bearing `hyper_util::client::legacy` diagnostics stay
 disabled even when `RUST_LOG` enables TRACE; CipherRun emits its own sanitized
 request outcome instead.
@@ -635,8 +635,9 @@ padding oracle and insecure renegotiation grade `F`; CRIME caps the grade at
 is export-grade or below 1024 bits (including one the TLS library refuses as
 too small). The DH group is graded on every scan, not only with `-J`/`-U`:
 when the cipher scan accepts a finite-field DHE suite, CipherRun reads the
-prime the server sends to a DHE-only offer once (every address with
-`--test-all-ips`; the weakest IP or MX host in aggregated results) and
+prime the server sends to a DHE-only offer once per scanned address (a
+multi-IP scan measures each address in its own scan and keeps the weakest
+group, as MX aggregation keeps the weakest host) and
 reports it as `dh_group` in JSON (`{"status": "measured", "bits": 1024}`);
 below 1024 bits grades `F`, below 2048 bits caps at `B`, and a group that
 could not be measured only adds a warning that withholds A+. When a
@@ -872,11 +873,12 @@ with the evidence testssl.sh uses: a TLS 1.3 handshake, a negotiated suite no
 affected Schannel build implements (ChaCha20, Camellia, ARIA, CCM), or
 acceptance of the TLS 1.2 RSA/DHE-RSA AES-GCM suites that MS14-066 added
 (0x009C-0x009F) rules the server out. Anything else is inconclusive, never
-vulnerable: the flaw cannot be confirmed remotely without exploiting it. With
-`--test-all-ips` every IP is probed: one Schannel-looking IP keeps the result
-inconclusive, and IPs that gave no answer are ignored when another IP did. The
-former malformed-ClientKeyExchange probe was removed because patched and
-unpatched stacks answer it the same way.
+vulnerable: the flaw cannot be confirmed remotely without exploiting it. Like
+every probe, it runs once per address: a multi-IP target gets one scan per
+address and the per-address verdicts are merged worst-case, so one
+Schannel-looking address keeps the result inconclusive. The former
+malformed-ClientKeyExchange probe was removed because patched and unpatched
+stacks answer it the same way.
 ROBOT offers TLS 1.2 with RSA key exchange (previously TLS 1.0 only), sends the
 five PKCS#1 test vectors from the ROBOT paper encrypted with the server's public
 key (raw byte patterns such as all-0xff exceed the modulus and created false
@@ -1619,8 +1621,6 @@ The next all-workspace/all-features/all-targets run passes with 4,994 main-crate
 
 A subsequent full run passes with 4,996 main-crate tests and 11 ignored, measuring 96.689993% line coverage (56,787/58,731; 1,944 uncovered lines; a one-line variation from the prior run). Dashboard tests exercise invalid historical scores through rating-timeseries generation and propagate a missing-vulnerability-table error through top-issue generation. LLVM reports both new error regions as covered, while the file's line summary remains 307/312 because those regions map to source lines already executed. The report is retained locally at `/tmp/cipherrun-cov-after-dashboard-errors.json`.
 
-The multi-IP feature-detection test now makes one address fail and a later address return a valid TLS ServerHello, verifying that probing continues and detects secure renegotiation. The full workspace run above includes this test.
-
 Linux CI run 46870821725 measured 92.902523% workspace line coverage (119,468/128,595), providing evidence for raising the gate to 92.90%; that run itself enforced the prior 92.83% threshold. A local full-workspace run with the PostgreSQL fixture and Winshock loopback handshake test measured 92.928060% (119,525/128,621).
 
 At commit `18ab1b45`, a full-workspace run with all features, targets, PostgreSQL fixtures, and serialized Rust tests passed and measured 93.059214% line coverage (119,770/128,703). The 4,242 main-crate unit tests and enabled workspace tests passed; network-dependent integration suites remain ignored by their existing test annotations.
@@ -2065,8 +2065,6 @@ Key-exchange group tests now cover targets without resolved addresses and OpenSS
 A loopback TLS-alert fixture now verifies the group enumerator reports protocol-level rejections as conclusive measurements. The full locked LLVM workspace run passes 4,324 main-crate tests at 93.705262% (122,529/130,760); `src/protocols/groups.rs` reaches 93.44% (356/381). The Linux-validated CI floor remains 93.58% pending an artifact for a higher gate.
 
 A local TLS server with a generated test certificate now exercises successful P-256 negotiation through the group enumerator. All 4,325 main-crate tests pass in the locked all-workspace LLVM run at 93.713504% (122,611/130,836); `src/protocols/groups.rs` measures 95.62% (437/457). The Linux-validated CI gate remains 93.58% until a newer Linux artifact supports raising it.
-
-Key-exchange group probing now verifies that `test_all_ips` attempts every resolved address using a deterministic loopback TLS-alert fixture. The focused test passes, and the full locked all-workspace/all-features/all-targets LLVM run passes all 4,326 main-crate tests at 93.715185% (122,646/130,871); group coverage reaches 96.14% (473/492). The CI floor remains 93.58% pending a newer successful Linux coverage artifact.
 
 DROWN response reading now has a virtual-time regression test for a partial record whose peer stalls: the buffered byte is returned at the timeout boundary. The full locked all-workspace/all-features/all-targets LLVM run passes all 4,327 main-crate tests at 93.716242% (122,668/130,893); `src/vulnerabilities/drown/read_io.rs` reaches 99.71% (338/339), with one LLVM line region still uncovered. The Linux CI floor remains 93.58% pending a successful artifact for the current source.
 
@@ -2584,8 +2582,6 @@ OCSP-to-CRL revocation fallback now tests loopback destinations in both AIA and 
 
 Client CA enumeration now also tests a failed XMPP STARTTLS connection to a reserved-and-released loopback port and asserts the inconclusive result without external traffic. The focused test and targeted LLVM report pass through the STARTTLS connect failure branch. Full-workspace CI measurement is pending; project-wide 100% remains open.
 
-The closed-target client CA test now probes both IPv4 and IPv6 loopback addresses with `test_all_ips` enabled, verifying it continues after the first failed connection and returns inconclusive. The focused test and targeted LLVM report pass for the multi-address path. Full-workspace CI measurement is pending; project-wide 100% remains open.
-
 Fallback SCSV orchestration now tests the error path when multiple supported protocols require a probe but no socket address was resolved. The focused test and targeted LLVM report confirm the missing-address error propagates; the latest full locked, all-features/all-targets local run passed 4,652 library tests (11 ignored) plus enabled integration and benchmark targets at 92.285912% (54,756/59,333). Linux CI measurement for this advancement is pending; project-wide 100% remains open.
 
 The single-scan workflow now has an end-to-end unit test for successful persistence through its configured store factory, verifying the returned stored scan ID. The focused test and targeted LLVM run pass; full-workspace coverage and CI measurement for this addition are pending. Project-wide 100% remains open.
@@ -2917,8 +2913,6 @@ API state now has an in-profile lifecycle test covering in-memory state initiali
 CLI validation tests now verify the specific errors for incompatible multi-IP, scan-all-IPs, parallel, STARTTLS, proxy/resolver, API, and output options. The focused test, formatting, and full locked workspace/all-features/all-targets LLVM run pass (4,780 main-crate tests, 11 ignored, plus enabled integration, workspace, and benchmark targets). `src/cli/mod.rs` measures 362/382 lines; workspace coverage is 94.8128% (55,657/58,702 lines), 90.5440% (53,708/59,317 regions), and 94.9336% (6,146/6,474 functions), with 3,045 lines uncovered. Project-wide 100% remains open.
 
 JARM response-reading tests now cover initial timeout/would-block errors, recoverable failures after partial response bytes, and propagation of a non-recoverable reader error. The parser also uses offsets only after the enclosing TLS lengths establish their bounds, removing redundant checks while preserving truncated-record errors. The focused JARM suite (25 tests), formatting, and full locked workspace/all-features/all-targets LLVM run pass (4,781 main-crate tests, 11 ignored, plus enabled integration, workspace, and benchmark targets). `src/fingerprint/jarm.rs` measures 262/298 lines; workspace coverage is 94.8481% (55,654/58,677 lines), 90.5683% (53,707/59,300 regions), and 94.9328% (6,145/6,473 functions), with 3,023 lines uncovered. Project-wide 100% remains open.
-
-Cipher preference tests now exercise multi-IP probes that receive a short ServerHello, exhaust connection attempts, or start without target addresses. The parser also reads the session-ID length directly after its minimum-size check guarantees that byte is present. The focused server-preference suite (7 tests), formatting, and full locked workspace/all-features/all-targets LLVM run pass (4,784 main-crate tests, 11 ignored, plus enabled integration, workspace, and benchmark targets). `src/ciphers/tester/server_preference.rs` measures 188/231 lines; workspace coverage is 94.8579% (55,655/58,672 lines), 90.5813% (53,712/59,297 regions), and 94.9475% (6,145/6,472 functions), with 3,017 lines uncovered. Project-wide 100% remains open.
 
 CT streamer shutdown handling now has deterministic tests for both successful signal receipt and signal-listener failure. They verify the shutdown flag and safe structured events, including redaction of the underlying error. The focused test, formatting, and full locked workspace/all-features/all-targets LLVM run pass (4,785 main-crate tests, 11 ignored, plus enabled integration, workspace, and benchmark targets). `src/ct_logs/streamer.rs` measures 278/322 lines; the verified run enforcing `--fail-under-lines 94.86` reports 94.8636% workspace coverage (55,665/58,679 lines), 90.59% (53,722/59,303 regions), and 94.95% (6,147/6,474 functions), with 3,014 lines uncovered. A prior full run covered three additional lines in asynchronous code; this record uses the repeated run's conservative measurement. Project-wide 100% remains open.
 

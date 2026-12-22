@@ -73,7 +73,6 @@ impl ProbeBackend for NetworkProbeBackend {
         let protocol = crate::protocols::ProtocolTester::new(target.clone())
             .with_connect_timeout(Duration::from_secs(5))
             .with_read_timeout(Duration::from_secs(5))
-            .with_test_all_ips(true)
             .with_starttls(options.starttls)
             .with_starttls_server_mode(options.starttls_server_mode)
             .with_starttls_hostname(options.starttls_hostname.map(str::to_owned))
@@ -208,7 +207,6 @@ pub(super) async fn supports_cbc_ciphers(
             sni_override: options.sni_hostname,
             starttls_hostname: options.starttls_hostname,
             starttls_server_mode: options.starttls_server_mode,
-            test_all_ips: false,
         },
     )
     .await;

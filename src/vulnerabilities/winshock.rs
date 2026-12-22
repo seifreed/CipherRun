@@ -44,7 +44,6 @@ pub struct WinshockTester {
     starttls: Option<crate::starttls::StarttlsProtocol>,
     starttls_server_mode: bool,
     starttls_hostname: Option<String>,
-    test_all_ips: bool,
 }
 
 /// What a normal TLS handshake reveals about the server's TLS stack.
@@ -67,7 +66,6 @@ impl WinshockTester {
             starttls: None,
             starttls_server_mode: false,
             starttls_hostname: None,
-            test_all_ips: false,
         }
     }
 
@@ -90,28 +88,12 @@ impl WinshockTester {
         self
     }
 
-    /// Probe every resolved IP instead of only the first one.
-    pub fn with_test_all_ips(mut self, test_all_ips: bool) -> Self {
-        self.test_all_ips = test_all_ips;
-        self
-    }
-
     /// Test for Winshock vulnerability
     pub async fn test(&self) -> Result<WinshockTestResult> {
-        let addrs = if self.test_all_ips {
-            self.target.socket_addrs()
-        } else {
-            self.target.socket_addrs().into_iter().take(1).collect()
-        };
-        if addrs.is_empty() {
-            return Err(crate::TlsError::NoSocketAddresses);
-        }
-
-        let mut verdicts = Vec::with_capacity(addrs.len());
-        for addr in addrs {
-            verdicts.push((addr.ip(), self.test_addr(addr).await?));
-        }
-        Ok(WinshockTestResult::from_ip_verdicts(verdicts))
+        let addr = crate::utils::target_addrs::first_socket_addr(&self.target)?;
+        Ok(WinshockTestResult::from_verdict(
+            self.test_addr(addr).await?,
+        ))
     }
 
     async fn test_addr(&self, addr: SocketAddr) -> Result<WinshockIpVerdict> {
@@ -167,7 +149,6 @@ impl WinshockTester {
                 sni_override: self.sni_hostname.as_deref(),
                 starttls_hostname: self.starttls_hostname.as_deref(),
                 starttls_server_mode: self.starttls_server_mode,
-                test_all_ips: false,
             },
         )
         .await)

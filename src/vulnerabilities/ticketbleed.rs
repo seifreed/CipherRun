@@ -28,7 +28,6 @@ pub struct TicketbleedTester {
     starttls_hostname: Option<String>,
     /// SNI override (`--sni-name`); `None` derives it from the target hostname.
     sni_hostname: Option<String>,
-    test_all_ips: bool,
 }
 
 impl TicketbleedTester {
@@ -39,7 +38,6 @@ impl TicketbleedTester {
             starttls_server_mode: false,
             starttls_hostname: None,
             sni_hostname: None,
-            test_all_ips: false,
         }
     }
 
@@ -69,13 +67,8 @@ impl TicketbleedTester {
         )
     }
 
-    pub fn with_test_all_ips(mut self, test_all_ips: bool) -> Self {
-        self.test_all_ips = test_all_ips;
-        self
-    }
-
-    fn probe_addrs(&self) -> Result<Vec<std::net::SocketAddr>> {
-        crate::utils::target_addrs::socket_addrs_for_probe(&self.target, self.test_all_ips)
+    fn probe_addr(&self) -> Result<std::net::SocketAddr> {
+        crate::utils::target_addrs::first_socket_addr(&self.target)
     }
 
     /// Connect, upgrading via STARTTLS first for plaintext-first services.
@@ -102,19 +95,7 @@ impl TicketbleedTester {
 
     /// Test for session ticket memory leak
     async fn test_session_ticket_leak(&self) -> Result<TicketbleedProbeOutcome> {
-        let mut outcome: Option<TicketbleedProbeOutcome> = None;
-        for addr in self.probe_addrs()? {
-            let next = self.test_session_ticket_leak_addr(addr).await?;
-            outcome = Some(match outcome {
-                Some(current) => current.merge(next),
-                None => next,
-            });
-            if matches!(outcome, Some(TicketbleedProbeOutcome::Vulnerable)) {
-                break;
-            }
-        }
-
-        outcome.ok_or(crate::TlsError::NoSocketAddresses)
+        self.test_session_ticket_leak_addr(self.probe_addr()?).await
     }
 
     /// Obtain a ticket through a full handshake, then resume it with a short
@@ -188,9 +169,7 @@ impl TicketbleedTester {
 mod tests {
     use super::*;
     use crate::constants::CONTENT_TYPE_HANDSHAKE;
-    use crate::vulnerabilities::test_support::{
-        localhost_target, two_ip_localhost_target, write_u24_at,
-    };
+    use crate::vulnerabilities::test_support::{localhost_target, write_u24_at};
     use std::io::{Read, Write};
     use tokio::io::AsyncWriteExt;
 
@@ -265,22 +244,6 @@ mod tests {
             .test()
             .await
             .unwrap()
-    }
-
-    #[test]
-    fn test_ticketbleed_probe_addrs_honors_all_ips() {
-        let target = two_ip_localhost_target(443);
-
-        let single = TicketbleedTester::new(target.clone())
-            .probe_addrs()
-            .unwrap();
-        let all = TicketbleedTester::new(target)
-            .with_test_all_ips(true)
-            .probe_addrs()
-            .unwrap();
-
-        assert_eq!(single.len(), 1);
-        assert_eq!(all.len(), 2);
     }
 
     fn handshake_message(handshake_type: u8, body: &[u8]) -> Vec<u8> {
@@ -477,27 +440,6 @@ mod tests {
         assert!(!result.vulnerable);
         assert!(result.inconclusive);
         assert!(result.details.contains("Full TLS 1.2 handshake"));
-    }
-
-    #[tokio::test]
-    async fn test_ticketbleed_merges_clean_and_unreachable_ip_results() {
-        let (port, server) = spawn_ticket_server(false, None);
-        let target = Target::with_ips(
-            "localhost".to_string(),
-            port,
-            vec!["127.0.0.1".parse().unwrap(), "127.0.0.2".parse().unwrap()],
-        )
-        .expect("two-IP target should be valid");
-
-        let result = TicketbleedTester::new(target)
-            .with_test_all_ips(true)
-            .test()
-            .await
-            .expect("both local IPs should be probed");
-        server.join().unwrap();
-
-        assert!(!result.vulnerable, "{result:?}");
-        assert!(result.inconclusive, "{result:?}");
     }
 
     #[tokio::test]

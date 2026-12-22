@@ -44,14 +44,6 @@ impl BreachTestResult {
     }
 }
 
-pub(super) fn merge_probe_bool(current: Option<bool>, next: Option<bool>) -> Option<bool> {
-    match (current, next) {
-        (Some(true), _) | (_, Some(true)) => Some(true),
-        (None, _) | (_, None) => None,
-        _ => Some(false),
-    }
-}
-
 fn details(
     inconclusive: bool,
     potential_exposure: bool,
@@ -84,11 +76,6 @@ fn details(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn merge_keeps_true_over_inconclusive() {
-        assert_eq!(merge_probe_bool(None, Some(true)), Some(true));
-    }
 
     #[test]
     fn failed_probe_makes_result_inconclusive() {
@@ -144,23 +131,6 @@ mod tests {
             assert!(!result.inconclusive);
             assert!(!result.potential_exposure);
             assert!(result.details.contains(expected_detail));
-        }
-    }
-
-    #[test]
-    fn probe_merge_truth_table_preserves_positive_and_unknown_results() {
-        let values = [Some(true), Some(false), None];
-        for current in values {
-            for next in values {
-                let expected = if current == Some(true) || next == Some(true) {
-                    Some(true)
-                } else if current.is_none() || next.is_none() {
-                    None
-                } else {
-                    Some(false)
-                };
-                assert_eq!(merge_probe_bool(current, next), expected);
-            }
         }
     }
 }

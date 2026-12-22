@@ -181,24 +181,35 @@ async fn test_poodle_ssl_open_tcp_with_rejected_probe_is_conclusive() {
 }
 
 #[tokio::test]
-async fn test_target_accepts_tcp_all_ips_uses_any_reachable_ip() {
+async fn test_target_accepts_tcp_on_open_and_closed_ports() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
         let _ = listener.accept().await;
     });
+    let target = Target::with_ips("localhost".to_string(), addr.port(), vec![addr.ip()]).unwrap();
+    assert!(
+        super::VulnerabilityScanner::new(target)
+            .target_accepts_tcp()
+            .await
+            .unwrap()
+    );
 
+    let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let closed_addr = closed.local_addr().unwrap();
+    drop(closed);
     let target = Target::with_ips(
         "localhost".to_string(),
-        addr.port(),
-        vec!["127.0.0.2".parse().unwrap(), addr.ip()],
+        closed_addr.port(),
+        vec![closed_addr.ip()],
     )
     .unwrap();
-
-    let mut scanner = super::VulnerabilityScanner::new(target);
-    scanner.test_all_ips = true;
-
-    assert!(scanner.target_accepts_tcp().await.unwrap());
+    assert!(
+        !super::VulnerabilityScanner::new(target)
+            .target_accepts_tcp()
+            .await
+            .unwrap()
+    );
 }
 
 #[tokio::test]

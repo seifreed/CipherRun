@@ -33,7 +33,6 @@ pub struct ProtocolTester {
     pub(super) starttls_hostname: Option<String>,
     pub(super) sni_hostname: Option<String>,
     pub(super) protocol_filter: Option<Vec<Protocol>>,
-    pub(super) test_all_ips: bool,
     pub(super) retry_config: Option<crate::utils::retry::RetryConfig>,
 }
 
@@ -50,7 +49,6 @@ impl ProtocolTester {
             starttls_hostname: None,
             sni_hostname: None,
             protocol_filter: None,
-            test_all_ips: false,
             retry_config: None,
         }
     }
@@ -67,7 +65,6 @@ impl ProtocolTester {
             starttls_hostname: None,
             sni_hostname: None,
             protocol_filter: None,
-            test_all_ips: false,
             retry_config: None,
         }
     }
@@ -112,11 +109,6 @@ impl ProtocolTester {
         self
     }
 
-    pub fn with_test_all_ips(mut self, enable: bool) -> Self {
-        self.test_all_ips = enable;
-        self
-    }
-
     pub fn with_retry_config(mut self, config: Option<crate::utils::retry::RetryConfig>) -> Self {
         self.retry_config = config;
         self
@@ -129,42 +121,22 @@ impl ProtocolTester {
     }
 
     pub async fn target_accepts_tcp(&self) -> Result<bool> {
-        let addrs: Vec<_> = if self.test_all_ips {
-            self.target.socket_addrs()
-        } else {
-            self.target
-                .socket_addrs()
-                .first()
-                .copied()
-                .into_iter()
-                .collect()
-        };
-        if addrs.is_empty() {
+        let Some(addr) = self.target.socket_addrs().first().copied() else {
             return Ok(false);
         };
-
-        let mut last_error = None;
-        for addr in addrs {
-            match crate::utils::network::connect_with_timeout(
-                addr,
-                self.connect_timeout,
-                self.retry_config.as_ref(),
-            )
-            .await
-            {
-                Ok(stream) => {
-                    drop(stream);
-                    return Ok(true);
-                }
-                Err(crate::TlsError::ConnectionRefused { .. }) => {}
-                Err(error) => last_error = Some(error),
+        match crate::utils::network::connect_with_timeout(
+            addr,
+            self.connect_timeout,
+            self.retry_config.as_ref(),
+        )
+        .await
+        {
+            Ok(stream) => {
+                drop(stream);
+                Ok(true)
             }
-        }
-
-        if let Some(error) = last_error {
-            Err(error)
-        } else {
-            Ok(false)
+            Err(crate::TlsError::ConnectionRefused { .. }) => Ok(false),
+            Err(error) => Err(error),
         }
     }
 
@@ -355,13 +327,11 @@ mod tests {
         let tester = ProtocolTester::new(example_target())
             .with_connect_timeout(Duration::from_secs(3))
             .with_read_timeout(Duration::from_secs(4))
-            .with_test_all_ips(true)
             .with_retry_config(Some(retry.clone()))
             .with_starttls(Some(crate::starttls::StarttlsProtocol::SMTP));
 
         assert_eq!(tester.connect_timeout, Duration::from_secs(3));
         assert_eq!(tester.read_timeout, Duration::from_secs(4));
-        assert!(tester.test_all_ips);
         assert!(tester.retry_config.is_some());
         assert_eq!(
             tester.starttls_protocol,
@@ -506,29 +476,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_test_all_ips_reports_supported_when_any_ip_supports() {
-        // Union semantics: protocol is "supported" if ANY IP in the target supports it.
-        // This ensures security scanners surface vulnerabilities present on any backend,
-        // even in mixed CDN/load-balancer setups.
-        let addr = spawn_sslv2_dummy_server().await;
-        let target = Target::with_ips(
-            "example.test".to_string(),
-            addr.port(),
-            vec![addr.ip(), "127.0.0.2".parse().expect("valid IP")],
-        )
-        .expect("target should build");
-        let tester = timeout_tester(target, 100).with_test_all_ips(true);
-
-        let result = tester
-            .test_protocol(Protocol::SSLv2)
-            .await
-            .expect("test assertion should succeed");
-
-        assert!(result.supported);
-    }
-
-    #[tokio::test]
-    async fn test_all_ips_reports_not_supported_when_server_closes_without_protocol_response() {
+    async fn reports_not_supported_when_server_closes_without_protocol_response() {
         for protocol in [
             Protocol::SSLv2,
             Protocol::SSLv3,
@@ -536,55 +484,16 @@ mod tests {
             Protocol::TLS11,
         ] {
             let addr = spawn_close_server().await;
-            let tester = timeout_tester(target_for_addr(addr), 200).with_test_all_ips(true);
+            let tester = timeout_tester(target_for_addr(addr), 200);
 
             let result = tester
-                .test_protocol_all_ips(protocol)
+                .test_protocol(protocol)
                 .await
                 .expect("a clean peer close should produce a conclusive unsupported result");
 
-            assert_eq!(
-                result,
-                probing::ProtocolProbeOutcome::NotSupported,
-                "{protocol:?}"
-            );
+            assert!(!result.supported, "{protocol:?}");
+            assert!(!result.inconclusive, "{protocol:?}");
         }
-    }
-
-    #[tokio::test]
-    async fn test_test_all_ips_reports_inconclusive_when_any_ip_is_inconclusive() {
-        let close_listener = TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("close listener should bind");
-        let port = close_listener
-            .local_addr()
-            .expect("local addr should exist")
-            .port();
-
-        tokio::spawn(async move {
-            if let Ok((_, _)) = close_listener.accept().await {
-                // Drop the socket immediately to force a clean handshake refusal.
-            }
-        });
-
-        let target = Target::with_ips(
-            "example.test".to_string(),
-            port,
-            vec![
-                "127.0.0.1".parse().expect("valid IP"),
-                "192.0.2.1".parse().expect("valid IP"),
-            ],
-        )
-        .expect("target should build");
-        let tester = timeout_tester(target, 100).with_test_all_ips(true);
-
-        let result = tester
-            .test_protocol(Protocol::SSLv3)
-            .await
-            .expect("test assertion should succeed");
-
-        assert!(!result.supported);
-        assert!(result.inconclusive);
     }
 
     #[tokio::test]
@@ -726,34 +635,6 @@ mod tests {
 
         let target = target_for_addr(addr);
         let tester = ProtocolTester::new(target).with_connect_timeout(Duration::from_millis(100));
-
-        let accepts_tcp = tester
-            .target_accepts_tcp()
-            .await
-            .expect("target TCP probe should succeed");
-
-        assert!(accepts_tcp);
-    }
-
-    #[tokio::test]
-    async fn test_target_accepts_tcp_all_ips_uses_any_reachable_ip() {
-        let listener = TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("listener should bind");
-        let addr = listener.local_addr().expect("local addr should exist");
-        tokio::spawn(async move {
-            let _ = listener.accept().await;
-        });
-
-        let target = Target::with_ips(
-            "example.test".to_string(),
-            addr.port(),
-            vec!["127.0.0.2".parse().unwrap(), addr.ip()],
-        )
-        .expect("target should build");
-        let tester = ProtocolTester::new(target)
-            .with_test_all_ips(true)
-            .with_connect_timeout(Duration::from_millis(100));
 
         let accepts_tcp = tester
             .target_accepts_tcp()

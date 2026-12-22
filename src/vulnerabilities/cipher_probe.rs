@@ -130,29 +130,10 @@ async fn probe_cipher_at_protocol(
     protocol: Protocol,
     options: CipherProbeOptions<'_>,
 ) -> CipherProbeStatus {
-    let addrs: Vec<_> = if options.test_all_ips {
-        target.socket_addrs()
-    } else {
-        target.socket_addrs().first().copied().into_iter().collect()
-    };
-    if addrs.is_empty() {
+    let Ok(addr) = crate::utils::target_addrs::first_socket_addr(target) else {
         return CipherProbeStatus::Inconclusive;
     };
-
-    let mut saw_inconclusive = false;
-    for addr in addrs {
-        match probe_cipher_at_protocol_on_addr(target, addr, suites, protocol, options).await {
-            CipherProbeStatus::Supported => return CipherProbeStatus::Supported,
-            CipherProbeStatus::NotSupported => {}
-            CipherProbeStatus::Inconclusive => saw_inconclusive = true,
-        }
-    }
-
-    if saw_inconclusive {
-        CipherProbeStatus::Inconclusive
-    } else {
-        CipherProbeStatus::NotSupported
-    }
+    probe_cipher_at_protocol_on_addr(target, addr, suites, protocol, options).await
 }
 
 async fn probe_cipher_at_protocol_on_addr(
@@ -412,7 +393,6 @@ mod tests {
                 sni_override: Some(&sni_override),
                 starttls_hostname: None,
                 starttls_server_mode: false,
-                test_all_ips: false,
             },
         )
         .await;
@@ -459,7 +439,6 @@ mod tests {
                     sni_override: None,
                     starttls_hostname: None,
                     starttls_server_mode: false,
-                    test_all_ips: false,
                 },
             )
             .await;
@@ -495,7 +474,6 @@ mod tests {
                 sni_override: None,
                 starttls_hostname: None,
                 starttls_server_mode: false,
-                test_all_ips: false,
             },
         )
         .await;
@@ -537,7 +515,6 @@ mod tests {
                 sni_override: None,
                 starttls_hostname: None,
                 starttls_server_mode: false,
-                test_all_ips: false,
             },
         )
         .await;
@@ -564,7 +541,6 @@ mod tests {
                 sni_override: None,
                 starttls_hostname: None,
                 starttls_server_mode: false,
-                test_all_ips: false,
             },
         )
         .await;
@@ -600,47 +576,6 @@ mod tests {
                 sni_override: None,
                 starttls_hostname: None,
                 starttls_server_mode: false,
-                test_all_ips: false,
-            },
-        )
-        .await;
-
-        assert_eq!(status, CipherProbeStatus::Supported);
-        server.await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn test_probe_cipher_at_protocol_all_ips_uses_any_supported_ip() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-
-        let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut buf = [0u8; 4096];
-            let _ = socket.read(&mut buf).await.unwrap();
-            socket
-                .write_all(&server_hello_record(Protocol::TLS12))
-                .await
-                .unwrap();
-        });
-
-        let target = Target::with_ips(
-            "example.test".to_string(),
-            addr.port(),
-            vec!["127.0.0.2".parse().unwrap(), addr.ip()],
-        )
-        .unwrap();
-
-        let status = probe_cipher_at_protocol(
-            &target,
-            &[0x1301],
-            Protocol::TLS12,
-            CipherProbeOptions {
-                starttls: None,
-                sni_override: None,
-                starttls_hostname: None,
-                starttls_server_mode: false,
-                test_all_ips: true,
             },
         )
         .await;
@@ -675,7 +610,6 @@ mod tests {
                 sni_override: None,
                 starttls_hostname: None,
                 starttls_server_mode: false,
-                test_all_ips: false,
             },
         )
         .await;

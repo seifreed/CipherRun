@@ -27,7 +27,6 @@ pub struct CrimeTester<'a> {
     starttls_hostname: Option<String>,
     /// SNI override (`--sni-name`); `None` derives it from the target hostname.
     sni_hostname: Option<String>,
-    test_all_ips: bool,
 }
 
 impl<'a> CrimeTester<'a> {
@@ -38,7 +37,6 @@ impl<'a> CrimeTester<'a> {
             starttls_server_mode: false,
             starttls_hostname: None,
             sni_hostname: None,
-            test_all_ips: false,
         }
     }
 
@@ -61,13 +59,8 @@ impl<'a> CrimeTester<'a> {
         self
     }
 
-    pub fn with_test_all_ips(mut self, test_all_ips: bool) -> Self {
-        self.test_all_ips = test_all_ips;
-        self
-    }
-
-    fn probe_addrs(&self) -> Result<Vec<std::net::SocketAddr>> {
-        crate::utils::target_addrs::socket_addrs_for_probe(self.target, self.test_all_ips)
+    fn probe_addr(&self) -> Result<std::net::SocketAddr> {
+        crate::utils::target_addrs::first_socket_addr(self.target)
     }
 
     fn sni(&self) -> Option<String> {
@@ -111,14 +104,7 @@ impl<'a> CrimeTester<'a> {
     /// Modern OpenSSL disables compression by default due to CRIME vulnerability.
     /// This test attempts to negotiate compression and checks if it was enabled.
     async fn test_tls_compression(&self) -> Result<CompressionProbeStatus> {
-        let mut status = CompressionProbeStatus::Disabled;
-        for addr in self.probe_addrs()? {
-            status = status.merge(self.test_tls_compression_addr(addr).await?);
-            if status == CompressionProbeStatus::Enabled {
-                break;
-            }
-        }
-        Ok(status)
+        self.test_tls_compression_addr(self.probe_addr()?).await
     }
 
     async fn test_tls_compression_addr(
@@ -164,14 +150,7 @@ impl<'a> CrimeTester<'a> {
     /// Detection approach: Parse the ServerHello extensions to find NPN (0x3374),
     /// then check if any negotiated protocol is SPDY (not h2/HTTP2).
     async fn test_spdy_compression(&self) -> Result<CompressionProbeStatus> {
-        let mut status = CompressionProbeStatus::Disabled;
-        for addr in self.probe_addrs()? {
-            status = status.merge(self.test_spdy_compression_addr(addr).await?);
-            if status == CompressionProbeStatus::Enabled {
-                break;
-            }
-        }
-        Ok(status)
+        self.test_spdy_compression_addr(self.probe_addr()?).await
     }
 
     async fn test_spdy_compression_addr(
@@ -207,9 +186,7 @@ impl<'a> CrimeTester<'a> {
 mod tests {
     use super::*;
     use crate::constants::{BUFFER_SIZE_DEFAULT, CONTENT_TYPE_HANDSHAKE};
-    use crate::vulnerabilities::test_support::{
-        localhost_target, two_ip_localhost_target, write_u16_at, write_u24_at,
-    };
+    use crate::vulnerabilities::test_support::{localhost_target, write_u16_at, write_u24_at};
     use std::io::ErrorKind;
     use std::net::TcpListener;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -274,28 +251,6 @@ mod tests {
             .expect("probe should return a status");
         server.await.unwrap();
         status
-    }
-
-    #[test]
-    fn test_crime_probe_addrs_honors_all_ips() {
-        let target = two_ip_localhost_target(443);
-
-        let single = CrimeTester::new(&target).probe_addrs().unwrap();
-        let all = CrimeTester::new(&target)
-            .with_test_all_ips(true)
-            .probe_addrs()
-            .unwrap();
-
-        assert_eq!(single.len(), 1);
-        assert_eq!(all.len(), 2);
-    }
-
-    #[test]
-    fn test_crime_merge_keeps_inconclusive_over_disabled() {
-        assert_eq!(
-            CompressionProbeStatus::Disabled.merge(CompressionProbeStatus::Inconclusive),
-            CompressionProbeStatus::Inconclusive
-        );
     }
 
     #[tokio::test]

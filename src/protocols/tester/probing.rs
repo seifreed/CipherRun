@@ -144,17 +144,8 @@ impl ProtocolTester {
     pub async fn test_protocol(&self, protocol: Protocol) -> Result<ProtocolTestResult> {
         let start = std::time::Instant::now();
 
-        let outcome = if self.test_all_ips {
-            self.test_protocol_all_ips(protocol).await?
-        } else {
-            let addr = self
-                .target
-                .socket_addrs()
-                .first()
-                .copied()
-                .ok_or(crate::TlsError::NoSocketAddresses)?;
-            self.test_protocol_on_ip(protocol, addr).await?
-        };
+        let addr = crate::utils::target_addrs::first_socket_addr(&self.target)?;
+        let outcome = self.test_protocol_on_ip(protocol, addr).await?;
         let supported = outcome.is_supported();
         let inconclusive = outcome.is_inconclusive();
 
@@ -195,63 +186,6 @@ impl ProtocolTester {
             session_resumption_tickets,
             secure_renegotiation,
         })
-    }
-
-    /// S8 note: union semantics are intentional for protocol enumeration in
-    /// security scanning. If ANY backend in a load-balanced deployment accepts
-    /// a protocol, the attacker's view of the deployment includes that path —
-    /// so reporting it as "supported" is the security-correct verdict. An
-    /// intersection reading ("is TLS 1.3 available everywhere?") is a distinct
-    /// property; the caller can read the aggregate inconsistency event in the
-    /// log, or (future work) consume a per-IP result map.
-    ///
-    /// The conservative-aggregation contract documented in the architecture
-    /// guards refers to the ScanResults layer (ConservativeAggregator), not to
-    /// this per-protocol probe. See `test_test_all_ips_reports_supported_when_any_ip_supports`.
-    pub(super) async fn test_protocol_all_ips(
-        &self,
-        protocol: Protocol,
-    ) -> Result<ProtocolProbeOutcome> {
-        let addrs = self.target.socket_addrs();
-
-        if addrs.is_empty() {
-            return Ok(ProtocolProbeOutcome::Inconclusive);
-        }
-
-        let started = std::time::Instant::now();
-        let address_count = addrs.len();
-        let mut per_ip_results = Vec::new();
-
-        for addr in &addrs {
-            let ip_outcome = self.test_protocol_on_ip(protocol, *addr).await?;
-            per_ip_results.push((addr.ip(), ip_outcome));
-        }
-
-        let (outcome, inconsistent) = aggregate_protocol_probe_results(&per_ip_results);
-        let supported_count = per_ip_results
-            .iter()
-            .filter(|(_, outcome)| outcome.is_supported())
-            .count();
-        let inconclusive_count = per_ip_results
-            .iter()
-            .filter(|(_, outcome)| outcome.is_inconclusive())
-            .count();
-        let not_supported_count = address_count - supported_count - inconclusive_count;
-        let outcome_name = match &outcome {
-            ProtocolProbeOutcome::Supported => "supported",
-            ProtocolProbeOutcome::NotSupported => "not_supported",
-            ProtocolProbeOutcome::Inconclusive => "inconclusive",
-        };
-
-        if inconsistent {
-            #[rustfmt::skip]
-            tracing::warn!(event_name = "protocol.probe.inconsistent_results", protocol = %protocol, outcome = outcome_name, address_count, supported_count, not_supported_count, inconclusive_count, duration_ms = started.elapsed().as_millis() as u64, "Protocol support differs across target addresses");
-        } else {
-            #[rustfmt::skip]
-            tracing::debug!(event_name = "protocol.probe.completed", protocol = %protocol, outcome = outcome_name, address_count, supported_count, not_supported_count, inconclusive_count, duration_ms = started.elapsed().as_millis() as u64, "Protocol probe completed across target addresses");
-        }
-
-        Ok(outcome)
     }
 
     pub(super) async fn test_protocol_on_ip(
@@ -743,30 +677,6 @@ fn classify_legacy_tls_probe_result(
     }
 }
 
-fn aggregate_protocol_probe_results(
-    per_ip_results: &[(std::net::IpAddr, ProtocolProbeOutcome)],
-) -> (ProtocolProbeOutcome, bool) {
-    let any_supported = per_ip_results
-        .iter()
-        .any(|(_, outcome)| outcome.is_supported());
-    let any_inconclusive = per_ip_results
-        .iter()
-        .any(|(_, outcome)| outcome.is_inconclusive());
-    let inconsistent = any_supported
-        && per_ip_results
-            .iter()
-            .any(|(_, outcome)| !outcome.is_supported());
-    let outcome = if any_supported {
-        ProtocolProbeOutcome::Supported
-    } else if any_inconclusive {
-        ProtocolProbeOutcome::Inconclusive
-    } else {
-        ProtocolProbeOutcome::NotSupported
-    };
-
-    (outcome, inconsistent)
-}
-
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod legacy_probe_tests {
@@ -1008,25 +918,6 @@ mod legacy_probe_tests {
             tester.test_protocol(Protocol::TLS12).await,
             Err(crate::TlsError::NoSocketAddresses)
         ));
-    }
-
-    #[tokio::test]
-    async fn test_all_ips_protocol_probe_without_addresses_is_inconclusive() {
-        let tester = ProtocolTester::new(Target {
-            hostname: "example.test".to_string(),
-            port: 443,
-            ip_addresses: Vec::new(),
-        })
-        .with_test_all_ips(true);
-
-        let result = tester
-            .test_protocol(Protocol::TLS12)
-            .await
-            .expect("an empty all-address probe is inconclusive, not an error");
-
-        assert!(!result.supported);
-        assert!(result.inconclusive);
-        assert_eq!(result.handshake_time_ms, None);
     }
 
     fn probed(protocol: Protocol, supported: bool, inconclusive: bool) -> ProtocolTestResult {
@@ -1868,44 +1759,6 @@ mod legacy_probe_tests {
                 Protocol::TLS10,
             ),
             ProtocolProbeOutcome::NotSupported
-        );
-    }
-
-    #[test]
-    fn test_probe_aggregation_prefers_any_supported() {
-        let results = [
-            (
-                std::net::IpAddr::V4(Ipv4Addr::LOCALHOST),
-                ProtocolProbeOutcome::NotSupported,
-            ),
-            (
-                std::net::IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2)),
-                ProtocolProbeOutcome::Supported,
-            ),
-        ];
-
-        assert_eq!(
-            aggregate_protocol_probe_results(&results),
-            (ProtocolProbeOutcome::Supported, true)
-        );
-    }
-
-    #[test]
-    fn test_probe_aggregation_preserves_inconclusive_without_support() {
-        let results = [
-            (
-                std::net::IpAddr::V4(Ipv4Addr::LOCALHOST),
-                ProtocolProbeOutcome::NotSupported,
-            ),
-            (
-                std::net::IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2)),
-                ProtocolProbeOutcome::Inconclusive,
-            ),
-        ];
-
-        assert_eq!(
-            aggregate_protocol_probe_results(&results),
-            (ProtocolProbeOutcome::Inconclusive, false)
         );
     }
 

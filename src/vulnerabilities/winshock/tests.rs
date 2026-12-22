@@ -123,8 +123,7 @@ fn tester_configuration_is_preserved() {
             Some(crate::starttls::StarttlsProtocol::SMTP),
             Some("mail.example.test".to_string()),
             true,
-        )
-        .with_test_all_ips(true);
+        );
 
     assert_eq!(tester.sni_hostname.as_deref(), Some("vhost.example.test"));
     assert!(matches!(
@@ -136,7 +135,6 @@ fn tester_configuration_is_preserved() {
         Some("mail.example.test")
     );
     assert!(tester.starttls_server_mode);
-    assert!(tester.test_all_ips);
 }
 
 #[tokio::test]
@@ -268,7 +266,10 @@ async fn server_accepting_ms14_066_suites_is_not_vulnerable() {
 }
 
 #[tokio::test]
-async fn only_the_first_ip_is_probed_unless_all_ips_are_requested() {
+async fn only_the_first_ip_is_probed() {
+    // The scanner runs one scan per address; within it the probe only
+    // connects to the first one, so a dead first address is inconclusive
+    // even though the second address answers.
     let (port, server) = spawn_rustls_server(&[&rustls::version::TLS13], |_| true, 1).await;
     let first_only = WinshockTester::new(tls13_target(port, true))
         .test()
@@ -276,19 +277,4 @@ async fn only_the_first_ip_is_probed_unless_all_ips_are_requested() {
         .expect("first IP should be classified");
     server.abort();
     assert!(first_only.inconclusive, "{first_only:?}");
-
-    let (port, server) = spawn_rustls_server(&[&rustls::version::TLS13], |_| true, 1).await;
-    let all_ips = WinshockTester::new(tls13_target(port, true))
-        .with_test_all_ips(true)
-        .test()
-        .await
-        .expect("every IP should be classified");
-    server.await.expect("server should finish");
-
-    assert!(!all_ips.inconclusive, "{all_ips:?}");
-    assert!(
-        all_ips.details.contains("127.0.0.1: Not vulnerable"),
-        "{all_ips:?}"
-    );
-    assert!(all_ips.details.contains("::1: Winshock test inconclusive"));
 }

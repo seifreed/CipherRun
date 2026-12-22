@@ -27,7 +27,6 @@ pub struct HeartbleedTester<'a> {
     starttls: Option<crate::starttls::StarttlsProtocol>,
     starttls_server_mode: bool,
     starttls_hostname: Option<String>,
-    test_all_ips: bool,
 }
 
 impl<'a> HeartbleedTester<'a> {
@@ -41,7 +40,6 @@ impl<'a> HeartbleedTester<'a> {
             starttls: None,
             starttls_server_mode: false,
             starttls_hostname: None,
-            test_all_ips: false,
         }
     }
 
@@ -60,11 +58,6 @@ impl<'a> HeartbleedTester<'a> {
         self.starttls = protocol;
         self.starttls_hostname = hostname;
         self.starttls_server_mode = server_mode;
-        self
-    }
-
-    pub fn with_test_all_ips(mut self, test_all_ips: bool) -> Self {
-        self.test_all_ips = test_all_ips;
         self
     }
 
@@ -94,36 +87,8 @@ impl<'a> HeartbleedTester<'a> {
 
     /// Test specific protocol for Heartbleed
     async fn test_protocol(&self, protocol: Protocol) -> Result<HeartbleedResult> {
-        let addrs: Vec<_> = if self.test_all_ips {
-            self.target.socket_addrs()
-        } else {
-            self.target
-                .socket_addrs()
-                .first()
-                .copied()
-                .into_iter()
-                .collect()
-        };
-        if addrs.is_empty() {
-            return Err(crate::TlsError::NoSocketAddresses);
-        }
-
-        let mut any_tested = false;
-        let mut last_result = None;
-        for addr in addrs {
-            let result = self.test_protocol_addr(protocol, addr).await?;
-            if result.tested {
-                any_tested = true;
-            }
-            if result.vulnerable {
-                return Ok(result);
-            }
-            last_result = Some(result);
-        }
-
-        let mut result = last_result.ok_or(crate::TlsError::NoSocketAddresses)?;
-        result.tested = any_tested;
-        Ok(result)
+        let addr = crate::utils::target_addrs::first_socket_addr(self.target)?;
+        self.test_protocol_addr(protocol, addr).await
     }
 
     async fn test_protocol_addr(
@@ -226,11 +191,10 @@ mod tests {
     use super::*;
     use crate::constants::{BUFFER_SIZE_MAX_TLS_RECORD, TLS_RECORD_HEADER_SIZE};
     use crate::vulnerabilities::test_support::{localhost_target, write_u16_at, write_u24_at};
-    use std::net::{IpAddr, Ipv4Addr};
     use tokio::io::AsyncReadExt;
     use tokio::net::TcpListener;
 
-    fn short_timeout_tester(target: &Target, test_all_ips: bool) -> HeartbleedTester<'_> {
+    fn short_timeout_tester(target: &Target) -> HeartbleedTester<'_> {
         HeartbleedTester {
             target,
             sni_hostname: None,
@@ -239,7 +203,6 @@ mod tests {
             starttls: None,
             starttls_server_mode: false,
             starttls_hostname: None,
-            test_all_ips,
         }
     }
 
@@ -451,7 +414,7 @@ mod tests {
         });
         let target = localhost_target(port);
 
-        let result = short_timeout_tester(&target, false)
+        let result = short_timeout_tester(&target)
             .test_protocol(Protocol::TLS12)
             .await
             .unwrap();
@@ -478,7 +441,7 @@ mod tests {
             });
             let target = localhost_target(port);
 
-            let result = short_timeout_tester(&target, false)
+            let result = short_timeout_tester(&target)
                 .test_protocol(Protocol::TLS12)
                 .await
                 .unwrap();
@@ -507,7 +470,7 @@ mod tests {
         });
 
         let target = localhost_target(port);
-        let tester = short_timeout_tester(&target, false);
+        let tester = short_timeout_tester(&target);
         let result = tester.test_protocol(Protocol::TLS12).await.unwrap();
 
         assert!(result.bytes_sent > 0, "{result:?}");
@@ -531,7 +494,7 @@ mod tests {
         });
 
         let target = localhost_target(port);
-        let tester = short_timeout_tester(&target, false);
+        let tester = short_timeout_tester(&target);
         let result = tester.test_protocol(Protocol::TLS12).await.unwrap();
 
         assert!(result.bytes_sent > 0, "{result:?}");
@@ -541,18 +504,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_heartbleed_all_ips_uses_any_vulnerable_ip() {
+    async fn test_heartbleed_reports_a_vulnerable_server() {
         let port = spawn_heartbleed_probe_server(256).await;
-        let target = Target::with_ips(
-            "localhost".to_string(),
-            port,
-            vec![
-                IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2)),
-                IpAddr::V4(Ipv4Addr::LOCALHOST),
-            ],
-        )
-        .unwrap();
-        let tester = short_timeout_tester(&target, true);
+        let target = localhost_target(port);
+        let tester = short_timeout_tester(&target);
 
         let result = tester.test().await.unwrap();
 
@@ -866,7 +821,7 @@ mod tests {
             socket.write_all(&response).await.unwrap();
         });
         let target = localhost_target(port);
-        let tester = short_timeout_tester(&target, false);
+        let tester = short_timeout_tester(&target);
 
         let result = tester.test_protocol(Protocol::TLS12).await.unwrap();
 
@@ -911,7 +866,7 @@ mod tests {
         });
         let target = localhost_target(port);
 
-        let result = short_timeout_tester(&target, false)
+        let result = short_timeout_tester(&target)
             .test_protocol(Protocol::TLS12)
             .await
             .unwrap();
@@ -954,7 +909,7 @@ mod tests {
     async fn test_send_malicious_heartbeat_reports_timeout() {
         let port = spawn_heartbleed_probe_server_with(None, Duration::from_millis(300)).await;
         let target = localhost_target(port);
-        let tester = short_timeout_tester(&target, false);
+        let tester = short_timeout_tester(&target);
 
         let result = tester.test_protocol(Protocol::TLS12).await.unwrap();
 

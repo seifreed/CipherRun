@@ -27,15 +27,6 @@ impl TestStatus {
         )
     }
 
-    pub(super) fn merge(self, next: Self) -> Self {
-        match (self, next) {
-            (Self::Vulnerable, _) | (_, Self::Vulnerable) => Self::Vulnerable,
-            (status, _) if status.is_inconclusive() => status,
-            (_, status) if status.is_inconclusive() => status,
-            _ => Self::NotVulnerable,
-        }
-    }
-
     fn details(self) -> String {
         match self {
             Self::Vulnerable => {
@@ -80,14 +71,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn merge_keeps_vulnerable_over_inconclusive() {
-        assert_eq!(
-            TestStatus::HandshakeFailed.merge(TestStatus::Vulnerable),
-            TestStatus::Vulnerable
-        );
-    }
-
-    #[test]
     fn result_details_follow_status() {
         let result = CcsTestResult::from_status(TestStatus::ConnectionFailed);
 
@@ -110,14 +93,5 @@ mod tests {
         ] {
             assert!(status.details().contains(expected));
         }
-
-        assert_eq!(
-            TestStatus::NotVulnerable.merge(TestStatus::Inconclusive),
-            TestStatus::Inconclusive
-        );
-        assert_eq!(
-            TestStatus::NotVulnerable.merge(TestStatus::NotVulnerable),
-            TestStatus::NotVulnerable
-        );
     }
 }

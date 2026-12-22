@@ -49,18 +49,6 @@ pub enum GreaseTestOutcome {
     Inconclusive(String),
 }
 
-impl GreaseTestOutcome {
-    pub(super) fn merge(self, next: Self) -> Self {
-        match (&self, next) {
-            (Self::Rejected, _) => self,
-            (_, Self::Rejected) => Self::Rejected,
-            (Self::Inconclusive(_), _) => self,
-            (_, inconclusive @ Self::Inconclusive(_)) => inconclusive,
-            _ => Self::Tolerated,
-        }
-    }
-}
-
 /// GREASE tester
 ///
 /// Tests if a server properly handles unknown/reserved TLS extensions and values.
@@ -76,7 +64,6 @@ pub struct GreaseTester {
     starttls: Option<crate::starttls::StarttlsProtocol>,
     starttls_hostname: Option<String>,
     starttls_server_mode: bool,
-    test_all_ips: bool,
 }
 
 impl GreaseTester {
@@ -87,7 +74,6 @@ impl GreaseTester {
             starttls: None,
             starttls_hostname: None,
             starttls_server_mode: false,
-            test_all_ips: false,
         }
     }
 
@@ -126,13 +112,8 @@ impl GreaseTester {
         .await
     }
 
-    pub fn with_test_all_ips(mut self, test_all_ips: bool) -> Self {
-        self.test_all_ips = test_all_ips;
-        self
-    }
-
-    pub(super) fn probe_addrs(&self) -> Result<Vec<std::net::SocketAddr>> {
-        crate::utils::target_addrs::socket_addrs_for_probe(&self.target, self.test_all_ips)
+    pub(super) fn probe_addr(&self) -> Result<std::net::SocketAddr> {
+        crate::utils::target_addrs::first_socket_addr(&self.target)
     }
 
     /// Test server GREASE tolerance using raw TLS ClientHello injection
@@ -284,19 +265,9 @@ impl GreaseTester {
 
     /// Test baseline TLS connection (no GREASE)
     async fn test_baseline_connection(&self) -> Result<()> {
-        let mut last_error = None;
-        for addr in self.probe_addrs()? {
-            match self.test_baseline_connection_addr(addr).await {
-                Ok(()) => return Ok(()),
-                Err(e) => last_error = Some(e.to_string()),
-            }
-        }
-        Err(crate::TlsError::Other(format!(
-            "GREASE baseline failed for all addresses{}",
-            last_error
-                .map(|e| format!("; last error: {e}"))
-                .unwrap_or_default()
-        )))
+        self.test_baseline_connection_addr(self.probe_addr()?)
+            .await
+            .map_err(|e| crate::TlsError::Other(format!("GREASE baseline failed: {e}")))
     }
 
     async fn test_baseline_connection_addr(&self, addr: std::net::SocketAddr) -> Result<()> {

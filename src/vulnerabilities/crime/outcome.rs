@@ -6,14 +6,6 @@ pub(super) enum CompressionProbeStatus {
 }
 
 impl CompressionProbeStatus {
-    pub(super) fn merge(self, next: Self) -> Self {
-        match (self, next) {
-            (Self::Enabled, _) | (_, Self::Enabled) => Self::Enabled,
-            (Self::Inconclusive, _) | (_, Self::Inconclusive) => Self::Inconclusive,
-            _ => Self::Disabled,
-        }
-    }
-
     fn is_enabled(self) -> bool {
         matches!(self, Self::Enabled)
     }
@@ -85,30 +77,6 @@ fn details(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn enabled_status_wins_merge() {
-        assert_eq!(
-            CompressionProbeStatus::Inconclusive.merge(CompressionProbeStatus::Enabled),
-            CompressionProbeStatus::Enabled
-        );
-    }
-
-    #[test]
-    fn inconclusive_status_wins_over_disabled() {
-        assert_eq!(
-            CompressionProbeStatus::Disabled.merge(CompressionProbeStatus::Inconclusive),
-            CompressionProbeStatus::Inconclusive
-        );
-    }
-
-    #[test]
-    fn disabled_statuses_merge_to_disabled() {
-        assert_eq!(
-            CompressionProbeStatus::Disabled.merge(CompressionProbeStatus::Disabled),
-            CompressionProbeStatus::Disabled
-        );
-    }
 
     #[test]
     fn statuses_build_public_result() {

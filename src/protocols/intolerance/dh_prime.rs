@@ -152,31 +152,20 @@ impl IntoleranceTester {
     /// write and read-timeout failures are errors: the server's DHE support
     /// is then unknown.
     pub(super) async fn extract_dh_prime(&self) -> Result<DhOffer> {
-        let addr = self
-            .target
-            .socket_addrs()
-            .first()
-            .copied()
-            .ok_or(crate::TlsError::NoSocketAddresses)?;
+        let addr = crate::utils::target_addrs::first_socket_addr(&self.target)?;
         self.extract_dh_prime_at(addr).await
     }
 
-    /// Measure the server's DH group size: the first address, or every
-    /// address when `all_addresses` (`--test-all-ips`), keeping the worst.
-    pub async fn measure_dh_group(&self, all_addresses: bool) -> DhGroupSize {
-        let mut size = DhGroupSize::from_offer(self.extract_dh_prime().await);
-        if all_addresses {
-            for addr in self.target.socket_addrs().into_iter().skip(1) {
-                size = size.worst(DhGroupSize::from_offer(
-                    self.extract_dh_prime_at(addr).await,
-                ));
-            }
-        }
+    /// Measure the server's DH group size at the target's address. A
+    /// multi-address target is scanned once per address by the scanner,
+    /// which keeps the worst group.
+    pub async fn measure_dh_group(&self) -> DhGroupSize {
+        let size = DhGroupSize::from_offer(self.extract_dh_prime().await);
         match &size {
             #[rustfmt::skip]
-            DhGroupSize::Measured { bits } => tracing::debug!(event_name = "dh_group.measured", outcome = "measured", dh_bits = bits, all_addresses, "Server DH group size measured"),
+            DhGroupSize::Measured { bits } => tracing::debug!(event_name = "dh_group.measured", outcome = "measured", dh_bits = bits, "Server DH group size measured"),
             #[rustfmt::skip]
-            DhGroupSize::Undetermined { reason } => tracing::warn!(event_name = "dh_group.undetermined", outcome = "inconclusive", reason = reason.as_str(), all_addresses, "Server DH group size could not be measured"),
+            DhGroupSize::Undetermined { reason } => tracing::warn!(event_name = "dh_group.undetermined", outcome = "inconclusive", reason = reason.as_str(), "Server DH group size could not be measured"),
         }
         size
     }
@@ -461,14 +450,14 @@ pub(super) mod tests {
             1,
         );
         assert_eq!(
-            tester(addr).measure_dh_group(false).await,
+            tester(addr).measure_dh_group().await,
             DhGroupSize::Measured { bits: 2048 }
         );
 
         // A server without DHE, then an unreachable one: unknown size.
         let addr = spawn_tls12_server("ECDHE-RSA-AES128-GCM-SHA256", None, 1);
         assert_eq!(
-            tester(addr).measure_dh_group(true).await,
+            tester(addr).measure_dh_group().await,
             DhGroupSize::Undetermined {
                 reason: "the server refused the DHE-only offer".to_string()
             }
@@ -476,8 +465,7 @@ pub(super) mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener should bind");
         let closed = listener.local_addr().expect("bound address");
         drop(listener);
-        let DhGroupSize::Undetermined { reason } = tester(closed).measure_dh_group(false).await
-        else {
+        let DhGroupSize::Undetermined { reason } = tester(closed).measure_dh_group().await else {
             panic!("an unreachable server has no measured group");
         };
         assert!(

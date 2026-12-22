@@ -1,11 +1,9 @@
-use std::net::IpAddr;
-
-/// Per-IP Winshock classification.
+/// Winshock classification of the probed address.
 ///
 /// Winshock (MS14-066) cannot be confirmed remotely without exploiting it, so
-/// there is no "vulnerable" outcome: an IP is shown not to run an affected
-/// Schannel build, looks like an unpatched Schannel build (`Suspect`, reported
-/// inconclusive), or gave no conclusive answer (`Unknown`).
+/// there is no "vulnerable" outcome: the address is shown not to run an
+/// affected Schannel build, looks like an unpatched Schannel build (`Suspect`,
+/// reported inconclusive), or gave no conclusive answer (`Unknown`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum WinshockIpVerdict {
     NotVulnerable(String),
@@ -31,29 +29,13 @@ pub struct WinshockTestResult {
 }
 
 impl WinshockTestResult {
-    /// Combine per-IP verdicts like the other multi-IP detectors: any IP that
-    /// looks like an unpatched Schannel build keeps the target inconclusive,
-    /// IPs without a conclusive answer are ignored when another IP gave one,
-    /// and the target is inconclusive when no IP answered conclusively.
-    pub(super) fn from_ip_verdicts(verdicts: Vec<(IpAddr, WinshockIpVerdict)>) -> Self {
-        let suspect = verdicts
-            .iter()
-            .any(|(_, verdict)| matches!(verdict, WinshockIpVerdict::Suspect(_)));
-        let cleared = verdicts
-            .iter()
-            .any(|(_, verdict)| matches!(verdict, WinshockIpVerdict::NotVulnerable(_)));
-        let inconclusive = suspect || !cleared;
-        let details = match verdicts.as_slice() {
-            [(_, verdict)] => verdict.details().to_string(),
-            _ => verdicts
-                .iter()
-                .map(|(ip, verdict)| format!("{ip}: {}", verdict.details()))
-                .collect::<Vec<_>>()
-                .join("; "),
-        };
+    /// Only a proof that the stack is not an affected Schannel build clears
+    /// the target; a Schannel-looking stack or no conclusive answer keeps it
+    /// inconclusive.
+    pub(super) fn from_verdict(verdict: WinshockIpVerdict) -> Self {
         Self {
-            inconclusive,
-            details,
+            inconclusive: !matches!(verdict, WinshockIpVerdict::NotVulnerable(_)),
+            details: verdict.details().to_string(),
         }
     }
 }
@@ -64,68 +46,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn single_ip_result_keeps_the_ip_details() {
-        let result = WinshockTestResult::from_ip_verdicts(vec![(
-            IpAddr::from([127, 0, 0, 1]),
-            WinshockIpVerdict::NotVulnerable("clean".to_string()),
-        )]);
-
-        assert!(!result.inconclusive);
-        assert_eq!(result.details, "clean");
-    }
-
-    #[test]
-    fn a_suspect_ip_keeps_the_target_inconclusive() {
-        let result = WinshockTestResult::from_ip_verdicts(vec![
-            (
-                IpAddr::from([127, 0, 0, 1]),
-                WinshockIpVerdict::NotVulnerable("clean".to_string()),
-            ),
-            (
-                IpAddr::from([127, 0, 0, 2]),
-                WinshockIpVerdict::Suspect("schannel".to_string()),
-            ),
-        ]);
-
-        assert!(result.inconclusive);
-        assert_eq!(result.details, "127.0.0.1: clean; 127.0.0.2: schannel");
-    }
-
-    #[test]
-    fn unanswered_ips_only_matter_when_no_ip_answered() {
-        let unknown = || {
-            (
-                IpAddr::from([127, 0, 0, 2]),
-                WinshockIpVerdict::Unknown("unknown".to_string()),
-            )
-        };
-        let cleared = WinshockTestResult::from_ip_verdicts(vec![
-            (
-                IpAddr::from([127, 0, 0, 1]),
-                WinshockIpVerdict::NotVulnerable("clean".to_string()),
-            ),
-            unknown(),
-        ]);
+    fn only_a_not_vulnerable_verdict_clears_the_target() {
+        let cleared =
+            WinshockTestResult::from_verdict(WinshockIpVerdict::NotVulnerable("clean".to_string()));
         assert!(!cleared.inconclusive);
+        assert_eq!(cleared.details, "clean");
 
-        let unanswered = WinshockTestResult::from_ip_verdicts(vec![unknown()]);
-        assert!(unanswered.inconclusive);
-        assert_eq!(unanswered.details, "unknown");
-    }
+        let suspect =
+            WinshockTestResult::from_verdict(WinshockIpVerdict::Suspect("schannel".to_string()));
+        assert!(suspect.inconclusive);
+        assert_eq!(suspect.details, "schannel");
 
-    #[test]
-    fn all_clean_ips_make_the_target_not_vulnerable() {
-        let result = WinshockTestResult::from_ip_verdicts(vec![
-            (
-                IpAddr::from([127, 0, 0, 1]),
-                WinshockIpVerdict::NotVulnerable("a".to_string()),
-            ),
-            (
-                IpAddr::from([127, 0, 0, 2]),
-                WinshockIpVerdict::NotVulnerable("b".to_string()),
-            ),
-        ]);
-
-        assert!(!result.inconclusive);
+        let unknown =
+            WinshockTestResult::from_verdict(WinshockIpVerdict::Unknown("unknown".to_string()));
+        assert!(unknown.inconclusive);
+        assert_eq!(unknown.details, "unknown");
     }
 }

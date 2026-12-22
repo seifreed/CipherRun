@@ -19,7 +19,6 @@ const BREACH_HTTP_RESPONSE_LIMIT: usize = 1024 * 1024;
 /// BREACH vulnerability tester
 pub struct BreachTester {
     target: Target,
-    test_all_ips: bool,
     /// `User-Agent` and user-requested headers (`--user-agent`,
     /// `--reqheader`, `--basicauth`) sent with every probe request.
     request_headers: String,
@@ -35,7 +34,6 @@ impl BreachTester {
     pub fn new(target: Target) -> Self {
         Self {
             target,
-            test_all_ips: false,
             request_headers: format!("User-Agent: {DEFAULT_BREACH_USER_AGENT}\r\n"),
             sni_hostname: None,
         }
@@ -71,13 +69,8 @@ impl BreachTester {
         self
     }
 
-    pub fn with_test_all_ips(mut self, test_all_ips: bool) -> Self {
-        self.test_all_ips = test_all_ips;
-        self
-    }
-
-    fn probe_addrs(&self) -> Result<Vec<std::net::SocketAddr>> {
-        crate::utils::target_addrs::socket_addrs_for_probe(&self.target, self.test_all_ips)
+    fn probe_addr(&self) -> Result<std::net::SocketAddr> {
+        crate::utils::target_addrs::first_socket_addr(&self.target)
     }
 
     /// Test for BREACH vulnerability
@@ -102,14 +95,7 @@ impl BreachTester {
     /// not complete (TCP/TLS error, empty response) — the caller treats this as
     /// inconclusive rather than "compression disabled".
     async fn test_http_compression(&self) -> Result<Option<bool>> {
-        let mut result = Some(false);
-        for addr in self.probe_addrs()? {
-            result = result::merge_probe_bool(result, self.test_http_compression_addr(addr).await?);
-            if result == Some(true) {
-                break;
-            }
-        }
-        Ok(result)
+        self.test_http_compression_addr(self.probe_addr()?).await
     }
 
     async fn test_http_compression_addr(&self, addr: std::net::SocketAddr) -> Result<Option<bool>> {
@@ -187,14 +173,7 @@ impl BreachTester {
 
     /// Test if server reflects user input (dynamic content)
     async fn test_dynamic_content(&self) -> Result<Option<bool>> {
-        let mut result = Some(false);
-        for addr in self.probe_addrs()? {
-            result = result::merge_probe_bool(result, self.test_dynamic_content_addr(addr).await?);
-            if result == Some(true) {
-                break;
-            }
-        }
-        Ok(result)
+        self.test_dynamic_content_addr(self.probe_addr()?).await
     }
 
     async fn test_dynamic_content_addr(&self, addr: std::net::SocketAddr) -> Result<Option<bool>> {
@@ -269,17 +248,8 @@ impl BreachTester {
 
     /// Test if sensitive data might be reflected in responses
     async fn test_sensitive_data_reflection(&self) -> Result<Option<bool>> {
-        let mut result = Some(false);
-        for addr in self.probe_addrs()? {
-            result = result::merge_probe_bool(
-                result,
-                self.test_sensitive_data_reflection_addr(addr).await?,
-            );
-            if result == Some(true) {
-                break;
-            }
-        }
-        Ok(result)
+        self.test_sensitive_data_reflection_addr(self.probe_addr()?)
+            .await
     }
 
     async fn test_sensitive_data_reflection_addr(
@@ -411,7 +381,7 @@ async fn await_blocking_task<T: Send + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::vulnerabilities::test_support::{localhost_target, two_ip_localhost_target};
+    use crate::vulnerabilities::test_support::localhost_target;
     use openssl::ssl::{SslAcceptor, SslConnector, SslMethod, SslStream, SslVerifyMode};
     use std::net::TcpStream as StdTcpStream;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -449,25 +419,6 @@ mod tests {
             .connect("localhost", stream)
             .unwrap();
         (client, server)
-    }
-
-    #[test]
-    fn test_breach_probe_addrs_honors_all_ips() {
-        let target = two_ip_localhost_target(443);
-
-        let single = BreachTester::new(target.clone()).probe_addrs().unwrap();
-        let all = BreachTester::new(target)
-            .with_test_all_ips(true)
-            .probe_addrs()
-            .unwrap();
-
-        assert_eq!(single.len(), 1);
-        assert_eq!(all.len(), 2);
-    }
-
-    #[test]
-    fn test_breach_merge_keeps_inconclusive_over_false() {
-        assert_eq!(result::merge_probe_bool(Some(false), None), None);
     }
 
     async fn spawn_fragmented_https_server() -> u16 {

@@ -21,7 +21,6 @@ pub struct Lucky13Tester {
     starttls_hostname: Option<String>,
     /// SNI override (`--sni-name`); `None` derives it from the target hostname.
     sni_hostname: Option<String>,
-    test_all_ips: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,7 +38,6 @@ impl Lucky13Tester {
             starttls_server_mode: false,
             starttls_hostname: None,
             sni_hostname: None,
-            test_all_ips: false,
         }
     }
 
@@ -62,13 +60,8 @@ impl Lucky13Tester {
         self
     }
 
-    pub fn with_test_all_ips(mut self, test_all_ips: bool) -> Self {
-        self.test_all_ips = test_all_ips;
-        self
-    }
-
-    fn probe_addrs(&self) -> Result<Vec<std::net::SocketAddr>> {
-        crate::utils::target_addrs::socket_addrs_for_probe(&self.target, self.test_all_ips)
+    fn probe_addr(&self) -> Result<std::net::SocketAddr> {
+        crate::utils::target_addrs::first_socket_addr(&self.target)
     }
 
     /// Assess Lucky13 exposure.
@@ -93,7 +86,7 @@ impl Lucky13Tester {
     /// reported 3DES-only servers as having no CBC suites.
     async fn test_cbc_ciphers(&self) -> Result<CbcCipherSupportStatus> {
         // Preserve the explicit error for targets without probe addresses.
-        self.probe_addrs()?;
+        self.probe_addr()?;
         let status = crate::vulnerabilities::cipher_probe::probe_any_suite(
             &self.target,
             crate::vulnerabilities::cipher_probe::CBC_SUITES,
@@ -103,7 +96,6 @@ impl Lucky13Tester {
                 sni_override: self.sni_hostname.as_deref(),
                 starttls_hostname: self.starttls_hostname.as_deref(),
                 starttls_server_mode: self.starttls_server_mode,
-                test_all_ips: self.test_all_ips,
             },
         )
         .await;
@@ -157,7 +149,7 @@ mod tests {
     }
 
     #[test]
-    fn test_builder_configures_starttls_and_all_target_addresses() {
+    fn test_builder_configures_starttls_and_probes_the_first_address() {
         let target = Target::with_ips(
             "localhost".to_string(),
             25,
@@ -167,13 +159,11 @@ mod tests {
             ],
         )
         .expect("loopback target should be valid");
-        let tester = Lucky13Tester::new(target)
-            .with_starttls(
-                Some(crate::starttls::StarttlsProtocol::SMTP),
-                Some("mail.example.com".to_string()),
-                true,
-            )
-            .with_test_all_ips(true);
+        let tester = Lucky13Tester::new(target).with_starttls(
+            Some(crate::starttls::StarttlsProtocol::SMTP),
+            Some("mail.example.com".to_string()),
+            true,
+        );
 
         assert_eq!(
             tester.starttls,
@@ -185,11 +175,8 @@ mod tests {
         );
         assert!(tester.starttls_server_mode);
         assert_eq!(
-            tester
-                .probe_addrs()
-                .expect("addresses should resolve")
-                .len(),
-            2
+            tester.probe_addr().expect("addresses should resolve"),
+            "127.0.0.1:25".parse().unwrap()
         );
     }
 

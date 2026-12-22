@@ -199,36 +199,7 @@ impl CipherTester {
         protocol: Protocol,
         cipher_hexcodes: &[u16],
     ) -> Result<Option<u16>> {
-        if self.test_all_ips {
-            let addrs = self.target.socket_addrs();
-            if addrs.is_empty() {
-                return Err(crate::TlsError::NoSocketAddresses);
-            }
-
-            let mut last_error = None;
-            for addr in addrs {
-                match self
-                    .get_server_chosen_cipher_addr(protocol, cipher_hexcodes, addr)
-                    .await
-                {
-                    Ok(Some(cipher)) => return Ok(Some(cipher)),
-                    Ok(None) => {}
-                    Err(error) => last_error = Some(error),
-                }
-            }
-
-            if let Some(error) = last_error {
-                return Err(error);
-            }
-            return Ok(None);
-        }
-
-        let addr = self
-            .target
-            .socket_addrs()
-            .first()
-            .copied()
-            .ok_or(crate::TlsError::NoSocketAddresses)?;
+        let addr = crate::utils::target_addrs::first_socket_addr(&self.target)?;
         self.get_server_chosen_cipher_addr(protocol, cipher_hexcodes, addr)
             .await
     }
@@ -715,7 +686,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn all_ip_preference_probe_returns_none_for_a_short_server_hello() {
+    async fn preference_probe_returns_none_for_a_short_server_hello() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
@@ -733,7 +704,7 @@ mod tests {
             vec![addr.ip()],
         )
         .unwrap();
-        let tester = CipherTester::new(target).with_test_all_ips(true);
+        let tester = CipherTester::new(target);
 
         assert_eq!(
             tester
@@ -790,7 +761,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn all_ip_preference_probe_returns_the_last_connection_error() {
+    async fn preference_probe_returns_the_connection_error() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         drop(listener);
@@ -799,7 +770,7 @@ mod tests {
             port,
             ip_addresses: vec!["127.0.0.1".parse().unwrap(), "127.0.0.2".parse().unwrap()],
         };
-        let tester = CipherTester::new(target).with_test_all_ips(true);
+        let tester = CipherTester::new(target);
 
         assert!(
             tester
@@ -810,13 +781,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn all_ip_preference_probe_rejects_a_target_without_addresses() {
+    async fn preference_probe_rejects_a_target_without_addresses() {
         let target = crate::utils::network::Target {
             hostname: "example.test".to_string(),
             port: 443,
             ip_addresses: Vec::new(),
         };
-        let tester = CipherTester::new(target).with_test_all_ips(true);
+        let tester = CipherTester::new(target);
 
         assert!(matches!(
             tester

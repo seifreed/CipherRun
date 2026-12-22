@@ -36,7 +36,6 @@ pub struct OpossumTester {
     starttls: Option<crate::starttls::StarttlsProtocol>,
     /// Virtual host (`--sni-name`); `None` uses the target hostname.
     sni_hostname: Option<String>,
-    test_all_ips: bool,
     http_port: u16,
 }
 
@@ -46,7 +45,6 @@ impl OpossumTester {
             target,
             starttls: None,
             sni_hostname: None,
-            test_all_ips: false,
             http_port: OPOSSUM_HTTP_PORT,
         }
     }
@@ -61,11 +59,6 @@ impl OpossumTester {
     /// Send `sni` (from `--sni-name`) as the HTTP `Host` instead of the target hostname.
     pub fn with_sni(mut self, sni: Option<String>) -> Self {
         self.sni_hostname = sni;
-        self
-    }
-
-    pub fn with_test_all_ips(mut self, test_all_ips: bool) -> Self {
-        self.test_all_ips = test_all_ips;
         self
     }
 
@@ -103,22 +96,15 @@ impl OpossumTester {
                 self.http_port
             )));
         }
-        let addrs =
-            crate::utils::target_addrs::socket_addrs_for_probe(&self.target, self.test_all_ips)?;
-        let mut status = OpossumStatus::NotVulnerable;
-        let mut evidence = Vec::with_capacity(addrs.len());
-        for addr in addrs {
-            let http_addr = SocketAddr::new(addr.ip(), self.http_port);
-            let (addr_status, addr_evidence) = self.probe_addr(http_addr).await;
-            tracing::debug!(event_name = "vulnerability.opossum.probe", addr = %http_addr, status = ?addr_status, "Opossum TLS-upgrade probe finished");
-            status = status.merge(addr_status);
-            evidence.push(format!("{}: {addr_evidence}", addr.ip()));
-        }
+        let ip = crate::utils::target_addrs::first_socket_addr(&self.target)?.ip();
+        let http_addr = SocketAddr::new(ip, self.http_port);
+        let (status, evidence) = self.probe_addr(http_addr).await;
+        tracing::debug!(event_name = "vulnerability.opossum.probe", addr = %http_addr, status = ?status, "Opossum TLS-upgrade probe finished");
         Ok(OpossumTestResult::from_probe(
             status,
             self.http_port,
             self.target.port,
-            &evidence.join("; "),
+            &format!("{ip}: {evidence}"),
         ))
     }
 
@@ -248,7 +234,6 @@ fn printable(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::vulnerabilities::test_support::two_ip_example_target;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     /// Fake HTTP server: answers every connection with `reply` after reading
@@ -452,13 +437,6 @@ mod tests {
 
         let same_port = OpossumTester::new(local_target(80)).test().await.unwrap();
         assert!(same_port.inconclusive && same_port.details.contains("port 80"));
-    }
-
-    #[test]
-    fn probe_addrs_honour_all_ips() {
-        let tester = OpossumTester::new(two_ip_example_target(443)).with_test_all_ips(true);
-        assert!(tester.test_all_ips);
-        assert_eq!(tester.http_port, OPOSSUM_HTTP_PORT);
     }
 
     #[test]

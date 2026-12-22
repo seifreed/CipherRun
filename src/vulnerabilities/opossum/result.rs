@@ -5,16 +5,6 @@ pub enum OpossumStatus {
     Inconclusive,
 }
 
-impl OpossumStatus {
-    pub(super) fn merge(self, next: Self) -> Self {
-        match (self, next) {
-            (Self::Vulnerable, _) | (_, Self::Vulnerable) => Self::Vulnerable,
-            (Self::Inconclusive, _) | (_, Self::Inconclusive) => Self::Inconclusive,
-            _ => Self::NotVulnerable,
-        }
-    }
-}
-
 #[derive(Debug, Clone)]
 pub struct OpossumTestResult {
     pub vulnerable: bool,
@@ -72,26 +62,6 @@ impl OpossumTestResult {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn status_merge_preserves_the_highest_severity() {
-        assert_eq!(
-            OpossumStatus::NotVulnerable.merge(OpossumStatus::NotVulnerable),
-            OpossumStatus::NotVulnerable
-        );
-        assert_eq!(
-            OpossumStatus::Inconclusive.merge(OpossumStatus::NotVulnerable),
-            OpossumStatus::Inconclusive
-        );
-        assert_eq!(
-            OpossumStatus::NotVulnerable.merge(OpossumStatus::Vulnerable),
-            OpossumStatus::Vulnerable
-        );
-        assert_eq!(
-            OpossumStatus::Vulnerable.merge(OpossumStatus::Inconclusive),
-            OpossumStatus::Vulnerable
-        );
-    }
 
     #[test]
     fn verdicts_carry_their_flags_and_evidence() {

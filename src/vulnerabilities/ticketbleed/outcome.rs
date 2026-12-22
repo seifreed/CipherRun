@@ -9,16 +9,6 @@ pub(super) enum TicketbleedProbeOutcome {
 }
 
 impl TicketbleedProbeOutcome {
-    pub(super) fn merge(self, next: Self) -> Self {
-        match (self, next) {
-            (Self::Vulnerable, _) | (_, Self::Vulnerable) => Self::Vulnerable,
-            (Self::Inconclusive(reason), _) | (_, Self::Inconclusive(reason)) => {
-                Self::Inconclusive(reason)
-            }
-            (clean, _) => clean,
-        }
-    }
-
     pub(super) fn into_test_result(self) -> TicketbleedTestResult {
         match self {
             Self::Vulnerable => TicketbleedTestResult {
@@ -57,25 +47,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn vulnerable_outcome_wins_merge() {
-        let merged = TicketbleedProbeOutcome::NotVulnerable("clean")
-            .merge(TicketbleedProbeOutcome::Vulnerable);
-
-        assert!(matches!(merged, TicketbleedProbeOutcome::Vulnerable));
-    }
-
-    #[test]
-    fn inconclusive_beats_clean_merge() {
-        let merged = TicketbleedProbeOutcome::NotVulnerable("clean")
-            .merge(TicketbleedProbeOutcome::Inconclusive("timeout"));
-
-        assert!(matches!(
-            merged,
-            TicketbleedProbeOutcome::Inconclusive("timeout")
-        ));
-    }
-
-    #[test]
     fn outcome_converts_to_public_result() {
         let result = TicketbleedProbeOutcome::Inconclusive("timeout").into_test_result();
 
@@ -95,12 +66,5 @@ mod tests {
         assert!(!clean.vulnerable);
         assert!(!clean.inconclusive);
         assert_eq!(clean.details, "Not vulnerable - no leak");
-
-        let merged = TicketbleedProbeOutcome::NotVulnerable("first")
-            .merge(TicketbleedProbeOutcome::NotVulnerable("second"));
-        assert!(matches!(
-            merged,
-            TicketbleedProbeOutcome::NotVulnerable("first")
-        ));
     }
 }

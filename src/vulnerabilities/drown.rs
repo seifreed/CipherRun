@@ -93,7 +93,6 @@ pub struct DrownTester {
     starttls: Option<crate::starttls::StarttlsProtocol>,
     starttls_server_mode: bool,
     starttls_hostname: Option<String>,
-    test_all_ips: bool,
 }
 
 impl DrownTester {
@@ -103,7 +102,6 @@ impl DrownTester {
             starttls: None,
             starttls_server_mode: false,
             starttls_hostname: None,
-            test_all_ips: false,
         }
     }
 
@@ -117,11 +115,6 @@ impl DrownTester {
         self.starttls = protocol;
         self.starttls_hostname = hostname;
         self.starttls_server_mode = server_mode;
-        self
-    }
-
-    pub fn with_test_all_ips(mut self, test_all_ips: bool) -> Self {
-        self.test_all_ips = test_all_ips;
         self
     }
 
@@ -142,8 +135,8 @@ impl DrownTester {
         .await
     }
 
-    fn probe_addrs(&self) -> Result<Vec<std::net::SocketAddr>> {
-        crate::utils::target_addrs::socket_addrs_for_probe(&self.target, self.test_all_ips)
+    fn probe_addr(&self) -> Result<std::net::SocketAddr> {
+        crate::utils::target_addrs::first_socket_addr(&self.target)
     }
 
     /// Test for DROWN vulnerability
@@ -165,15 +158,7 @@ impl DrownTester {
 
     /// Test if SSLv2 is supported with detailed status
     async fn test_sslv2(&self) -> Result<Sslv2Status> {
-        let mut best = Sslv2Status::NotSupported;
-        for addr in self.probe_addrs()? {
-            let status = self.test_sslv2_addr(addr).await?;
-            best = best.merge(status);
-            if best == Sslv2Status::Confirmed {
-                break;
-            }
-        }
-        Ok(best)
+        self.test_sslv2_addr(self.probe_addr()?).await
     }
 
     async fn test_sslv2_addr(&self, addr: std::net::SocketAddr) -> Result<Sslv2Status> {
@@ -223,15 +208,8 @@ impl DrownTester {
 
     /// Test for SSLv2 export ciphers (makes DROWN easier to exploit)
     async fn test_sslv2_export_ciphers(&self) -> Result<Sslv2Status> {
-        let mut best = Sslv2Status::NotSupported;
-        for addr in self.probe_addrs()? {
-            let status = self.test_sslv2_export_ciphers_addr(addr).await?;
-            best = best.merge(status);
-            if best == Sslv2Status::Confirmed {
-                break;
-            }
-        }
-        Ok(best)
+        self.test_sslv2_export_ciphers_addr(self.probe_addr()?)
+            .await
     }
 
     async fn test_sslv2_export_ciphers_addr(
@@ -589,27 +567,6 @@ mod tests {
             .await
             .expect("a refused SSLv2 export connection should be classified");
         assert_eq!(refused_connection, Sslv2Status::Inconclusive);
-    }
-
-    #[tokio::test]
-    async fn test_sslv2_all_ips_uses_any_vulnerable_ip() {
-        let (port, server) = spawn_sslv2_response_server(sslv2_server_hello_response()).await;
-
-        let target = Target::with_ips(
-            "localhost".to_string(),
-            port,
-            vec!["127.0.0.2".parse().unwrap(), "127.0.0.1".parse().unwrap()],
-        )
-        .unwrap();
-
-        let result = DrownTester::new(target)
-            .with_test_all_ips(true)
-            .test_sslv2()
-            .await
-            .expect("sslv2 probe should not error");
-        server.await.expect("server task");
-
-        assert_eq!(result, Sslv2Status::Confirmed);
     }
 
     #[tokio::test]

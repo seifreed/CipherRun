@@ -21,16 +21,12 @@ impl CipherTester {
         let offered = sslv2_cipher_suites()?;
         let kinds: Vec<[u8; 3]> = offered.iter().map(|(kind, _)| *kind).collect();
         let addrs = self.target.socket_addrs();
-        let probed = if self.test_all_ips {
-            addrs.as_slice()
-        } else {
-            addrs.get(..1).unwrap_or_default()
-        };
+        let probed = addrs.first();
 
         let mut shared = BTreeSet::new();
         let mut failed_probes = 0;
         let mut handshake_times = Vec::new();
-        for addr in probed {
+        if let Some(addr) = probed {
             let start = std::time::Instant::now();
             match self.sslv2_shared_kinds(*addr, &kinds).await {
                 Ok(server_kinds) => {
@@ -252,28 +248,6 @@ mod tests {
         assert!(summary.supported_ciphers.is_empty());
         assert_eq!(summary.failed_probes, 1);
         assert!(summary.not_enumerated());
-    }
-
-    #[tokio::test]
-    async fn sslv2_enumeration_unions_every_ip_in_all_ip_mode() {
-        let (target, server) = spawn_sslv2_server(&[[0x01, 0x00, 0x80]], None).await;
-        let mut ip_addresses = target.ip_addresses.clone();
-        // Nothing listens on this loopback alias's port: a failed probe.
-        ip_addresses.push(IpAddr::from([127, 0, 0, 2]));
-        let target = Target {
-            ip_addresses,
-            ..target
-        };
-
-        let summary = tester(target)
-            .with_test_all_ips(true)
-            .test_sslv2_ciphers()
-            .await
-            .unwrap();
-        server.await.unwrap();
-
-        assert_eq!(summary.supported_ciphers.len(), 1);
-        assert_eq!(summary.failed_probes, 1);
     }
 
     #[tokio::test]

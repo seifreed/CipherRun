@@ -96,15 +96,7 @@ impl ProtocolPhase {
         }
 
         // Set protocol filter when specific protocols were requested.
-        tester = tester.with_protocol_filter(context.args.protocols_to_test());
-
-        // Enable testing all IPs if specified
-        // Useful for load balancer/Anycast detection
-        if context.args.network.test_all_ips {
-            tester = tester.with_test_all_ips(true);
-        }
-
-        tester
+        tester.with_protocol_filter(context.args.protocols_to_test())
     }
 }
 
@@ -210,7 +202,6 @@ mod tests {
         args.tls.bugs = true;
         args.tls.sni_name = Some("sni.example".to_string());
         args.scan.proto.tls12 = true;
-        args.network.test_all_ips = true;
         args.connection.max_retries = 2;
         args.connection.no_retry = false;
 

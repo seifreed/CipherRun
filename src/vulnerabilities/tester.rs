@@ -167,11 +167,6 @@ impl VulnerabilityScanner {
         let mut protocol_tester = ProtocolTester::new(target.clone());
         let mut cipher_tester = vulnerability_cipher_tester(&target);
 
-        if args.network.test_all_ips {
-            protocol_tester = protocol_tester.with_test_all_ips(true);
-            cipher_tester = cipher_tester.with_test_all_ips(true);
-        }
-
         let sni_hostname = args.tls.sni_name.clone();
         protocol_tester = protocol_tester.with_sni(sni_hostname.clone());
         cipher_tester = cipher_tester.with_sni(sni_hostname.clone());

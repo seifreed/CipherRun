@@ -16,5 +16,4 @@ pub(crate) struct CipherProbeOptions<'a> {
     pub(crate) sni_override: Option<&'a str>,
     pub(crate) starttls_hostname: Option<&'a str>,
     pub(crate) starttls_server_mode: bool,
-    pub(crate) test_all_ips: bool,
 }

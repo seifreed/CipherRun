@@ -34,19 +34,9 @@ impl CipherTester {
         cipher_hexcode: u16,
         pool: &Arc<TlsConnectionPool>,
     ) -> Result<bool> {
-        if self.test_all_ips {
-            self.try_cipher_handshake_all_ips(protocol, cipher_hexcode)
-                .await
-        } else {
-            let addr = self
-                .target
-                .socket_addrs()
-                .first()
-                .copied()
-                .ok_or(crate::TlsError::NoSocketAddresses)?;
-            self.try_cipher_handshake_on_ip_with_pool(protocol, cipher_hexcode, addr, pool)
-                .await
-        }
+        let addr = crate::utils::target_addrs::first_socket_addr(&self.target)?;
+        self.try_cipher_handshake_on_ip_with_pool(protocol, cipher_hexcode, addr, pool)
+            .await
     }
 
     #[cfg_attr(coverage_nightly, inline(never))]
@@ -55,58 +45,9 @@ impl CipherTester {
         protocol: Protocol,
         cipher_hexcode: u16,
     ) -> Result<bool> {
-        if self.test_all_ips {
-            self.try_cipher_handshake_all_ips(protocol, cipher_hexcode)
-                .await
-        } else {
-            let addr = self
-                .target
-                .socket_addrs()
-                .first()
-                .copied()
-                .ok_or(crate::TlsError::NoSocketAddresses)?;
-            self.try_cipher_handshake_on_ip(protocol, cipher_hexcode, addr)
-                .await
-        }
-    }
-
-    /// Test cipher on all resolved IPs — returns true if ANY IP supports it (union semantics).
-    /// This ensures per-IP cipher results are preserved for the aggregation layer,
-    /// which takes the union of cipher suites across all IPs.
-    ///
-    /// S4 fix: previously `Ok(false)` and `Err(_)` were collapsed into the same
-    /// branch, silencing transient network errors as "cipher not supported".
-    /// Now, any inconclusive IP keeps the all-IP union result inconclusive unless
-    /// another IP proves support.
-    #[cfg_attr(coverage_nightly, inline(never))]
-    pub(super) async fn try_cipher_handshake_all_ips(
-        &self,
-        protocol: Protocol,
-        cipher_hexcode: u16,
-    ) -> Result<bool> {
-        let addrs = self.target.socket_addrs();
-        if addrs.is_empty() {
-            return Ok(false);
-        }
-
-        let mut last_error: Option<crate::TlsError> = None;
-        for addr in &addrs {
-            match self
-                .try_cipher_handshake_on_ip(protocol, cipher_hexcode, *addr)
-                .await
-            {
-                Ok(true) => return Ok(true),
-                Ok(false) => {}
-                Err(e) => {
-                    last_error = Some(e);
-                }
-            }
-        }
-
-        if let Some(err) = last_error {
-            return Err(err);
-        }
-        Ok(false)
+        let addr = crate::utils::target_addrs::first_socket_addr(&self.target)?;
+        self.try_cipher_handshake_on_ip(protocol, cipher_hexcode, addr)
+            .await
     }
 
     /// Run the STARTTLS exchange (when configured) before a probe's hello.
@@ -342,37 +283,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn all_ip_cipher_probe_without_addresses_is_unsupported() {
+    async fn cipher_probe_without_addresses_is_an_error() {
         let target = crate::utils::network::Target {
             hostname: "example.test".to_string(),
             port: 443,
             ip_addresses: Vec::new(),
         };
-        let tester = CipherTester::new(target).with_test_all_ips(true);
+        let tester = CipherTester::new(target);
 
-        assert!(
-            !tester
-                .try_cipher_handshake_all_ips(Protocol::TLS12, 0xc02f)
-                .await
-                .expect("an empty address list should have no supported cipher")
-        );
-    }
-
-    #[tokio::test]
-    async fn cipher_probe_dispatches_all_ip_mode_with_no_addresses() {
-        let target = crate::utils::network::Target {
-            hostname: "example.test".to_string(),
-            port: 443,
-            ip_addresses: Vec::new(),
-        };
-        let tester = CipherTester::new(target).with_test_all_ips(true);
-
-        assert!(
-            !tester
-                .try_cipher_handshake(Protocol::TLS12, 0xc02f)
-                .await
-                .expect("empty all-IP probing should be a conclusive lack of support")
-        );
+        assert!(matches!(
+            tester.try_cipher_handshake(Protocol::TLS12, 0xc02f).await,
+            Err(crate::TlsError::NoSocketAddresses)
+        ));
     }
 
     #[tokio::test]
@@ -415,13 +337,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cipher_probe_pool_wrapper_dispatches_all_ip_mode() {
+    async fn cipher_probe_pool_wrapper_without_addresses_is_an_error() {
         let target = crate::utils::network::Target {
             hostname: "example.test".to_string(),
             port: 443,
             ip_addresses: Vec::new(),
         };
-        let tester = CipherTester::new(target).with_test_all_ips(true);
+        let tester = CipherTester::new(target);
         let pool = Arc::new(TlsConnectionPool::new(
             std::net::SocketAddr::from(([127, 0, 0, 1], 443)),
             1,
@@ -429,12 +351,12 @@ mod tests {
             None,
         ));
 
-        assert!(
-            !tester
+        assert!(matches!(
+            tester
                 .try_cipher_handshake_with_pool(Protocol::TLS12, 0xc02f, &pool)
-                .await
-                .expect("empty all-IP probing should be a conclusive lack of support")
-        );
+                .await,
+            Err(crate::TlsError::NoSocketAddresses)
+        ));
     }
 
     #[tokio::test]
@@ -516,10 +438,9 @@ mod tests {
             )
             .expect("target should build");
             let result = CipherTester::new(target)
-                .with_test_all_ips(true)
                 .with_connect_timeout(std::time::Duration::from_secs(1))
                 .with_read_timeout(std::time::Duration::from_secs(1))
-                .try_cipher_handshake_all_ips(Protocol::TLS12, 0xc02f)
+                .try_cipher_handshake(Protocol::TLS12, 0xc02f)
                 .await;
 
             if expected {
@@ -582,21 +503,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn all_ip_cipher_probe_succeeds_when_any_address_supports_the_cipher() {
+    async fn cipher_probe_reports_a_matching_server_hello_as_supported() {
         let addr = spawn_probe_response(SERVER_HELLO_TLS12_C02F).await;
         let target = crate::utils::network::Target::with_ips(
             "localhost".to_string(),
             addr.port(),
-            vec![IpAddr::from([127, 0, 0, 2]), IpAddr::from([127, 0, 0, 1])],
+            vec![IpAddr::from([127, 0, 0, 1])],
         )
         .expect("target should build");
 
         let supported = CipherTester::new(target)
-            .with_test_all_ips(true)
             .with_connect_timeout(std::time::Duration::from_millis(200))
-            .try_cipher_handshake_all_ips(Protocol::TLS12, 0xc02f)
+            .try_cipher_handshake(Protocol::TLS12, 0xc02f)
             .await
-            .expect("one successful IP should establish cipher support");
+            .expect("a matching ServerHello should establish cipher support");
 
         assert!(supported);
     }

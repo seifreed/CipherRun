@@ -14,6 +14,20 @@ use tokio::time::timeout;
 
 const MAX_CLIENT_CA_HANDSHAKE_BYTES: usize = 32 * 1024;
 
+/// Record why the client CA probe gave no answer; the result is inconclusive.
+fn log_client_ca_probe_failure(
+    stage: &'static str,
+    error: &crate::TlsError,
+) -> Option<Option<Vec<ClientCA>>> {
+    tracing::debug!(
+        event_name = "client_cas.probe.failed",
+        stage,
+        error_code = error.observability_code(),
+        "Client CA probe could not read the server's CertificateRequest"
+    );
+    None
+}
+
 fn append_unique_client_cas(
     cas: &mut Vec<ClientCA>,
     seen_dns: &mut HashSet<String>,
@@ -32,7 +46,6 @@ pub struct ClientCAsTester {
     starttls: Option<crate::starttls::StarttlsProtocol>,
     starttls_hostname: Option<String>,
     starttls_server_mode: bool,
-    test_all_ips: bool,
 }
 
 impl ClientCAsTester {
@@ -43,7 +56,6 @@ impl ClientCAsTester {
             starttls: None,
             starttls_hostname: None,
             starttls_server_mode: false,
-            test_all_ips: false,
         }
     }
 
@@ -67,11 +79,6 @@ impl ClientCAsTester {
         self
     }
 
-    pub fn with_test_all_ips(mut self, enable: bool) -> Self {
-        self.test_all_ips = enable;
-        self
-    }
-
     pub async fn enumerate_client_cas(&self) -> Result<ClientCAsResult> {
         self.enumerate_client_cas_with_timeouts(
             Duration::from_secs(10),
@@ -87,19 +94,43 @@ impl ClientCAsTester {
         overall_read_timeout: Duration,
         read_timeout: Duration,
     ) -> Result<ClientCAsResult> {
-        let addrs = self.target.socket_addrs();
-        if addrs.is_empty() {
-            return Ok(ClientCAsResult {
-                cas: Vec::new(),
-                requires_client_auth: false,
-                inconclusive: true,
-            });
-        }
-        let probe_addrs: Vec<_> = if self.test_all_ips {
-            addrs
-        } else {
-            addrs.first().copied().into_iter().collect()
+        let inconclusive = || ClientCAsResult {
+            cas: Vec::new(),
+            requires_client_auth: false,
+            inconclusive: true,
         };
+        let Ok(addr) = crate::utils::target_addrs::first_socket_addr(&self.target) else {
+            return Ok(inconclusive());
+        };
+        let Some(cert_request) = self
+            .read_certificate_request(addr, connect_timeout, overall_read_timeout, read_timeout)
+            .await
+        else {
+            return Ok(inconclusive());
+        };
+
+        let mut cas = Vec::new();
+        let requires_client_auth = cert_request.is_some();
+        if let Some(request_cas) = cert_request {
+            append_unique_client_cas(&mut cas, &mut HashSet::new(), request_cas);
+        }
+
+        Ok(ClientCAsResult {
+            requires_client_auth,
+            cas,
+            inconclusive: false,
+        })
+    }
+
+    /// The server's CertificateRequest CA list (`Some(None)` when it sends
+    /// none), or `None` when the probe could not read the server's flight.
+    async fn read_certificate_request(
+        &self,
+        addr: std::net::SocketAddr,
+        connect_timeout: Duration,
+        overall_read_timeout: Duration,
+        read_timeout: Duration,
+    ) -> Option<Option<Vec<ClientCA>>> {
         let sni_hostname = crate::utils::network::sni_hostname_for_target(
             &self.target.hostname,
             self.sni_hostname.as_deref(),
@@ -109,84 +140,56 @@ impl ClientCAsTester {
             .clone()
             .unwrap_or_else(|| self.target.hostname.clone());
 
-        let mut cas = Vec::new();
-        let mut seen_dns = HashSet::new();
-        let mut requires_client_auth = false;
-        let mut saw_inconclusive = false;
-
-        for addr in probe_addrs {
-            let mut stream = if let Some(starttls) = self.starttls {
-                match crate::utils::network::connect_with_starttls(
-                    addr,
-                    connect_timeout,
-                    Some(starttls),
-                    &starttls_hostname,
-                    self.starttls_server_mode,
-                )
-                .await
-                {
-                    Ok(stream) => stream,
-                    Err(_) => {
-                        saw_inconclusive = true;
-                        continue;
-                    }
-                }
-            } else {
-                match crate::utils::network::connect_with_timeout(addr, connect_timeout, None).await
-                {
-                    Ok(stream) => stream,
-                    Err(_) => {
-                        saw_inconclusive = true;
-                        continue;
-                    }
-                }
-            };
-
-            let mut builder = crate::protocols::handshake::ClientHelloBuilder::new(
-                crate::protocols::Protocol::TLS12,
-            );
-            builder.add_cipher(0xc030);
-
-            let Ok(client_hello) = builder.build_with_defaults(sni_hostname.as_deref()) else {
-                saw_inconclusive = true;
-                continue;
-            };
-
-            let Ok(response) = timeout(overall_read_timeout, async {
-                stream.write_all(&client_hello).await?;
-                self.read_tls_handshake_bytes(&mut stream, read_timeout)
-                    .await
-            })
+        let connected = if let Some(starttls) = self.starttls {
+            crate::utils::network::connect_with_starttls(
+                addr,
+                connect_timeout,
+                Some(starttls),
+                &starttls_hostname,
+                self.starttls_server_mode,
+            )
             .await
-            else {
-                saw_inconclusive = true;
-                continue;
-            };
-
-            let Ok(data) = response else {
-                saw_inconclusive = true;
-                continue;
-            };
-
-            let cert_request = match self.find_certificate_request(&data) {
-                Ok(request) => request,
-                Err(_) => {
-                    saw_inconclusive = true;
-                    continue;
-                }
-            };
-
-            if let Some(request_cas) = cert_request {
-                requires_client_auth = true;
-                append_unique_client_cas(&mut cas, &mut seen_dns, request_cas);
+        } else {
+            crate::utils::network::connect_with_timeout(addr, connect_timeout, None).await
+        };
+        let mut stream = match connected {
+            Ok(stream) => stream,
+            Err(error) => {
+                #[rustfmt::skip]
+                tracing::debug!(event_name = "client_cas.probe.connect_failed", error_code = error.observability_code(), "Client CA probe could not connect");
+                return None;
             }
-        }
+        };
 
-        Ok(ClientCAsResult {
-            requires_client_auth,
-            cas,
-            inconclusive: !requires_client_auth && saw_inconclusive,
+        let mut builder =
+            crate::protocols::handshake::ClientHelloBuilder::new(crate::protocols::Protocol::TLS12);
+        builder.add_cipher(0xc030);
+        let client_hello = match builder.build_with_defaults(sni_hostname.as_deref()) {
+            Ok(hello) => hello,
+            Err(error) => return log_client_ca_probe_failure("client_hello", &error),
+        };
+
+        let data = match timeout(overall_read_timeout, async {
+            stream.write_all(&client_hello).await?;
+            self.read_tls_handshake_bytes(&mut stream, read_timeout)
+                .await
         })
+        .await
+        {
+            Ok(Ok(data)) => data,
+            Ok(Err(error)) => return log_client_ca_probe_failure("read", &error),
+            Err(_) => {
+                let error = crate::TlsError::Timeout {
+                    duration: Some(overall_read_timeout),
+                };
+                return log_client_ca_probe_failure("read", &error);
+            }
+        };
+
+        match self.find_certificate_request(&data) {
+            Ok(request) => Some(request),
+            Err(error) => log_client_ca_probe_failure("parse", &error),
+        }
     }
 
     async fn read_tls_handshake_bytes<S>(
@@ -334,8 +337,7 @@ mod tests {
                 Some(crate::starttls::StarttlsProtocol::XMPP),
                 Some("xmpp.example.com".to_string()),
             )
-            .with_starttls_server_mode(true)
-            .with_test_all_ips(true);
+            .with_starttls_server_mode(true);
 
         assert_eq!(
             tester.starttls,
@@ -346,7 +348,6 @@ mod tests {
             Some("xmpp.example.com")
         );
         assert!(tester.starttls_server_mode);
-        assert!(tester.test_all_ips);
     }
 
     #[tokio::test]
@@ -1250,7 +1251,7 @@ mod tests {
             ],
         )
         .expect("target should build");
-        let tester = ClientCAsTester::new(target).with_test_all_ips(true);
+        let tester = ClientCAsTester::new(target);
 
         let result = tester
             .enumerate_client_cas()

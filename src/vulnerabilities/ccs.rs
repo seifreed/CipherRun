@@ -29,7 +29,6 @@ pub struct CcsInjectionTester {
     starttls_hostname: Option<String>,
     /// SNI override (`--sni-name`); `None` derives it from the target hostname.
     sni_hostname: Option<String>,
-    test_all_ips: bool,
 }
 
 impl CcsInjectionTester {
@@ -40,7 +39,6 @@ impl CcsInjectionTester {
             starttls_server_mode: false,
             starttls_hostname: None,
             sni_hostname: None,
-            test_all_ips: false,
         }
     }
 
@@ -70,13 +68,8 @@ impl CcsInjectionTester {
         )
     }
 
-    pub fn with_test_all_ips(mut self, test_all_ips: bool) -> Self {
-        self.test_all_ips = test_all_ips;
-        self
-    }
-
-    fn probe_addrs(&self) -> Result<Vec<std::net::SocketAddr>> {
-        crate::utils::target_addrs::socket_addrs_for_probe(&self.target, self.test_all_ips)
+    fn probe_addr(&self) -> Result<std::net::SocketAddr> {
+        crate::utils::target_addrs::first_socket_addr(&self.target)
     }
 
     /// Test for CCS Injection vulnerability
@@ -86,14 +79,7 @@ impl CcsInjectionTester {
 
     /// Test CCS injection by sending early ChangeCipherSpec
     async fn test_ccs_injection(&self) -> Result<TestStatus> {
-        let mut status = TestStatus::NotVulnerable;
-        for addr in self.probe_addrs()? {
-            status = status.merge(self.test_ccs_injection_addr(addr).await?);
-            if status == TestStatus::Vulnerable {
-                break;
-            }
-        }
-        Ok(status)
+        self.test_ccs_injection_addr(self.probe_addr()?).await
     }
 
     async fn test_ccs_injection_addr(&self, addr: std::net::SocketAddr) -> Result<TestStatus> {
@@ -313,7 +299,7 @@ mod tests {
     use super::*;
     use crate::constants::BUFFER_SIZE_DEFAULT;
     use crate::constants::{CONTENT_TYPE_HANDSHAKE, HANDSHAKE_TYPE_CLIENT_HELLO};
-    use crate::vulnerabilities::test_support::{localhost_target, two_ip_localhost_target};
+    use crate::vulnerabilities::test_support::localhost_target;
     use std::io::Write;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
@@ -406,30 +392,6 @@ mod tests {
                 .expect("alert record tail should be sent");
         });
         (addr, server)
-    }
-
-    #[test]
-    fn test_ccs_probe_addrs_honors_all_ips() {
-        let target = two_ip_localhost_target(443);
-
-        let single = CcsInjectionTester::new(target.clone())
-            .probe_addrs()
-            .unwrap();
-        let all = CcsInjectionTester::new(target)
-            .with_test_all_ips(true)
-            .probe_addrs()
-            .unwrap();
-
-        assert_eq!(single.len(), 1);
-        assert_eq!(all.len(), 2);
-    }
-
-    #[test]
-    fn test_ccs_merge_keeps_inconclusive_over_clean() {
-        assert_eq!(
-            TestStatus::NotVulnerable.merge(TestStatus::HandshakeFailed),
-            TestStatus::HandshakeFailed
-        );
     }
 
     #[test]

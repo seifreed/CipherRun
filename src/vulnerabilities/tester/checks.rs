@@ -5,13 +5,11 @@ impl VulnerabilityScanner {
     pub async fn test_drown(&self) -> Result<VulnerabilityResult> {
         use crate::vulnerabilities::drown::{DrownTester, Sslv2Status};
 
-        let tester = DrownTester::new(self.target.clone())
-            .with_test_all_ips(self.test_all_ips)
-            .with_starttls(
-                self.starttls,
-                self.starttls_hostname.clone(),
-                self.starttls_server_mode,
-            );
+        let tester = DrownTester::new(self.target.clone()).with_starttls(
+            self.starttls,
+            self.starttls_hostname.clone(),
+            self.starttls_server_mode,
+        );
         let result = tester.test().await?;
         // A server that speaks SSLv2 but rejected our probe (Probable) is not a
         // confirmed DROWN oracle, but it is not clean either — report it as
@@ -64,7 +62,6 @@ impl VulnerabilityScanner {
                     sni_override: self.sni_hostname.as_deref(),
                     starttls_hostname: self.starttls_hostname.as_deref(),
                     starttls_server_mode: self.starttls_server_mode,
-                    test_all_ips: self.test_all_ips,
                 },
             )
             .await;
@@ -85,7 +82,6 @@ impl VulnerabilityScanner {
                     sni_override: self.sni_hostname.as_deref(),
                     starttls_hostname: self.starttls_hostname.as_deref(),
                     starttls_server_mode: self.starttls_server_mode,
-                    test_all_ips: self.test_all_ips,
                 },
             )
             .await;
@@ -306,7 +302,6 @@ impl VulnerabilityScanner {
 
         let tester = CrimeTester::new(&self.target)
             .with_sni(self.sni_hostname.clone())
-            .with_test_all_ips(self.test_all_ips)
             .with_starttls(
                 self.starttls,
                 self.starttls_hostname.clone(),
@@ -330,7 +325,6 @@ impl VulnerabilityScanner {
 
         let tester = HeartbleedTester::new(&self.target)
             .with_sni(self.sni_hostname.clone())
-            .with_test_all_ips(self.test_all_ips)
             .with_starttls(
                 self.starttls,
                 self.starttls_hostname.clone(),
@@ -355,7 +349,6 @@ impl VulnerabilityScanner {
 
         let tester = CcsInjectionTester::new(self.target.clone())
             .with_sni(self.sni_hostname.clone())
-            .with_test_all_ips(self.test_all_ips)
             .with_starttls(
                 self.starttls,
                 self.starttls_hostname.clone(),
@@ -379,7 +372,6 @@ impl VulnerabilityScanner {
 
         let tester = TicketbleedTester::new(self.target.clone())
             .with_sni(self.sni_hostname.clone())
-            .with_test_all_ips(self.test_all_ips)
             .with_starttls(
                 self.starttls,
                 self.starttls_hostname.clone(),
@@ -403,7 +395,6 @@ impl VulnerabilityScanner {
 
         let tester = RobotTester::new(self.target.clone())
             .with_sni(self.sni_hostname.clone())
-            .with_test_all_ips(self.test_all_ips)
             .with_starttls(
                 self.starttls,
                 self.starttls_hostname.clone(),
@@ -430,7 +421,6 @@ impl VulnerabilityScanner {
         use crate::vulnerabilities::breach::BreachTester;
 
         let tester = BreachTester::new(self.target.clone())
-            .with_test_all_ips(self.test_all_ips)
             .with_sni(self.sni_hostname.clone())
             .with_http_request_options(self.http_user_agent.as_deref(), &self.http_extra_headers);
         let result = tester.test().await?;
@@ -451,7 +441,6 @@ impl VulnerabilityScanner {
 
         let tester = Sweet32Tester::new(self.target.clone())
             .with_sni(self.sni_hostname.clone())
-            .with_test_all_ips(self.test_all_ips)
             .with_starttls(
                 self.starttls,
                 self.starttls_hostname.clone(),
@@ -475,7 +464,6 @@ impl VulnerabilityScanner {
 
         let tester = FreakTester::new(self.target.clone())
             .with_sni(self.sni_hostname.clone())
-            .with_test_all_ips(self.test_all_ips)
             .with_starttls(
                 self.starttls,
                 self.starttls_hostname.clone(),
@@ -499,7 +487,6 @@ impl VulnerabilityScanner {
 
         let tester = LogjamTester::new(self.target.clone())
             .with_sni(self.sni_hostname.clone())
-            .with_test_all_ips(self.test_all_ips)
             .with_starttls(
                 self.starttls,
                 self.starttls_hostname.clone(),
@@ -524,7 +511,6 @@ impl VulnerabilityScanner {
 
         let tester = Lucky13Tester::new(self.target.clone())
             .with_sni(self.sni_hostname.clone())
-            .with_test_all_ips(self.test_all_ips)
             .with_starttls(
                 self.starttls,
                 self.starttls_hostname.clone(),
@@ -548,7 +534,6 @@ impl VulnerabilityScanner {
 
         let tester = EarlyDataTester::new(&self.target)
             .with_sni(self.sni_hostname.clone())
-            .with_test_all_ips(self.test_all_ips)
             .with_starttls(
                 self.starttls,
                 self.starttls_hostname.clone(),
@@ -576,8 +561,7 @@ impl VulnerabilityScanner {
                 self.starttls,
                 self.starttls_hostname.clone(),
                 self.starttls_server_mode,
-            )
-            .with_test_all_ips(self.test_all_ips);
+            );
         let result = tester.test().await?;
 
         if !result.cbc_supported && !self.target_accepts_tcp().await? {
@@ -604,8 +588,7 @@ impl VulnerabilityScanner {
         // vulnerable only when that upgrade is accepted.
         let tester = OpossumTester::new(self.target.clone())
             .with_sni(self.sni_hostname.clone())
-            .with_starttls(self.starttls)
-            .with_test_all_ips(self.test_all_ips);
+            .with_starttls(self.starttls);
         let result = tester.test().await?;
 
         let severity = vulnerability_severity(result.vulnerable, Severity::Medium);
@@ -629,8 +612,7 @@ impl VulnerabilityScanner {
                 self.starttls,
                 self.starttls_hostname.clone(),
                 self.starttls_server_mode,
-            )
-            .with_test_all_ips(self.test_all_ips);
+            );
         let result = tester.test().await?;
 
         let details = grease_details(result.details, result.issues);
@@ -662,8 +644,7 @@ impl VulnerabilityScanner {
                 self.starttls,
                 self.starttls_hostname.clone(),
                 self.starttls_server_mode,
-            )
-            .with_test_all_ips(self.test_all_ips);
+            );
         let result = tester.test().await?;
 
         // MS14-066 cannot be confirmed remotely without exploiting it: the
@@ -693,47 +674,25 @@ impl VulnerabilityScanner {
     }
 
     async fn target_accepts_tcp(&self) -> Result<bool> {
-        let addrs: Vec<_> = if self.test_all_ips {
-            self.target.socket_addrs()
-        } else {
-            self.target
-                .socket_addrs()
-                .first()
-                .copied()
-                .into_iter()
-                .collect()
-        };
-        if addrs.is_empty() {
-            return Err(crate::TlsError::NoSocketAddresses);
-        }
-
-        let mut last_error = None;
-        for addr in addrs {
-            match crate::utils::network::connect_with_timeout(
-                addr,
-                crate::constants::DEFAULT_CONNECT_TIMEOUT,
-                None,
-            )
-            .await
-            {
-                Ok(stream) => {
-                    drop(stream);
-                    return Ok(true);
-                }
-                Err(crate::TlsError::ConnectionRefused { .. }) => {}
-                Err(error) => last_error = Some(error),
-            }
-        }
-
-        target_acceptance_after_connect_failures(last_error)
+        let addr = crate::utils::target_addrs::first_socket_addr(&self.target)?;
+        let connected = crate::utils::network::connect_with_timeout(
+            addr,
+            crate::constants::DEFAULT_CONNECT_TIMEOUT,
+            None,
+        )
+        .await
+        .map(drop);
+        target_acceptance(connected)
     }
 }
 
-fn target_acceptance_after_connect_failures(last_error: Option<crate::TlsError>) -> Result<bool> {
-    if let Some(error) = last_error {
-        Err(error)
-    } else {
-        Ok(false)
+/// A refused connection is a closed target; any other connect error is not
+/// evidence either way and is returned to the caller.
+fn target_acceptance(connected: Result<()>) -> Result<bool> {
+    match connected {
+        Ok(()) => Ok(true),
+        Err(crate::TlsError::ConnectionRefused { .. }) => Ok(false),
+        Err(error) => Err(error),
     }
 }
 
@@ -979,7 +938,7 @@ mod production_coverage_tests {
 
     #[test]
     fn target_acceptance_preserves_non_refusal_errors() {
-        let result = target_acceptance_after_connect_failures(Some(crate::TlsError::Other(
+        let result = target_acceptance(Err(crate::TlsError::Other(
             "synthetic network error".to_string(),
         )));
 

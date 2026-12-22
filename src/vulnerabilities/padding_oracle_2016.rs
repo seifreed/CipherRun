@@ -27,16 +27,6 @@ pub(super) enum CbcSupportStatus {
     Inconclusive,
 }
 
-impl CbcSupportStatus {
-    fn merge(self, next: Self) -> Self {
-        match (self, next) {
-            (Self::Supported, _) | (_, Self::Supported) => Self::Supported,
-            (Self::Inconclusive, _) | (_, Self::Inconclusive) => Self::Inconclusive,
-            _ => Self::NotSupported,
-        }
-    }
-}
-
 fn classify_cbc_handshake_error(
     error: openssl::ssl::HandshakeError<std::net::TcpStream>,
 ) -> CbcSupportStatus {
@@ -113,7 +103,6 @@ pub struct PaddingOracle2016Tester<'a> {
     starttls_hostname: Option<String>,
     /// SNI override (`--sni-name`); `None` derives it from the target hostname.
     sni_hostname: Option<String>,
-    test_all_ips: bool,
 }
 
 impl<'a> PaddingOracle2016Tester<'a> {
@@ -126,7 +115,6 @@ impl<'a> PaddingOracle2016Tester<'a> {
             starttls_server_mode: false,
             starttls_hostname: None,
             sni_hostname: None,
-            test_all_ips: false,
         }
     }
 
@@ -149,13 +137,8 @@ impl<'a> PaddingOracle2016Tester<'a> {
         self
     }
 
-    pub fn with_test_all_ips(mut self, test_all_ips: bool) -> Self {
-        self.test_all_ips = test_all_ips;
-        self
-    }
-
-    fn probe_addrs(&self) -> Result<Vec<std::net::SocketAddr>> {
-        crate::utils::target_addrs::socket_addrs_for_probe(self.target, self.test_all_ips)
+    fn probe_addr(&self) -> Result<std::net::SocketAddr> {
+        crate::utils::target_addrs::first_socket_addr(self.target)
     }
 
     /// Connect, upgrading via STARTTLS first for plaintext-first services.
@@ -198,14 +181,7 @@ impl<'a> PaddingOracle2016Tester<'a> {
 
     /// Check if server supports AES-CBC cipher suites
     async fn check_aes_cbc_support(&self) -> Result<CbcSupportStatus> {
-        let mut best = CbcSupportStatus::NotSupported;
-        for addr in self.probe_addrs()? {
-            best = best.merge(self.check_aes_cbc_support_addr(addr).await?);
-            if best == CbcSupportStatus::Supported {
-                break;
-            }
-        }
-        Ok(best)
+        self.check_aes_cbc_support_addr(self.probe_addr()?).await
     }
 
     async fn check_aes_cbc_support_addr(
@@ -303,55 +279,8 @@ impl<'a> PaddingOracle2016Tester<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::vulnerabilities::test_support::{spawn_dummy_server, two_ip_example_target};
+    use crate::vulnerabilities::test_support::{localhost_target, spawn_dummy_server};
     use std::net::IpAddr;
-
-    #[test]
-    fn test_padding_oracle_probe_addrs_honors_all_ips() {
-        let target = two_ip_example_target(443);
-
-        let first = PaddingOracle2016Tester::new(&target)
-            .probe_addrs()
-            .expect("test assertion should succeed");
-        assert_eq!(first.len(), 1);
-
-        let all = PaddingOracle2016Tester::new(&target)
-            .with_test_all_ips(true)
-            .probe_addrs()
-            .expect("test assertion should succeed");
-        assert_eq!(all.len(), 2);
-    }
-
-    #[test]
-    fn test_padding_oracle_merge_preserves_inconclusive_status() {
-        assert_eq!(
-            CbcSupportStatus::NotSupported.merge(CbcSupportStatus::Inconclusive),
-            CbcSupportStatus::Inconclusive
-        );
-        assert_eq!(
-            CbcSupportStatus::Inconclusive.merge(CbcSupportStatus::Supported),
-            CbcSupportStatus::Supported
-        );
-    }
-
-    #[test]
-    fn test_padding_oracle_status_merge_covers_all_outcomes() {
-        use CbcSupportStatus::{Inconclusive, NotSupported, Supported};
-
-        for (left, right, expected) in [
-            (Supported, Supported, Supported),
-            (Supported, NotSupported, Supported),
-            (Supported, Inconclusive, Supported),
-            (NotSupported, Supported, Supported),
-            (NotSupported, NotSupported, NotSupported),
-            (NotSupported, Inconclusive, Inconclusive),
-            (Inconclusive, Supported, Supported),
-            (Inconclusive, NotSupported, Inconclusive),
-            (Inconclusive, Inconclusive, Inconclusive),
-        ] {
-            assert_eq!(left.merge(right), expected);
-        }
-    }
 
     #[test]
     fn test_cbc_protocol_bounds_treat_each_openssl_failure_as_inconclusive() {
@@ -602,7 +531,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_padding_oracle_timing_analysis_reports_its_limitation() {
-        let target = two_ip_example_target(443);
+        let target = localhost_target(443);
         let result = PaddingOracle2016Tester::new(&target)
             .perform_timing_analysis()
             .await;

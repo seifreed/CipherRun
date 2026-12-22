@@ -1,25 +1,4 @@
 use crate::utils::network::Target;
-use std::net::IpAddr;
-
-pub(crate) fn two_ip_localhost_target(port: u16) -> Target {
-    target_with_ips(
-        "localhost",
-        port,
-        [IpAddr::from([127, 0, 0, 2]), IpAddr::from([127, 0, 0, 1])],
-    )
-}
-
-pub(crate) fn two_ip_example_target(port: u16) -> Target {
-    target_with_ips(
-        "example.com",
-        port,
-        [IpAddr::from([192, 0, 2, 1]), IpAddr::from([192, 0, 2, 2])],
-    )
-}
-
-fn target_with_ips(hostname: &str, port: u16, ips: [IpAddr; 2]) -> Target {
-    Target::with_ips(hostname.to_string(), port, ips.to_vec()).unwrap()
-}
 
 pub(crate) fn localhost_target(port: u16) -> Target {
     crate::utils::test_support::localhost_target(port)

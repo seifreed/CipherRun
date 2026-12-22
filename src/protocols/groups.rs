@@ -370,7 +370,6 @@ pub struct GroupTester {
     starttls: Option<crate::starttls::StarttlsProtocol>,
     starttls_hostname: Option<String>,
     starttls_server_mode: bool,
-    test_all_ips: bool,
 }
 
 impl GroupTester {
@@ -381,7 +380,6 @@ impl GroupTester {
             starttls: None,
             starttls_hostname: None,
             starttls_server_mode: false,
-            test_all_ips: false,
         }
     }
 
@@ -403,11 +401,6 @@ impl GroupTester {
     /// SNI override (`--sni-name`) sent in every group probe.
     pub fn with_sni(mut self, sni: Option<String>) -> Self {
         self.sni_hostname = sni;
-        self
-    }
-
-    pub fn with_test_all_ips(mut self, enable: bool) -> Self {
-        self.test_all_ips = enable;
         self
     }
 
@@ -510,108 +503,74 @@ impl GroupTester {
         configure: ProbeConfigurator,
         convert_stream: fn(tokio::net::TcpStream, Duration) -> Result<std::net::TcpStream>,
     ) -> GroupProbeOutcome {
-        let addrs = self.target.socket_addrs();
-        if addrs.is_empty() {
+        let Ok(addr) = crate::utils::target_addrs::first_socket_addr(&self.target) else {
             return GroupProbeOutcome::Inconclusive;
-        }
+        };
 
         let hostname = self
             .starttls_hostname
             .clone()
             .unwrap_or_else(|| self.target.hostname.clone());
-        let probe_addrs: Vec<_> = if self.test_all_ips {
-            addrs
+
+        let connected = if let Some(starttls) = self.starttls {
+            crate::utils::network::connect_with_starttls(
+                addr,
+                PROBE_CONNECT_TIMEOUT,
+                Some(starttls),
+                &hostname,
+                self.starttls_server_mode,
+            )
+            .await
         } else {
-            addrs.first().copied().into_iter().collect()
+            crate::utils::network::connect_with_timeout(addr, PROBE_CONNECT_TIMEOUT, None).await
+        };
+        let std_stream = match connected
+            .and_then(|stream| convert_stream(stream, PROBE_HANDSHAKE_TIMEOUT))
+        {
+            Ok(stream) => stream,
+            Err(error) => {
+                #[rustfmt::skip]
+                tracing::debug!(event_name = "groups.probe.connect_failed", error_code = error.observability_code(), "Key-exchange group probe could not connect");
+                return GroupProbeOutcome::Inconclusive;
+            }
         };
 
-        let openssl_name = openssl_name.to_string();
-        let mut saw_supported = false;
-        let mut saw_not_supported = false;
-        let mut saw_unprobeable = false;
+        let (hostname, use_sni) = crate::utils::network::openssl_hostname_and_sni(
+            &self.target.hostname,
+            self.sni_hostname.as_deref(),
+        );
+        let group_name = openssl_name.to_string();
+        let openssl_name = group_name.clone();
+        let task_result = crate::utils::task::spawn_blocking_with_current_span(
+            move || -> std::result::Result<GroupProbeOutcome, GroupProbeOutcome> {
+                let mut builder = group_connector_builder()?;
+                builder.set_verify(SslVerifyMode::NONE);
 
-        for addr in probe_addrs {
-            let stream = if let Some(starttls) = self.starttls {
-                match crate::utils::network::connect_with_starttls(
-                    addr,
-                    PROBE_CONNECT_TIMEOUT,
-                    Some(starttls),
-                    &hostname,
-                    self.starttls_server_mode,
-                )
-                .await
+                // If the local OpenSSL cannot offer this group (e.g. a post-quantum group
+                // on an older build), the server's support cannot be determined — report
+                // it as unprobeable rather than falsely claiming it is unsupported.
+                configure(&mut builder, &openssl_name)?;
+
+                let connector = builder.build();
+                let configured = inconclusive_on_ssl_setup_failure(connector.configure())?;
+                let outcome = match configured
+                    .use_server_name_indication(use_sni)
+                    .connect(&hostname, std_stream)
                 {
-                    Ok(stream) => stream,
-                    Err(_) => continue,
-                }
-            } else {
-                match crate::utils::network::connect_with_timeout(addr, PROBE_CONNECT_TIMEOUT, None)
-                    .await
-                {
-                    Ok(stream) => stream,
-                    Err(_) => continue,
-                }
-            };
-
-            let std_stream = match convert_stream(stream, PROBE_HANDSHAKE_TIMEOUT) {
-                Ok(stream) => stream,
-                Err(_) => continue,
-            };
-
-            let (hostname, use_sni) = crate::utils::network::openssl_hostname_and_sni(
-                &self.target.hostname,
-                self.sni_hostname.as_deref(),
-            );
-            let group_name = openssl_name.clone();
-            let openssl_name = group_name.clone();
-            let task_result = crate::utils::task::spawn_blocking_with_current_span(
-                move || -> std::result::Result<GroupProbeOutcome, GroupProbeOutcome> {
-                    let mut builder = group_connector_builder()?;
-                    builder.set_verify(SslVerifyMode::NONE);
-
-                    // If the local OpenSSL cannot offer this group (e.g. a post-quantum group
-                    // on an older build), the server's support cannot be determined — report
-                    // it as unprobeable rather than falsely claiming it is unsupported.
-                    configure(&mut builder, &openssl_name)?;
-
-                    let connector = builder.build();
-                    let configured = inconclusive_on_ssl_setup_failure(connector.configure())?;
-                    let outcome = match configured
-                        .use_server_name_indication(use_sni)
-                        .connect(&hostname, std_stream)
-                    {
-                        Ok(_) => GroupProbeOutcome::Supported,
-                        Err(error) => {
-                            if is_operational_tls_error(&error.to_string()) {
-                                GroupProbeOutcome::Inconclusive
-                            } else {
-                                GroupProbeOutcome::NotSupported
-                            }
+                    Ok(_) => GroupProbeOutcome::Supported,
+                    Err(error) => {
+                        if is_operational_tls_error(&error.to_string()) {
+                            GroupProbeOutcome::Inconclusive
+                        } else {
+                            GroupProbeOutcome::NotSupported
                         }
-                    };
-                    Ok(outcome)
-                },
-            )
-            .await;
-            let outcome = group_probe_task_outcome(task_result, &group_name);
-
-            match outcome {
-                GroupProbeOutcome::Supported => saw_supported = true,
-                GroupProbeOutcome::NotSupported => saw_not_supported = true,
-                GroupProbeOutcome::Unprobeable => saw_unprobeable = true,
-                GroupProbeOutcome::Inconclusive => {}
-            }
-        }
-
-        if saw_supported {
-            GroupProbeOutcome::Supported
-        } else if saw_not_supported {
-            GroupProbeOutcome::NotSupported
-        } else if saw_unprobeable {
-            GroupProbeOutcome::Unprobeable
-        } else {
-            GroupProbeOutcome::Inconclusive
-        }
+                    }
+                };
+                Ok(outcome)
+            },
+        )
+        .await;
+        group_probe_task_outcome(task_result, &group_name)
     }
 }
 
@@ -873,7 +832,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn group_probe_can_attempt_every_resolved_address() {
+    async fn group_probe_reports_a_rejected_group_as_not_supported() {
         use std::time::Duration;
         use tokio::io::AsyncWriteExt;
 
@@ -885,29 +844,23 @@ mod tests {
             .expect("listener address should exist")
             .port();
         let server = tokio::spawn(async move {
-            for _ in 0..2 {
-                let (mut stream, _) =
-                    tokio::time::timeout(Duration::from_secs(3), listener.accept())
-                        .await
-                        .expect("each resolved address should be tried")
-                        .expect("listener should accept the probe");
-                stream
-                    .write_all(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28])
-                    .await
-                    .expect("server should send a TLS rejection");
-            }
+            let (mut stream, _) = tokio::time::timeout(Duration::from_secs(3), listener.accept())
+                .await
+                .expect("the resolved address should be tried")
+                .expect("listener should accept the probe");
+            stream
+                .write_all(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28])
+                .await
+                .expect("server should send a TLS rejection");
         });
         let target = Target::with_ips(
             "example.com".to_string(),
             port,
-            vec!["127.0.0.1".parse().unwrap(), "127.0.0.1".parse().unwrap()],
+            vec!["127.0.0.1".parse().unwrap()],
         )
         .expect("loopback target should be valid");
 
-        let outcome = GroupTester::new(target)
-            .with_test_all_ips(true)
-            .probe_group("P-256")
-            .await;
+        let outcome = GroupTester::new(target).probe_group("P-256").await;
         server.await.expect("loopback test server should finish");
 
         assert_eq!(outcome, GroupProbeOutcome::NotSupported);
@@ -1336,22 +1289,6 @@ mod tests {
             Some("xmpp.example.com")
         );
         assert!(tester.starttls_server_mode);
-    }
-
-    #[test]
-    fn test_test_all_ips_flag_is_stored() {
-        let target = Target::with_ips(
-            "example.com".to_string(),
-            443,
-            vec![
-                std::net::IpAddr::from([127, 0, 0, 1]),
-                std::net::IpAddr::from([127, 0, 0, 2]),
-            ],
-        )
-        .unwrap();
-
-        let tester = GroupTester::new(target).with_test_all_ips(true);
-        assert!(tester.test_all_ips);
     }
 
     #[test]

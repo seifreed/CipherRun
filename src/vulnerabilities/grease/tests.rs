@@ -1,5 +1,5 @@
 use super::*;
-use crate::vulnerabilities::test_support::{spawn_dummy_server, two_ip_example_target};
+use crate::vulnerabilities::test_support::spawn_dummy_server;
 use std::net::IpAddr;
 use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
@@ -66,49 +66,6 @@ fn test_grease_tester_creation() {
 
     let tester = GreaseTester::new(target);
     assert_eq!(tester.target.hostname, "example.com");
-}
-
-#[test]
-fn test_grease_probe_addrs_honors_all_ips() {
-    let target = two_ip_example_target(443);
-
-    let first = GreaseTester::new(target.clone()).probe_addrs().unwrap();
-    assert_eq!(first.len(), 1);
-
-    let all = GreaseTester::new(target)
-        .with_test_all_ips(true)
-        .probe_addrs()
-        .unwrap();
-    assert_eq!(all.len(), 2);
-}
-
-#[test]
-fn test_grease_merge_preserves_bad_or_unclear_address() {
-    assert_eq!(
-        GreaseTestOutcome::Tolerated.merge(GreaseTestOutcome::Inconclusive("timeout".to_string())),
-        GreaseTestOutcome::Inconclusive("timeout".to_string())
-    );
-    assert_eq!(
-        GreaseTestOutcome::Inconclusive("timeout".to_string()).merge(GreaseTestOutcome::Rejected),
-        GreaseTestOutcome::Rejected
-    );
-    assert_eq!(
-        GreaseTestOutcome::Rejected.merge(GreaseTestOutcome::Tolerated),
-        GreaseTestOutcome::Rejected
-    );
-    assert_eq!(
-        GreaseTestOutcome::Rejected.merge(GreaseTestOutcome::Inconclusive("timeout".to_string())),
-        GreaseTestOutcome::Rejected
-    );
-    assert_eq!(
-        GreaseTestOutcome::Inconclusive("first error".to_string())
-            .merge(GreaseTestOutcome::Tolerated),
-        GreaseTestOutcome::Inconclusive("first error".to_string())
-    );
-    assert_eq!(
-        GreaseTestOutcome::Tolerated.merge(GreaseTestOutcome::Tolerated),
-        GreaseTestOutcome::Tolerated
-    );
 }
 
 #[test]

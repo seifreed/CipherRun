@@ -37,19 +37,6 @@ fn http3_error_category(error: &reqwest::Error) -> &'static str {
     }
 }
 
-fn record_http3_failure(
-    error: &reqwest::Error,
-    timeout_failures: &mut usize,
-    connect_failures: &mut usize,
-    request_failures: &mut usize,
-) {
-    match http3_error_category(error) {
-        "timeout" => *timeout_failures += 1,
-        "connect" => *connect_failures += 1,
-        _ => *request_failures += 1,
-    }
-}
-
 /// ALPN protocol tester
 pub struct AlpnTester {
     target: Target,
@@ -58,7 +45,6 @@ pub struct AlpnTester {
     /// SNI override (`--sni-name`); `None` derives it from the target hostname.
     sni_hostname: Option<String>,
     starttls_server_mode: bool,
-    test_all_ips: bool,
 }
 
 impl AlpnTester {
@@ -69,7 +55,6 @@ impl AlpnTester {
             starttls_hostname: None,
             sni_hostname: None,
             starttls_server_mode: false,
-            test_all_ips: false,
         }
     }
 
@@ -109,13 +94,8 @@ impl AlpnTester {
         self
     }
 
-    pub fn with_test_all_ips(mut self, enable: bool) -> Self {
-        self.test_all_ips = enable;
-        self
-    }
-
-    fn probe_addrs(&self) -> Result<Vec<std::net::SocketAddr>> {
-        crate::utils::target_addrs::socket_addrs_for_probe(&self.target, self.test_all_ips)
+    fn probe_addr(&self) -> Result<std::net::SocketAddr> {
+        crate::utils::target_addrs::first_socket_addr(&self.target)
     }
 
     /// Test ALPN support with various protocols
@@ -234,141 +214,122 @@ impl AlpnTester {
         }
 
         let started = std::time::Instant::now();
-        let addrs = self.probe_addrs()?;
-        let address_count = addrs.len();
+        let addr = self.probe_addr()?;
         let host = self.http3_host();
         let url = format!("https://{}:{}/", host, self.target.port);
+        let client = build_http3_client(self.server_name_host(), addr)?;
 
-        let mut attempts = 0;
-        let mut timeout_failures = 0;
-        let mut connect_failures = 0;
-        let mut request_failures = 0;
-        for addr in addrs {
-            let client = build_http3_client(self.server_name_host(), addr)?;
-
-            attempts += 1;
-            match client
-                .get(&url)
-                .version(reqwest::Version::HTTP_3)
-                .send()
-                .await
-            {
-                Ok(_) => {
-                    #[rustfmt::skip]
-                    tracing::debug!(event_name = "http3.request.completed", outcome = "negotiated", protocol = "h3", address_count, duration_ms = started.elapsed().as_millis() as u64, "HTTP/3 request completed");
-                    return Ok(AlpnProbeOutcome::Negotiated("h3".to_string()));
-                }
-                Err(error) => record_http3_failure(
-                    &error,
-                    &mut timeout_failures,
-                    &mut connect_failures,
-                    &mut request_failures,
-                ),
+        match client
+            .get(&url)
+            .version(reqwest::Version::HTTP_3)
+            .send()
+            .await
+        {
+            Ok(_) => {
+                #[rustfmt::skip]
+                tracing::debug!(event_name = "http3.request.completed", outcome = "negotiated", protocol = "h3", duration_ms = started.elapsed().as_millis() as u64, "HTTP/3 request completed");
+                Ok(AlpnProbeOutcome::Negotiated("h3".to_string()))
+            }
+            Err(error) => {
+                #[rustfmt::skip]
+                tracing::debug!(event_name = "http3.request.inconclusive", outcome = "inconclusive", error_category = http3_error_category(&error), duration_ms = started.elapsed().as_millis() as u64, "HTTP/3 request did not complete");
+                Ok(AlpnProbeOutcome::Inconclusive)
             }
         }
-
-        #[rustfmt::skip]
-        tracing::debug!(event_name = "http3.request.inconclusive", outcome = "inconclusive", attempt_count = attempts, address_count, timeout_failures, connect_failures, request_failures, duration_ms = started.elapsed().as_millis() as u64, "HTTP/3 request did not complete");
-        Ok(AlpnProbeOutcome::Inconclusive)
     }
 
     /// Test a specific ALPN protocol
     #[cfg_attr(coverage_nightly, inline(never))]
     async fn test_protocol(&self, protocols: Vec<Vec<u8>>) -> Result<AlpnProbeOutcome> {
         let started = std::time::Instant::now();
-        let addrs = self.probe_addrs()?;
-        let address_count = addrs.len();
+        let addr = self.probe_addr()?;
+        let outcome = self.test_protocol_on_addr(addr, &protocols).await;
+        let duration_ms = started.elapsed().as_millis() as u64;
+        match &outcome {
+            AlpnProbeOutcome::Negotiated(proto_str) => {
+                #[rustfmt::skip]
+                tracing::debug!(event_name = "alpn.probe.completed", requested_protocols = ?protocols, negotiated_protocol = %proto_str, outcome = "negotiated", duration_ms, "ALPN probe completed");
+            }
+            AlpnProbeOutcome::NotNegotiated => {
+                #[rustfmt::skip]
+                tracing::debug!(event_name = "alpn.probe.completed", requested_protocols = ?protocols, outcome = "not_negotiated", duration_ms, "ALPN probe completed");
+            }
+            AlpnProbeOutcome::Inconclusive => {
+                #[rustfmt::skip]
+                tracing::debug!(event_name = "alpn.probe.inconclusive", requested_protocols = ?protocols, duration_ms, "ALPN probe could not complete");
+            }
+        }
+        Ok(outcome)
+    }
+
+    async fn test_protocol_on_addr(
+        &self,
+        addr: std::net::SocketAddr,
+        protocols: &[Vec<u8>],
+    ) -> AlpnProbeOutcome {
         let hostname = self
             .starttls_hostname
             .clone()
             .unwrap_or_else(|| self.target.hostname.clone());
-
-        // Connect to server
-        let mut saw_not_negotiated = false;
-
-        for addr in addrs {
-            let stream = if let Some(starttls) = self.starttls {
-                match crate::utils::network::connect_with_starttls(
-                    addr,
-                    Duration::from_secs(5),
-                    Some(starttls),
-                    &hostname,
-                    self.starttls_server_mode,
-                )
-                .await
-                {
-                    Ok(s) => s,
-                    Err(_) => {
-                        continue;
-                    }
-                }
-            } else {
-                match crate::utils::network::connect_with_timeout(
-                    addr,
-                    Duration::from_secs(5),
-                    None,
-                )
-                .await
-                {
-                    Ok(s) => s,
-                    Err(_) => {
-                        continue;
-                    }
-                }
-            };
-
-            // ALPN negotiation is independent of certificate validity, so use the
-            // non-verifying connector (certificate trust is assessed separately).
-            // A verifying config would make ALPN undetectable (inconclusive) on
-            // self-signed/expired/untrusted hosts.
-            let mut config = crate::utils::insecure_tls::insecure_client_config();
-            config.alpn_protocols = protocols.clone();
-
-            let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
-
-            let server_name =
-                match crate::utils::network::server_name_for_hostname(self.server_name_host()) {
-                    Ok(name) => name,
-                    Err(_) => {
-                        continue;
-                    }
-                };
-
-            // Attempt TLS handshake with ALPN
-            match timeout(
-                Duration::from_secs(10),
-                connector.connect(server_name, stream),
+        let connected = if let Some(starttls) = self.starttls {
+            crate::utils::network::connect_with_starttls(
+                addr,
+                Duration::from_secs(5),
+                Some(starttls),
+                &hostname,
+                self.starttls_server_mode,
             )
             .await
-            {
-                Ok(Ok(tls_stream)) => {
-                    // Check which protocol was negotiated
-                    let (_, connection) = tls_stream.get_ref();
-                    if let Some(protocol) = connection.alpn_protocol() {
-                        let proto_str = String::from_utf8_lossy(protocol).to_string();
-                        #[rustfmt::skip]
-                        tracing::debug!(event_name = "alpn.probe.completed", requested_protocols = ?protocols, negotiated_protocol = %proto_str, outcome = "negotiated", address_count, duration_ms = started.elapsed().as_millis() as u64, "ALPN probe completed");
-                        return Ok(AlpnProbeOutcome::Negotiated(proto_str));
-                    }
-                    saw_not_negotiated = true;
-                }
-                // RFC 7301 section 3.2: a server that supports none of the
-                // offered protocols answers with a no_application_protocol
-                // alert (nginx, rustls). That is a definitive "not supported",
-                // not an incomplete probe.
-                Ok(Err(error)) if server_rejected_alpn(&error) => saw_not_negotiated = true,
-                _ => {}
-            }
-        }
-
-        if saw_not_negotiated {
-            #[rustfmt::skip]
-            tracing::debug!(event_name = "alpn.probe.completed", requested_protocols = ?protocols, outcome = "not_negotiated", address_count, duration_ms = started.elapsed().as_millis() as u64, "ALPN probe completed");
-            Ok(AlpnProbeOutcome::NotNegotiated)
         } else {
-            #[rustfmt::skip]
-            tracing::debug!(event_name = "alpn.probe.inconclusive", requested_protocols = ?protocols, address_count, duration_ms = started.elapsed().as_millis() as u64, "ALPN probe could not complete");
-            Ok(AlpnProbeOutcome::Inconclusive)
+            crate::utils::network::connect_with_timeout(addr, Duration::from_secs(5), None).await
+        };
+        let stream = match connected {
+            Ok(s) => s,
+            Err(error) => {
+                #[rustfmt::skip]
+                tracing::debug!(event_name = "alpn.probe.connect_failed", error_code = error.observability_code(), "ALPN probe could not connect");
+                return AlpnProbeOutcome::Inconclusive;
+            }
+        };
+
+        // ALPN negotiation is independent of certificate validity, so use the
+        // non-verifying connector (certificate trust is assessed separately).
+        // A verifying config would make ALPN undetectable (inconclusive) on
+        // self-signed/expired/untrusted hosts.
+        let mut config = crate::utils::insecure_tls::insecure_client_config();
+        config.alpn_protocols = protocols.to_vec();
+
+        let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
+
+        let server_name =
+            match crate::utils::network::server_name_for_hostname(self.server_name_host()) {
+                Ok(name) => name,
+                Err(_) => return AlpnProbeOutcome::Inconclusive,
+            };
+
+        // Attempt TLS handshake with ALPN
+        match timeout(
+            Duration::from_secs(10),
+            connector.connect(server_name, stream),
+        )
+        .await
+        {
+            Ok(Ok(tls_stream)) => {
+                // Check which protocol was negotiated
+                let (_, connection) = tls_stream.get_ref();
+                match connection.alpn_protocol() {
+                    Some(protocol) => {
+                        AlpnProbeOutcome::Negotiated(String::from_utf8_lossy(protocol).to_string())
+                    }
+                    None => AlpnProbeOutcome::NotNegotiated,
+                }
+            }
+            // RFC 7301 section 3.2: a server that supports none of the
+            // offered protocols answers with a no_application_protocol
+            // alert (nginx, rustls). That is a definitive "not supported",
+            // not an incomplete probe.
+            Ok(Err(error)) if server_rejected_alpn(&error) => AlpnProbeOutcome::NotNegotiated,
+            _ => AlpnProbeOutcome::Inconclusive,
         }
     }
 
@@ -566,21 +527,6 @@ mod tests {
             .await
             .expect_err("the fixture should time out before sending a response");
         assert_eq!(http3_error_category(&timeout_error), "timeout");
-
-        let mut timeout_failures = 0;
-        let mut connect_failures = 0;
-        let mut request_failures = 0;
-        for error in [&request_error, &connect_error, &timeout_error] {
-            record_http3_failure(
-                error,
-                &mut timeout_failures,
-                &mut connect_failures,
-                &mut request_failures,
-            );
-        }
-        assert_eq!(timeout_failures, 1);
-        assert_eq!(connect_failures, 1);
-        assert_eq!(request_failures, 1);
         server.await.expect("HTTP fixture should stop");
     }
 
@@ -1103,19 +1049,6 @@ mod tests {
     }
 
     #[test]
-    fn test_test_all_ips_flag_is_stored() {
-        let target = Target::with_ips(
-            "example.com".to_string(),
-            443,
-            vec![IpAddr::from([127, 0, 0, 1]), IpAddr::from([127, 0, 0, 2])],
-        )
-        .unwrap();
-
-        let tester = AlpnTester::new(target).with_test_all_ips(true);
-        assert!(tester.test_all_ips);
-    }
-
-    #[test]
     fn test_generate_recommendations_alpn_enabled_without_http2() {
         let target = Target::with_ips(
             "example.com".to_string(),
@@ -1252,7 +1185,7 @@ mod tests {
         });
         let target = Target::with_ips("localhost".to_string(), address.port(), vec![address.ip()])
             .expect("loopback target should be valid");
-        let tester = AlpnTester::new(target).with_test_all_ips(true);
+        let tester = AlpnTester::new(target);
 
         assert_eq!(
             tester
@@ -1468,19 +1401,13 @@ mod tests {
             .find(|event| event["fields"]["event_name"] == "http3.request.inconclusive")
             .expect("HTTP/3 failure event should be emitted");
         assert_eq!(event["fields"]["outcome"], "inconclusive");
-        let attempts = event["fields"]["attempt_count"]
-            .as_u64()
-            .expect("attempt count should be numeric");
-        let failures = ["timeout_failures", "connect_failures", "request_failures"]
-            .iter()
-            .map(|field| {
-                event["fields"][field]
-                    .as_u64()
-                    .expect("failure count should be numeric")
-            })
-            .sum::<u64>();
-        assert_eq!(attempts, 1);
-        assert_eq!(failures, attempts);
+        let category = event["fields"]["error_category"]
+            .as_str()
+            .expect("error category should be a string");
+        assert!(
+            ["timeout", "connect", "request"].contains(&category),
+            "{category}"
+        );
         assert!(!event.to_string().contains("localhost"));
     }
 

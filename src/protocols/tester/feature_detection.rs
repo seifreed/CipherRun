@@ -32,19 +32,13 @@ impl ProtocolTester {
         // probe, which reports (session-id caching, session tickets) and yields
         // honest `None`s on connection failure instead of a false negative.
         let _ = protocol;
-        if self.test_all_ips {
-            return self.detect_session_resumption_all_ips().await;
-        }
-
-        let tester = self.session_resumption_tester(self.target.clone());
-        tester.quick_probe().await
+        self.session_resumption_tester().quick_probe().await
     }
 
     fn session_resumption_tester(
         &self,
-        target: crate::utils::network::Target,
     ) -> crate::protocols::session_resumption::SessionResumptionTester {
-        crate::protocols::session_resumption::SessionResumptionTester::new(target)
+        crate::protocols::session_resumption::SessionResumptionTester::new(self.target.clone())
             .with_connect_timeout(self.connect_timeout)
             .with_retry_config(self.retry_config.clone())
             .with_sni(self.sni_hostname.clone())
@@ -53,49 +47,6 @@ impl ProtocolTester {
                 Some(self.starttls_negotiation_hostname()),
             )
             .with_starttls_server_mode(self.starttls_server_mode)
-    }
-
-    async fn detect_session_resumption_all_ips(&self) -> (Option<bool>, Option<bool>) {
-        let targets = self.target.socket_addrs().into_iter().map(|addr| {
-            crate::utils::network::Target::with_ips(
-                self.target.hostname.clone(),
-                self.target.port,
-                vec![addr.ip()],
-            )
-        });
-        Self::aggregate_session_resumption_probes(targets, |target| async move {
-            self.session_resumption_tester(target).quick_probe().await
-        })
-        .await
-    }
-
-    async fn aggregate_session_resumption_probes<I, F, Fut>(
-        targets: I,
-        mut probe: F,
-    ) -> (Option<bool>, Option<bool>)
-    where
-        I: IntoIterator<Item = crate::Result<crate::utils::network::Target>>,
-        F: FnMut(crate::utils::network::Target) -> Fut,
-        Fut: std::future::Future<Output = (Option<bool>, Option<bool>)>,
-    {
-        let mut caching = ProbeAggregate::default();
-        let mut tickets = ProbeAggregate::default();
-
-        for target in targets {
-            let Ok(target) = target else {
-                continue;
-            };
-
-            let (probe_caching, probe_tickets) = probe(target).await;
-            caching.record(probe_caching);
-            tickets.record(probe_tickets);
-
-            if caching.supported && tickets.supported {
-                break;
-            }
-        }
-
-        (caching.result(), tickets.result())
     }
 
     pub(super) async fn detect_secure_renegotiation(
@@ -109,21 +60,7 @@ impl ProtocolTester {
     }
 
     async fn fetch_server_hello(&self, protocol: Protocol) -> Result<Option<ServerHello>> {
-        if self.test_all_ips {
-            for addr in self.target.socket_addrs() {
-                if let Some(server_hello) = self.fetch_server_hello_addr(protocol, addr).await? {
-                    return Ok(Some(server_hello));
-                }
-            }
-            return Ok(None);
-        }
-
-        let addr = self
-            .target
-            .socket_addrs()
-            .first()
-            .copied()
-            .ok_or(crate::TlsError::NoSocketAddresses)?;
+        let addr = crate::utils::target_addrs::first_socket_addr(&self.target)?;
         self.fetch_server_hello_addr(protocol, addr).await
     }
 
@@ -274,39 +211,10 @@ impl ProtocolTester {
     }
 }
 
-#[derive(Default)]
-struct ProbeAggregate {
-    supported: bool,
-    rejected: bool,
-    inconclusive: bool,
-}
-
-impl ProbeAggregate {
-    fn record(&mut self, value: Option<bool>) {
-        match value {
-            Some(true) => self.supported = true,
-            Some(false) => self.rejected = true,
-            None => self.inconclusive = true,
-        }
-    }
-
-    fn result(&self) -> Option<bool> {
-        if self.supported {
-            Some(true)
-        } else if self.inconclusive {
-            None
-        } else if self.rejected {
-            Some(false)
-        } else {
-            None
-        }
-    }
-}
-
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
-    use super::{ProbeAggregate, *};
+    use super::*;
     use std::net::SocketAddr;
 
     fn valid_server_hello() -> Vec<u8> {
@@ -314,37 +222,6 @@ mod tests {
         payload.extend_from_slice(&[0; 32]);
         payload.extend_from_slice(&[0, 0x13, 0x01, 0, 0, 5, 0xff, 0x01, 0, 1, 0]);
         tls_record(CONTENT_TYPE_HANDSHAKE, &payload)
-    }
-
-    #[tokio::test]
-    async fn session_resumption_aggregation_stops_after_both_modes_are_supported() {
-        let target = crate::utils::network::Target::with_ips(
-            "localhost".to_string(),
-            443,
-            vec!["127.0.0.1".parse().unwrap()],
-        )
-        .unwrap();
-        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let probe_calls = calls.clone();
-
-        // An unbuildable target is skipped, a partial result keeps probing, and
-        // the loop stops as soon as both resumption modes are confirmed.
-        let result = ProtocolTester::aggregate_session_resumption_probes(
-            [
-                Err(crate::TlsError::Other("unbuildable target".to_string())),
-                Ok(target.clone()),
-                Ok(target.clone()),
-                Ok(target),
-            ],
-            move |_| {
-                let call = probe_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                std::future::ready((Some(true), Some(call > 0)))
-            },
-        )
-        .await;
-
-        assert_eq!(result, (Some(true), Some(true)));
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 
     async fn local_server(response: Vec<u8>) -> (SocketAddr, tokio::task::JoinHandle<()>) {
@@ -414,36 +291,6 @@ mod tests {
             ProtocolTester::server_hello_payload_len(&record),
             Some(0x0100_0003)
         );
-    }
-
-    #[test]
-    fn probe_aggregate_prefers_support_over_rejection() {
-        let mut aggregate = ProbeAggregate::default();
-        aggregate.record(Some(false));
-        aggregate.record(None);
-        aggregate.record(Some(true));
-        assert_eq!(aggregate.result(), Some(true));
-    }
-
-    #[test]
-    fn probe_aggregate_preserves_unknown_over_rejection() {
-        let mut aggregate = ProbeAggregate::default();
-        aggregate.record(None);
-        aggregate.record(Some(false));
-        assert_eq!(aggregate.result(), None);
-    }
-
-    #[test]
-    fn probe_aggregate_reports_unknown_when_no_signal() {
-        let aggregate = ProbeAggregate::default();
-        assert_eq!(aggregate.result(), None);
-    }
-
-    #[test]
-    fn probe_aggregate_reports_rejection_without_unknowns() {
-        let mut aggregate = ProbeAggregate::default();
-        aggregate.record(Some(false));
-        assert_eq!(aggregate.result(), Some(false));
     }
 
     #[tokio::test]
@@ -774,7 +621,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn session_resumption_all_ips_is_unknown_when_connections_fail() {
+    async fn session_resumption_is_unknown_when_the_connection_fails() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("test listener should bind");
@@ -788,9 +635,8 @@ mod tests {
             vec!["127.0.0.2".parse().unwrap(), addr.ip()],
         )
         .expect("test target should be valid");
-        let tester = ProtocolTester::new(target)
-            .with_connect_timeout(std::time::Duration::from_millis(100))
-            .with_test_all_ips(true);
+        let tester =
+            ProtocolTester::new(target).with_connect_timeout(std::time::Duration::from_millis(100));
 
         assert_eq!(
             tester.detect_session_resumption(Protocol::TLS12).await,
@@ -799,13 +645,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn session_resumption_all_ips_skips_targets_with_invalid_hostnames() {
+    async fn session_resumption_with_an_invalid_hostname_is_unknown() {
         let target = crate::utils::network::Target {
             hostname: String::new(),
             port: 443,
             ip_addresses: vec!["127.0.0.1".parse().unwrap()],
         };
-        let tester = ProtocolTester::new(target).with_test_all_ips(true);
+        let tester = ProtocolTester::new(target);
 
         assert_eq!(
             tester.detect_session_resumption(Protocol::TLS12).await,
@@ -814,31 +660,30 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn all_ips_feature_detection_continues_after_connection_failure() {
+    async fn feature_detection_reads_secure_renegotiation_from_the_server_hello() {
         let (addr, server) = local_server(valid_server_hello()).await;
         let target = crate::utils::network::Target::with_ips(
             "localhost".to_string(),
             addr.port(),
-            vec!["127.0.0.2".parse().unwrap(), addr.ip()],
+            vec![addr.ip()],
         )
         .expect("test target should be valid");
         let tester = ProtocolTester::new(target)
             .with_connect_timeout(std::time::Duration::from_secs(1))
-            .with_read_timeout(std::time::Duration::from_secs(1))
-            .with_test_all_ips(true);
+            .with_read_timeout(std::time::Duration::from_secs(1));
 
         assert_eq!(
             tester
                 .detect_secure_renegotiation(Protocol::TLS12)
                 .await
-                .expect("connection failure at one address should not stop probing"),
+                .expect("a ServerHello should be read"),
             Some(true)
         );
         server.await.expect("mock server should finish");
     }
 
     #[tokio::test]
-    async fn all_ips_feature_detection_propagates_client_hello_build_failure() {
+    async fn feature_detection_propagates_client_hello_build_failure() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("test listener should bind");
@@ -859,18 +704,17 @@ mod tests {
         .expect("test target should be valid");
         let tester = ProtocolTester::new(target)
             .with_connect_timeout(std::time::Duration::from_secs(1))
-            .with_test_all_ips(true)
             .with_sni(Some("x".repeat(usize::from(u16::MAX) + 1)));
 
         assert!(
             tester.fetch_server_hello(Protocol::TLS12).await.is_err(),
-            "an invalid ClientHello must propagate through the all-IP path"
+            "an invalid ClientHello must propagate"
         );
         server.await.expect("local server should finish");
     }
 
     #[tokio::test]
-    async fn all_ips_feature_detection_returns_unknown_when_every_connection_fails() {
+    async fn feature_detection_returns_unknown_when_the_connection_fails() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("test listener should bind");
@@ -886,9 +730,8 @@ mod tests {
             vec!["127.0.0.2".parse().unwrap(), "127.0.0.3".parse().unwrap()],
         )
         .expect("test target should be valid");
-        let tester = ProtocolTester::new(target)
-            .with_connect_timeout(std::time::Duration::from_millis(100))
-            .with_test_all_ips(true);
+        let tester =
+            ProtocolTester::new(target).with_connect_timeout(std::time::Duration::from_millis(100));
 
         assert_eq!(
             tester

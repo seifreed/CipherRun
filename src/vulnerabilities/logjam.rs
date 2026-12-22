@@ -19,11 +19,9 @@ pub use result::LogjamTestResult;
 use result::{LogjamProbeStatus, WeakDhStatus};
 
 type CipherProbeFuture<'a> = Pin<Box<dyn Future<Output = CipherProbeStatus> + Send + 'a>>;
-type WeakDhProbeFuture<'a> = Pin<Box<dyn Future<Output = Result<WeakDhStatus>> + Send + 'a>>;
-// Probe hooks are plain function pointers (not generic closures) so production
-// and test probes share one compiled copy of each probe loop.
+// The probe hook is a plain function pointer (not a generic closure) so
+// production and test probes share one compiled copy of the probe loop.
 type ExportDhProbe = for<'a> fn(&'a LogjamTester, u16) -> CipherProbeFuture<'a>;
-type WeakDhProbe = for<'a> fn(&'a LogjamTester, std::net::SocketAddr) -> WeakDhProbeFuture<'a>;
 type Ssl3MinimumSetter = fn(&mut openssl::ssl::SslConnectorBuilder) -> bool;
 
 /// LOGJAM vulnerability tester
@@ -33,7 +31,6 @@ pub struct LogjamTester {
     starttls_server_mode: bool,
     starttls_hostname: Option<String>,
     sni_hostname: Option<String>,
-    test_all_ips: bool,
 }
 
 /// Minimum DH parameter size (bits) considered secure. Groups below this are
@@ -101,28 +98,6 @@ fn record_export_probe_status(status: CipherProbeStatus, inconclusive: &mut bool
     }
 }
 
-fn record_weak_dh_probe_status(
-    status: WeakDhStatus,
-    inconclusive: &mut bool,
-) -> Option<WeakDhStatus> {
-    match status {
-        weak @ WeakDhStatus::Weak { .. } => Some(weak),
-        WeakDhStatus::Strong => None,
-        WeakDhStatus::Inconclusive => {
-            *inconclusive = true;
-            None
-        }
-    }
-}
-
-fn finish_weak_dh_probes(inconclusive: bool) -> WeakDhStatus {
-    if inconclusive {
-        WeakDhStatus::Inconclusive
-    } else {
-        WeakDhStatus::Strong
-    }
-}
-
 /// Whether the local OpenSSL build can offer `cipher` at all.
 fn locally_offerable(cipher: &str) -> bool {
     let offerable = openssl::ssl::SslContext::builder(openssl::ssl::SslMethod::tls())
@@ -156,7 +131,6 @@ impl LogjamTester {
             starttls_server_mode: false,
             starttls_hostname: None,
             sni_hostname: None,
-            test_all_ips: false,
         }
     }
 
@@ -179,13 +153,8 @@ impl LogjamTester {
         self
     }
 
-    pub fn with_test_all_ips(mut self, enable: bool) -> Self {
-        self.test_all_ips = enable;
-        self
-    }
-
-    fn probe_addrs(&self) -> Result<Vec<std::net::SocketAddr>> {
-        crate::utils::target_addrs::socket_addrs_for_probe(&self.target, self.test_all_ips)
+    fn probe_addr(&self) -> Result<std::net::SocketAddr> {
+        crate::utils::target_addrs::first_socket_addr(&self.target)
     }
 
     /// Connect, upgrading via STARTTLS first for plaintext-first services.
@@ -236,7 +205,6 @@ impl LogjamTester {
                     sni_override: tester.sni_hostname.as_deref(),
                     starttls_hostname: tester.starttls_hostname.as_deref(),
                     starttls_server_mode: tester.starttls_server_mode,
-                    test_all_ips: tester.test_all_ips,
                 },
             ))
         })
@@ -262,23 +230,7 @@ impl LogjamTester {
     /// Performance optimization: Wraps blocking OpenSSL operations in spawn_blocking
     /// to prevent blocking the async runtime.
     async fn test_weak_dh_params(&self) -> Result<WeakDhStatus> {
-        self.test_weak_dh_params_with(|tester, addr| {
-            Box::pin(tester.test_weak_dh_params_addr(addr))
-        })
-        .await
-    }
-
-    async fn test_weak_dh_params_with(&self, probe: WeakDhProbe) -> Result<WeakDhStatus> {
-        let mut inconclusive = false;
-        for addr in self.probe_addrs()? {
-            if let Some(weak) =
-                record_weak_dh_probe_status(probe(self, addr).await?, &mut inconclusive)
-            {
-                return Ok(weak);
-            }
-        }
-
-        Ok(finish_weak_dh_probes(inconclusive))
+        self.test_weak_dh_params_addr(self.probe_addr()?).await
     }
 
     async fn test_weak_dh_params_addr(&self, addr: std::net::SocketAddr) -> Result<WeakDhStatus> {
@@ -431,20 +383,7 @@ impl LogjamTester {
     ///
     /// Performance optimization: Wraps blocking OpenSSL operations in spawn_blocking
     async fn test_cipher(&self, cipher: &str) -> Result<LogjamProbeStatus> {
-        let mut inconclusive = false;
-        for addr in self.probe_addrs()? {
-            match self.test_cipher_addr(addr, cipher).await? {
-                LogjamProbeStatus::Supported => return Ok(LogjamProbeStatus::Supported),
-                LogjamProbeStatus::NotSupported => {}
-                LogjamProbeStatus::Inconclusive => inconclusive = true,
-            }
-        }
-
-        Ok(if inconclusive {
-            LogjamProbeStatus::Inconclusive
-        } else {
-            LogjamProbeStatus::NotSupported
-        })
+        self.test_cipher_addr(self.probe_addr()?, cipher).await
     }
 
     async fn test_cipher_addr(
@@ -539,9 +478,7 @@ impl LogjamTester {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::vulnerabilities::test_support::{
-        localhost_target, spawn_dummy_server, two_ip_localhost_target,
-    };
+    use crate::vulnerabilities::test_support::{localhost_target, spawn_dummy_server};
     use std::net::TcpListener as StdTcpListener;
 
     fn local_dhe_acceptor() -> openssl::ssl::SslAcceptor {
@@ -715,23 +652,6 @@ mod tests {
             &mut export_inconclusive
         ));
 
-        let mut weak_inconclusive = false;
-        assert_eq!(
-            record_weak_dh_probe_status(WeakDhStatus::Strong, &mut weak_inconclusive),
-            None
-        );
-        assert_eq!(
-            record_weak_dh_probe_status(WeakDhStatus::Weak { bits: 1024 }, &mut weak_inconclusive),
-            Some(WeakDhStatus::Weak { bits: 1024 })
-        );
-        assert_eq!(
-            record_weak_dh_probe_status(WeakDhStatus::Inconclusive, &mut weak_inconclusive),
-            None
-        );
-        assert!(weak_inconclusive);
-        assert_eq!(finish_weak_dh_probes(false), WeakDhStatus::Strong);
-        assert_eq!(finish_weak_dh_probes(true), WeakDhStatus::Inconclusive);
-
         let mut supported = Vec::new();
         let mut dhe_inconclusive = false;
         record_dhe_cipher_probe(
@@ -774,35 +694,6 @@ mod tests {
             (true, false)
         );
         assert_eq!(CALLS.load(Ordering::SeqCst), 1);
-    }
-
-    #[tokio::test]
-    async fn weak_dh_probe_stops_after_the_first_weak_group() {
-        let tester = LogjamTester::new(localhost_target(443));
-
-        assert_eq!(
-            tester
-                .test_weak_dh_params_with(|_, _| {
-                    Box::pin(async { Ok(WeakDhStatus::Weak { bits: 1024 }) })
-                })
-                .await
-                .unwrap(),
-            WeakDhStatus::Weak { bits: 1024 }
-        );
-    }
-
-    #[test]
-    fn test_logjam_probe_addrs_honors_all_ips() {
-        let target = two_ip_localhost_target(443);
-
-        let single = LogjamTester::new(target.clone()).probe_addrs().unwrap();
-        let all = LogjamTester::new(target)
-            .with_test_all_ips(true)
-            .probe_addrs()
-            .unwrap();
-
-        assert_eq!(single.len(), 1);
-        assert_eq!(all.len(), 2);
     }
 
     #[tokio::test]

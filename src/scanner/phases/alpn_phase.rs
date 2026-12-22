@@ -68,8 +68,7 @@ impl ScanPhase for AlpnPhase {
                 context.args.starttls.xmpphost.clone(),
             )
             .with_sni(context.args.tls.sni_name.clone())
-            .with_starttls_server_mode(context.args.starttls_server_mode())
-            .with_test_all_ips(context.args.network.test_all_ips);
+            .with_starttls_server_mode(context.args.starttls_server_mode());
 
         // Get comprehensive ALPN report
         // This tests:

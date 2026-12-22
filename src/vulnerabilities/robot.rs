@@ -67,7 +67,6 @@ pub struct RobotTester {
     starttls_hostname: Option<String>,
     /// SNI override (`--sni-name`); `None` derives it from the target hostname.
     sni_hostname: Option<String>,
-    test_all_ips: bool,
     /// Probes whose ClientHello the server answered with a TLS alert, i.e. it
     /// refused every offered RSA key-exchange suite.
     rsa_refusals: AtomicUsize,
@@ -81,7 +80,6 @@ impl RobotTester {
             starttls_server_mode: false,
             starttls_hostname: None,
             sni_hostname: None,
-            test_all_ips: false,
             rsa_refusals: AtomicUsize::new(0),
         }
     }
@@ -105,13 +103,8 @@ impl RobotTester {
         self
     }
 
-    pub fn with_test_all_ips(mut self, test_all_ips: bool) -> Self {
-        self.test_all_ips = test_all_ips;
-        self
-    }
-
-    fn probe_addrs(&self) -> Result<Vec<std::net::SocketAddr>> {
-        crate::utils::target_addrs::socket_addrs_for_probe(&self.target, self.test_all_ips)
+    fn probe_addr(&self) -> Result<std::net::SocketAddr> {
+        crate::utils::target_addrs::first_socket_addr(&self.target)
     }
 
     /// Test for ROBOT vulnerability
@@ -178,12 +171,11 @@ impl RobotTester {
         let successful_responses: Vec<_> = responses.iter().filter_map(|r| r.as_ref()).collect();
 
         if successful_responses.len() < MIN_SAMPLES {
-            // A server that answers every RSA-only ClientHello on every address
-            // with an alert does not offer RSA key exchange, so the
-            // Bleichenbacher oracle cannot exist; anything else is inconclusive.
-            let attempts = responses.len() * self.probe_addrs().unwrap_or_default().len();
+            // A server that answers every RSA-only ClientHello with an alert
+            // does not offer RSA key exchange, so the Bleichenbacher oracle
+            // cannot exist; anything else is inconclusive.
             let refusals = self.rsa_refusals.load(Ordering::Relaxed);
-            if refusals > 0 && refusals == attempts {
+            if refusals > 0 && refusals == responses.len() {
                 return Ok(RobotStatus::RsaKeyExchangeNotSupported);
             }
             return Ok(RobotStatus::Inconclusive);
@@ -198,12 +190,8 @@ impl RobotTester {
 
     /// Send ClientKeyExchange with invalid RSA ciphertext
     async fn send_invalid_rsa_ciphertext(&self, variant: u8) -> Result<Option<Vec<u8>>> {
-        for addr in self.probe_addrs()? {
-            if let Some(response) = self.send_invalid_rsa_ciphertext_addr(addr, variant).await? {
-                return Ok(Some(response));
-            }
-        }
-        Ok(None)
+        self.send_invalid_rsa_ciphertext_addr(self.probe_addr()?, variant)
+            .await
     }
 
     async fn send_invalid_rsa_ciphertext_addr(
@@ -324,7 +312,6 @@ impl RobotTester {
 mod tests {
     use super::*;
     use crate::constants::{CONTENT_TYPE_HANDSHAKE, HANDSHAKE_TYPE_FINISHED};
-    use crate::vulnerabilities::test_support::two_ip_localhost_target;
     use openssl::asn1::Asn1Time;
     use openssl::hash::MessageDigest;
     use openssl::pkey::PKey;
@@ -375,20 +362,6 @@ mod tests {
     fn test_robot_status() {
         assert_eq!(RobotStatus::Vulnerable, RobotStatus::Vulnerable);
         assert_ne!(RobotStatus::Vulnerable, RobotStatus::NotVulnerable);
-    }
-
-    #[test]
-    fn test_robot_probe_addrs_honors_all_ips() {
-        let target = two_ip_localhost_target(443);
-
-        let single = RobotTester::new(target.clone()).probe_addrs().unwrap();
-        let all = RobotTester::new(target)
-            .with_test_all_ips(true)
-            .probe_addrs()
-            .unwrap();
-
-        assert_eq!(single.len(), 1);
-        assert_eq!(all.len(), 2);
     }
 
     #[tokio::test]
