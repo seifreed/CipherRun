@@ -177,11 +177,7 @@ impl FingerprintPhase {
             )
             .with_starttls_server_mode(context.args.starttls_server_mode())
             .with_sni(context.args.tls.sni_name.clone());
-        let server_hello = if context.args.starttls_protocol().is_some() {
-            capturer.capture_async().await?
-        } else {
-            capturer.capture()?
-        };
+        let server_hello = capturer.capture_async().await?;
         let server_hello_raw = server_hello.to_bytes()?;
         let ja3s = Ja3sFingerprint::from_server_hello(&server_hello);
 
@@ -879,7 +875,44 @@ mod tests {
         );
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test]
+    async fn test_capture_ja3s_connects_through_the_scoped_proxy() {
+        use tokio::io::AsyncReadExt;
+
+        let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_addr = proxy.local_addr().unwrap();
+        let request = tokio::spawn(async move {
+            let (mut stream, _) = proxy.accept().await.unwrap();
+            let mut buffer = [0u8; 64];
+            let read = stream.read(&mut buffer).await.unwrap();
+            String::from_utf8_lossy(&buffer[..read]).into_owned()
+        });
+        let target = crate::utils::network::Target::with_ips(
+            "example.test".to_string(),
+            443,
+            vec![std::net::IpAddr::from([192, 0, 2, 1])],
+        )
+        .unwrap();
+        let mut context = ScanContext::new(target, Arc::new(ScanRequest::default()), None, None);
+
+        let phase = FingerprintPhase::new();
+        let result = crate::utils::network_runtime::scope_proxy(
+            Some(format!("http://{proxy_addr}")),
+            phase.capture_ja3s(&mut context),
+        )
+        .await;
+
+        assert!(result.is_err(), "the proxy closes without answering");
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_secs(5), request)
+                .await
+                .expect("the capture must reach the proxy")
+                .unwrap()
+                .starts_with("CONNECT 192.0.2.1:443 HTTP/1.1")
+        );
+    }
+
+    #[tokio::test]
     async fn test_capture_ja3s_sends_sni_override() {
         let (addr, captured) = crate::vulnerabilities::test_support::spawn_sni_capture().await;
         let mut context = sni_override_context(addr);

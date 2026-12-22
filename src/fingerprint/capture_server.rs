@@ -9,31 +9,10 @@ use crate::fingerprint::server_hello::ServerHelloCapture;
 use crate::utils::network::Target;
 use crate::utils::parse_length as length;
 use std::future::Future;
-use std::io::{self, Read, Write};
-use std::net::TcpStream;
+use std::io;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::timeout;
-
-fn set_capture_socket_timeouts(
-    stream: &TcpStream,
-    read_timeout: Duration,
-    write_timeout: Duration,
-) -> Result<()> {
-    stream
-        .set_read_timeout(Some(read_timeout))
-        .map_err(|source| TlsError::IoError { source })?;
-    stream
-        .set_write_timeout(Some(write_timeout))
-        .map_err(|source| TlsError::IoError { source })?;
-    Ok(())
-}
-
-fn write_client_hello<W: Write>(writer: &mut W, client_hello: &[u8]) -> Result<()> {
-    writer
-        .write_all(client_hello)
-        .map_err(|source| TlsError::IoError { source })
-}
 
 fn map_capture_io<T>(result: io::Result<T>) -> Result<T> {
     result.map_err(|source| TlsError::IoError { source })
@@ -101,58 +80,8 @@ impl ServerHelloNetworkCapture {
         self
     }
 
-    /// Capture ServerHello by performing a TLS handshake
-    pub fn capture(&self) -> Result<ServerHelloCapture> {
-        // Connect to target
-        // Use the first resolved IP address from the target
-        let ip = self
-            .target
-            .ip_addresses
-            .first()
-            .ok_or_else(|| TlsError::ParseError {
-                message: format!(
-                    "No IP addresses resolved for target {}",
-                    self.target.hostname
-                ),
-            })?;
-
-        let socket_addr = std::net::SocketAddr::new(*ip, self.target.port);
-        let mut stream = TcpStream::connect_timeout(&socket_addr, self.timeout)
-            .map_err(|e| TlsError::IoError { source: e })?;
-
-        set_capture_socket_timeouts(&stream, self.timeout, self.timeout)?;
-
-        // Send ClientHello
-        let client_hello = self.build_client_hello()?;
-        write_client_hello(&mut stream, &client_hello)?;
-
-        // Read TLS record header (5 bytes: content_type + version + length)
-        let mut header = [0u8; 5];
-        stream
-            .read_exact(&mut header)
-            .map_err(|e| TlsError::IoError { source: e })?;
-
-        let record_len = u16::from_be_bytes([header[3], header[4]]) as usize;
-        if record_len > 16384 {
-            return Err(TlsError::ParseError {
-                message: format!("TLS record too large: {} bytes", record_len),
-            });
-        }
-
-        // Read the full TLS record payload
-        let mut payload = vec![0u8; record_len];
-        stream
-            .read_exact(&mut payload)
-            .map_err(|e| TlsError::IoError { source: e })?;
-
-        let mut buffer = Vec::with_capacity(5 + record_len);
-        buffer.extend_from_slice(&header);
-        buffer.extend_from_slice(&payload);
-
-        // Parse ServerHello
-        ServerHelloCapture::parse(&buffer)
-    }
-
+    /// Capture the ServerHello over a fresh connection (through `--proxy`
+    /// when one is scoped, and after STARTTLS when configured).
     pub async fn capture_async(&self) -> Result<ServerHelloCapture> {
         let ip = self
             .target
@@ -437,27 +366,6 @@ mod tests {
         .unwrap()
     }
 
-    fn capture_with_local_server(
-        response: &'static [u8],
-    ) -> (ServerHelloNetworkCapture, std::thread::JoinHandle<()>) {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let server = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut header = [0u8; 5];
-            stream.read_exact(&mut header).unwrap();
-            let mut client_hello = vec![0u8; u16::from_be_bytes([header[3], header[4]]) as usize];
-            stream.read_exact(&mut client_hello).unwrap();
-            stream.write_all(response).unwrap();
-        });
-
-        (
-            ServerHelloNetworkCapture::new(target_for_local_port(port))
-                .with_timeout(Duration::from_secs(2)),
-            server,
-        )
-    }
-
     async fn capture_with_local_async_server(
         response: &'static [u8],
     ) -> (ServerHelloNetworkCapture, tokio::task::JoinHandle<()>) {
@@ -496,15 +404,16 @@ mod tests {
         assert!(client_hello.len() < 1024);
     }
 
-    #[test]
-    fn capture_reaches_an_ml_dsa_only_tls13_server() {
+    #[tokio::test]
+    async fn capture_reaches_an_ml_dsa_only_tls13_server() {
         let addr = crate::utils::test_support::spawn_ml_dsa_tls13_server(1);
         let target = Target::with_ips("localhost".to_string(), addr.port(), vec![addr.ip()])
             .expect("target should build");
 
         let capture = ServerHelloNetworkCapture::new(target)
             .with_timeout(Duration::from_secs(2))
-            .capture()
+            .capture_async()
+            .await
             .expect("an ML-DSA-only server must answer with a ServerHello");
 
         assert_eq!(capture.cipher_suite >> 8, 0x13);
@@ -572,86 +481,6 @@ mod tests {
     }
 
     #[test]
-    fn capture_reads_and_parses_tls_alert_from_local_server() {
-        let (capture, server) =
-            capture_with_local_server(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28]);
-        let error = capture.capture().unwrap_err();
-        server.join().unwrap();
-
-        assert!(error.to_string().contains("TLS Alert received"));
-    }
-
-    #[test]
-    fn capture_parses_server_hello_from_local_server() {
-        let (capture, server) = capture_with_local_server(VALID_SERVER_HELLO);
-        let hello = capture.capture().expect("ServerHello should parse");
-        server.join().unwrap();
-
-        assert_eq!(hello.cipher_suite, 0x002f);
-    }
-
-    #[test]
-    fn capture_rejects_oversized_tls_record_before_reading_payload() {
-        let (capture, server) = capture_with_local_server(&[0x16, 0x03, 0x03, 0x40, 0x01]);
-        let error = capture.capture().unwrap_err();
-        server.join().unwrap();
-
-        assert!(
-            error
-                .to_string()
-                .contains("TLS record too large: 16385 bytes")
-        );
-    }
-
-    #[test]
-    fn capture_reports_truncated_record_header_and_payload() {
-        for response in [&[0x16, 0x03][..], &[0x16, 0x03, 0x03, 0, 2, 0xaa][..]] {
-            let (capture, server) = capture_with_local_server(response);
-            assert!(capture.capture().is_err());
-            server.join().unwrap();
-        }
-    }
-
-    struct FailingWriter;
-
-    impl Write for FailingWriter {
-        fn write(&mut self, _buffer: &[u8]) -> io::Result<usize> {
-            Err(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "private write detail",
-            ))
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
-    #[test]
-    fn sync_capture_socket_configuration_reports_read_and_write_errors() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        let (_accepted, _) = listener.accept().unwrap();
-
-        let read_error =
-            set_capture_socket_timeouts(&stream, Duration::ZERO, Duration::from_secs(1))
-                .expect_err("zero read timeout should be rejected");
-        assert!(matches!(read_error, TlsError::IoError { .. }));
-
-        let write_error =
-            set_capture_socket_timeouts(&stream, Duration::from_secs(1), Duration::ZERO)
-                .expect_err("zero write timeout should be rejected");
-        assert!(matches!(write_error, TlsError::IoError { .. }));
-    }
-
-    #[test]
-    fn sync_capture_client_hello_write_preserves_io_errors() {
-        let error = write_client_hello(&mut FailingWriter, b"client hello")
-            .expect_err("failing writer should be returned as an I/O error");
-        assert!(matches!(error, TlsError::IoError { .. }));
-    }
-
-    #[test]
     fn async_capture_maps_socket_errors_to_tls_io_errors() {
         let error = map_capture_io::<()>(Err(io::Error::other("socket configuration failed")))
             .expect_err("socket errors should become TLS I/O errors");
@@ -692,20 +521,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn capture_entry_points_reject_targets_without_resolved_addresses() {
+    async fn capture_rejects_targets_without_resolved_addresses() {
         let capture = ServerHelloNetworkCapture::new(Target {
             hostname: "example.com".to_string(),
             port: 443,
             ip_addresses: Vec::new(),
         });
 
-        assert!(
-            capture
-                .capture()
-                .unwrap_err()
-                .to_string()
-                .contains("No IP addresses")
-        );
         assert!(
             capture
                 .capture_async()
