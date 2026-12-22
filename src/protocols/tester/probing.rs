@@ -583,6 +583,11 @@ impl ProtocolTester {
     }
 }
 
+/// QUIC version 1 (RFC 9000).
+const QUIC_V1: [u8; 4] = 0x0000_0001_u32.to_be_bytes();
+/// QUIC version 2 is 0x6b3343cf (RFC 9369 §3.1), not 0x00000002.
+const QUIC_V2: [u8; 4] = 0x6b33_43cf_u32.to_be_bytes();
+
 /// Size every QUIC client datagram that can open a connection must reach
 /// (RFC 9000 §14.1); servers drop smaller ones without answering.
 const QUIC_MIN_INITIAL_DATAGRAM: usize = 1200;
@@ -632,7 +637,7 @@ fn classify_quic_response(response: &[u8]) -> Result<ProtocolProbeOutcome> {
     let (versions, _) = versions.as_chunks::<4>();
     if versions
         .iter()
-        .any(|item| *item == [0, 0, 0, 1] || *item == [0, 0, 0, 2])
+        .any(|item| *item == QUIC_V1 || *item == QUIC_V2)
     {
         Ok(ProtocolProbeOutcome::Supported)
     } else {
@@ -1363,6 +1368,18 @@ mod legacy_probe_tests {
         assert_eq!(
             classify_quic_response(&[0xc0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3])
                 .expect("unsupported version list should classify"),
+            ProtocolProbeOutcome::Inconclusive
+        );
+        // RFC 9369: a server offering only QUIC v2 lists 0x6b3343cf; the
+        // never-assigned 0x00000002 says nothing about QUIC.
+        assert_eq!(
+            classify_quic_response(&[0xc0, 0, 0, 0, 0, 0, 0, 0x6b, 0x33, 0x43, 0xcf])
+                .expect("QUIC v2 version list should classify"),
+            ProtocolProbeOutcome::Supported
+        );
+        assert_eq!(
+            classify_quic_response(&[0xc0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2])
+                .expect("unassigned version 2 should classify"),
             ProtocolProbeOutcome::Inconclusive
         );
     }
