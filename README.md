@@ -524,6 +524,9 @@ RC4 with TLS 1.1+ caps it at `C`, RC4 on older protocols at `B`, and an
 RC4-only server is graded `F`. A 64-bit block cipher (3DES) caps it at `C`
 only when TLS 1.1+ would negotiate it (the server prefers it or offers nothing
 else), matching SSL Labs, which leaves google.com's last-resort 3DES at `B`;
+SSL 3.0 as the best protocol grades `F`; no forward-secrecy suite, or no AEAD
+suite, caps the grade at `B` (applied only when no cipher probe failed, since
+an incomplete list does not prove the suites are missing);
 each cap is listed in the rating warnings.
 Confirmed vulnerabilities follow the SSL Labs rating guide: Heartbleed, CCS
 injection (CVE-2014-0224), Ticketbleed, ROBOT, DROWN, POODLE TLS,
@@ -1221,10 +1224,7 @@ and the conditions that produce an inconclusive verdict.
 
 Client simulations expose a versioned compatibility contract with explicit
 rustls and metadata-only limitations; see
-[client compatibility profiles](docs/client-compatibility-profiles.md). A simulated
-client whose rustls handshake the server refuses, while the real client also
-offers suites or groups rustls cannot send (CBC, static RSA, DHE, FFDHE), is
-reported as inconclusive rather than failed.
+[client compatibility profiles](docs/client-compatibility-profiles.md).
 Delegated-credential checks parse OpenSSL's decrypted TLS 1.3 `Certificate`
 handshake and verify RFC 9345 extension 34 when present; TLS 1.2 uses the
 X.509 prerequisite fallback and certificate-only backends conservatively report

@@ -227,9 +227,10 @@ impl RatingCalculator {
     }
 
     /// SSL Labs caps for missing TLS 1.2 and legacy ciphers (rating guide
-    /// 2009i-2009n): no TLS 1.2 (nor 1.3) caps at C, RC4 at B, RC4 or a 64-bit
-    /// block cipher (3DES, DES, IDEA, RC2) negotiated with TLS 1.1+ at C, and
-    /// RC4-only servers fail.
+    /// 2009i-2009p): no TLS 1.2 (nor 1.3) caps at C, RC4 at B, RC4 or a 64-bit
+    /// block cipher (3DES, DES, IDEA, RC2) negotiated with TLS 1.1+ at C,
+    /// RC4-only servers and SSL 3.0 as the best protocol fail, and no forward
+    /// secrecy or no AEAD suite caps at B.
     fn legacy_cipher_caps(
         protocols: &[ProtocolTestResult],
         ciphers: &HashMap<Protocol, ProtocolCipherSummary>,
@@ -289,6 +290,39 @@ impl RatingCalculator {
                 Grade::C,
                 "64-bit block cipher (3DES) negotiated with TLS 1.1 or newer - grade capped at C",
             ));
+        }
+        // SSL 3.0 as the best protocol fails (2009i). An inconclusive TLS
+        // probe is not evidence that TLS is missing.
+        if protocols
+            .iter()
+            .any(|p| p.supported && p.protocol == Protocol::SSLv3)
+            && ![
+                Protocol::TLS10,
+                Protocol::TLS11,
+                Protocol::TLS12,
+                Protocol::TLS13,
+            ]
+            .into_iter()
+            .any(maybe_supports)
+        {
+            caps.push((Grade::F, "SSL 3.0 is the best protocol supported - grade F"));
+        }
+        // No forward secrecy or no AEAD suite at all caps at B (2009p). Only a
+        // complete cipher list proves a suite kind is missing.
+        let complete = ciphers.values().all(|summary| summary.failed_probes == 0);
+        if complete && suites().next().is_some() {
+            if !suites().any(|(_, cipher)| cipher.has_forward_secrecy()) {
+                caps.push((
+                    Grade::B,
+                    "Forward secrecy not supported - grade capped at B",
+                ));
+            }
+            if !suites().any(|(_, cipher)| cipher.is_aead()) {
+                caps.push((
+                    Grade::B,
+                    "No AEAD cipher suites supported - grade capped at B",
+                ));
+            }
         }
         caps
     }

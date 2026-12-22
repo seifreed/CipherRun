@@ -909,7 +909,7 @@ fn graded_results(
 
 #[test]
 fn ssl_labs_legacy_cipher_and_tls12_caps() {
-    let aes = suite("AES128-GCM-SHA256", "AESGCM(128)");
+    let aes = suite("ECDHE-RSA-AES128-GCM-SHA256", "AESGCM(128)");
     let rc4 = suite("RC4-SHA", "RC4(128)");
     let tdes = suite("DES-CBC3-SHA", "3DES(168)");
 
@@ -1142,4 +1142,68 @@ fn short_certificate_keys_cap_like_ssl_labs() {
         assert_eq!(rating.grade, grade);
         assert_eq!(rating.warnings.first().map(String::as_str), warning);
     }
+}
+
+#[test]
+fn missing_forward_secrecy_or_aead_caps_at_b_only_on_complete_lists() {
+    let fs_aead = suite("ECDHE-RSA-AES128-GCM-SHA256", "AESGCM(128)");
+    let rsa_gcm = suite("AES128-GCM-SHA256", "AESGCM(128)");
+    let fs_cbc = suite("ECDHE-RSA-AES128-SHA", "AES(128)");
+    let modern = [Protocol::TLS12, Protocol::TLS13];
+
+    let clean = graded(&modern, &[(Protocol::TLS12, fs_aead)]);
+    assert_eq!(clean.grade, Grade::A, "{clean:?}");
+
+    let no_fs = graded(&modern, &[(Protocol::TLS12, rsa_gcm.clone())]);
+    assert_eq!(no_fs.grade, Grade::B);
+    assert_eq!(
+        no_fs.warnings,
+        ["Forward secrecy not supported - grade capped at B"]
+    );
+
+    let no_aead = graded(&modern, &[(Protocol::TLS12, fs_cbc)]);
+    assert_eq!(no_aead.grade, Grade::B);
+    assert_eq!(
+        no_aead.warnings,
+        ["No AEAD cipher suites supported - grade capped at B"]
+    );
+
+    // A list with failed probes may be missing the FS suites: no cap.
+    let protocols: Vec<_> = modern
+        .iter()
+        .map(|protocol| protocol_result(*protocol, false, 1))
+        .collect();
+    let mut ciphers = ciphers_with_counts(CipherCounts {
+        total: 1,
+        high_strength: 1,
+        aead: 1,
+        ..Default::default()
+    });
+    let tls12 = ciphers.get_mut(&Protocol::TLS12).expect("TLS 1.2 summary");
+    tls12.supported_ciphers.push(rsa_gcm);
+    tls12.failed_probes = 3;
+    let incomplete = RatingCalculator::calculate(&protocols, &ciphers, None, &[]);
+    assert_eq!(incomplete.grade, Grade::A, "{incomplete:?}");
+}
+
+#[test]
+fn ssl3_as_best_protocol_fails_unless_tls_may_be_supported() {
+    let aes = suite("ECDHE-RSA-AES128-GCM-SHA256", "AESGCM(128)");
+
+    let ssl3_only = graded(&[Protocol::SSLv3], &[(Protocol::SSLv3, aes.clone())]);
+    assert_eq!(ssl3_only.grade, Grade::F);
+    assert!(
+        ssl3_only
+            .warnings
+            .iter()
+            .any(|w| w == "SSL 3.0 is the best protocol supported - grade F")
+    );
+
+    // An inconclusive TLS 1.0 probe is not proof that TLS is missing.
+    let mut tls10_unknown = protocol_result(Protocol::TLS10, false, 0);
+    tls10_unknown.supported = false;
+    tls10_unknown.inconclusive = true;
+    let protocols = [protocol_result(Protocol::SSLv3, false, 1), tls10_unknown];
+    let rating = graded_results(&protocols, &[(Protocol::SSLv3, aes)]);
+    assert_ne!(rating.grade, Grade::F, "{rating:?}");
 }
