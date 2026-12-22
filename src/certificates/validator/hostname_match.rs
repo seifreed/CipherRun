@@ -44,6 +44,17 @@ impl CertificateValidator {
         let hostname_lower = hostname_lower.strip_suffix('.').unwrap_or(&hostname_lower);
         let hostname_lower = hostname_lower.to_string();
 
+        // An IP address is an iPAddress identity (RFC 6125 §6.2.1): compare
+        // addresses, not strings, so "2001:db8:0:0::1" matches the SAN
+        // "2001:db8::1", and never let a DNS wildcard match an address.
+        if let Ok(address) = hostname_lower
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<std::net::IpAddr>()
+        {
+            return self.check_ip_hostname(address, cert, issues);
+        }
+
         // Check Subject Alternative Names
         for san in &cert.san {
             // Also normalize SANs by removing trailing dots for comparison
@@ -110,6 +121,26 @@ impl CertificateValidator {
 
         false
     }
+
+    /// Match an IP-address target against the certificate's IP SANs (or, when
+    /// the certificate has no SAN at all, its CN) by address value.
+    fn check_ip_hostname(
+        &self,
+        address: std::net::IpAddr,
+        cert: &CertificateInfo,
+        issues: &mut Vec<ValidationIssue>,
+    ) -> bool {
+        let same_address = |name: &str| name.trim().parse::<std::net::IpAddr>() == Ok(address);
+        let matched = if cert.san.is_empty() {
+            extract_cn_value(&cert.subject.to_lowercase()).is_some_and(same_address)
+        } else {
+            cert.san.iter().any(|san| same_address(san))
+        };
+        if !matched {
+            push_hostname_mismatch(&self.hostname, &cert.san, issues);
+        }
+        matched
+    }
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -142,6 +173,33 @@ mod tests {
             certificate_transparency: None,
             der_bytes: vec![],
         }
+    }
+
+    #[test]
+    fn test_ip_hostname_matches_ip_sans_by_address() {
+        let cert = test_cert("CN=unused", &["*.0.0.1", "example.com", "2001:db8::1"]);
+        for (hostname, expected) in [
+            ("2001:db8:0:0:0:0:0:1", true),
+            ("[2001:DB8::1]", true),
+            ("2001:db8::2", false),
+            // A DNS wildcard never matches an address.
+            ("10.0.0.1", false),
+        ] {
+            let validator = CertificateValidator::new(hostname.to_string());
+            let mut issues = Vec::new();
+            assert_eq!(
+                validator.check_hostname(&cert, &mut issues),
+                expected,
+                "{hostname}"
+            );
+            assert_eq!(issues.is_empty(), expected, "{hostname}");
+        }
+
+        // Without any SAN the CN is compared by address as well.
+        let validator = CertificateValidator::new("2001:db8:0::1".to_string());
+        let mut issues = Vec::new();
+        assert!(validator.check_hostname(&test_cert("CN=2001:db8::1", &[]), &mut issues));
+        assert!(!validator.check_hostname(&test_cert("CN=*.db8::1", &[]), &mut issues));
     }
 
     #[test]
