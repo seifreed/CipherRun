@@ -93,10 +93,15 @@ impl ComplianceChecker {
 
     fn signature_algorithm_aliases(value: &str) -> Vec<String> {
         let mut aliases = vec![normalize_signature_algorithm_name(value)];
+        // The certificate parser emits OID short names such as
+        // `sha256WithRSAEncryption`, which carry no separator between the hash
+        // and the key algorithm: split on the `With` joiner too, so `sha1`
+        // matches `sha1WithRSAEncryption` the way it matches `ecdsa-with-SHA1`.
         let parts: Vec<String> = value
             .split(|c: char| !c.is_ascii_alphanumeric())
-            .filter(|part| !part.is_empty())
             .map(normalize_signature_algorithm_name)
+            .flat_map(|part| part.split("WITH").map(str::to_string).collect::<Vec<_>>())
+            .filter(|part| !part.is_empty())
             .collect();
         aliases.extend(parts.iter().cloned());
         aliases.extend(parts.windows(2).map(|pair| pair.concat()));

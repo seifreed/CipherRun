@@ -730,3 +730,33 @@ fn test_check_vulnerabilities_maps_each_severity_and_cve_fallback() {
     assert_eq!(violations[0].evidence, "CVE-2014-0160");
     assert_eq!(violations[1].evidence, "Heartbleed");
 }
+
+/// The certificate parser emits OID short names (`sha1WithRSAEncryption`,
+/// `sha256WithRSAEncryption`) with no separator between hash and key
+/// algorithm; the shipped frameworks list bare hashes (`sha1`, `sha256`).
+#[test]
+fn test_check_signature_matches_parser_oid_short_names() {
+    let rule = Rule {
+        allowed: vec!["sha256".to_string(), "sha384".to_string()],
+        denied: vec!["md5".to_string(), "sha1".to_string()],
+        ..base_rule("SignatureAlgorithm")
+    };
+
+    let mut results = create_certificate_assessment("2027-01-01 00:00:00 +0000".to_string(), true);
+    leaf_certificate_mut(&mut results).signature_algorithm = "sha1WithRSAEncryption".to_string();
+    let violations =
+        ComplianceChecker::check_signature(&rule, &results).expect("test assertion should succeed");
+    assert_eq!(violations.len(), 1, "{violations:?}");
+    assert_eq!(
+        violations[0].violation_type,
+        "Prohibited Signature Algorithm"
+    );
+    assert_eq!(violations[0].severity, Severity::High);
+
+    for compliant in ["sha256WithRSAEncryption", "ecdsa-with-SHA384"] {
+        leaf_certificate_mut(&mut results).signature_algorithm = compliant.to_string();
+        let violations = ComplianceChecker::check_signature(&rule, &results)
+            .expect("test assertion should succeed");
+        assert!(violations.is_empty(), "{compliant}: {violations:?}");
+    }
+}
