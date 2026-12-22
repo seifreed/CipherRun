@@ -1,11 +1,56 @@
 // Telnet STARTTLS Negotiator
-// RFC 2817 - Upgrading to TLS Within HTTP/1.1
+// START_TLS option: draft-altman-telnet-starttls-02
 
 use super::protocols::{StarttlsNegotiator, StarttlsProtocol};
 use crate::Result;
 use async_trait::async_trait;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+
+const IAC: u8 = 0xFF;
+const WILL: u8 = 0xFB;
+const WONT: u8 = 0xFC;
+const DO: u8 = 0xFD;
+const DONT: u8 = 0xFE;
+const SB: u8 = 0xFA;
+const SE: u8 = 0xF0;
+const START_TLS: u8 = 0x2E;
+const FOLLOWS: u8 = 0x01;
+/// `IAC SB START_TLS FOLLOWS IAC SE`.
+const FOLLOWS_SUBNEGOTIATION: [u8; 6] = [IAC, SB, START_TLS, FOLLOWS, IAC, SE];
+/// Longest subnegotiation payload kept; longer ones are drained, not stored.
+const MAX_SUBNEGOTIATION_LEN: usize = 64;
+
+fn telnet_starttls_error(reason: String) -> crate::error::TlsError {
+    crate::error::TlsError::StarttlsError {
+        protocol: "Telnet".to_string(),
+        details: format!("STARTTLS negotiation failed: {reason}"),
+    }
+}
+
+/// Read a subnegotiation body after `IAC SB` up to and including `IAC SE`,
+/// returning the unescaped payload (truncated to `MAX_SUBNEGOTIATION_LEN`).
+async fn read_subnegotiation(stream: &mut TcpStream) -> Result<Vec<u8>> {
+    let mut payload = Vec::new();
+    loop {
+        let byte = stream.read_u8().await?;
+        if byte == IAC {
+            match stream.read_u8().await? {
+                SE => return Ok(payload),
+                // IAC IAC is an escaped 0xFF data byte inside the payload.
+                escaped => push_bounded(&mut payload, escaped),
+            }
+        } else {
+            push_bounded(&mut payload, byte);
+        }
+    }
+}
+
+fn push_bounded(payload: &mut Vec<u8>, byte: u8) {
+    if payload.len() < MAX_SUBNEGOTIATION_LEN {
+        payload.push(byte);
+    }
+}
 
 /// Telnet STARTTLS negotiator
 #[derive(Default)]
@@ -20,15 +65,11 @@ impl TelnetNegotiator {
 #[async_trait]
 impl StarttlsNegotiator for TelnetNegotiator {
     async fn negotiate_starttls(&self, stream: &mut TcpStream) -> Result<()> {
-        // Telnet option negotiation (RFC 854); STARTTLS option per RFC 2817.
-        const IAC: u8 = 0xFF;
-        const WILL: u8 = 0xFB;
-        const WONT: u8 = 0xFC;
-        const DO: u8 = 0xFD;
-        const DONT: u8 = 0xFE;
-        const SB: u8 = 0xFA;
-        const SE: u8 = 0xF0;
-        const START_TLS: u8 = 0x2E;
+        // Telnet option negotiation (RFC 854) with the START_TLS option of
+        // draft-altman-telnet-starttls: after the server's DO START_TLS both
+        // sides exchange `IAC SB START_TLS FOLLOWS IAC SE`, and the ClientHello
+        // may only be sent once the server's FOLLOWS has arrived. Starting TLS
+        // straight after DO makes the server read the ClientHello as telnet data.
         // Bound how many commands we scan so a misbehaving server cannot make us
         // loop forever (read timeouts are enforced by the caller).
         const MAX_COMMANDS: usize = 256;
@@ -38,10 +79,9 @@ impl StarttlsNegotiator for TelnetNegotiator {
         stream.flush().await?;
 
         // Telnet servers routinely interleave other option negotiations (ECHO,
-        // SGA, NAWS, ...) before answering ours. The previous fixed 3-byte read
-        // mistook the first such option for the START_TLS verdict and reported a
-        // false negative. Scan IAC commands until we see the verdict for the
-        // START_TLS option specifically.
+        // SGA, NAWS, ...) before answering ours, so scan IAC commands until we
+        // see the verdict for the START_TLS option specifically.
+        let mut sent_follows = false;
         for _ in 0..MAX_COMMANDS {
             if stream.read_u8().await? != IAC {
                 // Data byte outside an IAC command — ignore.
@@ -50,28 +90,26 @@ impl StarttlsNegotiator for TelnetNegotiator {
             match stream.read_u8().await? {
                 command @ (WILL | WONT | DO | DONT) => {
                     let option = stream.read_u8().await?;
-                    if option == START_TLS {
-                        return if command == DO {
-                            Ok(())
-                        } else {
-                            Err(crate::error::TlsError::StarttlsError {
-                                protocol: "Telnet".to_string(),
-                                details: "STARTTLS negotiation failed: server refused the option"
-                                    .to_string(),
-                            })
-                        };
+                    if option != START_TLS || sent_follows {
+                        // Negotiation for an unrelated option (or a repeated
+                        // START_TLS answer) — skip it.
+                        continue;
                     }
-                    // Negotiation for an unrelated option — skip it.
+                    if command != DO {
+                        return Err(telnet_starttls_error(
+                            "server refused the option".to_string(),
+                        ));
+                    }
+                    tracing::debug!(event = "starttls.telnet.follows_sent", "sending FOLLOWS");
+                    stream.write_all(&FOLLOWS_SUBNEGOTIATION).await?;
+                    stream.flush().await?;
+                    sent_follows = true;
                 }
                 SB => {
-                    // Subnegotiation: skip until the terminating IAC SE.
-                    let mut prev_iac = false;
-                    loop {
-                        let b = stream.read_u8().await?;
-                        if prev_iac && b == SE {
-                            break;
-                        }
-                        prev_iac = b == IAC;
+                    // Subnegotiation: read until the terminating IAC SE.
+                    let payload = read_subnegotiation(stream).await?;
+                    if sent_follows && payload == [START_TLS, FOLLOWS] {
+                        return Ok(());
                     }
                 }
                 // IAC IAC is an escaped data byte; any other command (GA, NOP,
@@ -80,11 +118,12 @@ impl StarttlsNegotiator for TelnetNegotiator {
             }
         }
 
-        Err(crate::error::TlsError::StarttlsError {
-            protocol: "Telnet".to_string(),
-            details: "STARTTLS negotiation failed: no verdict within option-negotiation limit"
-                .to_string(),
-        })
+        let stage = if sent_follows {
+            "server never sent START_TLS FOLLOWS"
+        } else {
+            "no verdict within option-negotiation limit"
+        };
+        Err(telnet_starttls_error(stage.to_string()))
     }
 
     fn protocol(&self) -> StarttlsProtocol {
@@ -111,8 +150,9 @@ mod tests {
         assert_eq!(negotiator.protocol(), StarttlsProtocol::Telnet);
     }
 
-    #[tokio::test]
-    async fn test_telnet_negotiate_starttls_success() {
+    /// Run the negotiator against a fake server that reads our WILL, sends
+    /// `first`, and (when `expect_follows`) reads our FOLLOWS before sending `after`.
+    async fn negotiate_against(first: Vec<u8>, expect_follows: bool, after: Vec<u8>) -> Result<()> {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
 
@@ -120,15 +160,87 @@ mod tests {
             let (mut stream, _) = listener.accept().await.unwrap();
             let mut buf = [0u8; 3];
             stream.read_exact(&mut buf).await.unwrap();
-            assert_eq!(buf, [0xFF, 0xFB, 0x2E]);
-            stream.write_all(&[0xFF, 0xFD, 0x2E]).await.unwrap();
+            assert_eq!(buf, [IAC, WILL, START_TLS]);
+            stream.write_all(&first).await.unwrap();
+            if expect_follows {
+                let mut follows = [0u8; 6];
+                stream.read_exact(&mut follows).await.unwrap();
+                assert_eq!(follows, FOLLOWS_SUBNEGOTIATION);
+            }
+            stream.write_all(&after).await.unwrap();
         });
 
         let mut client = TcpStream::connect(addr).await.unwrap();
-        let negotiator = TelnetNegotiator::new();
-        negotiator.negotiate_starttls(&mut client).await.unwrap();
-
+        let result = TelnetNegotiator::new()
+            .negotiate_starttls(&mut client)
+            .await;
         server.await.unwrap();
+        result
+    }
+
+    #[tokio::test]
+    async fn test_telnet_negotiate_starttls_success() {
+        // draft-altman-telnet-starttls 7.1: DO, client FOLLOWS, server FOLLOWS.
+        negotiate_against(
+            vec![IAC, DO, START_TLS],
+            true,
+            FOLLOWS_SUBNEGOTIATION.to_vec(),
+        )
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_telnet_do_without_server_follows_is_not_success() {
+        // Regression: TLS used to start right after DO START_TLS, before the
+        // FOLLOWS exchange, so the server read the ClientHello as telnet data.
+        let err = negotiate_against(vec![IAC, DO, START_TLS], true, Vec::new())
+            .await
+            .unwrap_err();
+        assert!(!format!("{err}").is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_telnet_follows_exchange_skips_other_subnegotiations_and_repeats() {
+        let mut after = vec![IAC, DO, START_TLS]; // repeated answer is ignored
+        after.extend_from_slice(&[IAC, SB, 0x18, IAC, IAC, 0x00, IAC, SE]);
+        after.extend_from_slice(&[IAC, SB, START_TLS]);
+        after.extend_from_slice(&[0x02; MAX_SUBNEGOTIATION_LEN + 4]); // over the cap
+        after.extend_from_slice(&[IAC, SE]);
+        after.extend_from_slice(&FOLLOWS_SUBNEGOTIATION);
+        negotiate_against(vec![IAC, DO, START_TLS], true, after)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_telnet_server_follows_before_do_is_ignored() {
+        // A FOLLOWS that arrives before the server agreed (and before ours was
+        // sent) must not start TLS.
+        let mut first = FOLLOWS_SUBNEGOTIATION.to_vec();
+        first.extend_from_slice(&[IAC, DONT, START_TLS]);
+        let err = negotiate_against(first, false, Vec::new())
+            .await
+            .unwrap_err();
+        assert!(format!("{err}").contains("server refused the option"));
+    }
+
+    #[tokio::test]
+    async fn test_telnet_missing_server_follows_hits_command_limit() {
+        let after = [IAC, 0xF1].repeat(300); // IAC NOP flood
+        let err = negotiate_against(vec![IAC, DO, START_TLS], true, after)
+            .await
+            .unwrap_err();
+        assert!(format!("{err}").contains("server never sent START_TLS FOLLOWS"));
+    }
+
+    #[tokio::test]
+    async fn test_telnet_no_verdict_hits_command_limit() {
+        let first = b"login banner ".repeat(30);
+        let err = negotiate_against(first, false, Vec::new())
+            .await
+            .unwrap_err();
+        assert!(format!("{err}").contains("no verdict within option-negotiation limit"));
     }
 
     #[tokio::test]
@@ -175,6 +287,9 @@ mod tests {
                 ])
                 .await
                 .unwrap();
+            let mut follows = [0u8; 6];
+            stream.read_exact(&mut follows).await.unwrap();
+            stream.write_all(&FOLLOWS_SUBNEGOTIATION).await.unwrap();
         });
 
         let mut client = TcpStream::connect(addr).await.unwrap();
