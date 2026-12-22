@@ -1334,8 +1334,14 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn test_unreadable_server_flight_logs_the_failed_probe_stage() {
+    /// Runs the client CA probe against a loopback server that reads the
+    /// ClientHello and then misbehaves as `server` decides, and returns the
+    /// `client_cas.probe.failed` event it logged.
+    async fn failed_probe_event<F, Fut>(server: F) -> serde_json::Value
+    where
+        F: FnOnce(tokio::net::TcpStream) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = ()> + Send,
+    {
         use tracing::instrument::WithSubscriber;
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -1344,11 +1350,10 @@ mod tests {
         let addr = listener.local_addr().expect("local addr should exist");
         tokio::spawn(async move {
             if let Ok((mut socket, _)) = listener.accept().await {
-                // A record header announcing 32 bytes, then the connection closes
-                // before the record body arrives.
-                let _ = socket
-                    .write_all(&[0x16, 0x03, 0x03, 0x00, 0x20, 0x02])
-                    .await;
+                // Read the ClientHello first so the client's write completes.
+                let mut hello = [0u8; 4096];
+                let _ = socket.read(&mut hello).await;
+                server(socket).await;
             }
         });
         let target = Target::with_ips("localhost".to_string(), addr.port(), vec![addr.ip()])
@@ -1375,9 +1380,35 @@ mod tests {
             .find(|event| event["fields"]["event_name"] == "client_cas.probe.failed")
             .expect("the failed probe should be logged");
         assert_eq!(event["level"], "DEBUG");
-        assert_eq!(event["fields"]["stage"], "read");
         assert!(event["fields"]["error_code"].is_string(), "{event}");
         assert!(!event.to_string().contains("localhost"), "{event}");
+        event
+    }
+
+    #[tokio::test]
+    async fn test_truncated_server_flight_logs_the_parse_stage() {
+        let event = failed_probe_event(|mut socket| async move {
+            // A record header announcing 32 bytes, then a clean close before
+            // the record body arrives.
+            let _ = socket
+                .write_all(&[0x16, 0x03, 0x03, 0x00, 0x20, 0x02])
+                .await;
+        })
+        .await;
+        assert_eq!(event["fields"]["stage"], "parse");
+    }
+
+    #[tokio::test]
+    async fn test_reset_connection_logs_the_read_stage() {
+        let event = failed_probe_event(|socket| async move {
+            // SO_LINGER 0 turns the close into a reset, so the read fails.
+            socket
+                .set_linger(Some(std::time::Duration::ZERO))
+                .expect("linger should be settable");
+            drop(socket);
+        })
+        .await;
+        assert_eq!(event["fields"]["stage"], "read");
     }
 
     #[tokio::test]
