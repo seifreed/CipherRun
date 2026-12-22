@@ -51,6 +51,488 @@
           ]
         },
         "pqc_readiness": {
+          "properties": {
+            "chain_size_projection": {
+              "description": "Projected TLS authentication size if every classical key and signature in the served chain were replaced by ML-DSA (FIPS 204) at the matching NIST category",
+              "properties": {
+                "auth_increase_percent": {
+                  "type": "number"
+                },
+                "certificates": {
+                  "items": {
+                    "properties": {
+                      "already_pqc": {
+                        "type": "boolean"
+                      },
+                      "current_der_bytes": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "current_key": {
+                        "type": "string"
+                      },
+                      "level_assumed": {
+                        "type": "boolean"
+                      },
+                      "projected_der_bytes": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "projected_key": {
+                        "enum": [
+                          "ML-DSA-44",
+                          "ML-DSA-65",
+                          "ML-DSA-87"
+                        ]
+                      },
+                      "projected_signature": {
+                        "enum": [
+                          "ML-DSA-44",
+                          "ML-DSA-65",
+                          "ML-DSA-87"
+                        ]
+                      },
+                      "subject": {
+                        "type": "string"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "chain_increase_percent": {
+                  "type": "number"
+                },
+                "current_auth_bytes": {
+                  "description": "TLS 1.3 Certificate + CertificateVerify handshake message bytes",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "current_certificate_verify_signature_bytes": {
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "current_chain_bytes": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "leaf_already_pqc": {
+                  "type": "boolean"
+                },
+                "projected_auth_bytes": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "projected_certificate_verify_signature_bytes": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "projected_chain_bytes": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "thresholds": {
+                  "items": {
+                    "properties": {
+                      "current_exceeds": {
+                        "type": "boolean"
+                      },
+                      "limit_bytes": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "projected_exceeds": {
+                        "type": "boolean"
+                      },
+                      "reference": {
+                        "type": "string"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "type": "array"
+                }
+              },
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "client_hello_tolerance": {
+              "description": "Large post-quantum ClientHello tolerance: a classical baseline, an X25519MLKEM768 ClientHello padded past one TCP segment in one TLS record, and the same message split across two records. A multi-IP scan merges every address conservatively (any intolerant address makes the result intolerant) and lists each address in `addresses`",
+              "properties": {
+                "address": {
+                  "description": "Address the probes were sent to (ip:port); absent in a merged result",
+                  "type": "string"
+                },
+                "addresses": {
+                  "description": "Per-address results sorted by address, present when several addresses were probed; each has the fields of a single-address result",
+                  "items": {
+                    "properties": {
+                      "address": {
+                        "type": "string"
+                      },
+                      "details": {
+                        "type": "string"
+                      },
+                      "probes": {
+                        "items": {
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
+                      "verdict": {
+                        "enum": [
+                          "tolerant",
+                          "intolerant",
+                          "fragmentation_intolerant",
+                          "inconclusive"
+                        ]
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "details": {
+                  "type": "string"
+                },
+                "probes": {
+                  "items": {
+                    "properties": {
+                      "alert": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "client_hello_bytes": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "detail": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "kind": {
+                        "enum": [
+                          "baseline",
+                          "large_single_record",
+                          "large_fragmented"
+                        ]
+                      },
+                      "outcome": {
+                        "enum": [
+                          "server_hello",
+                          "hello_retry_request",
+                          "alert",
+                          "timeout",
+                          "connection_reset",
+                          "connection_closed",
+                          "unexpected_response",
+                          "not_sent"
+                        ]
+                      },
+                      "records": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "selected_group": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "verdict": {
+                  "enum": [
+                    "tolerant",
+                    "intolerant",
+                    "fragmentation_intolerant",
+                    "inconclusive"
+                  ]
+                }
+              },
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "dnssec": {
+              "description": "DNSSEC posture of the zone containing the hostname (zone apex found via SOA). Every standardised DNSSEC algorithm is quantum-vulnerable; there is no standardised post-quantum DNSSEC algorithm yet",
+              "properties": {
+                "algorithms": {
+                  "items": {
+                    "properties": {
+                      "classical_strength": {
+                        "enum": [
+                          "recommended",
+                          "acceptable",
+                          "weak",
+                          "unknown"
+                        ]
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "number": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "quantum_vulnerable": {
+                        "type": [
+                          "boolean",
+                          "null"
+                        ]
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "dnskeys": {
+                  "items": {
+                    "properties": {
+                      "algorithm": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "flags": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "key_size_bits": {
+                        "minimum": 0,
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      },
+                      "key_tag": {
+                        "minimum": 0,
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      },
+                      "role": {
+                        "enum": [
+                          "ksk",
+                          "zsk"
+                        ]
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "ds_records": {
+                  "items": {
+                    "properties": {
+                      "algorithm": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "digest_name": {
+                        "type": "string"
+                      },
+                      "digest_type": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "key_tag": {
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "error": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "findings": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "hostname": {
+                  "type": "string"
+                },
+                "legacy_sha1": {
+                  "type": "boolean"
+                },
+                "quantum_vulnerable": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "status": {
+                  "enum": [
+                    "signed",
+                    "unsigned",
+                    "dnskey_without_ds",
+                    "ds_without_dnskey",
+                    "inconclusive",
+                    "not_applicable"
+                  ]
+                },
+                "validation": {
+                  "enum": [
+                    "secure",
+                    "insecure",
+                    "bogus",
+                    "indeterminate",
+                    "not_performed"
+                  ]
+                },
+                "zone": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "negotiated_group": {
+              "description": "Group the server selects when one ClientHello offers a modern client's groups in preference order (profile openssl-3.5-default: X25519MLKEM768, x25519, secp256r1, x448, secp384r1, secp521r1, ffdhe2048, ffdhe3072 with X25519MLKEM768 and x25519 key shares), unlike key_exchange_groups which offers each group alone",
+              "properties": {
+                "address": {
+                  "description": "Address probed (ip:port); absent in a merged result",
+                  "type": "string"
+                },
+                "addresses": {
+                  "description": "Per-address results sorted by address, present when several addresses were probed; each has the fields of a single-address result",
+                  "items": {
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "classical_addresses": {
+                  "description": "Addresses of a merged result that negotiate a classical group",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "client_profile": {
+                  "type": "string"
+                },
+                "client_profile_description": {
+                  "type": "string"
+                },
+                "detail": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "hello_retry": {
+                  "type": "boolean"
+                },
+                "negotiated_group": {
+                  "description": "Group from the TLS 1.3 ServerHello key_share or HelloRetryRequest, or for TLS 1.2 from the ServerKeyExchange (ECDHE named curve, ffdheN for an RFC 7919 prime, else 'DHE p=N bits'); null for RSA key transport or no reply. In a merged multi-IP result, the group of the least post-quantum address",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "outcome": {
+                  "enum": [
+                    "server_hello",
+                    "hello_retry_request",
+                    "alert",
+                    "timeout",
+                    "connection_reset",
+                    "connection_closed",
+                    "unexpected_response",
+                    "not_sent"
+                  ]
+                },
+                "post_quantum": {
+                  "description": "Always false for TLS 1.2; in a merged result false when any address negotiates a classical group",
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "via": {
+                  "description": "Message the group was read from",
+                  "enum": [
+                    "key_share",
+                    "hello_retry_request",
+                    "server_key_exchange",
+                    null
+                  ]
+                }
+              },
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "server_group_preference": {
+              "description": "Whether the server still selects X25519MLKEM768 for a client that lists x25519 first and sends only an x25519 key share (profile classical-first). insists_on_pq: HelloRetryRequest asking for the hybrid group; follows_client: x25519 although the server accepts X25519MLKEM768; classical_only: classical in both probes; not_applicable: TLS 1.2 reply; inconclusive: no group read or hybrid support unknown. In a merged multi-IP result the least post-quantum verdict wins",
+              "properties": {
+                "addresses": {
+                  "description": "Per-address results sorted by address when several addresses were probed",
+                  "items": {
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "detail": {
+                  "type": "string"
+                },
+                "follows_client_addresses": {
+                  "description": "Addresses of a merged result that follow the client",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "probe": {
+                  "description": "The classical-first probe, with the fields of negotiated_group",
+                  "type": "object"
+                },
+                "verdict": {
+                  "enum": [
+                    "insists_on_pq",
+                    "follows_client",
+                    "classical_only",
+                    "not_applicable",
+                    "inconclusive"
+                  ]
+                }
+              },
+              "type": [
+                "object",
+                "null"
+              ]
+            }
+          },
           "type": [
             "object",
             "null"
@@ -419,6 +901,11 @@
               },
               "type": "object"
             },
+            "failed_probes": {
+              "description": "Cipher probes that ended in an error (connection or STARTTLS failure, timeout, server rate limiting) instead of an accept or a rejection. Non-zero means supported_ciphers may be incomplete; with an empty supported_ciphers the protocol was not enumerated.",
+              "minimum": 0,
+              "type": "integer"
+            },
             "supported_ciphers": {
               "items": {
                 "properties": {
@@ -535,6 +1022,172 @@
         "null"
       ]
     },
+    "host_discovery": {
+      "description": "Sibling hosts of the target's registrable domain with a quick post-quantum key exchange check (--discover-hosts); omitted when not requested",
+      "properties": {
+        "blocked_private": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "candidates": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ct_providers": {
+          "description": "Per-service status of the certificate_transparency source (crt.sh and Cert Spotter are queried together and merged)",
+          "items": {
+            "properties": {
+              "error_code": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "names_found": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "outcome": {
+                "enum": [
+                  "ok",
+                  "unavailable"
+                ],
+                "type": "string"
+              },
+              "provider": {
+                "enum": [
+                  "crtsh",
+                  "certspotter"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "provider",
+              "outcome",
+              "names_found"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "domain": {
+          "type": "string"
+        },
+        "hosts": {
+          "items": {
+            "properties": {
+              "hostname": {
+                "type": "string"
+              },
+              "ip": {
+                "type": "string"
+              },
+              "negotiated_group": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "pqc": {
+                "enum": [
+                  "hybrid",
+                  "classical",
+                  "unreachable",
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              "sources": {
+                "items": {
+                  "enum": [
+                    "certificate_transparency",
+                    "mx",
+                    "certificate_san"
+                  ],
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "hostname",
+              "ip",
+              "sources",
+              "pqc"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "limit": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "port": {
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "sources": {
+          "items": {
+            "properties": {
+              "error_code": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "names_found": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "outcome": {
+                "enum": [
+                  "ok",
+                  "unavailable"
+                ],
+                "type": "string"
+              },
+              "source": {
+                "enum": [
+                  "certificate_transparency",
+                  "mx",
+                  "certificate_san"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "source",
+              "outcome",
+              "names_found"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "unresolved": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "domain",
+        "limit",
+        "port",
+        "candidates",
+        "unresolved",
+        "blocked_private",
+        "truncated",
+        "sources",
+        "hosts"
+      ],
+      "type": "object"
+    },
     "http": {
       "description": "HTTP analysis",
       "properties": {
@@ -563,6 +1216,286 @@
           ]
         }
       },
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "mail_security": {
+      "description": "MTA-STS, TLS-RPT and per-MX DANE of an --mx domain (aggregated MX results only)",
+      "properties": {
+        "dane": {
+          "description": "One entry per MX host, in MX priority order",
+          "items": {
+            "properties": {
+              "address_dnssec": {
+                "description": "DNSSEC status label (e.g. secure, insecure, bogus, indeterminate)",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "error_code": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "hostname": {
+                "type": "string"
+              },
+              "records": {
+                "items": {
+                  "properties": {
+                    "data": {
+                      "description": "Certificate association data, lowercase hex",
+                      "type": "string"
+                    },
+                    "failure": {
+                      "enum": [
+                        "no_match",
+                        "chain_not_verified",
+                        "name_mismatch",
+                        "anchor_not_presented"
+                      ],
+                      "type": "string"
+                    },
+                    "matched": {
+                      "type": [
+                        "boolean",
+                        "null"
+                      ]
+                    },
+                    "matching_type": {
+                      "maximum": 255,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "selector": {
+                      "maximum": 255,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "usable": {
+                      "type": "boolean"
+                    },
+                    "usage": {
+                      "maximum": 255,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "usage_name": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "usage",
+                    "selector",
+                    "matching_type",
+                    "usage_name",
+                    "data",
+                    "usable"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "status": {
+                "enum": [
+                  "not_published",
+                  "valid",
+                  "mismatch",
+                  "no_usable_records",
+                  "insecure",
+                  "bogus",
+                  "indeterminate",
+                  "certificate_unavailable",
+                  "dns_error",
+                  "mx_insecure",
+                  "mx_bogus",
+                  "mx_indeterminate",
+                  "anchor_not_presented",
+                  "address_insecure",
+                  "address_bogus",
+                  "address_indeterminate"
+                ],
+                "type": "string"
+              },
+              "tlsa_dnssec": {
+                "description": "DNSSEC status label (e.g. secure, insecure, bogus, indeterminate)",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "tlsa_name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "hostname",
+              "tlsa_name",
+              "status",
+              "records"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "domain": {
+          "type": "string"
+        },
+        "mta_sts": {
+          "properties": {
+            "errors": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "mx_coverage": {
+              "items": {
+                "properties": {
+                  "certificate_valid": {
+                    "type": [
+                      "boolean",
+                      "null"
+                    ]
+                  },
+                  "hostname": {
+                    "type": "string"
+                  },
+                  "matched_pattern": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "hostname"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "policy": {
+              "properties": {
+                "max_age": {
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "mode": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "mx": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "version": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "policy_url": {
+              "type": "string"
+            },
+            "status": {
+              "enum": [
+                "not_published",
+                "valid",
+                "invalid",
+                "policy_unavailable",
+                "dns_error"
+              ],
+              "type": "string"
+            },
+            "txt_record": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "warnings": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "status",
+            "policy_url",
+            "mx_coverage",
+            "errors",
+            "warnings"
+          ],
+          "type": "object"
+        },
+        "mx_dnssec": {
+          "description": "DNSSEC status of the MX RRset; DANE applies only when secure",
+          "type": "string"
+        },
+        "tls_rpt": {
+          "properties": {
+            "errors": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "published": {
+              "type": "boolean"
+            },
+            "record": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "rua": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "published",
+            "rua",
+            "errors"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "domain",
+        "mta_sts",
+        "tls_rpt",
+        "mx_dnssec",
+        "dane"
+      ],
       "type": [
         "object",
         "null"
@@ -712,6 +1645,10 @@
       "description": "Total scan time in milliseconds",
       "minimum": 0,
       "type": "integer"
+    },
+    "scanned_ip": {
+      "description": "Address a single-address scan connected to (--ip, --first-ip-only, or a host resolving to one address); absent for multi-IP scans (see scanned_ips) and behind a socks5h:// proxy",
+      "type": "string"
     },
     "scanner_version": {
       "description": "CipherRun package version",
