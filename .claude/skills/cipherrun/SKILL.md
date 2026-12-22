@@ -123,7 +123,11 @@ cipherrun pqc --ssh-host github.com [--ssh-port 22] [--json]           # live SS
 - ML-DSA-only servers (TLS 1.3) are detected; certificates show `ML-DSA-65` /
   `SLH-DSA-*` / composite `MLDSA65-ECDSA-P256-SHA512` / `gost2012_256` names,
   not OIDs; an unknown key OID is shown as the OID (logged
-  `certificate.public_key.unrecognized`) and never fails the cert phase. All client simulations failing against them is
+  `certificate.public_key.unrecognized`) and never fails the cert phase. A
+  GOST or unknown key (leaf or intermediate) is a Critical
+  `UnsupportedKeyAlgorithm` issue and grades T (score 0) even when the chain
+  verifies: browsers cannot use it. ML-DSA/SLH-DSA/composite keys are not
+  penalised. All client simulations failing against them is
   real: the simulated browsers offer no ML-DSA scheme.
 - `--show-sigs` lists 27 schemes (legacy MD5/SHA-1/SHA-224/DSA ones TLS 1.2 only): TLS 1.2 via ServerKeyExchange, TLS 1.3 via a
   one-scheme OpenSSL handshake each (incl. `rsa_pss_pss_*`, `mldsa44/65/87`).

@@ -40,10 +40,20 @@ impl CertificateValidator {
             .map(|subject| format!("Intermediate CA certificate '{subject}': "))
             .unwrap_or_default();
         let advisories = intermediate.is_none() && !self.skip_warnings;
+        let family = crate::certificates::parser::PublicKeyFamily::of(&cert.public_key_algorithm);
+        if family == crate::certificates::parser::PublicKeyFamily::Other {
+            issues.push(ValidationIssue {
+                severity: IssueSeverity::Critical,
+                issue_type: IssueType::UnsupportedKeyAlgorithm,
+                description: format!(
+                    "{prefix}Unsupported public key algorithm '{}': no major browser accepts it, so the certificate is not trusted",
+                    cert.public_key_algorithm
+                ),
+            });
+            return false;
+        }
         if let Some(key_size) = cert.public_key_size {
-            let is_ec =
-                crate::certificates::parser::PublicKeyFamily::of(&cert.public_key_algorithm)
-                    == crate::certificates::parser::PublicKeyFamily::EllipticCurve;
+            let is_ec = family == crate::certificates::parser::PublicKeyFamily::EllipticCurve;
 
             if is_ec {
                 // EC keys: below 224 is always a High severity finding regardless of skip_warnings
@@ -307,6 +317,94 @@ mod tests {
 
         assert!(validator.check_key_strength(&cert, &mut issues));
         assert!(issues.is_empty());
+    }
+
+    /// An X25519 certificate whose key OID is rewritten to the unassigned
+    /// 1.3.101.127: it parses (f3e331cd) with the OID as its algorithm.
+    fn unknown_key_certificate() -> CertificateInfo {
+        use openssl::pkey::PKey;
+        let key = PKey::generate_x25519().unwrap();
+        let signer = PKey::from_rsa(openssl::rsa::Rsa::generate(2048).unwrap()).unwrap();
+        let mut builder = openssl::x509::X509Builder::new().unwrap();
+        builder.set_pubkey(&key).unwrap();
+        let now = openssl::asn1::Asn1Time::days_from_now(0).unwrap();
+        builder.set_not_before(&now).unwrap();
+        builder.set_not_after(&now).unwrap();
+        builder
+            .sign(&signer, openssl::hash::MessageDigest::sha256())
+            .unwrap();
+        let mut der = builder.build().to_der().unwrap();
+        let x25519_oid = [0x06, 0x03, 0x2b, 0x65, 0x6e];
+        let offset = der
+            .windows(x25519_oid.len())
+            .position(|window| window == x25519_oid)
+            .unwrap();
+        der[offset + 4] = 0x7f;
+        crate::certificates::parser::CertificateParser::parse_certificate(&der).unwrap()
+    }
+
+    /// GOST and unrecognised keys are unusable by every major browser, so
+    /// they raise a Critical UnsupportedKeyAlgorithm issue on the leaf and on
+    /// intermediates, even with --skip-warnings. Post-quantum keys (FIPS 204/
+    /// 205) have no size and raise nothing.
+    #[test]
+    fn unsupported_key_algorithms_are_critical_and_post_quantum_keys_pass() {
+        let validator = CertificateValidator::with_skip_warnings("example.com".to_string(), true);
+        let unknown = unknown_key_certificate();
+        assert_eq!(unknown.public_key_algorithm, "1.3.101.127");
+        let gost = CertificateInfo {
+            public_key_algorithm: "gost2012_256".to_string(),
+            public_key_size: None,
+            ..base_cert(
+                "2024-01-01 00:00:00 +0000".to_string(),
+                "2025-01-01 00:00:00 +0000".to_string(),
+            )
+        };
+        for (cert, name) in [(&unknown, "1.3.101.127"), (&gost, "gost2012_256")] {
+            let mut issues = Vec::new();
+            assert!(!validator.check_key_strength(cert, &mut issues));
+            assert_eq!(issues.len(), 1, "{issues:?}");
+            assert_eq!(issues[0].severity, IssueSeverity::Critical);
+            assert_eq!(issues[0].issue_type, IssueType::UnsupportedKeyAlgorithm);
+            assert!(issues[0].description.contains(name), "{issues:?}");
+            assert!(!issues[0].description.starts_with("Intermediate"));
+        }
+
+        let leaf = CertificateInfo {
+            subject: "CN=leaf".to_string(),
+            issuer: "CN=GOST CA".to_string(),
+            ..base_cert(
+                "2024-01-01 00:00:00 +0000".to_string(),
+                "2025-01-01 00:00:00 +0000".to_string(),
+            )
+        };
+        let gost_ca = CertificateInfo {
+            subject: "CN=GOST CA".to_string(),
+            issuer: "CN=Root".to_string(),
+            ..gost.clone()
+        };
+        let chain = CertificateChain {
+            certificates: vec![leaf, gost_ca],
+            chain_length: 2,
+            chain_size_bytes: 0,
+        };
+        let mut issues = Vec::new();
+        assert!(!validator.check_chain_key_strength(&chain, &mut issues));
+        assert_eq!(issues[0].issue_type, IssueType::UnsupportedKeyAlgorithm);
+        assert!(
+            issues[0]
+                .description
+                .starts_with("Intermediate CA certificate 'CN=GOST CA': Unsupported"),
+            "{issues:?}"
+        );
+
+        let mldsa = crate::certificates::parser::CertificateParser::parse_certificate(
+            include_bytes!("../parser/testdata/mldsa65-leaf.der"),
+        )
+        .unwrap();
+        let mut issues = Vec::new();
+        assert!(validator.check_key_strength(&mldsa, &mut issues));
+        assert!(issues.is_empty(), "{issues:?}");
     }
 
     #[test]

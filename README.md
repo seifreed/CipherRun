@@ -1756,8 +1756,13 @@ algorithms with fixed parameter sets, so they pass compliance key-size rules
 and `--policy` `min_key_size`. GOST keys (`gost2001`, `gost2012_256`,
 `gost2012_512`) and keys of an unrecognised OID (shown as the OID) still parse,
 with their HPKP pin taken from the certificate's SubjectPublicKeyInfo, but fail
-compliance key-size rules closed as `Unrecognized Key Type`. The terminal shows
-`Key: <algorithm>` for keys without a size.
+compliance key-size rules closed as `Unrecognized Key Type`. No major browser
+accepts them in WebPKI, so a GOST or unrecognised key on the leaf or an
+intermediate raises a Critical `UnsupportedKeyAlgorithm` certificate issue and
+the rating grades the certificate as not trusted: grade T, score 0, certificate
+score 0 (as SSL Labs does for a certificate clients cannot use). Post-quantum
+keys raise no key-strength issue. The terminal shows `Key: <algorithm>` for
+keys without a size.
 Trust-store and fingerprint refreshes are traceable through the generated
 [data provenance manifest](docs/data-provenance.md), which records their
 source, revision, counts, and SHA-256 values.

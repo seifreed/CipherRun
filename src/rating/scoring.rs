@@ -231,6 +231,12 @@ impl RatingCalculator {
                 // no longer trusts it (T).
                 grade = Grade::T;
                 score = 0;
+            } else if has_unsupported_key(cert) {
+                // GOST or unknown key: no browser can use it, so SSL Labs
+                // reports the certificate as not trusted (T).
+                grade = Grade::T;
+                score = 0;
+                warnings.push(UNSUPPORTED_KEY_WARNING.to_string());
             } else if !cert.hostname_match {
                 grade = Grade::M; // Certificate name mismatch
                 score = 0;
@@ -368,6 +374,11 @@ impl RatingCalculator {
 
         // Invalid hostname
         if !cert.hostname_match {
+            return 0;
+        }
+
+        // A key no browser supports leaves the certificate untrusted
+        if has_unsupported_key(cert) {
             return 0;
         }
 
@@ -703,6 +714,18 @@ fn incomplete_chain_cap(certificate: Option<&ValidationResult>) -> Option<(Grade
                     .any(|issue| issue.issue_type == IssueType::ChainIncomplete)
         })
         .map(|_| (Grade::B, "Incomplete certificate chain - grade capped at B"))
+}
+
+const UNSUPPORTED_KEY_WARNING: &str =
+    "Certificate key algorithm not supported by browsers - certificate not trusted (grade T)";
+
+/// A leaf or intermediate key of a type browsers do not support (GOST, an
+/// unrecognised OID): the certificate is untrusted, like SSL Labs' T.
+fn has_unsupported_key(cert: &ValidationResult) -> bool {
+    use crate::certificates::validator::IssueType;
+    cert.issues
+        .iter()
+        .any(|issue| issue.issue_type == IssueType::UnsupportedKeyAlgorithm)
 }
 
 fn certificate_key_cap(certificate: Option<&ValidationResult>) -> Option<(Grade, &'static str)> {

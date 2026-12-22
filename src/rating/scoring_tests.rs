@@ -1414,3 +1414,42 @@ fn client_initiated_renegotiation_never_changes_the_grade() {
     assert_eq!(score, 100);
     assert!(warnings.is_empty(), "{warnings:?}");
 }
+
+/// SSL Labs reports a certificate whose key browsers cannot use (GOST, an
+/// unknown OID) as not trusted: T with a zero score, over a name mismatch.
+/// A post-quantum key raises no issue and keeps its grade.
+#[test]
+fn unsupported_certificate_keys_are_graded_t() {
+    use crate::certificates::validator::{IssueSeverity, IssueType, ValidationIssue};
+
+    let protocols = [
+        protocol_result(Protocol::TLS12, false, 1),
+        protocol_result(Protocol::TLS13, true, 1),
+    ];
+    let mut cert = valid_certificate();
+    cert.issues = vec![ValidationIssue {
+        severity: IssueSeverity::Critical,
+        issue_type: IssueType::UnsupportedKeyAlgorithm,
+        description: "Unsupported public key algorithm 'gost2012_256'".to_string(),
+    }];
+    cert.hostname_match = false;
+
+    let rating = RatingCalculator::calculate(&protocols, &HashMap::new(), Some(&cert), &[]);
+    assert_eq!(rating.grade, Grade::T);
+    assert_eq!(rating.score, 0);
+    assert_eq!(rating.certificate_score, 0);
+    assert_eq!(
+        rating.warnings,
+        ["Certificate key algorithm not supported by browsers - certificate not trusted (grade T)"]
+    );
+
+    cert.hostname_match = true;
+    assert_eq!(
+        RatingCalculator::calculate_certificate_score(Some(&cert)),
+        0
+    );
+
+    let rating =
+        RatingCalculator::calculate(&protocols, &HashMap::new(), Some(&valid_certificate()), &[]);
+    assert_eq!(rating.grade, Grade::A);
+}

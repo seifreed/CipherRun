@@ -135,6 +135,11 @@ pub enum IssueType {
     /// The leaf requires OCSP stapling (OCSP Must-Staple) but the server sent
     /// no stapled response; Firefox hard-fails the connection.
     MustStapleNotStapled,
+    /// A leaf or intermediate key of a type no major browser accepts in
+    /// WebPKI (GOST, an unrecognised OID), so clients cannot verify the
+    /// server or the chain: SSL Labs reports the certificate as not trusted
+    /// and grades it T.
+    UnsupportedKeyAlgorithm,
 }
 
 /// Certificate validator
