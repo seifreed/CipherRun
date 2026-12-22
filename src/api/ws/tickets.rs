@@ -18,6 +18,10 @@ struct StreamTicketClaims {
     principal_id: String,
     tenant_id: Option<String>,
     expires_at: i64,
+    /// Set when an administrator issued the ticket, so the stream keeps the
+    /// administrator's access to scans owned by other principals.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    admin: bool,
 }
 
 pub struct StreamTicketManager {
@@ -96,6 +100,7 @@ impl StreamTicketManager {
             principal_id: auth.principal_id.clone(),
             tenant_id: auth.tenant_id.clone(),
             expires_at: expires_at.timestamp(),
+            admin: auth.permission == crate::api::config::Permission::Admin,
         };
         let token = sign(&claims)?;
 
@@ -146,7 +151,11 @@ impl StreamTicketManager {
         }
 
         Ok(AuthExtension {
-            permission: crate::api::config::Permission::ReadOnly,
+            permission: if claims.admin {
+                crate::api::config::Permission::Admin
+            } else {
+                crate::api::config::Permission::ReadOnly
+            },
             key_id: claims.key_id,
             principal_id: claims.principal_id,
             tenant_id: claims.tenant_id,
@@ -177,6 +186,7 @@ mod tests {
             principal_id: "principal-1".to_string(),
             tenant_id: Some("tenant-1".to_string()),
             expires_at,
+            admin: false,
         }
     }
 
@@ -219,6 +229,20 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn ticket_keeps_administrator_access_and_read_only_otherwise() {
+        let manager = StreamTicketManager::new().expect("manager should initialize");
+        let (ticket, _) = manager.issue("scan-1", &auth()).await.unwrap();
+        let consumed = manager.consume(&ticket, "scan-1").await.unwrap();
+        assert_eq!(consumed.permission, Permission::ReadOnly);
+
+        let mut admin = auth();
+        admin.permission = Permission::Admin;
+        let (ticket, _) = manager.issue("scan-1", &admin).await.unwrap();
+        let consumed = manager.consume(&ticket, "scan-1").await.unwrap();
+        assert_eq!(consumed.permission, Permission::Admin);
     }
 
     #[tokio::test]

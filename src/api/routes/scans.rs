@@ -1430,6 +1430,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_websocket_admin_ticket_streams_another_principals_scan() {
+        let state = build_state();
+        let mut job = ScanJob::new("example.com:443".to_string(), ScanOptions::full(), None);
+        job.principal_id = "scan-owner".to_string();
+        let scan_id = job.id.clone();
+        state.job_queue.enqueue(job).await.unwrap();
+        let admin = AuthExtension {
+            permission: Permission::Admin,
+            key_id: "admin-key".to_string(),
+            principal_id: "admin-principal".to_string(),
+            tenant_id: None,
+        };
+        let (ticket, _) = state.stream_tickets.issue(&scan_id, &admin).await.unwrap();
+        let (base_url, shutdown) = start_ticket_ws_test_server(state).await;
+        let url = format!("{base_url}/{scan_id}/stream?ticket={ticket}");
+
+        let (mut websocket, _) = connect_async(&url)
+            .await
+            .expect("an administrator ticket should stream any scan");
+        websocket.close(None).await.unwrap();
+
+        let _ = shutdown.send(());
+    }
+
+    #[tokio::test]
     async fn test_websocket_handler_requires_ticket_when_api_key_is_absent() {
         let state = build_state();
         let (base_url, shutdown) = start_ws_test_server(state, false).await;
