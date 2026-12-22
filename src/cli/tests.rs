@@ -128,6 +128,44 @@ fn test_json_multi_ip_is_rejected_where_it_is_never_written() {
 }
 
 #[test]
+fn test_compliance_policy_and_store_are_rejected_for_mass_and_anycast_scans() {
+    let sources = [
+        (|args: &mut Args| args.input_file = Some("targets.txt".into())) as fn(&mut Args),
+        |args| args.cidr = Some("192.0.2.0/30".to_string()),
+        |args| args.asn = Some("AS64496".to_string()),
+        |args| args.network.scan_all_ips = true,
+    ];
+    let requests = [
+        (|args: &mut Args| args.compliance.framework = Some("pci-dss-v4".to_string()))
+            as fn(&mut Args),
+        |args| args.compliance.policy = Some("policy.yaml".into()),
+        |args| {
+            args.database.store_results = true;
+            args.database.config = Some("database.toml".into());
+        },
+    ];
+    for source in sources {
+        for request in requests {
+            let mut args = with_valid_compliance(Args {
+                target: Some("example.com".to_string()),
+                ..Default::default()
+            });
+            source(&mut args);
+            request(&mut args);
+            let error = args
+                .validate()
+                .expect_err("these modes never evaluate or store, so they must refuse");
+            assert!(
+                error
+                    .to_string()
+                    .contains("--compliance, --policy and --store are not supported"),
+                "{error}"
+            );
+        }
+    }
+}
+
+#[test]
 fn test_starttls_protocol_enables_protocol_phase() {
     let mut args = Args {
         target: Some("mail.example.com".to_string()),

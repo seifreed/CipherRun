@@ -1763,6 +1763,9 @@ Exit codes are stable for automation: `0` success, `1` operational/partial-scan
 failure (including any alert channel that fails `--test-alert`), `2`
 confirmed finding at the `--fail-on` threshold, and `3` failed
 policy or mapped compliance checks. `4` reports drift from `diff` or a baseline.
+Mass scans (`--file`, `--asn`, `--cidr`) and `--scan-all-ips` do not evaluate
+`--compliance` or `--policy` or `--store` results, so those flags are refused
+there instead of exiting `0` without a verdict.
 Only the vulnerability phase produces findings, so `--fail-on` on a scan that
 selects no vulnerability check runs a full scan (as `--compliance` and
 `--policy` do); it cannot be combined with `--profile safe`.

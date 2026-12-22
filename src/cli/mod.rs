@@ -480,6 +480,22 @@ impl Args {
             );
         }
 
+        // Mass and --scan-all-ips scans never evaluate a framework or policy
+        // or persist results; accepting these flags would exit 0 without the
+        // requested verdict (fail-open in CI).
+        if (self.input_file.is_some()
+            || self.asn.is_some()
+            || self.cidr.is_some()
+            || self.network.scan_all_ips)
+            && (self.compliance.framework.is_some()
+                || self.compliance.policy.is_some()
+                || self.database.store_results)
+        {
+            crate::tls_bail!(
+                "--compliance, --policy and --store are not supported with --file/--asn/--cidr/--scan-all-ips; scan each target on its own (or use --mx for mail hosts)"
+            );
+        }
+
         if (self.input_file.is_some() || self.asn.is_some() || self.cidr.is_some())
             && (self.output.csv.is_some()
                 || self.output.html.is_some()

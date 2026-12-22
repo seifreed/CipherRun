@@ -28,6 +28,8 @@ cipherrun --asn AS13335                # every prefix of an ASN (via RIPEstat)
 cipherrun --mx example.com             # every MX host on port 25 (SMTP STARTTLS)
 ```
 
+- `-f`/`--asn`/`--cidr` and `--scan-all-ips` write only the JSON collection and refuse
+  `--compliance`, `--policy` and `--store` (no per-target verdicts there); `--mx` supports them.
 - Private and loopback addresses are refused (SSRF guard). Pass `--allow-private`
   or `--allow-cidr <CIDR>` only for authorized internal targets.
 - A hostname resolving to several IPs is scanned per IP, then aggregated
