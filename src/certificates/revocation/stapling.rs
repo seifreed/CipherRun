@@ -252,6 +252,31 @@ impl RevocationChecker {
         Ok(result)
     }
 
+    /// Judge the OCSP response an OpenSSL handshake that requested stapling
+    /// (status_request) received. TLS 1.3 servers staple inside the encrypted
+    /// Certificate message, where `check_ocsp_stapling` cannot see it; a
+    /// server only answers status_request there when it staples, so an
+    /// absent response is no stapling.
+    pub(crate) fn check_stapled_response(&self, staple: Option<&[u8]>) -> OcspStaplingResult {
+        match staple {
+            Some(response) => OcspStaplingResult {
+                stapling_supported: true,
+                stapled_response_present: true,
+                stapled_response_valid: Some(!response.is_empty()),
+                details: format!(
+                    "Stapled OCSP response found (status_request answered in an encrypted handshake). OCSP response length: {} bytes. ",
+                    response.len()
+                ),
+            },
+            None => OcspStaplingResult {
+                stapling_supported: false,
+                stapled_response_present: false,
+                stapled_response_valid: None,
+                details: "No OCSP stapling detected in TLS handshake".to_string(),
+            },
+        }
+    }
+
     /// Parse ServerHello to find specific extension
     fn parse_server_hello_extensions(server_hello: &[u8], extension_type: u16) -> Result<bool> {
         // ServerHello structure: version (2) + random (32) + session_id_len (1) +
@@ -630,6 +655,25 @@ mod tests {
         let result = checker.check_ocsp_stapling(&data).unwrap();
         assert!(!result.stapling_supported);
         assert!(!result.stapled_response_present);
+    }
+
+    #[test]
+    fn check_stapled_response_reports_the_received_staple() {
+        let checker = RevocationChecker::new(false);
+        let stapled = checker.check_stapled_response(Some(&[0x30, 0x03, 0x0a, 0x01, 0x00]));
+        assert!(stapled.stapling_supported && stapled.stapled_response_present);
+        assert_eq!(stapled.stapled_response_valid, Some(true));
+        assert!(stapled.details.contains("5 bytes"));
+        assert_eq!(
+            checker
+                .check_stapled_response(Some(&[]))
+                .stapled_response_valid,
+            Some(false)
+        );
+        let none = checker.check_stapled_response(None);
+        assert!(!none.stapling_supported && !none.stapled_response_present);
+        assert_eq!(none.stapled_response_valid, None);
+        assert_eq!(none.details, "No OCSP stapling detected in TLS handshake");
     }
 
     #[test]

@@ -3,7 +3,7 @@
 //! the ServerHello `signed_certificate_timestamp` extension and one in its
 //! stapled OCSP response, and the scan reports all three under `--sni-name`.
 //! A TLS 1.3-only server, which the raw TLS 1.2 probe cannot reach, delivers
-//! the same SCTs inside its encrypted Certificate message.
+//! the same SCTs and its OCSP staple inside its encrypted Certificate message.
 
 use std::process::Command;
 use std::sync::{Arc, Mutex};
@@ -344,7 +344,7 @@ async fn scan_reads_tls13_only_scts_from_the_encrypted_certificate_message() {
     let json_arg = json_path.to_string_lossy().into_owned();
     let output = tokio::task::spawn_blocking(move || {
         Command::new(env!("CARGO_BIN_EXE_cipherrun"))
-            .args([&format!("127.0.0.1:{port}"), "--allow-private"])
+            .args([&format!("127.0.0.1:{port}"), "--allow-private", "--ocsp"])
             .args(["--sni-name", SNI_NAME, "--connect-timeout", "5"])
             .args(["--json", &json_arg])
             .output()
@@ -375,6 +375,12 @@ async fn scan_reads_tls13_only_scts_from_the_encrypted_certificate_message() {
         certificate_chain["chain"]["certificates"][0]["certificate_transparency"],
         "Yes (certificate, TLS extension, OCSP)"
     );
+    // The staple travels inside the encrypted Certificate message: stapling
+    // detection reads it from the same OpenSSL handshake.
+    let stapling = &certificate_chain["revocation"]["ocsp_stapling_details"];
+    assert_eq!(stapling["stapled_response_present"], true, "{stapling}");
+    assert_eq!(stapling["stapled_response_valid"], true, "{stapling}");
+    assert_eq!(certificate_chain["revocation"]["ocsp_stapling"], true);
     assert!(
         stdout.contains("SCT Sources:        certificate 1, TLS extension 1, OCSP 1"),
         "{stdout}"

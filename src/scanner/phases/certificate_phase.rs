@@ -461,7 +461,7 @@ impl CertificatePhase {
         &self,
         context: &ScanContext,
         chain: &CertificateChain,
-        flight: Option<&[u8]>,
+        stapling_evidence: StaplingEvidence<'_>,
     ) -> Result<Option<RevocationResult>> {
         // Revocation details can come from two sources:
         // - direct OCSP/CRL lookups when phone-out is enabled
@@ -516,15 +516,20 @@ impl CertificatePhase {
         };
 
         // The pre-handshake capture never asks for a staple, so its "no
-        // staple" cannot judge a must-staple certificate: only the probe can.
-        let stapling = match flight {
-            Some(flight) => Some(stapling_checker.check_ocsp_stapling(flight)?),
-            None => match context.pre_handshake.as_ref().filter(|_| !must_staple) {
-                Some(pre_handshake) => {
-                    Some(stapling_checker.check_ocsp_stapling(&pre_handshake.handshake_data)?)
+        // staple" cannot judge a must-staple certificate: only the probes can.
+        let stapling = match stapling_evidence {
+            StaplingEvidence::Flight(flight) => Some(stapling_checker.check_ocsp_stapling(flight)?),
+            StaplingEvidence::Staple(staple) => {
+                Some(stapling_checker.check_stapled_response(staple))
+            }
+            StaplingEvidence::Unavailable => {
+                match context.pre_handshake.as_ref().filter(|_| !must_staple) {
+                    Some(pre_handshake) => {
+                        Some(stapling_checker.check_ocsp_stapling(&pre_handshake.handshake_data)?)
+                    }
+                    None => None,
                 }
-                None => None,
-            },
+            }
         };
         if let Some(stapling) = stapling {
             revocation.ocsp_stapling = stapling.stapled_response_present;
@@ -666,7 +671,14 @@ impl ScanPhase for CertificatePhase {
         // cannot reach (TLS 1.3-only) get a CT-enabled OpenSSL handshake.
         let flight = Self::server_flight_probe(context).await;
         let carriers = Self::sct_carriers(context, flight.as_deref()).await;
-        let sct_delivery = Self::record_sct_delivery(&mut chain, carriers)?;
+        // Without a TLS 1.2 flight the staple comes from the OpenSSL
+        // handshake that read the SCTs (TLS 1.3 staples are encrypted).
+        let stapling_evidence = match (flight.as_deref(), carriers.as_ref()) {
+            (Some(flight), _) => StaplingEvidence::Flight(flight),
+            (None, Some(carriers)) => StaplingEvidence::Staple(carriers.ocsp_response.as_deref()),
+            (None, None) => StaplingEvidence::Unavailable,
+        };
+        let sct_delivery = Self::record_sct_delivery(&mut chain, carriers.clone())?;
 
         // Phase 2: Validate certificate chain
         let mut validation = self.validate_certificate_chain(context, &chain)?;
@@ -681,7 +693,7 @@ impl ScanPhase for CertificatePhase {
             .check_revocation_status(
                 context,
                 completed.as_ref().unwrap_or(&chain),
-                flight.as_deref(),
+                stapling_evidence,
             )
             .await?;
         record_must_staple_unmet(&mut validation, revocation.as_ref());
@@ -699,6 +711,23 @@ impl ScanPhase for CertificatePhase {
         });
 
         Ok(())
+    }
+}
+
+/// What a handshake that requested OCSP stapling returned.
+#[derive(Debug, Clone, Copy)]
+enum StaplingEvidence<'a> {
+    /// The raw TLS 1.2 server flight (ServerHello, CertificateStatus, ...)
+    Flight(&'a [u8]),
+    /// The OCSP response an OpenSSL handshake received (`None`: no staple)
+    Staple(Option<&'a [u8]>),
+    /// No stapling-requesting handshake succeeded
+    Unavailable,
+}
+
+impl<'a> From<Option<&'a [u8]>> for StaplingEvidence<'a> {
+    fn from(flight: Option<&'a [u8]>) -> Self {
+        flight.map_or(Self::Unavailable, Self::Flight)
     }
 }
 
@@ -1429,7 +1458,7 @@ mod tests {
         };
 
         let result = CertificatePhase::new()
-            .check_revocation_status(&context, &chain, None)
+            .check_revocation_status(&context, &chain, StaplingEvidence::Unavailable)
             .await
             .expect("local stapling analysis should succeed")
             .expect("OCSP was requested");
@@ -1561,9 +1590,11 @@ mod tests {
             .check_revocation_status(
                 &context,
                 &chain,
-                CertificatePhase::server_flight_probe(&context)
-                    .await
-                    .as_deref(),
+                StaplingEvidence::from(
+                    CertificatePhase::server_flight_probe(&context)
+                        .await
+                        .as_deref(),
+                ),
             )
             .await
             .expect("stapling analysis should succeed")
@@ -1648,7 +1679,11 @@ mod tests {
                 .is_none()
         );
         let result = CertificatePhase::new()
-            .check_revocation_status(&context, &chain(must_staple_certificate()), None)
+            .check_revocation_status(
+                &context,
+                &chain(must_staple_certificate()),
+                StaplingEvidence::Unavailable,
+            )
             .await
             .expect("analysis should succeed")
             .expect("a must-staple leaf is always checked");
@@ -1656,13 +1691,30 @@ mod tests {
         // The pre-handshake never requested a staple: no stapling verdict.
         assert!(result.ocsp_stapling_details.is_none());
 
+        // The OpenSSL handshake (TLS 1.3-only servers) did request one: its
+        // staple, or its absence, is the verdict.
+        for (staple, present) in [(Some(&[0x30, 0x00][..]), true), (None, false)] {
+            let result = CertificatePhase::new()
+                .check_revocation_status(
+                    &context,
+                    &chain(must_staple_certificate()),
+                    StaplingEvidence::Staple(staple),
+                )
+                .await
+                .expect("analysis should succeed")
+                .expect("a must-staple leaf is always checked");
+            let details = result.ocsp_stapling_details.expect("stapling judged");
+            assert_eq!(details.stapled_response_present, present);
+            assert_eq!(result.ocsp_stapling, present);
+        }
+
         // An unreadable TLS Feature extension is logged, not must-staple.
         let malformed = crate::certificates::revocation::cert_with_raw_extension_der(
             "1.3.6.1.5.5.7.1.24",
             &[0x04, 0x01],
         );
         let result = CertificatePhase::new()
-            .check_revocation_status(&context, &chain(malformed), None)
+            .check_revocation_status(&context, &chain(malformed), StaplingEvidence::Unavailable)
             .await
             .expect("analysis should succeed");
         assert!(result.is_none());
@@ -1730,9 +1782,11 @@ mod tests {
             .check_revocation_status(
                 &context,
                 &chain,
-                CertificatePhase::server_flight_probe(&context)
-                    .await
-                    .as_deref(),
+                StaplingEvidence::from(
+                    CertificatePhase::server_flight_probe(&context)
+                        .await
+                        .as_deref(),
+                ),
             )
             .await
             .expect("stapling analysis should succeed")
@@ -1895,7 +1949,7 @@ mod tests {
         };
 
         let result = CertificatePhase::new()
-            .check_revocation_status(&context, &chain, None)
+            .check_revocation_status(&context, &chain, StaplingEvidence::Unavailable)
             .await
             .expect("a certificate with no revocation URLs should not make a network request")
             .expect("phone-out revocation checking was requested");
@@ -1927,7 +1981,7 @@ mod tests {
         };
 
         let result = CertificatePhase::new()
-            .check_revocation_status(&context, &chain, None)
+            .check_revocation_status(&context, &chain, StaplingEvidence::Unavailable)
             .await
             .expect("hard-fail must not abort the certificate phase")
             .expect("phone-out revocation checking was requested");
@@ -2008,7 +2062,7 @@ mod tests {
 
         let phase = CertificatePhase::new();
         let result = phase
-            .check_revocation_status(&context, &chain, None)
+            .check_revocation_status(&context, &chain, StaplingEvidence::Unavailable)
             .await
             .expect("revocation check should succeed");
         assert!(result.is_none());
@@ -2027,7 +2081,7 @@ mod tests {
         };
 
         let result = CertificatePhase::new()
-            .check_revocation_status(&context, &chain, None)
+            .check_revocation_status(&context, &chain, StaplingEvidence::Unavailable)
             .await
             .expect("an absent leaf certificate should skip revocation checks");
 

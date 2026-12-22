@@ -615,9 +615,9 @@ note of the OCSP outcome. If the CRL cannot answer either, the OCSP outcome
 stands; it is never reported as not revoked.
 A leaf carrying OCSP Must-Staple (TLS Feature `status_request`, RFC 7633) is
 always probed for a stapled response, even without `--ocsp`; when the TLS 1.2
-probe completes without one, the certificate gets a `High`
-`MustStapleNotStapled` issue and is not valid, since Firefox refuses such a
-connection. If the probe fails (for example on a TLS 1.3-only server) no
+probe (or, on TLS 1.3-only servers, the OpenSSL SCT handshake) completes
+without one, the certificate gets a `High` `MustStapleNotStapled` issue and is
+not valid, since Firefox refuses such a connection. If both probes fail no
 verdict is given. The grade is unchanged.
 A certificate confirmed revoked under `--phone-out` grades `F`, as
 SSL Labs does; `T`, `M`, and `Unverified` grades are kept. `--hardfail` makes
@@ -815,9 +815,10 @@ read from one OpenSSL handshake offering both extensions
 travel in the leaf's entry of the encrypted Certificate message. Only when
 that handshake fails too are the TLS-extension and OCSP SCT channels reported
 as not checked (`null`, "No (TLS extension and OCSP not checked)" when the
-certificate has none). Stapling detection on TLS 1.3-only servers still falls
-back to the pre-handshake capture, where a stapled response is encrypted and
-cannot be observed.
+certificate has none). The same handshake feeds OCSP stapling detection on
+TLS 1.3-only servers, whose staple is encrypted and invisible to the
+pre-handshake capture; that capture remains the fallback only when both
+probes fail.
 OCSP now uses the same injectable URL-validation boundary as CRL, so its full
 validated HTTP flow is tested against a signed loopback responder without
 relaxing production URL validation or making external network requests.

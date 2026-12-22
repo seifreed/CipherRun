@@ -180,7 +180,7 @@ fn certificates_from_server_flight(flight: &[u8]) -> Result<Vec<Vec<u8>>> {
 
 /// SCT carriers outside the certificate, from a TLS 1.2 server flight or a
 /// CT-enabled OpenSSL handshake.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct SctCarriers {
     /// `signed_certificate_timestamp` extension data (an SCT list) of the
     /// ServerHello (TLS 1.2) or the leaf CertificateEntry (TLS 1.3)
