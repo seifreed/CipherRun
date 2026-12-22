@@ -19,7 +19,7 @@ use crate::constants::{
 };
 use crate::protocols::handshake::ClientHelloBuilder;
 use crate::protocols::{Extension, Protocol};
-use openssl::bn::{BigNum, BigNumContext};
+use openssl::bn::{BigNum, BigNumContext, BigNumRef};
 use openssl::derive::Deriver;
 use openssl::dh::Dh;
 use openssl::ec::{EcGroup, EcKey, EcPoint, PointConversionForm};
@@ -427,8 +427,25 @@ fn dhe_exchange(server_key_exchange: Option<&[u8]>) -> Result<(Vec<u8>, Vec<u8>)
     let g = BigNum::from_slice(reader.vec16()?)?;
     let server_public = BigNum::from_slice(reader.vec16()?)?;
     let dh = Dh::from_pqg(p, None, g)?.generate_key()?;
-    let premaster = dh.compute_key(&server_public)?;
+    let premaster = dh_premaster(dh.prime_p(), dh.private_key(), &server_public)?;
     Ok((premaster, vector16(&dh.public_key().to_vec())))
+}
+
+/// The DHE premaster secret: Z = Ys^x mod p with its leading zero bytes
+/// stripped (RFC 5246 §8.1.2). `Dh::compute_key` cannot be used: it returns a
+/// `DH_size` buffer whatever length OpenSSL wrote, so a Z with a leading zero
+/// byte (1 handshake in 256) came out shifted and the Finished failed.
+fn dh_premaster(p: &BigNumRef, private: &BigNumRef, server_public: &BigNumRef) -> Result<Vec<u8>> {
+    // RFC 7919 §5.1 / SP 800-56A: the peer value must lie in [2, p-2].
+    let mut highest = p.to_owned()?;
+    highest.sub_word(1)?;
+    if server_public <= BigNum::from_u32(1)?.as_ref() || server_public >= highest.as_ref() {
+        return Err(malformed("DHE ServerKeyExchange public value"));
+    }
+    let mut shared = BigNum::new()?;
+    let mut context = BigNumContext::new()?;
+    shared.mod_exp(server_public, private, p, &mut context)?;
+    Ok(shared.to_vec())
 }
 
 /// Elliptic-curve Diffie-Hellman on the server's named group (RFC 8422).

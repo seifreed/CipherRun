@@ -444,3 +444,39 @@ fn families_of_negotiated_suites() {
     let family = CbcFamily::of(CbcProtocol::Tls10, suite("TLS_RSA_WITH_3DES_EDE_CBC_SHA"));
     assert_eq!(family.to_string(), "TLS 1.0 3DES-CBC/SHA-1");
 }
+
+/// A DHE shared secret with a leading zero byte is used without it
+/// (RFC 5246 §8.1.2); it used to come out shifted left by a byte, so about
+/// one DHE handshake in 256 failed with bad_record_mac.
+#[test]
+fn dhe_premaster_strips_leading_zero_bytes() {
+    let dh = openssl::dh::Dh::get_2048_256().unwrap();
+    let p = dh.prime_p();
+    let one = openssl::bn::BigNum::from_u32(1).unwrap();
+    // Private key 1 makes Z = Ys: 2^2000 + 5 has 251 significant bytes,
+    // five fewer than p.
+    let mut server_public = openssl::bn::BigNum::new().unwrap();
+    server_public.set_bit(2000).unwrap();
+    server_public.add_word(5).unwrap();
+    let premaster = dh_premaster(p, &one, &server_public).unwrap();
+    assert_eq!(premaster.len(), 251);
+    assert_eq!(premaster, server_public.to_vec());
+}
+
+#[test]
+fn dhe_premaster_rejects_degenerate_server_values() {
+    let dh = openssl::dh::Dh::get_2048_256().unwrap();
+    let p = dh.prime_p();
+    let one = openssl::bn::BigNum::from_u32(1).unwrap();
+    let mut p_minus_one = p.to_owned().unwrap();
+    p_minus_one.sub_word(1).unwrap();
+    for value in [one.to_owned().unwrap(), p_minus_one] {
+        let error = dh_premaster(p, &one, &value).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("DHE ServerKeyExchange public value"),
+            "{error}"
+        );
+    }
+}
