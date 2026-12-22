@@ -80,13 +80,17 @@ struct ResponseMetadata {
     server_hostname: Option<String>,
 }
 
-fn header_value_to_string(name: &str, value: &reqwest::header::HeaderValue) -> Result<String> {
-    value
-        .to_str()
-        .map(str::to_string)
-        .map_err(|error| crate::error::TlsError::ParseError {
-            message: format!("Invalid HTTP response header {name}: {error}"),
-        })
+/// Header value as text. RFC 9110 §5.5 allows opaque obs-text bytes
+/// (0x80-0xFF) in field values and browsers keep such headers, so non-ASCII
+/// bytes are decoded lossily (invalid UTF-8 becomes U+FFFD) instead of
+/// failing the whole header check.
+fn header_value_to_string(name: &str, value: &reqwest::header::HeaderValue) -> String {
+    let bytes = value.as_bytes();
+    if !bytes.is_ascii() {
+        #[rustfmt::skip]
+        tracing::warn!(event_name = "http.headers.value.non_ascii", header = name, "Response header value contains non-ASCII bytes; decoded lossily");
+    }
+    String::from_utf8_lossy(bytes).into_owned()
 }
 
 /// HTTP security headers analyzer
@@ -527,7 +531,7 @@ impl HeaderAnalyzer {
 
         let response = request.send().await.map_err(fetch_error)?;
         log_fetch(response.status(), request_started);
-        response_metadata(response.status(), response.headers())
+        Ok(response_metadata(response.status(), response.headers()))
     }
 
     /// Behind a proxy: CONNECT to `connect_host` (the scanned or checked
@@ -556,7 +560,7 @@ impl HeaderAnalyzer {
                 .map_err(|_| fetch_error(format!("timed out after {:?}", self.timeout)))?
                 .map_err(fetch_error)?;
         log_fetch(status, request_started);
-        response_metadata(status, &headers)
+        Ok(response_metadata(status, &headers))
     }
 
     /// The `--mtls` identity, presented to the scanned host only.
@@ -688,7 +692,7 @@ fn fetch_error(error: impl std::fmt::Display) -> crate::error::TlsError {
 fn response_metadata(
     status: reqwest::StatusCode,
     response_headers: &reqwest::header::HeaderMap,
-) -> Result<ResponseMetadata> {
+) -> ResponseMetadata {
     let status_code = status.as_u16();
 
     // Capture redirect location if this is a redirect (3xx status code)
@@ -699,7 +703,6 @@ fn response_metadata(
         response_headers
             .get("location")
             .map(|value| header_value_to_string("location", value))
-            .transpose()?
     } else {
         None
     };
@@ -707,8 +710,7 @@ fn response_metadata(
     // Extract server hostname from Server header
     let server_hostname = response_headers
         .get("server")
-        .map(|value| header_value_to_string("server", value))
-        .transpose()?;
+        .map(|value| header_value_to_string("server", value));
 
     // Collect Set-Cookie headers separately (RFC 7230 prohibits comma-joining them)
     let mut set_cookie_values: Vec<String> = Vec::new();
@@ -716,7 +718,7 @@ fn response_metadata(
     // (RFC 7230 Section 3.2.2: multiple values can be combined with commas)
     let mut headers = HashMap::new();
     for (name, value) in response_headers.iter() {
-        let value_str = header_value_to_string(name.as_str(), value)?;
+        let value_str = header_value_to_string(name.as_str(), value);
         if name.as_str().eq_ignore_ascii_case("set-cookie") {
             // RFC 7230 §3.2.2 prohibits combining Set-Cookie values with commas.
             set_cookie_values.push(value_str);
@@ -731,13 +733,13 @@ fn response_metadata(
         }
     }
 
-    Ok(ResponseMetadata {
+    ResponseMetadata {
         headers,
         set_cookie_values,
         status_code,
         redirect_location,
         server_hostname,
-    })
+    }
 }
 
 /// Address to pin `request_host` to, so the request reaches the scanned
@@ -1299,21 +1301,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_analyze_headers_reports_invalid_redirect_location_encoding() {
+    async fn test_analyze_headers_keeps_non_ascii_redirect_location() {
         let response =
-            b"HTTP/1.1 302 Found\r\nLocation: \xff\r\nContent-Length: 0\r\n\r\n".to_vec();
+            b"HTTP/1.1 302 Found\r\nLocation: /caf\xc3\xa9\r\nContent-Length: 0\r\n\r\n".to_vec();
         let port = spawn_https_server_bytes(response).await;
         let analyzer = HeaderAnalyzer::new(localhost_target(port));
 
-        let error = analyzer
+        let result = analyzer
             .analyze()
             .await
-            .expect_err("invalid redirect location should fail decoding");
-        assert!(
-            error
-                .to_string()
-                .contains("Invalid HTTP response header location")
-        );
+            .expect("a non-ASCII Location must not fail the header check");
+        assert_eq!(result.http_status_code, Some(302));
+        assert_eq!(result.redirect_location.as_deref(), Some("/caf\u{e9}"));
+        assert!(result.redirect_chain[0].location.ends_with("/caf%C3%A9"));
     }
 
     #[tokio::test]
@@ -1660,21 +1660,38 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_analyze_headers_rejects_invalid_header_encoding() {
-        let response = b"HTTP/1.1 200 OK\r\nServer: \xff\r\nContent-Length: 0\r\n\r\n".to_vec();
+    async fn test_analyze_headers_decodes_obs_text_lossily_and_logs_it() {
+        let response = b"HTTP/1.1 200 OK\r\nServer: caf\xe9\r\nStrict-Transport-Security: max-age=31536000\r\nContent-Length: 0\r\n\r\n".to_vec();
         let port = spawn_https_server_bytes(response).await;
-        let target = localhost_target(port);
+        let logs = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let writer_logs = logs.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .without_time()
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(move || CapturedLogWriter(writer_logs.clone()))
+            .finish();
+        let result = {
+            use tracing::instrument::WithSubscriber;
+            HeaderAnalyzer::new(localhost_target(port))
+                .analyze()
+                .with_subscriber(crate::test_tracing::dispatch(subscriber))
+                .await
+                .expect("obs-text in a header value must not fail the header check")
+        };
 
-        let analyzer = HeaderAnalyzer::new(target);
-        let err = analyzer
-            .analyze()
-            .await
-            .expect_err("invalid header should fail");
-
-        assert!(
-            err.to_string()
-                .contains("Invalid HTTP response header server")
-        );
+        assert_eq!(result.http_status_code, Some(200));
+        assert_eq!(result.server_hostname.as_deref(), Some("caf\u{fffd}"));
+        assert_eq!(result.headers["server"], "caf\u{fffd}");
+        assert!(result.headers.contains_key("strict-transport-security"));
+        let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+        let event = logs
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .find(|event| event["fields"]["event_name"] == "http.headers.value.non_ascii")
+            .expect("non-ASCII header bytes should be logged");
+        assert_eq!(event["level"], "WARN");
+        assert_eq!(event["fields"]["header"], "server");
     }
 
     #[tokio::test]
