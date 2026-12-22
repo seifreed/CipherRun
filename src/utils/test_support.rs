@@ -180,3 +180,62 @@ pub(crate) fn spawn_ml_dsa_tls13_server(connections: usize) -> std::net::SocketA
     });
     addr
 }
+
+/// Spawn an OpenSSL server with a fresh self-signed RSA-2048 `CN=localhost`
+/// certificate, TLS 1.0 to 1.2 at security level 0, after `configure` set its
+/// ciphers, DH parameters or curves. It answers `connections` handshakes.
+pub(crate) fn spawn_rsa_tls12_server(
+    connections: usize,
+    configure: impl FnOnce(&mut openssl::ssl::SslAcceptorBuilder),
+) -> std::net::SocketAddr {
+    use openssl::asn1::Asn1Time;
+    use openssl::hash::MessageDigest;
+    use openssl::pkey::PKey;
+    use openssl::rsa::Rsa;
+    use openssl::ssl::{SslAcceptor, SslMethod, SslOptions, SslVersion};
+    use openssl::x509::{X509Builder, X509NameBuilder};
+
+    let key = PKey::from_rsa(Rsa::generate(2048).expect("RSA key")).expect("RSA pkey");
+    let mut name = X509NameBuilder::new().expect("name builder");
+    name.append_entry_by_text("CN", "localhost").expect("CN");
+    let name = name.build();
+    let mut cert = X509Builder::new().expect("x509 builder");
+    cert.set_version(2).expect("version");
+    cert.set_subject_name(&name).expect("subject");
+    cert.set_issuer_name(&name).expect("issuer");
+    cert.set_pubkey(&key).expect("public key");
+    cert.set_not_before(&Asn1Time::days_from_now(0).expect("not before"))
+        .expect("set not before");
+    cert.set_not_after(&Asn1Time::days_from_now(1).expect("not after"))
+        .expect("set not after");
+    cert.sign(&key, MessageDigest::sha256()).expect("sign");
+
+    let mut acceptor = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls()).expect("acceptor");
+    acceptor.set_private_key(&key).expect("private key");
+    acceptor
+        .set_certificate(&cert.build())
+        .expect("certificate");
+    acceptor.set_security_level(0);
+    acceptor.clear_options(SslOptions::NO_TLSV1 | SslOptions::NO_TLSV1_1);
+    acceptor
+        .set_min_proto_version(Some(SslVersion::TLS1))
+        .expect("TLS 1.0 floor");
+    acceptor
+        .set_max_proto_version(Some(SslVersion::TLS1_2))
+        .expect("TLS 1.2 ceiling");
+    configure(&mut acceptor);
+    let acceptor = acceptor.build();
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener should bind");
+    let addr = listener.local_addr().expect("listener address");
+    std::thread::spawn(move || {
+        for stream in listener.incoming().take(connections).flatten() {
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+                .expect("read timeout");
+            // Refused probes fail the handshake; that is the point of them.
+            let _ = acceptor.accept(stream);
+        }
+    });
+    addr
+}

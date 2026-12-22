@@ -191,7 +191,12 @@ pub(crate) fn key_exchange_group(body: &[u8], ecdhe: bool) -> Option<Tls12KeyExc
         };
     }
     let len = usize::from(u16::from_be_bytes([*body.first()?, *body.get(1)?]));
-    let prime = body.get(2..2 + len)?;
+    finite_field_group(body.get(2..2 + len)?)
+}
+
+/// Size of a DHE prime (big-endian bytes) and whether it is an RFC 7919
+/// ffdhe prime; `None` when the prime is zero.
+pub(crate) fn finite_field_group(prime: &[u8]) -> Option<Tls12KeyExchangeGroup> {
     let significant = prime.iter().position(|byte| *byte != 0)?;
     let prime = &prime[significant..];
     let bits = prime.len() * 8 - prime[0].leading_zeros() as usize;

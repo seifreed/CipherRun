@@ -2,7 +2,7 @@
 
 use crate::Result;
 use crate::utils::network::Target;
-use openssl::ssl::{SslConnector, SslConnectorBuilder, SslMethod, SslVerifyMode};
+use openssl::ssl::{SslConnector, SslConnectorBuilder, SslMethod, SslRef, SslVerifyMode};
 use serde::{Deserialize, Serialize};
 use tokio::time::Duration;
 
@@ -253,14 +253,58 @@ const GROUP_SPECS: &[GroupSpec] = &[
 const PROBE_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const PROBE_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Cipher list that forces a (EC)DHE key exchange for TLS 1.2 and below, so a
-/// successful handshake can only have used the single offered group rather than
-/// a static-RSA key exchange that ignores groups. TLS 1.3 ciphersuites are not
-/// governed by this list and always use a named group.
-const GROUP_KX_CIPHER_LIST: &str = "ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:\
+/// TLS 1.2-and-below suites offered with an elliptic-curve or post-quantum
+/// group: ECDHE only, so a completed handshake used one of the offered curves
+/// (OpenSSL rejects any other). Offering DHE as well let servers lacking the
+/// group fall back to their own DH parameters and read as supporting it.
+/// TLS 1.3 ciphersuites are not governed by this list and always use a named
+/// group.
+const GROUP_ECDHE_CIPHER_LIST: &str = "ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:\
 ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:\
-ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:\
-DHE-RSA-AES256-GCM-SHA384:DHE-RSA-AES128-GCM-SHA256:DHE-RSA-CHACHA20-POLY1305";
+ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305";
+
+/// TLS 1.2-and-below suites offered with an ffdhe group: DHE only. The server
+/// picks the DH prime, so the handshake proves the group only when the prime
+/// is the offered RFC 7919 one (see `completed_handshake_outcome`).
+const GROUP_FFDHE_CIPHER_LIST: &str =
+    "DHE-RSA-AES256-GCM-SHA384:DHE-RSA-AES128-GCM-SHA256:DHE-RSA-CHACHA20-POLY1305";
+
+/// The TLS 1.2 cipher list that can only complete with `group`.
+fn group_kx_cipher_list(group: &str) -> &'static str {
+    if group.starts_with("ffdhe") {
+        GROUP_FFDHE_CIPHER_LIST
+    } else {
+        GROUP_ECDHE_CIPHER_LIST
+    }
+}
+
+/// Support for the offered `group` once a probe handshake completed. TLS 1.3
+/// key shares and TLS 1.2 ECDHE curves are checked by OpenSSL against what
+/// was offered; a TLS 1.2 DHE prime is the server's own choice, so an ffdhe
+/// group counts only when the server sent that RFC 7919 prime.
+fn completed_handshake_outcome(ssl: &SslRef, group: &str) -> GroupProbeOutcome {
+    use crate::protocols::signatures::server_flight::{Tls12KeyExchangeGroup, finite_field_group};
+    if !group.starts_with("ffdhe") || ssl.version2() == Some(openssl::ssl::SslVersion::TLS1_3) {
+        return GroupProbeOutcome::Supported;
+    }
+    let prime = ssl
+        .peer_tmp_key()
+        .and_then(|key| key.dh())
+        .map(|dh| dh.prime_p().to_vec());
+    let sent_bits = match prime.as_deref().map(finite_field_group) {
+        Ok(Some(Tls12KeyExchangeGroup::FiniteField {
+            bits,
+            rfc7919: true,
+        })) => Some(bits),
+        _ => None,
+    };
+    if sent_bits.is_some_and(|bits| group == format!("ffdhe{bits}")) {
+        return GroupProbeOutcome::Supported;
+    }
+    #[rustfmt::skip]
+    tracing::debug!(event_name = "tls.group.probe.dhe_prime_mismatch", group, sent_ffdhe_bits = sent_bits, outcome = "not_supported", "TLS 1.2 DHE handshake used the server's own prime, not the offered ffdhe group");
+    GroupProbeOutcome::NotSupported
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum GroupProbeOutcome {
@@ -328,12 +372,12 @@ fn configure_group_builder(
     Ok(())
 }
 
-/// `configure_group_builder` with the (EC)DHE-only cipher list.
+/// `configure_group_builder` with the cipher list matching the group type.
 fn configure_group_kx(
     builder: &mut SslConnectorBuilder,
     group: &str,
 ) -> std::result::Result<(), GroupProbeOutcome> {
-    configure_group_builder(builder, group, GROUP_KX_CIPHER_LIST)
+    configure_group_builder(builder, group, group_kx_cipher_list(group))
 }
 
 /// TLS 1.3 only, offering the single signature scheme `sigalg` (OpenSSL
@@ -559,7 +603,7 @@ impl GroupTester {
                     .use_server_name_indication(use_sni)
                     .connect(&hostname, std_stream)
                 {
-                    Ok(_) => GroupProbeOutcome::Supported,
+                    Ok(stream) => completed_handshake_outcome(stream.ssl(), &openssl_name),
                     Err(error) => {
                         if is_operational_tls_error(&error.to_string()) {
                             GroupProbeOutcome::Inconclusive
@@ -1311,6 +1355,101 @@ mod tests {
 
         assert!(!is_operational_tls_error("no shared cipher"));
         assert!(!is_operational_tls_error("unsupported protocol"));
+    }
+
+    fn loopback_target(addr: std::net::SocketAddr) -> Target {
+        Target::with_ips("localhost".to_string(), addr.port(), vec![addr.ip()])
+            .expect("loopback target should be valid")
+    }
+
+    /// RFC 7919 ffdhe2048 (`openssl genpkey -genparam -algorithm DH -pkeyopt
+    /// group:ffdhe2048`).
+    const FFDHE2048_PEM: &[u8] = b"-----BEGIN DH PARAMETERS-----
+MIIBCAKCAQEA//////////+t+FRYortKmq/cViAnPTzx2LnFg84tNpWp4TZBFGQz
++8yTnc4kmz75fS/jY2MMddj2gbICrsRhetPfHtXV/WVhJDP1H18GbtCFY2VVPe0a
+87VXE15/V8k1mE8McODmi3fipona8+/och3xWKE2rec1MKzKT0g6eXq8CrGCsyT7
+YdEIqUuyyOP7uWrat2DX9GgdT0Kj3jlN9K5W7edjcrsZCwenyO4KbXCeAvzhzffi
+7MA0BM0oNC9hkXL+nOmFg/+OTxIy7vKBg8P+OxtMb61zO7X8vC7CIAXFjvGDfRaD
+ssbzSibBsu/6iGtCOGEoXJf//////////wIBAg==
+-----END DH PARAMETERS-----
+";
+
+    /// TLS 1.2 server whose only key exchange is DHE with the RFC 5114
+    /// 2048-bit prime (not an RFC 7919 ffdhe group), like most DHE servers.
+    fn dhe_only_custom_prime_server(connections: usize) -> std::net::SocketAddr {
+        crate::utils::test_support::spawn_rsa_tls12_server(connections, |acceptor| {
+            acceptor
+                .set_cipher_list("DHE-RSA-AES128-GCM-SHA256")
+                .expect("DHE suite");
+            let dh = openssl::dh::Dh::get_2048_256().expect("RFC 5114 group");
+            acceptor.set_tmp_dh(&dh).expect("DH parameters");
+        })
+    }
+
+    #[tokio::test]
+    async fn dhe_fallback_is_not_support_for_the_offered_curve() {
+        let addr = dhe_only_custom_prime_server(3);
+        let tester = GroupTester::new(loopback_target(addr));
+
+        for group in ["P-256", "X25519", "X25519MLKEM768"] {
+            assert_eq!(
+                tester.probe_group(group).await,
+                GroupProbeOutcome::NotSupported,
+                "{group}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn dhe_with_the_servers_own_prime_is_not_ffdhe_support() {
+        let addr = dhe_only_custom_prime_server(1);
+
+        let outcome = GroupTester::new(loopback_target(addr))
+            .probe_group("ffdhe2048")
+            .await;
+
+        assert_eq!(outcome, GroupProbeOutcome::NotSupported);
+    }
+
+    #[tokio::test]
+    async fn dhe_with_the_offered_rfc7919_prime_is_ffdhe_support() {
+        let addr = crate::utils::test_support::spawn_rsa_tls12_server(2, |acceptor| {
+            acceptor
+                .set_cipher_list("DHE-RSA-AES128-GCM-SHA256")
+                .expect("DHE suite");
+            let dh = openssl::dh::Dh::params_from_pem(FFDHE2048_PEM).expect("ffdhe2048");
+            acceptor.set_tmp_dh(&dh).expect("DH parameters");
+        });
+        let tester = GroupTester::new(loopback_target(addr));
+
+        assert_eq!(
+            tester.probe_group("ffdhe2048").await,
+            GroupProbeOutcome::Supported
+        );
+        assert_eq!(
+            tester.probe_group("ffdhe3072").await,
+            GroupProbeOutcome::NotSupported
+        );
+    }
+
+    #[tokio::test]
+    async fn tls12_ecdhe_with_the_offered_curve_is_support() {
+        let addr = crate::utils::test_support::spawn_rsa_tls12_server(2, |acceptor| {
+            acceptor
+                .set_cipher_list("ECDHE-RSA-AES128-GCM-SHA256")
+                .expect("ECDHE suite");
+            acceptor.set_groups_list("P-256").expect("curve");
+        });
+        let tester = GroupTester::new(loopback_target(addr));
+
+        assert_eq!(
+            tester.probe_group("P-256").await,
+            GroupProbeOutcome::Supported
+        );
+        assert_eq!(
+            tester.probe_group("P-384").await,
+            GroupProbeOutcome::NotSupported
+        );
     }
 
     #[test]

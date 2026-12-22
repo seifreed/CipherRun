@@ -143,6 +143,10 @@ The standalone PQC configuration scanners and roadmap are enabled by the
 `pqc` feature; readiness scoring remains part of the core scan-result contract.
 
 Key exchange groups (`--show-groups`) are probed one at a time with OpenSSL.
+Over TLS 1.2 a curve or post-quantum group is offered with ECDHE suites only,
+and an ffdhe group with DHE suites only and counts only when the server's DH
+prime is that RFC 7919 group: a server falling back to its own DH parameters
+does not support the offered group.
 The pre-standard X25519Kyber768Draft00 (0x6399), which OpenSSL 3.5 cannot
 offer, is probed with a raw ClientHello offering only that group (first
 address only); when it is accepted, PQC readiness recommends disabling it in
