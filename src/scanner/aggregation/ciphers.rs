@@ -22,14 +22,23 @@ impl ConservativeAggregator {
         successful_results.sort_by_key(|(ip, _)| **ip);
 
         for protocol in Protocol::all() {
-            let protocol_summaries: Vec<_> = successful_results
+            let all_summaries: Vec<_> = successful_results
                 .iter()
                 .filter_map(|(_, result)| result.scan_result.ciphers.get(&protocol))
                 .collect();
 
-            if protocol_summaries.is_empty() {
+            if all_summaries.is_empty() {
                 continue;
             }
+            // An address whose probes all failed knows nothing about the
+            // server's order or preference: leave it out of those consensus
+            // checks (it would turn `server_ordered` false) and keep only its
+            // failure count.
+            let protocol_summaries: Vec<_> = all_summaries
+                .iter()
+                .copied()
+                .filter(|summary| !summary.not_enumerated())
+                .collect();
 
             let mut unique_ciphers = Vec::new();
             let mut seen = HashSet::new();
@@ -42,9 +51,10 @@ impl ConservativeAggregator {
                 }
             }
 
-            let all_server_ordered = protocol_summaries
-                .iter()
-                .all(|summary| summary.server_ordered);
+            let all_server_ordered = !protocol_summaries.is_empty()
+                && protocol_summaries
+                    .iter()
+                    .all(|summary| summary.server_ordered);
             let server_preference = consensus_server_preference(&protocol_summaries);
             let preferred_cipher = if all_server_ordered {
                 consensus_preferred_cipher(&protocol_summaries)
@@ -67,7 +77,7 @@ impl ConservativeAggregator {
                 avg_handshake_time_ms,
                 // Union of suites: any address's failed probes leave the
                 // union possibly incomplete.
-                failed_probes: protocol_summaries
+                failed_probes: all_summaries
                     .iter()
                     .map(|summary| summary.failed_probes)
                     .sum(),

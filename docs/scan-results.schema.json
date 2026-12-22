@@ -901,6 +901,11 @@
               },
               "type": "object"
             },
+            "failed_probes": {
+              "description": "Cipher probes that ended in an error (connection or STARTTLS failure, timeout, server rate limiting) instead of an accept or a rejection. Non-zero means supported_ciphers may be incomplete; with an empty supported_ciphers the protocol was not enumerated.",
+              "minimum": 0,
+              "type": "integer"
+            },
             "supported_ciphers": {
               "items": {
                 "properties": {

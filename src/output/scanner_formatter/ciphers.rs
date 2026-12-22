@@ -1,6 +1,6 @@
 use super::{
     Protocol, ProtocolCipherSummary, ScannerFormatter, display_cipher_security_features,
-    display_cipher_strength_distribution, format_avg_timing,
+    display_cipher_strength_distribution, format_avg_timing, not_enumerated_line,
 };
 use colored::Colorize;
 use std::collections::HashMap;
@@ -23,6 +23,10 @@ impl<'a> ScannerFormatter<'a> {
             );
             println!("{}", "-".repeat(self.expand_width(50)));
 
+            if summary.not_enumerated() {
+                println!("  {}", not_enumerated_line(summary.failed_probes).yellow());
+                continue;
+            }
             if summary.counts.total == 0 {
                 println!("  {}", "No ciphers supported".red());
                 continue;

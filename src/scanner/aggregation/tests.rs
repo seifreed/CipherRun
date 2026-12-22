@@ -1093,3 +1093,62 @@ fn test_aggregate_protocols_preserves_inconclusive_when_all_support() {
     assert!(tls13.supported);
     assert!(tls13.inconclusive);
 }
+
+#[test]
+fn test_aggregate_ciphers_ignores_unenumerated_addresses_for_order_consensus() {
+    let ip1: IpAddr = Ipv4Addr::new(127, 0, 0, 1).into();
+    let ip2: IpAddr = Ipv4Addr::new(127, 0, 0, 2).into();
+    let cipher = make_cipher("ECDHE-RSA-AES128-GCM-SHA256", 128, "ECDHE", "AES-128-GCM");
+    let protocols = || vec![protocol_result(Protocol::TLS12, true, true, 1)];
+    let scan = |summary: ProtocolCipherSummary| {
+        make_scan_result(
+            protocols(),
+            HashMap::from([(Protocol::TLS12, summary)]),
+            "fp",
+            Grade::A,
+            90,
+            Vec::new(),
+        )
+    };
+
+    let mut enumerated = make_summary(Protocol::TLS12, vec![cipher.clone()]);
+    enumerated.server_ordered = true;
+    enumerated.server_preference = vec![cipher.openssl_name.clone()];
+    enumerated.preferred_cipher = Some(cipher.clone());
+    enumerated.failed_probes = 1;
+    let mut rate_limited = make_summary(Protocol::TLS12, Vec::new());
+    rate_limited.failed_probes = 300;
+
+    // One address enumerated, the other was rate limited: the order and
+    // preference come from the one that answered; failures add up.
+    let results = HashMap::from([
+        (ip1, successful_scan(ip1, scan(enumerated), 100)),
+        (ip2, successful_scan(ip2, scan(rate_limited.clone()), 100)),
+    ]);
+    let aggregated = ConservativeAggregator::new(results, vec![]).aggregate();
+    let summary = &aggregated.ciphers[&Protocol::TLS12];
+    assert!(summary.server_ordered);
+    assert_eq!(
+        summary
+            .preferred_cipher
+            .as_ref()
+            .map(|c| c.openssl_name.as_str()),
+        Some(cipher.openssl_name.as_str())
+    );
+    assert_eq!(summary.server_preference, vec![cipher.openssl_name.clone()]);
+    assert_eq!(summary.failed_probes, 301);
+    assert!(!summary.not_enumerated());
+
+    // Every address rate limited: the entry stays, not enumerated, and
+    // claims no server order.
+    let results = HashMap::from([
+        (ip1, successful_scan(ip1, scan(rate_limited.clone()), 100)),
+        (ip2, successful_scan(ip2, scan(rate_limited), 100)),
+    ]);
+    let aggregated = ConservativeAggregator::new(results, vec![]).aggregate();
+    let summary = &aggregated.ciphers[&Protocol::TLS12];
+    assert!(summary.not_enumerated());
+    assert!(!summary.server_ordered);
+    assert!(summary.preferred_cipher.is_none());
+    assert_eq!(summary.failed_probes, 600);
+}

@@ -556,7 +556,11 @@ impl Scanner {
             protocol.supported && protocol.protocol != crate::protocols::Protocol::QUIC
         });
         // Definitive verdicts (F, T, M, Unverified certificate) are kept.
-        if results.ciphers.is_empty()
+        let any_suite_enumerated = results
+            .ciphers
+            .values()
+            .any(|summary| !summary.not_enumerated());
+        if !any_suite_enumerated
             && tls_supported
             && self.request.should_run_cipher_phase()
             && rating.grade > Grade::F
@@ -1917,6 +1921,30 @@ mod tests {
                 .warnings
                 .iter()
                 .any(|warning| warning.contains("No cipher suites could be enumerated"))
+        );
+
+        // A protocol whose probes all failed keeps an entry, but no suite was
+        // enumerated: still not assessed, and the rating names the protocol.
+        results.ciphers.insert(
+            Protocol::TLS13,
+            crate::ciphers::tester::ProtocolCipherSummary {
+                protocol: Protocol::TLS13,
+                supported_ciphers: Vec::new(),
+                server_ordered: false,
+                server_preference: Vec::new(),
+                preferred_cipher: None,
+                counts: Default::default(),
+                avg_handshake_time_ms: None,
+                failed_probes: 5,
+            },
+        );
+        let rating = scanner.calculate_rating(&results);
+        assert_eq!(rating.grade, Grade::Unverified);
+        assert!(
+            rating
+                .warnings
+                .iter()
+                .any(|warning| warning.starts_with("TLS 1.3 cipher suites not enumerated (5"))
         );
 
         // With cipher data the scan is graded normally.

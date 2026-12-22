@@ -1095,7 +1095,13 @@ may be incomplete". It is a limit of the scan, not of the server's TLS
 configuration: rerun later, one MX at a time, or with `--sleep`. The certificate
 is fetched right after protocol detection, before the cipher probes, so such a
 server still gets its chain, grade and DANE check; later phases (client
-simulation, intolerance probes) can still fail with the 454 reply.
+simulation, intolerance probes) can still fail with the 454 reply. When every
+probe of a protocol fails, its `ciphers.<protocol>` entry is kept with an empty
+`supported_ciphers` and its `failed_probes`: the terminal prints "Not
+enumerated" for it (never "No ciphers supported"), CSV/HTML cipher tables leave
+it out, and the JSON/CSV rating warnings name it ("TLS 1.2 cipher suites not
+enumerated (N probes failed) - grade based on incomplete data"), which also
+withholds A+.
 
 Scan warnings (a phase that could not complete, with its error; an incomplete
 cipher list; skipped addresses) are listed in a "Warnings" section at the end of

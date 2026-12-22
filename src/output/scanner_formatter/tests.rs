@@ -527,6 +527,9 @@ fn test_cipher_results_render_each_scan_focus_and_empty_states() {
         &Args::default(),
         make_summary(Vec::new(), false, Vec::new()),
     );
+    let mut not_enumerated = make_summary(Vec::new(), false, Vec::new());
+    not_enumerated.failed_probes = 12;
+    display(&Args::default(), not_enumerated);
 
     let mut args = Args::default();
     args.scan.each_cipher = true;

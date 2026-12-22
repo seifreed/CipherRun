@@ -905,3 +905,50 @@ fn ssl_labs_legacy_cipher_and_tls12_caps() {
     );
     assert!(tdes.uses_64_bit_block());
 }
+
+#[test]
+fn unenumerated_protocols_are_named_in_rating_warnings_and_block_a_plus() {
+    let counts = CipherCounts {
+        total: 4,
+        high_strength: 4,
+        forward_secrecy: 4,
+        aead: 4,
+        ..Default::default()
+    };
+    let mut ciphers = ciphers_with_counts(counts);
+    for (protocol, failed_probes) in [(Protocol::TLS13, 7), (Protocol::TLS11, 3)] {
+        ciphers.insert(
+            protocol,
+            ProtocolCipherSummary {
+                protocol,
+                supported_ciphers: Vec::new(),
+                server_ordered: false,
+                server_preference: Vec::new(),
+                preferred_cipher: None,
+                counts: CipherCounts::default(),
+                avg_handshake_time_ms: None,
+                failed_probes,
+            },
+        );
+    }
+    let protocols = [
+        protocol_result(Protocol::TLS12, true, 4),
+        protocol_result(Protocol::TLS13, false, 0),
+    ];
+
+    let mut rating = RatingCalculator::calculate(&protocols, &ciphers, None, &[]);
+
+    // Empty, not-enumerated entries change no score, and each is named once,
+    // in protocol order.
+    assert_eq!(rating.cipher_strength_score, 100);
+    assert_eq!(rating.key_exchange_score, 100);
+    assert_eq!(
+        rating.warnings,
+        [
+            "TLS 1.1 cipher suites not enumerated (3 probes failed) - grade based on incomplete data",
+            "TLS 1.3 cipher suites not enumerated (7 probes failed) - grade based on incomplete data",
+        ]
+    );
+    RatingCalculator::apply_hsts_bonus(&mut rating, Some(APLUS_MIN_HSTS_MAX_AGE));
+    assert_ne!(rating.grade, Grade::APlus);
+}

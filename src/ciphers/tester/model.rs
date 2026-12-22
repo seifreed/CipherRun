@@ -28,6 +28,14 @@ pub struct ProtocolCipherSummary {
     pub failed_probes: usize,
 }
 
+impl ProtocolCipherSummary {
+    /// Every probe that got an answer was refused and some probes failed:
+    /// the protocol's suites are unknown, not absent.
+    pub fn not_enumerated(&self) -> bool {
+        self.supported_ciphers.is_empty() && self.failed_probes > 0
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CipherCounts {
     pub total: usize,

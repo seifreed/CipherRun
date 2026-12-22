@@ -172,15 +172,14 @@ impl CipherPhase {
             };
 
             if summary.failed_probes > 0 {
-                warnings.push(incomplete_enumeration_warning(
-                    protocol_result.protocol,
-                    summary.failed_probes,
-                ));
+                warnings.push(incomplete_enumeration_warning(&summary));
             }
 
-            // Only store results if ciphers were found
-            // Empty cipher list indicates protocol handshake failed
-            if !summary.supported_ciphers.is_empty() {
+            // An empty list with no failed probe means the server rejected
+            // every suite, which carries no cipher data. An empty list whose
+            // probes failed is kept: its `failed_probes` tells report readers
+            // the protocol was not enumerated rather than silently missing.
+            if !summary.supported_ciphers.is_empty() || summary.not_enumerated() {
                 results.insert(protocol_result.protocol, summary);
             }
         }
@@ -198,7 +197,15 @@ struct CipherPhaseOutcome {
 /// A probe that errored (connect/STARTTLS failure, timeout, rate limiting such
 /// as SMTP "454 too many new TLS sessions") neither accepted nor rejected its
 /// suite, so the list for that protocol may be missing suites.
-fn incomplete_enumeration_warning(protocol: Protocol, failed_probes: usize) -> String {
+fn incomplete_enumeration_warning(
+    summary: &crate::ciphers::tester::ProtocolCipherSummary,
+) -> String {
+    let (protocol, failed_probes) = (summary.protocol, summary.failed_probes);
+    if summary.not_enumerated() {
+        return format!(
+            "{protocol} cipher suites not enumerated: {failed_probes} cipher probe(s) failed and none succeeded (connection errors or server rate limiting); rerun later or with --sleep"
+        );
+    }
     format!(
         "{protocol} cipher list may be incomplete: {failed_probes} cipher probe(s) failed (connection errors or server rate limiting); rerun later or with --sleep"
     )
@@ -422,12 +429,15 @@ mod tests {
             .execute(&mut context)
             .await
             .expect("closed target should not fail the phase");
-        assert!(context.results.ciphers.is_empty());
-        // Every probe errored: the empty list is reported as incomplete, not
-        // silently presented as "no suites".
+        // Every probe errored: the protocol keeps an empty entry carrying the
+        // failure count, so JSON shows it was not enumerated, and the warning
+        // says so instead of presenting it as "no suites".
+        let summary = &context.results.ciphers[&Protocol::TLS12];
+        assert!(summary.supported_ciphers.is_empty());
+        assert!(summary.failed_probes > 0);
         let warnings = &context.results.scan_metadata.human_warnings;
         assert_eq!(warnings.len(), 1, "{warnings:?}");
-        assert!(warnings[0].starts_with("TLS 1.2 cipher list may be incomplete"));
+        assert!(warnings[0].starts_with("TLS 1.2 cipher suites not enumerated"));
     }
 
     #[test]
@@ -519,7 +529,11 @@ mod tests {
                             Protocol::TLS12 => {
                                 Err(crate::TlsError::Other("probe failed".to_string()))
                             }
-                            Protocol::TLS13 => Ok(cipher_summary(protocol, true)),
+                            Protocol::TLS13 => {
+                                let mut summary = cipher_summary(protocol, true);
+                                summary.failed_probes = 2;
+                                Ok(summary)
+                            }
                             Protocol::TLS11 => {
                                 let mut summary = cipher_summary(protocol, false);
                                 summary.failed_probes = 5;
@@ -536,15 +550,21 @@ mod tests {
                     attempted,
                     [Protocol::TLS12, Protocol::TLS13, Protocol::TLS11]
                 );
-                assert_eq!(outcome.results.len(), 1);
+                // TLS 1.1 found no suite because its probes failed: the entry
+                // stays, with its failure count.
+                assert_eq!(outcome.results.len(), 2);
                 assert!(outcome.results.contains_key(&Protocol::TLS13));
-                // A failed protocol and a partially failed one are both
-                // explained, even though neither keeps a cipher list.
-                assert_eq!(outcome.warnings.len(), 2);
+                assert_eq!(outcome.results[&Protocol::TLS11].failed_probes, 5);
+                // A failed protocol and one whose probes all failed are both
+                // explained, even though neither has a cipher list.
+                assert_eq!(outcome.warnings.len(), 3);
                 assert!(outcome.warnings[0].starts_with("TLS 1.2 cipher suites not enumerated"));
                 assert!(
-                    outcome.warnings[1].starts_with("TLS 1.1 cipher list may be incomplete: 5")
+                    outcome.warnings[1].starts_with("TLS 1.3 cipher list may be incomplete: 2")
                 );
+                assert!(outcome.warnings[2].starts_with(
+                    "TLS 1.1 cipher suites not enumerated: 5 cipher probe(s) failed and none succeeded"
+                ));
             });
         });
 

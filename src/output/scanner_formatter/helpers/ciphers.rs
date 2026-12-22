@@ -41,6 +41,14 @@ pub(crate) fn display_cipher_security_features(counts: &CipherCounts) {
     );
 }
 
+/// Terminal line for a protocol whose cipher probes all failed: its suites are
+/// unknown, which "No ciphers supported" would misstate.
+pub(crate) fn not_enumerated_line(failed_probes: usize) -> String {
+    format!(
+        "Not enumerated: {failed_probes} cipher probe(s) failed (connection errors or server rate limiting)"
+    )
+}
+
 fn cipher_feature_percentage(feature_count: usize, total: usize) -> usize {
     if total == 0 {
         return 0;
@@ -58,6 +66,13 @@ mod tests {
     #[test]
     fn cipher_strength_distribution_handles_empty_counts() {
         display_cipher_strength_distribution(&CipherCounts::default());
+    }
+
+    #[test]
+    fn not_enumerated_line_reports_failed_probes_not_absent_suites() {
+        let line = not_enumerated_line(7);
+        assert!(line.starts_with("Not enumerated: 7 cipher probe(s) failed"));
+        assert!(!line.contains("No ciphers supported"));
     }
 
     #[test]

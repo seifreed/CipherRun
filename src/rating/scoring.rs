@@ -182,6 +182,7 @@ impl RatingCalculator {
                 .into_iter()
                 .map(|(_, reason)| reason.to_string()),
         );
+        warnings.extend(unenumerated_cipher_warnings(ciphers));
         let mut score = score_after_vulns;
 
         // Determine grade
@@ -531,6 +532,26 @@ impl RatingCalculator {
 
         (score, warnings)
     }
+}
+
+/// One warning per protocol whose cipher probes all failed (connection
+/// errors, server rate limiting): its suites are unknown, so the grade rests
+/// on incomplete data.
+fn unenumerated_cipher_warnings(ciphers: &HashMap<Protocol, ProtocolCipherSummary>) -> Vec<String> {
+    let mut failed: Vec<(Protocol, usize)> = ciphers
+        .iter()
+        .filter(|(_, summary)| summary.not_enumerated())
+        .map(|(protocol, summary)| (*protocol, summary.failed_probes))
+        .collect();
+    failed.sort();
+    failed
+        .into_iter()
+        .map(|(protocol, failed_probes)| {
+            format!(
+                "{protocol} cipher suites not enumerated ({failed_probes} probes failed) - grade based on incomplete data"
+            )
+        })
+        .collect()
 }
 
 fn percentage(numerator: usize, denominator: usize) -> Option<usize> {

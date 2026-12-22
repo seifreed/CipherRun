@@ -112,6 +112,11 @@ impl CipherRunSchema {
                                         "export_ciphers": { "type": "integer" },
                                         "null_ciphers": { "type": "integer" }
                                     }
+                                },
+                                "failed_probes": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "description": "Cipher probes that ended in an error (connection or STARTTLS failure, timeout, server rate limiting) instead of an accept or a rejection. Non-zero means supported_ciphers may be incomplete; with an empty supported_ciphers the protocol was not enumerated."
                                 }
                             }
                         }
@@ -797,6 +802,11 @@ mod tests {
         assert!(schema.is_object());
         assert!(schema.get("$schema").is_some());
         assert!(schema.get("properties").is_some());
+        assert_eq!(
+            schema["properties"]["ciphers"]["patternProperties"]["^.*$"]["properties"]["failed_probes"]
+                ["type"],
+            "integer"
+        );
     }
 
     #[test]
