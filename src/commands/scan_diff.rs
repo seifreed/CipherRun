@@ -23,7 +23,9 @@ impl ScanDiffCommand {
     }
 
     pub(crate) fn read_scan(path: &Path) -> Result<ScanResults> {
-        let size = std::fs::metadata(path)?.len();
+        let size = std::fs::metadata(path)
+            .map_err(|source| TlsError::file(path, source))?
+            .len();
         if size > MAX_SCAN_RESULT_BYTES {
             return Err(TlsError::InvalidInput {
                 message: format!(
@@ -34,7 +36,9 @@ impl ScanDiffCommand {
                 ),
             });
         }
-        let value: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path)?)?;
+        let value: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(path).map_err(|source| TlsError::file(path, source))?,
+        )?;
         CipherRunSchema::validate(&value).map_err(|errors| TlsError::InvalidInput {
             message: format!(
                 "Invalid CipherRun scan result {}: {}",
@@ -101,6 +105,21 @@ mod tests {
 
         let error = ScanDiffCommand::read_scan(&path).unwrap_err();
         assert!(error.to_string().contains("Invalid CipherRun scan result"));
+    }
+
+    #[test]
+    fn read_errors_name_the_scan_file() {
+        let directory = tempdir().unwrap();
+        let missing = directory.path().join("missing-baseline.json");
+        let error = ScanDiffCommand::read_scan(&missing).unwrap_err();
+        assert!(matches!(error, TlsError::FileSystemError { .. }));
+        assert!(error.to_string().contains("missing-baseline.json"));
+
+        let binary = directory.path().join("binary-baseline.json");
+        std::fs::write(&binary, [0xff, 0xfe]).unwrap();
+        let error = ScanDiffCommand::read_scan(&binary).unwrap_err();
+        assert!(matches!(error, TlsError::FileSystemError { .. }));
+        assert!(error.to_string().contains("binary-baseline.json"));
     }
 
     #[test]

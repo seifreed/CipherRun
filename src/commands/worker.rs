@@ -269,7 +269,7 @@ mod tests {
             .await
             .expect_err("missing database config should fail before connecting");
 
-        assert!(error.to_string().contains("Failed to read config"));
+        assert!(error.to_string().contains("missing-db.toml"));
     }
 
     #[cfg(feature = "api")]

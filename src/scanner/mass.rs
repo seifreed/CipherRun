@@ -71,7 +71,9 @@ impl MassScanner {
         config: MassScanConfig,
         file_path: &Path,
     ) -> Result<Self> {
-        let file_size = std::fs::metadata(file_path)?.len();
+        let file_size = std::fs::metadata(file_path)
+            .map_err(|source| crate::error::TlsError::file(file_path, source))?
+            .len();
         if file_size > MAX_TARGET_FILE_BYTES {
             return Err(crate::error::TlsError::InvalidInput {
                 message: format!(
@@ -80,7 +82,8 @@ impl MassScanner {
                 ),
             });
         }
-        let content = std::fs::read_to_string(file_path)?;
+        let content = std::fs::read_to_string(file_path)
+            .map_err(|source| crate::error::TlsError::file(file_path, source))?;
         let targets: Vec<String> = content
             .lines()
             .filter(|line| !line.trim().is_empty() && !line.trim().starts_with('#'))
@@ -88,10 +91,9 @@ impl MassScanner {
             .collect();
 
         if targets.is_empty() {
-            return Err(crate::error::TlsError::Other(format!(
-                "No targets found in file: {}",
-                file_path.display()
-            )));
+            return Err(crate::error::TlsError::InvalidInput {
+                message: format!("No targets found in file: {}", file_path.display()),
+            });
         }
 
         Ok(Self::new(request, config, targets))
@@ -952,9 +954,37 @@ mod tests {
             .err()
             .expect("result should be an error");
         let msg = err.to_string();
+        assert!(matches!(err, crate::error::TlsError::InvalidInput { .. }));
         assert!(msg.contains("No targets found"));
 
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn test_mass_scanner_from_file_read_errors_name_the_file() {
+        let dir = tempdir().expect("tempdir should be created");
+        let missing = dir.path().join("missing-targets.txt");
+        let err =
+            MassScanner::from_file(ScanRequest::default(), MassScanConfig::default(), &missing)
+                .err()
+                .expect("missing target file should fail");
+        assert!(matches!(
+            err,
+            crate::error::TlsError::FileSystemError { .. }
+        ));
+        assert!(err.to_string().contains("missing-targets.txt"));
+
+        let binary = dir.path().join("binary-targets.txt");
+        std::fs::write(&binary, [0xff, 0xfe]).expect("test file should be written");
+        let err =
+            MassScanner::from_file(ScanRequest::default(), MassScanConfig::default(), &binary)
+                .err()
+                .expect("non-UTF-8 target file should fail");
+        assert!(matches!(
+            err,
+            crate::error::TlsError::FileSystemError { .. }
+        ));
+        assert!(err.to_string().contains("binary-targets.txt"));
     }
 
     #[test]

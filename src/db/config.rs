@@ -181,7 +181,7 @@ impl DatabaseConfig {
 
     fn read_config_file(path: &Path) -> crate::Result<Config> {
         let size = std::fs::metadata(path)
-            .map_err(|e| crate::TlsError::DatabaseError(format!("Failed to read config: {}", e)))?
+            .map_err(|source| crate::TlsError::file(path, source))?
             .len();
         if size > MAX_DATABASE_CONFIG_BYTES {
             return Err(crate::TlsError::InvalidInput {
@@ -191,8 +191,8 @@ impl DatabaseConfig {
                 ),
             });
         }
-        let contents = std::fs::read_to_string(path)
-            .map_err(|e| crate::TlsError::DatabaseError(format!("Failed to read config: {}", e)))?;
+        let contents =
+            std::fs::read_to_string(path).map_err(|source| crate::TlsError::file(path, source))?;
 
         let config: Config = toml::from_str(&contents).map_err(|e| {
             crate::TlsError::DatabaseError(format!("Failed to parse config: {}", e))
@@ -698,15 +698,18 @@ max_age_days = -1
         let missing = dir.path().join("missing.toml");
         let missing_error =
             DatabaseConfig::from_file(missing).expect_err("missing configuration should fail");
-        assert!(missing_error.to_string().contains("Failed to read config"));
+        assert!(matches!(
+            missing_error,
+            crate::TlsError::FileSystemError { .. }
+        ));
+        assert!(missing_error.to_string().contains("missing.toml"));
 
         let directory_error = DatabaseConfig::from_file(dir.path())
             .expect_err("a directory cannot be read as a config file");
-        assert!(
-            directory_error
-                .to_string()
-                .contains("Failed to read config")
-        );
+        assert!(matches!(
+            directory_error,
+            crate::TlsError::FileSystemError { .. }
+        ));
 
         let (_dir, malformed) = write_config("[database\ntype = \"sqlite\"\n");
         let parse_error = DatabaseConfig::from_file(malformed)

@@ -158,6 +158,15 @@ impl From<io::Error> for TlsError {
 }
 
 impl TlsError {
+    /// A failure to read or inspect a file the user named, carrying its path
+    /// so the CLI can say which file was wrong (the OS error alone does not).
+    pub fn file(path: &std::path::Path, source: io::Error) -> Self {
+        Self::FileSystemError {
+            path: path.display().to_string(),
+            source,
+        }
+    }
+
     /// Returns a stable, non-sensitive code suitable for structured telemetry.
     pub fn observability_code(&self) -> &'static str {
         match self {

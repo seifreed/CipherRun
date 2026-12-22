@@ -42,7 +42,7 @@ fn parse_certs(pem_bytes: &[u8]) -> crate::Result<Vec<CertificateDer<'static>>> 
 fn read_mtls_pem(path: &Path, label: &str) -> Result<Vec<u8>> {
     let size = fs::metadata(path)
         .map_err(|e| crate::error::TlsError::MtlsError {
-            message: format!("Failed to open {label}: {}", e),
+            message: format!("Failed to open {label} {}: {}", path.display(), e),
         })?
         .len();
     if size > MAX_MTLS_PEM_BYTES {
@@ -54,7 +54,7 @@ fn read_mtls_pem(path: &Path, label: &str) -> Result<Vec<u8>> {
         });
     }
     fs::read(path).map_err(|e| crate::error::TlsError::MtlsError {
-        message: format!("Failed to open {label}: {}", e),
+        message: format!("Failed to open {label} {}: {}", path.display(), e),
     })
 }
 
@@ -302,6 +302,7 @@ KHvHJKYnrKyB
             .err()
             .expect("missing PEM file should fail");
         assert!(err.to_string().contains("Failed to open mTLS PEM file"));
+        assert!(err.to_string().contains("missing.pem"));
 
         let err = MtlsConfig::from_pem_file(directory.path())
             .err()

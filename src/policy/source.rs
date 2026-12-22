@@ -10,10 +10,10 @@ pub struct FilesystemPolicySource;
 impl PolicyDocumentSource for FilesystemPolicySource {
     fn read_to_string(&self, path: &Path) -> crate::Result<String> {
         let size = std::fs::metadata(path)
-            .map_err(|source| crate::TlsError::IoError { source })?
+            .map_err(|source| crate::TlsError::file(path, source))?
             .len();
         if size > MAX_POLICY_FILE_BYTES {
-            return Err(crate::TlsError::ConfigError {
+            return Err(crate::TlsError::InvalidInput {
                 message: format!(
                     "Policy file '{}' is too large: {} bytes (max {})",
                     path.display(),
@@ -23,7 +23,7 @@ impl PolicyDocumentSource for FilesystemPolicySource {
             });
         }
 
-        std::fs::read_to_string(path).map_err(|source| crate::TlsError::IoError { source })
+        std::fs::read_to_string(path).map_err(|source| crate::TlsError::file(path, source))
     }
 }
 
@@ -52,6 +52,7 @@ mod tests {
             .read_to_string(&path)
             .expect_err("oversized policy should fail before reading");
 
+        assert!(matches!(err, crate::TlsError::InvalidInput { .. }));
         assert!(err.to_string().contains("Policy file"));
         assert!(err.to_string().contains("too large"));
     }
@@ -60,15 +61,18 @@ mod tests {
     fn test_read_to_string_reports_metadata_and_utf8_errors() {
         let temp_dir = tempfile::tempdir().expect("test assertion should succeed");
         let missing = temp_dir.path().join("missing-policy.yaml");
-        assert!(FilesystemPolicySource.read_to_string(&missing).is_err());
+        let err = FilesystemPolicySource
+            .read_to_string(&missing)
+            .expect_err("missing policy should fail");
+        assert!(matches!(err, crate::TlsError::FileSystemError { .. }));
+        assert!(err.to_string().contains("missing-policy.yaml"));
 
         let invalid_utf8 = temp_dir.path().join("invalid-utf8.yaml");
         std::fs::write(&invalid_utf8, [0xff]).expect("test file should be written");
-        assert!(
-            FilesystemPolicySource
-                .read_to_string(&invalid_utf8)
-                .is_err()
-        );
+        let err = FilesystemPolicySource
+            .read_to_string(&invalid_utf8)
+            .expect_err("invalid UTF-8 policy should fail");
+        assert!(err.to_string().contains("invalid-utf8.yaml"));
     }
 
     #[test]
