@@ -738,6 +738,7 @@ mod tests {
         ScanResults {
             target: "example.com:443".to_string(),
             certificate_chain: Some(crate::scanner::CertificateAnalysisResult {
+                sct_delivery: None,
                 chain,
                 validation,
                 revocation: None,
@@ -784,6 +785,7 @@ mod tests {
         ScanResults {
             target: "example.com:443".to_string(),
             certificate_chain: Some(crate::scanner::CertificateAnalysisResult {
+                sct_delivery: None,
                 chain,
                 validation,
                 revocation: None,

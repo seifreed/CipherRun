@@ -627,6 +627,7 @@ mod tests {
 
         ScanResults {
             certificate_chain: Some(crate::scanner::CertificateAnalysisResult {
+                sct_delivery: None,
                 chain,
                 validation,
                 revocation: None,

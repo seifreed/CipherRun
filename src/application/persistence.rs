@@ -318,6 +318,7 @@ mod tests {
         revocation: Option<RevocationResult>,
     ) -> CertificateAnalysisResult {
         CertificateAnalysisResult {
+            sct_delivery: None,
             chain: CertificateChain {
                 certificates: vec![cert],
                 chain_length: 1,

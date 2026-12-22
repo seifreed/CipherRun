@@ -361,6 +361,7 @@ mod tests {
 
         let results = crate::scanner::ScanResults {
             certificate_chain: Some(crate::scanner::CertificateAnalysisResult {
+                sct_delivery: None,
                 chain,
                 validation: crate::certificates::validator::ValidationResult {
                     valid: true,

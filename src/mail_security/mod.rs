@@ -154,6 +154,7 @@ mod tests {
             .collect();
         Ok(ScanResults {
             certificate_chain: Some(CertificateAnalysisResult {
+                sct_delivery: None,
                 chain: CertificateChain {
                     certificates,
                     chain_length: 1,

@@ -432,6 +432,7 @@ async fn attach_stores_the_report_and_serializes_snake_case() {
     };
     let results = ScanResults {
         certificate_chain: Some(crate::scanner::CertificateAnalysisResult {
+            sct_delivery: None,
             chain: crate::certificates::parser::CertificateChain {
                 certificates: vec![crate::certificates::parser::CertificateInfo {
                     san: vec!["api.example.com".to_string()],

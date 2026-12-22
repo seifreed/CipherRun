@@ -32,6 +32,9 @@ impl<'a> ScannerFormatter<'a> {
         if let Some(cert) = result.chain.leaf() {
             self.display_certificate_info(cert);
         }
+        if let Some(sct_delivery) = &result.sct_delivery {
+            println!("  SCT Sources:        {}", sct_delivery.sources_line());
+        }
 
         self.display_chain_summary(&result.chain, &result.validation);
         let revoked = result.revocation.as_ref().is_some_and(|revocation| {

@@ -115,6 +115,7 @@ fn test_display_dns_only_results_formats_certificate_domains() {
     let formatter = ScannerFormatter::new(&args);
     let results = crate::scanner::ScanResults {
         certificate_chain: Some(crate::scanner::CertificateAnalysisResult {
+            sct_delivery: None,
             chain: CertificateChain {
                 certificates: vec![CertificateInfo {
                     subject: "CN=api.example.com".to_string(),
@@ -162,6 +163,7 @@ fn test_collect_human_warnings_includes_rating_certificate_and_inconclusive_vuln
 
     let results = crate::scanner::ScanResults {
         certificate_chain: Some(crate::scanner::CertificateAnalysisResult {
+            sct_delivery: None,
             chain: CertificateChain {
                 certificates: vec![cert],
                 chain_length: 1,
@@ -819,6 +821,7 @@ fn test_display_sections_smoke() {
     };
 
     let mut cert_result = crate::scanner::CertificateAnalysisResult {
+        sct_delivery: Some(crate::certificates::ct::SctDeliveryReport::default()),
         chain,
         validation,
         revocation: Some(revocation),
@@ -890,6 +893,7 @@ fn test_display_sections_smoke() {
     minimal_args.output.warnings = Some("off".to_string());
     let minimal_formatter = ScannerFormatter::new(&minimal_args);
     let mut minimal_result = crate::scanner::CertificateAnalysisResult {
+        sct_delivery: None,
         chain: CertificateChain {
             certificates: vec![CertificateInfo::default()],
             chain_length: 1,
@@ -916,6 +920,7 @@ fn test_display_sections_smoke() {
     let ca_args = Args::default();
     let ca_formatter = ScannerFormatter::new(&ca_args);
     ca_formatter.display_certificate_results(&crate::scanner::CertificateAnalysisResult {
+        sct_delivery: None,
         chain: CertificateChain {
             certificates: vec![CertificateInfo {
                 subject: "CN=Root".to_string(),

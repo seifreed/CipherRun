@@ -300,6 +300,7 @@ mod tests {
 
     fn test_certificate(fingerprint: &str) -> crate::scanner::CertificateAnalysisResult {
         crate::scanner::CertificateAnalysisResult {
+            sct_delivery: None,
             chain: CertificateChain {
                 certificates: vec![CertificateInfo {
                     fingerprint_sha256: Some(fingerprint.to_string()),

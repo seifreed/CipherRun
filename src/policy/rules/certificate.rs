@@ -352,6 +352,7 @@ mod tests {
         };
 
         CertificateAnalysisResult {
+            sct_delivery: None,
             chain: CertificateChain {
                 certificates: vec![cert],
                 chain_length: 1,

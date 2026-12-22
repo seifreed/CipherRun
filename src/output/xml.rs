@@ -186,6 +186,14 @@ pub fn generate_xml_report(results: &ScanResults) -> Result<String> {
             }
             xml.push_str("    </revocation>\n");
         }
+        if let Some(sct_delivery) = &cert_data.sct_delivery {
+            write_json_value(
+                &mut xml,
+                "sct_delivery",
+                &serde_json::to_value(sct_delivery)?,
+                2,
+            );
+        }
         xml.push_str("  </certificate>\n");
     }
 
@@ -599,6 +607,14 @@ mod tests {
                 severity: Severity::High,
             }],
             certificate_chain: Some(crate::scanner::CertificateAnalysisResult {
+                sct_delivery: Some(crate::certificates::ct::SctDeliveryReport {
+                    embedded: crate::certificates::ct::SctSource {
+                        count: 1,
+                        log_ids: vec!["bG9n".to_string()],
+                    },
+                    tls_extension: Some(Default::default()),
+                    ocsp_response: None,
+                }),
                 chain: crate::certificates::parser::CertificateChain {
                     certificates: vec![crate::certificates::parser::CertificateInfo {
                         subject: "CN=example.com".to_string(),
@@ -682,6 +698,11 @@ mod tests {
         assert!(
             xml.contains("<certificate_transparency>Yes (certificate)</certificate_transparency>")
         );
+        assert!(xml.contains(
+            "    <sct_delivery>\n      <embedded>\n        <count>1</count>\n        <log_ids>\n          <log_id>bG9n</log_id>"
+        ));
+        assert!(xml.contains("<tls_extension>\n        <count>0</count>"));
+        assert!(!xml.contains("<ocsp_response>"));
         assert!(xml.contains("<revocation>"));
         assert!(xml.contains("<status>Good</status>"));
         assert!(xml.contains("<method>OCSP</method>"));
@@ -989,6 +1010,7 @@ mod tests {
     fn test_xml_handles_absent_optional_certificate_and_finding_fields() {
         let mut results = ScanResults {
             certificate_chain: Some(crate::scanner::CertificateAnalysisResult {
+                sct_delivery: None,
                 chain: crate::certificates::parser::CertificateChain {
                     certificates: vec![crate::certificates::parser::CertificateInfo::default()],
                     chain_length: 1,

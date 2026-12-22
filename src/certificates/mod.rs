@@ -1,7 +1,7 @@
 // Certificates module - Certificate analysis and validation
 
 pub(crate) mod aia;
-pub(crate) mod ct;
+pub mod ct;
 pub mod delegated_credentials;
 pub(crate) mod legacy_fetch;
 pub mod parser;

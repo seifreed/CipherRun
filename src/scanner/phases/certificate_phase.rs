@@ -462,6 +462,7 @@ impl CertificatePhase {
         &self,
         context: &ScanContext,
         chain: &CertificateChain,
+        flight: Option<&[u8]>,
     ) -> Result<Option<RevocationResult>> {
         // Revocation details can come from two sources:
         // - direct OCSP/CRL lookups when phone-out is enabled
@@ -517,8 +518,8 @@ impl CertificatePhase {
 
         // The pre-handshake capture never asks for a staple, so its "no
         // staple" cannot judge a must-staple certificate: only the probe can.
-        let stapling = match Self::stapling_probe_flight(context, must_staple).await {
-            Some(flight) => Some(stapling_checker.check_ocsp_stapling(&flight)?),
+        let stapling = match flight {
+            Some(flight) => Some(stapling_checker.check_ocsp_stapling(flight)?),
             None => match context.pre_handshake.as_ref().filter(|_| !must_staple) {
                 Some(pre_handshake) => {
                     Some(stapling_checker.check_ocsp_stapling(&pre_handshake.handshake_data)?)
@@ -534,16 +535,14 @@ impl CertificatePhase {
         Ok(Some(revocation))
     }
 
-    /// For `--ocsp`, capture a TLS 1.2 server flight answering a ClientHello
-    /// that requests stapling. The generic pre-handshake capture offers TLS 1.3
-    /// without status_request, so a stapled response is either never requested
-    /// or encrypted inside the TLS 1.3 Certificate message and stapling always
-    /// read as absent. Returns `None` when the probe fails (e.g. TLS 1.3-only
-    /// servers), leaving the pre-handshake capture as the fallback.
-    async fn stapling_probe_flight(context: &ScanContext, must_staple: bool) -> Option<Vec<u8>> {
-        if !context.args.scan.certs.ocsp && !must_staple {
-            return None;
-        }
+    /// Capture a TLS 1.2 server flight answering a ClientHello that requests
+    /// OCSP stapling and SCTs. The generic pre-handshake capture offers
+    /// TLS 1.3 without status_request, so a stapled response is either never
+    /// requested or encrypted inside the TLS 1.3 Certificate message and
+    /// stapling always read as absent. Returns `None` when the probe fails
+    /// (e.g. TLS 1.3-only servers), leaving the pre-handshake capture as the
+    /// stapling fallback and the TLS/OCSP SCT channels unchecked.
+    async fn server_flight_probe(context: &ScanContext) -> Option<Vec<u8>> {
         let mut target = context.target();
         target.hostname = Self::tls_hostname(context);
         let sni = crate::utils::network::sni_hostname_for_target(&target.hostname, None);
@@ -567,8 +566,24 @@ impl CertificatePhase {
             .ok()
             .filter(|records| !records.is_empty());
         #[rustfmt::skip]
-        tracing::debug!(event_name = "certificate.ocsp_stapling.probe", operation = "stapling_probe", outcome = if records.is_some() { "captured" } else { "unavailable" }, "OCSP stapling probe finished");
+        tracing::debug!(event_name = "certificate.server_flight.probe", operation = "server_flight_probe", outcome = if records.is_some() { "captured" } else { "unavailable" }, "TLS 1.2 stapling/SCT probe finished");
         records
+    }
+
+    /// Measure every SCT channel of the leaf and record the combined verdict
+    /// on its `certificate_transparency` (SSL Labs counts any channel).
+    fn record_sct_delivery(
+        chain: &mut CertificateChain,
+        flight: Option<&[u8]>,
+    ) -> Result<Option<crate::certificates::ct::SctDeliveryReport>> {
+        let Some(leaf) = chain.certificates.first_mut() else {
+            return Ok(None);
+        };
+        let report = crate::certificates::ct::sct_delivery_report(&leaf.der_bytes, flight)?;
+        leaf.certificate_transparency = Some(report.summary());
+        #[rustfmt::skip]
+        tracing::debug!(event_name = "certificate.sct.delivery", operation = "sct_delivery", embedded = report.embedded.count, tls_extension = report.tls_extension.as_ref().map(|source| source.count), ocsp_response = report.ocsp_response.as_ref().map(|source| source.count), has_scts = report.has_scts(), "Measured SCT delivery channels");
+        Ok(Some(report))
     }
 
     /// Delegated-credential handshake to the scanned address with the scan's
@@ -615,7 +630,13 @@ impl ScanPhase for CertificatePhase {
 
     async fn execute(&self, context: &mut ScanContext) -> Result<()> {
         // Phase 1: Parse certificate chain from server
-        let chain = self.parse_certificate_chain(context).await?;
+        let mut chain = self.parse_certificate_chain(context).await?;
+
+        // One TLS 1.2 handshake offering status_request and
+        // signed_certificate_timestamp: feeds OCSP stapling and the SCT
+        // channels other than the certificate (RFC 6962 §3.3).
+        let flight = Self::server_flight_probe(context).await;
+        let sct_delivery = Self::record_sct_delivery(&mut chain, flight.as_deref())?;
 
         // Phase 2: Validate certificate chain
         let mut validation = self.validate_certificate_chain(context, &chain)?;
@@ -627,7 +648,11 @@ impl ScanPhase for CertificatePhase {
 
         // Phase 3: Check revocation status (optional, requires --phone-out)
         let revocation = self
-            .check_revocation_status(context, completed.as_ref().unwrap_or(&chain))
+            .check_revocation_status(
+                context,
+                completed.as_ref().unwrap_or(&chain),
+                flight.as_deref(),
+            )
             .await?;
         record_must_staple_unmet(&mut validation, revocation.as_ref());
 
@@ -637,6 +662,7 @@ impl ScanPhase for CertificatePhase {
 
         // Store results in context
         context.results.certificate_chain = Some(crate::scanner::CertificateAnalysisResult {
+            sct_delivery,
             chain,
             validation,
             revocation,
@@ -1373,7 +1399,7 @@ mod tests {
         };
 
         let result = CertificatePhase::new()
-            .check_revocation_status(&context, &chain)
+            .check_revocation_status(&context, &chain, None)
             .await
             .expect("local stapling analysis should succeed")
             .expect("OCSP was requested");
@@ -1502,7 +1528,13 @@ mod tests {
         };
 
         let result = CertificatePhase::new()
-            .check_revocation_status(&context, &chain)
+            .check_revocation_status(
+                &context,
+                &chain,
+                CertificatePhase::server_flight_probe(&context)
+                    .await
+                    .as_deref(),
+            )
             .await
             .expect("stapling analysis should succeed")
             .expect("a must-staple leaf is always checked");
@@ -1580,8 +1612,13 @@ mod tests {
             chain_size_bytes: 0,
         };
 
+        assert!(
+            CertificatePhase::server_flight_probe(&context)
+                .await
+                .is_none()
+        );
         let result = CertificatePhase::new()
-            .check_revocation_status(&context, &chain(must_staple_certificate()))
+            .check_revocation_status(&context, &chain(must_staple_certificate()), None)
             .await
             .expect("analysis should succeed")
             .expect("a must-staple leaf is always checked");
@@ -1595,7 +1632,7 @@ mod tests {
             &[0x04, 0x01],
         );
         let result = CertificatePhase::new()
-            .check_revocation_status(&context, &chain(malformed))
+            .check_revocation_status(&context, &chain(malformed), None)
             .await
             .expect("analysis should succeed");
         assert!(result.is_none());
@@ -1660,7 +1697,13 @@ mod tests {
         };
 
         let result = CertificatePhase::new()
-            .check_revocation_status(&context, &chain)
+            .check_revocation_status(
+                &context,
+                &chain,
+                CertificatePhase::server_flight_probe(&context)
+                    .await
+                    .as_deref(),
+            )
             .await
             .expect("stapling analysis should succeed")
             .expect("OCSP was requested");
@@ -1670,6 +1713,78 @@ mod tests {
         let details = result.ocsp_stapling_details.expect("stapling details");
         assert!(details.stapling_supported);
         assert_eq!(details.stapled_response_valid, Some(true));
+    }
+
+    #[tokio::test]
+    async fn sct_probe_offers_the_extension_under_the_sni_name_and_records_every_channel() {
+        use crate::certificates::ct::tests::{
+            ocsp_response, ocsp_sct_extension, sct, sct_extension, sct_list, server_flight, tlv,
+        };
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let wire = server_flight(
+            &sct_extension(&sct_list(&[sct(0x0c)])),
+            Some(&ocsp_response(&[ocsp_sct_extension(&[sct(0x0d)])], &[])),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let port = listener.local_addr().expect("local address").port();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("probe should connect");
+            let mut hello = vec![0u8; 2048];
+            let read = socket.read(&mut hello).await.expect("ClientHello");
+            hello.truncate(read);
+            socket.write_all(&wire).await.expect("flight written");
+            hello
+        });
+        let mut args = ScanRequest::default();
+        args.tls.sni_name = Some("vhost.example.net".to_string());
+        args.connection.socket_timeout = Some(2);
+        let context = ScanContext::new(
+            example_com_loopback_target(port),
+            Arc::new(args),
+            None,
+            None,
+        );
+        let flight = CertificatePhase::server_flight_probe(&context)
+            .await
+            .expect("flight captured");
+        let hello = server.await.expect("server task");
+        assert!(hello.windows(4).any(|w| w == [0x00, 0x12, 0x00, 0x00]));
+        assert!(hello.windows(17).any(|w| w == b"vhost.example.net"));
+
+        let leaf = crate::certificates::revocation::cert_with_raw_extension_der(
+            "1.3.6.1.4.1.11129.2.4.2",
+            &tlv(0x04, &sct_list(&[sct(0x0a)])),
+        );
+        let leaf = CertificateParser::parse_certificate(&leaf.der_bytes).expect("leaf parses");
+        let mut chain = CertificateChain {
+            certificates: vec![leaf],
+            chain_length: 1,
+            chain_size_bytes: 0,
+        };
+        let report = CertificatePhase::record_sct_delivery(&mut chain, Some(&flight))
+            .expect("SCTs parse")
+            .expect("leaf present");
+        assert_eq!(report.embedded.count, 1);
+        assert_eq!(report.tls_extension.map(|source| source.count), Some(1));
+        assert_eq!(report.ocsp_response.map(|source| source.count), Some(1));
+        assert_eq!(
+            chain.certificates[0].certificate_transparency.as_deref(),
+            Some("Yes (certificate, TLS extension, OCSP)")
+        );
+
+        let mut empty = CertificateChain {
+            certificates: Vec::new(),
+            chain_length: 0,
+            chain_size_bytes: 0,
+        };
+        assert!(
+            CertificatePhase::record_sct_delivery(&mut empty, Some(&flight))
+                .expect("nothing to parse")
+                .is_none()
+        );
     }
 
     #[tokio::test]
@@ -1689,7 +1804,7 @@ mod tests {
         };
 
         let result = CertificatePhase::new()
-            .check_revocation_status(&context, &chain)
+            .check_revocation_status(&context, &chain, None)
             .await
             .expect("a certificate with no revocation URLs should not make a network request")
             .expect("phone-out revocation checking was requested");
@@ -1721,7 +1836,7 @@ mod tests {
         };
 
         let result = CertificatePhase::new()
-            .check_revocation_status(&context, &chain)
+            .check_revocation_status(&context, &chain, None)
             .await
             .expect("hard-fail must not abort the certificate phase")
             .expect("phone-out revocation checking was requested");
@@ -1802,7 +1917,7 @@ mod tests {
 
         let phase = CertificatePhase::new();
         let result = phase
-            .check_revocation_status(&context, &chain)
+            .check_revocation_status(&context, &chain, None)
             .await
             .expect("revocation check should succeed");
         assert!(result.is_none());
@@ -1821,7 +1936,7 @@ mod tests {
         };
 
         let result = CertificatePhase::new()
-            .check_revocation_status(&context, &chain)
+            .check_revocation_status(&context, &chain, None)
             .await
             .expect("an absent leaf certificate should skip revocation checks");
 
@@ -1879,18 +1994,20 @@ mod tests {
         let address = listener
             .local_addr()
             .expect("TLS listener address should exist");
-        // The certificate fetch, then the delegated-credential probe.
+        // The certificate fetch, the TLS 1.2 stapling/SCT probe (which stops
+        // after ServerHelloDone), then the delegated-credential probe.
         let server = tokio::spawn(async move {
-            for _ in 0..2 {
+            for connection in 0..3 {
                 let (stream, _) = listener.accept().await.expect("client should connect");
-                let tls = tokio::time::timeout(
+                let handshake = tokio::time::timeout(
                     std::time::Duration::from_secs(2),
                     acceptor.accept(stream),
                 )
                 .await
-                .expect("TLS handshake should finish")
-                .expect("TLS handshake should succeed");
-                drop(tls);
+                .expect("TLS handshake should finish");
+                if connection != 1 {
+                    handshake.expect("TLS handshake should succeed");
+                }
             }
         });
 
@@ -1914,6 +2031,17 @@ mod tests {
             .certificate_chain
             .expect("certificate analysis should be stored");
         assert_eq!(analysis.chain.chain_length, 1);
+        let sct_delivery = analysis
+            .sct_delivery
+            .as_ref()
+            .expect("SCT channels measured");
+        assert_eq!(sct_delivery.tls_extension, Some(Default::default()));
+        assert_eq!(
+            analysis.chain.certificates[0]
+                .certificate_transparency
+                .as_deref(),
+            Some("No")
+        );
         assert!(
             analysis.chain.certificates[0]
                 .san

@@ -406,6 +406,7 @@ fn test_select_common_certificate_chain_prefers_matching_fingerprint() {
         ..Default::default()
     };
     let chain_a = CertificateAnalysisResult {
+        sct_delivery: None,
         chain: CertificateChain {
             certificates: vec![leaf_a],
             chain_length: 1,
@@ -429,6 +430,7 @@ fn test_select_common_certificate_chain_prefers_matching_fingerprint() {
         ..Default::default()
     };
     let chain_b = CertificateAnalysisResult {
+        sct_delivery: None,
         chain: CertificateChain {
             certificates: vec![leaf_b.clone()],
             chain_length: 1,
@@ -507,6 +509,7 @@ fn test_select_common_certificate_chain_prefers_majority_full_chain_for_same_lea
     };
 
     let chain_a = CertificateAnalysisResult {
+        sct_delivery: None,
         chain: CertificateChain {
             certificates: vec![leaf.clone(), intermediate_a.clone(), root.clone()],
             chain_length: 3,
@@ -525,6 +528,7 @@ fn test_select_common_certificate_chain_prefers_majority_full_chain_for_same_lea
         revocation: None,
     };
     let chain_b = CertificateAnalysisResult {
+        sct_delivery: None,
         chain: CertificateChain {
             certificates: vec![leaf.clone(), intermediate_b.clone(), root.clone()],
             chain_length: 3,
@@ -602,6 +606,7 @@ fn test_select_chain_by_fingerprint_uses_sorted_chain_order() {
         ..Default::default()
     };
     let low_chain = CertificateAnalysisResult {
+        sct_delivery: None,
         chain: CertificateChain {
             certificates: vec![low_leaf],
             chain_length: 1,
@@ -626,6 +631,7 @@ fn test_select_chain_by_fingerprint_uses_sorted_chain_order() {
         ..Default::default()
     };
     let high_chain = CertificateAnalysisResult {
+        sct_delivery: None,
         chain: CertificateChain {
             certificates: vec![high_leaf],
             chain_length: 1,
@@ -660,6 +666,7 @@ fn test_select_common_certificate_chain_fallback_to_first_success() {
         ..Default::default()
     };
     let chain = CertificateAnalysisResult {
+        sct_delivery: None,
         chain: CertificateChain {
             certificates: vec![leaf.clone()],
             chain_length: 1,
@@ -705,6 +712,7 @@ fn test_select_common_certificate_chain_is_deterministic_without_fingerprint() {
         ..Default::default()
     };
     let low_chain = CertificateAnalysisResult {
+        sct_delivery: None,
         chain: CertificateChain {
             certificates: vec![low_leaf.clone()],
             chain_length: 1,
@@ -728,6 +736,7 @@ fn test_select_common_certificate_chain_is_deterministic_without_fingerprint() {
         ..Default::default()
     };
     let high_chain = CertificateAnalysisResult {
+        sct_delivery: None,
         chain: CertificateChain {
             certificates: vec![high_leaf.clone()],
             chain_length: 1,
@@ -857,6 +866,7 @@ fn test_build_conservative_multi_ip_result() {
         ..Default::default()
     };
     let chain = CertificateAnalysisResult {
+        sct_delivery: None,
         chain: CertificateChain {
             certificates: vec![leaf.clone()],
             chain_length: 1,
@@ -1780,6 +1790,7 @@ fn hsts_backend(hsts_max_age: Option<u64>, header_score: u8) -> (ScanResults, Ce
         ..Default::default()
     };
     let chain = CertificateAnalysisResult {
+        sct_delivery: None,
         chain: CertificateChain {
             certificates: vec![leaf.clone()],
             chain_length: 1,
@@ -1962,6 +1973,7 @@ fn two_backend_multi_ip_result(
 /// makes it expired.
 fn trusted_chain(fingerprint: &str, valid: bool) -> CertificateAnalysisResult {
     CertificateAnalysisResult {
+        sct_delivery: None,
         chain: CertificateChain {
             certificates: vec![CertificateInfo {
                 fingerprint_sha256: Some(fingerprint.to_string()),

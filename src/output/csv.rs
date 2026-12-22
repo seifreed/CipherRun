@@ -572,6 +572,7 @@ mod tests {
         };
         let results = ScanResults {
             certificate_chain: Some(crate::scanner::CertificateAnalysisResult {
+                sct_delivery: None,
                 chain: CertificateChain {
                     certificates: vec![cert],
                     chain_length: 1,
@@ -632,6 +633,7 @@ mod tests {
 
         let results = ScanResults {
             certificate_chain: Some(crate::scanner::CertificateAnalysisResult {
+                sct_delivery: None,
                 chain: CertificateChain {
                     certificates: vec![CertificateInfo {
                         debian_weak_key: Some(false),
@@ -669,6 +671,7 @@ mod tests {
 
         let results = ScanResults {
             certificate_chain: Some(crate::scanner::CertificateAnalysisResult {
+                sct_delivery: None,
                 chain: CertificateChain {
                     certificates: Vec::new(),
                     chain_length: 0,
@@ -705,6 +708,7 @@ mod tests {
 
         let results = ScanResults {
             certificate_chain: Some(crate::scanner::CertificateAnalysisResult {
+                sct_delivery: None,
                 chain: CertificateChain {
                     certificates: vec![CertificateInfo::default()],
                     chain_length: 1,

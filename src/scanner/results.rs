@@ -49,6 +49,10 @@ pub struct CertificateAnalysisResult {
     pub chain: CertificateChain,
     pub validation: ValidationResult,
     pub revocation: Option<RevocationResult>,
+    /// Per-channel SCT delivery of the leaf (certificate, TLS extension,
+    /// stapled OCSP); `None` when not measured (e.g. stored results)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sct_delivery: Option<crate::certificates::ct::SctDeliveryReport>,
 }
 
 /// Fingerprint results - TLS fingerprinting data (JA3, JA3S, JARM)

@@ -54,6 +54,7 @@ fn mx(priority: u16, hostname: &str) -> MxRecord {
 
 fn certificate_result(certificate: Option<CertificateInfo>) -> CertificateAnalysisResult {
     CertificateAnalysisResult {
+        sct_delivery: None,
         chain: CertificateChain {
             certificates: certificate.into_iter().collect(),
             chain_length: 1,

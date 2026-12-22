@@ -15,7 +15,11 @@ use tokio::io::AsyncWriteExt;
 
 const CONTENT_TYPE_ALERT: u8 = 0x15;
 const CONTENT_TYPE_HANDSHAKE: u8 = 0x16;
+const HANDSHAKE_SERVER_HELLO: u8 = 0x02;
 const HANDSHAKE_CERTIFICATE: u8 = 0x0b;
+const HANDSHAKE_CERTIFICATE_STATUS: u8 = 0x16;
+/// RFC 6962 `signed_certificate_timestamp` TLS extension.
+const EXTENSION_SIGNED_CERTIFICATE_TIMESTAMP: u16 = 0x0012;
 const HANDSHAKE_SERVER_HELLO_DONE: u8 = 0x0e;
 
 /// Upper bound for the buffered server flight (large chains plus key exchange).
@@ -56,8 +60,9 @@ pub(crate) async fn fetch_certificate_chain(
     certificates_from_server_flight(&flight)
 }
 
-/// Send a TLS 1.2 ClientHello (with status_request) and return the server's
-/// clear-text flight up to ServerHelloDone.
+/// Send a TLS 1.2 ClientHello (with status_request and
+/// signed_certificate_timestamp) and return the server's clear-text flight up
+/// to ServerHelloDone.
 pub(crate) async fn fetch_server_flight(
     target: &Target,
     sni: Option<&str>,
@@ -82,6 +87,10 @@ pub(crate) async fn fetch_server_flight(
 
     let mut builder = ClientHelloBuilder::new(Protocol::TLS12);
     builder.add_ciphers(OFFERED_CIPHER_SUITES);
+    builder.add_extension(crate::protocols::Extension::new(
+        EXTENSION_SIGNED_CERTIFICATE_TIMESTAMP,
+        Vec::new(),
+    ));
     let client_hello = builder.build_with_defaults(sni)?;
     stream.write_all(&client_hello).await?;
 
@@ -167,6 +176,62 @@ fn certificates_from_server_flight(flight: &[u8]) -> Result<Vec<Vec<u8>>> {
     Err(crate::TlsError::ParseError {
         message: "server flight carried no Certificate message".to_string(),
     })
+}
+
+/// SCT carriers of a TLS 1.2 server flight outside the certificate.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct SctCarriers {
+    /// ServerHello `signed_certificate_timestamp` extension data (an SCT list)
+    pub tls_extension: Option<Vec<u8>>,
+    /// DER OCSP response of the CertificateStatus message
+    pub ocsp_response: Option<Vec<u8>>,
+}
+
+/// Read the ServerHello SCT extension and the stapled OCSP response of a
+/// server flight; a flight without a ServerHello is an error.
+pub(crate) fn sct_carriers(flight: &[u8]) -> Result<SctCarriers> {
+    let handshake = handshake_stream(flight)?;
+    let mut carriers = SctCarriers::default();
+    let mut saw_server_hello = false;
+    for message in handshake_messages(&handshake) {
+        match message[0] {
+            HANDSHAKE_SERVER_HELLO => {
+                let mut record = vec![CONTENT_TYPE_HANDSHAKE, 0x03, 0x03];
+                let len = u16::try_from(message.len()).map_err(|_| malformed_flight())?;
+                record.extend_from_slice(&len.to_be_bytes());
+                record.extend_from_slice(message);
+                let server_hello = crate::protocols::handshake::ServerHelloParser::parse(&record)?;
+                carriers.tls_extension = server_hello
+                    .extensions
+                    .into_iter()
+                    .find(|ext| ext.extension_type == EXTENSION_SIGNED_CERTIFICATE_TIMESTAMP)
+                    .map(|ext| ext.data);
+                saw_server_hello = true;
+            }
+            // CertificateStatus: status_type ocsp(1) + u24 length + OCSPResponse
+            HANDSHAKE_CERTIFICATE_STATUS => {
+                let body = &message[4..];
+                let response_len = body.get(1..4).map(read_u24).ok_or_else(malformed_flight)?;
+                let response = body
+                    .get(4..4 + response_len)
+                    .filter(|_| body[0] == 0x01)
+                    .ok_or_else(malformed_flight)?;
+                carriers.ocsp_response = Some(response.to_vec());
+            }
+            HANDSHAKE_SERVER_HELLO_DONE => break,
+            _ => {}
+        }
+    }
+    if !saw_server_hello {
+        return Err(malformed_flight());
+    }
+    Ok(carriers)
+}
+
+fn malformed_flight() -> crate::TlsError {
+    crate::TlsError::ParseError {
+        message: "server flight carried no readable ServerHello or CertificateStatus".to_string(),
+    }
 }
 
 fn parse_certificate_list(body: &[u8]) -> Result<Vec<Vec<u8>>> {
@@ -379,5 +444,68 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    /// TLS 1.2 ServerHello (ECDHE-RSA-AES128-GCM) carrying `extensions`.
+    fn server_hello(extensions: &[u8]) -> Vec<u8> {
+        let mut body = vec![0x03, 0x03];
+        body.extend_from_slice(&[0u8; 32]);
+        body.extend_from_slice(&[0x00, 0xc0, 0x2f, 0x00]);
+        body.extend_from_slice(&(extensions.len() as u16).to_be_bytes());
+        body.extend_from_slice(extensions);
+        handshake_message(HANDSHAKE_SERVER_HELLO, &body)
+    }
+
+    #[test]
+    fn sct_carriers_read_the_server_hello_extension_and_stapled_response() {
+        use crate::certificates::ct::tests::{sct_extension, server_flight};
+        let flight = server_flight(&sct_extension(&[0x00, 0x00]), Some(&[0x30, 0x00]));
+        assert_eq!(
+            sct_carriers(&flight).expect("flight should parse"),
+            SctCarriers {
+                tls_extension: Some(vec![0x00, 0x00]),
+                ocsp_response: Some(vec![0x30, 0x00]),
+            }
+        );
+        // Other extensions and handshake messages are skipped, and nothing
+        // after ServerHelloDone is read.
+        let mut flight = server_hello(&[0xff, 0x01, 0x00, 0x01, 0x00]);
+        flight.extend(handshake_message(
+            HANDSHAKE_CERTIFICATE,
+            &certificate_body(&[b"leaf"]),
+        ));
+        flight.extend(handshake_message(HANDSHAKE_SERVER_HELLO_DONE, &[]));
+        flight.extend(handshake_message(
+            HANDSHAKE_CERTIFICATE_STATUS,
+            &[0x01, 0x00, 0x00, 0x01, 0x30],
+        ));
+        assert_eq!(
+            sct_carriers(&records(CONTENT_TYPE_HANDSHAKE, &flight, 64))
+                .expect("flight should parse"),
+            SctCarriers::default()
+        );
+    }
+
+    #[test]
+    fn sct_carriers_reject_flights_without_a_readable_server_hello_or_status() {
+        let with_status = |body: &[u8]| {
+            let mut flight = server_hello(&[]);
+            flight.extend(handshake_message(HANDSHAKE_CERTIFICATE_STATUS, body));
+            records(CONTENT_TYPE_HANDSHAKE, &flight, 64)
+        };
+        let done = handshake_message(HANDSHAKE_SERVER_HELLO_DONE, &[]);
+        let truncated_hello = handshake_message(HANDSHAKE_SERVER_HELLO, &[0x03]);
+        let huge_hello = handshake_message(HANDSHAKE_SERVER_HELLO, &vec![0u8; 0x1_0000]);
+        for flight in [
+            records(CONTENT_TYPE_HANDSHAKE, &done, 64),
+            records(CONTENT_TYPE_HANDSHAKE, &truncated_hello, 64),
+            records(CONTENT_TYPE_HANDSHAKE, &huge_hello, 0x4000),
+            with_status(&[0x02, 0x00, 0x00, 0x00]),
+            with_status(&[0x01, 0x00]),
+            with_status(&[0x01, 0x00, 0x00, 0x05, 0x30]),
+            vec![CONTENT_TYPE_ALERT, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28],
+        ] {
+            assert!(sct_carriers(&flight).is_err(), "{flight:02x?}");
+        }
     }
 }

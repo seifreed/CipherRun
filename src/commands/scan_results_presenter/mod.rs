@@ -164,6 +164,7 @@ mod tests {
                 },
             )]),
             certificate_chain: Some(crate::scanner::CertificateAnalysisResult {
+                sct_delivery: None,
                 chain: crate::certificates::parser::CertificateChain {
                     certificates: vec![crate::certificates::parser::CertificateInfo::default()],
                     chain_length: 1,

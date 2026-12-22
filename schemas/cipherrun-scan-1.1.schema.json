@@ -775,6 +775,69 @@
             "null"
           ]
         },
+        "sct_delivery": {
+          "description": "Signed Certificate Timestamps of the leaf per RFC 6962 delivery channel; the leaf's certificate_transparency is \"Yes (...)\" when any channel delivers one. A channel is null when it could not be checked (the TLS 1.2 probe failed, e.g. on a TLS 1.3-only server); omitted when not measured",
+          "properties": {
+            "embedded": {
+              "description": "SCTs embedded in the leaf certificate",
+              "properties": {
+                "count": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "log_ids": {
+                  "description": "Base64 log IDs (SHA-256 of the log public key) of the v1 SCTs",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              },
+              "type": "object"
+            },
+            "ocsp_response": {
+              "description": "SCTs in the stapled OCSP response (count 0 when nothing was stapled)",
+              "properties": {
+                "count": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "log_ids": {
+                  "description": "Base64 log IDs (SHA-256 of the log public key) of the v1 SCTs",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              },
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "tls_extension": {
+              "description": "SCTs in the ServerHello signed_certificate_timestamp extension",
+              "properties": {
+                "count": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "log_ids": {
+                  "description": "Base64 log IDs (SHA-256 of the log public key) of the v1 SCTs",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              },
+              "type": [
+                "object",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        },
         "validation": {
           "properties": {
             "hostname_match": {

@@ -95,6 +95,7 @@ pub fn build_certificate_result() -> CertificateAnalysisResult {
     };
 
     CertificateAnalysisResult {
+        sct_delivery: None,
         chain,
         validation,
         revocation: None,

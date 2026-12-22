@@ -43,6 +43,11 @@ The current JSON output contract is schema `1.1`:
   `certificate_digital_signature`, `valid_time_seconds`, `expires_at`,
   `credential_scheme`, `signature_scheme`, `signature_verified`, `issues`,
   `error_code` and `details`.
+- Added optional `certificate_chain.sct_delivery` (certificate phase): SCT
+  `count` and base64 `log_ids` per RFC 6962 channel (`embedded`,
+  `tls_extension`, `ocsp_response`; the last two are `null` when the TLS 1.2
+  probe failed). The leaf's `certificate_transparency` now combines every
+  channel (`Yes (certificate, TLS extension, OCSP)`).
 - Added optional `ech` (`--ech`): `status` (`accepted`,
   `accepted_after_retry`, `rejected`, `not_published`, `inconclusive`),
   `published_configs` and `retry_configs` (config ID, HPKE KEM, KDF/AEAD

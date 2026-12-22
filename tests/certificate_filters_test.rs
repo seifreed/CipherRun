@@ -80,6 +80,7 @@ fn create_mock_scan_result(
     };
 
     let cert_analysis = CertificateAnalysisResult {
+        sct_delivery: None,
         chain,
         validation,
         revocation,

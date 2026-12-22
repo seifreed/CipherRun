@@ -334,6 +334,7 @@ mod tests {
         let formatter = ScannerFormatter::new(&args);
         formatter.display_certificate_summary(&None);
         formatter.display_certificate_summary(&Some(crate::scanner::CertificateAnalysisResult {
+            sct_delivery: None,
             chain: crate::certificates::parser::CertificateChain {
                 certificates: Vec::new(),
                 chain_length: 0,

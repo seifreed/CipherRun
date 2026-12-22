@@ -318,6 +318,15 @@ impl CipherRunSchema {
                                 },
                                 "must_staple": { "type": "boolean" }
                             }
+                        },
+                        "sct_delivery": {
+                            "type": "object",
+                            "description": "Signed Certificate Timestamps of the leaf per RFC 6962 delivery channel; the leaf's certificate_transparency is \"Yes (...)\" when any channel delivers one. A channel is null when it could not be checked (the TLS 1.2 probe failed, e.g. on a TLS 1.3-only server); omitted when not measured",
+                            "properties": {
+                                "embedded": Self::sct_source_schema("object", "SCTs embedded in the leaf certificate"),
+                                "tls_extension": Self::sct_source_schema(["object", "null"], "SCTs in the ServerHello signed_certificate_timestamp extension"),
+                                "ocsp_response": Self::sct_source_schema(["object", "null"], "SCTs in the stapled OCSP response (count 0 when nothing was stapled)")
+                            }
                         }
                     }
                 },
@@ -947,6 +956,22 @@ impl CipherRunSchema {
         })
     }
 
+    /// Schema of one SCT delivery channel of `certificate_chain.sct_delivery`.
+    fn sct_source_schema(kind: impl serde::Serialize, description: &str) -> Value {
+        json!({
+            "type": kind,
+            "description": description,
+            "properties": {
+                "count": { "type": "integer", "minimum": 0 },
+                "log_ids": {
+                    "type": "array",
+                    "description": "Base64 log IDs (SHA-256 of the log public key) of the v1 SCTs",
+                    "items": { "type": "string" }
+                }
+            }
+        })
+    }
+
     /// Schema of `delegated_credential`, the RFC 9345 verdict of the
     /// certificate phase.
     pub fn get_delegated_credential_schema() -> Value {
@@ -1367,6 +1392,38 @@ mod tests {
             let status = serde_json::to_value(status).unwrap();
             assert!(statuses.contains(&status), "{status}");
         }
+    }
+
+    #[test]
+    fn test_sct_delivery_schema_matches_serialized_report() {
+        use crate::certificates::ct::{SctDeliveryReport, SctSource};
+        let schema = CipherRunSchema::get_schema();
+        let sct_delivery = &schema["properties"]["certificate_chain"]["properties"]["sct_delivery"];
+        let source = SctSource {
+            count: 1,
+            log_ids: vec!["bG9n".to_string()],
+        };
+        let report = SctDeliveryReport {
+            embedded: source.clone(),
+            tls_extension: Some(source.clone()),
+            ocsp_response: None,
+        };
+        let value = serde_json::to_value(&report).expect("report serializes");
+        for (channel, data) in value.as_object().expect("object") {
+            let channel_schema = &sct_delivery["properties"][channel];
+            assert!(channel_schema.is_object(), "sct_delivery.{channel}");
+            for key in data.as_object().into_iter().flat_map(|data| data.keys()) {
+                assert!(
+                    channel_schema["properties"].get(key).is_some(),
+                    "sct_delivery.{channel}.{key}"
+                );
+            }
+        }
+        assert_eq!(sct_delivery["properties"]["embedded"]["type"], "object");
+        assert_eq!(
+            sct_delivery["properties"]["ocsp_response"]["type"],
+            serde_json::json!(["object", "null"])
+        );
     }
 
     #[test]

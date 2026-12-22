@@ -678,6 +678,7 @@ mod tests {
         let mut results = ScanResults {
             scan_time_ms: 5000,
             certificate_chain: Some(crate::scanner::CertificateAnalysisResult {
+                sct_delivery: None,
                 chain: CertificateChain {
                     certificates: vec![CertificateInfo {
                         subject: "CN=example.com".to_string(),

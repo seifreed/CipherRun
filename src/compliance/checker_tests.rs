@@ -49,6 +49,7 @@ fn create_certificate_assessment_with_revocation(
 
     ScanAssessment {
         certificate_chain: Some(CertificateAnalysisResult {
+            sct_delivery: None,
             chain: CertificateChain {
                 certificates: vec![cert],
                 chain_length: 1,

@@ -190,6 +190,7 @@ mod tests {
 
     fn certificate_results(key_size: Option<usize>) -> CertificateAnalysisResult {
         CertificateAnalysisResult {
+            sct_delivery: None,
             chain: CertificateChain {
                 certificates: vec![CertificateInfo {
                     public_key_size: key_size,

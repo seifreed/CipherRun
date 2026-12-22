@@ -298,6 +298,7 @@ pub(crate) fn make_certificate(fingerprint: &str) -> CertificateAnalysisResult {
     };
 
     CertificateAnalysisResult {
+        sct_delivery: None,
         chain,
         validation,
         revocation: None,
@@ -344,6 +345,7 @@ pub(crate) fn make_certificate_chain(chain_fingerprints: &[&str]) -> Certificate
     };
 
     CertificateAnalysisResult {
+        sct_delivery: None,
         chain,
         validation,
         revocation: None,

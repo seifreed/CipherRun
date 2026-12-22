@@ -889,6 +889,7 @@ mod tests {
             warnings: Vec::new(),
         });
         scan_result.certificate_chain = Some(crate::scanner::CertificateAnalysisResult {
+            sct_delivery: None,
             chain: crate::certificates::parser::CertificateChain {
                 certificates: Vec::new(),
                 chain_length: 0,

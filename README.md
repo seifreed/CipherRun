@@ -769,10 +769,21 @@ hit carries the origin's generation time, so `Date` alone is not clock skew.
 `--no-check-certificate` grades as if the certificate were trusted (SSL Labs'
 "trust ignored" grade) but the report keeps the real expiry, hostname and
 trust status, so an expired or untrusted certificate is never shown as valid.
-`--ocsp` detects stapling with a dedicated TLS 1.2 ClientHello that requests
-`status_request` (`certificate.ocsp_stapling.probe`); servers that only offer
-TLS 1.3 fall back to the pre-handshake capture, where a stapled response is
-encrypted and cannot be observed.
+The certificate phase sends one TLS 1.2 ClientHello that requests
+`status_request` and `signed_certificate_timestamp`
+(`certificate.server_flight.probe`). It feeds OCSP stapling detection and the
+Certificate Transparency check: SCTs are counted from all three RFC 6962 §3.3
+channels (embedded in the certificate, the TLS extension, the stapled OCSP
+response), and the leaf's "Cert Transparency" reads `Yes (certificate, TLS
+extension, OCSP)` for whichever channels delivered one, as SSL Labs counts any
+channel. Per-channel counts and base64 log IDs are in
+`certificate_chain.sct_delivery` (JSON and XML); the terminal prints an
+"SCT Sources" line. Log names are not resolved (no log list is bundled).
+Servers that only offer TLS 1.3 fail that probe: stapling falls back to the
+pre-handshake capture, where a stapled response is encrypted and cannot be
+observed, and the TLS-extension and OCSP SCT channels are reported as not
+checked (`null`, "No (TLS extension and OCSP not checked)" when the
+certificate has none).
 OCSP now uses the same injectable URL-validation boundary as CRL, so its full
 validated HTTP flow is tested against a signed loopback responder without
 relaxing production URL validation or making external network requests.

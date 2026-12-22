@@ -2187,6 +2187,7 @@ mod tests {
             protocols: vec![protocol(Protocol::TLS12), protocol(Protocol::TLS13)],
             ciphers: strong_tls12_ciphers(),
             certificate_chain: Some(crate::scanner::CertificateAnalysisResult {
+                sct_delivery: None,
                 chain: crate::certificates::parser::CertificateChain {
                     certificates: Vec::new(),
                     chain_length: 0,
@@ -2260,6 +2261,7 @@ mod tests {
             protocols: vec![protocol(Protocol::TLS12), protocol(Protocol::TLS13)],
             ciphers: strong_tls12_ciphers(),
             certificate_chain: Some(crate::scanner::CertificateAnalysisResult {
+                sct_delivery: None,
                 chain: crate::certificates::parser::CertificateChain {
                     certificates: Vec::new(),
                     chain_length: 0,

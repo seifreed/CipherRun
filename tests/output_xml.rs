@@ -72,6 +72,7 @@ fn build_test_results() -> ScanResults {
     };
 
     results.certificate_chain = Some(CertificateAnalysisResult {
+        sct_delivery: None,
         chain,
         validation,
         revocation: None,

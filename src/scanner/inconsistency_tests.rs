@@ -161,6 +161,7 @@ fn make_scan(
             platform_trust: None,
         };
         scan.certificate_chain = Some(CertificateAnalysisResult {
+            sct_delivery: None,
             chain,
             validation,
             revocation: None,
