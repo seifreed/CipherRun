@@ -21,8 +21,10 @@ pub fn generate_junit_report(results: &ScanResults) -> String {
         })
         .count();
     let escape = crate::output::xml::escape_xml;
+    // `errors` is required by the JUnit XSD consumers validate against
+    // (Jenkins junit-10.xsd); a scan reports findings, never test errors.
     let mut xml = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuite name=\"CipherRun TLS scan\" tests=\"{}\" failures=\"{failures}\" skipped=\"{skipped}\" time=\"{:.3}\">\n",
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuite name=\"CipherRun TLS scan\" tests=\"{}\" failures=\"{failures}\" errors=\"0\" skipped=\"{skipped}\" time=\"{:.3}\">\n",
         results.vulnerabilities.len(),
         results.scan_time_ms as f64 / 1000.0
     );
@@ -88,7 +90,7 @@ mod tests {
         };
 
         let xml = generate_junit_report(&results);
-        assert!(xml.contains("tests=\"2\" failures=\"1\" skipped=\"1\""));
+        assert!(xml.contains("tests=\"2\" failures=\"1\" errors=\"0\" skipped=\"1\""));
         assert!(xml.contains("bad &amp; &lt;unsafe&gt;"));
         assert!(xml.contains("<skipped message=\"Potential Exposure\" />"));
     }
@@ -111,7 +113,7 @@ mod tests {
 
         let xml = generate_junit_report(&results);
 
-        assert!(xml.contains("tests=\"1\" failures=\"0\" skipped=\"0\""));
+        assert!(xml.contains("tests=\"1\" failures=\"0\" errors=\"0\" skipped=\"0\""));
         assert!(!xml.contains("<failure"));
         assert!(!xml.contains("<skipped"));
     }
