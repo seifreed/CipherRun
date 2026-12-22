@@ -231,10 +231,18 @@ impl ApiCredentialStore {
 
     pub async fn revoke(&self, key_id: &str) -> Result<ApiCredential> {
         let mut config = self.config.write().await;
-        let active_admins = config
+        // An expired administrator cannot sign in, so it does not keep the
+        // API manageable: only count administrators that still authenticate.
+        let now = chrono::Utc::now();
+        let usable_admin = |item: &ApiCredential| {
+            item.active
+                && item.permission == Permission::Admin
+                && item.expires_at.is_none_or(|expires_at| expires_at > now)
+        };
+        let usable_admins = config
             .credentials
             .iter()
-            .filter(|item| item.active && item.permission == Permission::Admin)
+            .filter(|item| usable_admin(item))
             .count();
         let index = config
             .credentials
@@ -245,7 +253,7 @@ impl ApiCredentialStore {
             })?;
         let previous = config.credentials[index].clone();
         let credential = &mut config.credentials[index];
-        if credential.permission == Permission::Admin && credential.active && active_admins <= 1 {
+        if usable_admin(credential) && usable_admins <= 1 {
             return Err(TlsError::ConfigError {
                 message: "cannot revoke the last active administrator credential".to_string(),
             });
@@ -1654,6 +1662,44 @@ enable_swagger = true
         let admin_store = ApiCredentialStore::new(&admin_config);
         assert!(admin_store.revoke("only-admin").await.is_err());
         assert!(admin_store.authenticate_key("admin-secret").await.is_some());
+    }
+
+    #[tokio::test]
+    async fn runtime_store_keeps_the_last_unexpired_administrator() {
+        let mut config = ApiConfig::default();
+        config.credentials.push(ApiCredential::from_secret(
+            "live-admin".to_string(),
+            "live-admin-secret",
+            "admin".to_string(),
+            None,
+            Permission::Admin,
+        ));
+        let mut expired = ApiCredential::from_secret(
+            "expired-admin".to_string(),
+            "expired-admin-secret",
+            "old-admin".to_string(),
+            None,
+            Permission::Admin,
+        );
+        expired.expires_at = Some(chrono::Utc::now() - chrono::Duration::hours(1));
+        config.credentials.push(expired);
+        let store = ApiCredentialStore::new(&config);
+
+        // The expired administrator cannot authenticate, so revoking the
+        // live one would lock every administrator out.
+        let error = store
+            .revoke("live-admin")
+            .await
+            .expect_err("the last usable administrator must stay active");
+        assert!(matches!(error, TlsError::ConfigError { .. }));
+        assert!(store.authenticate_key("live-admin-secret").await.is_some());
+
+        // Revoking the expired administrator itself remains possible.
+        let revoked = store
+            .revoke("expired-admin")
+            .await
+            .expect("an expired administrator can be revoked");
+        assert!(!revoked.active);
     }
 
     #[tokio::test]
