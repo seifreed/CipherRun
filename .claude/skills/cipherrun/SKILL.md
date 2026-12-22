@@ -460,6 +460,10 @@ API policy IDs are per tenant (two tenants can both own `pci`); admins add
   the first resolved address itself must accept (a later live address does not
   count; the error lists the live ones to pin with `--ip`). Skipped behind
   `--proxy` and for `--quic`.
+- **`probe_status` in JSON** is the connectivity preflight, which runs only
+  with `--probe-status`, `--pre-handshake` or `--ocsp`; otherwise it reads
+  `NotAttempted` (single- and multi-IP alike), not a failure. `Warning` with
+  `success: true` means the preflight ran, failed, and later phases connected.
 
 ## Developing (quick reference)
 

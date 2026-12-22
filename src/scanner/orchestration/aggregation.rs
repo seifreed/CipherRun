@@ -29,28 +29,22 @@ impl Scanner {
 
         successful_results.sort_by_key(|(ip, _)| **ip);
 
-        let has_connection_evidence = successful_results
-            .iter()
-            .any(|(_, result)| result.scan_result.has_connection_evidence());
-
         let attempted_statuses: Vec<_> = successful_results
             .iter()
             .map(|(ip, result)| (*ip, &result.scan_result.scan_metadata.probe_status))
             .filter(|(_, status)| status.attempts > 0)
             .collect();
 
+        // No address ran the preflight (it only runs for --probe-status,
+        // --pre-handshake or --ocsp): report it as not attempted, like a
+        // single-address scan, rather than as a failed preflight.
         if attempted_statuses.is_empty() {
-            if has_connection_evidence {
-                let mut aggregated = ProbeStatus::partial_success(
-                    Duration::from_millis(0),
-                    "Probe/connectivity preflight failed, but later scan phases established a working connection".to_string(),
-                );
-                aggregated.connection_time_ms = None;
-                aggregated.attempts = 0;
-                return aggregated;
-            }
             return ProbeStatus::default();
         }
+
+        let has_connection_evidence = successful_results
+            .iter()
+            .any(|(_, result)| result.scan_result.has_connection_evidence());
 
         let total_attempts: u32 = attempted_statuses
             .iter()

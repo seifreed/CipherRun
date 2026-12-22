@@ -1503,7 +1503,7 @@ fn test_build_conservative_multi_ip_result_uses_stable_probe_fallback() {
 }
 
 #[test]
-fn test_build_conservative_multi_ip_result_partial_success_without_probe_attempts() {
+fn test_build_conservative_multi_ip_result_without_probe_attempts_is_not_attempted() {
     let args = Args {
         target: Some("example.com".to_string()),
         scan: crate::cli::ScanArgs {
@@ -1540,13 +1540,15 @@ fn test_build_conservative_multi_ip_result_partial_success_without_probe_attempt
         .build_conservative_multi_ip_result(&report)
         .expect("test assertion should succeed");
 
-    assert!(result.scan_metadata.probe_status.success);
+    // No address ran the preflight: not attempted, not a failed preflight.
+    let status = &result.scan_metadata.probe_status;
     assert_eq!(
-        result.scan_metadata.probe_status.error_type,
-        Some(crate::scanner::probe_status::ErrorType::Warning)
+        status.error_type,
+        Some(crate::scanner::probe_status::ErrorType::NotAttempted)
     );
-    assert_eq!(result.scan_metadata.probe_status.connection_time_ms, None);
-    assert_eq!(result.scan_metadata.probe_status.attempts, 0);
+    assert!(!status.error.as_deref().unwrap_or("").contains("failed"));
+    assert_eq!(status.connection_time_ms, None);
+    assert_eq!(status.attempts, 0);
 }
 
 #[test]

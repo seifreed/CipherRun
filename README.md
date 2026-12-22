@@ -1003,6 +1003,8 @@ JARM emits one `DEBUG` completion summary with probe count, inconclusive count,
 duration and outcome; it omits the target and raw handshake data.
 The explicit `--probe-status` option emits one connectivity event with duration,
 outcome and error category, without the target address.
+Without `--probe-status`, `--pre-handshake` or `--ocsp` no preflight runs and
+the JSON `probe_status` reads `NotAttempted`, for multi-IP scans as well.
 Optional pre-handshake capture failures emit a `DEBUG`
 `scan.preflight.capture.failed` event with operation, duration, error category,
 and outcome, without the target name or address.
