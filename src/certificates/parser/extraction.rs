@@ -373,6 +373,43 @@ mod tests {
     }
 
     #[test]
+    fn rsa_exponent_one_is_extracted_from_a_real_certificate() {
+        use openssl::asn1::Asn1Time;
+        use openssl::bn::BigNum;
+        use openssl::hash::MessageDigest;
+        use openssl::pkey::PKey;
+        use openssl::rsa::Rsa;
+        use openssl::x509::{X509Builder, X509NameBuilder};
+
+        // No key generator accepts e = 1, so pair a real modulus with it and
+        // sign with a separate CA key, as a broken issuer could.
+        let modulus = Rsa::generate(2048).unwrap().n().to_owned().unwrap();
+        let leaf_key = PKey::from_rsa(
+            Rsa::from_public_components(modulus, BigNum::from_u32(1).unwrap()).unwrap(),
+        )
+        .unwrap();
+        let ca_key = PKey::from_rsa(Rsa::generate(2048).unwrap()).unwrap();
+        let mut name = X509NameBuilder::new().unwrap();
+        name.append_entry_by_text("CN", "exponent-one.example.com")
+            .unwrap();
+        let name = name.build();
+        let mut builder = X509Builder::new().unwrap();
+        builder.set_subject_name(&name).unwrap();
+        builder.set_issuer_name(&name).unwrap();
+        builder.set_pubkey(&leaf_key).unwrap();
+        builder
+            .set_not_before(&Asn1Time::days_from_now(0).unwrap())
+            .unwrap();
+        builder
+            .set_not_after(&Asn1Time::days_from_now(30).unwrap())
+            .unwrap();
+        builder.sign(&ca_key, MessageDigest::sha256()).unwrap();
+        let der = builder.build().to_der().unwrap();
+
+        assert_eq!(extract_rsa_exponent(&der).unwrap().as_deref(), Some("e 1"));
+    }
+
+    #[test]
     fn aia_extraction_returns_issuer_url_or_none() {
         let der = certificate_der(None, false);
         assert_eq!(extract_aia_url(&parsed_certificate(&der)).unwrap(), None);

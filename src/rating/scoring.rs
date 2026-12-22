@@ -638,19 +638,23 @@ fn protocol_caps(protocols: &[ProtocolTestResult]) -> Vec<(Grade, &'static str)>
 /// SSL Labs caps for the certificate key (2009e): an RSA/DSA key below 1024
 /// bits is insecure (F), one below 2048 bits (or an EC key below 224) is weak
 /// (B). The certificate validator reports them as Critical and High
-/// `ShortKeyLength` issues.
+/// `ShortKeyLength` issues. An RSA exponent of 1 is insecure too (2009l, F).
 fn certificate_key_cap(certificate: Option<&ValidationResult>) -> Option<(Grade, &'static str)> {
     use crate::certificates::validator::{IssueSeverity, IssueType};
-    let severities = certificate.into_iter().flat_map(|cert| {
-        cert.issues
-            .iter()
-            .filter(|issue| matches!(issue.issue_type, IssueType::ShortKeyLength))
-            .map(|issue| issue.severity)
-    });
-    severities
-        .filter_map(|severity| match severity {
-            IssueSeverity::Critical => Some((Grade::F, "Insecure certificate key - grade F")),
-            IssueSeverity::High => Some((Grade::B, "Weak certificate key - grade capped at B")),
+    certificate
+        .into_iter()
+        .flat_map(|cert| cert.issues.iter())
+        .filter_map(|issue| match (issue.issue_type, issue.severity) {
+            (IssueType::InsecureRsaExponent, _) => Some((
+                Grade::F,
+                "Insecure certificate key (RSA exponent 1) - grade F",
+            )),
+            (IssueType::ShortKeyLength, IssueSeverity::Critical) => {
+                Some((Grade::F, "Insecure certificate key - grade F"))
+            }
+            (IssueType::ShortKeyLength, IssueSeverity::High) => {
+                Some((Grade::B, "Weak certificate key - grade capped at B"))
+            }
             _ => None,
         })
         .min_by_key(|(grade, _)| *grade)

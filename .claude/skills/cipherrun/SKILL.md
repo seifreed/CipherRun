@@ -241,6 +241,7 @@ true` in the API config admits loopback IP literals for local testing only.
   gives F; CRIME caps at C, Logjam (DH < 2048) at B, F below 1024. POODLE (SSL 3.0), RC4,
   SWEET32, NULL, FREAK, BEAST and TLS_FALLBACK_SCSV add nothing beyond their
   protocol/cipher rule. A certificate key below 2048 bits caps at B (below 1024: F), leaf or intermediate;
+  leaf RSA exponent 1 gives F (Critical `InsecureRsaExponent` issue);
   a SHA-1/MD5-signed leaf or intermediate grades T. Chains are checked along the
   path clients build: out-of-order or extra certificates are only a Low `ChainOrder`
   issue, and a final cross-signed copy of a stored root is not checked for expiry/SHA-1. A publicly trusted leaf valid > 398 days is a High `ValidityTooLong` issue (Chrome/Apple reject it; grade unchanged, `--add-ca` roots exempt). Cipher strength is effective: 3DES/IDEA/RC2 (64-bit block) and

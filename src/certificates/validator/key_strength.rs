@@ -7,7 +7,7 @@ impl CertificateValidator {
         cert: &CertificateInfo,
         issues: &mut Vec<ValidationIssue>,
     ) -> bool {
-        self.check_key_strength_labeled(cert, None, issues)
+        self.check_key_strength_labeled(cert, None, issues) & check_rsa_exponent(cert, issues)
     }
 
     /// Check the key of every intermediate on the issuance path against the
@@ -108,6 +108,23 @@ impl CertificateValidator {
     }
 }
 
+/// RSA exponent 1 makes the public-key operation the identity, so the key
+/// protects nothing: SSL Labs grades it F (rating guide 2009l, its only
+/// exponent rule). `rsa_exponent` is the parser's "e {decimal}" form.
+fn check_rsa_exponent(cert: &CertificateInfo, issues: &mut Vec<ValidationIssue>) -> bool {
+    if cert.rsa_exponent.as_deref() != Some("e 1") {
+        return true;
+    }
+    issues.push(ValidationIssue {
+        severity: IssueSeverity::Critical,
+        issue_type: IssueType::InsecureRsaExponent,
+        description:
+            "Insecure RSA public key: exponent 1 (anyone can forge the server's signatures)"
+                .to_string(),
+    });
+    false
+}
+
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
@@ -130,6 +147,35 @@ mod tests {
 
         assert!(!issues.is_empty());
         assert!(matches!(issues[0].issue_type, IssueType::ShortKeyLength));
+    }
+
+    #[test]
+    fn rsa_exponent_one_is_critical_and_other_exponents_pass() {
+        let validator = CertificateValidator::new("example.com".to_string());
+        let mut cert = base_cert(
+            "2024-01-01 00:00:00 +0000".to_string(),
+            "2025-01-01 00:00:00 +0000".to_string(),
+        );
+        cert.public_key_size = Some(4096);
+        cert.rsa_exponent = Some("e 1".to_string());
+        let mut issues = Vec::new();
+
+        assert!(!validator.check_key_strength(&cert, &mut issues));
+        assert_eq!(issues.len(), 1);
+        assert!(matches!(issues[0].severity, IssueSeverity::Critical));
+        assert_eq!(issues[0].issue_type, IssueType::InsecureRsaExponent);
+        assert!(issues[0].description.contains("exponent 1"));
+
+        // Only exponent 1 is graded by SSL Labs; "e 17" must not match "e 1".
+        for exponent in ["e 65537", "e 3", "e 17", "e 11"] {
+            cert.rsa_exponent = Some(exponent.to_string());
+            issues.clear();
+            assert!(
+                validator.check_key_strength(&cert, &mut issues),
+                "{exponent}"
+            );
+            assert!(issues.is_empty(), "{exponent}");
+        }
     }
 
     #[test]

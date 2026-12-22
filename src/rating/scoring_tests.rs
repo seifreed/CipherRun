@@ -1152,6 +1152,23 @@ fn short_certificate_keys_cap_like_ssl_labs() {
         assert_eq!(rating.grade, grade);
         assert_eq!(rating.warnings.first().map(String::as_str), warning);
     }
+
+    // RSA exponent 1 (2009l) fails even with a long key, over a weak-key B.
+    let mut cert = valid_certificate();
+    cert.issues = vec![
+        key_issue(IssueSeverity::High),
+        ValidationIssue {
+            severity: IssueSeverity::Critical,
+            issue_type: IssueType::InsecureRsaExponent,
+            description: "exponent 1".to_string(),
+        },
+    ];
+    let rating = RatingCalculator::calculate(&protocols, &HashMap::new(), Some(&cert), &[]);
+    assert_eq!(rating.grade, Grade::F);
+    assert_eq!(
+        rating.warnings,
+        ["Insecure certificate key (RSA exponent 1) - grade F"]
+    );
 }
 
 #[test]

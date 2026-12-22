@@ -118,6 +118,10 @@ pub enum IssueType {
     ChainIncomplete,
     WeakSignature,
     ShortKeyLength,
+    /// The leaf's RSA public exponent is 1, so "encrypting" or verifying is
+    /// the identity function: anyone can forge the server's signatures.
+    /// SSL Labs grades it F (rating guide 2009l).
+    InsecureRsaExponent,
     ExpiringSoon,
     MissingExtension,
     InvalidDate,
