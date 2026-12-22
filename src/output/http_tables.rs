@@ -156,7 +156,6 @@ mod tests {
         ScanResults {
             http: Some(HttpResults {
                 http_headers: Some(header_result),
-                ..Default::default()
             }),
             ..Default::default()
         }
