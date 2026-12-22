@@ -328,7 +328,7 @@ async fn policy_fetch_respects_ssrf_rules_and_reports_failures() {
     assert!(logs.contains("\"status\":\"policy_unavailable\""), "{logs}");
 }
 
-struct LogWriter(std::sync::Arc<Mutex<Vec<u8>>>);
+pub(crate) struct LogWriter(pub(crate) std::sync::Arc<Mutex<Vec<u8>>>);
 
 impl std::io::Write for LogWriter {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {

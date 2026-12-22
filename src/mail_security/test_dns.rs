@@ -16,6 +16,7 @@ use tokio::net::UdpSocket;
 pub(crate) struct FakeZone {
     records: BTreeMap<(String, u16), Vec<RData>>,
     servfail: Vec<String>,
+    servfail_types: Vec<(String, u16)>,
 }
 
 fn key(owner: &str) -> String {
@@ -68,12 +69,19 @@ impl FakeZone {
         self.servfail.push(key(owner));
     }
 
+    /// Answer SERVFAIL for one record type of `owner` only.
+    pub(crate) fn servfail_type(&mut self, owner: &str, record_type: RecordType) {
+        self.servfail_types
+            .push((key(owner), u16::from(record_type)));
+    }
+
     fn answer(&self, query: &Message) -> Message {
         let question = query.queries[0].clone();
         let owner = question.name().to_ascii().to_ascii_lowercase();
         let mut response = Message::response(query.metadata.id, query.metadata.op_code);
         response.add_queries(query.queries.iter().cloned());
-        if self.servfail.contains(&owner) {
+        let typed = (owner.clone(), u16::from(question.query_type()));
+        if self.servfail.contains(&owner) || self.servfail_types.contains(&typed) {
             response.metadata.response_code = ResponseCode::ServFail;
             return response;
         }

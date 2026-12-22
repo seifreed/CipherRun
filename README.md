@@ -1332,8 +1332,10 @@ the port 25 one:
   certificate validation (system roots), no redirects, no proxy, a 64 KiB cap
   and a 15 s timeout. Only an HTTP 200 answer counts (RFC 8461 §3.3): any
   other status, including another 2xx or a redirect, is
-  `policy_fetch_failed: http_status_<code>` (`policy_unavailable`). The policy host is resolved through `--resolvers` (or
-  the system resolver) and must not resolve to a private address unless
+  `policy_fetch_failed: http_status_<code>` (`policy_unavailable`). The
+  policy host is resolved (A and AAAA; one family failing to resolve is
+  tolerated when the other answers) through `--resolvers` (or the system
+  resolver) and must not resolve to a private address unless
   `--allow-private`; the request goes only to the addresses that passed that
   check. The policy's `version`, `mode` (`enforce`/`testing`/`none`), `mx`
   patterns and `max_age` are parsed, and every MX host is matched against the
