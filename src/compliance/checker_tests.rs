@@ -780,3 +780,69 @@ fn test_check_protocols_denies_protocol_accepted_on_one_backend() {
     assert_eq!(violations[0].violation_type, "Prohibited Protocol");
     assert!(violations[0].evidence.contains("TLS 1.0"));
 }
+
+/// Key-size and signature requirements cannot be verified without the leaf
+/// certificate: they must fail closed like certificate validation does.
+#[test]
+fn test_certificate_rules_fail_closed_without_certificate() {
+    let key_rule = Rule {
+        min_rsa_bits: Some(2048),
+        ..base_rule("CertificateKeySize")
+    };
+    let sig_rule = Rule {
+        denied: vec!["sha1".to_string()],
+        ..base_rule("SignatureAlgorithm")
+    };
+    let results = ScanAssessment::default();
+
+    for violations in [
+        ComplianceChecker::check_key_size(&key_rule, &results).expect("key size check"),
+        ComplianceChecker::check_signature(&sig_rule, &results).expect("signature check"),
+    ] {
+        assert_eq!(violations.len(), 1, "{violations:?}");
+        assert_eq!(violations[0].violation_type, "Missing Certificate");
+        assert_eq!(violations[0].severity, Severity::High);
+    }
+
+    // A rule with nothing to verify stays silent.
+    let empty_key_rule = base_rule("CertificateKeySize");
+    let empty_sig_rule = base_rule("SignatureAlgorithm");
+    assert!(
+        ComplianceChecker::check_key_size(&empty_key_rule, &results)
+            .expect("key size check")
+            .is_empty()
+    );
+    assert!(
+        ComplianceChecker::check_signature(&empty_sig_rule, &results)
+            .expect("signature check")
+            .is_empty()
+    );
+}
+
+#[test]
+fn test_check_key_size_fails_closed_on_unknown_rsa_key_size() {
+    let rule = Rule {
+        min_rsa_bits: Some(2048),
+        min_ecc_bits: Some(256),
+        ..base_rule("CertificateKeySize")
+    };
+    let mut results = create_certificate_assessment("2027-01-01 00:00:00 +0000".to_string(), true);
+    let leaf = leaf_certificate_mut(&mut results);
+    leaf.public_key_algorithm = "rsaEncryption".to_string();
+    leaf.public_key_size = None;
+
+    let violations =
+        ComplianceChecker::check_key_size(&rule, &results).expect("test assertion should succeed");
+    assert_eq!(violations.len(), 1, "{violations:?}");
+    assert_eq!(violations[0].violation_type, "Unknown Key Size");
+    assert_eq!(violations[0].severity, Severity::High);
+
+    // A key the rule has no minimum for (e.g. post-quantum) is not flagged.
+    let leaf = leaf_certificate_mut(&mut results);
+    leaf.public_key_algorithm = "ML-DSA-65".to_string();
+    assert!(
+        ComplianceChecker::check_key_size(&rule, &results)
+            .expect("test assertion should succeed")
+            .is_empty()
+    );
+}
