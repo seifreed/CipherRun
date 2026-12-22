@@ -63,6 +63,7 @@ impl Scanner {
             },
             ..Default::default()
         };
+        aggregated.scan_metadata.human_warnings = per_ip_human_warnings(&report.per_ip_results);
 
         if self.request.should_calculate_rating() {
             // Reuse the single-IP rating path so the "missing certificate on a
@@ -117,6 +118,29 @@ fn readiness<'a>(result: &&'a IpResult) -> Option<&'a crate::pqc::PqcReadinessAs
 }
 
 type IpResult = crate::scanner::inconsistency::SingleIpScanResult;
+
+/// Every address's scan warnings (a phase that could not complete, an
+/// incomplete cipher list), prefixed with the address and ordered by it. The
+/// aggregate is what gets displayed, so dropping them here hid why, e.g., the
+/// certificate of a rate-limiting MX host was missing.
+fn per_ip_human_warnings(
+    per_ip_results: &std::collections::HashMap<std::net::IpAddr, IpResult>,
+) -> Vec<String> {
+    let mut results: Vec<_> = per_ip_results.values().collect();
+    results.sort_by_key(|result| result.ip);
+    results
+        .into_iter()
+        .flat_map(|result| {
+            let ip = result.ip;
+            result
+                .scan_result
+                .scan_metadata
+                .human_warnings
+                .iter()
+                .map(move |warning| format!("{ip}: {warning}"))
+        })
+        .collect()
+}
 
 /// A section reported by every backend identically; `None` when any backend
 /// lacks it or reports something different, so no single address's data is
@@ -229,8 +253,38 @@ fn advanced_is_empty(advanced: &AdvancedResults) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::comparable;
+    use super::{comparable, per_ip_human_warnings};
     use serde_json::json;
+
+    #[test]
+    fn per_ip_warnings_survive_aggregation_prefixed_and_ordered_by_address() {
+        let mut per_ip = std::collections::HashMap::new();
+        for (ip, warning) in [
+            ("192.0.2.2", "Analyzing Certificate could not complete: 454"),
+            ("192.0.2.1", "TLS 1.2 cipher list may be incomplete"),
+        ] {
+            let ip: std::net::IpAddr = ip.parse().unwrap();
+            let mut scan_result = crate::scanner::ScanResults::default();
+            scan_result.add_human_warning(warning);
+            per_ip.insert(
+                ip,
+                super::IpResult {
+                    ip,
+                    scan_result,
+                    scan_duration_ms: 0,
+                    error: None,
+                },
+            );
+        }
+
+        assert_eq!(
+            per_ip_human_warnings(&per_ip),
+            vec![
+                "192.0.2.1: TLS 1.2 cipher list may be incomplete".to_string(),
+                "192.0.2.2: Analyzing Certificate could not complete: 454".to_string(),
+            ]
+        );
+    }
 
     #[test]
     fn no_successful_backend_has_no_advanced_results() {
