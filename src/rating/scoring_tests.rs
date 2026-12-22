@@ -32,6 +32,7 @@ fn ciphers_with_counts(counts: CipherCounts) -> HashMap<Protocol, ProtocolCipher
             preferred_cipher: None,
             counts,
             avg_handshake_time_ms: None,
+            failed_probes: 0,
         },
     )])
 }
@@ -806,6 +807,7 @@ fn graded_results(
                     ..Default::default()
                 },
                 avg_handshake_time_ms: None,
+                failed_probes: 0,
             });
         summary.supported_ciphers.push(cipher.clone());
     }

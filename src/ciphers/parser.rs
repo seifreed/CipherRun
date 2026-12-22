@@ -441,6 +441,7 @@ mod tests {
             preferred_cipher: Some(cipher),
             counts: Default::default(),
             avg_handshake_time_ms: None,
+            failed_probes: 0,
         };
         summary.counts.total = 1;
 
@@ -458,6 +459,7 @@ mod tests {
             preferred_cipher: None,
             counts: Default::default(),
             avg_handshake_time_ms: None,
+            failed_probes: 0,
         };
 
         for field in ["Forward Secrecy", "AEAD:"] {
@@ -555,6 +557,7 @@ mod tests {
             preferred_cipher: None,
             counts: Default::default(),
             avg_handshake_time_ms: None,
+            failed_probes: 0,
         };
         summary.counts.total = 5;
         summary.counts.null_ciphers = 1;
@@ -607,6 +610,7 @@ mod tests {
                     preferred_cipher: None,
                     counts: Default::default(),
                     avg_handshake_time_ms: None,
+                    failed_probes: 0,
                 },
             );
         }

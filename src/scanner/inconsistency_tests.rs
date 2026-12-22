@@ -137,6 +137,7 @@ fn make_scan(
         preferred_cipher: None,
         counts: CipherCounts::default(),
         avg_handshake_time_ms: None,
+        failed_probes: 0,
     };
     scan.ciphers.insert(protocol, summary);
 

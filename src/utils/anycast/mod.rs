@@ -614,6 +614,7 @@ mod tests {
                 preferred_cipher: Some(cipher),
                 counts: Default::default(),
                 avg_handshake_time_ms: None,
+                failed_probes: 0,
             },
         );
 
@@ -1286,6 +1287,7 @@ mod tests {
                     }),
                     counts: Default::default(),
                     avg_handshake_time_ms: None,
+                    failed_probes: 0,
                 },
             );
             results

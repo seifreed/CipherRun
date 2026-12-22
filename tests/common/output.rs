@@ -39,6 +39,7 @@ pub fn build_cipher_summary(protocol: Protocol) -> ProtocolCipherSummary {
             aead: 1,
         },
         avg_handshake_time_ms: Some(10),
+        failed_probes: 0,
     }
 }
 

@@ -33,6 +33,7 @@ fn summary_with_ciphers(
         preferred_cipher: None,
         counts,
         avg_handshake_time_ms: None,
+        failed_probes: 0,
     }
 }
 

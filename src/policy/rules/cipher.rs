@@ -298,6 +298,7 @@ mod tests {
             server_preference: vec![],
             preferred_cipher: None,
             avg_handshake_time_ms: None,
+            failed_probes: 0,
         }
     }
 

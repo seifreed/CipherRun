@@ -125,12 +125,13 @@ impl CipherPhase {
     /// 1. Are marked as supported (protocol_result.supported == true)
     /// 2. Are not QUIC (this phase probes TLS-over-TCP cipher suites)
     ///
-    /// Returns a HashMap mapping Protocol -> ProtocolCipherSummary
+    /// Returns a HashMap mapping Protocol -> ProtocolCipherSummary, plus a
+    /// human-facing warning for every protocol whose enumeration is incomplete.
     async fn test_supported_protocols(
         &self,
         tester: &CipherTester,
         protocol_results: &[ProtocolTestResult],
-    ) -> Result<HashMap<Protocol, crate::ciphers::tester::ProtocolCipherSummary>> {
+    ) -> Result<CipherPhaseOutcome> {
         Self::test_supported_protocols_using(protocol_results, |protocol| {
             tester.test_protocol_ciphers(protocol)
         })
@@ -140,12 +141,13 @@ impl CipherPhase {
     async fn test_supported_protocols_using<F, Fut>(
         protocol_results: &[ProtocolTestResult],
         mut test_protocol: F,
-    ) -> Result<HashMap<Protocol, crate::ciphers::tester::ProtocolCipherSummary>>
+    ) -> Result<CipherPhaseOutcome>
     where
         F: FnMut(Protocol) -> Fut,
         Fut: Future<Output = Result<crate::ciphers::tester::ProtocolCipherSummary>>,
     {
         let mut results = HashMap::new();
+        let mut warnings = Vec::new();
 
         for protocol_result in protocol_results {
             // Skip unsupported protocols and QUIC
@@ -161,9 +163,20 @@ impl CipherPhase {
                 Err(error) => {
                     #[rustfmt::skip]
                     tracing::warn!(event_name = "cipher_phase.protocol.failed", protocol = %protocol_result.protocol, error_type = "TlsError", error_code = error.observability_code(), outcome = "skipped", "Cipher probing failed for protocol; skipping it");
+                    warnings.push(format!(
+                        "{} cipher suites not enumerated: {}",
+                        protocol_result.protocol, error
+                    ));
                     continue;
                 }
             };
+
+            if summary.failed_probes > 0 {
+                warnings.push(incomplete_enumeration_warning(
+                    protocol_result.protocol,
+                    summary.failed_probes,
+                ));
+            }
 
             // Only store results if ciphers were found
             // Empty cipher list indicates protocol handshake failed
@@ -172,8 +185,23 @@ impl CipherPhase {
             }
         }
 
-        Ok(results)
+        Ok(CipherPhaseOutcome { results, warnings })
     }
+}
+
+/// Cipher results of the phase plus the warnings explaining any gaps in them.
+struct CipherPhaseOutcome {
+    results: HashMap<Protocol, crate::ciphers::tester::ProtocolCipherSummary>,
+    warnings: Vec<String>,
+}
+
+/// A probe that errored (connect/STARTTLS failure, timeout, rate limiting such
+/// as SMTP "454 too many new TLS sessions") neither accepted nor rejected its
+/// suite, so the list for that protocol may be missing suites.
+fn incomplete_enumeration_warning(protocol: Protocol, failed_probes: usize) -> String {
+    format!(
+        "{protocol} cipher list may be incomplete: {failed_probes} cipher probe(s) failed (connection errors or server rate limiting); rerun later or with --sleep"
+    )
 }
 
 impl Default for CipherPhase {
@@ -203,12 +231,15 @@ impl ScanPhase for CipherPhase {
         let tester = self.configure_tester(context);
 
         // Test ciphers only for supported protocols
-        let cipher_results = self
+        let outcome = self
             .test_supported_protocols(&tester, &context.results.protocols)
             .await?;
 
         // Store results in context
-        context.results.ciphers = cipher_results;
+        context.results.ciphers = outcome.results;
+        for warning in outcome.warnings {
+            context.results.add_human_warning(warning);
+        }
 
         Ok(())
     }
@@ -265,6 +296,7 @@ mod tests {
             preferred_cipher: None,
             counts: CipherCounts::default(),
             avg_handshake_time_ms: None,
+            failed_probes: 0,
         }
     }
 
@@ -391,6 +423,11 @@ mod tests {
             .await
             .expect("closed target should not fail the phase");
         assert!(context.results.ciphers.is_empty());
+        // Every probe errored: the empty list is reported as incomplete, not
+        // silently presented as "no suites".
+        let warnings = &context.results.scan_metadata.human_warnings;
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].starts_with("TLS 1.2 cipher list may be incomplete"));
     }
 
     #[test]
@@ -475,7 +512,7 @@ mod tests {
 
         crate::test_tracing::with_subscriber(subscriber, || {
             runtime.block_on(async {
-                let results = CipherPhase::test_supported_protocols_using(&protocols, |protocol| {
+                let outcome = CipherPhase::test_supported_protocols_using(&protocols, |protocol| {
                     attempted.push(protocol);
                     async move {
                         match protocol {
@@ -483,7 +520,11 @@ mod tests {
                                 Err(crate::TlsError::Other("probe failed".to_string()))
                             }
                             Protocol::TLS13 => Ok(cipher_summary(protocol, true)),
-                            Protocol::TLS11 => Ok(cipher_summary(protocol, false)),
+                            Protocol::TLS11 => {
+                                let mut summary = cipher_summary(protocol, false);
+                                summary.failed_probes = 5;
+                                Ok(summary)
+                            }
                             _ => unreachable!("unsupported protocols are filtered before probing"),
                         }
                     }
@@ -495,8 +536,15 @@ mod tests {
                     attempted,
                     [Protocol::TLS12, Protocol::TLS13, Protocol::TLS11]
                 );
-                assert_eq!(results.len(), 1);
-                assert!(results.contains_key(&Protocol::TLS13));
+                assert_eq!(outcome.results.len(), 1);
+                assert!(outcome.results.contains_key(&Protocol::TLS13));
+                // A failed protocol and a partially failed one are both
+                // explained, even though neither keeps a cipher list.
+                assert_eq!(outcome.warnings.len(), 2);
+                assert!(outcome.warnings[0].starts_with("TLS 1.2 cipher suites not enumerated"));
+                assert!(
+                    outcome.warnings[1].starts_with("TLS 1.1 cipher list may be incomplete: 5")
+                );
             });
         });
 

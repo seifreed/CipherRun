@@ -251,6 +251,12 @@ database history (`--db-config`, `--store`, `--history`, ...). See `--help`.
   (`-f`, `--cidr`, `--asn`).
 - **Rate limits.** badssl.com and other shared hosts limit bursts: scan them one
   at a time and allow 300 s or more.
+- **Mail servers rate-limit TLS.** Postfix answers STARTTLS with `454 4.7.0 too
+  many new TLS sessions` after a burst. The cipher list then shows
+  `failed_probes` > 0 and the warning "cipher list may be incomplete". Later
+  phases (certificate, client simulation) fail with that 454 text. Treat it as
+  "not assessed", not as a server verdict. Don't run parallel scans against the
+  same MX.
 - **Unreachable targets.** One TCP connect per resolved address, bounded by
   `--connect-timeout` (default 10 s). If none accepts, the scan is not started:
   `Error: cannot connect to 192.0.2.1:443 (connection timed out)`, exit 1 (with

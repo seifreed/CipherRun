@@ -994,6 +994,7 @@ mod tests {
                 preferred_cipher: Some(cipher),
                 counts: crate::ciphers::tester::CipherCounts::default(),
                 avg_handshake_time_ms: None,
+                failed_probes: 0,
             },
         );
         results

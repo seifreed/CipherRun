@@ -142,6 +142,7 @@ mod tests {
                     preferred_cipher: None,
                     counts: Default::default(),
                     avg_handshake_time_ms: None,
+                    failed_probes: 0,
                 },
             )]),
             certificate_chain: Some(crate::scanner::CertificateAnalysisResult {

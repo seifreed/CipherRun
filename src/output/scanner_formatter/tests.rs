@@ -509,6 +509,7 @@ fn test_cipher_results_render_each_scan_focus_and_empty_states() {
                 aead: 1,
             },
             avg_handshake_time_ms: Some(12),
+            failed_probes: 0,
         }
     };
     let display = |args: &Args, summary| {
@@ -1026,6 +1027,7 @@ fn test_display_sections_smoke() {
             aead: 1,
         },
         avg_handshake_time_ms: Some(8),
+        failed_probes: 0,
     };
     let mut cipher_map = HashMap::new();
     cipher_map.insert(Protocol::TLS12, summary);

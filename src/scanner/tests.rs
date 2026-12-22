@@ -1825,6 +1825,7 @@ fn strong_tls_ciphers() -> HashMap<Protocol, crate::ciphers::tester::ProtocolCip
                 ..Default::default()
             },
             avg_handshake_time_ms: None,
+            failed_probes: 0,
         },
     )])
 }

@@ -342,6 +342,7 @@ mod tests {
                 preferred_cipher: None,
                 counts: CipherCounts::default(),
                 avg_handshake_time_ms: None,
+                failed_probes: 0,
             },
         );
         let mut current_ciphers = HashMap::new();
@@ -355,6 +356,7 @@ mod tests {
                 preferred_cipher: None,
                 counts: CipherCounts::default(),
                 avg_handshake_time_ms: None,
+                failed_probes: 0,
             },
         );
 

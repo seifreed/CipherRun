@@ -65,6 +65,12 @@ impl ConservativeAggregator {
                 preferred_cipher,
                 counts: Default::default(),
                 avg_handshake_time_ms,
+                // Union of suites: any address's failed probes leave the
+                // union possibly incomplete.
+                failed_probes: protocol_summaries
+                    .iter()
+                    .map(|summary| summary.failed_probes)
+                    .sum(),
             };
 
             summary.counts.total = summary.supported_ciphers.len();

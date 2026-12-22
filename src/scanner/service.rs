@@ -1868,6 +1868,7 @@ mod tests {
                     ..Default::default()
                 },
                 avg_handshake_time_ms: None,
+                failed_probes: 0,
             },
         )])
     }

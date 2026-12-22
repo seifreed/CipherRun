@@ -21,6 +21,11 @@ pub struct ProtocolCipherSummary {
     pub preferred_cipher: Option<CipherSuite>,
     pub counts: CipherCounts,
     pub avg_handshake_time_ms: Option<u64>,
+    /// Cipher probes that ended in an error (connect or STARTTLS failure,
+    /// timeout, server rate limiting) instead of an accept or a rejection.
+    /// Non-zero means `supported_ciphers` may be missing suites.
+    #[serde(default)]
+    pub failed_probes: usize,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

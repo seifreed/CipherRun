@@ -1095,6 +1095,15 @@ over the upgraded connection. `--starttls-only` resolves the target like a scan 
 `--resolvers`, `-4`/`-6`) and honours `--xmpphost`, `--connect-timeout` and
 `--proxy`.
 
+Mail servers often limit TLS handshakes per client (Postfix
+`smtpd_client_new_tls_session_rate_limit` answers STARTTLS with `454 4.7.0
+Error: too many new TLS sessions`), and a full baseline needs several hundred.
+A cipher probe refused that way is not counted as an unsupported suite: the
+protocol's cipher list reports `failed_probes` (JSON
+`ciphers.<protocol>.failed_probes`) and the scan prints the warning "cipher list
+may be incomplete". It is a limit of the scan, not of the server's TLS
+configuration: rerun later, one MX at a time, or with `--sleep`.
+
 `--rdp` is handled the same way: every scan connection first performs the RDP
 X.224 Connection Request offering both TLS (`PROTOCOL_SSL`) and NLA/CredSSP
 (`PROTOCOL_HYBRID`) security, so servers that require Network Level

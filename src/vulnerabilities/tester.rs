@@ -425,6 +425,7 @@ mod tests {
             preferred_cipher: None,
             counts,
             avg_handshake_time_ms: None,
+            failed_probes: 0,
         }
     }
 
@@ -1071,6 +1072,7 @@ mod production_coverage_tests {
                 ..CipherCounts::default()
             },
             avg_handshake_time_ms: None,
+            failed_probes: 0,
         };
         std::collections::HashMap::from([(Protocol::TLS10, summary)])
     }

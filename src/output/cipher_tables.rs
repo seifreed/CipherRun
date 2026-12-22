@@ -151,6 +151,7 @@ mod tests {
             server_preference: Vec::new(),
             counts: CipherCounts::default(),
             avg_handshake_time_ms: None,
+            failed_probes: 0,
         }
     }
 

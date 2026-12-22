@@ -248,6 +248,7 @@ pub(crate) fn make_summary(protocol: Protocol, ciphers: Vec<CipherSuite>) -> Pro
         preferred_cipher: None,
         counts: CipherCounts::default(),
         avg_handshake_time_ms: None,
+        failed_probes: 0,
     }
 }
 
@@ -775,9 +776,11 @@ fn test_aggregate_ciphers_saturates_overflowing_handshake_average() {
 
     let mut summary_ip1 = make_summary(Protocol::TLS12, vec![cipher.clone()]);
     summary_ip1.avg_handshake_time_ms = Some(u64::MAX);
+    summary_ip1.failed_probes = 3;
 
     let mut summary_ip2 = make_summary(Protocol::TLS12, vec![cipher]);
     summary_ip2.avg_handshake_time_ms = Some(1);
+    summary_ip2.failed_probes = 4;
 
     let mut ciphers_ip1 = HashMap::new();
     ciphers_ip1.insert(Protocol::TLS12, summary_ip1);
@@ -809,6 +812,8 @@ fn test_aggregate_ciphers_saturates_overflowing_handshake_average() {
         .expect("TLS12 summary should exist");
 
     assert_eq!(summary.avg_handshake_time_ms, Some(u64::MAX / 2));
+    // Either address's failed probes leave the union of suites incomplete.
+    assert_eq!(summary.failed_probes, 7);
 }
 
 #[test]

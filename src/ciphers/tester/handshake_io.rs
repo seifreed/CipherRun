@@ -122,19 +122,18 @@ impl CipherTester {
                 self.starttls_negotiation_hostname(),
                 self.starttls_server_mode,
             );
-            if crate::starttls::protocols::negotiate_starttls_with_timeout(
+            // Keep the server's reply (e.g. SMTP "454 too many new TLS
+            // sessions") in the error so a failed probe stays diagnosable.
+            crate::starttls::protocols::negotiate_starttls_with_timeout(
                 negotiator.as_ref(),
                 stream,
                 self.read_timeout,
             )
             .await
-            .is_err()
-            {
-                return Err(crate::TlsError::StarttlsError {
-                    protocol: starttls_proto.to_string(),
-                    details: "STARTTLS negotiation failed before cipher probe".to_string(),
-                });
-            }
+            .map_err(|error| crate::TlsError::StarttlsError {
+                protocol: starttls_proto.to_string(),
+                details: format!("STARTTLS negotiation failed before cipher probe: {error}"),
+            })?;
         }
 
         let mut builder = ClientHelloBuilder::new(protocol);

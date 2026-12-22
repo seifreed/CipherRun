@@ -16,7 +16,8 @@ impl CipherTester {
         let (compatible_ciphers, max_concurrent_tests, connection_pool) =
             self.prepare_cipher_batch(protocol)?;
 
-        let (results, enetdown_count) = self
+        let probed_count = compatible_ciphers.len();
+        let (results, enetdown_count, failed_probes) = self
             .run_cipher_test_loop(
                 &connection_pool,
                 compatible_ciphers,
@@ -26,8 +27,21 @@ impl CipherTester {
             .await;
 
         Self::log_recovered_network_errors(enetdown_count);
+        Self::log_incomplete_enumeration(protocol, failed_probes, probed_count);
 
-        self.aggregate_results(protocol, results).await
+        let mut summary = self.aggregate_results(protocol, results).await?;
+        summary.failed_probes = failed_probes;
+        Ok(summary)
+    }
+
+    /// Probes that errored are neither accepted nor rejected suites: the
+    /// enumeration is incomplete (typically connection limits or SMTP
+    /// "454 too many new TLS sessions" rate limiting on mail servers).
+    fn log_incomplete_enumeration(protocol: Protocol, failed_probes: usize, probed_count: usize) {
+        if failed_probes > 0 {
+            #[rustfmt::skip]
+            tracing::warn!(event_name = "cipher_test.enumeration_incomplete", protocol = %protocol, failed_probes, probed_count, outcome = "partial", "Cipher enumeration incomplete: some probes failed");
+        }
     }
 
     fn log_recovered_network_errors(enetdown_count: usize) {
@@ -43,9 +57,10 @@ impl CipherTester {
         mut cipher_queue: Vec<CipherSuite>,
         mut max_concurrent_tests: usize,
         protocol: Protocol,
-    ) -> (Vec<CipherTestResult>, usize) {
+    ) -> (Vec<CipherTestResult>, usize, usize) {
         let mut results: Vec<CipherTestResult> = Vec::new();
         let mut enetdown_count = 0;
+        let mut failed_probes = 0;
         let mut current_batch_size = max_concurrent_tests;
         let mut retry_queue: Vec<CipherSuite> = Vec::new();
         let max_enetdown_retries = 3;
@@ -89,6 +104,7 @@ impl CipherTester {
                 Self::process_batch_errors(batch_results, protocol, &mut results, &mut retry_queue);
 
             enetdown_count += batch_enetdown;
+            failed_probes += batch_other_errors;
 
             current_batch_size = Self::adjust_concurrency(
                 batch_enetdown,
@@ -99,7 +115,11 @@ impl CipherTester {
             .await;
         }
 
-        (results, enetdown_count)
+        // Ciphers still queued for retry when the retry budget ran out were
+        // never answered either.
+        failed_probes += retry_queue.len();
+
+        (results, enetdown_count, failed_probes)
     }
 
     /// Swap retry queue into cipher queue for a new retry round.
@@ -267,7 +287,7 @@ impl CipherTester {
                     } else {
                         batch_other_errors += 1;
                         #[rustfmt::skip]
-                        tracing::debug!(event_name = "cipher_test.failed", error_type = "handshake", "Cipher test failed");
+                        tracing::debug!(event_name = "cipher_test.failed", error_type = "handshake", error_code = e.observability_code(), "Cipher test failed");
                     }
                 }
             }
@@ -396,6 +416,7 @@ impl CipherTester {
             preferred_cipher,
             counts,
             avg_handshake_time_ms,
+            failed_probes: 0,
         })
     }
 }
@@ -733,7 +754,7 @@ mod tests {
             .with_connect_timeout(std::time::Duration::from_millis(100))
             .with_max_concurrent_tests(1);
 
-        let (results, network_errors) = tester
+        let (results, network_errors, failed_probes) = tester
             .run_cipher_test_loop(
                 &None,
                 vec![tls12_cipher("002F", "AES128-CBC", 128)],
@@ -744,13 +765,39 @@ mod tests {
 
         assert!(results.is_empty());
         assert_eq!(network_errors, 0);
+        assert_eq!(failed_probes, 1);
+    }
+
+    #[tokio::test]
+    async fn test_protocol_ciphers_counts_failed_probes_instead_of_dropping_them() {
+        // Every probe errors (closed port), as when a mail server answers
+        // STARTTLS with "454 too many new TLS sessions": none of them may be
+        // read as "suite not supported" without saying so.
+        let (target, _) = closed_target();
+        let tester =
+            CipherTester::new(target).with_connect_timeout(std::time::Duration::from_millis(100));
+        let probed = cipher_db()
+            .unwrap()
+            .get_recommended_ciphers()
+            .into_iter()
+            .filter(|cipher| tester.is_cipher_compatible_with_protocol(cipher, Protocol::TLS13))
+            .count();
+
+        let summary = tester
+            .test_protocol_ciphers(Protocol::TLS13)
+            .await
+            .expect("failed probes must not fail the protocol");
+
+        assert!(summary.supported_ciphers.is_empty());
+        assert!(probed > 0);
+        assert_eq!(summary.failed_probes, probed);
     }
 
     #[tokio::test]
     async fn run_cipher_test_loop_stops_if_given_an_empty_batch_size() {
         let tester = CipherTester::new(dummy_target());
 
-        let (results, network_errors) = tester
+        let (results, network_errors, failed_probes) = tester
             .run_cipher_test_loop(
                 &None,
                 vec![tls12_cipher("002F", "AES128-CBC", 128)],
@@ -761,6 +808,7 @@ mod tests {
 
         assert!(results.is_empty());
         assert_eq!(network_errors, 0);
+        assert_eq!(failed_probes, 0);
     }
 
     #[tokio::test]
@@ -778,7 +826,7 @@ mod tests {
             .with_connect_timeout(std::time::Duration::from_millis(100))
             .with_adaptive(Some(adaptive));
 
-        let (results, network_errors) = tester
+        let (results, network_errors, failed_probes) = tester
             .run_cipher_test_loop(
                 &None,
                 vec![tls12_cipher("002F", "AES128-CBC", 128)],
@@ -789,6 +837,7 @@ mod tests {
 
         assert!(results.is_empty());
         assert_eq!(network_errors, 0);
+        assert_eq!(failed_probes, 1);
     }
 
     #[test]
