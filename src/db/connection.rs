@@ -398,7 +398,7 @@ impl DatabasePool {
                     SELECT target_hostname, COUNT(*) as scan_count,
                            MAX(scan_timestamp) as last_scan
                     FROM scans
-                    WHERE scan_timestamp > datetime('now', '-30 days')
+                    WHERE datetime(scan_timestamp) > datetime('now', '-30 days')
                     GROUP BY target_hostname
                     ORDER BY scan_count DESC
                     LIMIT ?
@@ -485,7 +485,7 @@ impl DatabasePool {
                     r#"
                     SELECT target_hostname, COUNT(*) AS scan_count, MAX(scan_timestamp) AS last_scan
                     FROM scans
-                    WHERE scan_timestamp > datetime('now', '-30 days')
+                    WHERE datetime(scan_timestamp) > datetime('now', '-30 days')
                       AND principal_id = ? AND tenant_id IS ?
                     GROUP BY target_hostname ORDER BY scan_count DESC LIMIT ?
                     "#,
@@ -1186,8 +1186,23 @@ mod tests {
             .unwrap();
         }
 
+        // Bound timestamps are stored as RFC 3339 text ("...T...+00:00");
+        // a scan just outside the 30-day window must not survive a textual
+        // comparison against SQLite's "YYYY-MM-DD HH:MM:SS" format.
+        pool.execute(
+            "INSERT INTO scans (target_hostname, scan_timestamp, principal_id, tenant_id) VALUES (?, ?, ?, ?)",
+            vec![
+                BindValue::String("stale.example".to_string()),
+                BindValue::DateTime(latest - chrono::Duration::days(30) - chrono::Duration::minutes(1)),
+                BindValue::String("principal-1".to_string()),
+                BindValue::OptString(Some("tenant-1".to_string())),
+            ],
+        )
+        .await
+        .unwrap();
+
         let global = pool.get_top_domains(10).await.unwrap();
-        assert_eq!(global.len(), 2);
+        assert_eq!(global.len(), 2, "{global:?}");
         assert_eq!(global[0].0, "owned.example");
         assert_eq!(global[0].1, 2);
         assert_eq!(global[0].2.timestamp(), latest.timestamp());
@@ -1195,7 +1210,7 @@ mod tests {
             .get_top_domains_for_owner(10, "principal-1", Some("tenant-1"))
             .await
             .unwrap();
-        assert_eq!(owned.len(), 1);
+        assert_eq!(owned.len(), 1, "{owned:?}");
         assert_eq!(owned[0].0, "owned.example");
         assert_eq!(owned[0].1, 2);
         let tenantless = pool
@@ -1247,7 +1262,9 @@ mod tests {
 
         pool.execute("DELETE FROM scans", Vec::new()).await.unwrap();
         pool.execute(
-            "INSERT INTO scans VALUES ('valid.example', 'not-a-timestamp', 'principal', 'tenant')",
+            // SQLite's datetime() accepts 'now' (the row is inside the window),
+            // but it is not a timestamp the row decoder can read.
+            "INSERT INTO scans VALUES ('valid.example', 'now', 'principal', 'tenant')",
             Vec::new(),
         )
         .await
