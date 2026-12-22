@@ -7,7 +7,6 @@ authors = ["Marc Rivero <@seifreed>"]
 description = "A fast, modular, and scalable TLS/SSL security scanner written in Rust"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/seifreed/cipherrun"
-homepage = "https://github.com/seifreed/cipherrun"
 documentation = "https://docs.rs/cipherrun"
 readme = "README.md"
 keywords = ["security", "tls", "ssl", "scanner", "cryptography"]
@@ -109,7 +108,6 @@ async-trait = "0.1"
 rustls = { version = "0.23.39" }
 rustls-pki-types = "1.10"
 tokio-rustls = { version = "0.26", features = ["early-data"] }
-webpki-roots = "1.0.7"
 openssl = { version = "0.10.80", default-features = false }
 openssl-sys = { version = "0.9.116", default-features = false }
 foreign-types-shared = "0.1.1"
