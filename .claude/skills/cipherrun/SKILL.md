@@ -242,6 +242,10 @@ alone = `certificate_unavailable`). System resolver stripping DNSSEC =
   filter); `ciphers_count` is that protocol's enumerated suite count (0 when
   ciphers were not enumerated).
 - **JSON schema:** `cipherrun schema` prints it (`docs/scan-results.schema.json`).
+  It describes one scan result. `--mx` and mass scans (`--file`, `--asn`,
+  `--cidr`) write an envelope (`scan_type` `mx_records` / `mass_scan`) instead;
+  validate each `results[].scan_results` (MX) or `results[].results` (mass)
+  against the schema, not the whole file.
 - **Diagnostics:** logs go to stderr and are kept apart from the report on stdout.
   Use `-v` for more detail. An `--features otel` build exports spans only when
   `OTEL_EXPORTER_OTLP_ENDPOINT` (or `OTEL_TRACES_EXPORTER=otlp`) is set; an

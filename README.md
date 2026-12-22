@@ -68,7 +68,10 @@ cargo build --release
 
 Export the versioned scan-result contract with `cipherrun schema --output
 scan-results.schema.json`; the repository copy is maintained at
-`docs/scan-results.schema.json`.
+`docs/scan-results.schema.json`. It describes one scan result: the `--json`
+file of `--mx` (`scan_type: mx_records`) and of mass scans (`--file`, `--asn`,
+`--cidr`; `scan_type: mass_scan`) is an envelope whose `results[].scan_results`
+(MX) or `results[].results` (mass) entries follow the schema.
 
 In `--json` output a scan that used one address (`--ip`, `--first-ip-only`, or
 a host resolving to one address) records it in `scanned_ip` and fills each
