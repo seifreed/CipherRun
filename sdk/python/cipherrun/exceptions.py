@@ -96,8 +96,13 @@ class ServiceUnavailableError(CipherRunError):
 class TimeoutError(CipherRunError):
     """Request timeout error."""
 
-    def __init__(self, message: str = "Request timed out", details: Optional[Dict[str, Any]] = None):
-        super().__init__(message, status_code=408, details=details)
+    def __init__(
+        self,
+        message: str = "Request timed out",
+        details: Optional[Dict[str, Any]] = None,
+        status_code: int = 408,
+    ):
+        super().__init__(message, status_code=status_code, details=details)
 
 
 class ConnectionError(CipherRunError):
@@ -145,6 +150,11 @@ def handle_http_error(status_code: int, error_data: Dict[str, Any]) -> CipherRun
         500: InternalServerError,
         503: ServiceUnavailableError,
     }
+
+    # The server answers a request that ran past its deadline with 503 and the
+    # TIMEOUT error code (RFC 9110 reserves 408 for slow clients).
+    if error_data.get("error") == "TIMEOUT":
+        return TimeoutError(message, details=details, status_code=status_code)
 
     if status_code == 429:
         return RateLimitError(message, retry_after=error_data.get("retry_after"), details=details)

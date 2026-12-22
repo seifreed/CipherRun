@@ -681,3 +681,18 @@ def test_scan_results_accepts_rust_serialized_result_groups():
     assert results.rating.grade == SecurityGrade.UNVERIFIED
     assert results.client_simulations is not None
     assert results.client_simulations[0].client_name == "OpenSSL"
+
+
+def test_server_timeout_503_maps_to_timeout_error():
+    from cipherrun.exceptions import ServiceUnavailableError, TimeoutError, handle_http_error
+
+    timeout = handle_http_error(503, {"error": "TIMEOUT", "message": "Request timed out"})
+    assert isinstance(timeout, TimeoutError)
+    assert timeout.status_code == 503
+
+    full_queue = handle_http_error(503, {"error": "SERVICE_UNAVAILABLE", "message": "Queue is full"})
+    assert isinstance(full_queue, ServiceUnavailableError)
+
+    legacy = handle_http_error(408, {"message": "Request timed out"})
+    assert isinstance(legacy, TimeoutError)
+    assert legacy.status_code == 408
