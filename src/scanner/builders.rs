@@ -19,8 +19,13 @@ pub(crate) fn build_phase_orchestrator(
 ) -> phases::PhaseOrchestrator {
     phases::PhaseOrchestrator::with_reporter(reporter)
         .add_phase(Box::new(phases::ProtocolPhase::new()))
-        .add_phase(Box::new(phases::CipherPhase::new()))
+        // The certificate is fetched before cipher enumeration: servers that
+        // rate-limit TLS handshakes (Postfix `smtpd_client_new_tls_session_rate_limit`
+        // answers STARTTLS with "454 too many new TLS sessions") refuse every
+        // connection after the few hundred cipher probes, which would lose the
+        // chain and grade the host Unverified.
         .add_phase(Box::new(phases::CertificatePhase::new()))
+        .add_phase(Box::new(phases::CipherPhase::new()))
         .add_phase(Box::new(phases::VulnerabilityPhase::new()))
         .add_phase(Box::new(phases::HttpHeadersPhase::new()))
         .add_phase(Box::new(phases::FingerprintPhase::new()))

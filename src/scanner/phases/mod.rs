@@ -25,6 +25,10 @@ pub mod protocol_phase;
 pub mod signature_phase;
 pub mod vulnerability_phase;
 
+#[cfg_attr(coverage_nightly, coverage(off))]
+#[cfg(test)]
+mod rate_limited_mail_tests;
+
 pub use alpn_phase::AlpnPhase;
 pub use certificate_phase::CertificatePhase;
 pub use cipher_phase::CipherPhase;
@@ -316,8 +320,9 @@ impl PhaseOrchestrator {
     ///
     /// Phases execute in registration order, so order matters:
     /// 1. ProtocolPhase (determines supported protocols)
-    /// 2. CipherPhase (tests ciphers for supported protocols)
-    /// 3. CertificatePhase (analyzes server certificates)
+    /// 2. CertificatePhase (analyzes server certificates; runs before the
+    ///    hundreds of cipher probes so handshake rate limits cannot lose it)
+    /// 3. CipherPhase (tests ciphers for supported protocols)
     /// 4. VulnerabilityPhase (tests known vulnerabilities)
     /// 5. HttpHeadersPhase (analyzes HTTP security headers)
     /// 6. FingerprintPhase (captures TLS fingerprints: JA3, JA3S, JARM)
@@ -568,6 +573,22 @@ mod tests {
         let reporter = Arc::new(SilentProgressReporter::new());
         let orchestrator = PhaseOrchestrator::new().set_reporter(reporter);
         assert!(orchestrator.reporter.is_some());
+    }
+
+    #[test]
+    fn test_scan_phase_order_fetches_certificate_before_cipher_enumeration() {
+        let orchestrator = crate::scanner::builders::build_phase_orchestrator(Arc::new(
+            SilentProgressReporter::new(),
+        ));
+        let names: Vec<&str> = orchestrator
+            .phases
+            .iter()
+            .map(|phase| phase.name())
+            .collect();
+        let position = |name: &str| names.iter().position(|phase| *phase == name).unwrap();
+        assert_eq!(names[0], "Testing SSL/TLS Protocols");
+        assert_eq!(names[1], "Analyzing Certificate");
+        assert!(position("Analyzing Certificate") < position("Testing Cipher Suites"));
     }
 
     #[test]

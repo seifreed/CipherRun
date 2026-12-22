@@ -1092,7 +1092,10 @@ A cipher probe refused that way is not counted as an unsupported suite: the
 protocol's cipher list reports `failed_probes` (JSON
 `ciphers.<protocol>.failed_probes`) and the scan prints the warning "cipher list
 may be incomplete". It is a limit of the scan, not of the server's TLS
-configuration: rerun later, one MX at a time, or with `--sleep`.
+configuration: rerun later, one MX at a time, or with `--sleep`. The certificate
+is fetched right after protocol detection, before the cipher probes, so such a
+server still gets its chain, grade and DANE check; later phases (client
+simulation, intolerance probes) can still fail with the 454 reply.
 
 Scan warnings (a phase that could not complete, with its error; an incomplete
 cipher list; skipped addresses) are listed in a "Warnings" section at the end of
