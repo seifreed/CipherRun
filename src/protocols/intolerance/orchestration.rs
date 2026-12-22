@@ -1,4 +1,5 @@
 use super::client_hello::{HelloKind, HelloProfile};
+use super::network::HelloReply;
 use super::{IntoleranceTestResult, IntoleranceTester};
 use crate::Result;
 use crate::constants::{
@@ -10,7 +11,25 @@ use crate::constants::{
 enum IntoleranceProbe {
     Detected,
     NotDetected,
-    Inconclusive,
+    /// The check could not conclude; the reason is reported in its details.
+    Inconclusive(&'static str),
+}
+
+/// The server refused (or never answered) the ordinary hello.
+const BASELINE_INCOMPLETE: &str = "baseline probe did not complete";
+/// The variant hello never reached the server, even on a second attempt.
+const VARIANT_UNDELIVERED: &str =
+    "the variant ClientHello could not be delivered (the connection failed before it was sent)";
+/// The variant was refused, but so was the ordinary hello sent right after.
+const BASELINE_LOST: &str = "the server refused the variant ClientHello and then the baseline ClientHello too (rate limiting or an unstable server), so the refusal is not attributable to the variant";
+
+/// Outcome of comparing the variant with an accepted baseline.
+#[derive(Debug, PartialEq, Eq)]
+enum Comparison {
+    Settled(IntoleranceProbe),
+    /// The server refused the delivered variant; the baseline must be sent
+    /// again to show the server still accepts the ordinary hello.
+    VariantRefused,
 }
 
 #[derive(Clone, Copy)]
@@ -92,20 +111,38 @@ impl IntoleranceTester {
         variant: HelloKind,
     ) -> Result<IntoleranceProbe> {
         let mut profile = HelloProfile::Tls12;
-        let mut baseline_response = self
-            .send_client_hello(&self.build_hello(baseline, profile)?)
-            .await;
+        let mut baseline_hello = self.build_hello(baseline, profile)?;
+        let mut baseline_response = self.send_client_hello(&baseline_hello).await;
         if !is_server_hello(&baseline_response) {
             profile = HelloProfile::Tls13;
-            baseline_response = self
-                .send_client_hello(&self.build_hello(baseline, profile)?)
-                .await;
+            baseline_hello = self.build_hello(baseline, profile)?;
+            baseline_response = self.send_client_hello(&baseline_hello).await;
         }
-        let variant_response = self
-            .send_client_hello(&self.build_hello(variant, profile)?)
+        let variant_reply = self
+            .deliver_hello_retrying_once(&self.build_hello(variant, profile)?)
             .await;
 
-        Ok(compare_baseline_probe(baseline_response, variant_response))
+        Ok(
+            match compare_baseline_probe(&baseline_response, variant_reply) {
+                Comparison::Settled(probe) => probe,
+                Comparison::VariantRefused => {
+                    confirm_refusal(&self.send_client_hello(&baseline_hello).await)
+                }
+            },
+        )
+    }
+
+    /// A hello that never reached the server is sent once more before the
+    /// check gives up on it: a single refused or timed-out connect says
+    /// nothing about how the server treats the hello.
+    async fn deliver_hello_retrying_once(&self, hello: &[u8]) -> HelloReply {
+        match self.deliver_client_hello(hello).await {
+            HelloReply::Undelivered(error) => {
+                tracing::debug!(event_name = "intolerance.variant.retry", error = %error, "Variant ClientHello was not delivered; retrying once");
+                self.deliver_client_hello(hello).await
+            }
+            delivered => delivered,
+        }
     }
 
     async fn test_sni_alerts(&self) -> Result<IntoleranceProbe> {
@@ -188,7 +225,7 @@ fn apply_probe_result(
                 .details
                 .insert(check.key().to_string(), check.detected_detail().to_string());
         }
-        IntoleranceProbe::Inconclusive => mark_inconclusive(result, check.key()),
+        IntoleranceProbe::Inconclusive(reason) => mark_inconclusive(result, check.key(), reason),
         IntoleranceProbe::NotDetected => {}
     }
 }
@@ -205,7 +242,7 @@ fn classify_sni_alert(
             IntoleranceProbe::Detected
         }
         (Ok(None), Ok(_)) => IntoleranceProbe::NotDetected,
-        _ => IntoleranceProbe::Inconclusive,
+        _ => IntoleranceProbe::Inconclusive(BASELINE_INCOMPLETE),
     }
 }
 
@@ -218,33 +255,57 @@ fn classify_common_dh_prime(
             IntoleranceProbe::Detected
         }
         Ok(_) => IntoleranceProbe::NotDetected,
-        Err(_) => IntoleranceProbe::Inconclusive,
+        Err(_) => IntoleranceProbe::Inconclusive(BASELINE_INCOMPLETE),
     }
 }
 
-/// The variant is judged against a baseline the server accepted: refusing the
-/// variant (alert, close or failed read) is intolerance, accepting it is not.
-/// A refused baseline leaves the test inconclusive: the server turned down the
-/// ordinary hello too, so the variant's fate says nothing about the variation.
-fn compare_baseline_probe(baseline: Result<Vec<u8>>, variant: Result<Vec<u8>>) -> IntoleranceProbe {
-    if !is_server_hello(&baseline) {
-        IntoleranceProbe::Inconclusive
-    } else if is_server_hello(&variant) {
-        IntoleranceProbe::NotDetected
-    } else {
+/// The variant is judged against a baseline the server accepted. Only the
+/// server's answer to a delivered variant counts: accepting it is tolerance,
+/// refusing it (alert, close, reset or silence after the hello was sent) is a
+/// candidate intolerance that [`confirm_refusal`] must still confirm. A variant
+/// that never reached the server (connection refused or timed out, as under
+/// rate limiting) leaves the check inconclusive, as does a refused baseline:
+/// the server turned down the ordinary hello too, so the variant's fate says
+/// nothing about the variation.
+fn compare_baseline_probe(baseline: &Result<Vec<u8>>, variant: HelloReply) -> Comparison {
+    if !is_server_hello(baseline) {
+        return Comparison::Settled(IntoleranceProbe::Inconclusive(BASELINE_INCOMPLETE));
+    }
+    match variant {
+        HelloReply::Undelivered(error) => {
+            tracing::warn!(event_name = "intolerance.variant.undelivered", outcome = "inconclusive", error = %error, "Variant ClientHello never reached the server; check left inconclusive");
+            Comparison::Settled(IntoleranceProbe::Inconclusive(VARIANT_UNDELIVERED))
+        }
+        HelloReply::Delivered(reply) if is_server_hello(&reply) => {
+            Comparison::Settled(IntoleranceProbe::NotDetected)
+        }
+        HelloReply::Delivered(_) => Comparison::VariantRefused,
+    }
+}
+
+/// A refused variant is intolerance only while the server still accepts the
+/// baseline sent right after it; a server that now refuses that too (rate
+/// limiting, an overloaded or restarting server) stopped answering hellos,
+/// whatever they carry.
+fn confirm_refusal(baseline_recheck: &Result<Vec<u8>>) -> IntoleranceProbe {
+    if is_server_hello(baseline_recheck) {
         IntoleranceProbe::Detected
+    } else {
+        tracing::warn!(
+            event_name = "intolerance.baseline.lost",
+            outcome = "inconclusive",
+            "Server refused the baseline ClientHello after refusing the variant; check left inconclusive"
+        );
+        IntoleranceProbe::Inconclusive(BASELINE_LOST)
     }
 }
 
-fn mark_inconclusive(result: &mut IntoleranceTestResult, key: &str) {
+fn mark_inconclusive(result: &mut IntoleranceTestResult, key: &str, reason: &str) {
     result.inconclusive = true;
     result.inconclusive_checks.push(key.to_string());
     result.details.insert(
         key.to_string(),
-        format!(
-            "{} test inconclusive - baseline probe did not complete",
-            key
-        ),
+        format!("{key} test inconclusive - {reason}"),
     );
 }
 
@@ -252,56 +313,153 @@ fn mark_inconclusive(result: &mut IntoleranceTestResult, key: &str) {
 #[cfg(test)]
 mod tests {
     use super::{
-        IntoleranceCheck, IntoleranceProbe, classify_common_dh_prime, classify_sni_alert,
-        compare_baseline_probe, mark_inconclusive, result_from_probes,
+        BASELINE_INCOMPLETE, BASELINE_LOST, Comparison, HelloReply, IntoleranceCheck,
+        IntoleranceProbe, VARIANT_UNDELIVERED, classify_common_dh_prime, classify_sni_alert,
+        compare_baseline_probe, confirm_refusal, mark_inconclusive, result_from_probes,
     };
     use crate::constants::ALERT_UNRECOGNIZED_NAME;
     use crate::protocols::intolerance::IntoleranceTestResult;
 
+    fn failed_probe() -> crate::Result<Vec<u8>> {
+        Err(crate::TlsError::Other("probe failed".into()))
+    }
+
+    fn server_hello() -> crate::Result<Vec<u8>> {
+        Ok(vec![0x16, 0x03, 0x03, 0x00, 0x4a, 0x02, 0x00])
+    }
+
+    fn fatal_alert() -> crate::Result<Vec<u8>> {
+        Ok(vec![0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28])
+    }
+
+    fn settled(probe: IntoleranceProbe) -> Comparison {
+        Comparison::Settled(probe)
+    }
+
     #[test]
     fn compares_baseline_and_variant_outcomes() {
-        let failed_probe = || Err(crate::TlsError::Other("probe failed".into()));
-        let server_hello = || Ok(vec![0x16, 0x03, 0x03, 0x00, 0x4a, 0x02, 0x00]);
-        let fatal_alert = || Ok(vec![0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28]);
+        let delivered = HelloReply::Delivered;
+        let refused_connect = || {
+            HelloReply::Undelivered(crate::TlsError::IoError {
+                source: std::io::Error::from(std::io::ErrorKind::ConnectionRefused),
+            })
+        };
+        // Close, reset or silence after the hello was sent, and an alert, are
+        // the server refusing the variant: still to be confirmed.
         assert_eq!(
-            compare_baseline_probe(server_hello(), failed_probe()),
-            IntoleranceProbe::Detected
-        );
-        // An alert is a refusal, not an answer: the variant was rejected.
-        assert_eq!(
-            compare_baseline_probe(server_hello(), fatal_alert()),
-            IntoleranceProbe::Detected
-        );
-        assert_eq!(
-            compare_baseline_probe(server_hello(), server_hello()),
-            IntoleranceProbe::NotDetected
+            compare_baseline_probe(&server_hello(), delivered(failed_probe())),
+            Comparison::VariantRefused
         );
         assert_eq!(
-            compare_baseline_probe(failed_probe(), server_hello()),
-            IntoleranceProbe::Inconclusive
+            compare_baseline_probe(&server_hello(), delivered(fatal_alert())),
+            Comparison::VariantRefused
+        );
+        assert_eq!(
+            compare_baseline_probe(&server_hello(), delivered(server_hello())),
+            settled(IntoleranceProbe::NotDetected)
+        );
+        // A variant the server never received is not a refusal.
+        assert_eq!(
+            compare_baseline_probe(&server_hello(), refused_connect()),
+            settled(IntoleranceProbe::Inconclusive(VARIANT_UNDELIVERED))
+        );
+        assert_eq!(
+            compare_baseline_probe(&failed_probe(), delivered(server_hello())),
+            settled(IntoleranceProbe::Inconclusive(BASELINE_INCOMPLETE))
         );
         // A baseline refused with an alert (e.g. protocol_version from a
         // TLS 1.3-only server) cannot clear the variant.
         assert_eq!(
-            compare_baseline_probe(fatal_alert(), fatal_alert()),
-            IntoleranceProbe::Inconclusive
+            compare_baseline_probe(&fatal_alert(), delivered(fatal_alert())),
+            settled(IntoleranceProbe::Inconclusive(BASELINE_INCOMPLETE))
         );
         // A handshake record that is not a ServerHello, or is cut short, is
         // not an acceptance either.
         assert_eq!(
-            compare_baseline_probe(Ok(vec![0x16, 0x03, 0x03, 0x00, 0x04, 0x0b]), server_hello()),
-            IntoleranceProbe::Inconclusive
+            compare_baseline_probe(
+                &Ok(vec![0x16, 0x03, 0x03, 0x00, 0x04, 0x0b]),
+                delivered(server_hello())
+            ),
+            settled(IntoleranceProbe::Inconclusive(BASELINE_INCOMPLETE))
         );
         assert_eq!(
-            compare_baseline_probe(Ok(vec![0x16, 0x03]), server_hello()),
-            IntoleranceProbe::Inconclusive
+            compare_baseline_probe(&Ok(vec![0x16, 0x03]), delivered(server_hello())),
+            settled(IntoleranceProbe::Inconclusive(BASELINE_INCOMPLETE))
         );
+    }
+
+    #[test]
+    fn refusal_is_intolerance_only_while_the_baseline_is_still_accepted() {
+        assert_eq!(confirm_refusal(&server_hello()), IntoleranceProbe::Detected);
+        assert_eq!(
+            confirm_refusal(&failed_probe()),
+            IntoleranceProbe::Inconclusive(BASELINE_LOST)
+        );
+        assert_eq!(
+            confirm_refusal(&fatal_alert()),
+            IntoleranceProbe::Inconclusive(BASELINE_LOST)
+        );
+    }
+
+    #[test]
+    fn undelivered_variant_and_lost_baseline_are_logged_as_inconclusive() {
+        use std::io::Write;
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Clone)]
+        struct Captured(Arc<Mutex<Vec<u8>>>);
+        impl Write for Captured {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().expect("log buffer").extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let writer = Captured(output.clone());
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .without_time()
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(move || writer.clone())
+            .finish();
+        crate::test_tracing::with_subscriber(subscriber, || {
+            compare_baseline_probe(
+                &server_hello(),
+                HelloReply::Undelivered(crate::TlsError::NoSocketAddresses),
+            );
+            confirm_refusal(&failed_probe());
+        });
+
+        let output = String::from_utf8(output.lock().expect("log buffer").clone())
+            .expect("logs should be UTF-8");
+        let events: Vec<serde_json::Value> = output
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("log line should be JSON"))
+            .collect();
+        assert_eq!(events.len(), 2, "{output}");
+        assert_eq!(events[0]["level"], "WARN");
+        assert_eq!(
+            events[0]["fields"]["event_name"],
+            "intolerance.variant.undelivered"
+        );
+        assert_eq!(events[0]["fields"]["outcome"], "inconclusive");
+        assert!(events[0]["fields"]["error"].is_string());
+        assert_eq!(events[1]["level"], "WARN");
+        assert_eq!(
+            events[1]["fields"]["event_name"],
+            "intolerance.baseline.lost"
+        );
+        assert_eq!(events[1]["fields"]["outcome"], "inconclusive");
     }
 
     #[test]
     fn marks_the_named_check_inconclusive_with_a_reason() {
         let mut result = IntoleranceTestResult::default();
-        mark_inconclusive(&mut result, "version_intolerance");
+        mark_inconclusive(&mut result, "version_intolerance", BASELINE_INCOMPLETE);
 
         assert!(result.inconclusive);
         assert_eq!(result.inconclusive_checks, ["version_intolerance"]);
@@ -357,17 +515,17 @@ mod tests {
         );
         assert_eq!(
             classify_sni_alert(Ok(None), failed()),
-            IntoleranceProbe::Inconclusive
+            IntoleranceProbe::Inconclusive(BASELINE_INCOMPLETE)
         );
         // The server refuses the probe hello whatever its SNI says
         // (e.g. handshake_failure): the alert is not about the name.
         assert_eq!(
             classify_sni_alert(Ok(Some(40)), Ok(Some(40))),
-            IntoleranceProbe::Inconclusive
+            IntoleranceProbe::Inconclusive(BASELINE_INCOMPLETE)
         );
         assert_eq!(
             classify_sni_alert(failed(), Ok(Some(42))),
-            IntoleranceProbe::Inconclusive
+            IntoleranceProbe::Inconclusive(BASELINE_INCOMPLETE)
         );
     }
 
@@ -377,6 +535,136 @@ mod tests {
     /// extensionless TLS 1.2 baseline, which OpenSSL's defaults refuse (no
     /// `signature_algorithms` means SHA-1 signatures).
     fn spawn_rsa_server(connections: usize) -> (std::net::SocketAddr, std::thread::JoinHandle<()>) {
+        let acceptor = rsa_acceptor();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener should bind");
+        let addr = listener.local_addr().expect("listener address");
+        let server = std::thread::spawn(move || {
+            for _ in 0..connections {
+                let (socket, _) = listener.accept().expect("probe should connect");
+                socket
+                    .set_read_timeout(Some(std::time::Duration::from_secs(3)))
+                    .expect("read timeout");
+                // The probe reads the first flight and hangs up.
+                let _ = acceptor.accept(socket);
+            }
+        });
+        (addr, server)
+    }
+
+    /// The RSA server answers the first probe with a ServerHello and closes
+    /// its listener before that answer goes out, so every later probe finds
+    /// the port refusing connections (a server that stopped accepting, as
+    /// under rate limiting), never a reply to its ClientHello.
+    fn spawn_rsa_server_then_refuse() -> (std::net::SocketAddr, std::thread::JoinHandle<()>) {
+        let acceptor = rsa_acceptor();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener should bind");
+        let addr = listener.local_addr().expect("listener address");
+        let server = std::thread::spawn(move || {
+            let (socket, _) = listener.accept().expect("baseline probe should connect");
+            drop(listener);
+            socket
+                .set_read_timeout(Some(std::time::Duration::from_secs(3)))
+                .expect("read timeout");
+            let _ = acceptor.accept(socket);
+        });
+        (addr, server)
+    }
+
+    #[tokio::test]
+    async fn variant_that_cannot_connect_is_inconclusive_not_intolerance() {
+        use crate::protocols::intolerance::client_hello::HelloKind;
+
+        let (addr, server) = spawn_rsa_server_then_refuse();
+        let mut tester = crate::protocols::intolerance::IntoleranceTester::new(
+            crate::utils::network::Target::with_ips(
+                "example.test".to_string(),
+                addr.port(),
+                vec![addr.ip()],
+            )
+            .expect("loopback target should be valid"),
+        );
+        tester.read_timeout = std::time::Duration::from_millis(300);
+
+        let probe = tester
+            .compare_hellos(HelloKind::Minimal, HelloKind::Extended)
+            .await
+            .expect("comparison should complete");
+        server.join().expect("TLS server thread should finish");
+
+        assert_eq!(probe, IntoleranceProbe::Inconclusive(VARIANT_UNDELIVERED));
+    }
+
+    /// The RSA server answers the baseline with a ServerHello, reads the
+    /// variant and closes without a word, then either answers the baseline
+    /// re-check (`keep_serving`) or has closed its listener by then.
+    fn spawn_server_refusing_the_variant(
+        keep_serving: bool,
+    ) -> (std::net::SocketAddr, std::thread::JoinHandle<()>) {
+        use std::io::Read;
+
+        let acceptor = rsa_acceptor();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener should bind");
+        let addr = listener.local_addr().expect("listener address");
+        let server = std::thread::spawn(move || {
+            let timeout = Some(std::time::Duration::from_secs(3));
+            let (baseline, _) = listener.accept().expect("baseline probe should connect");
+            baseline.set_read_timeout(timeout).expect("read timeout");
+            let _ = acceptor.accept(baseline);
+            let (mut variant, _) = listener.accept().expect("variant probe should connect");
+            variant.set_read_timeout(timeout).expect("read timeout");
+            let mut hello = [0u8; 5];
+            variant
+                .read_exact(&mut hello)
+                .expect("variant hello should arrive");
+            if !keep_serving {
+                drop(listener);
+                return;
+            }
+            drop(variant);
+            let (recheck, _) = listener.accept().expect("baseline re-check should connect");
+            recheck.set_read_timeout(timeout).expect("read timeout");
+            let _ = acceptor.accept(recheck);
+        });
+        (addr, server)
+    }
+
+    async fn compare_against(addr: std::net::SocketAddr) -> IntoleranceProbe {
+        use crate::protocols::intolerance::client_hello::HelloKind;
+
+        let mut tester = crate::protocols::intolerance::IntoleranceTester::new(
+            crate::utils::network::Target::with_ips(
+                "example.test".to_string(),
+                addr.port(),
+                vec![addr.ip()],
+            )
+            .expect("loopback target should be valid"),
+        );
+        tester.read_timeout = std::time::Duration::from_millis(300);
+        tester
+            .compare_hellos(HelloKind::Minimal, HelloKind::Extended)
+            .await
+            .expect("comparison should complete")
+    }
+
+    #[tokio::test]
+    async fn variant_closed_after_delivery_is_intolerance_when_the_baseline_still_passes() {
+        let (addr, server) = spawn_server_refusing_the_variant(true);
+        let probe = compare_against(addr).await;
+        server.join().expect("TLS server thread should finish");
+
+        assert_eq!(probe, IntoleranceProbe::Detected);
+    }
+
+    #[tokio::test]
+    async fn variant_refusal_followed_by_a_refused_baseline_is_inconclusive() {
+        let (addr, server) = spawn_server_refusing_the_variant(false);
+        let probe = compare_against(addr).await;
+        server.join().expect("TLS server thread should finish");
+
+        assert_eq!(probe, IntoleranceProbe::Inconclusive(BASELINE_LOST));
+    }
+
+    fn rsa_acceptor() -> openssl::ssl::SslAcceptor {
         use openssl::ssl::{SslAcceptor, SslMethod};
 
         let key = openssl::pkey::PKey::from_rsa(
@@ -410,21 +698,7 @@ mod tests {
         acceptor
             .set_cipher_list("ALL:@SECLEVEL=0")
             .expect("cipher list");
-        let acceptor = std::sync::Arc::new(acceptor.build());
-
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener should bind");
-        let addr = listener.local_addr().expect("listener address");
-        let server = std::thread::spawn(move || {
-            for _ in 0..connections {
-                let (socket, _) = listener.accept().expect("probe should connect");
-                socket
-                    .set_read_timeout(Some(std::time::Duration::from_secs(3)))
-                    .expect("read timeout");
-                // The probe reads the first flight and hangs up.
-                let _ = acceptor.accept(socket);
-            }
-        });
-        (addr, server)
+        acceptor.build()
     }
 
     #[tokio::test]
@@ -464,7 +738,7 @@ mod tests {
         );
         assert_eq!(
             classify_common_dh_prime(failed(), &primes),
-            IntoleranceProbe::Inconclusive
+            IntoleranceProbe::Inconclusive(BASELINE_INCOMPLETE)
         );
     }
 

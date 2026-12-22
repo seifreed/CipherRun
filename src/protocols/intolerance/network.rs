@@ -4,6 +4,26 @@ use crate::constants::{ALERT_LEVEL_FATAL, BUFFER_SIZE_MAX_TLS_RECORD, CONTENT_TY
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::timeout;
 
+/// What became of one probe ClientHello.
+#[derive(Debug)]
+pub(super) enum HelloReply {
+    /// The hello was written on an established connection: the server's
+    /// answer, or the read failure (close, reset or silence) it ended in.
+    Delivered(Result<Vec<u8>>),
+    /// The server never saw the hello: the connection was refused or timed
+    /// out, the STARTTLS upgrade failed or the hello could not be written.
+    Undelivered(crate::TlsError),
+}
+
+impl HelloReply {
+    pub(super) fn into_result(self) -> Result<Vec<u8>> {
+        match self {
+            Self::Delivered(response) => response,
+            Self::Undelivered(error) => Err(error),
+        }
+    }
+}
+
 fn map_dh_extraction_result<T>(
     result: std::result::Result<T, openssl::error::ErrorStack>,
     operation: &str,
@@ -29,9 +49,23 @@ impl IntoleranceTester {
         .await
     }
 
+    /// Send one probe ClientHello and return the server's answer; a hello
+    /// that never reached the server is reported as its transport error.
     pub(super) async fn send_client_hello(&self, client_hello: &[u8]) -> Result<Vec<u8>> {
-        use crate::TlsError;
+        self.deliver_client_hello(client_hello).await.into_result()
+    }
 
+    /// Send one probe ClientHello, telling a hello the server never received
+    /// (no connection, failed STARTTLS upgrade, failed write) apart from the
+    /// server's answer to a delivered one.
+    pub(super) async fn deliver_client_hello(&self, client_hello: &[u8]) -> HelloReply {
+        match self.open_and_send(client_hello).await {
+            Ok(stream) => HelloReply::Delivered(self.read_hello_response(stream).await),
+            Err(error) => HelloReply::Undelivered(error),
+        }
+    }
+
+    async fn open_and_send(&self, client_hello: &[u8]) -> Result<tokio::net::TcpStream> {
         let addr = self
             .target
             .socket_addrs()
@@ -39,11 +73,14 @@ impl IntoleranceTester {
             .copied()
             .ok_or(crate::TlsError::NoSocketAddresses)?;
 
-        let stream = self.connect_probe_stream(addr).await?;
+        let mut stream = self.connect_probe_stream(addr).await?;
+        stream.write_all(client_hello).await?;
+        stream.flush().await?;
+        Ok(stream)
+    }
 
-        let (mut reader, mut writer) = tokio::io::split(stream);
-        writer.write_all(client_hello).await?;
-        writer.flush().await?;
+    async fn read_hello_response(&self, mut reader: tokio::net::TcpStream) -> Result<Vec<u8>> {
+        use crate::TlsError;
 
         let mut response = vec![0u8; BUFFER_SIZE_MAX_TLS_RECORD];
         let mut total = 0usize;

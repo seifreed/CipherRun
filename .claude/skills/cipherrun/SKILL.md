@@ -237,7 +237,10 @@ database history (`--db-config`, `--store`, `--history`, ...). See `--help`.
 - **TLS intolerance** checks conclude only when the server accepts the
   baseline ClientHello (a ServerHello); the probes fall back from TLS 1.2 to
   TLS 1.3 hellos for TLS 1.3-only servers. A check left inconclusive means the
-  server refused both baselines, not that it is tolerant.
+  server refused both baselines, the variant could not be delivered (connect
+  refused/timed out twice, e.g. rate limiting) or the baseline re-check after a
+  refused variant failed (details say which), not that it is tolerant or
+  intolerant. A refused variant counts only if the baseline re-check passes.
 - **`--no-check-certificate`** ignores trust only in the grade; the certificate
   facts are still reported.
 - **Verify discrepancies with openssl before calling them bugs**, for example

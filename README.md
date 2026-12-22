@@ -1111,9 +1111,13 @@ inconclusive with the server's failure code.
 The intolerance probes (extension, record-version, long-ClientHello and
 unknown-SNI alert) compare a baseline ClientHello with a variant on separate
 connections. A check is only concluded when the server answers the baseline
-with a ServerHello: refusing the variant (alert, close or no answer) is
-reported as intolerance, accepting it as tolerance, and a refused baseline
-leaves the check inconclusive. The probes start with TLS 1.2 ClientHellos; when
+with a ServerHello: refusing the variant (alert, close, reset or no answer
+after the ClientHello was sent) is reported as intolerance only if the server
+still accepts the baseline sent again right after, accepting it is tolerance,
+and a refused baseline leaves the check inconclusive. A variant that never
+reaches the server (connection refused or timed out, as under rate limiting) is
+retried once and then leaves the check inconclusive, as does a server that
+refuses the baseline re-check; the check's details give the reason. The probes start with TLS 1.2 ClientHellos; when
 the server refuses that baseline (a TLS 1.3-only server answers
 `protocol_version`), the same comparison is repeated with TLS 1.3 ClientHellos
 (`supported_versions`, an X25519 `key_share` and the TLS 1.3 suites), so
