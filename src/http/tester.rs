@@ -99,7 +99,17 @@ struct ResponseMetadata {
     status_code: u16,
     redirect_location: Option<String>,
     server_hostname: Option<String>,
+    /// Body as text (lossy UTF-8, at most [`MAX_BODY`] bytes); `None` when it
+    /// was not read.
+    body: Option<String>,
 }
+
+/// Observatory's `Accept` header: some servers vary the page on it (e.g.
+/// Cloudflare injects its analytics script only for HTML requests).
+const OBSERVATORY_ACCEPT: &str = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
+
+/// Cap on the response body read for the Observatory HTML tests.
+const MAX_BODY: usize = 2 * 1024 * 1024;
 
 /// Header value as text. RFC 9110 §5.5 allows opaque obs-text bytes
 /// (0x80-0xFF) in field values and browsers keep such headers, so non-ASCII
@@ -283,8 +293,17 @@ impl HeaderAnalyzer {
         // stay as informational findings.
         let cookies = super::cookie_score::cookie_test(&metadata.set_cookie_values, hsts_protects);
         let cors = super::observatory::cors_result(cors_preflight.as_ref().map(|m| &m.headers));
-        let observatory =
-            super::observatory::score(&metadata.headers, cookies, cors, hsts_preload.as_ref());
+        let page = super::observatory::Page {
+            body: metadata.body.as_deref(),
+            site_host: request_host,
+        };
+        let observatory = super::observatory::score(
+            &metadata.headers,
+            cookies,
+            cors,
+            hsts_preload.as_ref(),
+            &page,
+        );
 
         let hsts_analysis = Some(hsts);
 
@@ -579,7 +598,11 @@ impl HeaderAnalyzer {
             .timeout(self.timeout)
             .tls_backend_preconfigured(tls)
             .user_agent(&self.user_agent)
-            .redirect(reqwest::redirect::Policy::none()); // Redirects are followed by hand
+            .redirect(reqwest::redirect::Policy::none()) // Redirects are followed by hand
+            .default_headers(reqwest::header::HeaderMap::from_iter([(
+                reqwest::header::ACCEPT,
+                reqwest::header::HeaderValue::from_static(OBSERVATORY_ACCEPT),
+            )]));
 
         if let Some(connect_addr) = connect_addr {
             client_builder = client_builder.resolve(hop.host, connect_addr);
@@ -601,9 +624,11 @@ impl HeaderAnalyzer {
             request = request.header(name, value);
         }
 
-        let response = request.send().await.map_err(fetch_error)?;
+        let mut response = request.send().await.map_err(fetch_error)?;
         log_fetch(response.status(), request_started);
-        Ok(response_metadata(response.status(), response.headers()))
+        let mut metadata = response_metadata(response.status(), response.headers());
+        metadata.body = Some(read_body(&mut response).await);
+        Ok(metadata)
     }
 
     /// Behind a proxy: CONNECT to `connect_host` (the scanned or checked
@@ -633,6 +658,8 @@ impl HeaderAnalyzer {
                 .map_err(|_| fetch_error(format!("timed out after {:?}", self.timeout)))?
                 .map_err(fetch_error)?;
         log_fetch(status, request_started);
+        #[rustfmt::skip]
+        tracing::debug!(event_name = "http.headers.body.not_read", reason = "proxy_tunnel", "Response body not read through the proxy tunnel; Observatory HTML tests see an empty page");
         Ok(response_metadata(status, &headers))
     }
 
@@ -651,7 +678,7 @@ impl HeaderAnalyzer {
     }
 
     /// Headers reqwest would send: `--reqheader` values (appended, so they win
-    /// over the defaults), then `User-Agent`, `Accept: */*` and `Host` if unset.
+    /// over the defaults), then `User-Agent`, Observatory's `Accept` and `Host` if unset.
     fn tunnel_request_headers(&self, hop: &HopRequest<'_>) -> Result<reqwest::header::HeaderMap> {
         use reqwest::header::{ACCEPT, HOST, HeaderMap, HeaderName, HeaderValue, USER_AGENT};
         let invalid = |name: &str| {
@@ -673,7 +700,7 @@ impl HeaderAnalyzer {
         headers.entry(USER_AGENT).or_insert(user_agent);
         headers
             .entry(ACCEPT)
-            .or_insert(HeaderValue::from_static("*/*"));
+            .or_insert(HeaderValue::from_static(OBSERVATORY_ACCEPT));
         headers.entry(HOST).or_insert(host);
         Ok(headers)
     }
@@ -821,7 +848,32 @@ fn response_metadata(
         status_code,
         redirect_location,
         server_hostname,
+        body: None,
     }
+}
+
+/// Up to [`MAX_BODY`] bytes of the body as text; a body cut at the cap or by
+/// a read error is kept as far as it was read, and the cut is logged.
+async fn read_body(response: &mut reqwest::Response) -> String {
+    let mut body = Vec::new();
+    loop {
+        match response.chunk().await {
+            Ok(Some(chunk)) if body.len() + chunk.len() > MAX_BODY => {
+                body.extend_from_slice(&chunk[..MAX_BODY - body.len()]);
+                #[rustfmt::skip]
+                tracing::warn!(event_name = "http.headers.body.truncated", max_bytes = MAX_BODY, "Response body exceeds the cap; Observatory HTML tests read only its start");
+                break;
+            }
+            Ok(Some(chunk)) => body.extend_from_slice(&chunk),
+            Ok(None) => break,
+            Err(error) => {
+                #[rustfmt::skip]
+                tracing::warn!(event_name = "http.headers.body.read_failed", error = %error, bytes = body.len(), "Response body read failed; Observatory HTML tests read what arrived");
+                break;
+            }
+        }
+    }
+    String::from_utf8_lossy(&body).into_owned()
 }
 
 /// Address to pin `request_host` to, so the request reaches the scanned
@@ -1151,6 +1203,60 @@ mod tests {
         assert_eq!(result.redirect_location, None);
         assert_eq!(result.server_hostname.as_deref(), Some("TestServer"));
         assert!(result.headers.contains_key("server"));
+    }
+
+    fn observatory_result(result: &HeaderAnalysisResult, test: &str) -> (String, i16) {
+        let found = result.observatory_tests.iter().find(|t| t.test == test);
+        found.map_or_else(Default::default, |t| (t.result.clone(), t.modifier))
+    }
+
+    async fn analyze_html(head: &str, body: &[u8]) -> HeaderAnalysisResult {
+        let mut response =
+            format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n{head}\r\n").into_bytes();
+        response.extend_from_slice(body);
+        let port = spawn_https_server_bytes(response).await;
+        HeaderAnalyzer::new(localhost_target(port))
+            .analyze()
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn html_body_feeds_sri_and_meta_tests() {
+        let body =
+            "<meta name=referrer content=no-referrer><script src=http://cdn.test/a.js></script>";
+        let head = format!("Content-Length: {}\r\n", body.len());
+        let result = analyze_html(&head, body.as_bytes()).await;
+        assert_eq!(
+            observatory_result(&result, "subresource-integrity"),
+            (
+                "sri-not-implemented-and-external-scripts-not-loaded-securely".to_string(),
+                -50
+            )
+        );
+        assert_eq!(
+            observatory_result(&result, "referrer-policy"),
+            ("referrer-policy-private".to_string(), 5)
+        );
+    }
+
+    #[tokio::test]
+    async fn body_is_read_up_to_the_cap() {
+        let mut body = vec![b' '; MAX_BODY];
+        body.extend_from_slice(b"<script src=http://cdn.test/a.js></script>");
+        let head = format!("Content-Length: {}\r\n", body.len());
+        let result = analyze_html(&head, &body).await;
+        assert_eq!(
+            observatory_result(&result, "subresource-integrity").0,
+            "sri-not-implemented-but-no-scripts-loaded"
+        );
+    }
+
+    #[tokio::test]
+    async fn body_cut_short_is_read_as_far_as_it_arrived() {
+        let body = b"<script src=http://cdn.test/a.js></script>";
+        let result = analyze_html("Content-Length: 5000\r\n", body).await;
+        assert_eq!(observatory_result(&result, "subresource-integrity").1, -50);
     }
 
     struct CapturedLogWriter(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
@@ -1570,7 +1676,7 @@ mod tests {
             format!("host: vhost.sni.test:{server_port}\r\n"),
             "user-agent: cr-ua\r\n".to_string(),
             "x-live: 1\r\n".to_string(),
-            "accept: */*\r\n".to_string(),
+            format!("accept: {OBSERVATORY_ACCEPT}\r\n"),
             "connection: close\r\n".to_string(),
         ] {
             assert!(request.contains(&expected), "{expected} missing: {request}");
@@ -1641,7 +1747,7 @@ mod tests {
             .unwrap();
         assert_eq!(headers["host"], "custom.host");
         assert_eq!(headers["user-agent"], "custom-ua");
-        assert_eq!(headers["accept"], "*/*");
+        assert_eq!(headers["accept"], OBSERVATORY_ACCEPT);
 
         let headers = HeaderAnalyzer::new(localhost_target(443))
             .tunnel_request_headers(&scanned_hop("vhost.sni.test"))

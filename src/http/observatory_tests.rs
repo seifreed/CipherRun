@@ -1,4 +1,9 @@
 use super::*;
+
+const NO_PAGE: Page<'static> = Page {
+    body: None,
+    site_host: "example.com",
+};
 use crate::http::cookie_score::cookie_test;
 use crate::http::hsts_preload::{PreloadSource, PreloadState, PreloadStatus};
 
@@ -13,8 +18,7 @@ fn h(pairs: &[(&str, &str)]) -> HashMap<String, String> {
 
 fn csp(value: &str) -> &'static str {
     let headers = h(&[("content-security-policy", value)]);
-    let parsed = parse_csp_header(header(&headers, "content-security-policy"));
-    csp_result(&headers, parsed.as_ref()).0
+    csp_result(&headers, &parse_csp(&headers, &PageTags::default())).0
 }
 
 fn result_of(score: &ObservatoryScore, test: &str) -> String {
@@ -40,10 +44,10 @@ fn preload(state: PreloadState) -> PreloadStatus {
 fn bare_response_scores_like_observatory_example_com() {
     // example.com on Observatory: CSP -25, HSTS -20, XCTO -5, XFO -20
     // (plus redirection -20, which CipherRun does not model).
-    let result = score(&h(&[]), ("cookies-not-found", 0), NO_CORS, None);
+    let result = score(&h(&[]), ("cookies-not-found", 0), NO_CORS, None, &NO_PAGE);
     assert_eq!(result.score, 30);
     assert_eq!(result.grade, SecurityGrade::D);
-    assert_eq!(result.tests.len(), 10);
+    assert_eq!(result.tests.len(), 11);
 }
 
 #[test]
@@ -64,6 +68,7 @@ fn bonuses_count_only_when_penalties_leave_ninety() {
         ("cookies-secure-with-httponly-sessions-and-samesite", 5),
         NO_CORS,
         None,
+        &NO_PAGE,
     );
     assert_eq!(result.score, 135);
     assert_eq!(result.grade, SecurityGrade::APlus);
@@ -72,7 +77,7 @@ fn bonuses_count_only_when_penalties_leave_ninety() {
     weak.remove("content-security-policy");
     weak.remove("strict-transport-security");
     // Penalties leave 55 (< 90): the +5/+10 bonuses are dropped.
-    let result = score(&weak, ("cookies-not-found", 0), NO_CORS, None);
+    let result = score(&weak, ("cookies-not-found", 0), NO_CORS, None, &NO_PAGE);
     assert_eq!(result.score, 35);
     assert_eq!(
         result_of(&result, "referrer-policy"),
@@ -94,6 +99,7 @@ fn heavy_penalties_floor_the_score_at_zero() {
         ("cookies-session-without-secure-flag", -40),
         NO_CORS,
         None,
+        &NO_PAGE,
     );
     assert_eq!(result.score, 0);
     assert_eq!(result.grade, SecurityGrade::F);
@@ -202,13 +208,19 @@ fn csp_results_follow_observatory_order() {
 
 #[test]
 fn csp_absent_or_report_only_or_combined() {
-    let none = score(&h(&[]), ("cookies-not-found", 0), NO_CORS, None);
+    let none = score(&h(&[]), ("cookies-not-found", 0), NO_CORS, None, &NO_PAGE);
     assert_eq!(
         result_of(&none, "content-security-policy"),
         "csp-not-implemented"
     );
     let report_only = h(&[("content-security-policy-report-only", "default-src 'self'")]);
-    let result = score(&report_only, ("cookies-not-found", 0), NO_CORS, None);
+    let result = score(
+        &report_only,
+        ("cookies-not-found", 0),
+        NO_CORS,
+        None,
+        &NO_PAGE,
+    );
     assert_eq!(
         result_of(&result, "content-security-policy"),
         "csp-not-implemented-but-reporting-enabled"
@@ -229,7 +241,7 @@ fn csp_absent_or_report_only_or_combined() {
 fn single_header_tests() {
     let run = |pairs: &[(&str, &str)], test: &str| {
         result_of(
-            &score(&h(pairs), ("cookies-not-found", 0), NO_CORS, None),
+            &score(&h(pairs), ("cookies-not-found", 0), NO_CORS, None, &NO_PAGE),
             test,
         )
     };
@@ -376,13 +388,20 @@ fn preloaded_host_gets_the_hsts_bonus() {
         ("cookies-not-found", 0),
         NO_CORS,
         Some(&preloaded),
+        &NO_PAGE,
     );
     assert_eq!(
         result_of(&result, "strict-transport-security"),
         "hsts-preloaded"
     );
     let pending = preload(PreloadState::Pending);
-    let result = score(&headers, ("cookies-not-found", 0), NO_CORS, Some(&pending));
+    let result = score(
+        &headers,
+        ("cookies-not-found", 0),
+        NO_CORS,
+        Some(&pending),
+        &NO_PAGE,
+    );
     assert_eq!(
         result_of(&result, "strict-transport-security"),
         "hsts-not-implemented"
@@ -486,14 +505,142 @@ fn cors_universal_access_takes_fifty_points() {
         ("strict-transport-security", "max-age=31536000"),
         ("x-content-type-options", "nosniff"),
     ]);
-    let clean = score(&headers, ("cookies-not-found", 0), NO_CORS, None);
+    let clean = score(&headers, ("cookies-not-found", 0), NO_CORS, None, &NO_PAGE);
     assert!(clean.score >= 100, "{}", clean.score);
     // The penalty drops the score below 90, so the bonuses are lost too.
-    let result = score(&headers, ("cookies-not-found", 0), universal, None);
+    let result = score(
+        &headers,
+        ("cookies-not-found", 0),
+        universal,
+        None,
+        &NO_PAGE,
+    );
     assert_eq!(result.score, 50);
     assert_eq!(result.grade, SecurityGrade::C);
     assert_eq!(
         result_of(&result, "cross-origin-resource-sharing"),
         universal.0
+    );
+}
+
+fn page_score(pairs: &[(&str, &str)], body: &str) -> ObservatoryScore {
+    let page = Page {
+        body: Some(body),
+        site_host: "www.example.com",
+    };
+    score(&h(pairs), ("cookies-not-found", 0), NO_CORS, None, &page)
+}
+
+const HTML: (&str, &str) = ("content-type", "text/html; charset=utf-8");
+
+#[test]
+fn meta_csp_combines_with_the_header() {
+    let csp = "content-security-policy";
+    let meta = |content: &str| {
+        format!("<meta http-equiv=' Content-Security-Policy ' content=\"{content}\">")
+    };
+    // A <meta> policy alone counts.
+    let only_meta = page_score(&[HTML], &meta("default-src 'none'"));
+    assert_eq!(
+        result_of(&only_meta, csp),
+        "csp-implemented-with-no-unsafe-default-src-none"
+    );
+    // Not read from a page that is not served as HTML, or without content.
+    let json = page_score(
+        &[("content-type", "application/json")],
+        &meta("default-src 'none'"),
+    );
+    assert_eq!(result_of(&json, csp), "csp-not-implemented");
+    let empty_content = page_score(
+        &[HTML],
+        "<meta http-equiv=content-security-policy content=''>",
+    );
+    assert_eq!(result_of(&empty_content, csp), "csp-not-implemented");
+    // A <meta> with only header-only directives is no policy, so it cannot
+    // stand in for X-Frame-Options either.
+    let header_only = page_score(&[HTML], &meta("frame-ancestors 'none'; sandbox"));
+    assert_eq!(result_of(&header_only, csp), "csp-not-implemented");
+    assert_eq!(
+        result_of(&header_only, "x-frame-options"),
+        "x-frame-options-not-implemented"
+    );
+    // With a usable policy, the combined policy's frame-ancestors counts.
+    let with_fa = page_score(&[HTML], &meta("default-src 'self'; frame-ancestors 'none'"));
+    assert_eq!(
+        result_of(&with_fa, "x-frame-options"),
+        "x-frame-options-implemented-via-csp"
+    );
+    // Header and <meta> combine: the sources both allow; a directive only the
+    // later policy sets allows 'none'.
+    let combined = page_score(
+        &[HTML, (csp, "script-src 'self' 'unsafe-inline'")],
+        &meta("script-src 'self'; object-src *; default-src *"),
+    );
+    assert_eq!(
+        result_of(&combined, csp),
+        "csp-implemented-with-no-unsafe-default-src-none"
+    );
+    // An invalid <meta> policy makes the combination invalid.
+    let invalid = page_score(&[HTML, (csp, "default-src 'none'")], &meta("a"));
+    assert_eq!(result_of(&invalid, csp), "csp-header-invalid");
+    // An invalid header invalidates the combination too.
+    let bad_header = page_score(&[HTML, (csp, "x")], &meta("default-src 'none'"));
+    assert_eq!(result_of(&bad_header, csp), "csp-header-invalid");
+}
+
+#[test]
+fn meta_referrer_wins_over_the_header() {
+    let rp = "referrer-policy";
+    let meta = |content: &str| format!("<meta name=' Referrer ' content='{content}'>");
+    let meta_only = page_score(&[HTML], &meta("no-referrer"));
+    assert_eq!(result_of(&meta_only, rp), "referrer-policy-private");
+    let overrides = page_score(&[HTML, (rp, "no-referrer")], &meta("unsafe-url"));
+    assert_eq!(result_of(&overrides, rp), "referrer-policy-unsafe");
+    // The last tag wins; an invalid meta value leaves the header's.
+    let last = format!("{}{}", meta("unsafe-url"), meta("same-origin"));
+    assert_eq!(
+        result_of(&page_score(&[HTML], &last), rp),
+        "referrer-policy-private"
+    );
+    let invalid = page_score(&[HTML, (rp, "origin")], &meta("bogus"));
+    assert_eq!(result_of(&invalid, rp), "referrer-policy-unsafe");
+    // A tag with both http-equiv and content, or an empty content, is ignored.
+    let skipped =
+        "<meta name=referrer http-equiv=x content=no-referrer><meta name=referrer content=''>";
+    assert_eq!(
+        result_of(&page_score(&[HTML], skipped), rp),
+        "referrer-policy-not-implemented"
+    );
+    let json = page_score(
+        &[("content-type", "application/json")],
+        &meta("no-referrer"),
+    );
+    assert_eq!(result_of(&json, rp), "referrer-policy-not-implemented");
+}
+
+#[test]
+fn subresource_integrity_is_scored() {
+    let sri = "subresource-integrity";
+    let insecure = page_score(&[HTML], "<script src=http://cdn.test/a.js></script>");
+    assert_eq!(
+        result_of(&insecure, sri),
+        "sri-not-implemented-and-external-scripts-not-loaded-securely"
+    );
+    assert!(
+        insecure
+            .tests
+            .iter()
+            .any(|t| t.test == sri && t.modifier == -50)
+    );
+    let no_body = score(
+        &h(&[HTML]),
+        ("cookies-not-found", 0),
+        NO_CORS,
+        None,
+        &NO_PAGE,
+    );
+    assert_eq!(
+        result_of(&no_body, sri),
+        "sri-not-implemented-but-no-scripts-loaded"
     );
 }

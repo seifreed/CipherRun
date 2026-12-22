@@ -7,9 +7,18 @@
 //! penalty-only score is at least 90. The grade comes from Observatory's
 //! chart (A+ at 100 or more, A from 90, A- from 85 ... D- from 25, F below).
 //!
-//! Not modelled: the `redirection` test (it needs a plain-HTTP request) and
-//! `subresource-integrity` (it needs the HTML body); both count 0 here. CSP
-//! in `<meta>` tags is not read.
+//! The graded response's HTML body (read up to a size cap) feeds the
+//! `subresource-integrity` test and, when it is served as HTML, the page's
+//! `<meta http-equiv="Content-Security-Policy">` policies (combined with the
+//! header's; a policy made only of directives a `<meta>` cannot set counts as
+//! no policy) and its last `<meta name="referrer">` (which wins over the
+//! `Referrer-Policy` header), as Observatory's retriever does. The body is not
+//! read through a `--proxy` tunnel (`--sni-name` or SOCKS), where the page
+//! counts as empty, and registrable domains come from the full Public Suffix
+//! List (Observatory's `tldts` skips its private section).
+//!
+//! Not modelled: the `redirection` test (it needs a plain-HTTP request) counts
+//! 0 here.
 //!
 //! The CORS test grades a separate preflight, as Observatory's retriever
 //! sends it: `OPTIONS` to the final URL with `Origin:` [`CORS_ORIGIN`] and
@@ -24,6 +33,8 @@
 //! `clientaccesspolicy.xml`, so neither is fetched.
 
 use super::hsts_preload::{PreloadState, PreloadStatus};
+use super::html::{PageTags, collect_tags};
+use super::observatory_sri::{is_html_type, media_type, sri_result};
 use super::tester::SecurityGrade;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -67,24 +78,42 @@ const NONCES_HASHES: [&str; 4] = ["'sha256-", "'sha384-", "'sha512-", "'nonce-"]
 /// Observatory's `retriever.corsOrigin`, sent as `Origin` in the preflight.
 pub const CORS_ORIGIN: &str = "https://http-observatory.security.mozilla.org";
 
-/// Score the graded response headers. `cookies` and `cors` are the `cookies`
-/// and [`cors_result`] test results and modifiers; `preload` the opt-in
-/// `--hsts-preload` lookup.
+/// The graded page: its body as text (`None` when it was not read) and the
+/// host name the scan addressed (Observatory's `site.hostname`).
+pub struct Page<'a> {
+    pub body: Option<&'a str>,
+    pub site_host: &'a str,
+}
+
+/// Score the graded response headers and `page`. `cookies` and `cors`
+/// are the `cookies` and [`cors_result`] test results and modifiers; `preload`
+/// the opt-in `--hsts-preload` lookup.
 pub fn score(
     headers: &HashMap<String, String>,
     cookies: (&'static str, i16),
     cors: (&'static str, i16),
     preload: Option<&PreloadStatus>,
+    page: &Page<'_>,
 ) -> ObservatoryScore {
-    let csp = parse_csp_header(header(headers, "content-security-policy"));
-    let results: [(&str, (&'static str, i16)); 10] = [
-        ("content-security-policy", csp_result(headers, csp.as_ref())),
+    let content_type = header(headers, "content-type");
+    let tags = collect_tags(page.body.unwrap_or_default());
+    // Observatory reads `<meta>` policies only from a non-empty HTML page.
+    let html = is_html_type(media_type(content_type)) && page.body.is_some_and(|b| !b.is_empty());
+    let empty = PageTags::default();
+    let metas = if html { &tags } else { &empty };
+    let csp = parse_csp(headers, metas);
+    let results: [(&str, (&'static str, i16)); 11] = [
+        ("content-security-policy", csp_result(headers, &csp)),
         ("cookies", cookies),
         ("cross-origin-resource-sharing", cors),
-        ("referrer-policy", referrer_result(headers)),
+        ("referrer-policy", referrer_result(headers, metas)),
         ("strict-transport-security", hsts_result(headers, preload)),
         ("x-content-type-options", xcto_result(headers)),
-        ("x-frame-options", xfo_result(headers, csp.as_ref())),
+        (
+            "subresource-integrity",
+            sri_result(content_type, &tags, page.site_host),
+        ),
+        ("x-frame-options", xfo_result(headers, &csp)),
         ("cross-origin-resource-policy", corp_result(headers)),
         ("cross-origin-opener-policy", coop_result(headers)),
         ("cross-origin-embedder-policy", coep_result(headers)),
@@ -150,25 +179,65 @@ fn first_value(headers: &HashMap<String, String>, name: &str) -> Option<String> 
 
 type Csp = BTreeMap<String, BTreeSet<String>>;
 
-/// Parsed `Content-Security-Policy` (`None` when absent, `Some(Err)` when
-/// Observatory's parser rejects it). Several policies are combined by
-/// keeping, per directive, the sources every policy allows.
-fn parse_csp_header(value: Option<&str>) -> Option<Result<Csp, ()>> {
-    let value = value?;
+/// Observatory's view of the page's policies.
+enum ParsedCsp {
+    /// The header and `<meta>` policies together fail Observatory's parser.
+    Invalid,
+    /// Neither the header nor the `<meta>` tags set a usable directive.
+    None,
+    /// The header and `<meta>` policies combined.
+    Policy(Csp),
+}
+
+/// Split policy lists on `,` (RFC 9110 §5.3, CSP3 §2.2).
+fn split_policies<'a>(values: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
+    values
+        .flat_map(|value| value.split(',').map(str::trim))
+        .collect()
+}
+
+/// The `Content-Security-Policy` header and `<meta http-equiv>` policies,
+/// combined as Observatory does. `<meta>` cannot set `frame-ancestors`,
+/// `report-uri` or `sandbox`, so a page whose only policy sets those has no
+/// policy (yet the combined policy still holds them).
+fn parse_csp(headers: &HashMap<String, String>, tags: &PageTags) -> ParsedCsp {
+    let http = split_policies(header(headers, "content-security-policy").into_iter());
+    let meta = split_policies(tags.metas.iter().filter_map(|meta| {
+        let equiv = meta.get("http-equiv")?.trim().to_ascii_lowercase();
+        let content = meta.get("content").filter(|c| !c.is_empty())?;
+        (equiv == "content-security-policy").then_some(content.as_str())
+    }));
+    let all: Vec<&str> = http.iter().chain(&meta).copied().collect();
+    let Ok(combined) = parse_policies(&all) else {
+        return ParsedCsp::Invalid;
+    };
+    let http_only = parse_policies(&http).unwrap_or_default();
+    let mut meta_only = parse_policies(&meta).unwrap_or_default();
+    for directive in ["frame-ancestors", "report-uri", "sandbox"] {
+        meta_only.remove(directive);
+    }
+    if http_only.is_empty() && meta_only.is_empty() {
+        ParsedCsp::None
+    } else {
+        ParsedCsp::Policy(combined)
+    }
+}
+
+/// Several policies combine by keeping, per directive, the sources every
+/// policy allows; a directive the first policy lacks allows `'none'`.
+fn parse_policies(policies: &[&str]) -> Result<Csp, ()> {
     let mut combined: Csp = BTreeMap::new();
-    for policy in value.split(',').map(str::trim) {
-        let Ok(parsed) = parse_policy(policy) else {
-            return Some(Err(()));
-        };
-        for (directive, sources) in parsed {
+    for (index, policy) in policies.iter().enumerate() {
+        for (directive, sources) in parse_policy(policy)? {
             let merged = match combined.remove(&directive) {
                 Some(existing) => intersect_or_none(&existing, &sources),
-                None => sources,
+                None if index == 0 => sources,
+                None => BTreeSet::from(["'none'".to_string()]),
             };
             combined.insert(directive, merged);
         }
     }
-    Some(Ok(combined))
+    Ok(combined)
 }
 
 fn intersect_or_none(left: &BTreeSet<String>, right: &BTreeSet<String>) -> BTreeSet<String> {
@@ -235,14 +304,11 @@ fn effective(csp: &Csp, directive: &str) -> BTreeSet<String> {
         .unwrap_or_else(|| BTreeSet::from(["*".to_string()]))
 }
 
-fn csp_result(
-    headers: &HashMap<String, String>,
-    csp: Option<&Result<Csp, ()>>,
-) -> (&'static str, i16) {
+fn csp_result(headers: &HashMap<String, String>, csp: &ParsedCsp) -> (&'static str, i16) {
     let csp = match csp {
-        Some(Err(())) => return ("csp-header-invalid", -25),
-        Some(Ok(csp)) if !csp.is_empty() => csp,
-        _ if header(headers, "content-security-policy-report-only").is_some() => {
+        ParsedCsp::Invalid => return ("csp-header-invalid", -25),
+        ParsedCsp::Policy(csp) => csp,
+        ParsedCsp::None if header(headers, "content-security-policy-report-only").is_some() => {
             return ("csp-not-implemented-but-reporting-enabled", -25);
         }
         _ => return ("csp-not-implemented", -25),
@@ -333,10 +399,26 @@ pub fn cors_result(preflight: Option<&HashMap<String, String>>) -> (&'static str
     }
 }
 
-/// The last valid token of the comma-separated policy list wins.
-fn referrer_result(headers: &HashMap<String, String>) -> (&'static str, i16) {
-    let Some(value) = header(headers, "referrer-policy") else {
-        return ("referrer-policy-not-implemented", 0);
+/// The last valid token of the comma-separated policy list wins; the last
+/// `<meta name="referrer">` comes after the header, so it wins.
+fn referrer_result(headers: &HashMap<String, String>, tags: &PageTags) -> (&'static str, i16) {
+    let meta = tags
+        .metas
+        .iter()
+        .filter(|meta| !meta.contains_key("http-equiv") || !meta.contains_key("content"))
+        .filter(|meta| {
+            meta.get("name")
+                .is_some_and(|name| name.trim().eq_ignore_ascii_case("referrer"))
+        })
+        .filter_map(|meta| meta.get("content").filter(|c| !c.is_empty()))
+        .next_back();
+    let value = match (header(headers, "referrer-policy"), meta) {
+        (None, None) => return ("referrer-policy-not-implemented", 0),
+        (Some(http), Some(meta)) => format!("{http}, {meta}"),
+        (http, meta) => http
+            .or(meta.map(String::as_str))
+            .unwrap_or_default()
+            .to_string(),
     };
     let policy = value
         .split(',')
@@ -402,15 +484,10 @@ fn xcto_result(headers: &HashMap<String, String>) -> (&'static str, i16) {
     }
 }
 
-/// CSP `frame-ancestors` (any value) wins over the header, as in Observatory.
-fn xfo_result(
-    headers: &HashMap<String, String>,
-    csp: Option<&Result<Csp, ()>>,
-) -> (&'static str, i16) {
-    if csp.is_some_and(|csp| {
-        csp.as_ref()
-            .is_ok_and(|c| c.contains_key("frame-ancestors"))
-    }) {
+/// CSP `frame-ancestors` (any value) wins over the header, as in Observatory,
+/// which reads it from the header and `<meta>` policies combined.
+fn xfo_result(headers: &HashMap<String, String>, csp: &ParsedCsp) -> (&'static str, i16) {
+    if matches!(csp, ParsedCsp::Policy(c) if c.contains_key("frame-ancestors")) {
         return ("x-frame-options-implemented-via-csp", 5);
     }
     match first_value(headers, "x-frame-options").as_deref() {

@@ -875,8 +875,12 @@ B 70, B- 65, C+ 60, C 50, C- 45, D+ 40, D 30, D- 25, F below. The findings
 above stay as an informational list and do not change the score. Differences
 from Observatory: HSTS is judged on the scanned host's first HTTPS response
 (Observatory reads the response after redirects); the `redirection` test
-(plain-HTTP request) and `subresource-integrity` (HTML body) are not run and
-count 0; `<meta>` CSP and Referrer-Policy tags are not read; cookies come from
+(plain-HTTP request) is not run and counts 0; the graded page's body is read
+up to 2 MiB for `subresource-integrity` and its `<meta http-equiv=
+"Content-Security-Policy">` and `<meta name="referrer">` tags (not through a
+`--proxy` tunnel, used with `--sni-name` or SOCKS, where the page counts as
+empty); registrable domains come from the full Public Suffix List (Observatory
+skips its private section, e.g. `github.io`); cookies come from
 the HTTPS chain only; `hsts-preloaded` needs
 `--hsts-preload`.
 `Set-Cookie` attributes are read as browsers do (RFC 6265 §5.2, RFC 6265bis):
