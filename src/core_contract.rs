@@ -168,6 +168,7 @@ impl VulnerabilityType {
             | Self::TLSFallback
             | Self::RC4
             | Self::NullCipher
+            | Self::Winshock
             | Self::GREASE => DetectionMethod::ProtocolNegotiation,
             Self::EarlyDataReplay => DetectionMethod::ConfigurationInference,
             _ => DetectionMethod::ActiveProbe,
@@ -296,6 +297,7 @@ mod tests {
                 | VulnerabilityType::TLSFallback
                 | VulnerabilityType::RC4
                 | VulnerabilityType::NullCipher
+                | VulnerabilityType::Winshock
                 | VulnerabilityType::GREASE => DetectionMethod::ProtocolNegotiation,
                 VulnerabilityType::EarlyDataReplay => DetectionMethod::ConfigurationInference,
                 _ => DetectionMethod::ActiveProbe,

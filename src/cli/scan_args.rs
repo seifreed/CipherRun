@@ -130,6 +130,11 @@ pub struct ScanArgs {
     #[arg(long = "grease")]
     pub grease: bool,
 
+    /// Test for Winshock (MS14-066 / CVE-2014-6321). Remote evidence can only
+    /// rule a server out, so an unpatched-looking Schannel stays inconclusive
+    #[arg(long = "winshock")]
+    pub winshock: bool,
+
     /// Run full test suite
     #[arg(short = '9', long = "full")]
     pub full: bool,
@@ -309,6 +314,7 @@ mod tests {
         assert!(!args.drown);
         assert!(!args.early_data);
         assert!(!args.grease);
+        assert!(!args.winshock);
         assert!(!args.full);
         assert!(args.all);
         assert!(!args.ssl2);

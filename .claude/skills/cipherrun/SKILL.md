@@ -43,7 +43,7 @@ probes. Focus flags narrow the scan, and `--full` widens it.
 |---|---|
 | Protocols only | `-p` |
 | Ciphers per protocol / server preference | `-E`, `-P`, `-e` |
-| Vulnerabilities (all) | `-U` (single checks: `-H` Heartbleed, `-I` CCS, `--robot`, `-B` BREACH, `-O` POODLE, `-W` SWEET32, `-A` BEAST, `-L` Lucky13, `--freak`, `-J` Logjam, `-D` DROWN, ...) |
+| Vulnerabilities (all) | `-U` (single checks: `-H` Heartbleed, `-I` CCS, `--robot`, `-B` BREACH, `-O` POODLE, `-W` SWEET32, `-A` BEAST, `-L` Lucky13, `--freak`, `-J` Logjam, `-D` DROWN, `--winshock`, ...) |
 | HTTP security headers | `--headers` |
 | Key exchange groups / sig algs / client CAs | `--show-groups`, `--show-sigs`, `--show-client-cas` |
 | Post-quantum readiness | `--pq-readiness` (also in `--full`) |
@@ -102,8 +102,6 @@ cipherrun pqc --ssh-host github.com [--ssh-port 22] [--json]           # live SS
 - ML-DSA-only servers (TLS 1.3) are detected; certificates show `ML-DSA-65` /
   `SLH-DSA-*` names, not OIDs. All client simulations failing against them is
   real: the simulated browsers offer no ML-DSA scheme.
-- `--show-sigs` lists 17 schemes: TLS 1.2 via ServerKeyExchange, TLS 1.3 via a
-  one-scheme OpenSSL handshake each (incl. `rsa_pss_pss_*`, `mldsa44/65/87`).
 - `client_hello_tolerance`: baseline vs 1800 B X25519MLKEM768 ClientHello in one
   record vs split across two records. `intolerant` = PQ browsers can't connect
   (score -20); `fragmentation_intolerant` = advisory only; `inconclusive` when
@@ -151,8 +149,7 @@ address is, named in `classical_addresses`).
 `pqc_readiness.server_group_preference` (profile `classical-first`: x25519
 listed before X25519MLKEM768, x25519 key share only) = almond.org's "insists
 on PQ": `insists_on_pq` (HRR to the hybrid), `follows_client` (x25519 though
-the hybrid is accepted; adds a recommendation, no score change; with
-`insists_on_pq` the HNDL text says only non-PQ clients remain exposed),
+the hybrid is accepted; adds a recommendation, no score change),
 `classical_only`, `not_applicable` (TLS 1.2), `inconclusive` (no group, or
 hybrid support unknown — not a negative). Multi-IP: worst address wins.
 Plain domain scans never touch port 25.
@@ -169,9 +166,7 @@ no_match/chain_not_verified/name_mismatch/anchor_not_presented); status
 `anchor_not_presented` = digest of an unsent anchor, UNVERIFIED not a
 mismatch; PKIX 0/1, unknown params or wrong digest length (SHA-256 != 32 B,
 SHA-512 != 64 B) = unusable/ignored (all unusable => `no_usable_records`). `mx_dnssec`:
-MX RRset not secure => `mx_insecure`/`mx_bogus`/`mx_indeterminate` (DANE n/a);
-MX host A/AAAA not secure => `address_insecure` (DANE n/a, TLSA unchecked, not a
-mismatch)/`address_bogus`/`address_indeterminate`.
+MX RRset not secure => `mx_insecure`/`mx_bogus`/`mx_indeterminate` (DANE n/a).
 CSV/HTML/XML MX exports include MTA-STS/TLS-RPT/DANE tables.
 Matching needs the cert phase (default scan or `--show-certificates`; `-p`
 alone = `certificate_unavailable`). System resolver stripping DNSSEC =
@@ -183,12 +178,6 @@ alone = `certificate_unavailable`). System resolver stripping DNSSEC =
   `--color 0` / `NO_COLOR` turn colour off.
 - **Files:** `--json FILE` (`--json-pretty`), `--json-multi-ip FILE`, `--csv`,
   `--html`, `--xml`, `--sarif`, `--junit`, or `-o BASENAME` for all formats.
-  `--json-multi-ip` works without `--test-all-ips` (all addresses are scanned by
-  default), is refused with `--first-ip-only`/`--ip`, and is only written when
-  the host resolves to several addresses (otherwise a `scan.export.skipped` warning).
-- **Which address?** `--json` has `scanned_ip` (and findings' `affected_ip`)
-  only for single-address scans (`--ip`, `--first-ip-only`, one A/AAAA); a
-  multi-IP aggregate lists `scanned_ips` and leaves `affected_ip` null.
 - **Ciphers and rating in files:** XML (`<ciphers>`), CSV and HTML (Cipher
   Suites + Cipher Order tables) list every accepted suite per protocol; all
   formats carry the rating warnings that explain a capped grade.
@@ -239,7 +228,9 @@ database history (`--db-config`, `--store`, `--history`, ...). See `--help`.
 - **Inconclusive is a real answer.** Remote timing oracles (Lucky13, POODLE
   variants, ROBOT timing) stay Inconclusive on purpose, and inconclusive findings
   never lower the grade. In TLS 1.3, heartbeat is Inconclusive (it travels
-  encrypted) and secure renegotiation is not applicable.
+  encrypted) and secure renegotiation is not applicable. Winshock (MS14-066) is
+  never Vulnerable: it is Not vulnerable only on TLS 1.3, a non-Schannel suite
+  or accepted MS14-066 AES-GCM suites (0x9C-0x9F), otherwise Inconclusive.
 - **`--no-check-certificate`** ignores trust only in the grade; the certificate
   facts are still reported.
 - **Verify discrepancies with openssl before calling them bugs**, for example

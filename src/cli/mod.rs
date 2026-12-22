@@ -247,6 +247,7 @@ impl Args {
                 || self.scan.drown
                 || self.scan.early_data
                 || self.scan.grease
+                || self.scan.winshock
                 || self.compliance.framework.is_some()
                 || self.compliance.policy.is_some())
         {
@@ -554,6 +555,7 @@ impl Args {
                     drown: self.scan.drown,
                     early_data: self.scan.early_data,
                     grease: self.scan.grease,
+                    winshock: self.scan.winshock,
                 },
                 certs: crate::application::scan_request::ScanRequestCerts {
                     analyze_certificates: self.scan.show_certificates || safe_profile,

@@ -224,6 +224,7 @@ impl ScanRequest {
             || self.scan.vulns.drown
             || self.scan.vulns.early_data
             || self.scan.vulns.grease
+            || self.scan.vulns.winshock
     }
 
     pub(crate) fn has_starttls_negotiation_request(&self) -> bool {
@@ -516,7 +517,7 @@ mod extra_tests {
             assert!(request.has_specific_scan_focus());
         }
 
-        let vulnerability_options: [fn(&mut ScanRequest); 18] = [
+        let vulnerability_options: [fn(&mut ScanRequest); 19] = [
             |r| r.scan.vulns.heartbleed = true,
             |r| r.scan.vulns.ccs = true,
             |r| r.scan.vulns.ticketbleed = true,
@@ -535,6 +536,7 @@ mod extra_tests {
             |r| r.scan.vulns.drown = true,
             |r| r.scan.vulns.early_data = true,
             |r| r.scan.vulns.grease = true,
+            |r| r.scan.vulns.winshock = true,
         ];
         for set_vulnerability in vulnerability_options {
             let mut request = ScanRequest::default();

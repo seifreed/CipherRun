@@ -1,54 +1,59 @@
-use super::{MalformedHandshakeStatus, SchannelDetectionStatus};
+use std::net::IpAddr;
+
+/// Per-IP Winshock classification.
+///
+/// Winshock (MS14-066) cannot be confirmed remotely without exploiting it, so
+/// there is no "vulnerable" outcome: an IP is shown not to run an affected
+/// Schannel build, looks like an unpatched Schannel build (`Suspect`, reported
+/// inconclusive), or gave no conclusive answer (`Unknown`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum WinshockIpVerdict {
+    NotVulnerable(String),
+    Suspect(String),
+    Unknown(String),
+}
+
+impl WinshockIpVerdict {
+    fn details(&self) -> &str {
+        match self {
+            Self::NotVulnerable(details) | Self::Suspect(details) | Self::Unknown(details) => {
+                details
+            }
+        }
+    }
+}
 
 /// Winshock test result.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WinshockTestResult {
-    pub vulnerable: bool,
-    pub schannel_detected: bool,
     pub inconclusive: bool,
     pub details: String,
 }
 
 impl WinshockTestResult {
-    pub(super) fn inconclusive_schannel_probe() -> Self {
+    /// Combine per-IP verdicts like the other multi-IP detectors: any IP that
+    /// looks like an unpatched Schannel build keeps the target inconclusive,
+    /// IPs without a conclusive answer are ignored when another IP gave one,
+    /// and the target is inconclusive when no IP answered conclusively.
+    pub(super) fn from_ip_verdicts(verdicts: Vec<(IpAddr, WinshockIpVerdict)>) -> Self {
+        let suspect = verdicts
+            .iter()
+            .any(|(_, verdict)| matches!(verdict, WinshockIpVerdict::Suspect(_)));
+        let cleared = verdicts
+            .iter()
+            .any(|(_, verdict)| matches!(verdict, WinshockIpVerdict::NotVulnerable(_)));
+        let inconclusive = suspect || !cleared;
+        let details = match verdicts.as_slice() {
+            [(_, verdict)] => verdict.details().to_string(),
+            _ => verdicts
+                .iter()
+                .map(|(ip, verdict)| format!("{ip}: {}", verdict.details()))
+                .collect::<Vec<_>>()
+                .join("; "),
+        };
         Self {
-            vulnerable: false,
-            schannel_detected: false,
-            inconclusive: true,
-            details: "Winshock test inconclusive - unable to connect to target to detect Schannel"
-                .to_string(),
-        }
-    }
-
-    pub(super) fn from_probe_status(
-        schannel_status: SchannelDetectionStatus,
-        malformed_status: Option<MalformedHandshakeStatus>,
-    ) -> Self {
-        let schannel_detected = schannel_status == SchannelDetectionStatus::Detected;
-
-        match (schannel_status, malformed_status) {
-            (SchannelDetectionStatus::Detected, Some(MalformedHandshakeStatus::Handled)) => Self {
-                vulnerable: false,
-                schannel_detected: true,
-                inconclusive: false,
-                details:
-                    "Schannel detected but Winshock test passed - Likely patched or protected"
-                        .to_string(),
-            },
-            (SchannelDetectionStatus::Detected, Some(MalformedHandshakeStatus::Inconclusive)) => {
-                Self {
-                    vulnerable: false,
-                    schannel_detected: true,
-                    inconclusive: true,
-                    details: "Winshock test inconclusive - Schannel was detected, but malformed handshake probe did not produce conclusive evidence".to_string(),
-                }
-            }
-            _ => Self {
-                vulnerable: false,
-                schannel_detected,
-                inconclusive: false,
-                details: "Not vulnerable - Schannel not detected".to_string(),
-            },
+            inconclusive,
+            details,
         }
     }
 }
@@ -59,49 +64,68 @@ mod tests {
     use super::*;
 
     #[test]
-    fn inconclusive_schannel_probe_marks_result_inconclusive() {
-        let result = WinshockTestResult::inconclusive_schannel_probe();
+    fn single_ip_result_keeps_the_ip_details() {
+        let result = WinshockTestResult::from_ip_verdicts(vec![(
+            IpAddr::from([127, 0, 0, 1]),
+            WinshockIpVerdict::NotVulnerable("clean".to_string()),
+        )]);
 
-        assert!(!result.vulnerable);
-        assert!(!result.schannel_detected);
-        assert!(result.inconclusive);
-    }
-
-    #[test]
-    fn detected_inconclusive_malformed_probe_preserves_schannel_signal() {
-        let result = WinshockTestResult::from_probe_status(
-            SchannelDetectionStatus::Detected,
-            Some(MalformedHandshakeStatus::Inconclusive),
-        );
-
-        assert!(!result.vulnerable);
-        assert!(result.schannel_detected);
-        assert!(result.inconclusive);
-    }
-
-    #[test]
-    fn handled_malformed_probe_is_conclusive_but_not_vulnerable() {
-        let result = WinshockTestResult::from_probe_status(
-            SchannelDetectionStatus::Detected,
-            Some(MalformedHandshakeStatus::Handled),
-        );
-
-        assert!(!result.vulnerable);
-        assert!(result.schannel_detected);
         assert!(!result.inconclusive);
-        assert!(result.details.contains("Likely patched or protected"));
+        assert_eq!(result.details, "clean");
     }
 
     #[test]
-    fn missing_schannel_detection_uses_the_not_detected_outcome() {
-        let result = WinshockTestResult::from_probe_status(
-            SchannelDetectionStatus::NotDetected,
-            Some(MalformedHandshakeStatus::Handled),
-        );
+    fn a_suspect_ip_keeps_the_target_inconclusive() {
+        let result = WinshockTestResult::from_ip_verdicts(vec![
+            (
+                IpAddr::from([127, 0, 0, 1]),
+                WinshockIpVerdict::NotVulnerable("clean".to_string()),
+            ),
+            (
+                IpAddr::from([127, 0, 0, 2]),
+                WinshockIpVerdict::Suspect("schannel".to_string()),
+            ),
+        ]);
 
-        assert!(!result.vulnerable);
-        assert!(!result.schannel_detected);
+        assert!(result.inconclusive);
+        assert_eq!(result.details, "127.0.0.1: clean; 127.0.0.2: schannel");
+    }
+
+    #[test]
+    fn unanswered_ips_only_matter_when_no_ip_answered() {
+        let unknown = || {
+            (
+                IpAddr::from([127, 0, 0, 2]),
+                WinshockIpVerdict::Unknown("unknown".to_string()),
+            )
+        };
+        let cleared = WinshockTestResult::from_ip_verdicts(vec![
+            (
+                IpAddr::from([127, 0, 0, 1]),
+                WinshockIpVerdict::NotVulnerable("clean".to_string()),
+            ),
+            unknown(),
+        ]);
+        assert!(!cleared.inconclusive);
+
+        let unanswered = WinshockTestResult::from_ip_verdicts(vec![unknown()]);
+        assert!(unanswered.inconclusive);
+        assert_eq!(unanswered.details, "unknown");
+    }
+
+    #[test]
+    fn all_clean_ips_make_the_target_not_vulnerable() {
+        let result = WinshockTestResult::from_ip_verdicts(vec![
+            (
+                IpAddr::from([127, 0, 0, 1]),
+                WinshockIpVerdict::NotVulnerable("a".to_string()),
+            ),
+            (
+                IpAddr::from([127, 0, 0, 2]),
+                WinshockIpVerdict::NotVulnerable("b".to_string()),
+            ),
+        ]);
+
         assert!(!result.inconclusive);
-        assert!(result.details.contains("Schannel not detected"));
     }
 }

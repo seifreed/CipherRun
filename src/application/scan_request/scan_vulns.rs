@@ -23,4 +23,5 @@ pub struct ScanRequestVulns {
     pub drown: bool,
     pub early_data: bool,
     pub grease: bool,
+    pub winshock: bool,
 }

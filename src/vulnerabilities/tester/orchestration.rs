@@ -196,6 +196,7 @@ impl VulnerabilityScanner {
             freak_result,
             logjam_result,
             lucky13_result,
+            winshock_result,
         ) = tokio::join!(
             self.test_drown(),
             self.test_poodle_ssl(),
@@ -219,6 +220,7 @@ impl VulnerabilityScanner {
             self.test_freak(),
             self.test_logjam(),
             self.test_lucky13(),
+            self.test_winshock(),
         );
 
         collect_result(
@@ -352,6 +354,12 @@ impl VulnerabilityScanner {
             lucky13_result,
             VulnerabilityType::LUCKY13,
             "Lucky13",
+        );
+        collect_result(
+            &mut results,
+            winshock_result,
+            VulnerabilityType::Winshock,
+            "Winshock",
         );
 
         results
@@ -644,6 +652,17 @@ impl VulnerabilityScanner {
                 self.test_lucky13().await,
                 VulnerabilityType::LUCKY13,
                 "Lucky13",
+            );
+        }
+        if self
+            .selected_checks
+            .is_enabled(&VulnerabilityType::Winshock)
+        {
+            collect_result(
+                &mut results,
+                self.test_winshock().await,
+                VulnerabilityType::Winshock,
+                "Winshock",
             );
         }
 

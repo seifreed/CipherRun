@@ -1175,3 +1175,45 @@ async fn starttls_injection_check_uses_the_scan_starttls_protocol() {
     assert!(result.inconclusive, "{}", result.details);
     assert!(result.details.contains("SMTP"), "{}", result.details);
 }
+
+#[tokio::test]
+async fn winshock_check_forwards_sni_override_and_never_claims_vulnerable() {
+    let (scanner, captured) = sni_override_scanner().await;
+    let winshock = scanner
+        .test_winshock()
+        .await
+        .expect("Winshock should complete");
+    assert_sni_override_sent(captured).await;
+    assert!(!winshock.vulnerable);
+    assert!(
+        winshock.inconclusive,
+        "unprobed Winshock must be inconclusive"
+    );
+    assert_eq!(winshock.vuln_type, VulnerabilityType::Winshock);
+    assert_eq!(winshock.cve.as_deref(), Some("CVE-2014-6321"));
+    assert_eq!(winshock.severity, Severity::Info);
+}
+
+#[tokio::test]
+async fn winshock_check_negotiates_starttls_before_its_probes() {
+    use crate::vulnerabilities::test_support::{
+        sni_capture_target, spawn_smtp_starttls_sni_capture,
+    };
+
+    let (addr, captured) = spawn_smtp_starttls_sni_capture().await;
+    let mut scanner = super::VulnerabilityScanner::new(sni_capture_target(addr));
+    scanner.starttls = Some(crate::starttls::StarttlsProtocol::SMTP);
+    let winshock = scanner
+        .test_winshock()
+        .await
+        .expect("Winshock should complete");
+    assert_eq!(
+        captured
+            .await
+            .expect("capture task should finish")
+            .as_deref(),
+        Some("localhost"),
+        "Winshock must send its ClientHello after SMTP STARTTLS"
+    );
+    assert!(winshock.inconclusive, "{}", winshock.details);
+}

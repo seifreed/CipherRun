@@ -76,6 +76,9 @@ impl SelectedVulnerabilityChecks {
         if args.scan.vulns.grease {
             enabled.insert(VulnerabilityType::GREASE);
         }
+        if args.scan.vulns.winshock {
+            enabled.insert(VulnerabilityType::Winshock);
+        }
         Self { enabled }
     }
 
@@ -101,7 +104,7 @@ impl SelectedVulnerabilityChecks {
     }
 }
 
-const FULL_SCAN_TEST_COUNT: usize = 25;
+const FULL_SCAN_TEST_COUNT: usize = 26;
 const FAST_SCAN_TEST_COUNT: usize = 15;
 
 /// Main vulnerability scanner
@@ -731,9 +734,9 @@ mod tests {
         scanner.skip_renegotiation = true;
 
         let summary = scanner.summarize_execution(&[]);
-        assert_eq!(summary.total_expected, 21);
+        assert_eq!(summary.total_expected, 22);
         assert_eq!(summary.total_tested, 0);
-        assert_eq!(summary.total_not_executed, 21);
+        assert_eq!(summary.total_not_executed, 22);
     }
 
     #[test]
@@ -857,6 +860,7 @@ mod tests {
         request.scan.vulns.drown = true;
         request.scan.vulns.early_data = true;
         request.scan.vulns.grease = true;
+        request.scan.vulns.winshock = true;
         let scanner = VulnerabilityScanner::with_args(inactive_target(), &request);
         let expected_count = scanner.planned_test_count();
 
@@ -1035,7 +1039,7 @@ mod tests {
 
         let scanner = VulnerabilityScanner::with_args(example_target(), &request);
         assert!(scanner.broad_scan);
-        assert_eq!(scanner.planned_test_count(), 25);
+        assert_eq!(scanner.planned_test_count(), 26);
     }
 }
 

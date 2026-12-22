@@ -639,6 +639,33 @@ impl VulnerabilityScanner {
         })
     }
 
+    pub async fn test_winshock(&self) -> Result<VulnerabilityResult> {
+        use crate::vulnerabilities::winshock::WinshockTester;
+
+        let tester = WinshockTester::new(self.target.clone())
+            .with_sni(self.sni_hostname.clone())
+            .with_starttls(
+                self.starttls,
+                self.starttls_hostname.clone(),
+                self.starttls_server_mode,
+            )
+            .with_test_all_ips(self.test_all_ips);
+        let result = tester.test().await?;
+
+        // MS14-066 cannot be confirmed remotely without exploiting it: the
+        // check only clears servers that prove they are not an affected
+        // Schannel build and leaves the rest inconclusive, never vulnerable.
+        Ok(VulnerabilityResult {
+            vuln_type: VulnerabilityType::Winshock,
+            vulnerable: false,
+            inconclusive: result.inconclusive,
+            details: result.details,
+            cve: Some("CVE-2014-6321".to_string()),
+            cwe: Some("CWE-119".to_string()),
+            severity: Severity::Info,
+        })
+    }
+
     async fn collect_protocol_cipher_summaries(
         &self,
     ) -> Result<Vec<(Protocol, crate::ciphers::tester::ProtocolCipherSummary)>> {

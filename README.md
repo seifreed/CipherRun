@@ -61,19 +61,6 @@ Export the versioned scan-result contract with `cipherrun schema --output
 scan-results.schema.json`; the repository copy is maintained at
 `docs/scan-results.schema.json`.
 
-In `--json` output a scan that used one address (`--ip`, `--first-ip-only`, or
-a host resolving to one address) records it in `scanned_ip` and fills each
-finding's `evidence.affected_ip` with it. A multi-IP scan lists every address
-in `scanned_ips` and leaves `affected_ip` null on the aggregated findings,
-because a finding may come from any of them (`--json-multi-ip` attributes
-findings per address). Behind a `socks5h://` proxy the proxy picks the address,
-so neither is recorded.
-
-`--json-multi-ip FILE` writes that per-address report. Every resolved address
-is scanned by default, so it needs no `--test-all-ips`; it is refused with
-`--first-ip-only` or `--ip`, and on a host that resolves to one address it is
-skipped with a `scan.export.skipped` warning.
-
 The workspace also publishes `cipherrun-core`, a dependency-light crate with
 the stable finding status, detection method, vulnerability identifiers, and
 structured evidence contracts. It can be used without compiling the CLI, API,
@@ -128,13 +115,6 @@ The pre-standard X25519Kyber768Draft00 (0x6399), which OpenSSL 3.5 cannot
 offer, is probed with a raw ClientHello offering only that group (first
 address only); when it is accepted, PQC readiness recommends disabling it in
 favour of X25519MLKEM768.
-
-Signature algorithms (`--show-sigs`) are probed one scheme at a time: over
-TLS 1.2 from the scheme that signs the ServerKeyExchange, and over TLS 1.3
-(RSA PKCS#1 excepted, which TLS 1.3 forbids) by offering a single scheme
-through OpenSSL, which aborts unless the server's CertificateVerify uses it.
-The TLS 1.3 pass also covers RSA-PSS with PSS keys and ML-DSA-44/65/87, so
-TLS 1.3-only servers report the schemes they sign with.
 
 The PQC readiness section (`--pq-readiness`, also in `--full`) includes an
 ML-DSA certificate-chain size projection computed offline from the chain the
@@ -232,10 +212,7 @@ the negotiation probe above), `classical_only` (classical in both probes),
 `not_applicable` (TLS 1.2 reply) and `inconclusive` (alert, no reply, or
 X25519MLKEM768 support unknown). Only `follows_client` adds a recommendation
 (prefer X25519MLKEM768 on the server even when the client lists a classical
-group first); the score does not change. With `insists_on_pq` the HNDL finding
-no longer tells you to prefer the hybrid group: it says the server already does
-and that the remaining exposure is clients without post-quantum support (a
-multi-IP verdict that is not `insists_on_pq` restores the generic advice). A multi-IP result keeps every
+group first); the score does not change. A multi-IP result keeps every
 address's verdict in `addresses` and shows the least post-quantum one
 overall (`follows_client` beats `insists_on_pq`), naming the addresses that
 follow the client in `follows_client_addresses`. This is the same question as
@@ -592,11 +569,21 @@ ECDSA-only or GCM-only TLS 1.2 servers (for example github.com and
 microsoft.com) receive a conclusive verdict instead of an inconclusive one.
 Every vulnerability probe sends the target hostname, or the `--sni-name`
 override, as TLS SNI (ROBOT, CRIME, CCS injection, Ticketbleed, Lucky13, the
-POODLE variants, CVE-2016-2107, renegotiation, Opossum and 0-RTT included), and
-GREASE negotiates STARTTLS first like the other detectors.
+POODLE variants, CVE-2016-2107, renegotiation, Opossum, Winshock and 0-RTT
+included), and GREASE negotiates STARTTLS first like the other detectors.
 `--starttls-injection` probes the protocol named by `--starttls smtp`, `imap`
 or `pop3` on any port; without one it infers the protocol from the port (25,
 587, 143, 110) and reports other ports as not applicable.
+`--winshock` (also run by `-U` and `--full`) checks MS14-066 / CVE-2014-6321
+with the evidence testssl.sh uses: a TLS 1.3 handshake, a negotiated suite no
+affected Schannel build implements (ChaCha20, Camellia, ARIA, CCM), or
+acceptance of the TLS 1.2 RSA/DHE-RSA AES-GCM suites that MS14-066 added
+(0x009C-0x009F) rules the server out. Anything else is inconclusive, never
+vulnerable: the flaw cannot be confirmed remotely without exploiting it. With
+`--test-all-ips` every IP is probed: one Schannel-looking IP keeps the result
+inconclusive, and IPs that gave no answer are ignored when another IP did. The
+former malformed-ClientKeyExchange probe was removed because patched and
+unpatched stacks answer it the same way.
 ROBOT offers TLS 1.2 with RSA key exchange (previously TLS 1.0 only), sends the
 five PKCS#1 test vectors from the ROBOT paper encrypted with the server's public
 key (raw byte patterns such as all-0xff exceed the modulus and created false
@@ -1066,12 +1053,7 @@ table and a per-MX DANE table, and `--xml` a `<mail_security>` section:
   names an anchor the server did not send, so the result is unverified, not a
   mismatch), or, when the TLSA verdict assumed DANE applied but the MX
   RRset is not secure, `mx_insecure` (DANE does not apply), `mx_bogus` or
-  `mx_indeterminate`. The MX host's address records must be DNSSEC-secure
-  too (RFC 7672 §2.2.2): otherwise the status is `address_insecure` (DANE
-  not applicable: the TLSA records are listed but not checked, so no
-  mismatch is reported), `address_bogus` or `address_indeterminate` (no
-  DNSSEC evidence either way). The MX gate comes first and overrides it.
-  A resolver that strips DNSSEC (the root zone does not
+  `mx_indeterminate`. A resolver that strips DNSSEC (the root zone does not
   validate either) gives `indeterminate`, not `insecure`; try
   `--resolvers 1.1.1.1`.
 
@@ -1412,8 +1394,7 @@ detection and, when measured (`--show-groups`,
 `--pq-readiness`, `--full`), `<key_exchange_groups>` and `<pqc_readiness>`
 sections whose element names and values mirror the JSON fields (unknown values
 are omitted). The HTML and CSV reports carry the same data as tables when it
-was measured (HTML also shows the HTTP security headers with the HSTS policy
-and the client simulations, which CSV already listed): a Cipher Suites table (protocol, IANA and OpenSSL name, hex
+was measured: a Cipher Suites table (protocol, IANA and OpenSSL name, hex
 code, key exchange, authentication, encryption, bits, strength, forward
 secrecy, AEAD) with a Cipher Order table (accepted suites, whether the server
 enforces its order, preferred cipher), a Key Exchange Groups table (group, type, post-quantum,
