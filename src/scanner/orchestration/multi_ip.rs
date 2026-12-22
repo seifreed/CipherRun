@@ -157,7 +157,7 @@ impl Scanner {
 
     /// Advanced sections of several successful backends (IPs or MX hosts):
     /// sections every backend reports identically; client simulations,
-    /// intolerance and ALPN merged worst-case; plus key exchange groups
+    /// intolerance, ALPN, signature schemes and client CAs merged worst-case; plus key exchange groups
     /// and PQC readiness from the backend with the weakest PQC readiness, so
     /// a mixed fleet is never reported as more PQC-ready than its weakest
     /// member; ties go to the lowest IP. `None` when nothing survives.
@@ -341,10 +341,10 @@ fn common_advanced(results: &[&IpResult], weakest_pqc: &IpResult) -> AdvancedRes
     AdvancedResults {
         intolerance: super::multi_ip_merge::worst_intolerance(results),
         alpn_result: super::multi_ip_merge::worst_alpn(results),
-        signature_algorithms: common!(signature_algorithms),
+        signature_algorithms: super::multi_ip_merge::union_signature_algorithms(results),
         key_exchange_groups: weakest.and_then(|a| a.key_exchange_groups.clone()),
         client_simulations: super::multi_ip_merge::worst_client_simulations(results),
-        client_cas: common!(client_cas),
+        client_cas: super::multi_ip_merge::union_client_cas(results),
         cdn_detection: common!(cdn_detection),
         load_balancer_info: common!(load_balancer_info),
         pqc_readiness: weakest

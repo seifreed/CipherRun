@@ -700,7 +700,7 @@ impl CipherRunSchema {
                 "properties": {
                     "inconsistency_type": {
                         "type": "string",
-                        "enum": ["ProtocolSupport", "CipherSuites", "TlsVersions", "Certificates", "SecurityGrade", "SessionResumption", "Alpn", "ClientSimulation", "Intolerance", "ProtocolFeature"]
+                        "enum": ["ProtocolSupport", "CipherSuites", "TlsVersions", "Certificates", "SecurityGrade", "SessionResumption", "Alpn", "ClientSimulation", "Intolerance", "ProtocolFeature", "SignatureAlgorithms", "ClientCas"]
                     },
                     "severity": { "type": "string", "enum": ["Info", "Low", "Medium", "High", "Critical"] },
                     "description": { "type": "string" },
@@ -751,7 +751,7 @@ impl CipherRunSchema {
                             },
                             "Values": {
                                 "type": "object",
-                                "description": "The result each address gave for one check (client simulation, intolerance, protocol feature)",
+                                "description": "The result each address gave for one check (client simulation, intolerance, protocol feature, signature scheme, client CAs)",
                                 "properties": {
                                     "subject": { "type": "string" },
                                     "values_by_ip": by_ip(json!({ "type": "string" }))

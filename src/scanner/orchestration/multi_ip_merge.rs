@@ -5,7 +5,9 @@
 
 use crate::client_sim::simulator::ClientSimulationResult;
 use crate::protocols::alpn::{AlpnReport, AlpnResult};
+use crate::protocols::client_cas::{ClientCA, ClientCAsResult};
 use crate::protocols::intolerance::IntoleranceTestResult;
+use crate::protocols::signatures::{SignatureAlgorithm, SignatureEnumerationResult};
 use crate::scanner::inconsistency::SingleIpScanResult;
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -210,6 +212,60 @@ pub(super) fn worst_alpn(results: &[&SingleIpScanResult]) -> Option<AlpnReport> 
         spdy_supported: found.iter().any(|(_, r)| r.spdy_supported),
         recommendations,
         inconclusive,
+    })
+}
+
+/// Signature schemes merged as a union: a scheme any backend accepts is
+/// accepted, so one backend still taking SHA-1 or MD5 stays visible. A
+/// backend that did not report the section makes the result inconclusive.
+pub(super) fn union_signature_algorithms(
+    results: &[&SingleIpScanResult],
+) -> Option<SignatureEnumerationResult> {
+    let (found, missing) = present(results, |r| r.scan_result.signature_algorithms());
+    if found.is_empty() {
+        return None;
+    }
+    let mut algorithms: Vec<SignatureAlgorithm> = Vec::new();
+    for (_, result) in &found {
+        for algorithm in &result.algorithms {
+            match algorithms
+                .iter_mut()
+                .find(|known| known.iana_value == algorithm.iana_value)
+            {
+                Some(known) => known.supported |= algorithm.supported,
+                None => algorithms.push(algorithm.clone()),
+            }
+        }
+    }
+    Some(SignatureEnumerationResult {
+        algorithms,
+        inconclusive: !missing.is_empty() || found.iter().any(|(_, r)| r.inconclusive),
+    })
+}
+
+/// Client certificate CAs merged as a union (deduplicated by name): client
+/// authentication counts as required when any backend requires it. A
+/// backend that did not report the section makes the result inconclusive.
+pub(super) fn union_client_cas(results: &[&SingleIpScanResult]) -> Option<ClientCAsResult> {
+    let (found, missing) = present(results, |r| r.scan_result.client_cas());
+    if found.is_empty() {
+        return None;
+    }
+    let mut cas: Vec<ClientCA> = Vec::new();
+    for (_, result) in &found {
+        for ca in &result.cas {
+            if !cas
+                .iter()
+                .any(|known| known.distinguished_name == ca.distinguished_name)
+            {
+                cas.push(ca.clone());
+            }
+        }
+    }
+    Some(ClientCAsResult {
+        cas,
+        requires_client_auth: found.iter().any(|(_, r)| r.requires_client_auth),
+        inconclusive: !missing.is_empty() || found.iter().any(|(_, r)| r.inconclusive),
     })
 }
 

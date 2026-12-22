@@ -101,7 +101,12 @@ its `Alpn` entry). Per protocol, the heartbeat extension counts as enabled
 and secure renegotiation and session resumption as missing when any address
 says so (`null` only when an address did not measure it and none is worse);
 heartbeat and secure renegotiation differences are listed as
-`ProtocolFeature` inconsistencies.
+`ProtocolFeature` inconsistencies. Signature schemes are united (a scheme any
+address accepts, such as SHA-1 or MD5, is shown as accepted) and client
+certificate CAs are united, with client authentication counted as requested
+when any address requests it; both are inconclusive when an address did not
+report them, and differences are listed as `SignatureAlgorithms` and
+`ClientCas` inconsistencies.
 
 `--json-multi-ip FILE` writes that per-address report. Every resolved address
 is scanned by default, so it needs no `--test-all-ips`; it is refused with

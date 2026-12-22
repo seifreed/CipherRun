@@ -42,6 +42,10 @@ pub enum InconsistencyType {
     Intolerance,
     /// Different heartbeat or secure renegotiation support for a protocol
     ProtocolFeature,
+    /// A signature scheme accepted by some backends only
+    SignatureAlgorithms,
+    /// Different client certificate requests
+    ClientCas,
 }
 
 impl std::fmt::Display for InconsistencyType {
@@ -57,6 +61,8 @@ impl std::fmt::Display for InconsistencyType {
             InconsistencyType::ClientSimulation => write!(f, "Client Simulation"),
             InconsistencyType::Intolerance => write!(f, "Intolerance"),
             InconsistencyType::ProtocolFeature => write!(f, "Protocol Feature"),
+            InconsistencyType::SignatureAlgorithms => write!(f, "Signature Algorithms"),
+            InconsistencyType::ClientCas => write!(f, "Client CAs"),
         }
     }
 }
@@ -187,6 +193,8 @@ impl InconsistencyDetector {
         inconsistencies.extend(self.detect_client_simulation_inconsistencies());
         inconsistencies.extend(self.detect_intolerance_inconsistencies());
         inconsistencies.extend(self.detect_protocol_feature_inconsistencies());
+        inconsistencies.extend(self.detect_signature_algorithm_inconsistencies());
+        inconsistencies.extend(self.detect_client_ca_inconsistencies());
 
         inconsistencies
     }
@@ -753,6 +761,76 @@ impl InconsistencyDetector {
             }
         }
         found
+    }
+
+    /// A signature scheme accepted by some backends but not others.
+    fn detect_signature_algorithm_inconsistencies(&self) -> Vec<Inconsistency> {
+        let mut by_scheme: std::collections::BTreeMap<String, HashMap<IpAddr, String>> =
+            std::collections::BTreeMap::new();
+        for result in self.successful() {
+            for algorithm in result
+                .scan_result
+                .signature_algorithms()
+                .into_iter()
+                .flat_map(|r| r.algorithms.iter())
+            {
+                let value = if algorithm.supported {
+                    "accepted"
+                } else {
+                    "not accepted"
+                };
+                by_scheme
+                    .entry(algorithm.name.clone())
+                    .or_default()
+                    .insert(result.ip, value.to_string());
+            }
+        }
+        by_scheme
+            .into_iter()
+            .filter_map(|(scheme, values)| {
+                values_inconsistency(
+                    InconsistencyType::SignatureAlgorithms,
+                    Severity::Medium,
+                    format!("Signature scheme {scheme}"),
+                    values,
+                )
+            })
+            .collect()
+    }
+
+    /// Backends requesting client certificates differently.
+    fn detect_client_ca_inconsistencies(&self) -> Vec<Inconsistency> {
+        let values = self
+            .successful()
+            .filter_map(|result| {
+                let client_cas = result.scan_result.client_cas()?;
+                let mut names: Vec<_> = client_cas
+                    .cas
+                    .iter()
+                    .map(|ca| ca.distinguished_name.clone())
+                    .collect();
+                names.sort();
+                let auth = if client_cas.requires_client_auth {
+                    "client certificate requested"
+                } else {
+                    "no client certificate request"
+                };
+                let value = if names.is_empty() {
+                    auth.to_string()
+                } else {
+                    format!("{auth}: {}", names.join("; "))
+                };
+                Some((result.ip, value))
+            })
+            .collect();
+        values_inconsistency(
+            InconsistencyType::ClientCas,
+            Severity::Low,
+            "Client certificate CAs".to_string(),
+            values,
+        )
+        .into_iter()
+        .collect()
     }
 
     /// An intolerance check that fails on some backends only.

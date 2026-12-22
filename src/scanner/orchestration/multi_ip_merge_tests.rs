@@ -288,3 +288,129 @@ fn alpn_disabled_or_unmeasured_on_a_backend() {
     );
     assert!(worst_alpn(&[&unmeasured]).is_none());
 }
+
+fn schemes(entries: &[(&str, u16, bool)], inconclusive: bool) -> SignatureEnumerationResult {
+    SignatureEnumerationResult {
+        algorithms: entries
+            .iter()
+            .map(|(name, iana_value, supported)| SignatureAlgorithm {
+                name: name.to_string(),
+                iana_value: *iana_value,
+                supported: *supported,
+            })
+            .collect(),
+        inconclusive,
+    }
+}
+
+fn schemes_backend(ip: &str, result: Option<SignatureEnumerationResult>) -> SingleIpScanResult {
+    backend(
+        ip,
+        AdvancedResults {
+            signature_algorithms: result,
+            ..Default::default()
+        },
+    )
+}
+
+fn accepted(result: &SignatureEnumerationResult) -> Vec<(String, bool)> {
+    let mut list: Vec<_> = result
+        .algorithms
+        .iter()
+        .map(|a| (a.name.clone(), a.supported))
+        .collect();
+    list.sort();
+    list
+}
+
+#[test]
+fn a_scheme_accepted_by_any_backend_is_accepted_in_any_order() {
+    let a = schemes_backend(
+        "192.0.2.1",
+        Some(schemes(
+            &[
+                ("rsa_pkcs1_sha1", 0x0201, false),
+                ("ecdsa_sha256", 0x0403, true),
+            ],
+            false,
+        )),
+    );
+    let b = schemes_backend(
+        "192.0.2.2",
+        Some(schemes(
+            &[("rsa_pkcs1_sha1", 0x0201, true), ("rsa_md5", 0x0101, true)],
+            true,
+        )),
+    );
+    let forward = union_signature_algorithms(&[&a, &b]).unwrap();
+    let reverse = union_signature_algorithms(&[&b, &a]).unwrap();
+    assert_eq!(accepted(&forward), accepted(&reverse));
+    assert_eq!(
+        accepted(&forward),
+        vec![
+            ("ecdsa_sha256".to_string(), true),
+            ("rsa_md5".to_string(), true),
+            ("rsa_pkcs1_sha1".to_string(), true),
+        ]
+    );
+    assert!(forward.inconclusive);
+
+    let unmeasured = schemes_backend("192.0.2.3", None);
+    let merged = union_signature_algorithms(&[&unmeasured, &a]).unwrap();
+    assert!(merged.inconclusive);
+    assert!(!union_signature_algorithms(&[&a]).unwrap().inconclusive);
+    assert!(union_signature_algorithms(&[&unmeasured]).is_none());
+}
+
+fn ca(name: &str) -> ClientCA {
+    ClientCA {
+        distinguished_name: name.to_string(),
+        organization: None,
+        common_name: None,
+    }
+}
+
+fn cas_backend(ip: &str, result: Option<ClientCAsResult>) -> SingleIpScanResult {
+    backend(
+        ip,
+        AdvancedResults {
+            client_cas: result,
+            ..Default::default()
+        },
+    )
+}
+
+#[test]
+fn client_cas_are_united_and_any_request_counts_in_any_order() {
+    let a = cas_backend(
+        "192.0.2.1",
+        Some(ClientCAsResult {
+            cas: vec![ca("CN=A"), ca("CN=B")],
+            requires_client_auth: true,
+            inconclusive: false,
+        }),
+    );
+    let b = cas_backend(
+        "192.0.2.2",
+        Some(ClientCAsResult {
+            cas: vec![ca("CN=B"), ca("CN=C")],
+            requires_client_auth: false,
+            inconclusive: true,
+        }),
+    );
+    let names = |r: &ClientCAsResult| {
+        let mut names: Vec<_> = r.cas.iter().map(|c| c.distinguished_name.clone()).collect();
+        names.sort();
+        names
+    };
+    let forward = union_client_cas(&[&a, &b]).unwrap();
+    let reverse = union_client_cas(&[&b, &a]).unwrap();
+    assert_eq!(names(&forward), names(&reverse));
+    assert_eq!(names(&forward), vec!["CN=A", "CN=B", "CN=C"]);
+    assert!(forward.requires_client_auth && forward.inconclusive);
+
+    let unmeasured = cas_backend("192.0.2.3", None);
+    assert!(union_client_cas(&[&unmeasured, &a]).unwrap().inconclusive);
+    assert!(!union_client_cas(&[&a]).unwrap().inconclusive);
+    assert!(union_client_cas(&[&unmeasured]).is_none());
+}

@@ -2429,7 +2429,7 @@
                 "type": "object"
               },
               "Values": {
-                "description": "The result each address gave for one check (client simulation, intolerance, protocol feature)",
+                "description": "The result each address gave for one check (client simulation, intolerance, protocol feature, signature scheme, client CAs)",
                 "properties": {
                   "subject": {
                     "type": "string"
@@ -2457,7 +2457,9 @@
               "Alpn",
               "ClientSimulation",
               "Intolerance",
-              "ProtocolFeature"
+              "ProtocolFeature",
+              "SignatureAlgorithms",
+              "ClientCas"
             ],
             "type": "string"
           },

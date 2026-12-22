@@ -713,3 +713,88 @@ fn heartbeat_and_secure_renegotiation_differences_are_flagged() {
         "Protocol Feature"
     );
 }
+
+#[test]
+fn signature_scheme_and_client_ca_differences_are_flagged() {
+    use crate::protocols::client_cas::{ClientCA, ClientCAsResult};
+    use crate::protocols::signatures::{SignatureAlgorithm, SignatureEnumerationResult};
+    let with = |ip: &str, sha1: bool, cas: Vec<&str>, requested: bool| {
+        advanced_result(
+            ip,
+            crate::scanner::AdvancedResults {
+                signature_algorithms: Some(SignatureEnumerationResult {
+                    algorithms: vec![
+                        SignatureAlgorithm {
+                            name: "rsa_pkcs1_sha1".to_string(),
+                            iana_value: 0x0201,
+                            supported: sha1,
+                        },
+                        SignatureAlgorithm {
+                            name: "rsa_pss_rsae_sha256".to_string(),
+                            iana_value: 0x0804,
+                            supported: true,
+                        },
+                    ],
+                    inconclusive: false,
+                }),
+                client_cas: Some(ClientCAsResult {
+                    cas: cas
+                        .into_iter()
+                        .map(|name| ClientCA {
+                            distinguished_name: name.to_string(),
+                            organization: None,
+                            common_name: None,
+                        })
+                        .collect(),
+                    requires_client_auth: requested,
+                    inconclusive: false,
+                }),
+                ..Default::default()
+            },
+        )
+    };
+    let results = HashMap::from([
+        with("192.0.2.1", false, vec![], false),
+        with("192.0.2.2", true, vec!["CN=B", "CN=A"], true),
+        with("192.0.2.3", false, vec![], true),
+    ]);
+    let found = InconsistencyDetector::new(results).detect_all();
+    let of = |kind: InconsistencyType| {
+        found
+            .iter()
+            .filter(|i| i.inconsistency_type == kind)
+            .map(|i| (i.description.clone(), i.severity, i.details.clone()))
+            .collect::<Vec<_>>()
+    };
+    let schemes = of(InconsistencyType::SignatureAlgorithms);
+    assert_eq!(schemes.len(), 1);
+    assert_eq!(
+        schemes[0].0,
+        "Signature scheme rsa_pkcs1_sha1 differs across backends (2 distinct results)"
+    );
+    assert_eq!(schemes[0].1, Severity::Medium);
+    let cas = of(InconsistencyType::ClientCas);
+    assert_eq!(cas.len(), 1);
+    assert_eq!(cas[0].1, Severity::Low);
+    let InconsistencyDetails::Values { values_by_ip, .. } = &cas[0].2 else {
+        panic!("values details expected");
+    };
+    let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+    assert_eq!(
+        values_by_ip[&ip("192.0.2.1")],
+        "no client certificate request"
+    );
+    assert_eq!(
+        values_by_ip[&ip("192.0.2.2")],
+        "client certificate requested: CN=A; CN=B"
+    );
+    assert_eq!(
+        values_by_ip[&ip("192.0.2.3")],
+        "client certificate requested"
+    );
+    assert_eq!(
+        InconsistencyType::SignatureAlgorithms.to_string(),
+        "Signature Algorithms"
+    );
+    assert_eq!(InconsistencyType::ClientCas.to_string(), "Client CAs");
+}
