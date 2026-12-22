@@ -117,7 +117,7 @@ async fn read_greeting(
             if !line_starts_with_delimited_prefix(&line, prefix) {
                 return Err(TlsError::StarttlsError {
                     protocol: config.protocol_name.to_string(),
-                    details: format!("Greeting failed: {}", line),
+                    details: format!("Greeting failed: {}", response::reply_for_display(&line)),
                 });
             }
         }
@@ -770,6 +770,29 @@ mod tests {
             let commands = server.await.expect("server task should finish");
             assert_eq!(commands, b"EHLO mx.example\r\nSTARTTLS\r\n");
         }
+    }
+
+    #[tokio::test]
+    async fn rejected_greeting_is_quoted_without_line_breaks_or_escape_sequences() {
+        let config = TextProtocolConfig {
+            protocol_name: "IMAP",
+            protocol: StarttlsProtocol::IMAP,
+            greeting: GreetingStyle::Prefix("* OK"),
+            capability: None,
+            starttls_command: b"a002 STARTTLS\r\n",
+            success: SuccessCheck::Prefix("a002 OK"),
+        };
+
+        let err = negotiate_response(&config, b"* BYE \x1b[31mgo away\r\n")
+            .await
+            .expect_err("a BYE greeting should fail")
+            .to_string();
+
+        assert!(
+            err.contains("Greeting failed: * BYE \\u{1b}[31mgo away"),
+            "{err}"
+        );
+        assert!(!err.contains(['\x1b', '\r', '\n']), "{err:?}");
     }
 
     #[tokio::test]

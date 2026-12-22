@@ -63,6 +63,9 @@ impl StarttlsNegotiator for FtpNegotiator {
         // 3. Read AUTH TLS response (234)
         let (code, response) = read_ftp_reply(&mut reader).await?;
         if code != 234 {
+            // The reply ends up in warnings and terminal output: quote it
+            // without its line breaks or control characters.
+            let response = response::reply_for_display(&response);
             // Some servers return 500/501/502/504 when AUTH TLS is not implemented
             // or not recognized. Treat the command-implementation family as
             // unsupported so callers get a clear "not supported" result instead
@@ -365,6 +368,19 @@ mod tests {
         )
         .await
         .expect("RFC 959 multi-line replies must be accepted");
+    }
+
+    #[tokio::test]
+    async fn test_ftp_refused_auth_tls_is_quoted_without_line_breaks_or_escape_sequences() {
+        let err = negotiate_with(b"220 ready\r\n", b"502-\x1b[2Jnope\r\n502 not here\r\n")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("(502): 502-\\u{1b}[2Jnope\\r\\n502 not here"),
+            "{err}"
+        );
+        assert!(!err.contains(['\x1b', '\r', '\n']), "{err:?}");
     }
 
     /// Serve only `greeting` and return the negotiation error.
