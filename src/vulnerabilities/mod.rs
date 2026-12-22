@@ -185,7 +185,6 @@ impl Severity {
     }
 }
 
-pub mod beast;
 pub mod breach;
 pub mod ccs;
 mod cipher_probe;
