@@ -104,10 +104,16 @@ fn api_key_from_authorization(headers: &HeaderMap) -> Result<Option<String>, Api
     let value = value
         .to_str()
         .map_err(|error| ApiError::BadRequest(format!("Invalid Authorization header: {error}")))?;
-    let (scheme, token) = value.split_once(char::is_whitespace).ok_or_else(|| {
-        ApiError::BadRequest("Authorization header must use Bearer <token>".to_string())
-    })?;
-    if !scheme.eq_ignore_ascii_case("Bearer") || token.trim().is_empty() {
+    let (scheme, token) = value.split_once(char::is_whitespace).unwrap_or((value, ""));
+    // Credentials for another scheme are not accepted, which RFC 9110 §11.6.2
+    // answers with 401 and a challenge; a malformed Bearer header is a 400.
+    if !scheme.eq_ignore_ascii_case("Bearer") {
+        return Err(ApiError::Unauthorized(
+            "Unsupported authorization scheme (use Authorization: Bearer <token> or X-API-Key)"
+                .to_string(),
+        ));
+    }
+    if token.trim().is_empty() {
         return Err(ApiError::BadRequest(
             "Authorization header must use Bearer <token>".to_string(),
         ));
@@ -420,8 +426,23 @@ mod tests {
     }
 
     #[test]
-    fn test_api_key_from_authorization_rejects_non_bearer_and_empty_tokens() {
-        for value in ["Basic secret", "Bearer"] {
+    fn test_api_key_from_authorization_rejects_other_schemes_as_unauthorized() {
+        for value in ["Basic secret", "Basic", "Digest  "] {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                "Authorization",
+                HeaderValue::from_str(value).expect("test header should build"),
+            );
+
+            let err = api_key_from_authorization(&headers)
+                .expect_err("non-bearer credentials should be refused");
+            assert!(matches!(err, ApiError::Unauthorized(_)), "{value}");
+        }
+    }
+
+    #[test]
+    fn test_api_key_from_authorization_rejects_empty_bearer_tokens() {
+        for value in ["Bearer", "Bearer   "] {
             let mut headers = HeaderMap::new();
             headers.insert(
                 "Authorization",

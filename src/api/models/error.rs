@@ -199,6 +199,10 @@ impl ApiErrorResponse {
     }
 }
 
+/// Challenge sent with every 401: the API accepts `Authorization: Bearer`
+/// (RFC 6750) as well as the equivalent `X-API-Key` header.
+pub const WWW_AUTHENTICATE_CHALLENGE: &str = "Bearer realm=\"cipherrun\"";
+
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let status = self.status_code();
@@ -226,7 +230,15 @@ impl IntoResponse for ApiError {
 
         let body = ApiErrorResponse::new(status, error_code, message);
 
-        (status, Json(body)).into_response()
+        let mut response = (status, Json(body)).into_response();
+        if status == StatusCode::UNAUTHORIZED {
+            // RFC 9110 §15.5.2: a 401 response MUST carry a challenge.
+            response.headers_mut().insert(
+                axum::http::header::WWW_AUTHENTICATE,
+                axum::http::HeaderValue::from_static(WWW_AUTHENTICATE_CHALLENGE),
+            );
+        }
+        response
     }
 }
 
@@ -364,6 +376,23 @@ mod tests {
         .into_response();
 
         assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    }
+
+    #[test]
+    fn unauthorized_responses_carry_a_bearer_challenge() {
+        let response = ApiError::Unauthorized("Missing API key".to_string()).into_response();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            response.headers()[axum::http::header::WWW_AUTHENTICATE],
+            "Bearer realm=\"cipherrun\""
+        );
+
+        let forbidden = ApiError::Forbidden("Insufficient permissions".to_string()).into_response();
+        assert!(
+            !forbidden
+                .headers()
+                .contains_key(axum::http::header::WWW_AUTHENTICATE)
+        );
     }
 
     #[test]
