@@ -784,6 +784,13 @@ impl AppState {
         }
     }
 
+    /// Count a request against its owner only; the global request counter is
+    /// recorded separately when the request arrives, before authentication.
+    pub async fn record_owner_request(&self, principal_id: &str, tenant_id: Option<&str>) {
+        let mut stats = self.stats.write().await;
+        stats.increment_requests_for_owner(principal_id, tenant_id);
+    }
+
     pub async fn record_response(&self, response_time_ms: u64) {
         let mut stats = self.stats.write().await;
         stats.record_response(response_time_ms);

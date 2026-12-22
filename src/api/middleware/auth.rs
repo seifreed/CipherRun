@@ -199,9 +199,13 @@ pub async fn authenticate(
         principal_id: authenticated.principal_id,
         tenant_id: authenticated.tenant_id,
     };
-    req.extensions_mut().insert(auth_ext);
+    req.extensions_mut().insert(auth_ext.clone());
 
-    Ok(next.run(req).await)
+    // Outer layers (request metrics) only see the response, so hand the
+    // authenticated owner back on it for per-owner usage accounting.
+    let mut response = next.run(req).await;
+    response.extensions_mut().insert(auth_ext);
+    Ok(response)
 }
 
 /// Route-level middleware enforcing at least `User` permission.

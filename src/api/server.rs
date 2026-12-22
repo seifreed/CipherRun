@@ -1372,6 +1372,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn router_counts_authenticated_requests_against_their_owner() {
+        let mut config = ApiConfig::default();
+        config.api_keys.clear();
+        config
+            .credentials
+            .push(crate::api::config::ApiCredential::from_secret(
+                "tenant-key".to_string(),
+                "tenant-secret-value",
+                "alice".to_string(),
+                Some("tenant-a".to_string()),
+                Permission::User,
+            ));
+        let server = ApiServer::new(config).expect("server should build");
+        let app = server.router().expect("router should build");
+
+        for _ in 0..2 {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri("/api/v1/stats")
+                        .header("X-API-Key", "tenant-secret-value")
+                        .body(Body::empty())
+                        .expect("request should build"),
+                )
+                .await
+                .expect("request should complete");
+            assert_eq!(response.status(), StatusCode::OK);
+        }
+
+        // The metrics layer wraps authentication, so the owner must still be
+        // credited: the tenant's own /stats view reports its request usage.
+        let owner = server
+            .state()
+            .get_stats_for_owner("alice", Some("tenant-a"))
+            .await;
+        assert_eq!(owner.total_requests, 2);
+        assert_eq!(owner.total_responses, 2);
+        assert_eq!(owner.requests_in_last_hour(), 2);
+    }
+
+    #[tokio::test]
     async fn https_router_sets_hsts_header() {
         let config = ApiConfig {
             tls_cert_file: Some("/tmp/cipherrun-test-cert.pem".into()),

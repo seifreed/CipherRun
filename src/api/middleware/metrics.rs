@@ -35,20 +35,9 @@ pub async fn metrics(
         .unwrap_or("<unmatched>")
         .to_string();
     let client_ip = client_ip(&request, &state).map(|ip| ip.to_string());
-    let owner = request
-        .extensions()
-        .get::<AuthExtension>()
-        .map(|auth| (auth.principal_id.clone(), auth.tenant_id.clone()));
-    state
-        .record_request_for_owner(
-            owner
-                .as_ref()
-                .map(|(principal_id, _)| principal_id.as_str()),
-            owner
-                .as_ref()
-                .and_then(|(_, tenant_id)| tenant_id.as_deref()),
-        )
-        .await;
+    // Authentication runs inside this layer, so the owner is only known once
+    // the response comes back (the auth middleware attaches it there).
+    state.record_request_for_owner(None, None).await;
     let request_span = tracing::info_span!(
         "http.request",
         service = "cipherrun",
@@ -70,6 +59,15 @@ pub async fn metrics(
     let mut response = next.run(request).instrument(request_span).await;
     let duration_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
     let status = response.status().as_u16();
+    let owner = response
+        .extensions()
+        .get::<AuthExtension>()
+        .map(|auth| (auth.principal_id.clone(), auth.tenant_id.clone()));
+    if let Some((principal_id, tenant_id)) = owner.as_ref() {
+        state
+            .record_owner_request(principal_id, tenant_id.as_deref())
+            .await;
+    }
     state
         .record_http_response_for_owner(
             owner
@@ -292,18 +290,25 @@ mod tests {
     async fn records_request_and_response_metrics_for_authenticated_owner() {
         let state = Arc::new(AppState::new(ApiConfig::default()).unwrap());
         let app = Router::new()
-            .route("/private", get(|| async { axum::http::StatusCode::OK }))
+            .route(
+                "/private",
+                get(|| async {
+                    (
+                        axum::Extension(AuthExtension {
+                            permission: Permission::ReadOnly,
+                            key_id: "key-id".to_string(),
+                            principal_id: "principal-id".to_string(),
+                            tenant_id: Some("tenant-id".to_string()),
+                        }),
+                        axum::http::StatusCode::OK,
+                    )
+                }),
+            )
             .layer(middleware::from_fn_with_state(state.clone(), metrics));
-        let mut request = axum::http::Request::builder()
+        let request = axum::http::Request::builder()
             .uri("/private")
             .body(Body::empty())
             .unwrap();
-        request.extensions_mut().insert(AuthExtension {
-            permission: Permission::ReadOnly,
-            key_id: "key-id".to_string(),
-            principal_id: "principal-id".to_string(),
-            tenant_id: Some("tenant-id".to_string()),
-        });
 
         let response = app.oneshot(request).await.unwrap();
         assert_eq!(response.status(), axum::http::StatusCode::OK);
@@ -320,18 +325,25 @@ mod tests {
     async fn records_owner_metrics_when_principal_has_no_tenant() {
         let state = Arc::new(AppState::new(ApiConfig::default()).unwrap());
         let app = Router::new()
-            .route("/private", get(|| async { axum::http::StatusCode::OK }))
+            .route(
+                "/private",
+                get(|| async {
+                    (
+                        axum::Extension(AuthExtension {
+                            permission: Permission::ReadOnly,
+                            key_id: "key-id".to_string(),
+                            principal_id: "principal-without-tenant".to_string(),
+                            tenant_id: None,
+                        }),
+                        axum::http::StatusCode::OK,
+                    )
+                }),
+            )
             .layer(middleware::from_fn_with_state(state.clone(), metrics));
-        let mut request = axum::http::Request::builder()
+        let request = axum::http::Request::builder()
             .uri("/private")
             .body(Body::empty())
             .unwrap();
-        request.extensions_mut().insert(AuthExtension {
-            permission: Permission::ReadOnly,
-            key_id: "key-id".to_string(),
-            principal_id: "principal-without-tenant".to_string(),
-            tenant_id: None,
-        });
 
         let response = app.oneshot(request).await.unwrap();
 
