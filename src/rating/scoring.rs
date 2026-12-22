@@ -191,6 +191,8 @@ impl RatingCalculator {
         for (cap, _) in &cipher_caps {
             score = score.min(cap.max_score());
         }
+        // A- has no score band, so its cap (no TLS 1.3) lowers the grade.
+        let grade_cap = cipher_caps.iter().map(|(cap, _)| *cap).min();
 
         // Apply vulnerability penalties (excludes TLS_FALLBACK_SCSV as of 2025)
         let (score_after_vulns, mut warnings) =
@@ -211,7 +213,7 @@ impl RatingCalculator {
         let mut score = score_after_vulns;
 
         // Determine grade
-        let mut grade = Grade::from_score(score);
+        let mut grade = Grade::from_score(score).min(grade_cap.unwrap_or(Grade::APlus));
 
         // Check for certificate issues that override grade.
         // Priority: expired/untrusted (Grade T) takes precedence over mismatch (Grade M),

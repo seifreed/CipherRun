@@ -80,10 +80,11 @@ impl Grade {
     ///
     /// Used to apply SSL Labs grade caps: capping the overall score to
     /// `Grade::B.max_score()` forces an otherwise-higher grade down to B.
+    /// A- has no score band (a score of 80 or more is an A), so it does not
+    /// cap the score: the A- cap is applied to the grade itself.
     pub fn max_score(self) -> u8 {
         match self {
-            Grade::APlus | Grade::A => 100,
-            Grade::AMinus => 84,
+            Grade::APlus | Grade::A | Grade::AMinus => 100,
             Grade::B => 79,
             Grade::C => 64,
             Grade::D => 49,
@@ -95,13 +96,14 @@ impl Grade {
 
     /// Convert score to grade.
     ///
-    /// The best grade a score alone earns is A: as in SSL Labs, the "+" is
-    /// not a score band but a bonus for HTTP Strict Transport Security (see
-    /// [`crate::rating::RatingCalculator::apply_hsts_bonus`]).
+    /// SSL Labs Rating Guide table 1: a score of 80 or more is an A. Neither
+    /// "+" nor "-" is a score band: A+ is a bonus for HTTP Strict Transport
+    /// Security (see [`crate::rating::RatingCalculator::apply_hsts_bonus`])
+    /// and A- a cap for warnings such as missing TLS 1.3 (rating guide 2009e,
+    /// 2009r).
     pub fn from_score(score: u8) -> Self {
         match score {
-            85..=100 => Grade::A,
-            80..=84 => Grade::AMinus,
+            80..=100 => Grade::A,
             65..=79 => Grade::B,
             50..=64 => Grade::C,
             35..=49 => Grade::D,
@@ -160,8 +162,9 @@ mod tests_extra {
         assert_eq!(Grade::from_score(100), Grade::A);
         assert_eq!(Grade::from_score(95), Grade::A);
         assert_eq!(Grade::from_score(85), Grade::A);
-        assert_eq!(Grade::from_score(84), Grade::AMinus);
-        assert_eq!(Grade::from_score(80), Grade::AMinus);
+        assert_eq!(Grade::from_score(84), Grade::A);
+        assert_eq!(Grade::from_score(80), Grade::A);
+        assert_eq!(Grade::from_score(79), Grade::B);
         assert_eq!(Grade::from_score(65), Grade::B);
         assert_eq!(Grade::from_score(50), Grade::C);
         assert_eq!(Grade::from_score(35), Grade::D);
@@ -194,7 +197,7 @@ mod tests_extra {
                 7,
                 "blue",
                 "Excellent - Minor issues",
-                84,
+                100,
             ),
             (Grade::B, "B", 6, "blue", "Good - Adequate security", 79),
             (Grade::C, "C", 5, "yellow", "Fair - Mediocre security", 64),
@@ -269,7 +272,7 @@ mod tests {
     fn test_from_score() {
         assert_eq!(Grade::from_score(100), Grade::A);
         assert_eq!(Grade::from_score(90), Grade::A);
-        assert_eq!(Grade::from_score(82), Grade::AMinus);
+        assert_eq!(Grade::from_score(82), Grade::A);
         assert_eq!(Grade::from_score(70), Grade::B);
         assert_eq!(Grade::from_score(55), Grade::C);
         assert_eq!(Grade::from_score(40), Grade::D);
@@ -328,6 +331,7 @@ mod tests {
         for score in 0u8..=100 {
             assert_ne!(Grade::from_score(score), Grade::Unverified);
             assert_ne!(Grade::from_score(score), Grade::APlus);
+            assert_ne!(Grade::from_score(score), Grade::AMinus);
         }
     }
 

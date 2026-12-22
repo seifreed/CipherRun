@@ -584,7 +584,9 @@ SSL 3.0 as the best protocol grades `F`; no forward-secrecy suite, or no AEAD
 suite, caps the grade at `B` (applied only when no cipher probe failed, since
 an incomplete list does not prove the suites are missing);
 each cap is listed in the rating warnings.
-Protocol caps are listed the same way: no TLS 1.3 caps the grade at `A-`,
+Protocol caps are listed the same way: no TLS 1.3 caps the grade at `A-`
+(the score itself maps as in the SSL Labs Rating Guide, 80 or more being `A`,
+so `A-` only ever comes from this cap),
 TLS 1.0 or TLS 1.1 at `B` and SSL 3.0 at `C`. A TLS 1.3 probe that was
 inconclusive (timeout, rate limiting) does not cap the grade; it adds the
 warning "TLS 1.3 support inconclusive - grade based on incomplete data", which

@@ -158,8 +158,14 @@ fn test_sslv2_forces_grade_f_in_calculate() {
 }
 
 #[test]
-fn test_grade_conversion_with_tls13_cap() {
-    for (score, grade) in [(84, Grade::AMinus), (85, Grade::A), (100, Grade::A)] {
+fn test_grade_conversion_follows_ssl_labs_table() {
+    // SSL Labs Rating Guide table 1: score >= 80 is A; A- is only a cap.
+    for (score, grade) in [
+        (79, Grade::B),
+        (80, Grade::A),
+        (84, Grade::A),
+        (100, Grade::A),
+    ] {
         assert_eq!(Grade::from_score(score), grade, "Score {score}");
     }
 }
@@ -167,7 +173,7 @@ fn test_grade_conversion_with_tls13_cap() {
 #[test]
 fn test_user_reported_issue_fix() {
     // User reported: Protocol 100%, Key Exchange 95%, Cipher 95%
-    // Expected: A (96) with TLS 1.3, A- (84) without TLS 1.3
+    // Expected: A (96) with TLS 1.3, A- without TLS 1.3
     // Was getting: B (76) due to incorrect weights and TLS_FALLBACK penalty
 
     // With TLS 1.3 supported
@@ -335,7 +341,8 @@ fn test_confirmed_critical_vulnerability_penalizes_grade() {
 
 #[test]
 fn test_tls13_overall_score_cap() {
-    // Without TLS 1.3, the OVERALL score should be capped at 84 (A-)
+    // Without TLS 1.3 the grade is capped at A- (2009r); A- has no score band,
+    // so the cap lowers the grade and leaves the numeric score alone.
     let protocols_without_tls13 = vec![protocol_result(Protocol::TLS12, true, 10)];
 
     let ciphers = HashMap::new();
@@ -344,16 +351,28 @@ fn test_tls13_overall_score_cap() {
     let result =
         RatingCalculator::calculate(&protocols_without_tls13, &ciphers, None, &vulnerabilities);
 
-    // Even if component scores are high, overall should be capped at 84
-    assert_eq!(
-        result.score, 84,
-        "Overall score should be capped at 84 without TLS 1.3"
-    );
+    assert!(result.score >= 80, "score {}", result.score);
     assert_eq!(
         result.grade,
         Grade::AMinus,
         "Grade should be A- without TLS 1.3"
     );
+    assert!(
+        result
+            .warnings
+            .iter()
+            .any(|warning| warning == "TLS 1.3 not supported - grade capped at A-"),
+        "{:?}",
+        result.warnings
+    );
+
+    // A lower cap still wins over A-: TLS 1.0 without TLS 1.3 is a B.
+    let legacy = vec![
+        protocol_result(Protocol::TLS10, true, 10),
+        protocol_result(Protocol::TLS12, true, 10),
+    ];
+    let result = RatingCalculator::calculate(&legacy, &ciphers, None, &vulnerabilities);
+    assert_eq!(result.grade, Grade::B);
 }
 
 #[test]
