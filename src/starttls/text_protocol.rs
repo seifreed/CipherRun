@@ -313,9 +313,10 @@ async fn read_multiline_capabilities(
         if has_capability_token(&line, cap.starttls_marker) {
             supported = true;
         }
-        // Last line: "NNN " (space after code, not dash "NNN-"). Compare the 4th
+        // Last line: "NNN text" or a bare "NNN" (RFC 5321 section 4.2:
+        // `Reply-code [ SP textstring ] CRLF`), not "NNN-". Compare the 4th
         // byte directly so a multi-byte char there cannot panic the slice.
-        if line.as_bytes().get(3) == Some(&b' ') {
+        if matches!(line.as_bytes().get(3), Some(b' ' | b'\r' | b'\n')) {
             return Ok(supported);
         }
     }
@@ -719,6 +720,55 @@ mod tests {
             } else {
                 assert!(result.is_err(), "invalid response {index} was accepted");
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn ehlo_reply_may_end_with_a_bare_status_code() {
+        let config = TextProtocolConfig {
+            protocol_name: "SMTP",
+            protocol: StarttlsProtocol::SMTP,
+            greeting: GreetingStyle::MultilineStatus(220),
+            capability: Some(CapabilityConfig {
+                command: CapabilityCommand::WithHostname("EHLO {}\r\n"),
+                starttls_marker: "STARTTLS",
+                response_style: CapabilityResponseStyle::MultiLineStatus { code: 250 },
+            }),
+            starttls_command: b"STARTTLS\r\n",
+            success: SuccessCheck::StatusCode(220),
+        };
+
+        for script in [
+            b"220 mx\r\n250-mx\r\n250-STARTTLS\r\n250\r\n220 go\r\n".as_slice(),
+            b"220 mx\n250-mx\n250-STARTTLS\n250\n220 go\n".as_slice(),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("listener should bind");
+            let addr = listener.local_addr().expect("listener should have addr");
+            let server = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.expect("client should connect");
+                stream
+                    .write_all(script)
+                    .await
+                    .expect("script should be sent");
+                // Keep the socket open until the client is done, so its
+                // EHLO/STARTTLS writes cannot hit a closed peer.
+                let mut sink = Vec::new();
+                tokio::io::AsyncReadExt::read_to_end(&mut stream, &mut sink)
+                    .await
+                    .expect("client commands should be readable");
+                sink
+            });
+            let mut stream = TcpStream::connect(addr)
+                .await
+                .expect("test client should connect");
+            negotiate(&config, "mx.example", &mut stream)
+                .await
+                .expect("a bare final 250 line ends the EHLO reply");
+            drop(stream);
+            let commands = server.await.expect("server task should finish");
+            assert_eq!(commands, b"EHLO mx.example\r\nSTARTTLS\r\n");
         }
     }
 
