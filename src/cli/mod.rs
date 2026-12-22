@@ -718,6 +718,12 @@ impl Args {
         if self.output.fail_on.is_some() && !request.should_run_vulnerability_phase() {
             request.scan.scope.full = true;
         }
+        // Mass-scan certificate filters (--expired, --self-signed, ...) keep
+        // only results whose certificate matches; without the certificate
+        // phase every result lacks one and the filter drops them all.
+        if self.cert_filters.has_filters() && !request.should_run_certificate_phase() {
+            request.scan.certs.analyze_certificates = true;
+        }
         Ok(request)
     }
 

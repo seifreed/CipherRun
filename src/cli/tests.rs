@@ -166,6 +166,33 @@ fn test_compliance_policy_and_store_are_rejected_for_mass_and_anycast_scans() {
 }
 
 #[test]
+fn test_certificate_filters_run_the_certificate_phase() {
+    let mut args = Args {
+        input_file: Some("targets.txt".into()),
+        ..Default::default()
+    };
+    args.scan.protocols = true;
+    args.cert_filters.filter_self_signed = true;
+    let request = args.to_scan_request().expect("scan request should build");
+    assert!(
+        request.should_run_certificate_phase(),
+        "a certificate filter needs certificate data to match anything"
+    );
+    assert!(request.should_run_protocol_phase());
+
+    // The baseline already includes the certificate phase: keep it whole.
+    let mut args = Args {
+        input_file: Some("targets.txt".into()),
+        ..Default::default()
+    };
+    args.scan.all = true;
+    args.cert_filters.filter_expired = true;
+    let request = args.to_scan_request().expect("scan request should build");
+    assert!(!request.scan.certs.analyze_certificates);
+    assert!(request.baseline_scan_requested());
+}
+
+#[test]
 fn test_starttls_protocol_enables_protocol_phase() {
     let mut args = Args {
         target: Some("mail.example.com".to_string()),
