@@ -47,9 +47,7 @@ impl<'a> ScannerFormatter<'a> {
             println!("{line}");
         }
 
-        if matches!(self.warning_mode(), super::WarningMode::Batch) {
-            self.display_batched_warnings(results);
-        }
+        self.print_warnings(self.summary_warnings(results));
 
         println!("{}", self.divider(60).cyan());
     }
@@ -164,9 +162,25 @@ impl<'a> ScannerFormatter<'a> {
         lines
     }
 
-    fn display_batched_warnings(&self, results: &crate::scanner::ScanResults) {
-        let warnings = self.collect_human_warnings(results);
+    /// Warnings listed at the end of the summary. Batch mode gathers every
+    /// warning here. Default mode shows rating warnings and inconclusive
+    /// findings inline, but scan-level warnings (a phase that could not
+    /// complete, a cipher list left incomplete by failed probes, skipped
+    /// addresses) have no other place: without this they reach only the log.
+    fn summary_warnings(&self, results: &crate::scanner::ScanResults) -> Vec<String> {
+        match self.warning_mode() {
+            super::WarningMode::Batch => self.collect_human_warnings(results),
+            super::WarningMode::Default => {
+                let mut warnings = results.scan_metadata.human_warnings.clone();
+                warnings.sort();
+                warnings.dedup();
+                warnings
+            }
+            super::WarningMode::Off => Vec::new(),
+        }
+    }
 
+    fn print_warnings(&self, warnings: Vec<String>) {
         if warnings.is_empty() {
             return;
         }
@@ -211,6 +225,34 @@ mod tests {
     }
 
     #[test]
+    fn summary_warnings_show_scan_warnings_by_default() {
+        // A phase failure (e.g. the certificate fetch refused with SMTP
+        // "454 too many new TLS sessions") must be visible without
+        // `--warnings batch`; `--warnings off` hides it.
+        let mut results = crate::scanner::ScanResults::default();
+        results.add_human_warning("b phase could not complete");
+        results.add_human_warning("a cipher list may be incomplete");
+        results.add_human_warning("b phase could not complete");
+
+        let default_args = crate::Args::default();
+        assert_eq!(
+            ScannerFormatter::new(&default_args).summary_warnings(&results),
+            vec![
+                "a cipher list may be incomplete".to_string(),
+                "b phase could not complete".to_string()
+            ]
+        );
+
+        let mut off_args = crate::Args::default();
+        off_args.output.warnings = Some("off".to_string());
+        assert!(
+            ScannerFormatter::new(&off_args)
+                .summary_warnings(&results)
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn summary_displays_handle_response_only_and_batched_warning_modes() {
         let mut response_args = crate::Args::default();
         response_args.cert_filters.response_only = true;
@@ -229,7 +271,11 @@ mod tests {
         let mut batch_args = crate::Args::default();
         batch_args.output.warnings = Some("batch".to_string());
         let batch_formatter = ScannerFormatter::new(&batch_args);
-        batch_formatter.display_batched_warnings(&crate::scanner::ScanResults::default());
+        assert!(
+            batch_formatter
+                .summary_warnings(&crate::scanner::ScanResults::default())
+                .is_empty()
+        );
         let mut warning_results = crate::scanner::ScanResults::default();
         warning_results.scan_metadata.human_warnings = vec!["fixture warning".to_string()];
         batch_formatter.display_results_summary(&warning_results);

@@ -1086,6 +1086,11 @@ protocol's cipher list reports `failed_probes` (JSON
 may be incomplete". It is a limit of the scan, not of the server's TLS
 configuration: rerun later, one MX at a time, or with `--sleep`.
 
+Scan warnings (a phase that could not complete, with its error; an incomplete
+cipher list; skipped addresses) are listed in a "Warnings" section at the end of
+the terminal summary. `--warnings off` hides it; `--warnings batch` also gathers
+the rating warnings and inconclusive findings there instead of inline.
+
 `--rdp` is handled the same way: every scan connection first performs the RDP
 X.224 Connection Request offering both TLS (`PROTOCOL_SSL`) and NLA/CredSSP
 (`PROTOCOL_HYBRID`) security, so servers that require Network Level

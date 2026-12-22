@@ -248,6 +248,9 @@ database history (`--db-config`, `--store`, `--history`, ...). See `--help`.
   phases (certificate, client simulation) fail with that 454 text. Treat it as
   "not assessed", not as a server verdict. Don't run parallel scans against the
   same MX.
+- **Read the "Warnings" section** at the end of the summary. It lists phases
+  that could not complete, with the error, and incomplete cipher lists. A
+  missing certificate or empty client simulation is explained there.
 - **Unreachable targets.** One TCP connect per resolved address, bounded by
   `--connect-timeout` (default 10 s). If none accepts, the scan is not started:
   `Error: cannot connect to 192.0.2.1:443 (connection timed out)`, exit 1 (with
