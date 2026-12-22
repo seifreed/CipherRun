@@ -10,15 +10,93 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex as TokioMutex;
 
-/// HSTS Preload status across browsers
+/// Public hstspreload.org endpoint (the Chromium list, which Edge, Firefox
+/// and Safari derive their lists from).
+pub const HSTS_PRELOAD_API: &str = "https://hstspreload.org";
+
+/// Where a host stands on the HSTS preload list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PreloadState {
+    /// On the list, directly or through a parent domain with includeSubDomains.
+    Preloaded,
+    /// Submitted and waiting for inclusion.
+    Pending,
+    /// Not on the list (never submitted, rejected or removed).
+    NotPreloaded,
+    /// The lookup failed or returned a status CipherRun does not know.
+    Inconclusive,
+}
+
+impl PreloadState {
+    /// Human-readable label used by every report format.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Preloaded => "preloaded",
+            Self::Pending => "pending",
+            Self::NotPreloaded => "not preloaded",
+            Self::Inconclusive => "inconclusive",
+        }
+    }
+
+    /// Map an hstspreload.org `status` value.
+    fn from_list_status(status: &str) -> Self {
+        match status {
+            "preloaded" => Self::Preloaded,
+            "pending" => Self::Pending,
+            "unknown" | "rejected" | "removed" => Self::NotPreloaded,
+            _ => Self::Inconclusive,
+        }
+    }
+}
+
+/// HSTS preload list status of one host, as reported by hstspreload.org.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PreloadStatus {
-    pub in_chrome: bool,
-    pub in_firefox: bool,
-    pub in_edge: bool,
-    pub in_safari: bool,
-    pub chromium_status: Option<String>, // "pending", "preloaded", "rejected", "unknown"
+    /// Host that was looked up.
+    pub domain: String,
+    pub state: PreloadState,
+    /// Raw hstspreload.org status (`preloaded`, `pending`, `unknown`, ...).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list_status: Option<String>,
+    /// List entry that covers the host (a parent domain for subdomains).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preloaded_domain: Option<String>,
     pub source: PreloadSource,
+}
+
+impl PreloadStatus {
+    /// One-line status shared by the terminal and HTML reports.
+    pub fn summary(&self) -> String {
+        let list_status = self.list_status.as_deref().unwrap_or("unknown");
+        match (self.state, &self.source) {
+            (PreloadState::Preloaded, _) => match self.preloaded_domain.as_deref() {
+                Some(entry) if entry != self.domain => format!("preloaded (via {entry})"),
+                _ => "preloaded".to_string(),
+            },
+            (PreloadState::Pending, _) => "pending".to_string(),
+            (PreloadState::NotPreloaded, _) => {
+                format!("not preloaded (list status: {list_status})")
+            }
+            (PreloadState::Inconclusive, PreloadSource::Error(error)) => {
+                format!("inconclusive ({error})")
+            }
+            (PreloadState::Inconclusive, _) => {
+                format!("inconclusive (list status: {list_status})")
+            }
+        }
+    }
+
+    /// An inconclusive status carrying why the lookup could not answer.
+    fn inconclusive(domain: &str, error: String) -> Self {
+        Self {
+            domain: domain.to_string(),
+            state: PreloadState::Inconclusive,
+            list_status: None,
+            preloaded_domain: None,
+            source: PreloadSource::Error(error),
+        }
+    }
 }
 
 /// Source of preload status information
@@ -32,17 +110,13 @@ pub enum PreloadSource {
     Error(String),
 }
 
-/// Response from hstspreload.org API
+/// Response from the hstspreload.org v2 status API, e.g.
+/// `{"name":"api.github.com","status":"preloaded","bulk":false,"preloadedDomain":"github.com"}`.
 #[derive(Debug, Deserialize)]
 struct ApiResponse {
     status: String,
-    #[serde(default)]
-    chrome: Option<ChromeStatus>,
-}
-
-#[derive(Debug, Deserialize)]
-struct ChromeStatus {
-    status: String,
+    #[serde(default, rename = "preloadedDomain")]
+    preloaded_domain: Option<String>,
 }
 
 /// Cache entry for preload status
@@ -77,16 +151,42 @@ impl HstsPreloadChecker {
         }
     }
 
+    /// Process-wide checker, so cache and rate limit span every scanned IP
+    /// and target of one run.
+    pub fn shared() -> &'static Self {
+        static SHARED: std::sync::LazyLock<HstsPreloadChecker> =
+            std::sync::LazyLock::new(HstsPreloadChecker::new);
+        &SHARED
+    }
+
     /// Check if domain is in HSTS preload lists
     pub async fn check_preload_status(&self, domain: &str) -> Result<PreloadStatus, String> {
-        self.check_preload_status_from(domain, "https://hstspreload.org")
+        self.check_preload_status_from(domain, HSTS_PRELOAD_API, None)
             .await
+    }
+
+    /// Look `domain` up at `api_base_url` (through `proxy` when set). Never
+    /// fails: a rejected host name or failed lookup is an inconclusive status.
+    pub async fn lookup(
+        &self,
+        domain: &str,
+        api_base_url: &str,
+        proxy: Option<&crate::utils::proxy::ProxyConfig>,
+    ) -> PreloadStatus {
+        match self
+            .check_preload_status_from(domain, api_base_url, proxy)
+            .await
+        {
+            Ok(status) => status,
+            Err(error) => PreloadStatus::inconclusive(domain, error),
+        }
     }
 
     async fn check_preload_status_from(
         &self,
         domain: &str,
         api_base_url: &str,
+        proxy: Option<&crate::utils::proxy::ProxyConfig>,
     ) -> Result<PreloadStatus, String> {
         if domain.contains("://") {
             let url = url::Url::parse(domain)
@@ -115,7 +215,8 @@ impl HstsPreloadChecker {
             return Err("HSTS preload lookup does not accept dotted IP literals".to_string());
         }
 
-        // Normalize domain (remove www. prefix, lowercase)
+        // Normalize domain (host only, lowercase). `www.` is kept: the API
+        // answers for the exact host and reports a covering parent entry.
         let normalized = Self::normalize_domain(domain);
         if normalized.parse::<IpAddr>().is_ok() {
             return Err("HSTS preload lookup does not accept IP literals".to_string());
@@ -142,7 +243,7 @@ impl HstsPreloadChecker {
         self.wait_for_rate_limit().await;
 
         // Try API query
-        match Self::query_api_from(&normalized, api_base_url).await {
+        match Self::query_api_from(&normalized, api_base_url, proxy).await {
             Ok(status) => {
                 #[rustfmt::skip]
                 tracing::debug!(event_name = "hsts_preload.lookup.completed", outcome = "success", duration_ms = started.elapsed().as_millis() as u64, "HSTS preload lookup completed");
@@ -151,26 +252,21 @@ impl HstsPreloadChecker {
             }
             Err(api_error) => {
                 #[rustfmt::skip]
-                tracing::warn!(event_name = "hsts_preload.lookup.failed", error_type = "external_api", duration_ms = started.elapsed().as_millis() as u64, "HSTS preload lookup failed; returning unknown status");
-                // Fallback: create error status
-                let status = PreloadStatus {
-                    in_chrome: false,
-                    in_firefox: false,
-                    in_edge: false,
-                    in_safari: false,
-                    chromium_status: Some("unknown".to_string()),
-                    source: PreloadSource::Error(api_error),
-                };
-                Ok(status)
+                tracing::warn!(event_name = "hsts_preload.lookup.failed", error_type = "external_api", duration_ms = started.elapsed().as_millis() as u64, "HSTS preload lookup failed; returning inconclusive status");
+                Ok(PreloadStatus::inconclusive(&normalized, api_error))
             }
         }
     }
 
-    async fn query_api_from(domain: &str, api_base_url: &str) -> Result<PreloadStatus, String> {
+    async fn query_api_from(
+        domain: &str,
+        api_base_url: &str,
+        proxy: Option<&crate::utils::proxy::ProxyConfig>,
+    ) -> Result<PreloadStatus, String> {
         let encoded_domain = urlencoding::encode(domain);
         let url = format!("{api_base_url}/api/v2/status?domain={encoded_domain}");
 
-        let client = Self::build_http_client(reqwest::Client::builder())?;
+        let client = Self::build_http_client(Self::proxied_builder(proxy)?)?;
 
         // Make request
         let response = client
@@ -196,37 +292,43 @@ impl HstsPreloadChecker {
             .map_err(|e| format!("Failed to parse API response: {}", e))?;
 
         // Convert to PreloadStatus
-        Ok(Self::convert_api_response(api_response))
+        Ok(Self::convert_api_response(domain, api_response))
+    }
+
+    /// Route the lookup through `--proxy`. reqwest is built without SOCKS
+    /// support, so a SOCKS proxy fails the lookup instead of silently
+    /// bypassing the proxy and contacting hstspreload.org directly.
+    fn proxied_builder(
+        proxy: Option<&crate::utils::proxy::ProxyConfig>,
+    ) -> Result<reqwest::ClientBuilder, String> {
+        let builder = reqwest::Client::builder();
+        let Some(proxy) = proxy else {
+            return Ok(builder);
+        };
+        if proxy.is_socks() {
+            return Err("HSTS preload lookup does not support SOCKS proxies".to_string());
+        }
+        let proxy = reqwest::Proxy::all(proxy.url()).map_err(describe_proxy_error)?;
+        Ok(builder.proxy(proxy))
     }
 
     fn build_http_client(builder: reqwest::ClientBuilder) -> Result<reqwest::Client, String> {
         builder
+            .connect_timeout(HTTP_REQUEST_TIMEOUT)
             .timeout(HTTP_REQUEST_TIMEOUT)
             .build()
             .map_err(|e| format!("Failed to create HTTP client: {}", e))
     }
 
     /// Convert API response to PreloadStatus
-    fn convert_api_response(api_response: ApiResponse) -> PreloadStatus {
-        let chromium_status = api_response
-            .chrome
-            .as_ref()
-            .map(|c| c.status.clone())
-            .unwrap_or_else(|| api_response.status.clone());
-
-        // Determine browser status
-        let is_preloaded = chromium_status == "preloaded";
-
+    fn convert_api_response(domain: &str, api_response: ApiResponse) -> PreloadStatus {
         PreloadStatus {
-            // Chromium-based browsers (Chrome, Edge, Opera, Brave, etc.)
-            in_chrome: is_preloaded,
-            in_edge: is_preloaded, // Edge uses Chromium list
-            // Firefox and Safari maintain separate lists; the hstspreload.org API
-            // only provides Chromium status, so these are best-effort approximations.
-            // In practice the lists overlap heavily but are not identical.
-            in_firefox: is_preloaded,
-            in_safari: is_preloaded,
-            chromium_status: Some(chromium_status),
+            domain: domain.to_string(),
+            state: PreloadState::from_list_status(&api_response.status),
+            list_status: Some(api_response.status),
+            preloaded_domain: api_response
+                .preloaded_domain
+                .filter(|preloaded| !preloaded.is_empty()),
             source: PreloadSource::Api,
         }
     }
@@ -258,13 +360,6 @@ impl HstsPreloadChecker {
 
         if let Some(idx) = normalized.find(['/', '?', '#']) {
             normalized.truncate(idx);
-        }
-
-        // Remove www. prefix (ensure we don't create empty string)
-        if let Some(stripped) = normalized.strip_prefix("www.")
-            && !stripped.is_empty()
-        {
-            normalized = stripped.to_string();
         }
 
         // Remove host:port suffix, but do not truncate raw IPv6 literals.
@@ -353,6 +448,10 @@ impl HstsPreloadChecker {
             .count();
         Ok((cache.len(), valid_entries))
     }
+}
+
+fn describe_proxy_error(error: reqwest::Error) -> String {
+    format!("Invalid proxy for HSTS preload lookup: {error}")
 }
 
 /// Top 100 preloaded domains (fallback list for offline mode)
@@ -469,7 +568,10 @@ pub fn is_in_static_list(domain: &str) -> bool {
     if validate_hostname(&normalized).is_err() {
         return false;
     }
-    KNOWN_PRELOADED_DOMAINS.contains(&normalized.as_str())
+    // The listed apexes are preloaded with includeSubDomains, so `www.` is
+    // covered by its parent entry.
+    let apex = normalized.strip_prefix("www.").unwrap_or(&normalized);
+    KNOWN_PRELOADED_DOMAINS.contains(&apex)
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -538,7 +640,7 @@ mod tests {
     fn test_domain_normalization() {
         assert_eq!(
             HstsPreloadChecker::normalize_domain("WWW.EXAMPLE.COM"),
-            "example.com"
+            "www.example.com"
         );
         assert_eq!(
             HstsPreloadChecker::normalize_domain("example.com:443"),
@@ -550,15 +652,15 @@ mod tests {
         );
         assert_eq!(
             HstsPreloadChecker::normalize_domain("www.example.com:443"),
-            "example.com"
+            "www.example.com"
         );
         assert_eq!(
             HstsPreloadChecker::normalize_domain("https://www.example.com:443/path?q=1"),
-            "example.com"
+            "www.example.com"
         );
         assert_eq!(
             HstsPreloadChecker::normalize_domain("https://user:pass@www.example.com:443/path"),
-            "example.com"
+            "www.example.com"
         );
         assert_eq!(
             HstsPreloadChecker::normalize_domain("https://[2001:db8::1]:443/path"),
@@ -690,11 +792,10 @@ mod tests {
 
     fn preloaded_api_status() -> PreloadStatus {
         PreloadStatus {
-            in_chrome: true,
-            in_firefox: true,
-            in_edge: true,
-            in_safari: true,
-            chromium_status: Some("preloaded".to_string()),
+            domain: "example.com".to_string(),
+            state: PreloadState::Preloaded,
+            list_status: Some("preloaded".to_string()),
+            preloaded_domain: Some("example.com".to_string()),
             source: PreloadSource::Api,
         }
     }
@@ -716,48 +817,204 @@ mod tests {
 
         let cached_status = cached.expect("test assertion should succeed");
         assert_eq!(cached_status.source, PreloadSource::Cache);
-        assert!(cached_status.in_chrome);
+        assert_eq!(cached_status.state, PreloadState::Preloaded);
+    }
+
+    #[test]
+    fn test_api_conversion_maps_every_list_status() {
+        // Live hstspreload.org v2 response for a subdomain covered by its parent.
+        let api_response: ApiResponse = serde_json::from_str(
+            r#"{"name":"api.github.com","status":"preloaded","bulk":false,"preloadedDomain":"github.com"}"#,
+        )
+        .expect("v2 status response should parse");
+        let status = HstsPreloadChecker::convert_api_response("api.github.com", api_response);
+        assert_eq!(status.domain, "api.github.com");
+        assert_eq!(status.state, PreloadState::Preloaded);
+        assert_eq!(status.list_status.as_deref(), Some("preloaded"));
+        assert_eq!(status.preloaded_domain.as_deref(), Some("github.com"));
+        assert_eq!(status.source, PreloadSource::Api);
+
+        for (list_status, state) in [
+            ("pending", PreloadState::Pending),
+            ("unknown", PreloadState::NotPreloaded),
+            ("rejected", PreloadState::NotPreloaded),
+            ("removed", PreloadState::NotPreloaded),
+            ("something-new", PreloadState::Inconclusive),
+        ] {
+            let api_response: ApiResponse = serde_json::from_str(&format!(
+                r#"{{"name":"example.com","status":"{list_status}","bulk":false,"preloadedDomain":""}}"#
+            ))
+            .expect("v2 status response should parse");
+            let status = HstsPreloadChecker::convert_api_response("example.com", api_response);
+            assert_eq!(status.state, state, "{list_status}");
+            assert_eq!(status.preloaded_domain, None, "empty entry is no entry");
+        }
+    }
+
+    #[test]
+    fn preload_status_summary_names_every_state() {
+        let status = |state, list: Option<&str>, entry: Option<&str>, source| PreloadStatus {
+            domain: "www.example.com".to_string(),
+            state,
+            list_status: list.map(str::to_string),
+            preloaded_domain: entry.map(str::to_string),
+            source,
+        };
+        let api = || PreloadSource::Api;
+        assert_eq!(
+            status(
+                PreloadState::Preloaded,
+                Some("preloaded"),
+                Some("example.com"),
+                api()
+            )
+            .summary(),
+            "preloaded (via example.com)"
+        );
+        assert_eq!(
+            status(
+                PreloadState::Preloaded,
+                Some("preloaded"),
+                Some("www.example.com"),
+                api()
+            )
+            .summary(),
+            "preloaded"
+        );
+        assert_eq!(
+            status(
+                PreloadState::Preloaded,
+                Some("preloaded"),
+                None,
+                PreloadSource::Cache
+            )
+            .summary(),
+            "preloaded"
+        );
+        assert_eq!(
+            status(PreloadState::Pending, Some("pending"), None, api()).summary(),
+            "pending"
+        );
+        assert_eq!(
+            status(PreloadState::NotPreloaded, Some("rejected"), None, api()).summary(),
+            "not preloaded (list status: rejected)"
+        );
+        assert_eq!(
+            status(PreloadState::NotPreloaded, None, None, api()).summary(),
+            "not preloaded (list status: unknown)"
+        );
+        assert_eq!(
+            status(
+                PreloadState::Inconclusive,
+                None,
+                None,
+                PreloadSource::Error("API returned status: 503".to_string())
+            )
+            .summary(),
+            "inconclusive (API returned status: 503)"
+        );
+        assert_eq!(
+            status(
+                PreloadState::Inconclusive,
+                Some("pending-removal"),
+                None,
+                api()
+            )
+            .summary(),
+            "inconclusive (list status: pending-removal)"
+        );
+    }
+
+    #[test]
+    fn preload_state_labels_are_stable() {
+        assert_eq!(PreloadState::Preloaded.label(), "preloaded");
+        assert_eq!(PreloadState::Pending.label(), "pending");
+        assert_eq!(PreloadState::NotPreloaded.label(), "not preloaded");
+        assert_eq!(PreloadState::Inconclusive.label(), "inconclusive");
+        assert_eq!(
+            serde_json::to_value(PreloadState::NotPreloaded).unwrap(),
+            "not_preloaded"
+        );
     }
 
     #[tokio::test]
-    async fn test_api_conversion() {
-        let api_response = ApiResponse {
-            status: "preloaded".to_string(),
-            chrome: Some(ChromeStatus {
-                status: "preloaded".to_string(),
-            }),
-        };
+    async fn lookup_maps_rejected_hosts_to_inconclusive_and_never_contacts_the_api() {
+        let status = HstsPreloadChecker::new()
+            .lookup("192.0.2.1", "http://127.0.0.1:9", None)
+            .await;
+        assert_eq!(status.state, PreloadState::Inconclusive);
+        assert_eq!(status.domain, "192.0.2.1");
+        assert!(matches!(status.source, PreloadSource::Error(ref e) if e.contains("IP literals")));
+    }
 
-        let status = HstsPreloadChecker::convert_api_response(api_response);
-        assert!(status.in_chrome);
-        assert!(status.in_firefox);
-        assert!(status.in_edge);
-        assert!(status.in_safari);
-        assert_eq!(status.chromium_status, Some("preloaded".to_string()));
+    #[tokio::test]
+    async fn lookup_honours_http_proxy_and_refuses_socks() {
+        // The "proxy" is the local API fixture itself: a request routed through
+        // it reaches the fixture with an absolute-form URI and is answered.
+        let (proxy_url, server) = serve_api_response(
+            StatusCode::OK,
+            r#"{"status":"preloaded","preloadedDomain":"proxied.example"}"#.to_string(),
+        )
+        .await;
+        let proxy = crate::utils::proxy::ProxyConfig::parse(&proxy_url)
+            .expect("HTTP proxy URL should parse");
+        let mut checker = HstsPreloadChecker::new();
+        checker.rate_limit_duration = Duration::ZERO;
+        let status = checker
+            .lookup(
+                "proxied.example",
+                "http://hstspreload.invalid",
+                Some(&proxy),
+            )
+            .await;
+        assert_eq!(status.state, PreloadState::Preloaded, "{status:?}");
+        server.abort();
+
+        let socks = crate::utils::proxy::ProxyConfig::parse("socks5://127.0.0.1:9")
+            .expect("SOCKS proxy URL should parse");
+        let status = checker
+            .lookup("socks.example", HSTS_PRELOAD_API, Some(&socks))
+            .await;
+        assert_eq!(status.state, PreloadState::Inconclusive);
+        assert!(matches!(status.source, PreloadSource::Error(ref e) if e.contains("SOCKS")));
+    }
+
+    #[test]
+    fn proxy_errors_are_described() {
+        let error = reqwest::Proxy::all("http://[").expect_err("malformed proxy URL");
+        assert!(describe_proxy_error(error).contains("Invalid proxy for HSTS preload lookup"));
+    }
+
+    #[test]
+    fn shared_checker_is_a_single_instance() {
+        assert!(std::ptr::eq(
+            HstsPreloadChecker::shared(),
+            HstsPreloadChecker::shared()
+        ));
     }
 
     #[tokio::test]
     async fn test_query_api_uses_local_server_and_handles_failures() {
         let (api, server) =
             serve_api_response(StatusCode::OK, r#"{"status":"pending"}"#.to_string()).await;
-        let status = HstsPreloadChecker::query_api_from("example.com", &api)
+        let status = HstsPreloadChecker::query_api_from("example.com", &api, None)
             .await
             .expect("valid HSTS status response should parse");
-        assert_eq!(status.chromium_status.as_deref(), Some("pending"));
-        assert!(!status.in_chrome);
+        assert_eq!(status.list_status.as_deref(), Some("pending"));
+        assert_eq!(status.state, PreloadState::Pending);
         assert_eq!(status.source, PreloadSource::Api);
         server.abort();
 
         let (api, server) =
             serve_api_response(StatusCode::SERVICE_UNAVAILABLE, "unavailable".to_string()).await;
-        let error = HstsPreloadChecker::query_api_from("example.com", &api)
+        let error = HstsPreloadChecker::query_api_from("example.com", &api, None)
             .await
             .expect_err("failed HSTS API responses should be returned");
         assert!(error.contains("503"));
         server.abort();
 
         let (api, server) = serve_api_response(StatusCode::OK, "not json".to_string()).await;
-        let error = HstsPreloadChecker::query_api_from("example.com", &api)
+        let error = HstsPreloadChecker::query_api_from("example.com", &api, None)
             .await
             .expect_err("malformed HSTS API responses should be returned");
         assert!(error.contains("parse API response"));
@@ -765,13 +1022,13 @@ mod tests {
 
         let oversized = "x".repeat(1024 * 1024 + 1);
         let (api, server) = serve_api_response(StatusCode::OK, oversized).await;
-        let error = HstsPreloadChecker::query_api_from("example.com", &api)
+        let error = HstsPreloadChecker::query_api_from("example.com", &api, None)
             .await
             .expect_err("oversized HSTS API responses should be rejected");
         assert!(error.contains("response too large"));
         server.abort();
 
-        let error = HstsPreloadChecker::query_api_from("example.com", "not a URL")
+        let error = HstsPreloadChecker::query_api_from("example.com", "not a URL", None)
             .await
             .expect_err("invalid HSTS API URLs should become request errors");
         assert!(error.contains("API request failed"));
@@ -795,15 +1052,16 @@ mod tests {
         let mut checker = HstsPreloadChecker::new();
         checker.rate_limit_duration = Duration::ZERO;
         let status = checker
-            .check_preload_status_from("WWW.Example.com", &api)
+            .check_preload_status_from("WWW.Example.com", &api, None)
             .with_subscriber(dispatch.clone())
             .await
             .expect("valid domain lookup should succeed");
         assert_eq!(status.source, PreloadSource::Api);
-        assert!(status.in_chrome);
+        assert_eq!(status.state, PreloadState::Preloaded);
+        assert_eq!(status.domain, "www.example.com");
 
         let cached = checker
-            .check_preload_status_from("example.com", &api)
+            .check_preload_status_from("www.example.com", &api, None)
             .with_subscriber(dispatch.clone())
             .await
             .expect("repeated lookup should use cache");
@@ -815,13 +1073,13 @@ mod tests {
         let mut checker = HstsPreloadChecker::new();
         checker.rate_limit_duration = Duration::ZERO;
         let status = checker
-            .check_preload_status_from("example.org", &api)
+            .check_preload_status_from("example.org", &api, None)
             .with_subscriber(dispatch)
             .await
-            .expect("API failures should return an unknown fallback status");
-        assert_eq!(status.chromium_status.as_deref(), Some("unknown"));
+            .expect("API failures should return an inconclusive fallback status");
+        assert_eq!(status.state, PreloadState::Inconclusive);
+        assert_eq!(status.list_status, None);
         assert!(matches!(status.source, PreloadSource::Error(_)));
-        assert!(!status.in_chrome);
         server.abort();
 
         let output = String::from_utf8(output.lock().unwrap().clone())

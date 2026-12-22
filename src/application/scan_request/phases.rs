@@ -52,6 +52,7 @@ impl ScanRequest {
         // so the baseline must not send them an HTTPS request that can only fail.
         self.scan.prefs.headers
             || self.http.assume_http
+            || self.http.hsts_preload
             || (self.baseline_scan_requested()
                 && !self.has_starttls_negotiation_request()
                 && self.starttls_protocol().is_none())

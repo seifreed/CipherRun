@@ -272,6 +272,13 @@ pub fn generate_xml_report(results: &ScanResults) -> Result<String> {
         write_serde_section(&mut xml, "key_exchange_groups", groups)?;
     }
 
+    if let Some(preload) = results
+        .http_headers()
+        .and_then(|headers| headers.hsts_preload.as_ref())
+    {
+        write_serde_section(&mut xml, "hsts_preload", preload)?;
+    }
+
     if let Some(pqc) = results.pqc_readiness() {
         write_serde_section(&mut xml, "pqc_readiness", pqc)?;
     }
@@ -760,6 +767,49 @@ mod tests {
         assert!(!xml.contains("heartbeat_enabled"));
         assert!(!xml.contains("secure_renegotiation"));
         assert!(!xml.contains("session_resumption"));
+    }
+
+    #[test]
+    fn test_xml_reports_hsts_preload_status_only_when_looked_up() {
+        use crate::http::tester::{HeaderAnalysisResult, SecurityGrade};
+        let mut headers = HeaderAnalysisResult {
+            headers: Default::default(),
+            issues: Vec::new(),
+            score: 100,
+            grade: SecurityGrade::A,
+            hsts_analysis: None,
+            hsts_preload: None,
+            hpkp_analysis: None,
+            cookie_analysis: None,
+            datetime_check: None,
+            banner_detection: None,
+            reverse_proxy_detection: None,
+            http_status_code: None,
+            redirect_location: None,
+            redirect_chain: Vec::new(),
+            server_hostname: None,
+        };
+        let with_headers = |headers: HeaderAnalysisResult| ScanResults {
+            target: "example.com:443".to_string(),
+            http: Some(crate::scanner::HttpResults {
+                http_headers: Some(headers),
+            }),
+            ..Default::default()
+        };
+        let xml = generate_xml_report(&with_headers(headers.clone())).unwrap();
+        assert!(!xml.contains("hsts_preload"));
+
+        headers.hsts_preload = Some(crate::http::hsts_preload::PreloadStatus {
+            domain: "example.com".to_string(),
+            state: crate::http::hsts_preload::PreloadState::NotPreloaded,
+            list_status: Some("unknown".to_string()),
+            preloaded_domain: None,
+            source: crate::http::hsts_preload::PreloadSource::Api,
+        });
+        let xml = generate_xml_report(&with_headers(headers)).unwrap();
+        assert!(xml.contains("<hsts_preload>"), "{xml}");
+        assert!(xml.contains("<state>not_preloaded</state>"), "{xml}");
+        assert!(xml.contains("<list_status>unknown</list_status>"), "{xml}");
     }
 
     #[test]

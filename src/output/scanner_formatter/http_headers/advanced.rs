@@ -4,6 +4,7 @@ use colored::Colorize;
 impl<'a> ScannerFormatter<'a> {
     pub fn display_advanced_header_analysis(&self, result: &HeaderAnalysisResult) {
         self.display_hsts_analysis(result);
+        self.display_hsts_preload(result);
         self.display_hpkp_analysis(result);
         self.display_cookie_analysis(result);
         self.display_datetime_check(result);
@@ -32,6 +33,12 @@ impl<'a> ScannerFormatter<'a> {
                 println!("    includeSubDomains: {}", hsts.include_subdomains);
                 println!("    preload:           {}", hsts.preload);
             }
+        }
+    }
+
+    pub(super) fn display_hsts_preload(&self, result: &HeaderAnalysisResult) {
+        if let Some(status) = &result.hsts_preload {
+            println!("  Preload list ({}): {}", status.domain, status.summary());
         }
     }
 

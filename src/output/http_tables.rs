@@ -37,26 +37,31 @@ pub(crate) fn http_tables(results: &ScanResults) -> Vec<ReportTable> {
 
     if let Some(headers) = results.http_headers() {
         let hsts = headers.hsts_analysis.as_ref();
+        let mut rows = vec![
+            vec!["Grade".to_string(), format!("{:?}", headers.grade)],
+            vec!["Score".to_string(), format!("{}/100", headers.score)],
+            vec![
+                "HSTS".to_string(),
+                or_na(hsts.map(|hsts| hsts.details.clone())),
+            ],
+            vec![
+                "HSTS Max-Age".to_string(),
+                or_na(
+                    hsts.and_then(|hsts| hsts.max_age)
+                        .map(|age| age.to_string()),
+                ),
+            ],
+        ];
+        // Only present when the opt-in --hsts-preload lookup ran.
+        if let Some(status) = &headers.hsts_preload {
+            rows.push(vec!["HSTS Preload List".to_string(), status.summary()]);
+        }
         tables.push(ReportTable {
             title: "HTTP Security Headers",
             subsection: false,
             key_value: true,
             headers: vec!["Field", "Value"],
-            rows: vec![
-                vec!["Grade".to_string(), format!("{:?}", headers.grade)],
-                vec!["Score".to_string(), format!("{}/100", headers.score)],
-                vec![
-                    "HSTS".to_string(),
-                    or_na(hsts.map(|hsts| hsts.details.clone())),
-                ],
-                vec![
-                    "HSTS Max-Age".to_string(),
-                    or_na(
-                        hsts.and_then(|hsts| hsts.max_age)
-                            .map(|age| age.to_string()),
-                    ),
-                ],
-            ],
+            rows,
         });
 
         if !headers.issues.is_empty() {
@@ -136,6 +141,7 @@ mod tests {
             score: 90,
             grade: SecurityGrade::A,
             hsts_analysis: hsts,
+            hsts_preload: None,
             hpkp_analysis: None,
             cookie_analysis: None,
             datetime_check: None,
@@ -273,6 +279,28 @@ mod tests {
                     "handshake failure"
                 ],
             ]
+        );
+    }
+
+    #[test]
+    fn hsts_preload_status_adds_a_row_only_when_looked_up() {
+        let mut header_result = headers(None, Vec::new());
+        assert_eq!(
+            http_tables(&with_http(header_result.clone()))[0].rows.len(),
+            4
+        );
+
+        header_result.hsts_preload = Some(crate::http::hsts_preload::PreloadStatus {
+            domain: "www.example.com".to_string(),
+            state: crate::http::hsts_preload::PreloadState::Preloaded,
+            list_status: Some("preloaded".to_string()),
+            preloaded_domain: Some("example.com".to_string()),
+            source: crate::http::hsts_preload::PreloadSource::Api,
+        });
+        let tables = http_tables(&with_http(header_result));
+        assert_eq!(
+            tables[0].rows[4],
+            vec!["HSTS Preload List", "preloaded (via example.com)"]
         );
     }
 

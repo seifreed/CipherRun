@@ -649,6 +649,7 @@ impl Args {
                 user_agent: self.http.user_agent.clone(),
                 basicauth: self.http.basicauth.clone(),
                 assume_http: self.http.assume_http,
+                hsts_preload: self.http.hsts_preload,
             },
             starttls: crate::application::scan_request::ScanRequestStarttls {
                 protocol: self.starttls.protocol.clone(),

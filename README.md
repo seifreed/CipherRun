@@ -599,6 +599,21 @@ becomes `A+` when the server sends HTTP Strict Transport Security with a
 must send it (the shortest `max-age` counts). When no HSTS header was seen,
 because the HTTP request failed or the target does not speak HTTP (STARTTLS,
 RDP, `--mx`), no `+` is awarded.
+`--hsts-preload` (opt-in, also turns on the header request) looks the host up
+on the HSTS preload list through the hstspreload.org v2 status API. It sends
+the scanned hostname (or the `--sni-name` override) to that third party, so
+it never runs by default and API scans never request it. The lookup goes
+through `--proxy` when it is an HTTP proxy; a SOCKS proxy makes the lookup
+inconclusive instead of contacting the service directly. The status is
+`preloaded` (directly or through a parent entry with includeSubDomains, shown
+as "via"), `pending`, `not preloaded` (unknown, rejected or removed) or
+`inconclusive` (lookup failed, IP literal or local name), in the terminal,
+JSON (`http.http_headers.hsts_preload`), XML (`hsts_preload`), CSV and HTML.
+When the header asks for preloading and the host is not on the list, an
+`INFO` finding says whether the header meets the list's requirements
+(`max-age` >= 31536000, `includeSubDomains`, `preload`); preload findings
+never change the header score or grade. Only the Chromium list is queried;
+Firefox, Safari and Edge derive their lists from it.
 `--no-check-certificate` grades as if the certificate were trusted (SSL Labs'
 "trust ignored" grade) but the report keeps the real expiry, hostname and
 trust status, so an expired or untrusted certificate is never shown as valid.

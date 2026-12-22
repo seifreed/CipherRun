@@ -170,6 +170,7 @@ mod tests {
                     score: 100,
                     grade: crate::http::tester::SecurityGrade::A,
                     hsts_analysis: None,
+                    hsts_preload: None,
                     hpkp_analysis: None,
                     cookie_analysis: None,
                     datetime_check: None,

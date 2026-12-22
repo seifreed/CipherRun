@@ -1,6 +1,6 @@
 // HTTP Security Headers Checker - Validate security headers
 
-use super::hsts_preload::{PreloadSource, PreloadStatus};
+use super::hsts_preload::{PreloadState, PreloadStatus};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -54,53 +54,20 @@ pub enum IssueType {
 pub struct SecurityHeaderChecker;
 
 impl SecurityHeaderChecker {
-    /// Check all security headers (synchronous version without preload check)
+    /// Check all security headers (without an HSTS preload list status)
     pub fn check_all_headers(headers: &HashMap<String, String>) -> Vec<HeaderIssue> {
-        let mut issues = Vec::new();
-
-        // Check critical security headers
-        Self::check_hsts(headers, &mut issues, None);
-        Self::check_csp(headers, &mut issues);
-        Self::check_x_frame_options(headers, &mut issues);
-        Self::check_x_content_type_options(headers, &mut issues);
-        Self::check_x_xss_protection(headers, &mut issues);
-        Self::check_referrer_policy(headers, &mut issues);
-        Self::check_permissions_policy(headers, &mut issues);
-        Self::check_expect_ct(headers, &mut issues);
-        Self::check_expect_staple(headers, &mut issues);
-        Self::check_cors(headers, &mut issues);
-
-        issues
+        Self::check_all_headers_with_preload(headers, None)
     }
 
-    /// Check all security headers with HSTS preload verification (async version)
-    pub async fn check_all_headers_with_preload(
+    /// Check all security headers; `preload_status` (from the opt-in
+    /// `--hsts-preload` lookup) adds an informational preload-list finding
+    /// when the HSTS header carries the `preload` directive. Those findings
+    /// are `Info`, so the header score does not depend on the lookup.
+    pub fn check_all_headers_with_preload(
         headers: &HashMap<String, String>,
-        domain: &str,
+        preload_status: Option<&PreloadStatus>,
     ) -> Vec<HeaderIssue> {
         let mut issues = Vec::new();
-
-        // Check HSTS with preload verification
-        use super::hsts_preload::HstsPreloadChecker;
-        let checker = HstsPreloadChecker::new();
-
-        // Check if HSTS has preload directive
-        let has_preload = if let Some((_, value)) =
-            Self::find_header_case_insensitive(headers, "strict-transport-security")
-        {
-            Self::has_semicolon_directive(value, "preload")
-        } else {
-            false
-        };
-
-        // Only check preload status if preload directive is present
-        let preload_status = if has_preload {
-            Some(preload_status_from_result(
-                checker.check_preload_status(domain).await,
-            ))
-        } else {
-            None
-        };
 
         Self::check_hsts(headers, &mut issues, preload_status);
         Self::check_csp(headers, &mut issues);
@@ -120,7 +87,7 @@ impl SecurityHeaderChecker {
     fn check_hsts(
         headers: &HashMap<String, String>,
         issues: &mut Vec<HeaderIssue>,
-        preload_status: Option<PreloadStatus>,
+        preload_status: Option<&PreloadStatus>,
     ) {
         let key = Self::find_header_case_insensitive(headers, "strict-transport-security");
 
@@ -202,59 +169,14 @@ impl SecurityHeaderChecker {
                         .to_string(),
                     preload_status: None,
                 });
-            } else if let Some(status) = &preload_status {
-                // Preload directive is present, check if actually preloaded
-                // Include Safari in the trigger so it matches the browsers_missing
-                // list and severity count below; otherwise a domain missing only
-                // from Safari would be reported nowhere yet inflate severity elsewhere.
-                let not_in_browsers =
-                    !status.in_chrome || !status.in_firefox || !status.in_edge || !status.in_safari;
-
-                if let PreloadSource::Error(error) = &status.source {
-                    issues.push(HeaderIssue {
-                        header_name: "Strict-Transport-Security".to_string(),
-                        severity: IssueSeverity::Info,
-                        issue_type: IssueType::Invalid,
-                        description: format!("HSTS preload status check failed: {}", error),
-                        recommendation: "Retry preload verification later".to_string(),
-                        preload_status: Some(status.clone()),
-                    });
-                } else if not_in_browsers {
-                    let mut browsers_missing = Vec::new();
-                    if !status.in_chrome {
-                        browsers_missing.push("Chrome");
-                    }
-                    if !status.in_firefox {
-                        browsers_missing.push("Firefox");
-                    }
-                    if !status.in_edge {
-                        browsers_missing.push("Edge");
-                    }
-                    if !status.in_safari {
-                        browsers_missing.push("Safari");
-                    }
-
-                    let severity = if browsers_missing.len() >= 3 {
-                        IssueSeverity::Medium
-                    } else {
-                        IssueSeverity::Low
-                    };
-
-                    issues.push(HeaderIssue {
-                        header_name: "Strict-Transport-Security".to_string(),
-                        severity,
-                        issue_type: IssueType::Weak,
-                        description: format!(
-                            "HSTS preload directive present but not in browser preload lists: {}",
-                            browsers_missing.join(", ")
-                        ),
-                        recommendation: format!(
-                            "Submit domain to https://hstspreload.org/ (Status: {})",
-                            status.chromium_status.as_deref().unwrap_or("unknown")
-                        ),
-                        preload_status: Some(status.clone()),
-                    });
-                }
+            } else if let Some(status) = preload_status {
+                // hstspreload.org's header requirements: max-age of at least
+                // one year, includeSubDomains and preload (present here).
+                let meets_requirements = includes_subdomains
+                    && max_age
+                        .and_then(|age| age.parse::<u64>().ok())
+                        .is_some_and(|age| age >= 31_536_000);
+                issues.extend(preload_list_issue(status, meets_requirements));
             }
         } else {
             issues.push(HeaderIssue {
@@ -587,18 +509,45 @@ impl SecurityHeaderChecker {
     }
 }
 
-fn preload_status_from_result(result: Result<PreloadStatus, String>) -> PreloadStatus {
-    match result {
-        Ok(status) => status,
-        Err(error) => PreloadStatus {
-            in_chrome: false,
-            in_firefox: false,
-            in_edge: false,
-            in_safari: false,
-            chromium_status: Some("unknown".to_string()),
-            source: PreloadSource::Error(error),
-        },
-    }
+/// Informational finding for a host whose HSTS header asks for preloading.
+fn preload_list_issue(status: &PreloadStatus, meets_requirements: bool) -> Option<HeaderIssue> {
+    let (issue_type, description, recommendation) = match status.state {
+        PreloadState::Preloaded => return None,
+        PreloadState::Pending => (
+            IssueType::Weak,
+            format!("HSTS preload submission for {} is pending", status.domain),
+            "No action needed; browsers include the entry in a later release".to_string(),
+        ),
+        PreloadState::NotPreloaded => (
+            IssueType::Weak,
+            format!(
+                "HSTS preload directive present but {} is not on the preload list (list status: {})",
+                status.domain,
+                status.list_status.as_deref().unwrap_or("unknown")
+            ),
+            if meets_requirements {
+                "The header meets the list's requirements (max-age >= 31536000, includeSubDomains, preload); submit the registrable domain at https://hstspreload.org/".to_string()
+            } else {
+                "The header does not meet the list's requirements yet (max-age >= 31536000 and includeSubDomains); fix it before submitting at https://hstspreload.org/".to_string()
+            },
+        ),
+        PreloadState::Inconclusive => (
+            IssueType::Invalid,
+            format!(
+                "HSTS preload list lookup for {} was inconclusive",
+                status.domain
+            ),
+            "Retry the --hsts-preload lookup later".to_string(),
+        ),
+    };
+    Some(HeaderIssue {
+        header_name: "Strict-Transport-Security".to_string(),
+        severity: IssueSeverity::Info,
+        issue_type,
+        description,
+        recommendation,
+        preload_status: Some(status.clone()),
+    })
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]

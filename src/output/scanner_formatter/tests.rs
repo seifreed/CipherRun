@@ -1081,6 +1081,7 @@ fn test_display_sections_smoke() {
         }],
         score: 75,
         grade: SecurityGrade::B,
+        hsts_preload: None,
         hsts_analysis: Some(HstsAnalysis {
             enabled: true,
             max_age: Some(63_072_000),
@@ -1255,6 +1256,7 @@ fn test_display_results_summary_and_headers() {
         score: 100,
         grade: SecurityGrade::A,
         hsts_analysis: None,
+        hsts_preload: None,
         hpkp_analysis: None,
         cookie_analysis: None,
         datetime_check: None,
@@ -1328,6 +1330,7 @@ fn http_headers_without_response_metadata_render_without_metadata_lines() {
         score: 100,
         grade: SecurityGrade::A,
         hsts_analysis: None,
+        hsts_preload: None,
         hpkp_analysis: None,
         cookie_analysis: None,
         datetime_check: None,
@@ -1762,6 +1765,7 @@ fn test_advanced_header_formatter_covers_disabled_and_optional_details() {
         issues: vec![],
         score: 100,
         grade: SecurityGrade::A,
+        hsts_preload: None,
         hsts_analysis: Some(HstsAnalysis {
             enabled: false,
             max_age: None,
@@ -1853,6 +1857,13 @@ fn test_advanced_header_formatter_covers_disabled_and_optional_details() {
     proxy.proxy_type = Some("reverse proxy".to_string());
     formatter.display_advanced_header_analysis(&result);
 
+    result.hsts_preload = Some(crate::http::hsts_preload::PreloadStatus {
+        domain: "example.com".to_string(),
+        state: crate::http::hsts_preload::PreloadState::Pending,
+        list_status: Some("pending".to_string()),
+        preloaded_domain: None,
+        source: crate::http::hsts_preload::PreloadSource::Api,
+    });
     result.hsts_analysis.as_mut().unwrap().max_age = None;
     result.cookie_analysis.as_mut().unwrap().cookies.clear();
     let proxy = result.reverse_proxy_detection.as_mut().unwrap();

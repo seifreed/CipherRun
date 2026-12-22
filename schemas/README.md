@@ -30,6 +30,9 @@ The current JSON output contract is schema `1.1`:
   CipherRun has always emitted (`hexcode`, `openssl_name`, `iana_name`,
   `bits`, ...); the schema previously declared them as strings, so real scan
   output with any cipher failed validation.
+- Added optional `http.http_headers.hsts_preload` (`domain`, `state`
+  `preloaded`/`pending`/`not_preloaded`/`inconclusive`, `list_status`,
+  `preloaded_domain`, `source`), present only with `--hsts-preload`.
 - Added explicit status, detection method, and confidence enums.
 - Added structured evidence, limitations, references, remediation, and probe safety metadata.
 

@@ -32,40 +32,10 @@ async fn main() -> Result<(), String> {
 
     match checker.check_preload_status(domain).await {
         Ok(status) => {
-            println!(
-                "   Chrome:   {}",
-                if status.in_chrome {
-                    "✓ In list"
-                } else {
-                    "✗ Not in list"
-                }
-            );
-            println!(
-                "   Firefox:  {}",
-                if status.in_firefox {
-                    "✓ In list"
-                } else {
-                    "✗ Not in list"
-                }
-            );
-            println!(
-                "   Edge:     {}",
-                if status.in_edge {
-                    "✓ In list"
-                } else {
-                    "✗ Not in list"
-                }
-            );
-            println!(
-                "   Safari:   {}",
-                if status.in_safari {
-                    "✓ In list"
-                } else {
-                    "✗ Not in list"
-                }
-            );
-            println!("   Status:   {:?}", status.chromium_status);
-            println!("   Source:   {:?}", status.source);
+            println!("   State:            {}", status.state.label());
+            println!("   List status:      {:?}", status.list_status);
+            println!("   Preloaded domain: {:?}", status.preloaded_domain);
+            println!("   Source:           {:?}", status.source);
         }
         Err(e) => {
             println!("   Error: {}", e);

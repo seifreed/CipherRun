@@ -11,6 +11,10 @@ pub struct ScanRequestHttp {
     /// Treat the target as HTTP and force HTTP header analysis even when it would
     /// not otherwise run (`--assume-http`).
     pub assume_http: bool,
+    /// Look the host up on the HSTS preload list at hstspreload.org
+    /// (`--hsts-preload`). Off by default and never set by the API: it sends
+    /// the scanned hostname to a third party.
+    pub hsts_preload: bool,
 }
 
 impl ScanRequestHttp {

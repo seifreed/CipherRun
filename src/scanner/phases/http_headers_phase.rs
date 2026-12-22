@@ -116,6 +116,7 @@ impl HttpHeadersPhase {
         analyzer
             .with_client_identity(context.mtls_config.as_ref())
             .with_sni(context.args.tls.sni_name.clone())
+            .with_hsts_preload(context.args.http.hsts_preload)
     }
 }
 
@@ -336,6 +337,20 @@ mod tests {
         let mut context = test_scan_context(args);
         let analyzer = HttpHeadersPhase::new().configure_analyzer(&mut context);
         assert_eq!(analyzer.sni_hostname_for_test(), Some("vhost.sni.test"));
+    }
+
+    #[test]
+    fn test_configure_analyzer_threads_hsts_preload_opt_in() {
+        let context = &mut test_scan_context(ScanRequest::default());
+        let analyzer = HttpHeadersPhase::new().configure_analyzer(context);
+        assert!(!analyzer.hsts_preload_enabled_for_test());
+
+        let mut args = ScanRequest::default();
+        args.http.hsts_preload = true;
+        assert!(HttpHeadersPhase::new().should_run(&args));
+        let mut context = test_scan_context(args);
+        let analyzer = HttpHeadersPhase::new().configure_analyzer(&mut context);
+        assert!(analyzer.hsts_preload_enabled_for_test());
     }
 
     #[test]

@@ -27,6 +27,10 @@ pub struct HttpArgs {
     #[arg(long = "assume-http")]
     pub assume_http: bool,
 
+    /// Look the host up on the HSTS preload list (sends the hostname to hstspreload.org; honours --proxy)
+    #[arg(long = "hsts-preload")]
+    pub hsts_preload: bool,
+
     // ============ Operational Modes ============
     /// IDS-friendly mode: throttle cipher-suite probes to avoid triggering IDS/IPS
     #[arg(long = "ids-friendly")]
@@ -60,6 +64,12 @@ mod tests {
         assert!(!args.assume_http);
         assert!(!args.ids_friendly);
         assert!(!args.sneaky);
+        assert!(!args.hsts_preload);
+        assert!(
+            TestCli::parse_from(["test", "--hsts-preload"])
+                .args
+                .hsts_preload
+        );
     }
 
     #[test]

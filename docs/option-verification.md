@@ -205,6 +205,7 @@ Each flag was run alone with `--json`; the verdict column compares with the serv
 | `--reqheader` (twice) | `x-htest: one`, `x-htest2: two` | verified |
 | `--basicauth hu:hp` | `authorization: Basic aHU6aHA=` | verified |
 | `--assume-http` | HTTP request sent with `--tls12` only | verified |
+| `--hsts-preload` | github.com: `Preload list (github.com): preloaded`; JSON/XML/CSV/HTML carry the status | verified |
 | `--sneaky` | `user-agent: Mozilla/5.0 (X11; Linux x86_64; rv:94.0) ...` | verified |
 
 ## Matrix: pacing, timeouts and retries

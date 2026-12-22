@@ -268,6 +268,20 @@ pub fn generate_csv(results: &ScanResults) -> Result<String> {
             output.push('\n');
         }
 
+        if let Some(preload) = &headers.hsts_preload {
+            output.push_str("=== HSTS PRELOAD LIST ===\n");
+            output.push_str("Domain,Status,List Status,Preloaded Domain,Summary\n");
+            output.push_str(&format!(
+                "{},{},{},{},{}\n",
+                csv_cell(&preload.domain),
+                preload.state.label(),
+                csv_cell(preload.list_status.as_deref().unwrap_or("")),
+                csv_cell(preload.preloaded_domain.as_deref().unwrap_or("")),
+                csv_cell(&preload.summary())
+            ));
+            output.push('\n');
+        }
+
         if let Some(cookies) = &headers.cookie_analysis {
             output.push_str("=== COOKIE SECURITY ===\n");
             output.push_str(
@@ -860,6 +874,13 @@ mod tests {
             }],
             score: 75,
             grade: SecurityGrade::B,
+            hsts_preload: Some(crate::http::hsts_preload::PreloadStatus {
+                domain: "www.example.com".to_string(),
+                state: crate::http::hsts_preload::PreloadState::Preloaded,
+                list_status: Some("preloaded".to_string()),
+                preloaded_domain: Some("example.com".to_string()),
+                source: crate::http::hsts_preload::PreloadSource::Api,
+            }),
             hsts_analysis: Some(HstsAnalysis {
                 enabled: true,
                 max_age: Some(63_072_000),
@@ -977,6 +998,9 @@ mod tests {
         let csv = generate_csv(&results).expect("test assertion should succeed");
         assert!(csv.contains("HTTP SECURITY HEADERS"));
         assert!(csv.contains("HSTS ANALYSIS"));
+        assert!(csv.contains(
+            "=== HSTS PRELOAD LIST ===\nDomain,Status,List Status,Preloaded Domain,Summary\nwww.example.com,preloaded,preloaded,example.com,preloaded (via example.com)\n"
+        ));
         assert!(csv.contains("COOKIE SECURITY"));
         assert!(csv.contains("DATE/TIME CHECK"));
         assert!(csv.contains("SERVER BANNERS"));
@@ -1092,6 +1116,7 @@ mod tests {
             issues: Vec::new(),
             score: 0,
             grade: SecurityGrade::F,
+            hsts_preload: None,
             hsts_analysis: Some(HstsAnalysis {
                 enabled: false,
                 max_age: None,
@@ -1131,6 +1156,7 @@ mod tests {
             score: 0,
             grade: SecurityGrade::F,
             hsts_analysis: None,
+            hsts_preload: None,
             hpkp_analysis: None,
             cookie_analysis: None,
             datetime_check: Some(DateTimeCheck {
@@ -1167,6 +1193,7 @@ mod tests {
             score: 100,
             grade: SecurityGrade::A,
             hsts_analysis: None,
+            hsts_preload: None,
             hpkp_analysis: None,
             cookie_analysis: None,
             datetime_check: None,

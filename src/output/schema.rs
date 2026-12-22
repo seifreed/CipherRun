@@ -559,6 +559,10 @@ impl CipherRunSchema {
                             "description": "HTTP security headers analysis",
                             "properties": {
                                 "hsts": { "type": "object" },
+                                "hsts_preload": {
+                                    "type": ["object", "null"],
+                                    "description": "HSTS preload list status (only with --hsts-preload)"
+                                },
                                 "hpkp": { "type": "object" },
                                 "csp": { "type": "object" },
                                 "x_frame_options": { "type": "object" },

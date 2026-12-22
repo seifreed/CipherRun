@@ -55,6 +55,7 @@ fn test_scan_results_accessors_and_mutators() {
         score: 100,
         grade: SecurityGrade::A,
         hsts_analysis: None,
+        hsts_preload: None,
         hpkp_analysis: None,
         cookie_analysis: None,
         datetime_check: None,
@@ -1635,6 +1636,7 @@ fn test_build_conservative_multi_ip_result_keeps_only_sections_every_backend_agr
         score: 100,
         grade: SecurityGrade::A,
         hsts_analysis: None,
+        hsts_preload: None,
         hpkp_analysis: None,
         cookie_analysis: None,
         datetime_check: None,
@@ -1806,6 +1808,7 @@ fn hsts_backend(hsts_max_age: Option<u64>, header_score: u8) -> (ScanResults, Ce
     };
     results.http_mut().http_headers = Some(HeaderAnalysisResult {
         hsts_analysis: Some(crate::http::headers_advanced::parse_hsts(&headers)),
+        hsts_preload: None,
         headers,
         issues: vec![],
         score: header_score,

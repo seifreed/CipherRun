@@ -1226,6 +1226,13 @@
             "hsts": {
               "type": "object"
             },
+            "hsts_preload": {
+              "description": "HSTS preload list status (only with --hsts-preload)",
+              "type": [
+                "object",
+                "null"
+              ]
+            },
             "x_content_type_options": {
               "type": "object"
             },

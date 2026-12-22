@@ -165,7 +165,7 @@ fn test_permissions_policy_missing() {
 
 #[test]
 fn valid_security_headers_and_complete_hsts_preload_status_are_accepted() {
-    use crate::http::hsts_preload::{PreloadSource, PreloadStatus};
+    use crate::http::hsts_preload::{PreloadSource, PreloadState};
 
     let headers = headers(&[
         (
@@ -191,16 +191,13 @@ fn valid_security_headers_and_complete_hsts_preload_status_are_accepted() {
         );
     }
 
-    let preload = PreloadStatus {
-        in_chrome: true,
-        in_firefox: true,
-        in_edge: true,
-        in_safari: true,
-        chromium_status: Some("preloaded".to_string()),
-        source: PreloadSource::Api,
-    };
+    let preload = list_status(
+        PreloadState::Preloaded,
+        Some("preloaded"),
+        PreloadSource::Api,
+    );
     let mut hsts_issues = Vec::new();
-    SecurityHeaderChecker::check_hsts(&headers, &mut hsts_issues, Some(preload));
+    SecurityHeaderChecker::check_hsts(&headers, &mut hsts_issues, Some(&preload));
     assert!(hsts_issues.is_empty());
 }
 
@@ -330,94 +327,6 @@ fn test_hsts_missing_preload() {
 }
 
 #[test]
-fn test_hsts_preload_missing_only_from_safari_is_reported() {
-    use crate::http::hsts_preload::{PreloadSource, PreloadStatus};
-
-    let headers = headers(&[(
-        "Strict-Transport-Security",
-        "max-age=31536000; includeSubDomains; preload",
-    )]);
-
-    // Present in Chrome/Firefox/Edge, absent only from Safari: must still produce
-    // a preload-list issue naming Safari (the trigger used to ignore Safari).
-    let status = PreloadStatus {
-        in_chrome: true,
-        in_firefox: true,
-        in_edge: true,
-        in_safari: false,
-        chromium_status: Some("preloaded".to_string()),
-        source: PreloadSource::Api,
-    };
-
-    let mut issues = Vec::new();
-    SecurityHeaderChecker::check_hsts(&headers, &mut issues, Some(status));
-
-    assert!(issues.iter().any(|i| {
-        i.header_name == "Strict-Transport-Security"
-            && matches!(i.issue_type, IssueType::Weak)
-            && i.description.contains("Safari")
-    }));
-}
-
-#[test]
-fn test_hsts_preload_missing_from_three_browsers_has_medium_severity() {
-    use crate::http::hsts_preload::{PreloadSource, PreloadStatus};
-
-    let headers = headers(&[(
-        "Strict-Transport-Security",
-        "max-age=31536000; includeSubDomains; preload",
-    )]);
-    let status = PreloadStatus {
-        in_chrome: false,
-        in_firefox: false,
-        in_edge: false,
-        in_safari: true,
-        chromium_status: None,
-        source: PreloadSource::Api,
-    };
-    let mut issues = Vec::new();
-
-    SecurityHeaderChecker::check_hsts(&headers, &mut issues, Some(status));
-
-    let issue = issues
-        .iter()
-        .find(|issue| issue.header_name == "Strict-Transport-Security")
-        .expect("missing browser preload entries should be reported");
-    assert_eq!(issue.severity, IssueSeverity::Medium);
-    assert!(issue.description.contains("Chrome, Firefox, Edge"));
-}
-
-#[test]
-fn test_hsts_preload_check_error_is_reported() {
-    use crate::http::hsts_preload::{PreloadSource, PreloadStatus};
-
-    let headers = headers(&[(
-        "Strict-Transport-Security",
-        "max-age=31536000; includeSubDomains; preload",
-    )]);
-
-    let status = PreloadStatus {
-        in_chrome: false,
-        in_firefox: false,
-        in_edge: false,
-        in_safari: false,
-        chromium_status: Some("unknown".to_string()),
-        source: PreloadSource::Error("cache lock failed".to_string()),
-    };
-
-    let mut issues = Vec::new();
-    SecurityHeaderChecker::check_hsts(&headers, &mut issues, Some(status));
-
-    assert!(issues.iter().any(|issue| {
-        issue.header_name == "Strict-Transport-Security"
-            && matches!(issue.issue_type, IssueType::Invalid)
-            && issue
-                .description
-                .contains("HSTS preload status check failed")
-    }));
-}
-
-#[test]
 fn test_hsts_directives_match_exact_tokens() {
     let headers = headers(&[(
         "Strict-Transport-Security",
@@ -507,88 +416,6 @@ fn test_csp_unsafe_eval_is_flagged() {
     }));
 }
 
-#[tokio::test]
-async fn async_header_check_skips_preload_lookup_without_preload_directive() {
-    let headers = headers(&[(
-        "Strict-Transport-Security",
-        "max-age=31536000; includeSubDomains",
-    )]);
-
-    let issues =
-        SecurityHeaderChecker::check_all_headers_with_preload(&headers, "example.invalid").await;
-    let hsts_issues = issues
-        .iter()
-        .filter(|issue| issue.header_name == "Strict-Transport-Security")
-        .collect::<Vec<_>>();
-
-    assert!(hsts_issues.iter().any(|issue| {
-        issue.description.contains("HSTS preload not enabled") && issue.preload_status.is_none()
-    }));
-    assert!(
-        issues
-            .iter()
-            .any(|issue| issue.header_name == "Content-Security-Policy")
-    );
-
-    let issues =
-        SecurityHeaderChecker::check_all_headers_with_preload(&HashMap::new(), "bad host").await;
-    assert!(issues.iter().any(|issue| {
-        issue.header_name == "Strict-Transport-Security"
-            && matches!(issue.issue_type, IssueType::Missing)
-    }));
-}
-
-#[test]
-fn preload_status_conversion_preserves_successful_api_result() {
-    use crate::http::hsts_preload::{PreloadSource, PreloadStatus};
-
-    let status = preload_status_from_result(Ok(PreloadStatus {
-        in_chrome: true,
-        in_firefox: true,
-        in_edge: true,
-        in_safari: true,
-        chromium_status: Some("preloaded".to_string()),
-        source: PreloadSource::Api,
-    }));
-
-    assert!(status.in_chrome && status.in_firefox && status.in_edge && status.in_safari);
-    assert_eq!(status.chromium_status.as_deref(), Some("preloaded"));
-    assert_eq!(status.source, PreloadSource::Api);
-}
-
-#[tokio::test]
-async fn async_header_check_reports_preload_validation_errors_and_keeps_other_findings() {
-    let headers = headers(&[(
-        "Strict-Transport-Security",
-        "max-age=31536000; includeSubDomains; preload",
-    )]);
-
-    let issues = SecurityHeaderChecker::check_all_headers_with_preload(&headers, "bad host").await;
-    let hsts_issue = issues
-        .iter()
-        .find(|issue| issue.header_name == "Strict-Transport-Security")
-        .expect("invalid preload lookup should still report the HSTS issue");
-
-    assert!(matches!(hsts_issue.issue_type, IssueType::Invalid));
-    assert!(
-        hsts_issue
-            .description
-            .contains("preload status check failed")
-    );
-    assert!(matches!(
-        hsts_issue
-            .preload_status
-            .as_ref()
-            .map(|status| &status.source),
-        Some(PreloadSource::Error(_))
-    ));
-    assert!(
-        issues
-            .iter()
-            .any(|issue| issue.header_name == "Content-Security-Policy")
-    );
-}
-
 #[test]
 fn issue_severity_colored_display_covers_each_level() {
     for (severity, expected) in [
@@ -600,4 +427,165 @@ fn issue_severity_colored_display_covers_each_level() {
     ] {
         assert!(severity.colored_display().to_string().contains(expected));
     }
+}
+
+fn list_status(
+    state: crate::http::hsts_preload::PreloadState,
+    list: Option<&str>,
+    source: crate::http::hsts_preload::PreloadSource,
+) -> crate::http::hsts_preload::PreloadStatus {
+    crate::http::hsts_preload::PreloadStatus {
+        domain: "example.com".to_string(),
+        state,
+        list_status: list.map(str::to_string),
+        preloaded_domain: None,
+        source,
+    }
+}
+
+fn hsts_preload_issues(
+    hsts: &str,
+    status: &crate::http::hsts_preload::PreloadStatus,
+) -> Vec<HeaderIssue> {
+    SecurityHeaderChecker::check_all_headers_with_preload(
+        &headers(&[("Strict-Transport-Security", hsts)]),
+        Some(status),
+    )
+    .into_iter()
+    .filter(|issue| issue.preload_status.is_some())
+    .collect()
+}
+
+#[test]
+fn preload_list_findings_are_informational_and_name_the_state() {
+    use crate::http::hsts_preload::{PreloadSource, PreloadState};
+    let full = "max-age=31536000; includeSubDomains; preload";
+
+    let pending = hsts_preload_issues(
+        full,
+        &list_status(PreloadState::Pending, Some("pending"), PreloadSource::Api),
+    );
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].severity, IssueSeverity::Info);
+    assert!(pending[0].description.contains("pending"));
+
+    let missing = hsts_preload_issues(
+        full,
+        &list_status(
+            PreloadState::NotPreloaded,
+            Some("unknown"),
+            PreloadSource::Api,
+        ),
+    );
+    assert_eq!(missing.len(), 1);
+    assert_eq!(missing[0].severity, IssueSeverity::Info);
+    assert!(
+        missing[0]
+            .description
+            .contains("not on the preload list (list status: unknown)")
+    );
+    assert!(
+        missing[0]
+            .recommendation
+            .contains("meets the list's requirements")
+    );
+
+    let inconclusive = hsts_preload_issues(
+        full,
+        &list_status(
+            PreloadState::Inconclusive,
+            None,
+            PreloadSource::Error("API returned status: 503".to_string()),
+        ),
+    );
+    assert_eq!(inconclusive.len(), 1);
+    assert_eq!(inconclusive[0].severity, IssueSeverity::Info);
+    assert!(matches!(inconclusive[0].issue_type, IssueType::Invalid));
+    assert!(inconclusive[0].description.contains("inconclusive"));
+
+    assert!(
+        hsts_preload_issues(
+            full,
+            &list_status(
+                PreloadState::Preloaded,
+                Some("preloaded"),
+                PreloadSource::Api
+            )
+        )
+        .is_empty()
+    );
+}
+
+#[test]
+fn preload_list_recommendation_checks_the_header_requirements() {
+    use crate::http::hsts_preload::{PreloadSource, PreloadState};
+    let status = list_status(PreloadState::NotPreloaded, None, PreloadSource::Api);
+
+    for hsts in [
+        // Too short.
+        "max-age=15768000; includeSubDomains; preload",
+        // No includeSubDomains.
+        "max-age=31536000; preload",
+        // Unparseable max-age.
+        "max-age=abc; includeSubDomains; preload",
+    ] {
+        let issues = hsts_preload_issues(hsts, &status);
+        assert_eq!(issues.len(), 1, "{hsts}");
+        assert!(issues[0].recommendation.contains("does not meet"), "{hsts}");
+        assert!(
+            issues[0].description.contains("list status: unknown"),
+            "{hsts}"
+        );
+    }
+    let issues = hsts_preload_issues("max-age=\"63072000\"; includeSubDomains; preload", &status);
+    assert!(
+        issues[0]
+            .recommendation
+            .contains("meets the list's requirements")
+    );
+}
+
+#[test]
+fn preload_list_status_never_changes_the_header_score_inputs() {
+    use crate::http::hsts_preload::{PreloadSource, PreloadState};
+    let headers = headers(&[("Strict-Transport-Security", "max-age=31536000; preload")]);
+    let without = SecurityHeaderChecker::check_all_headers(&headers);
+    let with = SecurityHeaderChecker::check_all_headers_with_preload(
+        &headers,
+        Some(&list_status(
+            PreloadState::NotPreloaded,
+            None,
+            PreloadSource::Api,
+        )),
+    );
+    let non_info = |issues: &[HeaderIssue]| {
+        issues
+            .iter()
+            .filter(|issue| issue.severity != IssueSeverity::Info)
+            .count()
+    };
+    assert_eq!(non_info(&without), non_info(&with));
+    assert_eq!(with.len(), without.len() + 1);
+
+    // Without the preload directive no preload-list finding is added.
+    let headers = headers_without_preload();
+    assert!(
+        SecurityHeaderChecker::check_all_headers_with_preload(
+            &headers,
+            Some(&list_status(
+                PreloadState::NotPreloaded,
+                None,
+                PreloadSource::Api
+            )),
+        )
+        .iter()
+        .all(|issue| issue.preload_status.is_none())
+    );
+}
+
+fn headers_without_preload() -> HashMap<String, String> {
+    headers(&[(
+        "Strict-Transport-Security",
+        "max-age=31536000; includeSubDomains",
+    )])
 }

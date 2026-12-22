@@ -24,6 +24,11 @@ pub struct HeaderAnalysisResult {
     // Advanced analysis fields
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hsts_analysis: Option<super::headers_advanced::HstsAnalysis>,
+    /// HSTS preload list status from hstspreload.org; only collected with the
+    /// opt-in `--hsts-preload` flag (the lookup sends the hostname to a third
+    /// party).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hsts_preload: Option<super::hsts_preload::PreloadStatus>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hpkp_analysis: Option<super::headers_advanced::HpkpAnalysis>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -93,6 +98,8 @@ pub struct HeaderAnalyzer {
     /// the HTTP `Host` header, so the request reaches the same virtual host
     /// the TLS phases scanned.
     sni_hostname: Option<String>,
+    /// hstspreload.org base URL when the opt-in `--hsts-preload` lookup is on.
+    hsts_preload_api: Option<String>,
 }
 
 impl HeaderAnalyzer {
@@ -105,6 +112,7 @@ impl HeaderAnalyzer {
             user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36".to_string(),
             client_identity_pem: None,
             sni_hostname: None,
+            hsts_preload_api: None,
         }
     }
 
@@ -117,6 +125,7 @@ impl HeaderAnalyzer {
             user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36".to_string(),
             client_identity_pem: None,
             sni_hostname: None,
+            hsts_preload_api: None,
         }
     }
 
@@ -132,6 +141,21 @@ impl HeaderAnalyzer {
     /// target's resolved address.
     pub fn with_sni(mut self, sni_hostname: Option<String>) -> Self {
         self.sni_hostname = sni_hostname;
+        self
+    }
+
+    /// Look the host up on the HSTS preload list (hstspreload.org). Off by
+    /// default: the lookup discloses the scanned hostname to a third party.
+    pub fn with_hsts_preload(mut self, enabled: bool) -> Self {
+        self.hsts_preload_api = enabled.then(|| super::hsts_preload::HSTS_PRELOAD_API.to_string());
+        self
+    }
+
+    /// Point the preload lookup at a local API fixture (tests only).
+    #[cfg_attr(coverage_nightly, coverage(off))]
+    #[cfg(test)]
+    pub(crate) fn with_hsts_preload_api(mut self, api: &str) -> Self {
+        self.hsts_preload_api = Some(api.to_string());
         self
     }
 
@@ -155,6 +179,13 @@ impl HeaderAnalyzer {
         self.sni_hostname.as_deref()
     }
 
+    /// Whether the `--hsts-preload` lookup is on (test introspection only).
+    #[cfg_attr(coverage_nightly, coverage(off))]
+    #[cfg(test)]
+    pub(crate) fn hsts_preload_enabled_for_test(&self) -> bool {
+        self.hsts_preload_api.is_some()
+    }
+
     /// Configured custom headers (test introspection only).
     #[cfg_attr(coverage_nightly, coverage(off))]
     #[cfg(test)]
@@ -167,8 +198,17 @@ impl HeaderAnalyzer {
         // Fetch headers via HTTPS
         let metadata = self.fetch_headers().await?;
 
+        // Opt-in HSTS preload list lookup for the host the request addressed.
+        let hsts_preload = match &self.hsts_preload_api {
+            Some(api) => Some(self.lookup_hsts_preload(api).await),
+            None => None,
+        };
+
         // Check headers for issues
-        let issues = SecurityHeaderChecker::check_all_headers(&metadata.headers);
+        let issues = SecurityHeaderChecker::check_all_headers_with_preload(
+            &metadata.headers,
+            hsts_preload.as_ref(),
+        );
 
         // Calculate score and grade
         let score = Self::calculate_score(&issues);
@@ -207,6 +247,7 @@ impl HeaderAnalyzer {
             score,
             grade,
             hsts_analysis,
+            hsts_preload,
             hpkp_analysis,
             cookie_analysis,
             datetime_check,
@@ -217,6 +258,22 @@ impl HeaderAnalyzer {
             redirect_chain: Vec::new(), // Will be populated when following redirects
             server_hostname: metadata.server_hostname,
         })
+    }
+
+    /// Preload status of the `--sni-name` override, else the target hostname,
+    /// fetched through `--proxy` when one is set.
+    async fn lookup_hsts_preload(&self, api: &str) -> super::hsts_preload::PreloadStatus {
+        let domain = self
+            .sni_hostname
+            .as_deref()
+            .unwrap_or(&self.target.hostname);
+        let proxy = network_runtime::current_proxy();
+        let status = super::hsts_preload::HstsPreloadChecker::shared()
+            .lookup(domain, api, proxy.as_ref())
+            .await;
+        #[rustfmt::skip]
+        tracing::info!(event_name = "hsts_preload.status", outcome = status.state.label(), "HSTS preload list status determined");
+        status
     }
 
     /// Fetch HTTP headers from target
@@ -757,6 +814,7 @@ mod tests {
             score: 60,
             grade: SecurityGrade::C,
             hsts_analysis: None,
+            hsts_preload: None,
             hpkp_analysis: None,
             cookie_analysis: None,
             datetime_check: None,
@@ -788,6 +846,145 @@ mod tests {
         assert_eq!(result.redirect_location, None);
         assert_eq!(result.server_hostname.as_deref(), Some("TestServer"));
         assert!(result.headers.contains_key("server"));
+    }
+
+    struct CapturedLogWriter(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for CapturedLogWriter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// hstspreload.org stand-in that answers "preloaded" and reports the
+    /// `domain` query it was asked about.
+    async fn spawn_preload_api() -> (String, tokio::sync::mpsc::UnboundedReceiver<String>) {
+        use axum::{Router, extract::Query, routing::get};
+        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+        let app = Router::new().route(
+            "/api/v2/status",
+            get(move |Query(query): Query<HashMap<String, String>>| {
+                let sender = sender.clone();
+                async move {
+                    sender
+                        .send(query.get("domain").cloned().unwrap_or_default())
+                        .unwrap();
+                    r#"{"status":"preloaded","preloadedDomain":"preload.example"}"#
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (format!("http://{address}"), receiver)
+    }
+
+    #[tokio::test]
+    async fn hsts_preload_lookup_is_opt_in_and_uses_the_sni_override() {
+        let response = "HTTP/1.1 200 OK\r\nStrict-Transport-Security: max-age=31536000; includeSubDomains; preload\r\nContent-Length: 0\r\n\r\n".to_string();
+
+        // Off by default: nothing is looked up or reported.
+        let port = spawn_https_server(response.clone()).await;
+        let result = HeaderAnalyzer::new(localhost_target(port))
+            .analyze()
+            .await
+            .unwrap();
+        assert!(result.hsts_preload.is_none());
+        assert!(
+            !serde_json::to_string(&result)
+                .unwrap()
+                .contains("hsts_preload")
+        );
+        assert_eq!(
+            HeaderAnalyzer::new(localhost_target(port))
+                .with_hsts_preload(true)
+                .hsts_preload_api
+                .as_deref(),
+            Some(crate::http::hsts_preload::HSTS_PRELOAD_API)
+        );
+        assert!(
+            HeaderAnalyzer::new(localhost_target(port))
+                .with_hsts_preload(false)
+                .hsts_preload_api
+                .is_none()
+        );
+
+        let (api, mut queried) = spawn_preload_api().await;
+        let port = spawn_https_server(response.clone()).await;
+        let target = Target::with_ips(
+            "127.0.0.1".to_string(),
+            port,
+            vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+        )
+        .unwrap();
+        let logs = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let writer_logs = logs.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .without_time()
+            .with_max_level(tracing::Level::INFO)
+            .with_writer(move || CapturedLogWriter(writer_logs.clone()))
+            .finish();
+        let result = {
+            use tracing::instrument::WithSubscriber;
+            HeaderAnalyzer::new(target)
+                .with_sni(Some("www.preload.example".to_string()))
+                .with_hsts_preload_api(&api)
+                .analyze()
+                .with_subscriber(crate::test_tracing::dispatch(subscriber))
+                .await
+                .unwrap()
+        };
+        assert_eq!(queried.recv().await.as_deref(), Some("www.preload.example"));
+        let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+        let event = logs
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .find(|event| event["fields"]["event_name"] == "hsts_preload.status")
+            .expect("the preload outcome should be logged");
+        assert_eq!(event["level"], "INFO");
+        assert_eq!(event["fields"]["outcome"], "preloaded");
+        assert!(
+            !logs.contains("www.preload.example"),
+            "hostname stays out of logs"
+        );
+        let status = result.hsts_preload.expect("lookup should be reported");
+        assert_eq!(
+            status.state,
+            crate::http::hsts_preload::PreloadState::Preloaded
+        );
+        assert_eq!(status.preloaded_domain.as_deref(), Some("preload.example"));
+        assert!(
+            result
+                .issues
+                .iter()
+                .all(|issue| issue.preload_status.is_none())
+        );
+
+        // A host the list cannot contain is inconclusive, never sent out.
+        let port = spawn_https_server(response).await;
+        let result = HeaderAnalyzer::new(localhost_target(port))
+            .with_hsts_preload_api(&api)
+            .analyze()
+            .await
+            .unwrap();
+        let status = result.hsts_preload.expect("lookup should be reported");
+        assert_eq!(
+            status.state,
+            crate::http::hsts_preload::PreloadState::Inconclusive
+        );
+        assert!(
+            queried.try_recv().is_err(),
+            "localhost must not be looked up"
+        );
+        assert!(result.issues.iter().any(|issue| {
+            issue.preload_status.is_some() && issue.description.contains("inconclusive")
+        }));
     }
 
     #[tokio::test]
