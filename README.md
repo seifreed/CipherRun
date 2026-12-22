@@ -456,8 +456,9 @@ resolved private address must match an allowlisted CIDR.
 Set `trusted_proxy_cidrs` before deploying behind a reverse proxy. `X-Forwarded-For`
 is ignored unless the immediate TCP peer belongs to one of these CIDRs.
 Historical scans, certificate inventory, and `/api/v1/stats` are scoped to the
-authenticated principal and tenant for non-admin credentials. Administrator
-credentials retain global visibility; process-wide counters are never exposed to
+authenticated principal and tenant for non-admin credentials; a certificate
+that several tenants scanned lists, and matches the hostname filter on, only the
+caller's own hostnames. Administrator credentials retain global visibility; process-wide counters are never exposed to
 non-admin callers.
 
 Build with `--features otel` to export tracing spans through the standard OTLP

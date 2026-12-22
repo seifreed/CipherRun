@@ -79,6 +79,9 @@ impl<'a> CertificateInventoryPort for CertificateInventoryService<'a> {
 
 struct CertificateListQuery {
     where_clause: String,
+    /// Extra `LEFT JOIN scans s` condition that keeps the aggregated
+    /// hostnames inside the caller's ownership scope.
+    scan_join_filter: String,
     params: Vec<String>,
     order_by: &'static str,
 }
@@ -93,7 +96,8 @@ impl SqlDialect {
     fn placeholder(self, position: usize) -> String {
         match self {
             Self::Postgres => format!("${}", position),
-            Self::Sqlite => "?".to_string(),
+            // Numbered so one parameter can be referenced from several clauses.
+            Self::Sqlite => format!("?{}", position),
         }
     }
 }
@@ -169,32 +173,37 @@ fn build_certificate_list_query_for_dialect(
     let mut where_clauses = Vec::new();
     let mut params = Vec::new();
 
-    if let Some(ref hostname) = query.hostname {
-        let placeholder = dialect.placeholder(params.len() + 1);
-        where_clauses.push(format!(
-            "EXISTS (SELECT 1 FROM scan_certificates sc JOIN scans s ON sc.scan_id = s.scan_id WHERE sc.cert_id = c.cert_id AND LOWER(s.target_hostname) = {})",
-            placeholder
-        ));
-        params.push(hostname.clone());
-    }
-
+    // Every scan a non-admin caller can see is filtered by this predicate:
+    // the ownership check itself, the hostname filter and the hostnames
+    // aggregated into each record, so other tenants' targets never leak.
+    let mut owner_predicate = String::new();
     if let Some(ref principal_id) = query.principal_id {
         let principal_placeholder = dialect.placeholder(params.len() + 1);
         params.push(principal_id.clone());
         let tenant_match = if let Some(tenant_id) = &query.tenant_id {
             let tenant_placeholder = dialect.placeholder(params.len() + 1);
             params.push(tenant_id.clone());
-            match dialect {
-                SqlDialect::Postgres => format!("s.tenant_id = {}", tenant_placeholder),
-                SqlDialect::Sqlite => format!("s.tenant_id = {}", tenant_placeholder),
-            }
+            format!("s.tenant_id = {}", tenant_placeholder)
         } else {
             "s.tenant_id IS NULL".to_string()
         };
-        where_clauses.push(format!(
-            "EXISTS (SELECT 1 FROM scan_certificates owner_sc JOIN scans s ON owner_sc.scan_id = s.scan_id WHERE owner_sc.cert_id = c.cert_id AND s.principal_id = {} AND {})",
+        owner_predicate = format!(
+            " AND s.principal_id = {} AND {}",
             principal_placeholder, tenant_match
+        );
+        where_clauses.push(format!(
+            "EXISTS (SELECT 1 FROM scan_certificates owner_sc JOIN scans s ON owner_sc.scan_id = s.scan_id WHERE owner_sc.cert_id = c.cert_id{})",
+            owner_predicate
         ));
+    }
+
+    if let Some(ref hostname) = query.hostname {
+        let placeholder = dialect.placeholder(params.len() + 1);
+        where_clauses.push(format!(
+            "EXISTS (SELECT 1 FROM scan_certificates sc JOIN scans s ON sc.scan_id = s.scan_id WHERE sc.cert_id = c.cert_id AND LOWER(s.target_hostname) = {}{})",
+            placeholder, owner_predicate
+        ));
+        params.push(hostname.clone());
     }
 
     if let Some(days) = query.expiring_within_days {
@@ -228,6 +237,7 @@ fn build_certificate_list_query_for_dialect(
 
     Ok(CertificateListQuery {
         where_clause,
+        scan_join_filter: owner_predicate,
         params,
         order_by: query.sort.as_order_by(),
     })
@@ -388,13 +398,17 @@ async fn fetch_certificate_list_postgres(
             ARRAY_AGG(DISTINCT s.target_hostname) FILTER (WHERE s.target_hostname IS NOT NULL) as hostnames
         FROM certificates c
         LEFT JOIN scan_certificates sc ON c.cert_id = sc.cert_id
-        LEFT JOIN scans s ON sc.scan_id = s.scan_id
+        LEFT JOIN scans s ON sc.scan_id = s.scan_id{}
         {}
         GROUP BY c.cert_id, c.fingerprint_sha256, c.subject, c.issuer, c.not_before, c.not_after, c.san_domains
         ORDER BY {}
         LIMIT {} OFFSET {}
         "#,
-        query_parts.where_clause, query_parts.order_by, limit_placeholder, offset_placeholder
+        query_parts.scan_join_filter,
+        query_parts.where_clause,
+        query_parts.order_by,
+        limit_placeholder,
+        offset_placeholder
     );
 
     let mut stmt = sqlx::query(sqlx::AssertSqlSafe(list_query));
@@ -420,6 +434,8 @@ async fn fetch_certificate_list_sqlite(
     query: &CertificateInventoryQuery,
     query_parts: &CertificateListQuery,
 ) -> crate::Result<Vec<CertificateInventoryRecord>> {
+    let limit_placeholder = SqlDialect::Sqlite.placeholder(query_parts.params.len() + 1);
+    let offset_placeholder = SqlDialect::Sqlite.placeholder(query_parts.params.len() + 2);
     let list_query = format!(
         r#"
         SELECT
@@ -432,13 +448,17 @@ async fn fetch_certificate_list_sqlite(
             GROUP_CONCAT(DISTINCT s.target_hostname) as hostnames
         FROM certificates c
         LEFT JOIN scan_certificates sc ON c.cert_id = sc.cert_id
-        LEFT JOIN scans s ON sc.scan_id = s.scan_id
+        LEFT JOIN scans s ON sc.scan_id = s.scan_id{}
         {}
         GROUP BY c.cert_id
         ORDER BY {}
-        LIMIT ? OFFSET ?
+        LIMIT {} OFFSET {}
         "#,
-        query_parts.where_clause, query_parts.order_by
+        query_parts.scan_join_filter,
+        query_parts.where_clause,
+        query_parts.order_by,
+        limit_placeholder,
+        offset_placeholder
     );
 
     let mut stmt = sqlx::query(sqlx::AssertSqlSafe(list_query));
@@ -467,6 +487,10 @@ async fn fetch_certificate_detail_postgres(
 ) -> crate::Result<Option<CertificateInventoryRecord>> {
     let normalized_fingerprint = normalize_fingerprint_lookup(fingerprint);
     let owner_clause = principal_id.map(|_| " AND EXISTS (SELECT 1 FROM scan_certificates owner_sc JOIN scans owner_s ON owner_sc.scan_id = owner_s.scan_id WHERE owner_sc.cert_id = c.cert_id AND owner_s.principal_id = $2 AND owner_s.tenant_id IS NOT DISTINCT FROM $3)").unwrap_or("");
+    // Only the owner's scans contribute hostnames to the record.
+    let scan_join_filter = principal_id
+        .map(|_| " AND s.principal_id = $2 AND s.tenant_id IS NOT DISTINCT FROM $3")
+        .unwrap_or("");
     let query = format!(
         r#"
         SELECT
@@ -479,11 +503,11 @@ async fn fetch_certificate_detail_postgres(
             ARRAY_AGG(DISTINCT s.target_hostname) FILTER (WHERE s.target_hostname IS NOT NULL) as hostnames
         FROM certificates c
         LEFT JOIN scan_certificates sc ON c.cert_id = sc.cert_id
-        LEFT JOIN scans s ON sc.scan_id = s.scan_id
+        LEFT JOIN scans s ON sc.scan_id = s.scan_id{}
         WHERE REPLACE(UPPER(c.fingerprint_sha256), ':', '') = $1{}
         GROUP BY c.cert_id, c.fingerprint_sha256, c.subject, c.issuer, c.not_before, c.not_after, c.san_domains
         "#,
-        owner_clause
+        scan_join_filter, owner_clause
     );
     let mut stmt = sqlx::query(sqlx::AssertSqlSafe(query)).bind(normalized_fingerprint);
     if principal_id.is_some() {
@@ -503,7 +527,11 @@ async fn fetch_certificate_detail_sqlite(
     tenant_id: Option<&str>,
 ) -> crate::Result<Option<CertificateInventoryRecord>> {
     let normalized_fingerprint = normalize_fingerprint_lookup(fingerprint);
-    let owner_clause = principal_id.map(|_| " AND EXISTS (SELECT 1 FROM scan_certificates owner_sc JOIN scans owner_s ON owner_sc.scan_id = owner_s.scan_id WHERE owner_sc.cert_id = c.cert_id AND owner_s.principal_id = ? AND owner_s.tenant_id IS ?)").unwrap_or("");
+    let owner_clause = principal_id.map(|_| " AND EXISTS (SELECT 1 FROM scan_certificates owner_sc JOIN scans owner_s ON owner_sc.scan_id = owner_s.scan_id WHERE owner_sc.cert_id = c.cert_id AND owner_s.principal_id = ?2 AND owner_s.tenant_id IS ?3)").unwrap_or("");
+    // Only the owner's scans contribute hostnames to the record.
+    let scan_join_filter = principal_id
+        .map(|_| " AND s.principal_id = ?2 AND s.tenant_id IS ?3")
+        .unwrap_or("");
     let query = format!(
         r#"
         SELECT
@@ -516,11 +544,11 @@ async fn fetch_certificate_detail_sqlite(
             GROUP_CONCAT(DISTINCT s.target_hostname) as hostnames
         FROM certificates c
         LEFT JOIN scan_certificates sc ON c.cert_id = sc.cert_id
-        LEFT JOIN scans s ON sc.scan_id = s.scan_id
-        WHERE REPLACE(UPPER(c.fingerprint_sha256), ':', '') = ?{}
+        LEFT JOIN scans s ON sc.scan_id = s.scan_id{}
+        WHERE REPLACE(UPPER(c.fingerprint_sha256), ':', '') = ?1{}
         GROUP BY c.cert_id
         "#,
-        owner_clause
+        scan_join_filter, owner_clause
     );
     let mut stmt = sqlx::query(sqlx::AssertSqlSafe(query)).bind(normalized_fingerprint);
     if principal_id.is_some() {
@@ -569,11 +597,11 @@ mod tests {
         };
         let built = build_certificate_list_query(&query).expect("query should build");
 
-        assert!(built.where_clause.contains("LOWER(s.target_hostname) = ?"));
+        assert!(built.where_clause.contains("LOWER(s.target_hostname) = ?1"));
         assert!(
             built
                 .where_clause
-                .contains("datetime(c.not_after) <= datetime(?)")
+                .contains("datetime(c.not_after) <= datetime(?2)")
         );
         assert_eq!(built.params.len(), 2);
         assert_eq!(built.params[0], "example.com");
@@ -594,7 +622,7 @@ mod tests {
 
         let built = build_certificate_list_query(&query).expect("query should build");
 
-        assert!(built.where_clause.contains("LOWER(s.target_hostname) = ?"));
+        assert!(built.where_clause.contains("LOWER(s.target_hostname) = ?1"));
     }
 
     #[test]
@@ -843,6 +871,131 @@ mod tests {
                 .to_string()
                 .contains("Failed to fetch certificate")
         );
+    }
+
+    /// One certificate scanned by two tenants on different hostnames.
+    async fn seed_certificate_shared_by_two_tenants(database: &DatabasePool) {
+        for statement in [
+            "CREATE TABLE certificates (cert_id BIGINT PRIMARY KEY, fingerprint_sha256 TEXT, subject TEXT, issuer TEXT, not_before TIMESTAMPTZ, not_after TIMESTAMPTZ, san_domains TEXT)",
+            "CREATE TABLE scans (scan_id BIGINT PRIMARY KEY, target_hostname TEXT, principal_id TEXT, tenant_id TEXT)",
+            "CREATE TABLE scan_certificates (scan_id BIGINT, cert_id BIGINT)",
+            "INSERT INTO scan_certificates VALUES (1, 1), (2, 1)",
+        ] {
+            database
+                .execute(statement, Vec::new())
+                .await
+                .expect("test schema statement should run");
+        }
+        let now = Utc::now();
+        database
+            .execute(
+                "INSERT INTO certificates VALUES (1, 'AA:BB', 'subject', 'issuer', $1, $2, NULL)",
+                vec![
+                    crate::db::BindValue::DateTime(now - chrono::Duration::days(10)),
+                    crate::db::BindValue::DateTime(now + chrono::Duration::days(10)),
+                ],
+            )
+            .await
+            .expect("test certificate should insert");
+        database
+            .execute(
+                "INSERT INTO scans VALUES (1, 'alice.example', 'alice', 'tenant-a'), (2, 'bob-internal.example', 'bob', NULL)",
+                Vec::new(),
+            )
+            .await
+            .expect("test scans should insert");
+    }
+
+    async fn assert_owner_sees_only_own_hostnames(database: &DatabasePool) {
+        let owner_query = |hostname: Option<&str>| CertificateInventoryQuery {
+            limit: 10,
+            offset: 0,
+            sort: CertificateInventorySort::ExpiryAsc,
+            hostname: hostname.map(str::to_string),
+            expiring_within_days: Some(30),
+            principal_id: Some("alice".to_string()),
+            tenant_id: Some("tenant-a".to_string()),
+        };
+
+        let page = list_certificates(database, &owner_query(None))
+            .await
+            .expect("owner listing should succeed");
+        assert_eq!(page.total, 1);
+        assert_eq!(page.certificates[0].hostnames, ["alice.example"]);
+
+        let probe = list_certificates(database, &owner_query(Some("bob-internal.example")))
+            .await
+            .expect("owner hostname filter should succeed");
+        assert_eq!(probe.total, 0, "another tenant's hostname must not match");
+        assert!(probe.certificates.is_empty());
+
+        let detail = get_certificate_for_owner(database, "aabb", Some("alice"), Some("tenant-a"))
+            .await
+            .expect("owner detail should succeed")
+            .expect("owner should see the certificate");
+        assert_eq!(detail.hostnames, ["alice.example"]);
+
+        let tenantless = get_certificate_for_owner(database, "aabb", Some("bob"), None)
+            .await
+            .expect("tenantless owner detail should succeed")
+            .expect("tenantless owner should see the certificate");
+        assert_eq!(tenantless.hostnames, ["bob-internal.example"]);
+
+        let mut admin = get_certificate(database, "aabb")
+            .await
+            .expect("admin detail should succeed")
+            .expect("admin should see the certificate")
+            .hostnames;
+        admin.sort();
+        assert_eq!(admin, ["alice.example", "bob-internal.example"]);
+    }
+
+    #[tokio::test]
+    async fn sqlite_owner_scope_hides_other_tenants_hostnames() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("in-memory SQLite should connect");
+        let database = DatabasePool::Sqlite(pool.clone());
+        seed_certificate_shared_by_two_tenants(&database).await;
+        assert_owner_sees_only_own_hostnames(&database).await;
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn postgres_owner_scope_hides_other_tenants_hostnames() {
+        use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+        use std::str::FromStr;
+
+        let Ok(url) = std::env::var("CIPHERRUN_TEST_POSTGRES_URL") else {
+            return;
+        };
+        let admin = PgPoolOptions::new()
+            .connect_with(PgConnectOptions::from_str(&url).expect("test URL should be valid"))
+            .await
+            .expect("test PostgreSQL should accept connections");
+        let schema = format!("cipherrun_test_{}", uuid::Uuid::new_v4().simple());
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
+            .execute(&admin)
+            .await
+            .expect("test schema should be created");
+        let options = PgConnectOptions::from_str(&url)
+            .expect("test URL should be valid")
+            .options([("search_path", schema.as_str())]);
+        let pool = PgPoolOptions::new()
+            .connect_with(options)
+            .await
+            .expect("test schema should accept connections");
+        let database = DatabasePool::Postgres(pool.clone());
+        seed_certificate_shared_by_two_tenants(&database).await;
+        assert_owner_sees_only_own_hostnames(&database).await;
+        pool.close().await;
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+            .execute(&admin)
+            .await
+            .expect("test schema should be removed");
+        admin.close().await;
     }
 
     #[tokio::test]
