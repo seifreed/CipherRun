@@ -1075,6 +1075,10 @@ cipherrun --allow-private intranet.example.internal
 cipherrun --allow-cidr 10.20.0.0/16 host.internal
 # The monitor takes the same opt-ins, for addresses and local names alike
 cipherrun --monitor --monitor-domain intranet.example.internal --allow-private
+# The private-address check covers only the family that will be connected to:
+# with -4 a private AAAA record (e.g. ::1) does not refuse the scan, while any
+# private A record still does (and -6 likewise for AAAA). Same for pqc --ssh-host.
+cipherrun -4 dual-stack.example.com
 
 # Live SSH post-quantum key-exchange check (reads the server KEXINIT, no login)
 cipherrun pqc --ssh-host github.com

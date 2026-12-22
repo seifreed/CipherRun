@@ -939,3 +939,45 @@ fn refusals_mean_the_family_is_reachable() {
         "No route to host".to_string()
     )));
 }
+
+#[tokio::test]
+async fn ssrf_check_covers_only_the_probed_address_family() {
+    let hostname = format!("mixed-family-ssh-{}.example.test", std::process::id());
+    crate::utils::dns_cache::global_cache()
+        .insert(
+            hostname.clone(),
+            vec![
+                "8.8.8.8".parse().expect("public IPv4"),
+                "::1".parse().expect("loopback IPv6"),
+            ],
+        )
+        .await;
+    let probe = |network| SshKexProbe::new(&hostname, None, network);
+
+    let ipv4_only = ScanRequestNetwork {
+        ipv4_only: true,
+        ..ScanRequestNetwork::default()
+    };
+    let ips = probe(ipv4_only)
+        .resolve(&hostname)
+        .await
+        .expect("a private AAAA must not refuse a -4 probe");
+    assert_eq!(ips, vec!["8.8.8.8".parse::<IpAddr>().unwrap()]);
+
+    for network in [
+        ScanRequestNetwork::default(),
+        ScanRequestNetwork {
+            ipv6_only: true,
+            ..ScanRequestNetwork::default()
+        },
+    ] {
+        let error = probe(network)
+            .resolve(&hostname)
+            .await
+            .expect_err("a private address of a probed family is refused");
+        assert!(
+            error.to_string().contains("private/reserved address ::1"),
+            "{error}"
+        );
+    }
+}

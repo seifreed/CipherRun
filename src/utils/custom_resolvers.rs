@@ -164,6 +164,18 @@ impl CustomResolver {
     /// }
     /// ```
     pub async fn resolve(&self, hostname: &str) -> Result<Vec<IpAddr>> {
+        let ips = self.resolve_addresses(hostname).await?;
+        validate_custom_resolved_ips(hostname, &ips)?;
+        Ok(ips)
+    }
+
+    /// Resolve a hostname like [`Self::resolve`] but without the
+    /// private-address check, sorted and de-duplicated.
+    ///
+    /// SECURITY: the caller must apply its own SSRF policy to every address it
+    /// will connect to. The scanner uses this so the check runs after the
+    /// `-4`/`-6` family filter, on exactly the addresses it will contact.
+    pub async fn resolve_addresses(&self, hostname: &str) -> Result<Vec<IpAddr>> {
         validate_custom_resolver_hostname(hostname, "hostname")?;
 
         let resolver = self.build_resolver()?;
@@ -263,7 +275,6 @@ fn normalize_custom_resolved_ips(hostname: &str, mut all_ips: Vec<IpAddr>) -> Re
         });
     }
 
-    validate_custom_resolved_ips(hostname, &all_ips)?;
     Ok(all_ips)
 }
 
@@ -647,6 +658,62 @@ mod tests {
             .await
             .expect_err("invalid hostname should fail before lookup");
         assert!(err.to_string().contains("Invalid custom resolver hostname"));
+    }
+
+    /// Answers an A query with 127.0.0.1 and any other query with no records.
+    fn loopback_dns_response(query: &[u8]) -> Vec<u8> {
+        let mut question_end = 12;
+        while query[question_end] != 0 {
+            question_end += usize::from(query[question_end]) + 1;
+        }
+        question_end += 5;
+        let is_a = query[question_end - 4..question_end - 2] == 1_u16.to_be_bytes();
+        let mut response = query[..question_end].to_vec();
+        response[2] |= 0x80;
+        response[3] |= 0x80;
+        response[6..8].copy_from_slice(&u16::from(is_a).to_be_bytes());
+        response[8..12].fill(0);
+        if is_a {
+            response.extend_from_slice(&[
+                0xc0, 0x0c, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x3c, 0x00, 0x04, 127, 0, 0,
+                1,
+            ]);
+        }
+        response
+    }
+
+    #[tokio::test]
+    async fn resolve_rejects_private_answers_and_resolve_addresses_leaves_them_to_the_caller() {
+        let socket = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("local DNS fixture should bind");
+        let address = socket.local_addr().expect("DNS fixture address");
+        let server = tokio::spawn(async move {
+            let mut query = [0; 512];
+            while let Ok((length, peer)) = socket.recv_from(&mut query).await {
+                let response = loopback_dns_response(&query[..length]);
+                if socket.send_to(&response, peer).await.is_err() {
+                    break;
+                }
+            }
+        });
+        let resolver = CustomResolver::new(vec![address.to_string()]).expect("resolver");
+
+        let error = resolver
+            .resolve("loopback.example.test")
+            .await
+            .expect_err("resolve must keep its private-address check");
+        assert!(
+            error.to_string().contains("failed SSRF validation"),
+            "{error}"
+        );
+
+        let ips = resolver
+            .resolve_addresses("loopback.example.test")
+            .await
+            .expect("resolve_addresses leaves the SSRF policy to its caller");
+        assert_eq!(ips, vec![IpAddr::from([127, 0, 0, 1])]);
+        server.abort();
     }
 
     #[tokio::test]

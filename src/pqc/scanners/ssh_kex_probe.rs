@@ -13,8 +13,8 @@
 use super::ssh_algorithms::{SshKexClass, classify_kex, is_ssh_pqc_hostkey};
 use crate::application::scan_request::ScanRequestNetwork;
 use crate::utils::network::{
-    canonical_target, connect_with_timeout, normalize_dns_hostname, resolve_hostname,
-    resolve_hostname_unsafe, split_target_host_port,
+    canonical_target, connect_with_timeout, normalize_dns_hostname, resolve_hostname_unsafe,
+    split_target_host_port,
 };
 use crate::utils::network_runtime;
 use crate::utils::socks5::{self, Socks5Destination, Socks5Proxy};
@@ -337,14 +337,12 @@ impl SshKexProbe {
             })
     }
 
-    /// Resolve, SSRF-check, filter by family; sorted and de-duplicated.
+    /// Resolve, filter by family, then SSRF-check what is left; sorted and
+    /// de-duplicated. The check runs on the addresses that will be probed, so
+    /// a private AAAA record does not refuse a `-4` probe, while any private
+    /// address of a probed family still does (DNS-rebinding guard).
     async fn resolve(&self, hostname: &str) -> Result<Vec<IpAddr>> {
-        let mut ips = if self.network.permits_private_resolution() {
-            resolve_hostname_unsafe(hostname).await?
-        } else {
-            resolve_hostname(hostname).await?
-        };
-        self.network.validate_resolved_ips(&ips)?;
+        let mut ips = resolve_hostname_unsafe(hostname).await?;
         ips.retain(|ip| {
             !(self.network.ipv4_only && ip.is_ipv6() || self.network.ipv6_only && ip.is_ipv4())
         });
@@ -355,6 +353,7 @@ impl SshKexProbe {
                 message: "No resolved address matches the requested IP family".to_string(),
             });
         }
+        self.network.validate_resolved_ips(&ips)?;
         Ok(ips)
     }
 

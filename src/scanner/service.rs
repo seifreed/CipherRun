@@ -406,33 +406,39 @@ impl Scanner {
         let (hostname, embedded_port) = split_target_host_port(target_str)?;
         let port = Self::effective_port(&self.request, embedded_port);
 
+        // Resolve without the resolvers' own private-address check: the SSRF
+        // policy runs below, after the -4/-6 filter, on exactly the addresses
+        // the scan will connect to. A private AAAA record must not refuse an
+        // IPv4-only scan, while any private address of a used family still
+        // does (DNS-rebinding guard).
         let target = if self.request.network.resolvers.is_empty() {
             Target::parse_with_port_override_and_private(
                 target_str,
                 Self::parse_port_override(&self.request, embedded_port),
-                self.request.network.permits_private_resolution(),
+                true,
             )
             .await?
         } else if let Ok(ip) = hostname.parse::<IpAddr>() {
-            self.request.network.validate_resolved_ips(&[ip])?;
             Target::with_ips(hostname, port, vec![ip])?
         } else {
             let resolver = CustomResolver::new(self.request.network.resolvers.clone())?;
-            let ips = resolver.resolve(&hostname).await.map_err(|error| {
-                crate::TlsError::Other(format!(
-                    "Custom resolver lookup failed for {}: {}",
-                    hostname, error
-                ))
-            })?;
-            self.request.network.validate_resolved_ips(&ips)?;
+            let ips = resolver
+                .resolve_addresses(&hostname)
+                .await
+                .map_err(|error| {
+                    crate::TlsError::Other(format!(
+                        "Custom resolver lookup failed for {}: {}",
+                        hostname, error
+                    ))
+                })?;
             Target::with_ips(hostname, port, ips)?
         };
 
+        let target = self.apply_address_family_filter(target)?;
         self.request
             .network
             .validate_resolved_ips(&target.ip_addresses)?;
-
-        self.apply_address_family_filter(target)
+        Ok(target)
     }
 
     /// Restrict resolved addresses to the family requested via `-4`/`-6`.
@@ -772,7 +778,7 @@ impl Scanner {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::application::scan_request::ScanRequestScan;
+    use crate::application::scan_request::{ScanRequestNetwork, ScanRequestScan};
     use crate::protocols::{Protocol, ProtocolTestResult};
     use crate::scanner::SilentProgressReporter;
     use std::io::Write;
@@ -1006,6 +1012,11 @@ mod tests {
     }
 
     fn dns_response(query: &[u8]) -> Vec<u8> {
+        dns_response_with_aaaa(query, None)
+    }
+
+    /// Answers A with 8.8.8.8 and, when given, AAAA with `aaaa`.
+    fn dns_response_with_aaaa(query: &[u8], aaaa: Option<std::net::Ipv6Addr>) -> Vec<u8> {
         let mut question_end = 12;
         loop {
             let label_length = usize::from(query[question_end]);
@@ -1032,7 +1043,133 @@ mod tests {
                 8, 8, 8, 8,
             ]);
         }
+        let is_aaaa = query[question_end - 4..question_end - 2] == 28_u16.to_be_bytes();
+        if let Some(address) = aaaa.filter(|_| is_aaaa) {
+            response[6..8].copy_from_slice(&1_u16.to_be_bytes());
+            response.extend_from_slice(&[
+                0xc0, 0x0c, // name pointer
+                0x00, 0x1c, // AAAA record
+                0x00, 0x01, // IN class
+                0x00, 0x00, 0x00, 0x3c, // TTL
+                0x00, 0x10, // address length
+            ]);
+            response.extend_from_slice(&address.octets());
+        }
         response
+    }
+
+    /// Local DNS server answering every name with A 8.8.8.8 and AAAA ::1.
+    async fn spawn_mixed_family_dns() -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+        let socket = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("local DNS fixture should bind");
+        let address = socket.local_addr().expect("DNS fixture address");
+        let server = tokio::spawn(async move {
+            let mut query = [0; 512];
+            while let Ok((length, peer)) = socket.recv_from(&mut query).await {
+                let response =
+                    dns_response_with_aaaa(&query[..length], Some(std::net::Ipv6Addr::LOCALHOST));
+                if socket.send_to(&response, peer).await.is_err() {
+                    break;
+                }
+            }
+        });
+        (address, server)
+    }
+
+    fn family_scanner(target: &str, network: ScanRequestNetwork) -> Scanner {
+        Scanner::with_reporter(
+            ScanRequest {
+                target: Some(target.to_string()),
+                network,
+                scan: ScanRequestScan {
+                    prefs: crate::application::scan_request::ScanRequestPrefs {
+                        probe_status: true,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            Arc::new(SilentProgressReporter::new()),
+        )
+        .expect("scanner should build")
+    }
+
+    #[tokio::test]
+    async fn ssrf_check_covers_only_the_connected_family_with_custom_resolvers() {
+        let (resolver, server) = spawn_mixed_family_dns().await;
+        let network = |ipv4_only, ipv6_only| ScanRequestNetwork {
+            resolvers: vec![resolver.to_string()],
+            ipv4_only,
+            ipv6_only,
+            ..Default::default()
+        };
+
+        let scanner = family_scanner("mixed.example.test", network(true, false));
+        scanner
+            .initialize()
+            .await
+            .expect("a private AAAA record must not refuse an IPv4-only scan");
+        assert_eq!(
+            scanner.get_target_owned().ip_addresses,
+            vec!["8.8.8.8".parse::<IpAddr>().unwrap()]
+        );
+
+        for (ipv4_only, ipv6_only) in [(false, false), (false, true)] {
+            let error = family_scanner("mixed.example.test", network(ipv4_only, ipv6_only))
+                .initialize()
+                .await
+                .expect_err("a private address of a used family is still refused");
+            assert!(
+                error.to_string().contains("private/reserved address ::1"),
+                "{error}"
+            );
+        }
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn ssrf_check_covers_only_the_connected_family_with_the_system_resolver() {
+        let hostname = format!("mixed-family-scan-{}.example.test", std::process::id());
+        crate::utils::dns_cache::global_cache()
+            .insert(
+                hostname.clone(),
+                vec![
+                    "8.8.8.8".parse().expect("public IPv4"),
+                    "::1".parse().expect("loopback IPv6"),
+                ],
+            )
+            .await;
+        let network = |ipv4_only| ScanRequestNetwork {
+            ipv4_only,
+            ..Default::default()
+        };
+
+        let scanner = family_scanner(&hostname, network(true));
+        scanner
+            .initialize()
+            .await
+            .expect("a private AAAA record must not refuse an IPv4-only scan");
+        assert_eq!(
+            scanner.get_target_owned().ip_addresses,
+            vec!["8.8.8.8".parse::<IpAddr>().unwrap()]
+        );
+
+        let error = family_scanner(&hostname, network(false))
+            .initialize()
+            .await
+            .expect_err("dual-stack scans still refuse the private AAAA");
+        assert!(
+            error.to_string().contains("private/reserved address ::1"),
+            "{error}"
+        );
+
+        let error = family_scanner("::1", network(false))
+            .initialize()
+            .await
+            .expect_err("a private IP literal is still refused");
+        assert!(error.to_string().contains("private/reserved"), "{error}");
     }
 
     #[tokio::test]

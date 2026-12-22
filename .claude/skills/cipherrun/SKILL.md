@@ -33,6 +33,8 @@ cipherrun --mx example.com --port 465  # SMTPS: implicit TLS on 465; any other -
   `--compliance`, `--policy` and `--store` (no per-target verdicts there); `--mx` supports them.
 - Private and loopback addresses are refused (SSRF guard). Pass `--allow-private`
   or `--allow-cidr <CIDR>` only for authorized internal targets.
+  The check covers the addresses actually connected to: with `-4` a private
+  AAAA (e.g. `::1`) no longer refuses the scan; any private A still does.
 - A hostname resolving to several IPs is scanned per IP, then aggregated
   conservatively. Use `--first-ip-only` for one address, or `--ip <IP>` to pin one
   (refused with `--cidr`/`--asn`/`--mx`; with `-f` every listed name is scanned at that IP).
