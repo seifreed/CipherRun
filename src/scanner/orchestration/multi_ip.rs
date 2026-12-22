@@ -246,7 +246,9 @@ fn protocols_for_rating(
 /// Every address's scan warnings (a phase that could not complete, an
 /// incomplete cipher list), prefixed with the address and ordered by it. The
 /// aggregate is what gets displayed, so dropping them here hid why, e.g., the
-/// certificate of a rate-limiting MX host was missing.
+/// certificate of a rate-limiting MX host was missing. An address whose scan
+/// failed is named too: the aggregate and its grade cover only the others,
+/// and nothing else in the terminal report said one was left out.
 fn per_ip_human_warnings(
     per_ip_results: &std::collections::HashMap<std::net::IpAddr, IpResult>,
 ) -> Vec<String> {
@@ -256,12 +258,17 @@ fn per_ip_human_warnings(
         .into_iter()
         .flat_map(|result| {
             let ip = result.ip;
-            result
-                .scan_result
-                .scan_metadata
-                .human_warnings
-                .iter()
-                .map(move |warning| format!("{ip}: {warning}"))
+            let failure = result.error.as_ref().map(|error| {
+                format!("{ip}: scan failed ({error}); results cover the other addresses only")
+            });
+            failure.into_iter().chain(
+                result
+                    .scan_result
+                    .scan_metadata
+                    .human_warnings
+                    .iter()
+                    .map(move |warning| format!("{ip}: {warning}")),
+            )
         })
         .collect()
 }
@@ -427,11 +434,24 @@ mod tests {
             );
         }
 
+        let failed: std::net::IpAddr = "192.0.2.3".parse().unwrap();
+        per_ip.insert(
+            failed,
+            super::IpResult {
+                ip: failed,
+                scan_result: crate::scanner::ScanResults::default(),
+                scan_duration_ms: 0,
+                error: Some("connection refused".to_string()),
+            },
+        );
+
         assert_eq!(
             per_ip_human_warnings(&per_ip),
             vec![
                 "192.0.2.1: TLS 1.2 cipher list may be incomplete".to_string(),
                 "192.0.2.2: Analyzing Certificate could not complete: 454".to_string(),
+                "192.0.2.3: scan failed (connection refused); results cover the other addresses only"
+                    .to_string(),
             ]
         );
     }

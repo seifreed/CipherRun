@@ -193,6 +193,10 @@ impl MultiIpScanner {
             .filter(|r| r.error.is_none())
             .count();
         let failed_scans = per_ip_results.len().saturating_sub(successful_scans);
+        if failed_scans > 0 {
+            #[rustfmt::skip]
+            tracing::warn!(event_name = "scan.multi_ip.partial_failure", operation = "scan_all_ips", total_ips, successful_scans, failed_scans, outcome = "partial_failure", "Some addresses of a multi-IP target could not be scanned");
+        }
 
         // Notify callback of scan summary
         if let Some(ref callback) = self.callback {
@@ -673,17 +677,50 @@ mod tests {
         assert!(scanner.callback.is_some());
     }
 
+    struct CapturedLogs(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for CapturedLogs {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
     #[tokio::test]
     async fn scan_all_ips_collects_scanner_creation_failures_without_network_access() {
         let target = target_with_ips(&["192.0.2.1", "192.0.2.2"]);
         let mut scanner = MultiIpScanner::new(target, ScanRequest::default())
             .with_callback(Arc::new(SilentMultiIpProgress));
         scanner.max_concurrent_scans = 0;
+        let logs = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let writer = Arc::clone(&logs);
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .without_time()
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(move || CapturedLogs(Arc::clone(&writer)))
+            .finish();
 
         let report = scanner
             .scan_all_ips()
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
             .await
             .expect("per-IP scanner creation failures should be reported");
+
+        // The partial failure is logged with counts, never the addresses.
+        let text = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+        let event: serde_json::Value = text
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .find(|event| event["fields"]["event_name"] == "scan.multi_ip.partial_failure")
+            .expect("partial failure event");
+        assert_eq!(event["level"], "WARN");
+        assert_eq!(event["fields"]["failed_scans"], 2);
+        assert_eq!(event["fields"]["total_ips"], 2);
+        assert!(!text.contains("192.0.2.1"), "{text}");
 
         assert_eq!(report.total_ips, 2);
         assert_eq!(report.per_ip_results.len(), 2);
