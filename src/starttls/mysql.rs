@@ -1,6 +1,7 @@
 // MySQL STARTTLS Negotiator
 
 use super::protocols::{StarttlsNegotiator, StarttlsProtocol};
+use super::response;
 use crate::Result;
 use async_trait::async_trait;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -11,6 +12,24 @@ const MAX_MYSQL_STARTTLS_PACKET_SIZE: u32 = 64 * 1024;
 fn packet_header(length: u32, sequence: u8) -> [u8; 4] {
     let length = length.to_le_bytes();
     [length[0], length[1], length[2], sequence]
+}
+
+/// Describe a server ERR packet (sent instead of the greeting, e.g. "Host is
+/// blocked" or "Too many connections") from the bytes after its 0xff marker:
+/// error_code(2, LE), an optional `#` + 5-byte SQL state, then the message.
+fn describe_error_packet(body: &[u8]) -> String {
+    let Some((code, message)) = body.split_first_chunk::<2>() else {
+        return "Server sent a truncated error packet instead of a handshake".to_string();
+    };
+    let message = match message.split_first() {
+        Some((b'#', rest)) if rest.len() >= 5 => &rest[5..],
+        _ => message,
+    };
+    format!(
+        "Server refused the connection with error {}: {}",
+        u16::from_le_bytes(*code),
+        response::reply_for_display(&String::from_utf8_lossy(message))
+    )
 }
 
 /// MySQL STARTTLS negotiator
@@ -87,6 +106,12 @@ impl StarttlsNegotiator for MysqlNegotiator {
                 details: "Empty MySQL handshake packet".to_string(),
             });
         };
+        if protocol_version == 0xff {
+            return Err(crate::error::TlsError::StarttlsError {
+                protocol: "MySQL".to_string(),
+                details: describe_error_packet(handshake_rest),
+            });
+        }
         if protocol_version != 0x0a {
             return Err(crate::error::TlsError::StarttlsError {
                 protocol: "MySQL".to_string(),
@@ -401,5 +426,51 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[test]
+    fn test_describe_error_packet_variants() {
+        assert_eq!(
+            describe_error_packet(&[0x69]),
+            "Server sent a truncated error packet instead of a handshake"
+        );
+        assert_eq!(
+            describe_error_packet(b"\x10\x04#08004Too many connections"),
+            "Server refused the connection with error 1040: Too many connections"
+        );
+        // A short '#' prefix is kept as part of the message.
+        assert_eq!(
+            describe_error_packet(b"\x10\x04#08"),
+            "Server refused the connection with error 1040: #08"
+        );
+        assert_eq!(
+            describe_error_packet(b"\x69\x04Bad\x1b[0m\n\xff"),
+            "Server refused the connection with error 1129: Bad\\u{1b}[0m\\n\u{fffd}"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_mysql_negotiate_starttls_reports_server_error_packet() {
+        let (listener, addr) = local_listener().await;
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut packet = vec![0xff, 0x69, 0x04];
+            packet
+                .extend_from_slice(b"Host '10.0.0.1' is blocked because of many connection errors");
+            MysqlNegotiator::send_packet(&mut socket, &packet, 0)
+                .await
+                .unwrap();
+        });
+
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        let error = MysqlNegotiator::new()
+            .negotiate_starttls(&mut stream)
+            .await
+            .expect_err("an ERR packet must fail the negotiation");
+        let text = error.to_string();
+        assert!(text.contains("error 1129"), "got: {text}");
+        assert!(text.contains("is blocked"), "got: {text}");
+        assert!(!text.contains("Handshake v10"), "got: {text}");
+        server.await.unwrap();
     }
 }
