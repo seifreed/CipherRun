@@ -499,7 +499,10 @@ impl MonitorDaemon {
                 .cloned()
         };
 
-        // Detect changes and send alerts WITHOUT holding the lock
+        // Detect changes and send alerts WITHOUT holding the lock. If a change
+        // alert cannot be delivered, keep the previous baseline so the next
+        // scan detects the change again and retries, instead of losing it.
+        let mut retained_baseline = None;
         if let Some(prev) = previous_cert {
             let changes = detector.detect_changes(&prev, &current_cert);
 
@@ -519,7 +522,12 @@ impl MonitorDaemon {
 
                     let alert = Alert::certificate_change(identifier.clone(), changes, details);
 
-                    let _ = alert_manager.send_alert(&alert).await;
+                    // AlertManager logs per-channel failures; only note the retry here.
+                    if alert_manager.send_alert(&alert).await.is_err() {
+                        #[rustfmt::skip]
+                        tracing::warn!(event_name = "monitor.certificate_change.baseline_retained", outcome = "retry_next_scan", "Certificate change alert not delivered; keeping the previous baseline");
+                        retained_baseline = Some(prev);
+                    }
                 }
             }
         }
@@ -540,7 +548,7 @@ impl MonitorDaemon {
         // Re-acquire lock to update inventory
         let mut inventory_guard = inventory.lock().await;
         if let Some(domain_mut) = inventory_guard.get_domain_mut(&identifier) {
-            domain_mut.update_scan(Some(current_cert));
+            domain_mut.update_scan(Some(retained_baseline.unwrap_or(current_cert)));
         }
 
         #[rustfmt::skip]
@@ -1219,6 +1227,64 @@ mod tests {
                 .and_then(|entry| entry.last_certificate.as_ref())
                 .map(|certificate| certificate.serial_number.as_str()),
             Some("123")
+        );
+    }
+
+    #[tokio::test]
+    async fn undelivered_change_alert_keeps_the_previous_baseline_for_a_retry() {
+        let mut domain = MonitoredDomain::new("example.com".to_string(), 443);
+        domain.alert_thresholds.on_change = true;
+        let mut previous = test_certificate((Utc::now() + chrono::Duration::days(90)).to_rfc3339());
+        previous.serial_number = "old-serial".to_string();
+        domain.last_certificate = Some(previous);
+        let mut inventory = CertificateInventory::new();
+        inventory
+            .add_domain(domain.clone())
+            .expect("test domain should be accepted");
+        let inventory = Arc::new(Mutex::new(inventory));
+        let mut alert_manager = AlertManager::new(1).expect("valid dedup window");
+        alert_manager.add_channel(Box::new(FailingChannel));
+        let output = CapturedOutput(Arc::new(StdMutex::new(Vec::new())));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(output.clone())
+            .finish();
+
+        MonitorDaemon::scan_domain_with_fetcher(
+            &domain,
+            Arc::clone(&inventory),
+            Arc::new(alert_manager),
+            Arc::new(ChangeDetector::new()),
+            &FixedCertificateClient {
+                parse_error: false,
+                certificate: Some(test_certificate(
+                    (Utc::now() + chrono::Duration::days(90)).to_rfc3339(),
+                )),
+            },
+        )
+        .with_subscriber(crate::test_tracing::dispatch(subscriber))
+        .await
+        .expect("an undelivered alert should not fail the scan");
+
+        let output = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
+        assert!(output.lines().any(|line| {
+            let event: serde_json::Value = serde_json::from_str(line).unwrap();
+            event["fields"]["event_name"] == "monitor.certificate_change.baseline_retained"
+                && event["level"] == "WARN"
+        }));
+
+        let inventory = inventory.lock().await;
+        let entry = inventory
+            .get_domain("example.com:443")
+            .expect("domain stays monitored");
+        assert!(entry.last_scan.is_some());
+        assert_eq!(
+            entry
+                .last_certificate
+                .as_ref()
+                .map(|certificate| certificate.serial_number.as_str()),
+            Some("old-serial")
         );
     }
 

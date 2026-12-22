@@ -726,6 +726,9 @@ for the next poll tick; an active scan cycle finishes before `monitor.stopped`.
 The monitor keeps its state (the last certificate seen per domain) in memory,
 so a restart takes a fresh baseline; `monitor.database_url` is not used yet and
 only logs a `monitor.configuration.field_ignored` warning.
+A certificate change whose alert reaches no channel is not lost: the previous
+baseline is kept (`monitor.certificate_change.baseline_retained`) and the next
+scan alerts again.
 The scheduler marks due domains in progress before dispatch and excludes them
 from overlapping cycles, then schedules their next scan only after completion.
 Scheduler tests also cover the `Default` constructor and windows whose duration is
