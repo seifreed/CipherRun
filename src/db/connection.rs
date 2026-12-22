@@ -345,7 +345,10 @@ impl DatabasePool {
         Ok(())
     }
 
-    /// Query top scanned domains from the last 30 days
+    /// Query top scanned domains from the last 30 days.
+    ///
+    /// Domains with the same scan count rank by most recent scan, then name,
+    /// so the `limit` cut is deterministic.
     pub async fn get_top_domains(
         &self,
         limit: i64,
@@ -359,7 +362,7 @@ impl DatabasePool {
                     FROM scans
                     WHERE scan_timestamp > NOW() - INTERVAL '30 days'
                     GROUP BY target_hostname
-                    ORDER BY scan_count DESC
+                    ORDER BY scan_count DESC, last_scan DESC, target_hostname ASC
                     LIMIT $1
                     "#,
                 )
@@ -407,7 +410,7 @@ impl DatabasePool {
                     WHERE datetime(scan_timestamp) IS NULL
                        OR datetime(scan_timestamp) > datetime('now', '-30 days')
                     GROUP BY target_hostname
-                    ORDER BY scan_count DESC
+                    ORDER BY scan_count DESC, last_scan DESC, target_hostname ASC
                     LIMIT ?
                     "#,
                 )
@@ -457,7 +460,8 @@ impl DatabasePool {
                     FROM scans
                     WHERE scan_timestamp > NOW() - INTERVAL '30 days'
                       AND principal_id = $1 AND tenant_id IS NOT DISTINCT FROM $2
-                    GROUP BY target_hostname ORDER BY scan_count DESC LIMIT $3
+                    GROUP BY target_hostname
+                    ORDER BY scan_count DESC, last_scan DESC, target_hostname ASC LIMIT $3
                     "#,
                 )
                 .bind(principal_id)
@@ -498,7 +502,8 @@ impl DatabasePool {
                     WHERE (datetime(scan_timestamp) IS NULL
                            OR datetime(scan_timestamp) > datetime('now', '-30 days'))
                       AND principal_id = ? AND tenant_id IS ?
-                    GROUP BY target_hostname ORDER BY scan_count DESC LIMIT ?
+                    GROUP BY target_hostname
+                    ORDER BY scan_count DESC, last_scan DESC, target_hostname ASC LIMIT ?
                     "#,
                 )
                 .bind(principal_id)
@@ -1158,6 +1163,90 @@ mod tests {
         .await
         .unwrap();
         pool.close().await;
+    }
+
+    /// Equal scan counts rank by most recent scan, then hostname.
+    async fn assert_top_domain_ties_are_deterministic(pool: &DatabasePool) {
+        pool.execute(
+            "CREATE TABLE scans (target_hostname TEXT, scan_timestamp TIMESTAMPTZ, principal_id TEXT, tenant_id TEXT)",
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+        let now = chrono::Utc::now();
+        for (hostname, age_minutes) in [
+            ("alpha.example", 30),
+            ("beta.example", 10),
+            ("gamma.example", 10),
+            ("zeta.example", 1),
+        ] {
+            pool.execute(
+                "INSERT INTO scans VALUES ($1, $2, 'principal', NULL)",
+                vec![
+                    BindValue::String(hostname.to_string()),
+                    BindValue::DateTime(now - chrono::Duration::minutes(age_minutes)),
+                ],
+            )
+            .await
+            .unwrap();
+        }
+        let names = |rows: Vec<(String, i64, chrono::DateTime<chrono::Utc>)>| {
+            rows.into_iter().map(|row| row.0).collect::<Vec<_>>()
+        };
+        let expected = ["zeta.example", "beta.example", "gamma.example"];
+        assert_eq!(names(pool.get_top_domains(3).await.unwrap()), expected);
+        assert_eq!(
+            names(
+                pool.get_top_domains_for_owner(3, "principal", None)
+                    .await
+                    .unwrap()
+            ),
+            expected
+        );
+    }
+
+    #[tokio::test]
+    #[cfg(feature = "db-sqlite")]
+    async fn sqlite_top_domain_ties_rank_by_recency_then_name() {
+        let pool = DatabasePool::new(&DatabaseConfig::sqlite(PathBuf::from(":memory:")))
+            .await
+            .unwrap();
+        assert_top_domain_ties_are_deterministic(&pool).await;
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn postgres_top_domain_ties_rank_by_recency_then_name() {
+        use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+        use std::str::FromStr;
+
+        let Ok(url) = std::env::var("CIPHERRUN_TEST_POSTGRES_URL") else {
+            return;
+        };
+        let admin = PgPoolOptions::new()
+            .connect(&url)
+            .await
+            .expect("test PostgreSQL should accept connections");
+        let schema = format!("cipherrun_top_ties_{}", uuid::Uuid::new_v4().simple());
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
+            .execute(&admin)
+            .await
+            .expect("isolated schema should be created");
+        let options = PgConnectOptions::from_str(&url)
+            .expect("test PostgreSQL URL should be valid")
+            .options([("search_path", schema.as_str())]);
+        let pool = PgPoolOptions::new()
+            .connect_with(options)
+            .await
+            .expect("isolated schema should accept connections");
+        let database = DatabasePool::Postgres(pool.clone());
+        assert_top_domain_ties_are_deterministic(&database).await;
+        pool.close().await;
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+            .execute(&admin)
+            .await
+            .expect("isolated schema should be removed");
+        admin.close().await;
     }
 
     #[tokio::test]
