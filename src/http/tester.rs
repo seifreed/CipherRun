@@ -18,8 +18,13 @@ pub struct HeaderAnalysisResult {
     #[serde(serialize_with = "crate::scanner::results::serialize_sorted_map")]
     pub headers: HashMap<String, String>,
     pub issues: Vec<HeaderIssue>,
+    /// Mozilla HTTP Observatory v2 score: 100 minus penalties, plus bonuses
+    /// when the penalties leave at least 90 (so it can exceed 100).
     pub score: u8,
     pub grade: SecurityGrade,
+    /// Observatory test results behind `score` (one result per test).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub observatory_tests: Vec<super::observatory::ObservatoryTest>,
 
     // Advanced analysis fields
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -60,13 +65,29 @@ pub struct HeaderAnalysisResult {
     pub server_hostname: Option<String>,
 }
 
-/// Security grade
+/// Security-headers grade on Mozilla HTTP Observatory v2's chart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SecurityGrade {
+    #[serde(rename = "A+")]
+    APlus,
     A,
+    #[serde(rename = "A-")]
+    AMinus,
+    #[serde(rename = "B+")]
+    BPlus,
     B,
+    #[serde(rename = "B-")]
+    BMinus,
+    #[serde(rename = "C+")]
+    CPlus,
     C,
+    #[serde(rename = "C-")]
+    CMinus,
+    #[serde(rename = "D+")]
+    DPlus,
     D,
+    #[serde(rename = "D-")]
+    DMinus,
     F,
 }
 
@@ -251,14 +272,17 @@ impl HeaderAnalyzer {
             &metadata.headers,
             hsts_preload.as_ref(),
         );
+        let hsts_protects = hsts_keeps_cookies_off_http(&hsts, hsts_preload.as_ref());
         issues.extend(super::cookie_score::cookie_findings(
             &metadata.set_cookie_values,
-            hsts_keeps_cookies_off_http(&hsts, hsts_preload.as_ref()),
+            hsts_protects,
         ));
 
-        // Calculate score and grade
-        let score = Self::calculate_score(&issues);
-        let grade = Self::calculate_grade(score);
+        // Score and grade like Mozilla HTTP Observatory v2; the issues above
+        // stay as informational findings.
+        let cookies = super::cookie_score::cookie_test(&metadata.set_cookie_values, hsts_protects);
+        let observatory =
+            super::observatory::score(&metadata.headers, cookies, hsts_preload.as_ref());
 
         let hsts_analysis = Some(hsts);
 
@@ -286,8 +310,9 @@ impl HeaderAnalyzer {
         Ok(HeaderAnalysisResult {
             headers: metadata.headers,
             issues,
-            score,
-            grade,
+            score: observatory.score,
+            grade: observatory.grade,
+            observatory_tests: observatory.tests,
             hsts_analysis,
             hsts_preload,
             hpkp_analysis,
@@ -614,37 +639,6 @@ impl HeaderAnalyzer {
         headers.entry(HOST).or_insert(host);
         Ok(headers)
     }
-
-    /// Calculate security score (0-100)
-    fn calculate_score(issues: &[HeaderIssue]) -> u8 {
-        use super::headers::IssueSeverity;
-
-        let mut score: u8 = 100;
-
-        for issue in issues {
-            let deduction = match issue.severity {
-                IssueSeverity::Critical => 20,
-                IssueSeverity::High => 15,
-                IssueSeverity::Medium => 10,
-                IssueSeverity::Low => 5,
-                IssueSeverity::Info => 0,
-            };
-            score = score.saturating_sub(deduction);
-        }
-
-        score
-    }
-
-    /// Calculate security grade from score
-    fn calculate_grade(score: u8) -> SecurityGrade {
-        match score {
-            90..=100 => SecurityGrade::A,
-            75..=89 => SecurityGrade::B,
-            60..=74 => SecurityGrade::C,
-            40..=59 => SecurityGrade::D,
-            _ => SecurityGrade::F,
-        }
-    }
 }
 
 const HSTS_HEADER: &str = "strict-transport-security";
@@ -799,7 +793,7 @@ impl HeaderAnalysisResult {
     /// Get summary text
     pub fn summary(&self) -> String {
         format!(
-            "Security Headers Grade: {:?} (Score: {}/100, {} issues)",
+            "Security Headers Grade: {} (Observatory score: {}, {} issues)",
             self.grade,
             self.score,
             self.issues.len()
@@ -818,26 +812,54 @@ impl HeaderAnalysisResult {
 }
 
 impl SecurityGrade {
+    /// Grade letter without its +/- modifier.
+    pub fn letter(&self) -> char {
+        match self {
+            SecurityGrade::APlus | SecurityGrade::A | SecurityGrade::AMinus => 'A',
+            SecurityGrade::BPlus | SecurityGrade::B | SecurityGrade::BMinus => 'B',
+            SecurityGrade::CPlus | SecurityGrade::C | SecurityGrade::CMinus => 'C',
+            SecurityGrade::DPlus | SecurityGrade::D | SecurityGrade::DMinus => 'D',
+            SecurityGrade::F => 'F',
+        }
+    }
+
     /// Get color for grade
     pub fn color(&self) -> &'static str {
-        match self {
-            SecurityGrade::A => "green",
-            SecurityGrade::B => "blue",
-            SecurityGrade::C => "yellow",
-            SecurityGrade::D => "orange",
-            SecurityGrade::F => "red",
+        match self.letter() {
+            'A' => "green",
+            'B' => "blue",
+            'C' => "yellow",
+            'D' => "orange",
+            _ => "red",
         }
     }
 
     /// Get description
     pub fn description(&self) -> &'static str {
-        match self {
-            SecurityGrade::A => "Excellent security headers",
-            SecurityGrade::B => "Good security headers",
-            SecurityGrade::C => "Fair security headers",
-            SecurityGrade::D => "Poor security headers",
-            SecurityGrade::F => "Failing security headers",
+        match self.letter() {
+            'A' => "Excellent security headers",
+            'B' => "Good security headers",
+            'C' => "Fair security headers",
+            'D' => "Poor security headers",
+            _ => "Failing security headers",
         }
+    }
+}
+
+impl std::fmt::Display for SecurityGrade {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let modifier = match self {
+            SecurityGrade::APlus
+            | SecurityGrade::BPlus
+            | SecurityGrade::CPlus
+            | SecurityGrade::DPlus => "+",
+            SecurityGrade::AMinus
+            | SecurityGrade::BMinus
+            | SecurityGrade::CMinus
+            | SecurityGrade::DMinus => "-",
+            _ => "",
+        };
+        write!(f, "{}{modifier}", self.letter())
     }
 }
 
@@ -1006,72 +1028,6 @@ mod tests {
     }
 
     #[test]
-    fn test_score_calculation() {
-        let issues = vec![HeaderIssue {
-            header_name: "HSTS".to_string(),
-            severity: crate::http::headers::IssueSeverity::High,
-            issue_type: IssueType::Missing,
-            description: "Missing HSTS".to_string(),
-            recommendation: "Add HSTS".to_string(),
-            preload_status: None,
-        }];
-
-        let score = HeaderAnalyzer::calculate_score(&issues);
-        assert_eq!(score, 85); // 100 - 15
-    }
-
-    #[test]
-    fn test_grade_calculation() {
-        assert_eq!(HeaderAnalyzer::calculate_grade(95), SecurityGrade::A);
-        assert_eq!(HeaderAnalyzer::calculate_grade(80), SecurityGrade::B);
-        assert_eq!(HeaderAnalyzer::calculate_grade(65), SecurityGrade::C);
-        assert_eq!(HeaderAnalyzer::calculate_grade(50), SecurityGrade::D);
-        assert_eq!(HeaderAnalyzer::calculate_grade(30), SecurityGrade::F);
-    }
-
-    #[test]
-    fn test_score_calculation_multiple_severities() {
-        let issues = vec![
-            HeaderIssue {
-                header_name: "HSTS".to_string(),
-                severity: crate::http::headers::IssueSeverity::High,
-                issue_type: IssueType::Missing,
-                description: "Missing HSTS".to_string(),
-                recommendation: "Add HSTS".to_string(),
-                preload_status: None,
-            },
-            HeaderIssue {
-                header_name: "X-Content-Type-Options".to_string(),
-                severity: crate::http::headers::IssueSeverity::Low,
-                issue_type: IssueType::Missing,
-                description: "Missing XCTO".to_string(),
-                recommendation: "Add XCTO".to_string(),
-                preload_status: None,
-            },
-        ];
-
-        let score = HeaderAnalyzer::calculate_score(&issues);
-        assert_eq!(score, 80); // 100 - 15 - 5
-    }
-
-    #[test]
-    fn test_critical_header_findings_saturate_the_score_at_zero() {
-        let issues = vec![
-            HeaderIssue {
-                header_name: "Content-Security-Policy".to_string(),
-                severity: crate::http::headers::IssueSeverity::Critical,
-                issue_type: IssueType::Missing,
-                description: "critical fixture".to_string(),
-                recommendation: "configure the policy".to_string(),
-                preload_status: None,
-            };
-            6
-        ];
-
-        assert_eq!(HeaderAnalyzer::calculate_score(&issues), 0);
-    }
-
-    #[test]
     fn test_security_grade_color() {
         assert_eq!(SecurityGrade::A.color(), "green");
         assert_eq!(SecurityGrade::B.color(), "blue");
@@ -1109,12 +1065,13 @@ mod tests {
             http_status_code: None,
             redirect_location: None,
             redirect_chain: Vec::new(),
+            observatory_tests: Vec::new(),
             server_hostname: None,
         };
 
         assert_eq!(
             result.summary(),
-            "Security Headers Grade: C (Score: 60/100, 3 issues)"
+            "Security Headers Grade: C (Observatory score: 60, 3 issues)"
         );
         assert_eq!(result.critical_issues().len(), 2);
     }
@@ -1976,7 +1933,22 @@ mod tests {
             .find(|issue| issue.header_name == "Cross-Origin-Resource-Policy")
             .expect("CORP tokens are case-sensitive");
         assert_eq!(corp.severity, IssueSeverity::Low);
-        assert!(result.score <= 100 - 20 - 5);
+        // Observatory: CSP -25, XCTO -5, XFO -20, session cookie without
+        // HttpOnly -30 (HSTS of a year: 0); it lowercases CORP, so Same-Origin is +10
+        // but bonuses need 90 points after penalties.
+        let observatory: Vec<_> = result
+            .observatory_tests
+            .iter()
+            .map(|test| (test.test.as_str(), test.result.as_str(), test.modifier))
+            .collect();
+        assert!(observatory.contains(&("cookies", "cookies-session-without-httponly-flag", -30)));
+        assert!(observatory.contains(&(
+            "cross-origin-resource-policy",
+            "corp-implemented-with-same-origin",
+            10
+        )));
+        assert_eq!(result.score, 20);
+        assert_eq!(result.grade, SecurityGrade::F);
     }
 
     #[test]

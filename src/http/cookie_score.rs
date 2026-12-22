@@ -4,8 +4,8 @@
 //! Observatory reports one result for all cookies, the most serious one, and
 //! deducts its modifier. Each result maps to the severity whose deduction is
 //! closest to that modifier: -5 LOW, -10 MEDIUM, -20 HIGH, -30/-40 CRITICAL.
-//! Observatory's bonus for Secure + HttpOnly-session + SameSite cookies (+5)
-//! is not modelled: the header score has no extra credit above 100.
+//! [`cookie_test`] gives the result and its exact modifier, bonus included,
+//! for the Observatory score in [`super::observatory`].
 
 use super::headers::{HeaderIssue, IssueSeverity, IssueType};
 use super::headers_advanced::{CookieInfo, parse_single_cookie};
@@ -39,6 +39,16 @@ impl CookieResult {
                 IssueSeverity::High
             }
             Self::SessionWithoutHttpOnly | Self::SessionWithoutSecure => IssueSeverity::Critical,
+        }
+    }
+
+    fn modifier(self) -> i16 {
+        match self {
+            Self::WithoutSecureButHsts => -5,
+            Self::SessionWithoutSecureButHsts => -10,
+            Self::WithoutSecure | Self::SameSiteInvalid | Self::AntiCsrfWithoutSameSite => -20,
+            Self::SessionWithoutHttpOnly => -30,
+            Self::SessionWithoutSecure => -40,
         }
     }
 
@@ -96,6 +106,62 @@ impl CookieResult {
 /// `hsts_protects` is Observatory's HSTS pass: a max-age of at least six
 /// months, or a preloaded host.
 pub fn cookie_findings(set_cookies: &[String], hsts_protects: bool) -> Vec<HeaderIssue> {
+    let (mut findings, worst, jar) = evaluate(set_cookies, hsts_protects);
+    let outcome = worst
+        .as_ref()
+        .map_or("pass", |(result, _)| result.observatory_id());
+    #[rustfmt::skip]
+    tracing::debug!(event_name = "http.headers.cookies.scored", cookies = jar.len(), outcome, "Cookie flags scored");
+
+    match worst {
+        Some((result, name)) => findings.push(HeaderIssue {
+            header_name: "Set-Cookie".to_string(),
+            severity: result.severity(),
+            issue_type: if result == CookieResult::SameSiteInvalid {
+                IssueType::Invalid
+            } else {
+                IssueType::Insecure
+            },
+            description: result.description(&name),
+            recommendation: result.recommendation().to_string(),
+            preload_status: None,
+        }),
+        None if jar.iter().any(|cookie| cookie.samesite.is_none()) => findings.push(HeaderIssue {
+            header_name: "Set-Cookie".to_string(),
+            severity: IssueSeverity::Info,
+            issue_type: IssueType::Weak,
+            description: "Some cookies are set without SameSite".to_string(),
+            recommendation: "Set SameSite=Strict or Lax on every cookie".to_string(),
+            preload_status: None,
+        }),
+        None => {}
+    }
+    findings
+}
+
+/// Observatory `cookies` test result id and score modifier, including the
+/// +5 for Secure, HttpOnly-session and SameSite cookies.
+pub fn cookie_test(set_cookies: &[String], hsts_protects: bool) -> (&'static str, i16) {
+    let (_, worst, jar) = evaluate(set_cookies, hsts_protects);
+    match worst {
+        Some((result, _)) => (result.observatory_id(), result.modifier()),
+        None if jar.is_empty() => ("cookies-not-found", 0),
+        None if jar.iter().all(|cookie| cookie.samesite.is_some()) => {
+            ("cookies-secure-with-httponly-sessions-and-samesite", 5)
+        }
+        None => ("cookies-secure-with-httponly-sessions", 0),
+    }
+}
+
+/// Prefix findings, the most serious Observatory result (with the cookie
+/// it came from) and the cookie jar a browser would keep.
+type Evaluation = (
+    Vec<HeaderIssue>,
+    Option<(CookieResult, String)>,
+    Vec<CookieInfo>,
+);
+
+fn evaluate(set_cookies: &[String], hsts_protects: bool) -> Evaluation {
     let mut findings = Vec::new();
     let mut worst: Option<(CookieResult, String)> = None;
     let mut raise = |result: CookieResult, name: &str| {
@@ -153,36 +219,7 @@ pub fn cookie_findings(set_cookies: &[String], hsts_protects: bool) -> Vec<Heade
         }
     }
 
-    let outcome = worst
-        .as_ref()
-        .map_or("pass", |(result, _)| result.observatory_id());
-    #[rustfmt::skip]
-    tracing::debug!(event_name = "http.headers.cookies.scored", cookies = jar.len(), outcome, "Cookie flags scored");
-
-    match worst {
-        Some((result, name)) => findings.push(HeaderIssue {
-            header_name: "Set-Cookie".to_string(),
-            severity: result.severity(),
-            issue_type: if result == CookieResult::SameSiteInvalid {
-                IssueType::Invalid
-            } else {
-                IssueType::Insecure
-            },
-            description: result.description(&name),
-            recommendation: result.recommendation().to_string(),
-            preload_status: None,
-        }),
-        None if jar.iter().any(|cookie| cookie.samesite.is_none()) => findings.push(HeaderIssue {
-            header_name: "Set-Cookie".to_string(),
-            severity: IssueSeverity::Info,
-            issue_type: IssueType::Weak,
-            description: "Some cookies are set without SameSite".to_string(),
-            recommendation: "Set SameSite=Strict or Lax on every cookie".to_string(),
-            preload_status: None,
-        }),
-        None => {}
-    }
-    findings
+    (findings, worst, jar)
 }
 
 /// Observatory's raw-header check: a `SameSite` attribute whose value is

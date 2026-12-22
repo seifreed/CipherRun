@@ -458,10 +458,13 @@ API policy IDs are per tenant (two tenants can both own `pci`); admins add
   with `not_followed` (loop, not_https, private_address without
   `--allow-private`, fetch_failed...) means the grade is for that 3xx response.
   The server-time check uses `Date + Age`, so a CDN cache hit is not skew.
-  Cookies and invalid CORP/COOP/COEP values cost points as on Observatory v2
-  (one `Set-Cookie` finding = the worst cookie; session cookie without
-  Secure/HttpOnly is CRITICAL; HSTS >= 6 months softens Secure findings);
-  Observatory bonuses are not modelled, so scores can sit below Observatory's.
+  Score and grade ARE Mozilla Observatory v2's (A+..F, score can exceed 100;
+  bonuses only when penalties leave >= 90); `observatory_tests` lists each
+  test's result and modifier, the `issues` list is informational. Expected
+  gaps vs Observatory: HSTS taken from the first response (apex redirects with
+  short max-age score lower), redirection/SRI tests not run (count 0), `<meta>`
+  CSP/referrer not read, cookies from the HTTPS chain only, `hsts-preloaded`
+  (+5) only with `--hsts-preload`.
   Cookie attributes parse like browsers: `Secure=true` is Secure, names are
   case-insensitive, last `SameSite` wins, unknown SameSite = none.
 - **`--no-check-certificate`** ignores trust only in the grade; the certificate

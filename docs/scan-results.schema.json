@@ -1792,11 +1792,20 @@
                   ]
                 },
                 "grade": {
+                  "description": "Mozilla HTTP Observatory v2 grade",
                   "enum": [
+                    "A+",
                     "A",
+                    "A-",
+                    "B+",
                     "B",
+                    "B-",
+                    "C+",
                     "C",
+                    "C-",
+                    "D+",
                     "D",
+                    "D-",
                     "F"
                   ],
                   "type": "string"
@@ -1866,11 +1875,20 @@
                   "type": "string"
                 },
                 "grade": {
+                  "description": "Mozilla HTTP Observatory v2 grade",
                   "enum": [
+                    "A+",
                     "A",
+                    "A-",
+                    "B+",
                     "B",
+                    "B-",
+                    "C+",
                     "C",
+                    "C-",
+                    "D+",
                     "D",
+                    "D-",
                     "F"
                   ],
                   "type": "string"
@@ -1918,11 +1936,20 @@
               "type": "object"
             },
             "grade": {
+              "description": "Mozilla HTTP Observatory v2 grade",
               "enum": [
+                "A+",
                 "A",
+                "A-",
+                "B+",
                 "B",
+                "B-",
+                "C+",
                 "C",
+                "C-",
+                "D+",
                 "D",
+                "D-",
                 "F"
               ],
               "type": "string"
@@ -1982,11 +2009,20 @@
                   "type": "boolean"
                 },
                 "grade": {
+                  "description": "Mozilla HTTP Observatory v2 grade",
                   "enum": [
+                    "A+",
                     "A",
+                    "A-",
+                    "B+",
                     "B",
+                    "B-",
+                    "C+",
                     "C",
+                    "C-",
+                    "D+",
                     "D",
+                    "D-",
                     "F"
                   ],
                   "type": "string"
@@ -2160,6 +2196,29 @@
               },
               "type": "array"
             },
+            "observatory_tests": {
+              "description": "Observatory v2 tests behind the score, one result each (redirection and subresource-integrity are not modelled)",
+              "items": {
+                "properties": {
+                  "modifier": {
+                    "type": "integer"
+                  },
+                  "result": {
+                    "type": "string"
+                  },
+                  "test": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "test",
+                  "result",
+                  "modifier"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
             "redirect_chain": {
               "description": "Redirects followed before the graded response (content headers are graded on the final response, HSTS on the first)",
               "items": {
@@ -2228,7 +2287,7 @@
               "type": "object"
             },
             "score": {
-              "maximum": 100,
+              "description": "Mozilla HTTP Observatory v2 score: 100 minus penalties, plus bonuses when penalties leave at least 90 (can exceed 100)",
               "minimum": 0,
               "type": "integer"
             },

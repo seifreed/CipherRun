@@ -766,7 +766,11 @@ impl CipherRunSchema {
 
     /// Schema of `http.http_headers`, the HTTP security header analysis.
     pub fn get_http_headers_schema() -> Value {
-        let grade = json!({ "type": "string", "enum": ["A", "B", "C", "D", "F"] });
+        let grade = json!({
+            "type": "string",
+            "description": "Mozilla HTTP Observatory v2 grade",
+            "enum": ["A+", "A", "A-", "B+", "B", "B-", "C+", "C", "C-", "D+", "D", "D-", "F"]
+        });
         let optional_string = json!({ "type": ["string", "null"] });
         let preload_status = json!({
             "type": "object",
@@ -811,8 +815,25 @@ impl CipherRunSchema {
                         }
                     }
                 },
-                "score": { "type": "integer", "minimum": 0, "maximum": 100 },
+                "score": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Mozilla HTTP Observatory v2 score: 100 minus penalties, plus bonuses when penalties leave at least 90 (can exceed 100)"
+                },
                 "grade": grade,
+                "observatory_tests": {
+                    "type": "array",
+                    "description": "Observatory v2 tests behind the score, one result each (redirection and subresource-integrity are not modelled)",
+                    "items": {
+                        "type": "object",
+                        "required": ["test", "result", "modifier"],
+                        "properties": {
+                            "test": { "type": "string" },
+                            "result": { "type": "string" },
+                            "modifier": { "type": "integer" }
+                        }
+                    }
+                },
                 "hsts_analysis": {
                     "type": "object",
                     "properties": {

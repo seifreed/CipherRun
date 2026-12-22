@@ -1,0 +1,439 @@
+//! HTTP security-header score and grade computed like Mozilla HTTP
+//! Observatory v2 (mdn/mdn-http-observatory `src/grader/charts.js`,
+//! `src/scanner/index.js` and `src/analyzer/tests/*.js`).
+//!
+//! Each Observatory test reports one result with a fixed modifier. The score
+//! starts at 100 and takes every penalty; bonuses count only when the
+//! penalty-only score is at least 90. The grade comes from Observatory's
+//! chart (A+ at 100 or more, A from 90, A- from 85 ... D- from 25, F below).
+//!
+//! Not modelled: the `redirection` test (it needs a plain-HTTP request) and
+//! `subresource-integrity` (it needs the HTML body); both count 0 here. The
+//! CORS test needs an `Origin` request, so its one penalty (credentialed
+//! origin reflection) is not reported. CSP in `<meta>` tags is not read.
+
+use super::hsts_preload::{PreloadState, PreloadStatus};
+use super::tester::SecurityGrade;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+/// One Observatory test and the result it reported.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObservatoryTest {
+    /// Observatory test name, e.g. `content-security-policy`.
+    pub test: String,
+    /// Observatory result id, e.g. `csp-not-implemented`.
+    pub result: String,
+    /// Score modifier Observatory gives that result.
+    pub modifier: i16,
+}
+
+/// Observatory score (can exceed 100 with bonuses), grade and per-test results.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObservatoryScore {
+    pub score: u8,
+    pub grade: SecurityGrade,
+    pub tests: Vec<ObservatoryTest>,
+}
+
+/// Observatory's `MINIMUM_SCORE_FOR_EXTRA_CREDIT`.
+const MINIMUM_SCORE_FOR_EXTRA_CREDIT: i16 = 90;
+/// Observatory's HSTS `SIX_MONTHS` (180 days).
+const SIX_MONTHS: u64 = 15_552_000;
+
+const DANGEROUSLY_BROAD: [&str; 8] = [
+    "ftp:",
+    "http:",
+    "https:",
+    "*",
+    "http://*",
+    "http://*.*",
+    "https://*",
+    "https://*.*",
+];
+const NONCES_HASHES: [&str; 4] = ["'sha256-", "'sha384-", "'sha512-", "'nonce-"];
+
+/// Score the graded response headers. `cookies` is the `cookies` test
+/// result and modifier; `preload` the opt-in `--hsts-preload` lookup.
+pub fn score(
+    headers: &HashMap<String, String>,
+    cookies: (&'static str, i16),
+    preload: Option<&PreloadStatus>,
+) -> ObservatoryScore {
+    let csp = parse_csp_header(header(headers, "content-security-policy"));
+    let results: [(&str, (&'static str, i16)); 10] = [
+        ("content-security-policy", csp_result(headers, csp.as_ref())),
+        ("cookies", cookies),
+        ("cross-origin-resource-sharing", cors_result(headers)),
+        ("referrer-policy", referrer_result(headers)),
+        ("strict-transport-security", hsts_result(headers, preload)),
+        ("x-content-type-options", xcto_result(headers)),
+        ("x-frame-options", xfo_result(headers, csp.as_ref())),
+        ("cross-origin-resource-policy", corp_result(headers)),
+        ("cross-origin-opener-policy", coop_result(headers)),
+        ("cross-origin-embedder-policy", coep_result(headers)),
+    ];
+    let penalties: i16 = results.iter().map(|(_, (_, m))| (*m).min(0)).sum();
+    let all: i16 = results.iter().map(|(_, (_, m))| *m).sum();
+    let raw = if 100 + penalties >= MINIMUM_SCORE_FOR_EXTRA_CREDIT {
+        100 + all
+    } else {
+        100 + penalties
+    };
+    let score = u8::try_from(raw.max(0)).unwrap_or(u8::MAX);
+    let tests = results
+        .iter()
+        .map(|(test, (result, modifier))| ObservatoryTest {
+            test: (*test).to_string(),
+            result: (*result).to_string(),
+            modifier: *modifier,
+        })
+        .collect();
+    #[rustfmt::skip]
+    tracing::debug!(event_name = "http.headers.observatory.scored", score, "HTTP headers scored like Mozilla Observatory v2");
+    ObservatoryScore {
+        score,
+        grade: grade_for_score(score),
+        tests,
+    }
+}
+
+/// Observatory's `GRADE_CHART`: the score rounded down to a multiple of 5.
+pub fn grade_for_score(score: u8) -> SecurityGrade {
+    match score {
+        100.. => SecurityGrade::APlus,
+        90..=99 => SecurityGrade::A,
+        85..=89 => SecurityGrade::AMinus,
+        80..=84 => SecurityGrade::BPlus,
+        70..=79 => SecurityGrade::B,
+        65..=69 => SecurityGrade::BMinus,
+        60..=64 => SecurityGrade::CPlus,
+        50..=59 => SecurityGrade::C,
+        45..=49 => SecurityGrade::CMinus,
+        40..=44 => SecurityGrade::DPlus,
+        30..=39 => SecurityGrade::D,
+        25..=29 => SecurityGrade::DMinus,
+        _ => SecurityGrade::F,
+    }
+}
+
+fn header<'a>(headers: &'a HashMap<String, String>, name: &str) -> Option<&'a str> {
+    headers
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .map(|(_, value)| value.as_str())
+}
+
+/// First of the (comma-joined) header values, trimmed and lowercased.
+fn first_value(headers: &HashMap<String, String>, name: &str) -> Option<String> {
+    header(headers, name).map(|value| {
+        let first = value.split(',').next().unwrap_or_default();
+        first.trim().to_ascii_lowercase()
+    })
+}
+
+type Csp = BTreeMap<String, BTreeSet<String>>;
+
+/// Parsed `Content-Security-Policy` (`None` when absent, `Some(Err)` when
+/// Observatory's parser rejects it). Several policies are combined by
+/// keeping, per directive, the sources every policy allows.
+fn parse_csp_header(value: Option<&str>) -> Option<Result<Csp, ()>> {
+    let value = value?;
+    let mut combined: Csp = BTreeMap::new();
+    for policy in value.split(',').map(str::trim) {
+        let Ok(parsed) = parse_policy(policy) else {
+            return Some(Err(()));
+        };
+        for (directive, sources) in parsed {
+            let merged = match combined.remove(&directive) {
+                Some(existing) => intersect_or_none(&existing, &sources),
+                None => sources,
+            };
+            combined.insert(directive, merged);
+        }
+    }
+    Some(Ok(combined))
+}
+
+fn intersect_or_none(left: &BTreeSet<String>, right: &BTreeSet<String>) -> BTreeSet<String> {
+    let both: BTreeSet<String> = left.intersection(right).cloned().collect();
+    if both.is_empty() {
+        BTreeSet::from(["'none'".to_string()])
+    } else {
+        both
+    }
+}
+
+/// One policy: shorter than `img-src` or a repeated directive (other than
+/// `report-uri`/`report-to`) is invalid.
+fn parse_policy(policy: &str) -> Result<Csp, ()> {
+    if policy.len() < "img-src".len() - 1 {
+        return Err(());
+    }
+    let mut csp = BTreeMap::new();
+    for entry in policy.split(';') {
+        let mut tokens = entry.split_whitespace();
+        let Some(directive) = tokens.next() else {
+            continue;
+        };
+        let directive = directive.to_ascii_lowercase();
+        let mut sources: BTreeSet<String> = tokens.map(str::to_lowercase).collect();
+        if sources.is_empty() && directive.ends_with("-src") {
+            sources.insert("'none'".to_string());
+        }
+        if csp.contains_key(&directive) {
+            if !matches!(directive.as_str(), "report-uri" | "report-to") {
+                return Err(());
+            }
+            continue;
+        }
+        csp.insert(directive, sources);
+    }
+    Ok(csp)
+}
+
+fn any_broad(sources: &BTreeSet<String>) -> bool {
+    sources
+        .iter()
+        .any(|s| DANGEROUSLY_BROAD.contains(&s.as_str()))
+}
+
+fn any_broad_or_inline(sources: &BTreeSet<String>) -> bool {
+    any_broad(sources) || sources.contains("'unsafe-inline'") || sources.contains("data:")
+}
+
+fn has_nonce_or_hash(sources: &BTreeSet<String>) -> bool {
+    sources
+        .iter()
+        .any(|s| NONCES_HASHES.iter().any(|prefix| s.starts_with(prefix)))
+}
+
+fn is_insecure_scheme(source: &str) -> bool {
+    source.starts_with("http:") || source.starts_with("ftp:")
+}
+
+fn effective(csp: &Csp, directive: &str) -> BTreeSet<String> {
+    csp.get(directive)
+        .or_else(|| csp.get("default-src"))
+        .cloned()
+        .unwrap_or_else(|| BTreeSet::from(["*".to_string()]))
+}
+
+fn csp_result(
+    headers: &HashMap<String, String>,
+    csp: Option<&Result<Csp, ()>>,
+) -> (&'static str, i16) {
+    let csp = match csp {
+        Some(Err(())) => return ("csp-header-invalid", -25),
+        Some(Ok(csp)) if !csp.is_empty() => csp,
+        _ if header(headers, "content-security-policy-report-only").is_some() => {
+            return ("csp-not-implemented-but-reporting-enabled", -25);
+        }
+        _ => return ("csp-not-implemented", -25),
+    };
+    let mut script_src = effective(csp, "script-src");
+    let mut style_src = effective(csp, "style-src");
+    let object_src = effective(csp, "object-src");
+    for sources in [&mut script_src, &mut style_src] {
+        if has_nonce_or_hash(sources) {
+            sources.remove("'unsafe-inline'");
+        }
+    }
+    let mut invalid = false;
+    if has_nonce_or_hash(&script_src) && script_src.contains("'strict-dynamic'") {
+        script_src.retain(|s| {
+            !(DANGEROUSLY_BROAD.iter().any(|b| s.starts_with(b))
+                || s == "'self'"
+                || s == "'unsafe-inline'")
+        });
+    } else if script_src.contains("'strict-dynamic'") {
+        invalid = true;
+    }
+    let active_insecure = csp
+        .iter()
+        .filter(|(d, _)| !matches!(d.as_str(), "img-src" | "media-src" | "script-src"))
+        .flat_map(|(_, sources)| sources)
+        .chain(&script_src)
+        .any(|s| is_insecure_scheme(s));
+    let passive_insecure = ["img-src", "media-src"].iter().any(|d| {
+        csp.get(*d)
+            .or_else(|| csp.get("default-src"))
+            .is_some_and(|sources| sources.iter().any(|s| is_insecure_scheme(s)))
+    });
+    let default_none = csp
+        .get("default-src")
+        .is_some_and(|d| d.len() == 1 && d.contains("'none'"));
+    if invalid {
+        ("csp-header-invalid", -25)
+    } else if any_broad_or_inline(&script_src) || any_broad(&object_src) {
+        ("csp-implemented-with-unsafe-inline", -20)
+    } else if active_insecure {
+        ("csp-implemented-with-insecure-scheme", -20)
+    } else if script_src.contains("'unsafe-eval'") || style_src.contains("'unsafe-eval'") {
+        ("csp-implemented-with-unsafe-eval", -10)
+    } else if passive_insecure {
+        (
+            "csp-implemented-with-insecure-scheme-in-passive-content-only",
+            -10,
+        )
+    } else if any_broad_or_inline(&style_src) {
+        ("csp-implemented-with-unsafe-inline-in-style-src-only", 0)
+    } else if default_none {
+        ("csp-implemented-with-no-unsafe-default-src-none", 10)
+    } else {
+        ("csp-implemented-with-no-unsafe", 5)
+    }
+}
+
+/// Without an `Origin` request only public (`*`) and restricted access can
+/// be told apart; both score 0.
+fn cors_result(headers: &HashMap<String, String>) -> (&'static str, i16) {
+    match first_value(headers, "access-control-allow-origin").as_deref() {
+        None => ("cross-origin-resource-sharing-not-implemented", 0),
+        Some("*") => (
+            "cross-origin-resource-sharing-implemented-with-public-access",
+            0,
+        ),
+        Some(_) => (
+            "cross-origin-resource-sharing-implemented-with-restricted-access",
+            0,
+        ),
+    }
+}
+
+/// The last valid token of the comma-separated policy list wins.
+fn referrer_result(headers: &HashMap<String, String>) -> (&'static str, i16) {
+    let Some(value) = header(headers, "referrer-policy") else {
+        return ("referrer-policy-not-implemented", 0);
+    };
+    let policy = value
+        .split(',')
+        .map(|token| token.trim().to_ascii_lowercase())
+        .rfind(|token| {
+            matches!(
+                token.as_str(),
+                "no-referrer"
+                    | "same-origin"
+                    | "strict-origin"
+                    | "strict-origin-when-cross-origin"
+                    | "origin"
+                    | "origin-when-cross-origin"
+                    | "unsafe-url"
+                    | "no-referrer-when-downgrade"
+            )
+        });
+    match policy.as_deref() {
+        Some(
+            "no-referrer" | "same-origin" | "strict-origin" | "strict-origin-when-cross-origin",
+        ) => ("referrer-policy-private", 5),
+        Some(_) => ("referrer-policy-unsafe", -5),
+        None => ("referrer-policy-header-invalid", -5),
+    }
+}
+
+/// Judged on the header CipherRun grades HSTS from (the scanned host's first
+/// HTTPS response); a preloaded host (known with `--hsts-preload`) wins.
+fn hsts_result(
+    headers: &HashMap<String, String>,
+    preload: Option<&PreloadStatus>,
+) -> (&'static str, i16) {
+    if preload.is_some_and(|status| status.state == PreloadState::Preloaded) {
+        return ("hsts-preloaded", 5);
+    }
+    let Some(value) = header(headers, "strict-transport-security") else {
+        return ("hsts-not-implemented", -20);
+    };
+    if value.contains(',') {
+        return ("hsts-header-invalid", -20);
+    }
+    let max_age = value
+        .split(';')
+        .map(|p| p.trim().to_ascii_lowercase())
+        .find_map(|p| p.strip_prefix("max-age=").map(str::to_string));
+    let digits = max_age.map(|v| {
+        v.chars()
+            .take_while(char::is_ascii_digit)
+            .collect::<String>()
+    });
+    match digits.and_then(|d| d.parse::<u64>().ok()) {
+        Some(age) if age < SIX_MONTHS => ("hsts-implemented-max-age-less-than-six-months", -10),
+        Some(_) => ("hsts-implemented-max-age-at-least-six-months", 0),
+        None => ("hsts-header-invalid", -20),
+    }
+}
+
+fn xcto_result(headers: &HashMap<String, String>) -> (&'static str, i16) {
+    match first_value(headers, "x-content-type-options").as_deref() {
+        None => ("x-content-type-options-not-implemented", -5),
+        Some("nosniff") => ("x-content-type-options-nosniff", 0),
+        Some(_) => ("x-content-type-options-header-invalid", -5),
+    }
+}
+
+/// CSP `frame-ancestors` (any value) wins over the header, as in Observatory.
+fn xfo_result(
+    headers: &HashMap<String, String>,
+    csp: Option<&Result<Csp, ()>>,
+) -> (&'static str, i16) {
+    if csp.is_some_and(|csp| {
+        csp.as_ref()
+            .is_ok_and(|c| c.contains_key("frame-ancestors"))
+    }) {
+        return ("x-frame-options-implemented-via-csp", 5);
+    }
+    match first_value(headers, "x-frame-options").as_deref() {
+        None => ("x-frame-options-not-implemented", -20),
+        Some("deny" | "sameorigin") => ("x-frame-options-sameorigin-or-deny", 5),
+        Some(value) if value.starts_with("allow-from") => ("x-frame-options-allow-from-origin", 0),
+        Some(_) => ("x-frame-options-header-invalid", -20),
+    }
+}
+
+fn corp_result(headers: &HashMap<String, String>) -> (&'static str, i16) {
+    let value = header(headers, "cross-origin-resource-policy").map(|v| v.trim().to_lowercase());
+    match value.as_deref() {
+        None | Some("") => ("corp-not-implemented", 0),
+        Some("same-site") => ("corp-implemented-with-same-site", 10),
+        Some("same-origin") => ("corp-implemented-with-same-origin", 10),
+        Some("cross-origin") => ("corp-implemented-with-cross-origin", 0),
+        Some(_) => ("corp-header-invalid", -5),
+    }
+}
+
+/// Structured-field token of a COOP/COEP value (parameters after `;` are
+/// ignored); repeated headers (comma-joined) are invalid.
+fn policy_token(headers: &HashMap<String, String>, name: &str) -> Option<String> {
+    header(headers, name).map(|value| {
+        let token = value.split(';').next().unwrap_or_default().trim();
+        if token.contains(',') {
+            String::new()
+        } else {
+            token.to_string()
+        }
+    })
+}
+
+fn coop_result(headers: &HashMap<String, String>) -> (&'static str, i16) {
+    match policy_token(headers, "cross-origin-opener-policy").as_deref() {
+        None => ("coop-not-implemented", 0),
+        Some("same-origin") => ("coop-implemented-with-same-origin", 10),
+        Some("same-origin-allow-popups") => ("coop-implemented-with-same-origin-allow-popups", 10),
+        Some("noopener-allow-popups") => ("coop-implemented-with-noopener-allow-popups", 10),
+        Some("unsafe-none") => ("coop-implemented-with-unsafe-none", 0),
+        Some(_) => ("coop-header-invalid", -5),
+    }
+}
+
+fn coep_result(headers: &HashMap<String, String>) -> (&'static str, i16) {
+    match policy_token(headers, "cross-origin-embedder-policy").as_deref() {
+        None => ("coep-not-implemented", 0),
+        Some("require-corp") => ("coep-implemented-with-require-corp", 10),
+        Some("credentialless") => ("coep-implemented-with-credentialless", 10),
+        Some("unsafe-none") => ("coep-implemented-with-unsafe-none", 0),
+        Some(_) => ("coep-header-invalid", -5),
+    }
+}
+
+#[cfg(test)]
+#[path = "observatory_tests.rs"]
+mod tests;

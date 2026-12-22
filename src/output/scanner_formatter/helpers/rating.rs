@@ -12,14 +12,13 @@ pub(crate) fn format_ssl_grade(grade: &crate::rating::Grade) -> ColoredString {
 }
 
 pub(crate) fn format_http_grade(grade: &crate::http::tester::SecurityGrade) -> ColoredString {
-    use crate::http::tester::SecurityGrade;
-    let grade_str = format!("Grade {:?}", grade);
-    match grade {
-        SecurityGrade::A => grade_str.green().bold(),
-        SecurityGrade::B => grade_str.blue().bold(),
-        SecurityGrade::C => grade_str.yellow().bold(),
-        SecurityGrade::D => grade_str.truecolor(255, 165, 0),
-        SecurityGrade::F => grade_str.red().bold(),
+    let grade_str = format!("Grade {grade}");
+    match grade.letter() {
+        'A' => grade_str.green().bold(),
+        'B' => grade_str.blue().bold(),
+        'C' => grade_str.yellow().bold(),
+        'D' => grade_str.truecolor(255, 165, 0),
+        _ => grade_str.red().bold(),
     }
 }
 

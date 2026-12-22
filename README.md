@@ -770,8 +770,8 @@ as "via"), `pending`, `not preloaded` (unknown, rejected or removed) or
 JSON (`http.http_headers.hsts_preload`), XML (`hsts_preload`), CSV and HTML.
 When the header asks for preloading and the host is not on the list, an
 `INFO` finding says whether the header meets the list's requirements
-(`max-age` >= 31536000, `includeSubDomains`, `preload`); preload findings
-never change the header score or grade. Only the Chromium list is queried;
+(`max-age` >= 31536000, `includeSubDomains`, `preload`). Those findings are
+`INFO`; a preloaded host gets Observatory's `hsts-preloaded` (+5) in the score. Only the Chromium list is queried;
 Firefox, Safari and Edge derive their lists from it.
 The HTTP header check (`--headers`) interprets headers as browsers do. A header
 value with non-ASCII (obs-text, RFC 9110 §5.5) bytes is kept and decoded
@@ -825,8 +825,30 @@ preloaded (known with `--hsts-preload`). Cookies only missing SameSite, and
 them), are `INFO`. A Cross-Origin-Resource-Policy, -Opener-Policy or
 -Embedder-Policy value browsers do not recognise (tokens are case-sensitive; a
 repeated header is not one token) is `LOW` (-5 on Observatory); an absent one
-costs nothing. Observatory's bonus points are not modelled: the score stays
-within 0-100.
+costs nothing.
+The header score and grade are Mozilla HTTP Observatory v2's
+(`http.http_headers.score`, `grade`, and the per-test results in
+`observatory_tests`). Each Observatory test reports one result with its exact
+modifier: CSP (missing -25, `'unsafe-inline'`/broad script sources -20,
+insecure scheme -20, `'unsafe-eval'` -10, `default-src 'none'` +10, otherwise
++5), cookies (-40 to +5), Referrer-Policy (private +5, unsafe or invalid -5),
+HSTS (missing or invalid -20, under six months -10, preloaded +5),
+X-Content-Type-Options (-5), X-Frame-Options (missing or invalid -20,
+DENY/SAMEORIGIN or CSP `frame-ancestors` +5), CORP (same-site/same-origin +10,
+invalid -5), COOP (same-origin, same-origin-allow-popups,
+noopener-allow-popups +10, invalid -5), COEP (require-corp, credentialless
++10, invalid -5) and CORS (0). The score starts at 100; bonuses count only when
+the penalties leave at least 90, so it can exceed 100, and it never goes below
+0. Grades follow Observatory's chart: A+ from 100, A from 90, A- 85, B+ 80,
+B 70, B- 65, C+ 60, C 50, C- 45, D+ 40, D 30, D- 25, F below. The findings
+above stay as an informational list and do not change the score. Differences
+from Observatory: HSTS is judged on the scanned host's first HTTPS response
+(Observatory reads the response after redirects); the `redirection` test
+(plain-HTTP request) and `subresource-integrity` (HTML body) are not run and
+count 0; `<meta>` CSP and Referrer-Policy tags are not read; cookies come from
+the HTTPS chain only; the CORS penalty for credentialed origin reflection
+needs an `Origin` request and is not checked; `hsts-preloaded` needs
+`--hsts-preload`.
 `Set-Cookie` attributes are read as browsers do (RFC 6265 §5.2, RFC 6265bis):
 names are case-insensitive, `Secure` and `HttpOnly` ignore any value
 (`Secure=true` is Secure), a repeated attribute keeps its last value and an

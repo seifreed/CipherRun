@@ -4,6 +4,7 @@ mod cookie_score;
 pub mod headers;
 pub mod headers_advanced;
 pub mod hsts_preload;
+pub mod observatory;
 mod proxy_tunnel;
 pub mod redirects;
 pub mod tester;

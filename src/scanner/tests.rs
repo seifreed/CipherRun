@@ -64,6 +64,7 @@ fn test_scan_results_accessors_and_mutators() {
         http_status_code: None,
         redirect_location: None,
         redirect_chain: vec![],
+        observatory_tests: Vec::new(),
         server_hostname: None,
     });
     results.rating_mut().ssl_rating = Some(crate::rating::scoring::RatingResult {
@@ -1657,6 +1658,7 @@ fn test_build_conservative_multi_ip_result_keeps_only_sections_every_backend_agr
         http_status_code: None,
         redirect_location: None,
         redirect_chain: vec![],
+        observatory_tests: Vec::new(),
         server_hostname: None,
     });
     scan_result.fingerprints_mut().ja3_fingerprint = Some(Ja3Fingerprint {
@@ -1834,6 +1836,7 @@ fn hsts_backend(hsts_max_age: Option<u64>, header_score: u8) -> (ScanResults, Ce
         http_status_code: Some(200),
         redirect_location: None,
         redirect_chain: vec![],
+        observatory_tests: Vec::new(),
         server_hostname: None,
     });
     (results, leaf)

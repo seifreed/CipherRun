@@ -38,7 +38,7 @@ pub(crate) fn http_tables(results: &ScanResults) -> Vec<ReportTable> {
     if let Some(headers) = results.http_headers() {
         let hsts = headers.hsts_analysis.as_ref();
         let mut rows = vec![
-            vec!["Grade".to_string(), format!("{:?}", headers.grade)],
+            vec!["Grade".to_string(), headers.grade.to_string()],
             vec!["Score".to_string(), format!("{}/100", headers.score)],
             vec![
                 "HSTS".to_string(),
@@ -170,6 +170,7 @@ mod tests {
             http_status_code: None,
             redirect_location: None,
             redirect_chain: Vec::new(),
+            observatory_tests: Vec::new(),
             server_hostname: None,
         }
     }

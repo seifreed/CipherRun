@@ -236,7 +236,7 @@ pub fn generate_csv(results: &ScanResults) -> Result<String> {
     if let Some(headers) = results.http_headers() {
         output.push_str("=== HTTP SECURITY HEADERS ===\n");
         output.push_str("Grade,Score\n");
-        output.push_str(&format!("{:?},{}\n", headers.grade, headers.score));
+        output.push_str(&format!("{},{}\n", headers.grade, headers.score));
         output.push('\n');
 
         if !headers.redirect_chain.is_empty() {
@@ -988,6 +988,7 @@ mod tests {
                     not_followed: Some(crate::http::redirects::RedirectStop::NotHttps),
                 },
             ],
+            observatory_tests: Vec::new(),
             server_hostname: Some("example.com".to_string()),
         };
 
@@ -1208,6 +1209,7 @@ mod tests {
             http_status_code: None,
             redirect_location: None,
             redirect_chain: Vec::new(),
+            observatory_tests: Vec::new(),
             server_hostname: None,
         };
         let results = ScanResults {
@@ -1245,6 +1247,7 @@ mod tests {
             http_status_code: None,
             redirect_location: None,
             redirect_chain: Vec::new(),
+            observatory_tests: Vec::new(),
             server_hostname: None,
         };
         let results = ScanResults {
@@ -1285,6 +1288,7 @@ mod tests {
             http_status_code: None,
             redirect_location: None,
             redirect_chain: Vec::new(),
+            observatory_tests: Vec::new(),
             server_hostname: None,
         };
 

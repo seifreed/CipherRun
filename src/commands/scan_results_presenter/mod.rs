@@ -203,6 +203,7 @@ mod tests {
                     http_status_code: Some(200),
                     redirect_location: None,
                     redirect_chain: Vec::new(),
+                    observatory_tests: Vec::new(),
                     server_hostname: None,
                 }),
             }),

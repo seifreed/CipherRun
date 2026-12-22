@@ -622,6 +622,7 @@ mod tests {
                             not_followed: Some(crate::http::redirects::RedirectStop::NotHttps),
                         },
                     ],
+                    observatory_tests: Vec::new(),
                     server_hostname: None,
                 }),
             }),

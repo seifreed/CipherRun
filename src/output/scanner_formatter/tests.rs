@@ -1184,6 +1184,7 @@ fn test_display_sections_smoke() {
             location: "https://example.com/".to_string(),
             not_followed: Some(crate::http::redirects::RedirectStop::FetchFailed),
         }],
+        observatory_tests: Vec::new(),
         server_hostname: Some("example.com".to_string()),
     };
     formatter.display_http_headers_results(&header_result);
@@ -1306,6 +1307,7 @@ fn test_display_results_summary_and_headers() {
         http_status_code: Some(200),
         redirect_location: None,
         redirect_chain: Vec::new(),
+        observatory_tests: Vec::new(),
         server_hostname: Some("example.com".to_string()),
     };
 
@@ -1380,6 +1382,7 @@ fn http_headers_without_response_metadata_render_without_metadata_lines() {
         http_status_code: None,
         redirect_location: None,
         redirect_chain: Vec::new(),
+        observatory_tests: Vec::new(),
         server_hostname: None,
     };
 
@@ -1860,6 +1863,7 @@ fn test_advanced_header_formatter_covers_disabled_and_optional_details() {
         http_status_code: None,
         redirect_location: None,
         redirect_chain: vec![],
+        observatory_tests: Vec::new(),
         server_hostname: None,
     };
 
