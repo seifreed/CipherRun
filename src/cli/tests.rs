@@ -315,6 +315,7 @@ fn test_validate_rejects_zero_max_parallel() {
         "cipherrun",
         "--file",
         "targets.txt",
+        "--parallel",
         "--max-parallel",
         "0",
     ])
@@ -326,11 +327,28 @@ fn test_validate_rejects_zero_max_parallel() {
 }
 
 #[test]
+fn test_max_parallel_requires_parallel() {
+    // Serial mode ignores the cap, so accepting it alone would silently scan
+    // one target at a time.
+    let err = Args::parse_with_sources_from([
+        "cipherrun",
+        "--file",
+        "targets.txt",
+        "--max-parallel",
+        "5",
+    ])
+    .expect_err("--max-parallel without --parallel should be rejected");
+    assert_eq!(err.kind(), clap::error::ErrorKind::MissingRequiredArgument);
+    assert!(err.to_string().contains("--parallel"), "{err}");
+}
+
+#[test]
 fn test_validate_rejects_excessive_max_parallel() {
     let args = Args::parse_with_sources_from([
         "cipherrun",
         "--file",
         "targets.txt",
+        "--parallel",
         "--max-parallel",
         "21",
     ])

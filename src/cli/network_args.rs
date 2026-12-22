@@ -62,11 +62,12 @@ pub struct NetworkArgs {
     #[arg(long = "parallel")]
     pub parallel: bool,
 
-    /// Maximum parallel target scans (1-20)
+    /// Maximum parallel target scans (1-20, needs --parallel)
     #[arg(
         long = "max-parallel",
         value_name = "NUM",
-        default_value_t = DEFAULT_MAX_PARALLEL
+        default_value_t = DEFAULT_MAX_PARALLEL,
+        requires = "parallel"
     )]
     pub max_parallel: usize,
 
