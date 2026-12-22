@@ -40,7 +40,9 @@ cipherrun --mx example.com             # every MX host on port 25 (SMTP STARTTLS
 
 Running `cipherrun host` without flags runs the default baseline: protocols,
 every cipher suite, certificate, rating, client simulation and TLS intolerance
-probes. Focus flags narrow the scan, and `--full` widens it.
+probes. Focus flags narrow the scan, and `--full` widens it. The baseline
+runs no vulnerability check, so `--fail-on` (like `--compliance`/`--policy`)
+turns a scan that selects none into a full scan.
 
 | Goal | Flags |
 |---|---|

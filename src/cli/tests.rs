@@ -34,6 +34,54 @@ fn test_policy_forces_full_scan_and_vulnerability_phase() {
 }
 
 #[test]
+fn test_fail_on_forces_vulnerability_phase_when_no_check_is_selected() {
+    let mut args = Args {
+        target: Some("example.com".to_string()),
+        ..Default::default()
+    };
+    args.scan.all = true;
+    args.output.fail_on = Some(crate::cli::FailOnSeverity::High);
+    let request = args.to_scan_request().expect("scan request should build");
+    assert!(
+        request.should_run_vulnerability_phase(),
+        "--fail-on gates on vulnerability findings, so the phase that produces them must run"
+    );
+    assert!(request.baseline_scan_requested());
+
+    // A selected check already runs the vulnerability phase: keep the focus.
+    args.scan.vulns.heartbleed = true;
+    let request = args.to_scan_request().expect("scan request should build");
+    assert!(!request.scan.scope.full);
+    assert!(request.should_run_vulnerability_phase());
+
+    // Without --fail-on the default scan stays as it was.
+    args.scan.vulns.heartbleed = false;
+    args.output.fail_on = None;
+    let request = args.to_scan_request().expect("scan request should build");
+    assert!(!request.should_run_vulnerability_phase());
+}
+
+#[test]
+fn test_safe_profile_rejects_fail_on() {
+    let args = Args {
+        target: Some("example.com".to_string()),
+        scan: ScanArgs {
+            profile: Some(ScanProfile::Safe),
+            ..Default::default()
+        },
+        output: OutputArgs {
+            fail_on: Some(crate::cli::FailOnSeverity::High),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let error = with_valid_compliance(args)
+        .validate()
+        .expect_err("--profile safe runs no vulnerability check, so --fail-on cannot be met");
+    assert!(error.to_string().contains("--fail-on"));
+}
+
+#[test]
 fn test_starttls_protocol_enables_protocol_phase() {
     let mut args = Args {
         target: Some("mail.example.com".to_string()),

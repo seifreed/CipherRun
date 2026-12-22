@@ -271,10 +271,11 @@ impl Args {
                 || self.scan.vulns.grease
                 || self.scan.vulns.winshock
                 || self.compliance.framework.is_some()
-                || self.compliance.policy.is_some())
+                || self.compliance.policy.is_some()
+                || self.output.fail_on.is_some())
         {
             crate::tls_bail!(
-                "--profile safe cannot be combined with vulnerability probes, compliance/policy evaluation, or --full"
+                "--profile safe cannot be combined with vulnerability probes, compliance/policy evaluation, --fail-on, or --full"
             );
         }
 
@@ -501,7 +502,7 @@ impl Args {
         let safe_profile = self.scan.profile == Some(ScanProfile::Safe);
         let aggressive_profile = self.scan.profile == Some(ScanProfile::Aggressive);
         let standard_profile = self.scan.profile == Some(ScanProfile::Standard);
-        Ok(crate::application::ScanRequest {
+        let mut request = crate::application::ScanRequest {
             target: self.target.clone(),
             port: self.port,
             ip: self.ip.clone(),
@@ -675,7 +676,15 @@ impl Args {
                 enable: self.ct_logs.enable,
             },
             presentation_mode: self.scan_presentation_mode(),
-        })
+        };
+        // `--fail-on` gates the exit code on confirmed vulnerability findings,
+        // which only the vulnerability phase produces. Without it the threshold
+        // could never be met and CI would always pass, so a scan that selects no
+        // vulnerability check is promoted to a full scan.
+        if self.output.fail_on.is_some() && !request.should_run_vulnerability_phase() {
+            request.scan.scope.full = true;
+        }
+        Ok(request)
     }
 
     /// The scanner's progress mode: `-q` silences progress for a normal scan.

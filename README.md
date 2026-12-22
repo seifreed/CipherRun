@@ -1750,6 +1750,9 @@ Exit codes are stable for automation: `0` success, `1` operational/partial-scan
 failure (including any alert channel that fails `--test-alert`), `2`
 confirmed finding at the `--fail-on` threshold, and `3` failed
 policy or mapped compliance checks. `4` reports drift from `diff` or a baseline.
+Only the vulnerability phase produces findings, so `--fail-on` on a scan that
+selects no vulnerability check runs a full scan (as `--compliance` and
+`--policy` do); it cannot be combined with `--profile safe`.
 Drift covers protocols, cipher suites, findings, the rating and the
 certificate: a new leaf fingerprint, and also, for the same leaf, a change in
 validation (valid, trusted chain, hostname match, expiry, signature, trusted
