@@ -36,6 +36,9 @@ pub struct LogjamTestResult {
     pub inconclusive: bool,
     pub export_dh_supported: bool,
     pub weak_dh_params: bool,
+    /// Measured size of the weak DH parameters (0 when the TLS library
+    /// rejected them before reporting a size).
+    pub weak_dh_bits: Option<u32>,
     pub dhe_ciphers: Vec<String>,
     pub details: String,
 }
@@ -70,8 +73,25 @@ impl LogjamTestResult {
             inconclusive,
             export_dh_supported: export_dh,
             weak_dh_params,
+            weak_dh_bits,
             dhe_ciphers,
             details,
+        }
+    }
+
+    /// Severity of a confirmed result: Critical when the DH group is insecure
+    /// (export-grade, or below 1024 bits; SSL Labs grades F), High when it is
+    /// only weak (1024 to 2047 bits; SSL Labs caps at B). A group the TLS
+    /// library refused as too small (size 0) is below 1024 bits: the probe
+    /// negotiates and measures 1024-bit groups (dh1024.badssl.com) and only
+    /// smaller ones are refused (dh512.badssl.com).
+    pub fn severity(&self) -> crate::vulnerabilities::Severity {
+        use crate::vulnerabilities::Severity;
+        let insecure_bits = self.weak_dh_bits.is_some_and(|bits| bits < 1024);
+        match (self.vulnerable, self.export_dh_supported || insecure_bits) {
+            (false, _) => Severity::Info,
+            (true, true) => Severity::Critical,
+            (true, false) => Severity::High,
         }
     }
 }
@@ -125,6 +145,31 @@ mod tests {
         assert!(result.vulnerable);
         assert!(result.weak_dh_params);
         assert!(result.details.contains("1024 bits"));
+        assert_eq!(result.severity(), crate::vulnerabilities::Severity::High);
+    }
+
+    #[test]
+    fn severity_is_critical_for_insecure_dh_groups() {
+        use crate::vulnerabilities::Severity;
+        let weak = |export, status| {
+            LogjamTestResult::from_probe_results(export, false, status, Vec::new(), false)
+                .severity()
+        };
+        assert_eq!(
+            weak(false, WeakDhStatus::Weak { bits: 512 }),
+            Severity::Critical
+        );
+        assert_eq!(weak(true, WeakDhStatus::Strong), Severity::Critical);
+        // Refused as too small before a size was reported: below 1024 bits.
+        assert_eq!(
+            weak(false, WeakDhStatus::Weak { bits: 0 }),
+            Severity::Critical
+        );
+        assert_eq!(
+            weak(false, WeakDhStatus::Weak { bits: 1024 }),
+            Severity::High
+        );
+        assert_eq!(weak(false, WeakDhStatus::Strong), Severity::Info);
     }
 
     #[test]

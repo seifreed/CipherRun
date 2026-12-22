@@ -599,6 +599,7 @@ mod tests {
             inconclusive: false,
             export_dh_supported,
             weak_dh_params: false,
+            weak_dh_bits: None,
             dhe_ciphers: vec![],
             details: details.to_string(),
         }

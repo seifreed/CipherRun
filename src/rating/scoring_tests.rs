@@ -791,6 +791,15 @@ fn crime_and_logjam_cap_like_ssl_labs_without_lowering_further() {
             &[confirmed(vuln_type, Severity::High)],
         );
         assert_eq!(score, cap.max_score(), "{vuln_type:?}");
+        // An insecure DH group (below 1024 bits) is F, not B.
+        if vuln_type == VulnerabilityType::LOGJAM {
+            let (score, warnings) = RatingCalculator::apply_vulnerability_penalties(
+                100,
+                &[confirmed(vuln_type, Severity::Critical)],
+            );
+            assert_eq!(Grade::from_score(score), Grade::F);
+            assert_eq!(warnings, ["Vulnerable to LOGJAM - grade capped at F"]);
+        }
         // A cap never lowers a score already below it.
         let (score, _) = RatingCalculator::apply_vulnerability_penalties(
             40,

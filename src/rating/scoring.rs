@@ -538,29 +538,30 @@ impl RatingCalculator {
                 continue;
             }
 
-            let (cap, deduction, warning) = match ssl_labs_vulnerability_grading(vuln.vuln_type) {
-                VulnerabilityGrading::GradedElsewhere => continue,
-                VulnerabilityGrading::Cap(cap) => (
-                    cap,
-                    0,
-                    format!("Vulnerable to {:?} - grade capped at {cap}", vuln.vuln_type),
-                ),
-                VulnerabilityGrading::Severity => {
-                    use crate::vulnerabilities::Severity;
-                    let (deduction, label) = match vuln.severity {
-                        Severity::Critical => (40, "Critical vulnerability"),
-                        Severity::High => (20, "High severity vulnerability"),
-                        Severity::Medium => (10, "Medium severity vulnerability"),
-                        Severity::Low => (5, "Low severity vulnerability"),
-                        Severity::Info => continue,
-                    };
-                    (
-                        Grade::APlus,
-                        deduction,
-                        format!("{label}: {:?}", vuln.vuln_type),
-                    )
-                }
-            };
+            let (cap, deduction, warning) =
+                match ssl_labs_vulnerability_grading(vuln.vuln_type, vuln.severity) {
+                    VulnerabilityGrading::GradedElsewhere => continue,
+                    VulnerabilityGrading::Cap(cap) => (
+                        cap,
+                        0,
+                        format!("Vulnerable to {:?} - grade capped at {cap}", vuln.vuln_type),
+                    ),
+                    VulnerabilityGrading::Severity => {
+                        use crate::vulnerabilities::Severity;
+                        let (deduction, label) = match vuln.severity {
+                            Severity::Critical => (40, "Critical vulnerability"),
+                            Severity::High => (20, "High severity vulnerability"),
+                            Severity::Medium => (10, "Medium severity vulnerability"),
+                            Severity::Low => (5, "Low severity vulnerability"),
+                            Severity::Info => continue,
+                        };
+                        (
+                            Grade::APlus,
+                            deduction,
+                            format!("{label}: {:?}", vuln.vuln_type),
+                        )
+                    }
+                };
 
             score = score.saturating_sub(deduction).min(cap.max_score());
             warnings.push(warning);
@@ -585,6 +586,7 @@ enum VulnerabilityGrading {
 /// SSL Labs SSL Server Rating Guide rules for vulnerabilities (2009c-2009r).
 fn ssl_labs_vulnerability_grading(
     vuln_type: crate::vulnerabilities::VulnerabilityType,
+    severity: crate::vulnerabilities::Severity,
 ) -> VulnerabilityGrading {
     use crate::vulnerabilities::VulnerabilityType as V;
     match vuln_type {
@@ -603,7 +605,12 @@ fn ssl_labs_vulnerability_grading(
         | V::Renegotiation => VulnerabilityGrading::Cap(Grade::F),
         // CRIME (TLS compression) caps at C (2009j).
         V::CRIME => VulnerabilityGrading::Cap(Grade::C),
-        // Logjam is reported for DH parameters below 2048 bits: cap B (2009j).
+        // Logjam is reported for DH parameters below 2048 bits: cap B (2009j);
+        // the detector marks insecure groups (export, below 1024 bits)
+        // Critical: F (2009i).
+        V::LOGJAM if severity == crate::vulnerabilities::Severity::Critical => {
+            VulnerabilityGrading::Cap(Grade::F)
+        }
         V::LOGJAM => VulnerabilityGrading::Cap(Grade::B),
         // Graded by other rules: POODLE by the SSL 3.0 cap, RC4 and SWEET32 by
         // the cipher caps, NULL and FREAK (export suites) by the cipher F.

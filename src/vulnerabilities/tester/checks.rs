@@ -489,6 +489,7 @@ impl VulnerabilityScanner {
                 self.starttls_server_mode,
             );
         let result = tester.test().await?;
+        let severity = result.severity();
 
         Ok(VulnerabilityResult {
             vuln_type: VulnerabilityType::LOGJAM,
@@ -497,7 +498,7 @@ impl VulnerabilityScanner {
             details: result.details,
             cve: Some("CVE-2015-4000".to_string()),
             cwe: Some("CWE-326".to_string()),
-            severity: vulnerability_severity(result.vulnerable, Severity::High),
+            severity,
         })
     }
 

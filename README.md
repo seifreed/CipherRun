@@ -532,7 +532,9 @@ Confirmed vulnerabilities follow the SSL Labs rating guide: Heartbleed, CCS
 injection (CVE-2014-0224), Ticketbleed, ROBOT, DROWN, POODLE TLS,
 CVE-2016-2107, Zombie POODLE, GOLDENDOODLE, Sleeping POODLE, the 0-length
 padding oracle and insecure renegotiation grade `F`; CRIME caps the grade at
-`C` and Logjam (DH parameters below 2048 bits) at `B`. POODLE (SSL 3.0), RC4,
+`C` and Logjam (DH parameters below 2048 bits) at `B`, or `F` when the group
+is export-grade or below 1024 bits (including one the TLS library refuses as
+too small). POODLE (SSL 3.0), RC4,
 SWEET32, NULL and FREAK are graded once, by their protocol or cipher rule.
 Vulnerabilities SSL Labs does not test (BREACH, Lucky13, Winshock, ...) deduct
 points by severity. Inconclusive findings never change the grade.
