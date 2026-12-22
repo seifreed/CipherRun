@@ -490,6 +490,20 @@ pub struct AlpnReport {
     pub inconclusive: bool,
 }
 
+impl AlpnReport {
+    /// Whether ALPN is supported: `None` when no protocol was negotiated and
+    /// no ALPN probe completed, which is not the same as a server without ALPN.
+    pub fn support(&self) -> Option<bool> {
+        if self.alpn_enabled {
+            Some(true)
+        } else if self.alpn_result.inconclusive {
+            None
+        } else {
+            Some(false)
+        }
+    }
+}
+
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {

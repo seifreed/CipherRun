@@ -25,6 +25,7 @@ pub mod probe_status;
 pub mod sarif;
 pub mod scanner_formatter;
 pub mod schema;
+pub(crate) mod tls_detail_tables;
 pub mod xml;
 
 // MEDIUM PRIORITY Features (11-15)

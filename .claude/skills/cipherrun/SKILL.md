@@ -205,6 +205,10 @@ alone = `certificate_unavailable`). System resolver stripping DNSSEC =
   HTML and CSV show them as tables (groups, readiness, recommendations,
   ClientHello probes, ML-DSA projection, DNSSEC, sibling hosts); CSV uses one
   `=== TITLE ===` section per table. Unmeasured sections are omitted.
+- **Fingerprints and TLS details in files:** JA3/JA3S/JARM, ALPN, intolerance,
+  signature algorithms and client CAs are tables in HTML/CSV and JSON-named
+  sections in XML, which also has `<http_headers>` (grade, issues) and
+  `<client_simulations>`.
 - **Protocol rows:** `preferred` marks the highest supported version (none
   when a higher one is inconclusive or was not probed, e.g. a protocol
   filter); `ciphers_count` is that protocol's enumerated suite count (0 when

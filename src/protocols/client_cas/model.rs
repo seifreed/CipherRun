@@ -14,3 +14,17 @@ pub struct ClientCAsResult {
     #[serde(default)]
     pub inconclusive: bool,
 }
+
+impl ClientCAsResult {
+    /// Whether the server asks for a client certificate: `None` when no probe
+    /// completed, which must not read as "not required".
+    pub fn client_auth_required(&self) -> Option<bool> {
+        if self.requires_client_auth {
+            Some(true)
+        } else if self.inconclusive {
+            None
+        } else {
+            Some(false)
+        }
+    }
+}

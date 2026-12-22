@@ -4,7 +4,7 @@ impl<'a> ScannerFormatter<'a> {
     pub fn display_client_cas_results(&self, results: &ClientCAsResult) {
         self.print_section("Client Certificate CAs:", 50);
 
-        match client_auth_required(results) {
+        match results.client_auth_required() {
             Some(true) => {}
             Some(false) => {
                 println!(
@@ -55,22 +55,10 @@ impl<'a> ScannerFormatter<'a> {
     }
 }
 
-/// Whether the server asks for a client certificate: `None` when no probe
-/// completed, which must not read as "not required".
-fn client_auth_required(results: &ClientCAsResult) -> Option<bool> {
-    if results.requires_client_auth {
-        Some(true)
-    } else if results.inconclusive {
-        None
-    } else {
-        Some(false)
-    }
-}
-
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
-    use super::{ClientCAsResult, ScannerFormatter, client_auth_required};
+    use super::{ClientCAsResult, ScannerFormatter};
     use crate::cli::Args;
 
     fn result(requires_client_auth: bool, inconclusive: bool) -> ClientCAsResult {
@@ -84,9 +72,9 @@ mod tests {
     #[test]
     fn inconclusive_probe_is_not_reported_as_no_client_auth() {
         colored::control::set_override(false);
-        assert_eq!(client_auth_required(&result(false, true)), None);
-        assert_eq!(client_auth_required(&result(false, false)), Some(false));
-        assert_eq!(client_auth_required(&result(true, false)), Some(true));
+        assert_eq!(result(false, true).client_auth_required(), None);
+        assert_eq!(result(false, false).client_auth_required(), Some(false));
+        assert_eq!(result(true, false).client_auth_required(), Some(true));
 
         let args = Args::default();
         ScannerFormatter::new(&args).display_client_cas_results(&result(false, true));

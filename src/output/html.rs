@@ -5,6 +5,7 @@ use super::ech_tables::ech_tables;
 use super::http_tables::http_tables;
 use super::mail_security_tables::mail_security_tables;
 use super::pqc_tables::{ReportTable, pqc_tables};
+use super::tls_detail_tables::tls_detail_tables;
 use crate::Result;
 use crate::scanner::ScanResults;
 use handlebars::Handlebars;
@@ -379,6 +380,7 @@ pub fn generate_html_report(results: &ScanResults) -> Result<String> {
             .iter()
             .chain(&http_tables(results))
             .chain(&pqc_tables(results))
+            .chain(&tls_detail_tables(results))
             .chain(&mail_security_tables(results))
             .chain(&ech_tables(results))
             .map(table_json)
@@ -459,6 +461,23 @@ mod tests {
     use crate::rating::{Grade, RatingResult};
     use crate::scanner::{AdvancedResults, RatingResults};
     use crate::vulnerabilities::{Severity, VulnerabilityResult, VulnerabilityType};
+
+    #[test]
+    fn html_lists_fingerprints_alpn_intolerance_signatures_and_client_cas() {
+        let html = generate_html_report(&crate::output::tls_detail_tables::tests::detail_results())
+            .expect("HTML should render");
+        for title in [
+            "<h2>TLS Fingerprints</h2>",
+            "<h2>ALPN Protocol Negotiation</h2>",
+            "<h2>TLS Intolerance</h2>",
+            "<h2>Signature Algorithms</h2>",
+            "<h2>Client Certificate CAs</h2>",
+        ] {
+            assert!(html.contains(title), "missing {title}");
+        }
+        assert!(html.contains("ja3shash"));
+        assert!(html.contains("jarmhash"));
+    }
 
     #[test]
     fn quic_feature_cells_are_not_applicable_not_inconclusive() {

@@ -4,6 +4,7 @@ use super::cipher_tables::cipher_tables;
 use super::ech_tables::ech_tables;
 use super::mail_security_tables::mail_security_tables;
 use super::pqc_tables::{ReportTable, pqc_tables};
+use super::tls_detail_tables::tls_detail_tables;
 use crate::Result;
 use crate::scanner::ScanResults;
 use csv::Writer;
@@ -393,10 +394,12 @@ pub fn generate_csv(results: &ScanResults) -> Result<String> {
         output.push('\n');
     }
 
-    // Key exchange groups, PQC readiness and sibling hosts, when measured,
+    // Key exchange groups, PQC readiness and sibling hosts, TLS fingerprints,
+    // ALPN, intolerance, signature algorithms and client CAs, when measured,
     // then the `--mx` mail transport security tables.
     for table in pqc_tables(results)
         .into_iter()
+        .chain(tls_detail_tables(results))
         .chain(mail_security_tables(results))
         .chain(ech_tables(results))
     {
@@ -801,6 +804,23 @@ mod tests {
 
         assert!(csv.contains("false,N/A,0,N/A"));
         assert!(csv.contains("false,N/A,false,N/A"));
+    }
+
+    #[test]
+    fn test_csv_lists_fingerprints_alpn_intolerance_signatures_and_client_cas() {
+        let csv = generate_csv(&crate::output::tls_detail_tables::tests::detail_results())
+            .expect("CSV should render");
+        for section in [
+            "=== TLS FINGERPRINTS ===",
+            "=== ALPN PROTOCOL NEGOTIATION ===",
+            "=== TLS INTOLERANCE ===",
+            "=== SIGNATURE ALGORITHMS ===",
+            "=== CLIENT CERTIFICATE CAS ===",
+        ] {
+            assert!(csv.contains(section), "missing {section}");
+        }
+        assert!(csv.contains("JA3S Hash,ja3shash"));
+        assert!(csv.contains("Incorrect SNI Alerts,Inconclusive,N/A"));
     }
 
     #[test]

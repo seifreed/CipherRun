@@ -4,7 +4,7 @@ impl<'a> ScannerFormatter<'a> {
     pub fn display_alpn_results(&self, alpn_report: &AlpnReport) {
         self.print_section("ALPN Protocol Negotiation:", 50);
 
-        match alpn_support(alpn_report) {
+        match alpn_report.support() {
             Some(true) => {
                 println!("  {} ALPN is enabled", "Y".green().bold());
                 self.display_alpn_protocols(alpn_report);
@@ -53,22 +53,10 @@ impl<'a> ScannerFormatter<'a> {
     }
 }
 
-/// Whether ALPN is supported: `None` when no protocol was negotiated and no
-/// ALPN probe completed, which is not the same as a server without ALPN.
-fn alpn_support(report: &AlpnReport) -> Option<bool> {
-    if report.alpn_enabled {
-        Some(true)
-    } else if report.alpn_result.inconclusive {
-        None
-    } else {
-        Some(false)
-    }
-}
-
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
-    use super::{ScannerFormatter, alpn_support};
+    use super::ScannerFormatter;
     use crate::cli::Args;
     use crate::protocols::alpn::{AlpnReport, AlpnResult};
 
@@ -129,20 +117,13 @@ mod tests {
         inconclusive.alpn_result.inconclusive = true;
         inconclusive.inconclusive = true;
 
-        assert_eq!(alpn_support(&inconclusive), None);
+        assert_eq!(inconclusive.support(), None);
         assert_eq!(
-            alpn_support(&report(false, Vec::new(), None, false, false, Vec::new())),
+            report(false, Vec::new(), None, false, false, Vec::new()).support(),
             Some(false)
         );
         assert_eq!(
-            alpn_support(&report(
-                true,
-                vec!["h2"],
-                Some("h2"),
-                true,
-                false,
-                Vec::new()
-            )),
+            report(true, vec!["h2"], Some("h2"), true, false, Vec::new()).support(),
             Some(true)
         );
 

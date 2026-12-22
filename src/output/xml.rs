@@ -290,6 +290,7 @@ pub fn generate_xml_report(results: &ScanResults) -> Result<String> {
     if let Some(pqc) = results.pqc_readiness() {
         write_serde_section(&mut xml, "pqc_readiness", pqc)?;
     }
+    write_detail_sections(&mut xml, results)?;
     if let Some(mail) = &results.mail_security {
         write_serde_section(&mut xml, "mail_security", mail)?;
     }
@@ -408,6 +409,50 @@ fn write_vulnerabilities_block(
         xml.push_str("    </vulnerability>\n");
     }
     xml.push_str("  </vulnerabilities>\n");
+}
+
+/// Sections the terminal and JSON reports carry beyond the fixed blocks above:
+/// the HTTP header grade and analysis, client simulations, TLS fingerprints,
+/// ALPN, intolerance, signature algorithms and client CAs, each with the JSON
+/// field names and only when measured. The raw response headers, and the
+/// redirect chain and preload status (own sections), are left out of
+/// `http_headers`; the raw hello bytes (a JSON-only export) out of
+/// `fingerprints`.
+fn write_detail_sections(xml: &mut String, results: &ScanResults) -> Result<()> {
+    if let Some(headers) = results.http_headers() {
+        let mut value = serde_json::to_value(headers)?;
+        strip_keys(&mut value, &["headers", "redirect_chain", "hsts_preload"]);
+        write_json_value(xml, "http_headers", &value, 1);
+    }
+    if let Some(clients) = results.client_simulations() {
+        write_serde_section(xml, "client_simulations", clients)?;
+    }
+    if let Some(fingerprints) = &results.fingerprints {
+        let mut value = serde_json::to_value(fingerprints)?;
+        strip_keys(&mut value, &["client_hello_raw", "server_hello_raw"]);
+        write_json_value(xml, "fingerprints", &value, 1);
+    }
+    if let Some(alpn) = results.alpn_result() {
+        write_serde_section(xml, "alpn_result", alpn)?;
+    }
+    if let Some(intolerance) = results.intolerance() {
+        write_serde_section(xml, "intolerance", intolerance)?;
+    }
+    if let Some(signatures) = results.signature_algorithms() {
+        write_serde_section(xml, "signature_algorithms", signatures)?;
+    }
+    if let Some(client_cas) = results.client_cas() {
+        write_serde_section(xml, "client_cas", client_cas)?;
+    }
+    Ok(())
+}
+
+fn strip_keys(value: &mut serde_json::Value, keys: &[&str]) {
+    if let Some(map) = value.as_object_mut() {
+        for key in keys {
+            map.remove(*key);
+        }
+    }
 }
 
 /// Render a serializable section through its JSON form, so element names and
@@ -838,6 +883,87 @@ mod tests {
         assert!(xml.contains("<http_redirect_chain>"), "{xml}");
         assert!(
             xml.contains("<not_followed>not_https</not_followed>"),
+            "{xml}"
+        );
+    }
+
+    #[test]
+    fn test_xml_carries_header_grade_clients_fingerprints_and_tls_details() {
+        use crate::http::tester::{HeaderAnalysisResult, SecurityGrade};
+        let mut results = crate::output::tls_detail_tables::tests::detail_results();
+        let mut raw_headers = std::collections::HashMap::new();
+        raw_headers.insert("x-request-id".to_string(), "abc".to_string());
+        results.http = Some(crate::scanner::HttpResults {
+            http_headers: Some(HeaderAnalysisResult {
+                headers: raw_headers,
+                issues: Vec::new(),
+                score: 65,
+                grade: SecurityGrade::C,
+                hsts_analysis: None,
+                hsts_preload: None,
+                hpkp_analysis: None,
+                cookie_analysis: None,
+                datetime_check: None,
+                banner_detection: None,
+                reverse_proxy_detection: None,
+                http_status_code: Some(200),
+                redirect_location: None,
+                redirect_chain: Vec::new(),
+                server_hostname: None,
+            }),
+        });
+        results
+            .advanced
+            .as_mut()
+            .expect("advanced")
+            .client_simulations =
+            Some(vec![crate::client_sim::simulator::ClientSimulationResult {
+                client_name: "Chrome".to_string(),
+                client_id: "chrome".to_string(),
+                success: false,
+                protocol: None,
+                cipher: None,
+                error: None,
+                handshake_time_ms: None,
+                alpn: None,
+                key_exchange: None,
+                forward_secrecy: false,
+                certificate_type: None,
+                inconclusive: true,
+            }]);
+
+        let xml = generate_xml_report(&results).expect("XML should render");
+        assert!(xml.contains("<http_headers>"), "{xml}");
+        assert!(xml.contains("<grade>C</grade>"), "{xml}");
+        assert!(xml.contains("<score>65</score>"), "{xml}");
+        assert!(
+            xml.contains("<http_status_code>200</http_status_code>"),
+            "{xml}"
+        );
+        assert!(!xml.contains("x-request-id"), "{xml}");
+        assert!(xml.contains("<client_simulations>"), "{xml}");
+        assert!(xml.contains("<client_name>Chrome</client_name>"), "{xml}");
+        assert!(xml.contains("<inconclusive>true</inconclusive>"), "{xml}");
+        assert!(xml.contains("<ja3_hash>ja3hash</ja3_hash>"), "{xml}");
+        assert!(xml.contains("<ja3s_hash>ja3shash</ja3s_hash>"), "{xml}");
+        assert!(xml.contains("<raw_response>|||</raw_response>"), "{xml}");
+        assert!(xml.contains("<name>Cloudflare</name>"), "{xml}");
+        assert!(!xml.contains("client_hello_raw"), "{xml}");
+        assert!(!xml.contains("server_hello_raw"), "{xml}");
+        assert!(xml.contains("<alpn_result>"), "{xml}");
+        assert!(
+            xml.contains("<negotiated_protocol>h2</negotiated_protocol>"),
+            "{xml}"
+        );
+        assert!(xml.contains("<intolerance>"), "{xml}");
+        assert!(
+            xml.contains("<inconclusive_check>incorrect_sni_alerts</inconclusive_check>"),
+            "{xml}"
+        );
+        assert!(xml.contains("<signature_algorithms>"), "{xml}");
+        assert!(xml.contains("<client_cas>"), "{xml}");
+        assert!(
+            xml.contains("<distinguished_name>CN=Client Root</distinguished_name>"),
             "{xml}"
         );
     }
