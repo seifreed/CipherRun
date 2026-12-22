@@ -390,11 +390,21 @@ impl CertificateParser {
         {
             match ext.parsed_extension() {
                 ParsedExtension::KeyUsage(ku) => {
+                    // Record every RFC 5280 §4.2.1.3 bit. A list limited to a few
+                    // bits reads as "no keyUsage extension" for a CA whose usage
+                    // is e.g. cRLSign only, which hides that it may not sign
+                    // certificates (see `key_usage_forbids_cert_signing`).
                     key_usage.extend(
                         [
                             (ku.digital_signature(), "Digital Signature"),
+                            (ku.non_repudiation(), "Non Repudiation"),
                             (ku.key_encipherment(), "Key Encipherment"),
+                            (ku.data_encipherment(), "Data Encipherment"),
+                            (ku.key_agreement(), "Key Agreement"),
                             (ku.key_cert_sign(), "Certificate Sign"),
+                            (ku.crl_sign(), "CRL Sign"),
+                            (ku.encipher_only(), "Encipher Only"),
+                            (ku.decipher_only(), "Decipher Only"),
                         ]
                         .into_iter()
                         .filter(|(enabled, _)| *enabled)
@@ -1087,6 +1097,70 @@ mod tests {
             ]
         );
         assert!(info.is_ca);
+    }
+
+    /// A CA whose keyUsage omits keyCertSign and all of the bits the parser
+    /// used to record (here cRLSign and the other rarely used bits) must not
+    /// read as "no keyUsage extension", or the chain validators would let it
+    /// sign certificates.
+    #[test]
+    fn test_parse_certificate_records_every_key_usage_bit() {
+        use openssl::asn1::Asn1Time;
+        use openssl::ec::{EcGroup, EcKey};
+        use openssl::hash::MessageDigest;
+        use openssl::nid::Nid;
+        use openssl::pkey::PKey;
+        use openssl::x509::extension::{BasicConstraints, KeyUsage};
+        use openssl::x509::{X509Builder, X509NameBuilder};
+
+        let group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).unwrap();
+        let key = PKey::from_ec_key(EcKey::generate(&group).unwrap()).unwrap();
+        let mut name = X509NameBuilder::new().unwrap();
+        name.append_entry_by_text("CN", "crl-only CA").unwrap();
+        let name = name.build();
+        let mut builder = X509Builder::new().unwrap();
+        builder.set_version(2).unwrap();
+        builder.set_subject_name(&name).unwrap();
+        builder.set_issuer_name(&name).unwrap();
+        builder.set_pubkey(&key).unwrap();
+        builder
+            .set_not_before(&Asn1Time::days_from_now(0).unwrap())
+            .unwrap();
+        builder
+            .set_not_after(&Asn1Time::days_from_now(30).unwrap())
+            .unwrap();
+        let mut usage = KeyUsage::new();
+        usage
+            .critical()
+            .non_repudiation()
+            .data_encipherment()
+            .key_agreement()
+            .crl_sign()
+            .encipher_only()
+            .decipher_only();
+        builder.append_extension(usage.build().unwrap()).unwrap();
+        let mut constraints = BasicConstraints::new();
+        constraints.critical().ca();
+        builder
+            .append_extension(constraints.build().unwrap())
+            .unwrap();
+        builder.sign(&key, MessageDigest::sha256()).unwrap();
+
+        let info =
+            CertificateParser::parse_certificate(&builder.build().to_der().unwrap()).unwrap();
+
+        assert_eq!(
+            info.key_usage,
+            [
+                "Non Repudiation",
+                "Data Encipherment",
+                "Key Agreement",
+                "CRL Sign",
+                "Encipher Only",
+                "Decipher Only",
+            ]
+        );
+        assert!(info.key_usage_forbids_cert_signing());
     }
 
     #[test]
