@@ -622,6 +622,14 @@ When the header asks for preloading and the host is not on the list, an
 (`max-age` >= 31536000, `includeSubDomains`, `preload`); preload findings
 never change the header score or grade. Only the Chromium list is queried;
 Firefox, Safari and Edge derive their lists from it.
+The HTTP header check (`--headers`) interprets headers as browsers do. Repeated
+headers arrive joined with commas: only the first Strict-Transport-Security
+and X-Content-Type-Options value counts, X-Frame-Options values form a set
+(`DENY, DENY` is DENY) and the last recognised Referrer-Policy token is the
+policy. An enforced CSP `frame-ancestors` directive replaces X-Frame-Options,
+and `'unsafe-inline'` is not reported in a CSP source list that also has a
+nonce, a hash or `'strict-dynamic'` (CSP3 ignores it there). Redirects are not
+followed: a 3xx response is graded on its own headers.
 `--no-check-certificate` grades as if the certificate were trusted (SSL Labs'
 "trust ignored" grade) but the report keeps the real expiry, hostname and
 trust status, so an expired or untrusted certificate is never shown as valid.

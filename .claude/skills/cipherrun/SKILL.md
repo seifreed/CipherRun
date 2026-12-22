@@ -295,6 +295,13 @@ true` in the API config admits loopback IP literals for local testing only.
   intolerant. A refused variant counts only if the baseline re-check passes.
   `uses_common_dh_primes` offers DHE suites only (ECDHE preference can't hide
   DHE) and flags only known primes <= 1024 bits; ffdhe2048/RFC 3526 = clean.
+- **HTTP header grade (`--headers`)** reads headers the way browsers do:
+  repeated headers use the first HSTS / X-Content-Type-Options value, the
+  X-Frame-Options value set and the last known Referrer-Policy token; CSP
+  `frame-ancestors` replaces X-Frame-Options; `'unsafe-inline'` next to a
+  nonce, hash or `'strict-dynamic'` is not flagged. The request does not follow
+  redirects: a 3xx (e.g. `cloudflare.com` -> `www.`) is graded on the redirect
+  response itself, so scan the final host for a securityheaders.com-like grade.
 - **`--no-check-certificate`** ignores trust only in the grade; the certificate
   facts are still reported.
 - **Compliance** fails closed: a missing certificate fails key-size and
