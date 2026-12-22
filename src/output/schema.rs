@@ -321,10 +321,10 @@ impl CipherRunSchema {
                         },
                         "sct_delivery": {
                             "type": "object",
-                            "description": "Signed Certificate Timestamps of the leaf per RFC 6962 delivery channel; the leaf's certificate_transparency is \"Yes (...)\" when any channel delivers one. A channel is null when it could not be checked (the TLS 1.2 probe failed, e.g. on a TLS 1.3-only server); omitted when not measured",
+                            "description": "Signed Certificate Timestamps of the leaf per RFC 6962 delivery channel; the leaf's certificate_transparency is \"Yes (...)\" when any channel delivers one. A channel is null when it could not be checked (neither the TLS 1.2 probe nor the OpenSSL handshake used for TLS 1.3-only servers got an answer); omitted when not measured",
                             "properties": {
                                 "embedded": Self::sct_source_schema("object", "SCTs embedded in the leaf certificate"),
-                                "tls_extension": Self::sct_source_schema(["object", "null"], "SCTs in the ServerHello signed_certificate_timestamp extension"),
+                                "tls_extension": Self::sct_source_schema(["object", "null"], "SCTs in the signed_certificate_timestamp extension (TLS 1.2 ServerHello or TLS 1.3 leaf CertificateEntry)"),
                                 "ocsp_response": Self::sct_source_schema(["object", "null"], "SCTs in the stapled OCSP response (count 0 when nothing was stapled)")
                             }
                         }

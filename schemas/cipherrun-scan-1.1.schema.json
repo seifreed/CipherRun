@@ -776,7 +776,7 @@
           ]
         },
         "sct_delivery": {
-          "description": "Signed Certificate Timestamps of the leaf per RFC 6962 delivery channel; the leaf's certificate_transparency is \"Yes (...)\" when any channel delivers one. A channel is null when it could not be checked (the TLS 1.2 probe failed, e.g. on a TLS 1.3-only server); omitted when not measured",
+          "description": "Signed Certificate Timestamps of the leaf per RFC 6962 delivery channel; the leaf's certificate_transparency is \"Yes (...)\" when any channel delivers one. A channel is null when it could not be checked (neither the TLS 1.2 probe nor the OpenSSL handshake used for TLS 1.3-only servers got an answer); omitted when not measured",
           "properties": {
             "embedded": {
               "description": "SCTs embedded in the leaf certificate",
@@ -816,7 +816,7 @@
               ]
             },
             "tls_extension": {
-              "description": "SCTs in the ServerHello signed_certificate_timestamp extension",
+              "description": "SCTs in the signed_certificate_timestamp extension (TLS 1.2 ServerHello or TLS 1.3 leaf CertificateEntry)",
               "properties": {
                 "count": {
                   "minimum": 0,

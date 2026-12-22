@@ -570,16 +570,45 @@ impl CertificatePhase {
         records
     }
 
+    /// SCT carriers outside the certificate: from the TLS 1.2 flight when
+    /// the raw probe captured one, otherwise from a CT-enabled OpenSSL
+    /// handshake, which also reaches TLS 1.3-only servers (their SCTs travel
+    /// in the encrypted Certificate message).
+    async fn sct_carriers(
+        context: &ScanContext,
+        flight: Option<&[u8]>,
+    ) -> Option<crate::certificates::legacy_fetch::SctCarriers> {
+        if let Some(flight) = flight {
+            return crate::certificates::ct::flight_sct_carriers(flight);
+        }
+        let probe = crate::certificates::sct_probe::SctProbe {
+            target: context.target(),
+            sni: Some(Self::tls_hostname(context)),
+            starttls: context.args.starttls_protocol(),
+            starttls_hostname: context.args.starttls.xmpphost.clone(),
+            starttls_server_mode: context.args.starttls_server_mode(),
+            timeout: Self::fallback_timeout(context),
+        };
+        let carriers = probe.run().await;
+        let error_code = carriers
+            .as_ref()
+            .err()
+            .map(|error| error.observability_code());
+        #[rustfmt::skip]
+        tracing::debug!(event_name = "certificate.sct.probe", operation = "openssl_sct_probe", outcome = if carriers.is_ok() { "captured" } else { "unavailable" }, error_code = error_code.unwrap_or(""), "OpenSSL SCT probe finished");
+        carriers.ok()
+    }
+
     /// Measure every SCT channel of the leaf and record the combined verdict
     /// on its `certificate_transparency` (SSL Labs counts any channel).
     fn record_sct_delivery(
         chain: &mut CertificateChain,
-        flight: Option<&[u8]>,
+        carriers: Option<crate::certificates::legacy_fetch::SctCarriers>,
     ) -> Result<Option<crate::certificates::ct::SctDeliveryReport>> {
         let Some(leaf) = chain.certificates.first_mut() else {
             return Ok(None);
         };
-        let report = crate::certificates::ct::sct_delivery_report(&leaf.der_bytes, flight)?;
+        let report = crate::certificates::ct::sct_delivery_report(&leaf.der_bytes, carriers)?;
         leaf.certificate_transparency = Some(report.summary());
         #[rustfmt::skip]
         tracing::debug!(event_name = "certificate.sct.delivery", operation = "sct_delivery", embedded = report.embedded.count, tls_extension = report.tls_extension.as_ref().map(|source| source.count), ocsp_response = report.ocsp_response.as_ref().map(|source| source.count), has_scts = report.has_scts(), "Measured SCT delivery channels");
@@ -634,9 +663,11 @@ impl ScanPhase for CertificatePhase {
 
         // One TLS 1.2 handshake offering status_request and
         // signed_certificate_timestamp: feeds OCSP stapling and the SCT
-        // channels other than the certificate (RFC 6962 §3.3).
+        // channels other than the certificate (RFC 6962 §3.3). Servers it
+        // cannot reach (TLS 1.3-only) get a CT-enabled OpenSSL handshake.
         let flight = Self::server_flight_probe(context).await;
-        let sct_delivery = Self::record_sct_delivery(&mut chain, flight.as_deref())?;
+        let carriers = Self::sct_carriers(context, flight.as_deref()).await;
+        let sct_delivery = Self::record_sct_delivery(&mut chain, carriers)?;
 
         // Phase 2: Validate certificate chain
         let mut validation = self.validate_certificate_chain(context, &chain)?;
@@ -1716,6 +1747,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sct_carriers_fall_back_to_the_openssl_probe_without_a_flight() {
+        // Nothing listens: the OpenSSL probe fails and both channels stay
+        // not checked.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener should bind");
+        let port = listener.local_addr().expect("local address").port();
+        drop(listener);
+        let mut args = ScanRequest::default();
+        args.connection.socket_timeout = Some(1);
+        let context = ScanContext::new(
+            example_com_loopback_target(port),
+            Arc::new(args),
+            None,
+            None,
+        );
+        assert!(
+            CertificatePhase::sct_carriers(&context, None)
+                .await
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
     async fn sct_probe_offers_the_extension_under_the_sni_name_and_records_every_channel() {
         use crate::certificates::ct::tests::{
             ocsp_response, ocsp_sct_extension, sct, sct_extension, sct_list, server_flight, tlv,
@@ -1783,7 +1836,10 @@ mod tests {
             .with_writer(move || writer.clone())
             .finish();
         let report = crate::test_tracing::with_subscriber(subscriber, || {
-            CertificatePhase::record_sct_delivery(&mut chain, Some(&flight))
+            CertificatePhase::record_sct_delivery(
+                &mut chain,
+                crate::certificates::ct::flight_sct_carriers(&flight),
+            )
         })
         .expect("SCTs parse")
         .expect("leaf present");
@@ -1814,9 +1870,12 @@ mod tests {
             chain_size_bytes: 0,
         };
         assert!(
-            CertificatePhase::record_sct_delivery(&mut empty, Some(&flight))
-                .expect("nothing to parse")
-                .is_none()
+            CertificatePhase::record_sct_delivery(
+                &mut empty,
+                crate::certificates::ct::flight_sct_carriers(&flight)
+            )
+            .expect("nothing to parse")
+            .is_none()
         );
     }
 

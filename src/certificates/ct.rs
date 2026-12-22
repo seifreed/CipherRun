@@ -2,6 +2,7 @@
 // delivery channel (certificate extension, TLS extension, stapled OCSP)
 
 use crate::Result;
+use crate::certificates::legacy_fetch::SctCarriers;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 
@@ -49,7 +50,7 @@ impl SctSource {
 /// Where a server delivers SCTs: RFC 6962 §3.3 allows the certificate
 /// extension, the TLS `signed_certificate_timestamp` extension and the
 /// stapled OCSP response. A source is `None` when it could not be checked
-/// (the TLS 1.2 probe failed, e.g. on a TLS 1.3-only server).
+/// (neither the raw TLS 1.2 probe nor the OpenSSL handshake got an answer).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SctDeliveryReport {
     /// SCTs embedded in the leaf certificate
@@ -105,22 +106,26 @@ impl SctDeliveryReport {
     }
 }
 
-/// SCT delivery of a leaf certificate and, when the TLS 1.2 probe captured
-/// one, the server flight answering a ClientHello that offers the
-/// `signed_certificate_timestamp` and `status_request` extensions.
+/// SCT carriers of a TLS 1.2 server flight answering a ClientHello that
+/// offers `signed_certificate_timestamp` and `status_request`; an unreadable
+/// flight is logged and leaves both channels not checked.
+pub(crate) fn flight_sct_carriers(flight: &[u8]) -> Option<SctCarriers> {
+    crate::certificates::legacy_fetch::sct_carriers(flight)
+        .map_err(|error| log_unreadable_sct_source("server_flight", &error))
+        .ok()
+}
+
+/// SCT delivery of a leaf certificate and, when a probe captured them, the
+/// SCT carriers outside the certificate (TLS extension, stapled OCSP).
 pub(crate) fn sct_delivery_report(
     leaf_der: &[u8],
-    flight: Option<&[u8]>,
+    carriers: Option<SctCarriers>,
 ) -> Result<SctDeliveryReport> {
     let mut report = SctDeliveryReport {
         embedded: embedded_scts(leaf_der)?,
         ..Default::default()
     };
-    let Some(carriers) = flight.and_then(|flight| {
-        crate::certificates::legacy_fetch::sct_carriers(flight)
-            .map_err(|error| log_unreadable_sct_source("server_flight", &error))
-            .ok()
-    }) else {
+    let Some(carriers) = carriers else {
         return Ok(report);
     };
     report.tls_extension = channel_scts(
@@ -501,7 +506,17 @@ pub(crate) mod tests {
     /// OCSPResponse whose single response carries `single_exts` and whose
     /// ResponseData carries `response_exts` (both raw Extension DERs).
     pub(crate) fn ocsp_response(single_exts: &[Vec<u8>], response_exts: &[Vec<u8>]) -> Vec<u8> {
-        let mut single = tlv(0x30, &[0u8; 4]); // certID (opaque here)
+        // certID (opaque here)
+        ocsp_response_for(&tlv(0x30, &[0u8; 4]), single_exts, response_exts)
+    }
+
+    /// `ocsp_response` whose single response names `cert_id` (a CertID DER).
+    pub(crate) fn ocsp_response_for(
+        cert_id: &[u8],
+        single_exts: &[Vec<u8>],
+        response_exts: &[Vec<u8>],
+    ) -> Vec<u8> {
+        let mut single = cert_id.to_vec();
         single.extend(tlv(0x80, &[])); // good
         single.extend(tlv(0x18, b"20261222000000Z"));
         if !single_exts.is_empty() {
@@ -688,7 +703,7 @@ pub(crate) mod tests {
             &sct_extension(&sct_list(&[sct(0x0c)])),
             Some(&ocsp_response(&[ocsp_sct_extension(&[sct(0x0d)])], &[])),
         );
-        let report = sct_delivery_report(&embedded, Some(&flight)).expect("report");
+        let report = sct_delivery_report(&embedded, flight_sct_carriers(&flight)).expect("report");
         assert_eq!(report.embedded.log_ids, vec![log_id(0x0a), log_id(0x0b)]);
         assert_eq!(report.tls_extension.unwrap().log_ids, vec![log_id(0x0c)]);
         assert_eq!(report.ocsp_response.unwrap().log_ids, vec![log_id(0x0d)]);
@@ -699,7 +714,8 @@ pub(crate) mod tests {
         assert_eq!(report, SctDeliveryReport::default());
 
         // A flight without SCT extension or staple checks both channels.
-        let report = sct_delivery_report(&plain, Some(&server_flight(&[], None))).expect("report");
+        let report = sct_delivery_report(&plain, flight_sct_carriers(&server_flight(&[], None)))
+            .expect("report");
         assert_eq!(report.tls_extension, Some(SctSource::default()));
         assert_eq!(report.ocsp_response, Some(SctSource::default()));
 
@@ -735,9 +751,10 @@ pub(crate) mod tests {
             .finish();
         let report = crate::test_tracing::with_subscriber(subscriber, || {
             let flight = server_flight(&sct_extension(&[0x00]), Some(&[0x30, 0x00]));
-            let report = sct_delivery_report(&plain, Some(&flight)).expect("report");
+            let report = sct_delivery_report(&plain, flight_sct_carriers(&flight)).expect("report");
             let alert = [0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28];
-            let rejected = sct_delivery_report(&plain, Some(&alert)).expect("report");
+            let rejected =
+                sct_delivery_report(&plain, flight_sct_carriers(&alert)).expect("report");
             assert!(rejected.tls_extension.is_none());
             report
         });

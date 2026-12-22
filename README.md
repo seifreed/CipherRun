@@ -788,11 +788,15 @@ extension, OCSP)` for whichever channels delivered one, as SSL Labs counts any
 channel. Per-channel counts and base64 log IDs are in
 `certificate_chain.sct_delivery` (JSON and XML); the terminal prints an
 "SCT Sources" line. Log names are not resolved (no log list is bundled).
-Servers that only offer TLS 1.3 fail that probe: stapling falls back to the
-pre-handshake capture, where a stapled response is encrypted and cannot be
-observed, and the TLS-extension and OCSP SCT channels are reported as not
-checked (`null`, "No (TLS extension and OCSP not checked)" when the
-certificate has none).
+Servers that only offer TLS 1.3 fail that probe. Their SCT channels are then
+read from one OpenSSL handshake offering both extensions
+(`certificate.sct.probe`): in TLS 1.3 the SCT list and the stapled response
+travel in the leaf's entry of the encrypted Certificate message. Only when
+that handshake fails too are the TLS-extension and OCSP SCT channels reported
+as not checked (`null`, "No (TLS extension and OCSP not checked)" when the
+certificate has none). Stapling detection on TLS 1.3-only servers still falls
+back to the pre-handshake capture, where a stapled response is encrypted and
+cannot be observed.
 OCSP now uses the same injectable URL-validation boundary as CRL, so its full
 validated HTTP flow is tested against a signed loopback responder without
 relaxing production URL validation or making external network requests.

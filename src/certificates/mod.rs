@@ -6,6 +6,7 @@ pub mod delegated_credentials;
 pub(crate) mod legacy_fetch;
 pub mod parser;
 pub mod revocation;
+pub(crate) mod sct_probe;
 pub(crate) mod signature_algorithm;
 pub(crate) mod signature_verify;
 pub mod status;
