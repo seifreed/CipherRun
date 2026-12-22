@@ -22,7 +22,9 @@ use crate::certificates::{
     parser::{CertificateChain, CertificateParser},
     revocation::{RevocationChecker, RevocationResult},
     revocation_strict::StrictRevocationCheckerBuilder,
-    validator::{CertificateValidator, ValidationResult},
+    validator::{
+        CertificateValidator, IssueSeverity, IssueType, ValidationIssue, ValidationResult,
+    },
 };
 use crate::external::openssl_client::{OpenSslClient, OpenSslClientOptions};
 use async_trait::async_trait;
@@ -404,14 +406,19 @@ impl CertificatePhase {
         // Revocation details can come from two sources:
         // - direct OCSP/CRL lookups when phone-out is enabled
         // - stapling analysis when --ocsp requested and pre-handshake data exists
-        if !context.args.tls.phone_out && !context.args.scan.certs.ocsp {
-            return Ok(None);
-        }
-
         // Extract leaf certificate (the server's certificate)
         let Some(leaf_cert) = chain.certificates.first() else {
             return Ok(None);
         };
+        // A must-staple leaf is always checked for a staple: without one,
+        // Firefox refuses the connection.
+        let stapling_checker = RevocationChecker::new(context.args.tls.phone_out);
+        let must_staple = stapling_checker
+            .check_must_staple(leaf_cert)
+            .unwrap_or_else(|error| must_staple_unreadable(&error));
+        if !context.args.tls.phone_out && !context.args.scan.certs.ocsp && !must_staple {
+            return Ok(None);
+        }
 
         // Extract issuer certificate (for OCSP/CRL verification): the leaf's
         // issuer on the issuance path, wherever the server placed it.
@@ -419,7 +426,6 @@ impl CertificatePhase {
         let issuer_cert = path.certificates.get(1);
 
         // Perform revocation check
-        let stapling_checker = RevocationChecker::new(context.args.tls.phone_out);
         let mut revocation = if context.args.tls.phone_out {
             // Run the lookup in soft mode so the outcome is always recorded.
             // `--hardfail` is applied to the verdict (the rating fails closed on
@@ -449,9 +455,11 @@ impl CertificatePhase {
             }
         };
 
-        let stapling = match Self::stapling_probe_flight(context).await {
+        // The pre-handshake capture never asks for a staple, so its "no
+        // staple" cannot judge a must-staple certificate: only the probe can.
+        let stapling = match Self::stapling_probe_flight(context, must_staple).await {
             Some(flight) => Some(stapling_checker.check_ocsp_stapling(&flight)?),
-            None => match context.pre_handshake.as_ref() {
+            None => match context.pre_handshake.as_ref().filter(|_| !must_staple) {
                 Some(pre_handshake) => {
                     Some(stapling_checker.check_ocsp_stapling(&pre_handshake.handshake_data)?)
                 }
@@ -472,8 +480,8 @@ impl CertificatePhase {
     /// or encrypted inside the TLS 1.3 Certificate message and stapling always
     /// read as absent. Returns `None` when the probe fails (e.g. TLS 1.3-only
     /// servers), leaving the pre-handshake capture as the fallback.
-    async fn stapling_probe_flight(context: &ScanContext) -> Option<Vec<u8>> {
-        if !context.args.scan.certs.ocsp {
+    async fn stapling_probe_flight(context: &ScanContext, must_staple: bool) -> Option<Vec<u8>> {
+        if !context.args.scan.certs.ocsp && !must_staple {
             return None;
         }
         let mut target = context.target();
@@ -537,10 +545,11 @@ impl ScanPhase for CertificatePhase {
         let chain = self.parse_certificate_chain(context).await?;
 
         // Phase 2: Validate certificate chain
-        let validation = self.validate_certificate_chain(context, &chain)?;
+        let mut validation = self.validate_certificate_chain(context, &chain)?;
 
         // Phase 3: Check revocation status (optional, requires --phone-out)
         let revocation = self.check_revocation_status(context, &chain).await?;
+        record_must_staple_unmet(&mut validation, revocation.as_ref());
 
         // Store results in context
         context.results.certificate_chain = Some(crate::scanner::CertificateAnalysisResult {
@@ -550,6 +559,38 @@ impl ScanPhase for CertificatePhase {
         });
 
         Ok(())
+    }
+}
+
+fn must_staple_unreadable(error: &crate::TlsError) -> bool {
+    #[rustfmt::skip]
+    tracing::debug!(event_name = "certificate.must_staple.unreadable", error_code = error.observability_code(), "TLS Feature extension unreadable; treating the certificate as not must-staple");
+    false
+}
+
+/// A must-staple certificate (TLS Feature `status_request`, RFC 7633) for
+/// which the stapling probe got a handshake without a stapled OCSP response:
+/// Firefox hard-fails such a connection, so the certificate is not valid.
+/// Absent stapling details (probe failed, e.g. a TLS 1.3-only server) give
+/// no verdict.
+fn record_must_staple_unmet(
+    validation: &mut ValidationResult,
+    revocation: Option<&RevocationResult>,
+) {
+    let unmet = revocation.is_some_and(|revocation| {
+        revocation.must_staple
+            && revocation
+                .ocsp_stapling_details
+                .as_ref()
+                .is_some_and(|stapling| !stapling.stapled_response_present)
+    });
+    if unmet {
+        validation.valid = false;
+        validation.issues.push(ValidationIssue {
+            severity: IssueSeverity::High,
+            issue_type: IssueType::MustStapleNotStapled,
+            description: "Certificate requires OCSP stapling (OCSP Must-Staple) but the server sent no stapled OCSP response; Firefox refuses the connection".to_string(),
+        });
     }
 }
 
@@ -1258,6 +1299,149 @@ mod tests {
             crate::certificates::revocation::RevocationStatus::NotChecked
         );
         assert!(result.ocsp_stapling_details.is_some());
+    }
+
+    fn must_staple_certificate() -> crate::certificates::parser::CertificateInfo {
+        // TLS Feature: SEQUENCE { INTEGER 5 (status_request) }.
+        crate::certificates::revocation::cert_with_raw_extension_der(
+            "1.3.6.1.5.5.7.1.24",
+            &[0x30, 0x03, 0x02, 0x01, 0x05],
+        )
+    }
+
+    #[tokio::test]
+    async fn must_staple_leaf_is_probed_for_a_staple_without_flags() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        // ServerHello without status_request, then ServerHelloDone: no staple.
+        let mut server_hello = vec![0x02, 0x00, 0x00, 0x26, 0x03, 0x03];
+        server_hello.extend_from_slice(&[0u8; 32]);
+        server_hello.extend_from_slice(&[0x00, 0xc0, 0x2f, 0x00]);
+        server_hello.extend_from_slice(&[0x0e, 0x00, 0x00, 0x00]);
+        let mut wire = vec![0x16, 0x03, 0x03, 0x00, server_hello.len() as u8];
+        wire.extend_from_slice(&server_hello);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let port = listener.local_addr().expect("local address").port();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("probe should connect");
+            let mut hello = [0u8; 512];
+            let _ = socket.read(&mut hello).await;
+            socket.write_all(&wire).await.expect("flight written");
+        });
+        let mut args = ScanRequest::default();
+        args.connection.socket_timeout = Some(2);
+        let context = ScanContext::new(
+            example_com_loopback_target(port),
+            Arc::new(args),
+            None,
+            None,
+        );
+        let chain = CertificateChain {
+            certificates: vec![must_staple_certificate()],
+            chain_length: 1,
+            chain_size_bytes: 0,
+        };
+
+        let result = CertificatePhase::new()
+            .check_revocation_status(&context, &chain)
+            .await
+            .expect("stapling analysis should succeed")
+            .expect("a must-staple leaf is always checked");
+        server.await.expect("server task");
+
+        assert!(result.must_staple);
+        assert!(!result.ocsp_stapling);
+        let mut validation = ValidationResult {
+            valid: true,
+            issues: Vec::new(),
+            trust_chain_valid: true,
+            hostname_match: true,
+            not_expired: true,
+            signature_valid: true,
+            trusted_ca: None,
+            platform_trust: None,
+        };
+        record_must_staple_unmet(&mut validation, Some(&result));
+        assert!(!validation.valid);
+        assert_eq!(validation.issues.len(), 1);
+        assert_eq!(
+            validation.issues[0].issue_type,
+            IssueType::MustStapleNotStapled
+        );
+        assert_eq!(validation.issues[0].severity, IssueSeverity::High);
+
+        // A stapled response, a non-must-staple leaf, missing stapling data
+        // or no revocation result at all leave the validation untouched.
+        let mut stapled = result.clone();
+        stapled
+            .ocsp_stapling_details
+            .as_mut()
+            .expect("probe details")
+            .stapled_response_present = true;
+        let mut not_required = result.clone();
+        not_required.must_staple = false;
+        let mut unknown = result.clone();
+        unknown.ocsp_stapling_details = None;
+        for revocation in [Some(&stapled), Some(&not_required), Some(&unknown), None] {
+            let mut untouched = validation.clone();
+            untouched.issues.clear();
+            untouched.valid = true;
+            record_must_staple_unmet(&mut untouched, revocation);
+            assert!(untouched.valid && untouched.issues.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn must_staple_leaf_ignores_the_pre_handshake_capture_and_bad_tls_features() {
+        let pre_handshake = crate::protocols::pre_handshake::PreHandshakeScanResult {
+            success: true,
+            certificate_data: None,
+            server_hello_data: None,
+            handshake_data: Vec::new(),
+            handshake_time_ms: 0,
+            protocol_version: None,
+            cipher_suite: None,
+            compression_method: None,
+        };
+        // Nothing listens on the port: the probe fails.
+        let unused = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = unused.local_addr().expect("address").port();
+        drop(unused);
+        let mut args = ScanRequest::default();
+        args.connection.socket_timeout = Some(1);
+        let context = ScanContext::new(
+            example_com_loopback_target(port),
+            Arc::new(args),
+            None,
+            Some(pre_handshake),
+        );
+        let chain = |certificate| CertificateChain {
+            certificates: vec![certificate],
+            chain_length: 1,
+            chain_size_bytes: 0,
+        };
+
+        let result = CertificatePhase::new()
+            .check_revocation_status(&context, &chain(must_staple_certificate()))
+            .await
+            .expect("analysis should succeed")
+            .expect("a must-staple leaf is always checked");
+        assert!(result.must_staple);
+        // The pre-handshake never requested a staple: no stapling verdict.
+        assert!(result.ocsp_stapling_details.is_none());
+
+        // An unreadable TLS Feature extension is logged, not must-staple.
+        let malformed = crate::certificates::revocation::cert_with_raw_extension_der(
+            "1.3.6.1.5.5.7.1.24",
+            &[0x04, 0x01],
+        );
+        let result = CertificatePhase::new()
+            .check_revocation_status(&context, &chain(malformed))
+            .await
+            .expect("analysis should succeed");
+        assert!(result.is_none());
     }
 
     #[tokio::test]

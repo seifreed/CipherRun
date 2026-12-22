@@ -132,6 +132,9 @@ pub enum IssueType {
     /// A publicly trusted leaf valid for more than 398 days, which Chrome and
     /// Apple platforms reject.
     ValidityTooLong,
+    /// The leaf requires OCSP stapling (OCSP Must-Staple) but the server sent
+    /// no stapled response; Firefox hard-fails the connection.
+    MustStapleNotStapled,
 }
 
 /// Certificate validator

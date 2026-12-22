@@ -505,6 +505,12 @@ OCSP is tried first; when it gives no definite answer (an error or `unknown`)
 the CRL is checked instead and its answer is reported with method `CRL` and a
 note of the OCSP outcome. If the CRL cannot answer either, the OCSP outcome
 stands; it is never reported as not revoked.
+A leaf carrying OCSP Must-Staple (TLS Feature `status_request`, RFC 7633) is
+always probed for a stapled response, even without `--ocsp`; when the TLS 1.2
+probe completes without one, the certificate gets a `High`
+`MustStapleNotStapled` issue and is not valid, since Firefox refuses such a
+connection. If the probe fails (for example on a TLS 1.3-only server) no
+verdict is given. The grade is unchanged.
 A certificate confirmed revoked under `--phone-out` grades `F`, as
 SSL Labs does; `T`, `M`, and `Unverified` grades are kept. `--hardfail` makes
 an unknown or failed revocation check fail the grade the same way
