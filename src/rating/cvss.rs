@@ -349,7 +349,7 @@ impl TlsVulnerabilityCvss {
         CvssCalculator::calculate(metrics)
     }
 
-    /// CVSS for ROBOT (CVE-2017-17382)
+    /// CVSS for ROBOT (CVE-2017-17382 and the other vendor CVEs in `ROBOT_CVES`)
     pub fn robot() -> CvssScore {
         let metrics = BaseMetrics {
             attack_vector: AttackVector::Network,

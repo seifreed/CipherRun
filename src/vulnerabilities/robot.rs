@@ -1,5 +1,5 @@
 // ROBOT (Return Of Bleichenbacher's Oracle Threat) Vulnerability Test
-// CVE-2017-17382 (among others)
+// Vendor CVEs listed on https://robotattack.org/ (see ROBOT_CVES)
 //
 // ROBOT is a variant of Bleichenbacher's attack against RSA PKCS#1 v1.5 encryption.
 // It affects TLS implementations that support RSA key exchange.
@@ -10,6 +10,14 @@ use crate::constants::{
 };
 use crate::utils::network::Target;
 use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// Every vendor CVE assigned to ROBOT, as listed on https://robotattack.org/.
+/// ROBOT is a class of Bleichenbacher oracles, so the scan cannot tell which
+/// vendor stack answered; the finding carries the whole list.
+pub const ROBOT_CVES: &str = "CVE-2017-6168, CVE-2017-17382, CVE-2017-17427, CVE-2017-17428, \
+CVE-2017-12373, CVE-2017-13098, CVE-2017-1000385, CVE-2017-13099, CVE-2017-17841, \
+CVE-2018-1388, CVE-2018-5762, CVE-2017-18268, CVE-2017-15533, CVE-2018-9192, \
+CVE-2018-9194, CVE-2016-6883, CVE-2012-5081";
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::timeout;

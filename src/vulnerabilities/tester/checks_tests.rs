@@ -1065,6 +1065,18 @@ async fn robot_and_crime_checks_forward_sni_override() {
     let robot = scanner.test_robot().await.expect("ROBOT should complete");
     assert_sni_override_sent(captured).await;
     assert!(robot.inconclusive, "unprobed ROBOT must be inconclusive");
+    let cves = robot.cve.expect("ROBOT carries its CVE list");
+    for cve in [
+        "CVE-2017-6168",
+        "CVE-2017-17382",
+        "CVE-2017-13099",
+        "CVE-2017-12373",
+        "CVE-2017-13098",
+        "CVE-2017-1000385",
+        "CVE-2012-5081",
+    ] {
+        assert!(cves.contains(cve), "ROBOT CVE list misses {cve}: {cves}");
+    }
 
     let (scanner, captured) = sni_override_scanner().await;
     let crime = scanner

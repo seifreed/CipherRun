@@ -760,7 +760,10 @@ five PKCS#1 test vectors from the ROBOT paper encrypted with the server's public
 key (raw byte patterns such as all-0xff exceed the modulus and created false
 oracles on patched OpenSSL), writes the second flight with the negotiated record
 version, and reports servers that refuse every RSA key-exchange suite as not
-vulnerable. LOGJAM treats a refused
+vulnerable. A ROBOT finding lists every vendor CVE from robotattack.org
+(CVE-2017-6168 F5, CVE-2017-17382 Citrix, CVE-2017-13099 wolfSSL, CVE-2012-5081
+Java JSSE and the rest), because the oracle does not reveal which stack answered.
+LOGJAM treats a refused
 DHE offer as "no weak DH", skips DHE suites the bundled OpenSSL cannot offer,
 and recognises sub-512-bit groups ("modulus too small") as weak DH.
 DROWN's SSLv2 probe reports a close or reset after the SSLv2 CLIENT-HELLO as

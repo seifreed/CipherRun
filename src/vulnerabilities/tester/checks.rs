@@ -405,7 +405,7 @@ impl VulnerabilityScanner {
                 RobotStatus::Inconclusive | RobotStatus::WeakOracle
             ),
             details: result.details,
-            cve: Some("CVE-2017-17382".to_string()),
+            cve: Some(crate::vulnerabilities::robot::ROBOT_CVES.to_string()),
             cwe: Some("CWE-203".to_string()),
             severity: robot_severity(result.vulnerable, potential_exposure),
         })
