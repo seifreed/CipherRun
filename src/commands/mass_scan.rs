@@ -532,8 +532,18 @@ mod tests {
 
         assert_eq!(source_type, "cidr");
         assert_eq!(scanner.targets.len(), 4);
-        assert!(scanner.targets.contains(&"192.0.2.0:443".to_string()));
-        assert!(scanner.targets.contains(&"192.0.2.3:443".to_string()));
+        assert!(
+            scanner
+                .targets
+                .iter()
+                .any(|i: &String| i == "192.0.2.0:443")
+        );
+        assert!(
+            scanner
+                .targets
+                .iter()
+                .any(|i: &String| i == "192.0.2.3:443")
+        );
     }
 
     #[tokio::test]

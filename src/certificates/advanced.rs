@@ -1540,8 +1540,8 @@ mod tests {
         builder.sign(&pkey, MessageDigest::sha256()).unwrap();
 
         let info = extract_certificate_info(&builder.build()).expect("certificate info");
-        assert!(info.san_entries.contains(&"IP:192.0.2.1".to_string()));
-        assert!(info.san_entries.contains(&"IP:2001:db8::1".to_string()));
+        assert!(info.san_entries.iter().any(|i| i == "IP:192.0.2.1"));
+        assert!(info.san_entries.iter().any(|i| i == "IP:2001:db8::1"));
     }
 
     #[test]

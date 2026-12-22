@@ -1888,7 +1888,8 @@ mod tests {
         assert!(
             analysis.chain.certificates[0]
                 .san
-                .contains(&"example.com".to_string())
+                .iter()
+                .any(|i| i == "example.com")
         );
         // Self-signed: reported as untrusted even with --no-check-certificate.
         assert!(!analysis.validation.trust_chain_valid);

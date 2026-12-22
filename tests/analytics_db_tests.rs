@@ -567,13 +567,15 @@ async fn test_scan_comparator_compare_scans() {
         comparison
             .protocol_diff
             .added
-            .contains(&"TLS 1.3".to_string())
+            .iter()
+            .any(|i: &String| i == "TLS 1.3")
     );
     assert!(
         comparison
             .protocol_diff
             .removed
-            .contains(&"TLS 1.2".to_string())
+            .iter()
+            .any(|i: &String| i == "TLS 1.2")
     );
     assert!(comparison.protocol_diff.preferred_change.is_some());
 

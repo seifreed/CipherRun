@@ -327,12 +327,14 @@ mod tests {
             assert!(
                 evidence
                     .references
-                    .contains(&"https://nvd.nist.gov/vuln/detail/CVE-2026-0001".to_string())
+                    .iter()
+                    .any(|i| i == "https://nvd.nist.gov/vuln/detail/CVE-2026-0001")
             );
             assert!(
                 evidence
                     .references
-                    .contains(&"https://cwe.mitre.org/data/definitions/9999.html".to_string())
+                    .iter()
+                    .any(|i| i == "https://cwe.mitre.org/data/definitions/9999.html")
             );
         }
     }
@@ -353,7 +355,8 @@ mod tests {
             result
                 .evidence()
                 .references
-                .contains(&"https://cwe.mitre.org/data/definitions/424242.html".to_string())
+                .iter()
+                .any(|i| i == "https://cwe.mitre.org/data/definitions/424242.html")
         );
     }
 

@@ -26,6 +26,7 @@ mod scan_args;
 mod starttls_args;
 mod subcommands;
 mod tls_config_args;
+mod vulnerability_args;
 
 // Re-export sub-structs
 pub use api_server_args::ApiServerArgs;
@@ -43,6 +44,7 @@ pub use scan_args::{ScanArgs, ScanProfile};
 pub use starttls_args::StarttlsArgs;
 pub use subcommands::CipherRunSubcommand;
 pub use tls_config_args::TlsConfigArgs;
+pub use vulnerability_args::VulnerabilityArgs;
 
 #[derive(Debug, Clone, Default)]
 pub struct ExplicitFingerprintFlags {
@@ -250,24 +252,24 @@ impl Args {
         if self.scan.profile == Some(ScanProfile::Safe)
             && (self.scan.full
                 || self.scan.vulnerabilities
-                || self.scan.heartbleed
-                || self.scan.ccs
-                || self.scan.ticketbleed
-                || self.scan.robot
-                || self.scan.renegotiation
-                || self.scan.crime
-                || self.scan.breach
-                || self.scan.poodle
-                || self.scan.fallback
-                || self.scan.sweet32
-                || self.scan.beast
-                || self.scan.lucky13
-                || self.scan.freak
-                || self.scan.logjam
-                || self.scan.drown
-                || self.scan.early_data
-                || self.scan.grease
-                || self.scan.winshock
+                || self.scan.vulns.heartbleed
+                || self.scan.vulns.ccs
+                || self.scan.vulns.ticketbleed
+                || self.scan.vulns.robot
+                || self.scan.vulns.renegotiation
+                || self.scan.vulns.crime
+                || self.scan.vulns.breach
+                || self.scan.vulns.poodle
+                || self.scan.vulns.fallback
+                || self.scan.vulns.sweet32
+                || self.scan.vulns.beast
+                || self.scan.vulns.lucky13
+                || self.scan.vulns.freak
+                || self.scan.vulns.logjam
+                || self.scan.vulns.drown
+                || self.scan.vulns.early_data
+                || self.scan.vulns.grease
+                || self.scan.vulns.winshock
                 || self.compliance.framework.is_some()
                 || self.compliance.policy.is_some())
         {
@@ -553,29 +555,29 @@ impl Args {
                 },
                 vulns: crate::application::scan_request::ScanRequestVulns {
                     vulnerabilities: self.scan.vulnerabilities,
-                    heartbleed: self.scan.heartbleed,
+                    heartbleed: self.scan.vulns.heartbleed,
                     no_heartbleed: self.scan.no_heartbleed,
-                    ccs: self.scan.ccs,
-                    ticketbleed: self.scan.ticketbleed,
-                    robot: self.scan.robot,
-                    renegotiation: self.scan.renegotiation,
+                    ccs: self.scan.vulns.ccs,
+                    ticketbleed: self.scan.vulns.ticketbleed,
+                    robot: self.scan.vulns.robot,
+                    renegotiation: self.scan.vulns.renegotiation,
                     no_renegotiation: self.scan.no_renegotiation,
-                    crime: self.scan.crime,
+                    crime: self.scan.vulns.crime,
                     no_compression: self.scan.no_compression,
-                    breach: self.scan.breach,
-                    poodle: self.scan.poodle,
-                    fallback: self.scan.fallback,
+                    breach: self.scan.vulns.breach,
+                    poodle: self.scan.vulns.poodle,
+                    fallback: self.scan.vulns.fallback,
                     no_fallback: self.scan.no_fallback,
-                    starttls_injection: self.scan.starttls_injection,
-                    sweet32: self.scan.sweet32,
-                    beast: self.scan.beast,
-                    lucky13: self.scan.lucky13,
-                    freak: self.scan.freak,
-                    logjam: self.scan.logjam,
-                    drown: self.scan.drown,
-                    early_data: self.scan.early_data,
-                    grease: self.scan.grease,
-                    winshock: self.scan.winshock,
+                    starttls_injection: self.scan.vulns.starttls_injection,
+                    sweet32: self.scan.vulns.sweet32,
+                    beast: self.scan.vulns.beast,
+                    lucky13: self.scan.vulns.lucky13,
+                    freak: self.scan.vulns.freak,
+                    logjam: self.scan.vulns.logjam,
+                    drown: self.scan.vulns.drown,
+                    early_data: self.scan.vulns.early_data,
+                    grease: self.scan.vulns.grease,
+                    winshock: self.scan.vulns.winshock,
                 },
                 certs: crate::application::scan_request::ScanRequestCerts {
                     analyze_certificates: self.scan.show_certificates || safe_profile,

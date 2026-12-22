@@ -521,8 +521,8 @@ expiry_7d = false
         });
 
         let channels = config.enabled_channels();
-        assert!(channels.contains(&"email".to_string()));
-        assert!(channels.contains(&"slack".to_string()));
+        assert!(channels.iter().any(|i: &String| i == "email"));
+        assert!(channels.iter().any(|i: &String| i == "slack"));
     }
 
     #[test]

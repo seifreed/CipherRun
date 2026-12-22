@@ -2,6 +2,7 @@
 // Copyright (C) 2025 Marc Rivero (@seifreed)
 // Licensed under GPL-3.0
 
+use super::VulnerabilityArgs;
 use clap::{ArgAction, Args, ValueEnum};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -58,82 +59,9 @@ pub struct ScanArgs {
     #[arg(short = 'U', long = "vulnerable")]
     pub vulnerabilities: bool,
 
-    /// Test for Heartbleed
-    #[arg(short = 'H', long = "heartbleed")]
-    pub heartbleed: bool,
-
-    /// Test for CCS Injection
-    #[arg(short = 'I', long = "ccs")]
-    pub ccs: bool,
-
-    /// Test for Ticketbleed
-    #[arg(short = 'T', long = "ticketbleed")]
-    pub ticketbleed: bool,
-
-    /// Test for ROBOT
-    #[arg(long = "robot")]
-    pub robot: bool,
-
-    /// Test for renegotiation vulnerabilities
-    #[arg(short = 'R', long = "renegotiation")]
-    pub renegotiation: bool,
-
-    /// Test for CRIME
-    #[arg(short = 'C', long = "crime")]
-    pub crime: bool,
-
-    /// Test for BREACH
-    #[arg(short = 'B', long = "breach")]
-    pub breach: bool,
-
-    /// Test for POODLE
-    #[arg(short = 'O', long = "poodle")]
-    pub poodle: bool,
-
-    /// Test for TLS_FALLBACK_SCSV
-    #[arg(short = 'Z', long = "tls-fallback")]
-    pub fallback: bool,
-
-    /// Test for STARTTLS command injection
-    #[arg(long = "starttls-injection")]
-    pub starttls_injection: bool,
-
-    /// Test for SWEET32
-    #[arg(short = 'W', long = "sweet32")]
-    pub sweet32: bool,
-
-    /// Test for BEAST
-    #[arg(short = 'A', long = "beast")]
-    pub beast: bool,
-
-    /// Test for LUCKY13
-    #[arg(short = 'L', long = "lucky13")]
-    pub lucky13: bool,
-
-    /// Test for FREAK
-    #[arg(long = "freak")]
-    pub freak: bool,
-
-    /// Test for LOGJAM
-    #[arg(short = 'J', long = "logjam")]
-    pub logjam: bool,
-
-    /// Test for DROWN
-    #[arg(short = 'D', long = "drown")]
-    pub drown: bool,
-
-    /// Test for 0-RTT / Early Data replay attacks (TLS 1.3)
-    #[arg(long = "early-data")]
-    pub early_data: bool,
-
-    /// Test server tolerance for GREASE values (RFC 8701)
-    #[arg(long = "grease")]
-    pub grease: bool,
-
-    /// Test for Winshock (MS14-066 / CVE-2014-6321). Remote evidence can only
-    /// rule a server out, so an unpatched-looking Schannel stays inconclusive
-    #[arg(long = "winshock")]
-    pub winshock: bool,
+    /// Individual vulnerability checks
+    #[command(flatten)]
+    pub vulns: VulnerabilityArgs,
 
     /// Run full test suite
     #[arg(short = '9', long = "full")]
@@ -297,24 +225,24 @@ mod tests {
         assert!(!args.server_preference);
         assert!(!args.headers);
         assert!(!args.vulnerabilities);
-        assert!(!args.heartbleed);
-        assert!(!args.ccs);
-        assert!(!args.ticketbleed);
-        assert!(!args.robot);
-        assert!(!args.renegotiation);
-        assert!(!args.crime);
-        assert!(!args.breach);
-        assert!(!args.poodle);
-        assert!(!args.fallback);
-        assert!(!args.sweet32);
-        assert!(!args.beast);
-        assert!(!args.lucky13);
-        assert!(!args.freak);
-        assert!(!args.logjam);
-        assert!(!args.drown);
-        assert!(!args.early_data);
-        assert!(!args.grease);
-        assert!(!args.winshock);
+        assert!(!args.vulns.heartbleed);
+        assert!(!args.vulns.ccs);
+        assert!(!args.vulns.ticketbleed);
+        assert!(!args.vulns.robot);
+        assert!(!args.vulns.renegotiation);
+        assert!(!args.vulns.crime);
+        assert!(!args.vulns.breach);
+        assert!(!args.vulns.poodle);
+        assert!(!args.vulns.fallback);
+        assert!(!args.vulns.sweet32);
+        assert!(!args.vulns.beast);
+        assert!(!args.vulns.lucky13);
+        assert!(!args.vulns.freak);
+        assert!(!args.vulns.logjam);
+        assert!(!args.vulns.drown);
+        assert!(!args.vulns.early_data);
+        assert!(!args.vulns.grease);
+        assert!(!args.vulns.winshock);
         assert!(!args.full);
         assert!(args.all);
         assert!(!args.ssl2);

@@ -186,12 +186,14 @@ async fn advanced_certificate_probes_run_against_local_tls() {
     assert!(
         certificates.certificates[0]
             .san_entries
-            .contains(&"DNS:localhost".to_string())
+            .iter()
+            .any(|i: &String| i == "DNS:localhost")
     );
     assert!(
         certificates.certificates[0]
             .san_entries
-            .contains(&"IP:127.0.0.1".to_string())
+            .iter()
+            .any(|i: &String| i == "IP:127.0.0.1")
     );
 
     assert!(server.await.expect("test server should finish") > 0);

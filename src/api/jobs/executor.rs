@@ -2286,7 +2286,7 @@ mod tests {
         let progress = std::iter::from_fn(|| progress_rx.try_recv().ok())
             .map(|message| message.msg_type)
             .collect::<Vec<_>>();
-        assert!(progress.contains(&"cancelled".to_string()));
+        assert!(progress.iter().any(|i: &String| i == "cancelled"));
     }
 
     #[tokio::test]

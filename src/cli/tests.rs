@@ -406,7 +406,10 @@ fn test_vulnerability_flags() {
 
     let args = Args {
         scan: ScanArgs {
-            breach: true,
+            vulns: crate::cli::VulnerabilityArgs {
+                breach: true,
+                ..Default::default()
+            },
             ..Default::default()
         },
         ..Default::default()
@@ -544,9 +547,12 @@ fn test_run_default_suite_disabled_by_client_simulation() {
 fn test_to_scan_request_preserves_functional_scan_flags() {
     let args = Args {
         scan: ScanArgs {
+            vulns: crate::cli::VulnerabilityArgs {
+                heartbleed: true,
+                ..Default::default()
+            },
             cipher_per_proto: true,
             server_defaults: true,
-            heartbleed: true,
             disable_rating: true,
             fast: true,
             ocsp: true,
@@ -856,71 +862,122 @@ fn safe_profile_rejects_each_incompatible_probe_and_compliance_mode() {
             ..Default::default()
         },
         ScanArgs {
-            heartbleed: true,
+            vulns: crate::cli::VulnerabilityArgs {
+                heartbleed: true,
+                ..Default::default()
+            },
             ..Default::default()
         },
         ScanArgs {
-            ccs: true,
+            vulns: crate::cli::VulnerabilityArgs {
+                ccs: true,
+                ..Default::default()
+            },
             ..Default::default()
         },
         ScanArgs {
-            ticketbleed: true,
+            vulns: crate::cli::VulnerabilityArgs {
+                ticketbleed: true,
+                ..Default::default()
+            },
             ..Default::default()
         },
         ScanArgs {
-            robot: true,
+            vulns: crate::cli::VulnerabilityArgs {
+                robot: true,
+                ..Default::default()
+            },
             ..Default::default()
         },
         ScanArgs {
-            renegotiation: true,
+            vulns: crate::cli::VulnerabilityArgs {
+                renegotiation: true,
+                ..Default::default()
+            },
             ..Default::default()
         },
         ScanArgs {
-            crime: true,
+            vulns: crate::cli::VulnerabilityArgs {
+                crime: true,
+                ..Default::default()
+            },
             ..Default::default()
         },
         ScanArgs {
-            breach: true,
+            vulns: crate::cli::VulnerabilityArgs {
+                breach: true,
+                ..Default::default()
+            },
             ..Default::default()
         },
         ScanArgs {
-            poodle: true,
+            vulns: crate::cli::VulnerabilityArgs {
+                poodle: true,
+                ..Default::default()
+            },
             ..Default::default()
         },
         ScanArgs {
-            fallback: true,
+            vulns: crate::cli::VulnerabilityArgs {
+                fallback: true,
+                ..Default::default()
+            },
             ..Default::default()
         },
         ScanArgs {
-            sweet32: true,
+            vulns: crate::cli::VulnerabilityArgs {
+                sweet32: true,
+                ..Default::default()
+            },
             ..Default::default()
         },
         ScanArgs {
-            beast: true,
+            vulns: crate::cli::VulnerabilityArgs {
+                beast: true,
+                ..Default::default()
+            },
             ..Default::default()
         },
         ScanArgs {
-            lucky13: true,
+            vulns: crate::cli::VulnerabilityArgs {
+                lucky13: true,
+                ..Default::default()
+            },
             ..Default::default()
         },
         ScanArgs {
-            freak: true,
+            vulns: crate::cli::VulnerabilityArgs {
+                freak: true,
+                ..Default::default()
+            },
             ..Default::default()
         },
         ScanArgs {
-            logjam: true,
+            vulns: crate::cli::VulnerabilityArgs {
+                logjam: true,
+                ..Default::default()
+            },
             ..Default::default()
         },
         ScanArgs {
-            drown: true,
+            vulns: crate::cli::VulnerabilityArgs {
+                drown: true,
+                ..Default::default()
+            },
             ..Default::default()
         },
         ScanArgs {
-            early_data: true,
+            vulns: crate::cli::VulnerabilityArgs {
+                early_data: true,
+                ..Default::default()
+            },
             ..Default::default()
         },
         ScanArgs {
-            grease: true,
+            vulns: crate::cli::VulnerabilityArgs {
+                grease: true,
+                ..Default::default()
+            },
             ..Default::default()
         },
     ];

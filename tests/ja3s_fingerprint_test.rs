@@ -198,12 +198,12 @@ fn test_extension_names() {
 
     let ext_names = ja3s.extension_names();
 
-    assert!(ext_names.contains(&"server_name".to_string()));
-    assert!(ext_names.contains(&"status_request".to_string()));
-    assert!(ext_names.contains(&"supported_groups".to_string()));
-    assert!(ext_names.contains(&"ec_point_formats".to_string()));
-    assert!(ext_names.contains(&"signature_algorithms".to_string()));
-    assert!(ext_names.contains(&"renegotiation_info".to_string()));
+    assert!(ext_names.iter().any(|i| i == "server_name"));
+    assert!(ext_names.iter().any(|i| i == "status_request"));
+    assert!(ext_names.iter().any(|i| i == "supported_groups"));
+    assert!(ext_names.iter().any(|i| i == "ec_point_formats"));
+    assert!(ext_names.iter().any(|i| i == "signature_algorithms"));
+    assert!(ext_names.iter().any(|i| i == "renegotiation_info"));
 }
 
 #[test]

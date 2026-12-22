@@ -130,8 +130,8 @@ mod tests {
 
         let categories = framework.categories();
         assert_eq!(categories.len(), 2);
-        assert!(categories.contains(&"Protocol Security".to_string()));
-        assert!(categories.contains(&"Cipher Security".to_string()));
+        assert!(categories.iter().any(|i| i == "Protocol Security"));
+        assert!(categories.iter().any(|i| i == "Cipher Security"));
     }
 
     #[test]

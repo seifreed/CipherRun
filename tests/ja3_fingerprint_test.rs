@@ -214,10 +214,10 @@ fn test_ja3_curve_names() {
     let ja3 = Ja3Fingerprint::from_client_hello(&client_hello).expect("JA3 should parse");
     let curve_names = ja3.curve_names();
 
-    assert!(curve_names.contains(&"X25519".to_string()));
-    assert!(curve_names.contains(&"secp256r1".to_string()));
-    assert!(curve_names.contains(&"secp384r1".to_string()));
-    assert!(curve_names.contains(&"secp521r1".to_string()));
+    assert!(curve_names.iter().any(|i| i == "X25519"));
+    assert!(curve_names.iter().any(|i| i == "secp256r1"));
+    assert!(curve_names.iter().any(|i| i == "secp384r1"));
+    assert!(curve_names.iter().any(|i| i == "secp521r1"));
 }
 
 #[test]

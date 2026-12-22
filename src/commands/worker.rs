@@ -416,9 +416,17 @@ mod tests {
             .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
             .map(|event| event["fields"]["event_name"].as_str().unwrap().to_string())
             .collect::<Vec<_>>();
-        assert!(event_names.contains(&"worker.started".to_string()));
-        assert!(event_names.contains(&"worker.shutdown.requested".to_string()));
-        assert!(!event_names.contains(&"worker.local_executor.enabled".to_string()));
+        assert!(event_names.iter().any(|i: &String| i == "worker.started"));
+        assert!(
+            event_names
+                .iter()
+                .any(|i: &String| i == "worker.shutdown.requested")
+        );
+        assert!(
+            !event_names
+                .iter()
+                .any(|i: &String| i == "worker.local_executor.enabled")
+        );
     }
 
     #[cfg(feature = "api")]

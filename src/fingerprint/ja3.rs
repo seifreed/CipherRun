@@ -631,9 +631,9 @@ mod tests {
 
         let names = fp.curve_names();
         assert_eq!(names.len(), 3);
-        assert!(names.contains(&"X25519".to_string()));
-        assert!(names.contains(&"secp256r1".to_string()));
-        assert!(names.contains(&"secp384r1".to_string()));
+        assert!(names.iter().any(|i| i == "X25519"));
+        assert!(names.iter().any(|i| i == "secp256r1"));
+        assert!(names.iter().any(|i| i == "secp384r1"));
     }
 
     #[test]

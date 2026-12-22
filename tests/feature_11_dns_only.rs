@@ -53,9 +53,9 @@ mod dns_only_tests {
         let domains = DnsOnlyMode::extract_domains(&cert);
 
         assert_eq!(domains.len(), 3);
-        assert!(domains.contains(&"example.com".to_string()));
-        assert!(domains.contains(&"www.example.com".to_string()));
-        assert!(domains.contains(&"api.example.com".to_string()));
+        assert!(domains.iter().any(|i| i == "example.com"));
+        assert!(domains.iter().any(|i| i == "www.example.com"));
+        assert!(domains.iter().any(|i| i == "api.example.com"));
     }
 
     #[test]
@@ -64,7 +64,7 @@ mod dns_only_tests {
         let domains = DnsOnlyMode::extract_domains(&cert);
 
         // Wildcards should be removed
-        assert!(domains.contains(&"example.com".to_string()));
+        assert!(domains.iter().any(|i| i == "example.com"));
         // Should not contain wildcard
         assert!(!domains.iter().any(|d| d.contains("*")));
     }

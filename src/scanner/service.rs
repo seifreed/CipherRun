@@ -1991,7 +1991,8 @@ mod tests {
         assert!(
             rating
                 .warnings
-                .contains(&"Weak DH parameters (1024 bits) - grade capped at B".to_string())
+                .iter()
+                .any(|i| i == "Weak DH parameters (1024 bits) - grade capped at B")
         );
         results.dh_group = None;
 

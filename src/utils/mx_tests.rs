@@ -976,7 +976,8 @@ fn test_aggregate_scan_results_for_domain_is_conservative() {
     assert!(
         rating
             .warnings
-            .contains(&"Weak DH parameters (1024 bits) - grade capped at B".to_string()),
+            .iter()
+            .any(|i| i == "Weak DH parameters (1024 bits) - grade capped at B"),
         "{rating:?}"
     );
 }

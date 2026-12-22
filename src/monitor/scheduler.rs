@@ -459,7 +459,7 @@ mod tests {
 
         // Only the immediate domain should be due within 60 seconds
         assert_eq!(due_soon.len(), 1);
-        assert!(due_soon.contains(&"immediate.com:443".to_string()));
+        assert!(due_soon.iter().any(|i| i == "immediate.com:443"));
     }
 
     #[test]

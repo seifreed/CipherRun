@@ -736,18 +736,16 @@ mod tests {
         assert!(
             detection
                 .indicators
-                .contains(&"Generic CDN header detected".to_string())
+                .iter()
+                .any(|i| i == "Generic CDN header detected")
         );
         assert!(
             detection
                 .indicators
-                .contains(&"Header: X-Fastly-Request-ID".to_string())
+                .iter()
+                .any(|i| i == "Header: X-Fastly-Request-ID")
         );
-        assert!(
-            detection
-                .indicators
-                .contains(&"Header: X-Cache".to_string())
-        );
+        assert!(detection.indicators.iter().any(|i| i == "Header: X-Cache"));
     }
 
     #[test]

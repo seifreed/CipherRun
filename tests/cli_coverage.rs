@@ -25,71 +25,122 @@ fn safe_profile_rejects_each_incompatible_scan_option() {
             ..Default::default()
         },
         ScanArgs {
-            heartbleed: true,
+            vulns: cipherrun::cli::VulnerabilityArgs {
+                heartbleed: true,
+                ..Default::default()
+            },
             ..Default::default()
         },
         ScanArgs {
-            ccs: true,
+            vulns: cipherrun::cli::VulnerabilityArgs {
+                ccs: true,
+                ..Default::default()
+            },
             ..Default::default()
         },
         ScanArgs {
-            ticketbleed: true,
+            vulns: cipherrun::cli::VulnerabilityArgs {
+                ticketbleed: true,
+                ..Default::default()
+            },
             ..Default::default()
         },
         ScanArgs {
-            robot: true,
+            vulns: cipherrun::cli::VulnerabilityArgs {
+                robot: true,
+                ..Default::default()
+            },
             ..Default::default()
         },
         ScanArgs {
-            renegotiation: true,
+            vulns: cipherrun::cli::VulnerabilityArgs {
+                renegotiation: true,
+                ..Default::default()
+            },
             ..Default::default()
         },
         ScanArgs {
-            crime: true,
+            vulns: cipherrun::cli::VulnerabilityArgs {
+                crime: true,
+                ..Default::default()
+            },
             ..Default::default()
         },
         ScanArgs {
-            breach: true,
+            vulns: cipherrun::cli::VulnerabilityArgs {
+                breach: true,
+                ..Default::default()
+            },
             ..Default::default()
         },
         ScanArgs {
-            poodle: true,
+            vulns: cipherrun::cli::VulnerabilityArgs {
+                poodle: true,
+                ..Default::default()
+            },
             ..Default::default()
         },
         ScanArgs {
-            fallback: true,
+            vulns: cipherrun::cli::VulnerabilityArgs {
+                fallback: true,
+                ..Default::default()
+            },
             ..Default::default()
         },
         ScanArgs {
-            sweet32: true,
+            vulns: cipherrun::cli::VulnerabilityArgs {
+                sweet32: true,
+                ..Default::default()
+            },
             ..Default::default()
         },
         ScanArgs {
-            beast: true,
+            vulns: cipherrun::cli::VulnerabilityArgs {
+                beast: true,
+                ..Default::default()
+            },
             ..Default::default()
         },
         ScanArgs {
-            lucky13: true,
+            vulns: cipherrun::cli::VulnerabilityArgs {
+                lucky13: true,
+                ..Default::default()
+            },
             ..Default::default()
         },
         ScanArgs {
-            freak: true,
+            vulns: cipherrun::cli::VulnerabilityArgs {
+                freak: true,
+                ..Default::default()
+            },
             ..Default::default()
         },
         ScanArgs {
-            logjam: true,
+            vulns: cipherrun::cli::VulnerabilityArgs {
+                logjam: true,
+                ..Default::default()
+            },
             ..Default::default()
         },
         ScanArgs {
-            drown: true,
+            vulns: cipherrun::cli::VulnerabilityArgs {
+                drown: true,
+                ..Default::default()
+            },
             ..Default::default()
         },
         ScanArgs {
-            early_data: true,
+            vulns: cipherrun::cli::VulnerabilityArgs {
+                early_data: true,
+                ..Default::default()
+            },
             ..Default::default()
         },
         ScanArgs {
-            grease: true,
+            vulns: cipherrun::cli::VulnerabilityArgs {
+                grease: true,
+                ..Default::default()
+            },
             ..Default::default()
         },
     ];
