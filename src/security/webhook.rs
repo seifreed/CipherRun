@@ -31,8 +31,17 @@ fn build_webhook_http_client(builder: reqwest::ClientBuilder) -> Result<reqwest:
     Ok(builder.build()?)
 }
 
-pub(crate) async fn validate_webhook_url(webhook_url: &str) -> Result<ValidatedWebhook> {
-    validate_webhook_url_with_resolver(webhook_url, |target| async move {
+/// Validates a scan webhook URL against SSRF and resolves its addresses.
+///
+/// Loopback IP literals are rejected unless `allow_loopback` is set (the API's
+/// `allow_loopback_webhooks` opt-in for local development). Even then the URL
+/// must resolve only to loopback addresses. Hostnames are never allowed to
+/// resolve to loopback or any other private address.
+pub(crate) async fn validate_webhook_url(
+    webhook_url: &str,
+    allow_loopback: bool,
+) -> Result<ValidatedWebhook> {
+    validate_webhook_url_with_resolver(webhook_url, allow_loopback, |target| async move {
         tokio::net::lookup_host(target)
             .await
             .map(|addresses| addresses.collect())
@@ -42,6 +51,7 @@ pub(crate) async fn validate_webhook_url(webhook_url: &str) -> Result<ValidatedW
 
 async fn validate_webhook_url_with_resolver<F, Fut>(
     webhook_url: &str,
+    allow_loopback: bool,
     resolve: F,
 ) -> Result<ValidatedWebhook>
 where
@@ -96,8 +106,7 @@ where
         })?;
     }
     let normalized_host = host.trim_end_matches('.').to_ascii_lowercase();
-    let allow_loopback_only =
-        normalized_host == "localhost" || host_ip.is_some_and(|ip| ip.is_loopback());
+    let allow_loopback_only = allow_loopback && host_ip.is_some_and(|ip| ip.is_loopback());
 
     if normalized_host == "localhost"
         || normalized_host.ends_with(".local")
@@ -115,7 +124,7 @@ where
 
     if let Some(ip) = host_ip
         && is_private_ip(&ip)
-        && !ip.is_loopback()
+        && !allow_loopback_only
     {
         return Err(TlsError::InvalidInput {
             message: format!("Webhook URL uses private/internal IP literal {ip} (SSRF blocked)"),
@@ -256,7 +265,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_validate_webhook_url_rejects_private_hostnames() {
-        let err = validate_webhook_url("https://localhost/callback")
+        let err = validate_webhook_url("https://localhost/callback", false)
             .await
             .expect_err("localhost should fail");
         assert!(err.to_string().contains("private/local host"));
@@ -264,7 +273,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_validate_webhook_url_rejects_obfuscated_ip_notation() {
-        let err = validate_webhook_url("https://127.1/callback")
+        let err = validate_webhook_url("https://127.1/callback", false)
             .await
             .expect_err("obfuscated IP should fail");
         assert!(
@@ -275,7 +284,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_validate_webhook_url_rejects_non_authority_obfuscated_ip() {
-        let err = validate_webhook_url("https:0x7f000001/callback")
+        let err = validate_webhook_url("https:0x7f000001/callback", false)
             .await
             .expect_err("non-authority obfuscated IP should fail");
 
@@ -284,7 +293,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_validate_webhook_url_rejects_unicode_obfuscated_ip_after_normalization() {
-        let err = validate_webhook_url("https://１２７.１/callback")
+        let err = validate_webhook_url("https://１２７.１/callback", false)
             .await
             .expect_err("Unicode obfuscated IP should fail");
 
@@ -293,7 +302,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_validate_webhook_url_rejects_private_ip_literal() {
-        let err = validate_webhook_url("https://10.0.0.1/callback")
+        let err = validate_webhook_url("https://10.0.0.1/callback", false)
             .await
             .expect_err("private IP literals should fail before DNS resolution");
 
@@ -305,7 +314,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_validate_webhook_url_rejects_dotted_ip_literal() {
-        let err = validate_webhook_url("https://10.0.0.1./callback")
+        let err = validate_webhook_url("https://10.0.0.1./callback", false)
             .await
             .expect_err("dotted IP should fail");
         assert!(!err.to_string().is_empty());
@@ -313,7 +322,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_validate_webhook_url_rejects_trailing_dot_localhost() {
-        let err = validate_webhook_url("https://localhost./callback")
+        let err = validate_webhook_url("https://localhost./callback", false)
             .await
             .expect_err("localhost with trailing dot should fail");
         assert!(err.to_string().contains("private/local host"));
@@ -321,7 +330,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_validate_webhook_url_rejects_invalid_scheme() {
-        let err = validate_webhook_url("ftp://example.com/callback")
+        let err = validate_webhook_url("ftp://example.com/callback", false)
             .await
             .expect_err("invalid scheme should fail");
         assert!(err.to_string().contains("only http/https"));
@@ -329,12 +338,12 @@ mod tests {
 
     #[tokio::test]
     async fn test_validate_webhook_url_rejects_malformed_url_and_hostname() {
-        let malformed = validate_webhook_url("not a URL")
+        let malformed = validate_webhook_url("not a URL", false)
             .await
             .expect_err("malformed URLs should fail");
         assert!(malformed.to_string().contains("Invalid webhook URL"));
 
-        let invalid_hostname = validate_webhook_url("https://exa_mple.com/callback")
+        let invalid_hostname = validate_webhook_url("https://exa_mple.com/callback", false)
             .await
             .expect_err("hostnames with invalid characters should fail");
         assert!(invalid_hostname.to_string().contains("Invalid webhook URL"));
@@ -342,11 +351,12 @@ mod tests {
 
     #[tokio::test]
     async fn test_validate_webhook_url_fails_closed_when_dns_resolution_fails() {
-        let error = validate_webhook_url_with_resolver("https://example.com/callback", |_| async {
-            Err(std::io::Error::other("test DNS failure"))
-        })
-        .await
-        .expect_err("webhook validation must fail closed when DNS is unavailable");
+        let error =
+            validate_webhook_url_with_resolver("https://example.com/callback", false, |_| async {
+                Err(std::io::Error::other("test DNS failure"))
+            })
+            .await
+            .expect_err("webhook validation must fail closed when DNS is unavailable");
 
         assert!(
             error
@@ -360,7 +370,7 @@ mod tests {
     async fn production_resolver_fails_closed_for_unresolvable_hosts() {
         // `.invalid` never resolves (RFC 6761), so the system resolver fails
         // without network access and validation must fail closed.
-        let error = validate_webhook_url("https://hooks.example.invalid/callback")
+        let error = validate_webhook_url("https://hooks.example.invalid/callback", false)
             .await
             .expect_err("unresolvable webhook hosts must be rejected");
 
@@ -376,6 +386,7 @@ mod tests {
     async fn test_validate_webhook_url_accepts_public_dns_answers() {
         let validated = validate_webhook_url_with_resolver(
             "https://example.com/callback",
+            false,
             |target| async move {
                 assert_eq!(target, "example.com:443");
                 Ok(vec![
@@ -395,13 +406,14 @@ mod tests {
 
     #[tokio::test]
     async fn test_validate_webhook_url_rejects_private_dns_answers() {
-        let error = validate_webhook_url_with_resolver("https://example.com/callback", |_| async {
-            Ok(vec![
-                "10.0.0.1:443".parse().expect("socket address should parse"),
-            ])
-        })
-        .await
-        .expect_err("public webhook hosts must not resolve to private addresses");
+        let error =
+            validate_webhook_url_with_resolver("https://example.com/callback", false, |_| async {
+                Ok(vec![
+                    "10.0.0.1:443".parse().expect("socket address should parse"),
+                ])
+            })
+            .await
+            .expect_err("public webhook hosts must not resolve to private addresses");
 
         assert!(
             error
@@ -412,15 +424,16 @@ mod tests {
 
     #[tokio::test]
     async fn test_validate_loopback_webhook_rejects_non_loopback_dns_answers() {
-        let error = validate_webhook_url_with_resolver("https://127.0.0.1/callback", |_| async {
-            Ok(vec![
-                "203.0.113.1:443"
-                    .parse()
-                    .expect("socket address should parse"),
-            ])
-        })
-        .await
-        .expect_err("loopback webhook addresses must not resolve to public addresses");
+        let error =
+            validate_webhook_url_with_resolver("https://127.0.0.1/callback", true, |_| async {
+                Ok(vec![
+                    "203.0.113.1:443"
+                        .parse()
+                        .expect("socket address should parse"),
+                ])
+            })
+            .await
+            .expect_err("loopback webhook addresses must not resolve to public addresses");
 
         assert!(
             error
@@ -431,7 +444,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_validate_webhook_url_uses_system_resolver_for_ip_literals() {
-        let validated = validate_webhook_url("https://8.8.8.8/callback")
+        let validated = validate_webhook_url("https://8.8.8.8/callback", false)
             .await
             .expect("public IP literals should resolve without external DNS");
 
@@ -444,7 +457,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_validate_webhook_url_rejects_zero_port() {
-        let err = validate_webhook_url("https://example.com:0/callback")
+        let err = validate_webhook_url("https://example.com:0/callback", false)
             .await
             .expect_err("port zero should fail");
         assert!(err.to_string().contains("port must be between"));
@@ -456,7 +469,7 @@ mod tests {
             "https://user:pass@example.com/callback",
             "https://:pass@example.com/callback",
         ] {
-            let err = validate_webhook_url(url)
+            let err = validate_webhook_url(url, false)
                 .await
                 .expect_err("credentials should fail");
             assert!(err.to_string().contains("credentials"));
@@ -464,8 +477,55 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_validate_webhook_url_allows_loopback_ipv6_literal() {
-        assert!(validate_webhook_url("https://[::1]/callback").await.is_ok());
+    async fn loopback_webhook_literals_are_rejected_without_the_opt_in() {
+        // Without `allow_loopback_webhooks`, an API key holder must not be able
+        // to point signed webhook POSTs at services listening on loopback.
+        for url in [
+            "http://127.0.0.1:8080/callback",
+            "https://[::1]/callback",
+            "http://127.0.0.2:9000/admin",
+        ] {
+            let err = validate_webhook_url(url, false)
+                .await
+                .expect_err("loopback webhooks must be rejected by default");
+            assert!(
+                err.to_string().contains("private/internal IP literal"),
+                "{url}: {err}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_validate_webhook_url_allows_loopback_ipv6_literal_with_opt_in() {
+        let validated = validate_webhook_url("https://[::1]/callback", true)
+            .await
+            .expect("the opt-in allows IPv6 loopback literals");
+        assert_eq!(validated.resolved_addrs, vec!["[::1]:443".parse().unwrap()]);
+    }
+
+    #[tokio::test]
+    async fn loopback_opt_in_still_rejects_private_literals_and_hostnames() {
+        let private = validate_webhook_url("https://10.0.0.1/callback", true)
+            .await
+            .expect_err("the loopback opt-in must not open private ranges");
+        assert!(private.to_string().contains("private/internal IP literal"));
+
+        let localhost = validate_webhook_url("http://localhost:8080/callback", true)
+            .await
+            .expect_err("the loopback opt-in only covers IP literals");
+        assert!(localhost.to_string().contains("private/local host"));
+
+        let rebinding =
+            validate_webhook_url_with_resolver("https://example.com/callback", true, |_| async {
+                Ok(vec!["127.0.0.1:443".parse().expect("socket address")])
+            })
+            .await
+            .expect_err("hostnames resolving to loopback stay blocked with the opt-in");
+        assert!(
+            rebinding
+                .to_string()
+                .contains("resolves to private/internal IP")
+        );
     }
 
     #[tokio::test]

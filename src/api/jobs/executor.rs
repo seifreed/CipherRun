@@ -59,6 +59,7 @@ pub struct ScanExecutor {
     progress_tx: broadcast::Sender<ProgressMessage>,
     stats: Option<Arc<RwLock<ApiStats>>>,
     webhook_signing_secret: Option<Arc<Vec<u8>>>,
+    allow_loopback_webhooks: bool,
     worker_allowed_cidrs: Arc<Vec<ipnetwork::IpNetwork>>,
     results_store: Option<Arc<dyn ScanResultsStore>>,
     shutdown_tx: tokio::sync::watch::Sender<bool>,
@@ -79,6 +80,7 @@ impl ScanExecutor {
             progress_tx,
             stats: None,
             webhook_signing_secret: None,
+            allow_loopback_webhooks: false,
             worker_allowed_cidrs: Arc::new(Vec::new()),
             results_store: None,
             shutdown_tx,
@@ -94,6 +96,22 @@ impl ScanExecutor {
     pub fn with_webhook_signing_secret(mut self, secret: Option<Vec<u8>>) -> Self {
         self.webhook_signing_secret = secret.map(Arc::new);
         self
+    }
+
+    /// Opt in to loopback webhook targets (local development only).
+    pub fn with_allow_loopback_webhooks(mut self, allow: bool) -> Self {
+        if allow {
+            warn!(
+                event_name = "scan_job.webhook.loopback_allowed",
+                "allow_loopback_webhooks is enabled: scan webhooks may target loopback services; use only for local development"
+            );
+        }
+        self.allow_loopback_webhooks = allow;
+        self
+    }
+
+    pub(crate) fn allow_loopback_webhooks(&self) -> bool {
+        self.allow_loopback_webhooks
     }
 
     pub fn with_worker_allowed_cidrs(mut self, cidrs: Vec<ipnetwork::IpNetwork>) -> Self {
@@ -582,7 +600,9 @@ impl ScanExecutor {
             && !matches!(job.status, ScanStatus::Cancelled)
         {
             let started = Instant::now();
-            if let Err(error) = Self::send_webhook(webhook_url, &job, secret).await {
+            if let Err(error) =
+                Self::send_webhook(webhook_url, &job, secret, self.allow_loopback_webhooks).await
+            {
                 log_scan_job_webhook_failed(&job.id, &error, started.elapsed());
             }
         }
@@ -756,9 +776,15 @@ impl ScanExecutor {
     }
 
     /// Send webhook notification.
-    /// Validates the URL against SSRF before making signed retryable requests.
-    async fn send_webhook(webhook_url: &str, job: &ScanJob, secret: &[u8]) -> Result<()> {
-        let validated = validate_webhook_url(webhook_url).await?;
+    /// Re-validates the URL against SSRF at send time (DNS may have changed
+    /// since enqueue) and pins the vetted addresses for the signed requests.
+    async fn send_webhook(
+        webhook_url: &str,
+        job: &ScanJob,
+        secret: &[u8],
+        allow_loopback: bool,
+    ) -> Result<()> {
+        let validated = validate_webhook_url(webhook_url, allow_loopback).await?;
         let client = webhook_http_client(&validated)?;
 
         Self::send_webhook_attempts(
@@ -935,6 +961,7 @@ impl Clone for ScanExecutor {
             shutdown_tx: self.shutdown_tx.clone(),
             shutdown_rx: self.shutdown_rx.clone(),
             webhook_signing_secret: self.webhook_signing_secret.clone(),
+            allow_loopback_webhooks: self.allow_loopback_webhooks,
             worker_allowed_cidrs: self.worker_allowed_cidrs.clone(),
             results_store: self.results_store.clone(),
         }
@@ -1596,6 +1623,7 @@ mod tests {
             progress_tx,
             stats: None,
             webhook_signing_secret: None,
+            allow_loopback_webhooks: false,
             worker_allowed_cidrs: Arc::new(Vec::new()),
             results_store: None,
             shutdown_tx: tokio::sync::watch::channel(false).0,
@@ -2909,7 +2937,8 @@ mod tests {
         let stats = Arc::new(RwLock::new(ApiStats::default()));
         let executor = ScanExecutor::new(queue.clone(), 1)
             .with_stats(stats.clone())
-            .with_webhook_signing_secret(Some(b"test secret".to_vec()));
+            .with_webhook_signing_secret(Some(b"test secret".to_vec()))
+            .with_allow_loopback_webhooks(true);
         let mut progress = executor.subscribe_progress();
         let output = Arc::new(std::sync::Mutex::new(Vec::new()));
         let subscriber = tracing_subscriber::fmt()
@@ -4407,7 +4436,7 @@ mod tests {
         let mut job = ScanJob::new("example.com:443".to_string(), ScanOptions::full(), None);
         job.mark_completed(ScanResults::default());
 
-        ScanExecutor::send_webhook(&format!("http://{address}/hook"), &job, &state.secret)
+        ScanExecutor::send_webhook(&format!("http://{address}/hook"), &job, &state.secret, true)
             .with_subscriber(crate::test_tracing::dispatch(subscriber))
             .await
             .unwrap();
@@ -4425,6 +4454,7 @@ mod tests {
             &format!("http://{address}/hook"),
             &failed_job,
             &state.secret,
+            true,
         )
         .await
         .unwrap();
@@ -4440,6 +4470,7 @@ mod tests {
             &format!("http://{address}/hook"),
             &cancelled_job,
             &state.secret,
+            true,
         )
         .await
         .unwrap();
@@ -4459,6 +4490,84 @@ mod tests {
         assert!(event["fields"]["duration_ms"].is_u64());
         assert!(!output.contains("/hook"));
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn finalized_scan_never_posts_to_loopback_without_the_opt_in() {
+        // Send-time re-validation: even a job already queued with a loopback
+        // webhook (e.g. enqueued before the opt-in was turned off) must not
+        // reach the loopback service.
+        let state = Arc::new(WebhookTestState {
+            attempts: AtomicUsize::new(0),
+            signature_valid: AtomicBool::new(true),
+            secret: vec![b's'; 32],
+            event: std::sync::Mutex::new(None),
+        });
+        let app = Router::new()
+            .route("/hook", post(retrying_webhook))
+            .with_state(state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let queue = Arc::new(super::super::InMemoryJobQueue::new(2));
+        let mut queued_job = ScanJob::new(
+            "example.com:443".to_string(),
+            ScanOptions::full(),
+            Some(format!("http://{address}/hook")),
+        );
+        queued_job.mark_queued();
+        queue.enqueue(queued_job).await.unwrap();
+        let running_job = queue.dequeue().await.unwrap().unwrap();
+        let executor = ScanExecutor::new(queue.clone(), 1)
+            .with_webhook_signing_secret(Some(state.secret.clone()));
+
+        executor
+            .finalize_scan(queue.clone(), running_job, Ok(ScanResults::default()))
+            .await;
+
+        assert_eq!(state.attempts.load(Ordering::SeqCst), 0);
+        assert!(
+            ScanExecutor::send_webhook(
+                &format!("http://{address}/hook"),
+                &ScanJob::new("example.com:443".to_string(), ScanOptions::full(), None),
+                &state.secret,
+                false,
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(state.attempts.load(Ordering::SeqCst), 0);
+        server.abort();
+    }
+
+    #[test]
+    fn enabling_loopback_webhooks_is_logged_as_a_warning() {
+        let output = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::WARN)
+            .with_ansi(false)
+            .with_writer(CapturedOutput(output.clone()))
+            .finish();
+        let queue = Arc::new(super::super::InMemoryJobQueue::new(1));
+
+        let (enabled, disabled) = crate::test_tracing::with_subscriber(subscriber, || {
+            let disabled = ScanExecutor::new(queue.clone(), 1).with_allow_loopback_webhooks(false);
+            let enabled = ScanExecutor::new(queue, 1).with_allow_loopback_webhooks(true);
+            (enabled, disabled)
+        });
+
+        assert!(enabled.allow_loopback_webhooks());
+        assert!(!disabled.allow_loopback_webhooks());
+        let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        let events = output
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .filter(|event| event["fields"]["event_name"] == "scan_job.webhook.loopback_allowed")
+            .collect::<Vec<_>>();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["level"], "WARN");
     }
 
     #[tokio::test]
@@ -4487,7 +4596,8 @@ mod tests {
         queue.enqueue(queued_job).await.unwrap();
         let running_job = queue.dequeue().await.unwrap().unwrap();
         let executor = ScanExecutor::new(queue.clone(), 1)
-            .with_webhook_signing_secret(Some(state.secret.clone()));
+            .with_webhook_signing_secret(Some(state.secret.clone()))
+            .with_allow_loopback_webhooks(true);
 
         executor
             .finalize_scan(queue.clone(), running_job, Ok(ScanResults::default()))
@@ -4525,8 +4635,9 @@ mod tests {
         let job_id = queued_job.id.clone();
         queue.enqueue(queued_job).await.unwrap();
         let running_job = queue.dequeue().await.unwrap().unwrap();
-        let executor =
-            ScanExecutor::new(queue.clone(), 1).with_webhook_signing_secret(Some(vec![b's'; 32]));
+        let executor = ScanExecutor::new(queue.clone(), 1)
+            .with_webhook_signing_secret(Some(vec![b's'; 32]))
+            .with_allow_loopback_webhooks(true);
 
         executor
             .finalize_scan(queue.clone(), running_job, Ok(ScanResults::default()))

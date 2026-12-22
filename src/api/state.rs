@@ -625,6 +625,7 @@ impl AppState {
         let executor = Arc::new(
             ScanExecutor::new(job_queue.clone(), config.max_concurrent_scans)
                 .with_webhook_signing_secret(webhook_signing_secret)
+                .with_allow_loopback_webhooks(config.allow_loopback_webhooks)
                 .with_worker_allowed_cidrs(config.worker_allowed_cidrs.clone())
                 .with_stats(stats.clone()),
         );
@@ -659,6 +660,7 @@ impl AppState {
         let executor = Arc::new(
             ScanExecutor::new(job_queue.clone(), self.config.max_concurrent_scans)
                 .with_webhook_signing_secret(self.executor.webhook_signing_secret())
+                .with_allow_loopback_webhooks(self.config.allow_loopback_webhooks)
                 .with_worker_allowed_cidrs(self.config.worker_allowed_cidrs.clone())
                 .with_stats(self.stats.clone()),
         );
@@ -677,6 +679,7 @@ impl AppState {
         let executor = Arc::new(
             ScanExecutor::new(self.job_queue.clone(), self.config.max_concurrent_scans)
                 .with_webhook_signing_secret(self.executor.webhook_signing_secret())
+                .with_allow_loopback_webhooks(self.config.allow_loopback_webhooks)
                 .with_worker_allowed_cidrs(self.config.worker_allowed_cidrs.clone())
                 .with_stats(self.stats.clone())
                 .with_results_store(store),

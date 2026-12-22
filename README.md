@@ -419,7 +419,14 @@ To enable scan-completion webhooks, point `webhook_signing_secret_file` at an
 owner-only file containing at least 32 random bytes. Deliveries include
 `X-CipherRun-Event`, `X-CipherRun-Delivery`, `X-CipherRun-Timestamp`, and an
 `X-CipherRun-Signature: v1=<hex HMAC-SHA256>` over `<timestamp>.<body>`; transient
-failures are retried up to three times.
+failures are retried up to three times. Webhook URLs must resolve only to
+public addresses: private, link-local, NAT64-mapped and loopback targets are
+rejected when the scan is submitted and again before each delivery (so a DNS
+change after submission cannot redirect it). For local development only, set
+`allow_loopback_webhooks: true` in the API config to accept loopback IP literals
+(`http://127.0.0.1:<port>/`, `http://[::1]:<port>/`); hostnames such as
+`localhost` stay blocked. Leave it off on shared servers, where any `user` key
+could otherwise make the server send signed POSTs to local services.
 
 Authenticated operators can scrape `/api/v1/metrics` in Prometheus text format.
 Every API response also carries an `X-Request-ID` value for correlating logs

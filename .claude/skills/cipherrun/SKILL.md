@@ -223,6 +223,8 @@ Exit codes:
 
 Other modes are `--serve` (REST API), `--worker`, `--monitor`, `--ct-logs`, and
 database history (`--db-config`, `--store`, `--history`, ...). See `--help`.
+API scan webhooks refuse private and loopback URLs; `allow_loopback_webhooks:
+true` in the API config admits loopback IP literals for local testing only.
 
 ## Reading results correctly (gotchas)
 

@@ -82,6 +82,13 @@ pub struct ApiConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub webhook_signing_secret_file: Option<PathBuf>,
 
+    /// Accept scan webhook URLs that are loopback IP literals
+    /// (`http://127.0.0.1:<port>/`, `http://[::1]:<port>/`). Off by default:
+    /// any API key holder could otherwise make the server send signed POSTs
+    /// to local services. Enable only for local development and tests.
+    #[serde(default)]
+    pub allow_loopback_webhooks: bool,
+
     /// PEM certificate chain for native API HTTPS.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tls_cert_file: Option<PathBuf>,
@@ -375,6 +382,7 @@ impl Default for ApiConfig {
             job_backend: JobBackend::Memory,
             job_retention_seconds: default_job_retention_seconds(),
             webhook_signing_secret_file: None,
+            allow_loopback_webhooks: false,
             tls_cert_file: None,
             tls_key_file: None,
             tls_client_ca_file: None,

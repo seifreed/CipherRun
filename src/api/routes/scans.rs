@@ -133,7 +133,7 @@ pub async fn create_scan(
         .expect("validated scan requests always contain a target");
 
     if let Some(webhook_url) = request.webhook_url.as_deref() {
-        validate_webhook_url(webhook_url)
+        validate_webhook_url(webhook_url, state.executor.allow_loopback_webhooks())
             .await
             .map_err(|error| ApiError::BadRequest(format!("Invalid webhook_url: {}", error)))?;
         if !state.executor.has_webhook_signing_secret() {
@@ -456,16 +456,19 @@ mod tests {
     }
 
     fn build_state_with_queue(job_queue: Arc<dyn JobQueue>) -> Arc<AppState> {
-        build_state_with_queue_and_webhook_secret(job_queue, Some(vec![b'x'; 32]))
+        build_state_with_queue_and_webhook_secret(job_queue, Some(vec![b'x'; 32]), false)
     }
 
     fn build_state_with_queue_and_webhook_secret(
         job_queue: Arc<dyn JobQueue>,
         webhook_secret: Option<Vec<u8>>,
+        allow_loopback_webhooks: bool,
     ) -> Arc<AppState> {
         let config = Arc::new(ApiConfig::default());
         let executor = Arc::new(
-            ScanExecutor::new(job_queue.clone(), 1).with_webhook_signing_secret(webhook_secret),
+            ScanExecutor::new(job_queue.clone(), 1)
+                .with_webhook_signing_secret(webhook_secret)
+                .with_allow_loopback_webhooks(allow_loopback_webhooks),
         );
 
         Arc::new(AppState {
@@ -1214,10 +1217,56 @@ mod tests {
         assert!(matches!(err, ApiError::BadRequest(_)));
     }
 
+    fn loopback_webhook_request(webhook_url: &str) -> ScanRequest {
+        ScanRequest {
+            target: "example.com".to_string(),
+            options: Some(ScanOptions {
+                test_protocols: true,
+                ..Default::default()
+            }),
+            webhook_url: Some(webhook_url.to_string()),
+        }
+    }
+
+    #[tokio::test]
+    async fn create_scan_rejects_loopback_webhooks_unless_the_server_opts_in() {
+        // A User key must not be able to aim signed webhook POSTs at loopback
+        // services (SSRF) on a server that has a signing secret configured.
+        for url in ["http://127.0.0.1:6379/", "http://[::1]:8080/hook"] {
+            let err = create_scan(
+                State(build_state()),
+                test_auth(),
+                HeaderMap::new(),
+                Json(loopback_webhook_request(url)),
+            )
+            .await
+            .expect_err("loopback webhooks are rejected by default");
+            assert!(matches!(err, ApiError::BadRequest(_)), "{url}");
+        }
+
+        let opted_in = build_state_with_queue_and_webhook_secret(
+            Arc::new(InMemoryJobQueue::new(1000)),
+            Some(vec![b'x'; 32]),
+            true,
+        );
+        let (status, _) = create_scan(
+            State(opted_in),
+            test_auth(),
+            HeaderMap::new(),
+            Json(loopback_webhook_request("http://127.0.0.1:8080/hook")),
+        )
+        .await
+        .expect("allow_loopback_webhooks accepts loopback literals");
+        assert_eq!(status, StatusCode::CREATED);
+    }
+
     #[tokio::test]
     async fn test_create_scan_requires_signing_secret_for_valid_webhook() {
-        let state =
-            build_state_with_queue_and_webhook_secret(Arc::new(InMemoryJobQueue::new(1000)), None);
+        let state = build_state_with_queue_and_webhook_secret(
+            Arc::new(InMemoryJobQueue::new(1000)),
+            None,
+            false,
+        );
         let request = ScanRequest {
             target: "example.com".to_string(),
             options: Some(ScanOptions {
