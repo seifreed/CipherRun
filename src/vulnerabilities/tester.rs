@@ -124,7 +124,6 @@ pub struct VulnerabilityScanner {
     starttls: Option<crate::starttls::StarttlsProtocol>,
     starttls_server_mode: bool,
     starttls_hostname: Option<String>,
-    test_all_ips: bool,
     http_user_agent: Option<String>,
     http_extra_headers: Vec<(String, String)>,
 }
@@ -157,7 +156,6 @@ impl VulnerabilityScanner {
             starttls: None,
             starttls_server_mode: false,
             starttls_hostname: None,
-            test_all_ips: false,
             http_user_agent: None,
             http_extra_headers: Vec::new(),
         }
@@ -198,7 +196,6 @@ impl VulnerabilityScanner {
             starttls,
             starttls_server_mode,
             starttls_hostname,
-            test_all_ips: args.network.test_all_ips,
             http_user_agent: args.http.user_agent.clone(),
             http_extra_headers: args.http.extra_request_headers(),
         }
@@ -989,7 +986,6 @@ mod tests {
         let mut request = ScanRequest::default();
         request.scan.scope.all = true;
         request.scan.vulns.heartbleed = true;
-        request.network.test_all_ips = true;
         request.tls.sni_name = Some("scan.example.test".to_string());
         request.tls.ech = true;
         request.starttls.smtp = true;
@@ -1004,7 +1000,6 @@ mod tests {
                 .is_enabled(&VulnerabilityType::Heartbleed)
         );
         assert_eq!(scanner.planned_test_count(), 1);
-        assert!(scanner.test_all_ips);
         assert_eq!(scanner.sni_hostname.as_deref(), Some("scan.example.test"));
         assert_eq!(
             scanner.starttls,

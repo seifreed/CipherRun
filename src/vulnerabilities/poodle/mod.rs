@@ -39,12 +39,10 @@ pub struct PoodleTester<'a> {
     starttls_server_mode: bool,
     /// SNI override (`--sni-name`); `None` derives it from the target hostname.
     sni_hostname: Option<String>,
-    /// Run the padding-oracle probes against every resolved IP (`--test-all-ips`).
-    test_all_ips: bool,
     probe_backend: Arc<dyn network_probes::ProbeBackend>,
 }
 
-/// Padding-oracle probe outcomes for one target (one IP with `--test-all-ips`).
+/// Padding-oracle probe outcomes for the target.
 struct OracleProbes {
     tls_poodle: Option<bool>,
     variants: [PoodleVariantResult; 4],
@@ -58,7 +56,6 @@ impl<'a> PoodleTester<'a> {
             starttls_hostname: None,
             starttls_server_mode: false,
             sni_hostname: None,
-            test_all_ips: false,
             probe_backend: Arc::new(network_probes::NetworkProbeBackend),
         }
     }
@@ -89,12 +86,6 @@ impl<'a> PoodleTester<'a> {
         self
     }
 
-    /// Probe every resolved IP instead of only the first one.
-    pub fn with_test_all_ips(mut self, test_all_ips: bool) -> Self {
-        self.test_all_ips = test_all_ips;
-        self
-    }
-
     fn probe_options(&self) -> network_probes::ProbeOptions<'_> {
         network_probes::ProbeOptions {
             starttls: self.starttls,
@@ -119,16 +110,13 @@ impl<'a> PoodleTester<'a> {
     pub async fn test_all_variants(&self) -> Result<PoodleTestResult> {
         let ssl3_supported = self.test_ssl3().await?;
 
-        // The padding-oracle probes connect to one address. With
-        // `--test-all-ips` they run once per IP and the per-IP outcomes are
-        // merged; otherwise they run against the first IP as before.
-        let ip_targets = self.oracle_targets()?;
-        let mut per_ip = Vec::with_capacity(ip_targets.len());
-        for (label, target) in &ip_targets {
-            per_ip.push((*label, self.oracle_probes(target).await?));
-        }
-        let tls_poodle = merge_tls_poodle(per_ip.iter().map(|(_, probes)| probes.tls_poodle));
-        let [zombie, golden, sleeping, openssl_0len] = merge_oracle_variants(per_ip);
+        // The padding-oracle probes connect to the target's first address; a
+        // multi-address target is scanned once per address by the scanner,
+        // which merges the per-address verdicts.
+        let OracleProbes {
+            tls_poodle,
+            variants: [zombie, golden, sleeping, openssl_0len],
+        } = self.oracle_probes(self.target).await?;
 
         let variants = vec![
             Self::ssl3_variant_result(ssl3_supported),
@@ -144,25 +132,6 @@ impl<'a> PoodleTester<'a> {
             tls_poodle,
             variants,
         ))
-    }
-
-    /// Targets the padding-oracle probes run against, labelled with their IP
-    /// when every IP is probed separately.
-    fn oracle_targets(&self) -> Result<Vec<(Option<std::net::IpAddr>, Target)>> {
-        if !self.test_all_ips {
-            return Ok(vec![(None, self.target.clone())]);
-        }
-        let addrs = self.target.socket_addrs();
-        if addrs.is_empty() {
-            return Err(crate::TlsError::NoSocketAddresses);
-        }
-        addrs
-            .into_iter()
-            .map(|addr| {
-                Target::with_ips(self.target.hostname.clone(), addr.port(), vec![addr.ip()])
-                    .map(|target| (Some(addr.ip()), target))
-            })
-            .collect()
     }
 
     /// Run every padding-oracle probe against `target`.
@@ -619,46 +588,6 @@ impl<'a> PoodleTester<'a> {
             timing_data: None,
         }
     }
-}
-
-/// Merge per-IP TLS POODLE outcomes: vulnerable if any IP is, not vulnerable
-/// if any IP answered, inconclusive only when no IP gave an answer.
-fn merge_tls_poodle(outcomes: impl Iterator<Item = Option<bool>>) -> Option<bool> {
-    outcomes.fold(None, |merged, outcome| match (merged, outcome) {
-        (Some(true), _) | (_, Some(true)) => Some(true),
-        (Some(false), _) | (_, Some(false)) => Some(false),
-        (None, None) => None,
-    })
-}
-
-/// Merge each padding-oracle variant across IPs with the same rule as
-/// [`merge_tls_poodle`]. A single unlabelled target keeps its results as-is;
-/// per-IP results carry their IP in the details.
-fn merge_oracle_variants(
-    per_ip: Vec<(Option<std::net::IpAddr>, OracleProbes)>,
-) -> [PoodleVariantResult; 4] {
-    let mut columns: [Vec<PoodleVariantResult>; 4] = Default::default();
-    for (label, probes) in per_ip {
-        for (column, mut variant) in columns.iter_mut().zip(probes.variants) {
-            if let Some(ip) = label {
-                variant.details = format!("{ip}: {}", variant.details);
-            }
-            column.push(variant);
-        }
-    }
-    columns.map(merge_variant_across_ips)
-}
-
-/// `results` holds one entry per probed target, so it is never empty.
-fn merge_variant_across_ips(mut results: Vec<PoodleVariantResult>) -> PoodleVariantResult {
-    // Vulnerable first, then any definitive answer, else the first IP's
-    // inconclusive result.
-    let position = results
-        .iter()
-        .position(|result| result.vulnerable)
-        .or_else(|| results.iter().position(|result| !result.inconclusive))
-        .unwrap_or(0);
-    results.swap_remove(position)
 }
 
 // ── Internal types ──────────────────────────────────────────────────────────

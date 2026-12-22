@@ -139,8 +139,7 @@ impl VulnerabilityScanner {
                 self.starttls,
                 self.starttls_hostname.clone(),
                 self.starttls_server_mode,
-            )
-            .with_test_all_ips(self.test_all_ips);
+            );
         let test_result = tester.test_all_variants().await?;
 
         Ok(test_result
