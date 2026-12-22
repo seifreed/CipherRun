@@ -178,26 +178,40 @@ fn the_crafted_record_mac_uses_sequence_number_one() {
     );
 }
 
+/// Every block cipher encrypts whatever the linked OpenSSL provides, and the
+/// key and block lengths match OpenSSL's where it has the cipher.
 #[test]
-fn ciphers_the_library_lacks_are_an_error() {
-    let missing = [BlockCipher::Camellia128, BlockCipher::Seed]
-        .into_iter()
-        .find(|cipher| cipher.openssl().is_none());
-    // The vendored OpenSSL build has neither Camellia nor SEED.
-    if let Some(cipher) = missing {
-        let error = cbc(cipher, Mode::Encrypt, &[0; 16], &[0; 16], &[0; 16])
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("is not provided by OpenSSL"), "{error}");
-    }
+fn every_block_cipher_round_trips() {
     for cipher in [
         BlockCipher::Aes128,
         BlockCipher::Aes256,
         BlockCipher::TripleDes,
         BlockCipher::Camellia128,
         BlockCipher::Camellia256,
+        BlockCipher::Aria128,
+        BlockCipher::Aria256,
         BlockCipher::Seed,
     ] {
+        let key = vec![7u8; cipher.key_len()];
+        let iv = vec![9u8; cipher.block_len()];
+        let plaintext = vec![3u8; 2 * cipher.block_len()];
+        let encrypted = cbc(cipher, Mode::Encrypt, &key, &iv, &plaintext).unwrap();
+        assert_ne!(encrypted, plaintext, "{cipher:?}");
+        assert_eq!(
+            cbc(cipher, Mode::Decrypt, &key, &iv, &encrypted).unwrap(),
+            plaintext
+        );
+        let nid = match cipher {
+            BlockCipher::Camellia128 => Some(openssl::nid::Nid::CAMELLIA_128_CBC),
+            BlockCipher::Camellia256 => Some(openssl::nid::Nid::CAMELLIA_256_CBC),
+            BlockCipher::Seed => Some(openssl::nid::Nid::SEED_CBC),
+            _ => None,
+        };
+        // Where the linked OpenSSL has the cipher, it agrees with the Rust one.
+        if let Some(openssl) = nid.and_then(openssl::symm::Cipher::from_nid) {
+            let reference = openssl::symm::encrypt(openssl, &key, Some(&iv), &plaintext).unwrap();
+            assert_eq!(encrypted, reference[..plaintext.len()], "{cipher:?}");
+        }
         if let Some(openssl) = cipher.openssl() {
             assert_eq!(openssl.key_len(), cipher.key_len(), "{cipher:?}");
             assert_eq!(openssl.block_size(), cipher.block_len(), "{cipher:?}");

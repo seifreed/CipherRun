@@ -108,6 +108,49 @@ fn handshakes_with_every_key_exchange_and_protocol() {
     }
 }
 
+/// Camellia suites, encrypted by the Rust record layer, against an OpenSSL
+/// server: a library without Camellia (the vendored build) cannot serve them,
+/// so the check runs where the linked OpenSSL has it (Linux distributions,
+/// Homebrew); the cipher itself is checked by known-answer tests.
+#[test]
+fn handshakes_with_camellia_suites() {
+    if openssl::symm::Cipher::from_nid(openssl::nid::Nid::CAMELLIA_128_CBC).is_none() {
+        return;
+    }
+    for (version, protocol, cipher, expected) in [
+        (
+            SslVersion::TLS1,
+            CbcProtocol::Tls10,
+            "CAMELLIA128-SHA",
+            "TLS_RSA_WITH_CAMELLIA_128_CBC_SHA",
+        ),
+        (
+            SslVersion::TLS1_1,
+            CbcProtocol::Tls11,
+            "DHE-RSA-CAMELLIA256-SHA",
+            "TLS_DHE_RSA_WITH_CAMELLIA_256_CBC_SHA",
+        ),
+        (
+            SslVersion::TLS1_2,
+            CbcProtocol::Tls12,
+            "ECDHE-RSA-CAMELLIA256-SHA384",
+            "TLS_ECDHE_RSA_WITH_CAMELLIA_256_CBC_SHA384",
+        ),
+        (
+            SslVersion::TLS1_2,
+            CbcProtocol::Tls12,
+            "CAMELLIA128-SHA256",
+            "TLS_RSA_WITH_CAMELLIA_128_CBC_SHA256",
+        ),
+    ] {
+        handshake_and_send(
+            RsaServer::new(version, cipher).acceptor(),
+            protocol,
+            expected,
+        );
+    }
+}
+
 #[test]
 fn handshakes_without_extended_master_secret_and_with_a_certificate_request() {
     let server = RsaServer {

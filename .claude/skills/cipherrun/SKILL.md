@@ -404,8 +404,8 @@ API policy IDs are per tenant (two tenants can both own `pci`); admins add
   Like every check, the POODLE padding-oracle probes run once per resolved
   address (one scan per IP, merged worst-case), with or without `--test-all-ips`. Zombie POODLE /
   GOLDENDOODLE / Sleeping POODLE send padcheck's encrypted record vectors over CipherRun's own
-  TLS 1.0-1.2 CBC handshake (RSA/DHE/ECDHE; AES and 3DES, Camellia/SEED only if the linked
-  OpenSSL has them, not the vendored build; alerts decrypted), once per accepted CBC family
+  TLS 1.0-1.2 CBC handshake (RSA/DHE/ECDHE; AES, 3DES, Camellia, ARIA and SEED on any OpenSSL
+  build, the last three encrypted in Rust; alerts decrypted), once per accepted CBC family
   (protocol x cipher x MAC; up to 6 tested: first pick per protocol, then other
   protocol/cipher pairs, then MAC variants; untested ones are named in the details):
   Vulnerable when any family shows the same reaction difference in 3/3 rounds (Zombie: valid

@@ -1,9 +1,9 @@
 // Raw TLS 1.0-1.2 client handshake of the POODLE padding-oracle probes
 //
 // The probes complete the handshake themselves instead of through OpenSSL's
-// TLS stack, so they can negotiate any CBC suite whose block cipher the
-// library provides (the vendored OpenSSL TLS stack has no 3DES suites) and
-// own the record layer, TLS 1.0's chained IVs included. Supported key
+// TLS stack, so they can negotiate every CBC suite of cbc_suites.rs (the
+// vendored OpenSSL TLS stack has no 3DES, Camellia or SEED suites, and no
+// OpenSSL has the ARIA-CBC ones) and own the record layer, TLS 1.0's chained IVs included. Supported key
 // exchanges: RSA, DHE and ECDHE (X25519, P-256, P-384). The client offers
 // extended_master_secret (RFC 7627) but never encrypt_then_mac (RFC 7366),
 // which would hide any padding oracle. The server's signature and

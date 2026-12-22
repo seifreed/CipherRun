@@ -35,7 +35,7 @@ impl FamilyScan {
     pub(super) fn no_family_reason(&self) -> String {
         match &self.failure {
             Some(failure) => failure.clone(),
-            None => "the server accepted no CBC suite the probe can encrypt (AES or 3DES, plus CAMELLIA and SEED when the linked OpenSSL provides them) over TLS 1.0-1.2".to_string(),
+            None => "the server accepted no CBC suite the probe can encrypt (AES, 3DES, CAMELLIA, ARIA or SEED) over TLS 1.0-1.2".to_string(),
         }
     }
 }

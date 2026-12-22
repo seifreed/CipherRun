@@ -1,15 +1,15 @@
 // CBC cipher suites and families the POODLE padding-oracle probes test
 //
-// The probes handshake themselves (raw_handshake.rs), so any CBC suite whose
-// block cipher the linked OpenSSL library provides can be tested, whether or
-// not OpenSSL's TLS stack offers it: AES and 3DES-EDE always, Camellia and
-// SEED when the library has them (the default vendored build has neither).
+// The probes handshake themselves (raw_handshake.rs) and encrypt the records
+// themselves, so every suite here can be tested whatever the linked OpenSSL
+// offers: AES and 3DES-EDE through OpenSSL's EVP layer, Camellia, ARIA and
+// SEED in Rust (block_ciphers.rs), as the default vendored OpenSSL build has
+// no Camellia or SEED and no OpenSSL implements the ARIA-CBC TLS suites.
 //
 // A padding-oracle bug can be specific to one record-layer configuration (a
 // hardware offload for one cipher, a TLS 1.0 implicit-IV code path), so the
 // checks test each accepted family: protocol version, block cipher and MAC.
 
-use openssl::nid::Nid;
 use openssl::symm::Cipher;
 use std::fmt;
 
@@ -59,27 +59,29 @@ pub(crate) enum BlockCipher {
     TripleDes,
     Camellia128,
     Camellia256,
+    Aria128,
+    Aria256,
     Seed,
 }
 
 impl BlockCipher {
-    /// The OpenSSL cipher, `None` when the linked library lacks it.
+    /// The OpenSSL cipher, `None` for the ciphers block_ciphers.rs encrypts.
     pub(super) fn openssl(self) -> Option<Cipher> {
         match self {
             Self::Aes128 => Some(Cipher::aes_128_cbc()),
             Self::Aes256 => Some(Cipher::aes_256_cbc()),
             Self::TripleDes => Some(Cipher::des_ede3_cbc()),
-            Self::Camellia128 => Cipher::from_nid(Nid::CAMELLIA_128_CBC),
-            Self::Camellia256 => Cipher::from_nid(Nid::CAMELLIA_256_CBC),
-            Self::Seed => Cipher::from_nid(Nid::SEED_CBC),
+            Self::Camellia128 | Self::Camellia256 | Self::Aria128 | Self::Aria256 | Self::Seed => {
+                None
+            }
         }
     }
 
     pub(super) fn key_len(self) -> usize {
         match self {
-            Self::Aes128 | Self::Camellia128 | Self::Seed => 16,
+            Self::Aes128 | Self::Camellia128 | Self::Aria128 | Self::Seed => 16,
             Self::TripleDes => 24,
-            Self::Aes256 | Self::Camellia256 => 32,
+            Self::Aes256 | Self::Camellia256 | Self::Aria256 => 32,
         }
     }
 
@@ -95,6 +97,7 @@ impl BlockCipher {
             Self::Aes128 | Self::Aes256 => CipherKind::Aes,
             Self::TripleDes => CipherKind::TripleDes,
             Self::Camellia128 | Self::Camellia256 => CipherKind::Camellia,
+            Self::Aria128 | Self::Aria256 => CipherKind::Aria,
             Self::Seed => CipherKind::Seed,
         }
     }
@@ -106,6 +109,7 @@ pub(crate) enum CipherKind {
     Aes,
     TripleDes,
     Camellia,
+    Aria,
     Seed,
 }
 
@@ -182,7 +186,7 @@ macro_rules! suite {
     };
 }
 
-use BlockCipher::{Aes128, Aes256, Camellia128, Camellia256, Seed, TripleDes};
+use BlockCipher::{Aes128, Aes256, Aria128, Aria256, Camellia128, Camellia256, Seed, TripleDes};
 use KeyExchange::{Dhe, Ecdhe, Rsa};
 use Mac::{Sha1, Sha256, Sha384};
 
@@ -204,6 +208,10 @@ pub(crate) const CBC_SUITES: &[CbcSuite] = &[
     suite!(0xc073, "TLS_ECDHE_ECDSA_WITH_CAMELLIA_256_CBC_SHA384", Ecdhe, Camellia256, Sha384),
     suite!(0xc076, "TLS_ECDHE_RSA_WITH_CAMELLIA_128_CBC_SHA256", Ecdhe, Camellia128, Sha256),
     suite!(0xc077, "TLS_ECDHE_RSA_WITH_CAMELLIA_256_CBC_SHA384", Ecdhe, Camellia256, Sha384),
+    suite!(0xc048, "TLS_ECDHE_ECDSA_WITH_ARIA_128_CBC_SHA256", Ecdhe, Aria128, Sha256),
+    suite!(0xc049, "TLS_ECDHE_ECDSA_WITH_ARIA_256_CBC_SHA384", Ecdhe, Aria256, Sha384),
+    suite!(0xc04c, "TLS_ECDHE_RSA_WITH_ARIA_128_CBC_SHA256", Ecdhe, Aria128, Sha256),
+    suite!(0xc04d, "TLS_ECDHE_RSA_WITH_ARIA_256_CBC_SHA384", Ecdhe, Aria256, Sha384),
     suite!(0x0067, "TLS_DHE_RSA_WITH_AES_128_CBC_SHA256", Dhe, Aes128, Sha256),
     suite!(0x006b, "TLS_DHE_RSA_WITH_AES_256_CBC_SHA256", Dhe, Aes256, Sha256),
     suite!(0x0033, "TLS_DHE_RSA_WITH_AES_128_CBC_SHA", Dhe, Aes128, Sha1),
@@ -216,7 +224,16 @@ pub(crate) const CBC_SUITES: &[CbcSuite] = &[
     suite!(0x00c4, "TLS_DHE_RSA_WITH_CAMELLIA_256_CBC_SHA256", Dhe, Camellia256, Sha256),
     suite!(0x0045, "TLS_DHE_RSA_WITH_CAMELLIA_128_CBC_SHA", Dhe, Camellia128, Sha1),
     suite!(0x0088, "TLS_DHE_RSA_WITH_CAMELLIA_256_CBC_SHA", Dhe, Camellia256, Sha1),
+    suite!(0x00bd, "TLS_DHE_DSS_WITH_CAMELLIA_128_CBC_SHA256", Dhe, Camellia128, Sha256),
+    suite!(0x00c3, "TLS_DHE_DSS_WITH_CAMELLIA_256_CBC_SHA256", Dhe, Camellia256, Sha256),
+    suite!(0x0044, "TLS_DHE_DSS_WITH_CAMELLIA_128_CBC_SHA", Dhe, Camellia128, Sha1),
+    suite!(0x0087, "TLS_DHE_DSS_WITH_CAMELLIA_256_CBC_SHA", Dhe, Camellia256, Sha1),
+    suite!(0xc044, "TLS_DHE_RSA_WITH_ARIA_128_CBC_SHA256", Dhe, Aria128, Sha256),
+    suite!(0xc045, "TLS_DHE_RSA_WITH_ARIA_256_CBC_SHA384", Dhe, Aria256, Sha384),
+    suite!(0xc042, "TLS_DHE_DSS_WITH_ARIA_128_CBC_SHA256", Dhe, Aria128, Sha256),
+    suite!(0xc043, "TLS_DHE_DSS_WITH_ARIA_256_CBC_SHA384", Dhe, Aria256, Sha384),
     suite!(0x009a, "TLS_DHE_RSA_WITH_SEED_CBC_SHA", Dhe, Seed, Sha1),
+    suite!(0x0099, "TLS_DHE_DSS_WITH_SEED_CBC_SHA", Dhe, Seed, Sha1),
     suite!(0x003c, "TLS_RSA_WITH_AES_128_CBC_SHA256", Rsa, Aes128, Sha256),
     suite!(0x003d, "TLS_RSA_WITH_AES_256_CBC_SHA256", Rsa, Aes256, Sha256),
     suite!(0x002f, "TLS_RSA_WITH_AES_128_CBC_SHA", Rsa, Aes128, Sha1),
@@ -226,6 +243,8 @@ pub(crate) const CBC_SUITES: &[CbcSuite] = &[
     suite!(0x00c0, "TLS_RSA_WITH_CAMELLIA_256_CBC_SHA256", Rsa, Camellia256, Sha256),
     suite!(0x0041, "TLS_RSA_WITH_CAMELLIA_128_CBC_SHA", Rsa, Camellia128, Sha1),
     suite!(0x0084, "TLS_RSA_WITH_CAMELLIA_256_CBC_SHA", Rsa, Camellia256, Sha1),
+    suite!(0xc03c, "TLS_RSA_WITH_ARIA_128_CBC_SHA256", Rsa, Aria128, Sha256),
+    suite!(0xc03d, "TLS_RSA_WITH_ARIA_256_CBC_SHA384", Rsa, Aria256, Sha384),
     suite!(0x0096, "TLS_RSA_WITH_SEED_CBC_SHA", Rsa, Seed, Sha1),
 ];
 
@@ -261,6 +280,7 @@ impl fmt::Display for CbcFamily {
             CipherKind::Aes => "AES",
             CipherKind::TripleDes => "3DES",
             CipherKind::Camellia => "CAMELLIA",
+            CipherKind::Aria => "ARIA",
             CipherKind::Seed => "SEED",
         };
         let mac = match self.mac {
@@ -272,17 +292,14 @@ impl fmt::Display for CbcFamily {
     }
 }
 
-/// The suites usable on `protocol`, whose block cipher the linked OpenSSL
-/// provides, that `keep` selects.
+/// The suites usable on `protocol` that `keep` selects.
 pub(super) fn offerable(
     protocol: CbcProtocol,
     keep: impl Fn(&CbcSuite) -> bool,
 ) -> Vec<&'static CbcSuite> {
     CBC_SUITES
         .iter()
-        .filter(|suite| {
-            suite.usable_on(protocol) && suite.cipher.openssl().is_some() && keep(suite)
-        })
+        .filter(|suite| suite.usable_on(protocol) && keep(suite))
         .collect()
 }
 
@@ -310,6 +327,8 @@ mod tests {
                 TripleDes => "_3DES_EDE_CBC_",
                 Camellia128 => "_CAMELLIA_128_CBC_",
                 Camellia256 => "_CAMELLIA_256_CBC_",
+                Aria128 => "_ARIA_128_CBC_",
+                Aria256 => "_ARIA_256_CBC_",
                 Seed => "_SEED_CBC_",
             };
             assert!(suite.name.contains(cipher), "{}", suite.name);
@@ -350,6 +369,7 @@ mod tests {
             (CbcProtocol::Tls11, CipherKind::TripleDes, Mac::Sha1),
             (CbcProtocol::Tls12, CipherKind::Camellia, Mac::Sha256),
             (CbcProtocol::Tls12, CipherKind::Aes, Mac::Sha384),
+            (CbcProtocol::Tls12, CipherKind::Aria, Mac::Sha384),
         ]
         .into_iter()
         .map(|(protocol, cipher, mac)| {
@@ -367,13 +387,14 @@ mod tests {
                 "TLS 1.0 SEED-CBC/SHA-1",
                 "TLS 1.1 3DES-CBC/SHA-1",
                 "TLS 1.2 CAMELLIA-CBC/SHA-256",
-                "TLS 1.2 AES-CBC/SHA-384"
+                "TLS 1.2 AES-CBC/SHA-384",
+                "TLS 1.2 ARIA-CBC/SHA-384"
             ]
         );
     }
 
-    /// SHA-256/SHA-384 suites are TLS 1.2 only, and only suites whose block
-    /// cipher the library provides are offered.
+    /// SHA-256/SHA-384 suites are TLS 1.2 only; Camellia, ARIA and SEED are
+    /// offered whatever the linked OpenSSL provides.
     #[test]
     fn offerable_suites_respect_protocol_and_library() {
         let tls10 = offerable(CbcProtocol::Tls10, |_| true);
@@ -384,10 +405,17 @@ mod tests {
                 .iter()
                 .any(|suite| suite.mac == Sha384)
         );
+        let tls12 = offerable(CbcProtocol::Tls12, |_| true);
+        for cipher in [Camellia128, Camellia256, Aria128, Aria256, Seed] {
+            assert!(
+                tls12.iter().any(|suite| suite.cipher == cipher),
+                "{cipher:?}"
+            );
+        }
         assert!(
-            offerable(CbcProtocol::Tls12, |_| true)
+            !tls10
                 .iter()
-                .all(|suite| suite.cipher.openssl().is_some())
+                .any(|suite| matches!(suite.cipher, Aria128 | Aria256))
         );
         let aes = CbcFamily {
             protocol: CbcProtocol::Tls11,

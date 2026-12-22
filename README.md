@@ -1081,11 +1081,13 @@ server's Finished message, writes one crafted application_data record (with an
 explicit IV on TLS 1.1/1.2, continuing the CBC chain of the Finished record on
 TLS 1.0) and records the reaction (the alert, decrypted with the server write
 key; application data; whether the connection closes; the time to the first
-reaction). As the handshake does not go through OpenSSL's TLS stack, any CBC
-suite whose block cipher the linked OpenSSL library provides can be tested:
-AES and 3DES-EDE always, Camellia and SEED only when the library has them (the
-default vendored build has neither, so a Camellia- or SEED-only server is
-Inconclusive; ARIA-CBC is not supported).
+reaction). As neither the handshake nor the record layer goes through
+OpenSSL's TLS stack, every CBC suite with RSA, DHE or ECDHE key exchange can be
+tested whatever OpenSSL build is linked: AES and 3DES-EDE are encrypted with
+OpenSSL, Camellia (128/256, SHA-1/SHA-256/SHA-384), ARIA (128/256,
+SHA-256/SHA-384, RFC 6209) and SEED (SHA-1) with built-in implementations
+checked against the RFC 3713, RFC 5794 and RFC 4269 test vectors, so a
+Camellia-, ARIA- or SEED-only server is tested rather than Inconclusive.
 A padding oracle can be limited to one record-layer configuration (one
 cipher's hardware offload, the TLS 1.0 implicit-IV path), so the checks test
 each CBC family the server accepts: a protocol version, a block cipher and a

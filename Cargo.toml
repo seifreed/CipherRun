@@ -125,6 +125,10 @@ reqwest = { version = "0.13", features = ["blocking", "json", "rustls", "http3"]
 
 # Cryptography
 ring = "0.17"
+# Camellia and ARIA block ciphers for the POODLE-family CBC record layer,
+# independent of the linked OpenSSL build (RustCrypto, MIT OR Apache-2.0).
+camellia = "0.2.1"
+aria = "0.2.0"
 x509-parser = { version = "0.18", features = ["verify"] }
 pem = "3.0"
 md5 = "0.8"

@@ -22,6 +22,7 @@
 // defects, for every CBC family (protocol, cipher, MAC) the server accepts
 // (families.rs).
 
+mod block_ciphers;
 mod cbc_suites;
 mod encrypted_probe;
 mod families;
@@ -30,6 +31,7 @@ mod raw_handshake;
 mod record_builder;
 mod record_layer;
 mod result;
+mod seed;
 
 use crate::Result;
 use crate::utils::network::Target;

@@ -13,6 +13,7 @@ use openssl::pkey::PKey;
 use openssl::sign::Signer;
 use openssl::symm::{Crypter, Mode};
 
+use super::block_ciphers;
 use super::cbc_suites::{BlockCipher, CbcProtocol, CbcSuite};
 
 /// HMAC of `parts` under `key`.
@@ -61,7 +62,8 @@ pub(super) fn prf(
     Ok(md5.iter().zip(sha1).map(|(x, y)| x ^ y).collect())
 }
 
-/// CBC encryption or decryption without padding (TLS pads records itself).
+/// CBC encryption or decryption without padding (TLS pads records itself):
+/// AES and 3DES through OpenSSL, Camellia, ARIA and SEED in Rust.
 pub(super) fn cbc(
     cipher: BlockCipher,
     mode: Mode,
@@ -69,12 +71,12 @@ pub(super) fn cbc(
     iv: &[u8],
     input: &[u8],
 ) -> Result<Vec<u8>> {
-    let cipher = cipher.openssl().ok_or_else(|| {
-        crate::TlsError::Other(format!("{cipher:?}-CBC is not provided by OpenSSL"))
-    })?;
-    let mut crypter = Crypter::new(cipher, mode, key, Some(iv))?;
+    let Some(openssl) = cipher.openssl() else {
+        return block_ciphers::cbc(cipher, mode, key, iv, input);
+    };
+    let mut crypter = Crypter::new(openssl, mode, key, Some(iv))?;
     crypter.pad(false);
-    let mut output = vec![0u8; input.len() + cipher.block_size()];
+    let mut output = vec![0u8; input.len() + openssl.block_size()];
     let mut written = crypter.update(input, &mut output)?;
     written += crypter.finalize(&mut output[written..])?;
     output.truncate(written);
