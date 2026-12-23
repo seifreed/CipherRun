@@ -293,13 +293,20 @@ async fn resolve_hostname_with_ssrf_check(
 /// An authoritative "no such name / no address" answer (NXDOMAIN or NODATA,
 /// RFC 2308) is `NotFound`, so callers can tell it from a resolver that
 /// failed or did not answer, which may succeed on a later attempt.
-fn dns_lookup_error(error: &hickory_resolver::net::NetError) -> std::io::Error {
-    let kind = if error.is_no_records_found() {
-        std::io::ErrorKind::NotFound
+/// `resolver` names who was asked ("system resolver", "custom resolvers"),
+/// and the message says which of the two cases it was.
+pub(crate) fn dns_lookup_error(
+    error: &hickory_resolver::net::NetError,
+    resolver: &str,
+) -> std::io::Error {
+    if error.is_no_records_found() {
+        std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("no such name or no address records ({resolver} answered: {error})"),
+        )
     } else {
-        std::io::ErrorKind::Other
-    };
-    std::io::Error::new(kind, error.to_string())
+        std::io::Error::other(format!("{resolver} failed or did not answer: {error}"))
+    }
 }
 
 async fn resolve_hostname_with_resolver_factory<F>(
@@ -343,7 +350,7 @@ where
         .map(|response| response.iter().collect())
         .map_err(|e| TlsError::DnsResolutionFailed {
             hostname: hostname.to_string(),
-            source: dns_lookup_error(&e),
+            source: dns_lookup_error(&e, "system resolver"),
         });
     cache_dns_result(hostname, allow_private_ips, cache, resolved_ips).await
 }

@@ -3287,6 +3287,38 @@ mod tests {
         }
     }
 
+    /// Resolve a name through a local custom resolver answering `rcode`.
+    async fn custom_resolver_failure(rcode: u8) -> TlsError {
+        let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let resolver = socket.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut query = [0; 512];
+            while let Ok((length, peer)) = socket.recv_from(&mut query).await {
+                let mut response = query[..length].to_vec();
+                response[2] |= 0x80;
+                response[3] = 0x80 | rcode;
+                if socket.send_to(&response, peer).await.is_err() {
+                    break;
+                }
+            }
+        });
+        crate::application::scan_request::ScanRequestNetwork {
+            resolvers: vec![resolver.to_string()],
+            ..Default::default()
+        }
+        .resolve_target("dead.example.test", None)
+        .await
+        .expect_err("the lookup must fail")
+    }
+
+    #[tokio::test]
+    async fn custom_resolver_nxdomain_is_permanent_and_servfail_is_retried() {
+        assert!(scan_failure_is_permanent(&custom_resolver_failure(3).await));
+        assert!(!scan_failure_is_permanent(
+            &custom_resolver_failure(2).await
+        ));
+    }
+
     #[tokio::test]
     async fn transient_target_failures_are_retried() {
         let servfail = || TlsError::DnsResolutionFailed {

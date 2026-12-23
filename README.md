@@ -725,7 +725,8 @@ Running jobs renew their database lease while scanning. Transient scan failures
 failures) are retried up to three attempts; exhausted jobs remain queryable as
 failed dead-letter records instead of being silently discarded. Permanent
 failures fail on the first attempt without a retry: a target whose name does
-not exist (NXDOMAIN or no address records) and a request the scan rejects as
+not exist (NXDOMAIN or no address records, from the system resolver or
+the configured `--resolvers`) and a request the scan rejects as
 invalid, such as a target outside `worker_allowed_cidrs`. A scan cancelled
 while its failed attempt is being finalised stays cancelled: it is neither
 retried nor recorded as failed. Cancellation also wins over a scan that

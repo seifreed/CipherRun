@@ -179,19 +179,21 @@ impl CustomResolver {
         validate_custom_resolver_hostname(hostname, "hostname")?;
 
         let resolver = self.build_resolver()?;
+        // DnsResolutionFailed keeps the system resolver's classification: an
+        // authoritative NXDOMAIN/NODATA is NotFound (permanent), SERVFAIL, a
+        // refused or unreachable resolver and timeouts are transient.
         let response = tokio::time::timeout(self.query_timeout, resolver.lookup_ip(hostname))
             .await
-            .map_err(|_| crate::TlsError::InvalidHandshake {
-                details: format!(
-                    "Timed out resolving hostname '{}' with custom resolvers",
-                    hostname
+            .map_err(|_| crate::TlsError::DnsResolutionFailed {
+                hostname: hostname.to_string(),
+                source: std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "Timed out resolving hostname with custom resolvers",
                 ),
             })?
-            .map_err(|error| crate::TlsError::InvalidHandshake {
-                details: format!(
-                    "Failed to resolve hostname '{}' with custom resolvers: {}",
-                    hostname, error
-                ),
+            .map_err(|error| crate::TlsError::DnsResolutionFailed {
+                hostname: hostname.to_string(),
+                source: crate::utils::network::dns_lookup_error(&error, "custom resolvers"),
             })?;
 
         normalize_custom_resolved_ips(hostname, response.iter().collect())

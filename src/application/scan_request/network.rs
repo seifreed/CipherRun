@@ -72,12 +72,7 @@ impl ScanRequestNetwork {
                 Err(_) => {
                     crate::utils::custom_resolvers::CustomResolver::new(self.resolvers.clone())?
                         .resolve_addresses(&hostname)
-                        .await
-                        .map_err(|error| {
-                            crate::TlsError::Other(format!(
-                                "Custom resolver lookup failed for {hostname}: {error}"
-                            ))
-                        })?
+                        .await?
                 }
             };
             Target::with_ips(hostname, port, ips)?
@@ -128,9 +123,9 @@ impl ScanRequestNetwork {
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn custom_resolver_failures_name_the_host() {
-        // A DNS server that answers every query with NXDOMAIN.
+    /// A local DNS server that answers every query with `rcode`
+    /// (3 = NXDOMAIN, 2 = SERVFAIL) and no records.
+    async fn spawn_rcode_dns_server(rcode: u8) -> std::net::SocketAddr {
         let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let resolver = socket.local_addr().unwrap();
         tokio::spawn(async move {
@@ -138,26 +133,52 @@ mod tests {
             while let Ok((length, peer)) = socket.recv_from(&mut query).await {
                 let mut response = query[..length].to_vec();
                 response[2] |= 0x80;
-                response[3] = 0x83;
+                response[3] = 0x80 | rcode;
                 if socket.send_to(&response, peer).await.is_err() {
                     break;
                 }
             }
         });
+        resolver
+    }
+
+    async fn custom_resolver_error(rcode: u8) -> crate::TlsError {
         let network = ScanRequestNetwork {
-            resolvers: vec![resolver.to_string()],
+            resolvers: vec![spawn_rcode_dns_server(rcode).await.to_string()],
             ..Default::default()
         };
-
-        let error = network
+        network
             .resolve_target("missing.example.test:8443", None)
             .await
-            .expect_err("an unresolvable name must fail");
+            .expect_err("an unresolvable name must fail")
+    }
 
+    #[tokio::test]
+    async fn custom_resolver_nxdomain_is_an_authoritative_not_found() {
+        let error = custom_resolver_error(3).await;
+
+        let crate::TlsError::DnsResolutionFailed { hostname, source } = &error else {
+            panic!("NXDOMAIN must be a DNS resolution failure: {error:?}");
+        };
+        assert_eq!(hostname, "missing.example.test");
+        assert_eq!(source.kind(), std::io::ErrorKind::NotFound);
+        assert!(error.to_string().contains("no such name"), "{error}");
+        assert!(error.to_string().contains("custom resolvers"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn custom_resolver_servfail_is_a_resolver_failure() {
+        let error = custom_resolver_error(2).await;
+
+        let crate::TlsError::DnsResolutionFailed { hostname, source } = &error else {
+            panic!("SERVFAIL must be a DNS resolution failure: {error:?}");
+        };
+        assert_eq!(hostname, "missing.example.test");
+        assert_ne!(source.kind(), std::io::ErrorKind::NotFound);
         assert!(
             error
                 .to_string()
-                .contains("Custom resolver lookup failed for missing.example.test"),
+                .contains("custom resolvers failed or did not answer"),
             "{error}"
         );
     }

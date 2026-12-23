@@ -363,6 +363,8 @@ API `worker_allowed_cidrs` admits private targets inside it whether given as a
 name or an IP literal (`10.20.1.5:443`); everything else private is a 400.
 Queued API scans retry transient target failures (timeout, refused, handshake,
 SERVFAIL) up to 3 times; NXDOMAIN and invalid/out-of-scope targets fail at once.
+A failed name lookup (system DNS or `--resolvers`) prints `DNS resolution failed
+for <host>: no such name ...` (NXDOMAIN/NODATA) or `... failed or did not answer`.
 API scan webhooks refuse private and loopback URLs; `allow_loopback_webhooks:
 true` in the API config admits loopback IP literals for local testing only.
 API JSON bodies with unknown fields still succeed but carry `Warning: 299`
