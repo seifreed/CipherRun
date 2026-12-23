@@ -290,6 +290,18 @@ async fn resolve_hostname_with_ssrf_check(
     .await
 }
 
+/// An authoritative "no such name / no address" answer (NXDOMAIN or NODATA,
+/// RFC 2308) is `NotFound`, so callers can tell it from a resolver that
+/// failed or did not answer, which may succeed on a later attempt.
+fn dns_lookup_error(error: &hickory_resolver::net::NetError) -> std::io::Error {
+    let kind = if error.is_no_records_found() {
+        std::io::ErrorKind::NotFound
+    } else {
+        std::io::ErrorKind::Other
+    };
+    std::io::Error::new(kind, error.to_string())
+}
+
 async fn resolve_hostname_with_resolver_factory<F>(
     hostname: &str,
     allow_private_ips: bool,
@@ -331,7 +343,7 @@ where
         .map(|response| response.iter().collect())
         .map_err(|e| TlsError::DnsResolutionFailed {
             hostname: hostname.to_string(),
-            source: std::io::Error::other(e.to_string()),
+            source: dns_lookup_error(&e),
         });
     cache_dns_result(hostname, allow_private_ips, cache, resolved_ips).await
 }

@@ -135,9 +135,33 @@ async fn resolver_cache_miss_preserves_dns_errors_and_hostname_context() {
     .await
     .expect_err("NXDOMAIN should be returned as a DNS resolution failure");
 
-    assert!(matches!(error, TlsError::DnsResolutionFailed { .. }));
+    let TlsError::DnsResolutionFailed { source, .. } = &error else {
+        panic!("expected a DNS resolution failure: {error:?}");
+    };
+    assert_eq!(source.kind(), std::io::ErrorKind::NotFound);
     assert!(error.to_string().contains("missing-local-dns.example.test"));
     assert!(cache.get("missing-local-dns.example.test").await.is_none());
+    server.abort();
+}
+
+#[tokio::test]
+async fn resolver_server_failures_are_not_reported_as_missing_names() {
+    // SERVFAIL (rcode 2) is a resolver failure that may clear, not an
+    // authoritative "no such name".
+    let (resolver, server) = crate::utils::test_support::spawn_local_dns_resolver(None, 2).await;
+    let cache = crate::utils::dns_cache::DnsCache::new(Duration::from_secs(60));
+
+    let error =
+        resolve_hostname_with_resolver_factory("servfail.example.test", false, &cache, || {
+            Ok(resolver)
+        })
+        .await
+        .expect_err("SERVFAIL should fail");
+
+    let TlsError::DnsResolutionFailed { source, .. } = &error else {
+        panic!("expected a DNS resolution failure: {error:?}");
+    };
+    assert_ne!(source.kind(), std::io::ErrorKind::NotFound);
     server.abort();
 }
 

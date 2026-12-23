@@ -22,6 +22,24 @@ const WEBHOOK_RETRY_DELAY: Duration = Duration::from_millis(250);
 const MAX_SCAN_ATTEMPTS: u32 = 3;
 const JOB_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
 
+/// Whether a failed scan would fail the same way if run again, so it is not
+/// retried. Like Google AIP-194 (do not retry INVALID_ARGUMENT or NOT_FOUND,
+/// retry UNAVAILABLE) and Kubernetes Job `podFailurePolicy` `FailJob`: a
+/// rejected request (invalid target or options, a target outside the network
+/// scope) and an authoritative "no such name" DNS answer (NXDOMAIN or no
+/// address records, RFC 2308) are permanent; timeouts, refused or reset
+/// connections, failed handshakes and resolver failures (SERVFAIL, no answer)
+/// are transient and retried up to `MAX_SCAN_ATTEMPTS`.
+fn scan_failure_is_permanent(error: &TlsError) -> bool {
+    match error {
+        TlsError::InvalidInput { .. } | TlsError::NoSocketAddresses => true,
+        TlsError::DnsResolutionFailed { source, .. } => {
+            source.kind() == std::io::ErrorKind::NotFound
+        }
+        _ => false,
+    }
+}
+
 #[async_trait::async_trait]
 trait ScanSession: Send + Sync {
     async fn initialize(&self) -> Result<()>;
@@ -506,6 +524,7 @@ impl ScanExecutor {
             }
             Err(e) => {
                 outcome_error_code = e.observability_code();
+                let permanent = scan_failure_is_permanent(&e);
                 let error_msg = e.to_string();
                 let mut cancelled = false;
                 let current =
@@ -517,8 +536,10 @@ impl ScanExecutor {
                     job = current;
                     info!(event_name = "scan_job.cancelled", job_id = %job.id, outcome = "cancelled", "Scan failed after cancellation; preserving cancelled status");
                 } else {
+                    // A permanent failure is dead-lettered on its first attempt.
+                    let max_attempts = if permanent { 0 } else { MAX_SCAN_ATTEMPTS };
                     match queue
-                        .retry_or_dead_letter(&job, &error_msg, MAX_SCAN_ATTEMPTS)
+                        .retry_or_dead_letter(&job, &error_msg, max_attempts)
                         .await
                     {
                         Ok(RetryDisposition::Requeued) => {
@@ -527,6 +548,12 @@ impl ScanExecutor {
                             message.details = Some(error_msg);
                             let _ = self.progress_tx.send(message);
                             return;
+                        }
+                        Ok(RetryDisposition::DeadLettered) if permanent => {
+                            #[rustfmt::skip]
+                            warn!(event_name = "scan_job.failed_permanently", job_id = %job.id, attempt = job.attempts, error_code = outcome_error_code, outcome = "failed", "Scan job failed with a non-retryable error");
+                            job.mark_dead_letter(error_msg);
+                            failed = true;
                         }
                         Ok(RetryDisposition::DeadLettered) => {
                             error!(event_name = "scan_job.dead_lettered", job_id = %job.id, error_code = outcome_error_code, outcome = "failed", "Scan job exhausted retry attempts");
@@ -802,8 +829,13 @@ impl ScanExecutor {
         options: &ScanOptions,
         worker_allowed_cidrs: &[ipnetwork::IpNetwork],
     ) -> Result<ScanRequest> {
-        scan_request_from_target_and_options(target, options, worker_allowed_cidrs)
-            .map_err(|error| TlsError::Other(error.to_string()))
+        // A request the API would refuse is invalid input, not a scanner
+        // failure, so it is not retried.
+        scan_request_from_target_and_options(target, options, worker_allowed_cidrs).map_err(
+            |error| TlsError::InvalidInput {
+                message: error.to_string(),
+            },
+        )
     }
 
     /// Broadcast a progress update and persist it.
@@ -1937,7 +1969,8 @@ mod tests {
             .await
             .expect_err("invalid targets should fail before a network scan");
 
-        assert!(matches!(error, TlsError::Other(_)));
+        assert!(matches!(error, TlsError::InvalidInput { .. }));
+        assert!(scan_failure_is_permanent(&error));
     }
 
     struct RecordingScanSession {
@@ -3169,6 +3202,105 @@ mod tests {
         let queue = super::super::InMemoryJobQueue::with_storage(2, storage.clone())
             .expect("queue with fixture storage should initialize");
         (storage, Arc::new(queue))
+    }
+
+    struct ErrorScanSessionFactory(fn() -> TlsError);
+
+    struct ErrorScanSession(fn() -> TlsError);
+
+    #[async_trait::async_trait]
+    impl ScanSession for ErrorScanSession {
+        async fn initialize(&self) -> Result<()> {
+            Err((self.0)())
+        }
+
+        async fn run(&self) -> Result<ScanResults> {
+            unreachable!("initialization fails first")
+        }
+    }
+
+    impl ScanSessionFactory for ErrorScanSessionFactory {
+        fn create(&self, _request: ScanRequest) -> Result<Box<dyn ScanSession>> {
+            Ok(Box::new(ErrorScanSession(self.0)))
+        }
+    }
+
+    /// Run a queued job to completion with `error` on every attempt and
+    /// return the number of attempts and the captured WARN+ log output.
+    async fn attempts_until_settled(error: fn() -> TlsError) -> (u32, ScanJob, String) {
+        use tracing::instrument::WithSubscriber;
+
+        let queue: Arc<dyn JobQueue> = Arc::new(super::super::InMemoryJobQueue::new(1));
+        let job = ScanJob::new("dead.example:443".to_string(), ScanOptions::full(), None);
+        queue
+            .enqueue(job.clone())
+            .await
+            .expect("job should enqueue");
+        let executor = ScanExecutor::new(queue.clone(), 1);
+        let factory: Arc<dyn ScanSessionFactory> = Arc::new(ErrorScanSessionFactory(error));
+        let output = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(CapturedOutput(output.clone()))
+            .finish();
+        let dispatch = crate::test_tracing::dispatch(subscriber);
+
+        let mut runs = 0;
+        while let Some(claimed) = queue.dequeue().await.expect("dequeue should succeed") {
+            executor
+                .execute_scan_with_factory(queue.clone(), claimed, Arc::clone(&factory))
+                .with_subscriber(dispatch.clone())
+                .await;
+            runs += 1;
+            assert!(runs <= MAX_SCAN_ATTEMPTS, "retries must be bounded");
+        }
+        let stored = queue.get_job(&job.id).await.unwrap().unwrap();
+        let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        (runs, stored, output)
+    }
+
+    #[tokio::test]
+    async fn permanent_target_failures_are_not_retried() {
+        let nxdomain = || TlsError::DnsResolutionFailed {
+            hostname: "dead.example".to_string(),
+            source: std::io::Error::new(std::io::ErrorKind::NotFound, "no records found"),
+        };
+        let refused_by_scope = || TlsError::InvalidInput {
+            message: "Resolved target uses private/reserved address 10.0.0.1".to_string(),
+        };
+        for permanent in [nxdomain as fn() -> TlsError, refused_by_scope, || {
+            TlsError::NoSocketAddresses
+        }] {
+            let (runs, stored, output) = attempts_until_settled(permanent).await;
+            assert_eq!(runs, 1, "a permanent failure runs once");
+            assert_eq!(stored.status, ScanStatus::Failed);
+            assert!(stored.dead_letter);
+            let event = output
+                .lines()
+                .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+                .find(|event| event["fields"]["event_name"] == "scan_job.failed_permanently")
+                .expect("the permanent failure should be logged");
+            assert_eq!(event["level"], "WARN");
+            assert_eq!(event["fields"]["outcome"], "failed");
+            assert!(!output.contains("scan_job.dead_lettered"), "{output}");
+        }
+    }
+
+    #[tokio::test]
+    async fn transient_target_failures_are_retried() {
+        let servfail = || TlsError::DnsResolutionFailed {
+            hostname: "flaky.example".to_string(),
+            source: std::io::Error::other("server failure"),
+        };
+        let unreachable = || TlsError::ConnectionRefused {
+            addr: "192.0.2.1:443".parse().unwrap(),
+        };
+        for transient in [servfail as fn() -> TlsError, unreachable] {
+            let (runs, stored, _) = attempts_until_settled(transient).await;
+            assert_eq!(runs, MAX_SCAN_ATTEMPTS);
+            assert!(stored.dead_letter);
+        }
     }
 
     #[tokio::test]

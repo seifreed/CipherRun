@@ -721,8 +721,12 @@ Workers reuse the scanner, lease heartbeat, retry, dead-letter, webhook, and
 CIDR policy code from the API executor; `local_executor = false` is rejected
 unless `job_backend = "database"` is selected.
 Running jobs renew their database lease while scanning. Transient scan failures
-are retried up to three attempts; exhausted jobs remain queryable as failed
-dead-letter records instead of being silently discarded. A scan cancelled
+(timeouts, refused or reset connections, failed handshakes, DNS server
+failures) are retried up to three attempts; exhausted jobs remain queryable as
+failed dead-letter records instead of being silently discarded. Permanent
+failures fail on the first attempt without a retry: a target whose name does
+not exist (NXDOMAIN or no address records) and a request the scan rejects as
+invalid, such as a target outside `worker_allowed_cidrs`. A scan cancelled
 while its failed attempt is being finalised stays cancelled: it is neither
 retried nor recorded as failed. Cancellation also wins over a scan that
 completes or fails at the moment it is cancelled: once `DELETE
