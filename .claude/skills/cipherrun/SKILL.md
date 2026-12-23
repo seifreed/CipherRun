@@ -468,7 +468,8 @@ a missing parent makes evaluate answer 409.
   requests are accepted, "mitigated" when refused after the first ones, Inconclusive
   when no TLS 1.2 session could be set up; never changes the grade. A TLS 1.3-only
   server (protocol_version alert to TLS 1.2 hellos) is Not vulnerable to both
-  renegotiation findings, Heartbleed, CCS, Ticketbleed and CRIME, as in testssl.sh, and its
+  renegotiation findings, Heartbleed, CCS, Ticketbleed, CRIME and TLS_FALLBACK_SCSV ("no
+  fallback possible"; a single older protocol stays Inconclusive, as SSL Labs), as in testssl.sh, and its
   GREASE probes are re-sent offering TLS 1.3 instead of ending inconclusive. Winshock (MS14-066) is
   never Vulnerable: it is Not vulnerable only on TLS 1.3, a non-Schannel suite
   or accepted MS14-066 AES-GCM suites (0x9C-0x9F), otherwise Inconclusive.

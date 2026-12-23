@@ -352,8 +352,9 @@ mod tests {
         let single_tls13 = tester
             .build_scsv_result(&[Protocol::TLS13])
             .await
-            .expect("single protocol result should be inconclusive");
-        assert!(single_tls13.inconclusive);
+            .expect("single TLS 1.3 result should be built");
+        assert!(!single_tls13.inconclusive);
+        assert!(single_tls13.not_applicable);
         assert!(single_tls13.has_tls13_or_higher);
 
         for (max_protocol, not_applicable) in [

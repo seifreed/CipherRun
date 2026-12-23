@@ -3,6 +3,24 @@ use super::{FallbackScsvTestResult, FallbackScsvTester};
 use crate::Result;
 use crate::protocols::{Protocol, tester::ProtocolTester};
 
+/// A TLS 1.3-only server has no lower protocol to fall back to, and TLS 1.3
+/// carries its own downgrade sentinel (RFC 8446 §4.1.3): not vulnerable, as
+/// testssl.sh reports it ("No fallback possible (OK), TLS 1.3 is the only
+/// protocol").
+fn tls13_only_result() -> FallbackScsvTestResult {
+    #[rustfmt::skip]
+    tracing::debug!(event_name = "tls_fallback_scsv.not_applicable", protocol = "TLS 1.3", reason = "tls13_only", outcome = "not_applicable", "No fallback possible on a TLS 1.3-only server");
+    FallbackScsvTestResult {
+        supported: false,
+        accepts_downgrade: false,
+        vulnerable: false,
+        inconclusive: false,
+        not_applicable: true,
+        details: "Not vulnerable - no fallback possible: TLS 1.3 is the only protocol offered (TLS 1.3 has its own downgrade protection, RFC 8446 §4.1.3)".to_string(),
+        has_tls13_or_higher: true,
+    }
+}
+
 impl FallbackScsvTester<'_> {
     /// Probe every SCSV-relevant protocol, returning the supported ones and
     /// those whose probe was inconclusive (e.g. a rate-limited connection).
@@ -70,6 +88,9 @@ impl FallbackScsvTester<'_> {
             })?;
             let protocol_name = max_protocol.name();
             let has_tls13 = matches!(max_protocol, Protocol::TLS13);
+            if supported_protocols == [Protocol::TLS13] {
+                return Ok(tls13_only_result());
+            }
             #[rustfmt::skip]
             tracing::debug!(event_name = "tls_fallback_scsv.inconclusive", protocol = protocol_name, reason = "insufficient_protocol_count", outcome = "inconclusive", "SCSV protection cannot be determined");
             return Ok(FallbackScsvTestResult {
@@ -286,11 +307,27 @@ mod tests {
                 .is_err()
         );
 
+        tester.max_supported_protocol = Some(Protocol::TLS12);
+        let result = tester.build_scsv_result(&[Protocol::TLS12]).await.unwrap();
+        assert!(result.inconclusive);
+        assert!(!result.has_tls13_or_higher);
+        assert!(result.details.contains("only supports TLS 1.2"));
+    }
+
+    /// Regression: a TLS 1.3-only server (`openssl s_server -tls1_3`) was
+    /// reported as an inconclusive downgrade check; with no lower protocol
+    /// there is no fallback, as testssl.sh reports.
+    #[tokio::test]
+    async fn tls13_only_server_is_not_vulnerable() {
+        let target = target();
+        let mut tester = FallbackScsvTester::new(&target);
         tester.max_supported_protocol = Some(Protocol::TLS13);
         let result = tester.build_scsv_result(&[Protocol::TLS13]).await.unwrap();
-        assert!(result.inconclusive);
+        assert!(!result.inconclusive);
+        assert!(!result.vulnerable);
+        assert!(result.not_applicable);
         assert!(result.has_tls13_or_higher);
-        assert!(result.details.contains("only supports TLS 1.3"));
+        assert!(result.details.contains("no fallback possible"));
     }
 
     #[tokio::test]
