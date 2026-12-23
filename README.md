@@ -1347,7 +1347,10 @@ network in the clear.
 Slack alerts send `&`, `<` and `>` from scan data (certificate issuer, serial,
 change descriptions, errors) as HTML entities, as Slack requires, so a
 monitored server cannot plant `<!channel>` mentions or `<url|label>` links in
-an alert; email bodies HTML-escape the same fields.
+an alert; email bodies HTML-escape the same fields. Microsoft Teams cards
+render Markdown, so the same fields are sent with Markdown punctuation
+backslash-escaped and `&`, `<`, `>` as entities: a `[renew now](https://…)`
+issuer or `**bold**` text shows literally instead of as a link or formatting.
 PagerDuty events cut the summary to the Events API v2 limit of 1024 characters
 (longer ones are rejected with HTTP 400), ending it in `…`; the full scan
 error stays in `custom_details`.

@@ -81,7 +81,7 @@ impl TeamsChannel {
         };
 
         let mut facts = vec![
-            json!({"title": "Hostname", "value": alert.hostname}),
+            json!({"title": "Hostname", "value": formatting::escape_teams_markdown(&alert.hostname)}),
             json!({"title": "Severity", "value": alert.severity.to_string().to_uppercase()}),
             json!({"title": "Time", "value": alert.timestamp.format("%Y-%m-%d %H:%M:%S UTC").to_string()}),
         ];
@@ -93,7 +93,13 @@ impl TeamsChannel {
 
                 let changes_text = changes
                     .iter()
-                    .map(|c| format!("• {:?}: {}", c.change_type, c.description))
+                    .map(|c| {
+                        format!(
+                            "• {:?}: {}",
+                            c.change_type,
+                            formatting::escape_teams_markdown(&c.description)
+                        )
+                    })
                     .collect::<Vec<_>>()
                     .join("\n\n");
 
@@ -105,24 +111,28 @@ impl TeamsChannel {
                 );
             }
             AlertType::ValidationFailure { reason } => {
-                facts.push(json!({"title": "Reason", "value": reason}));
+                facts.push(
+                    json!({"title": "Reason", "value": formatting::escape_teams_markdown(reason)}),
+                );
             }
             AlertType::ScanFailure { error } => {
-                facts.push(json!({"title": "Error", "value": error}));
+                facts.push(
+                    json!({"title": "Error", "value": formatting::escape_teams_markdown(error)}),
+                );
             }
         }
 
         // Add certificate details if available
         if let Some(ref serial) = alert.details.certificate_serial {
-            facts.push(json!({"title": "Certificate Serial", "value": serial}));
+            facts.push(json!({"title": "Certificate Serial", "value": formatting::escape_teams_markdown(serial)}));
         }
 
         if let Some(ref issuer) = alert.details.certificate_issuer {
-            facts.push(json!({"title": "Certificate Issuer", "value": issuer}));
+            facts.push(json!({"title": "Certificate Issuer", "value": formatting::escape_teams_markdown(issuer)}));
         }
 
         if let Some(ref expiry) = alert.details.certificate_expiry {
-            facts.push(json!({"title": "Certificate Expiry", "value": expiry}));
+            facts.push(json!({"title": "Certificate Expiry", "value": formatting::escape_teams_markdown(expiry)}));
         }
 
         json!({
@@ -133,7 +143,7 @@ impl TeamsChannel {
             "title": format!("{} Alert - CipherRun Monitor", alert.severity.to_string().to_uppercase()),
             "sections": [
                 {
-                    "activityTitle": alert.message,
+                    "activityTitle": formatting::escape_teams_markdown(&alert.message),
                     "facts": facts,
                     "markdown": true
                 }
@@ -313,6 +323,51 @@ mod tests {
         assert_eq!(message["@type"], "MessageCard");
         assert!(message["title"].as_str().unwrap().contains("Alert"));
         assert!(message["summary"].as_str().unwrap().contains("example.com"));
+    }
+
+    #[test]
+    fn scan_controlled_text_cannot_inject_teams_markdown_links_or_formatting() {
+        let channel = TeamsChannel::new(create_test_config()).unwrap();
+        let injected = "[renew now](https://evil) **bold** <a href=x>y</a>";
+        let details = crate::monitor::alerts::AlertDetails {
+            certificate_serial: Some(injected.to_string()),
+            certificate_issuer: Some(format!("CN={injected}")),
+            certificate_expiry: Some(injected.to_string()),
+            previous_serial: None,
+            scan_time: Utc::now(),
+        };
+        let change = ChangeEvent {
+            change_type: ChangeType::IssuerChange,
+            severity: ChangeSeverity::Critical,
+            description: format!("Issuer changed to {injected}"),
+            previous_value: None,
+            current_value: None,
+            detected_at: Utc::now(),
+        };
+        for alert in [
+            Alert::certificate_change("example.com".to_string(), vec![change], details.clone()),
+            Alert::validation_failure("example.com".to_string(), injected.to_string(), details),
+            Alert::scan_failure("example.com".to_string(), injected.to_string()),
+        ] {
+            let message = channel.format_message(&alert);
+            let section = &message["sections"][0];
+            let mut rendered: Vec<&str> = section["facts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|fact| fact["value"].as_str().unwrap())
+                .collect();
+            rendered.push(section["activityTitle"].as_str().unwrap());
+            let joined = rendered.join("\n");
+            assert!(!joined.contains("[renew now]("), "{joined}");
+            assert!(!joined.contains("**bold**"), "{joined}");
+            assert!(!joined.contains("<a href"), "{joined}");
+            assert!(
+                joined.contains("\\[renew now\\]\\(https://evil\\)"),
+                "{joined}"
+            );
+            assert!(joined.contains("\\*\\*bold\\*\\*"), "{joined}");
+        }
     }
 
     fn test_details() -> crate::monitor::alerts::AlertDetails {

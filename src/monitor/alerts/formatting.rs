@@ -62,6 +62,30 @@ pub fn escape_slack(input: &str) -> String {
         .replace('>', "&gt;")
 }
 
+/// Escape text taken from a scan for a Teams MessageCard section with
+/// `"markdown": true`. Teams renders a Markdown subset there (emphasis,
+/// headings, lists, `[label](url)` links) and also accepts HTML tags, so a
+/// monitored server could put a phishing link or formatting in its
+/// certificate's issuer. Markdown punctuation is backslash-escaped
+/// (CommonMark §2.4 backslash escapes) and `&`, `<` and `>` are sent as HTML
+/// entities so no tag or entity from the scan is interpreted.
+pub fn escape_teams_markdown(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '\\' | '`' | '*' | '_' | '~' | '[' | ']' | '(' | ')' | '#' | '|' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 /// Shared severity-to-emoji mapping for messaging channels.
 pub fn severity_emoji(severity: &ChangeSeverity) -> &'static str {
     match severity {
@@ -76,7 +100,10 @@ pub fn severity_emoji(severity: &ChangeSeverity) -> &'static str {
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
-    use super::{escape_html, escape_slack, expiry_phrase, severity_color, severity_emoji};
+    use super::{
+        escape_html, escape_slack, escape_teams_markdown, expiry_phrase, severity_color,
+        severity_emoji,
+    };
     use crate::monitor::detector::ChangeSeverity;
 
     #[test]
@@ -109,6 +136,22 @@ mod tests {
         assert_eq!(
             escape_slack("<!channel> & <https://x|y> 'ok\""),
             "&lt;!channel&gt; &amp; &lt;https://x|y&gt; 'ok\""
+        );
+    }
+
+    #[test]
+    fn escape_teams_markdown_neutralises_links_emphasis_and_tags() {
+        assert_eq!(
+            escape_teams_markdown("[renew now](https://evil) **bold** <b>R&D</b> a\\b"),
+            "\\[renew now\\]\\(https://evil\\) \\*\\*bold\\*\\* &lt;b&gt;R&amp;D&lt;/b&gt; a\\\\b"
+        );
+        assert_eq!(
+            escape_teams_markdown("`x` _y_ ~z~ # h | t"),
+            "\\`x\\` \\_y\\_ \\~z\\~ \\# h \\| t"
+        );
+        assert_eq!(
+            escape_teams_markdown("example.com 2030-01-01"),
+            "example.com 2030-01-01"
         );
     }
 
