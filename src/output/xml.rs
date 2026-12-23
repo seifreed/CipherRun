@@ -578,6 +578,9 @@ pub(crate) fn escape_xml(s: &str) -> String {
             // non-well-formed XML, and these fields carry server-controlled data
             // (certificate subjects, serials, vulnerability details).
             c if (c as u32) < 0x20 => {}
+            // U+FFFE and U+FFFF are outside the XML 1.0 Char production too
+            // (a certificate name can carry them in a UTF8String).
+            '\u{FFFE}' | '\u{FFFF}' => {}
             c => out.push(c),
         }
     }
@@ -1194,6 +1197,12 @@ mod tests {
         // be dropped so server-controlled data cannot break well-formedness.
         let escaped = escape_xml("a\u{0}b\u{8}c\u{1f}d\tline\nbreak\r");
         assert_eq!(escaped, "abcd\tline\nbreak\r");
+        // Noncharacters outside the XML Char range are dropped too; the rest
+        // of the BMP and the astral planes are kept.
+        assert_eq!(
+            escape_xml("CN=bad\u{FFFF}na\u{FFFE}me\u{FFFD}\u{1F600}"),
+            "CN=badname\u{FFFD}\u{1F600}"
+        );
     }
 
     #[test]
