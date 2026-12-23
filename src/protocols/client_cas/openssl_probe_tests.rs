@@ -280,3 +280,87 @@ async fn openssl_probe_fails_on_bad_sni_and_is_incomplete_without_a_connection()
         .expect("a refused connection is not a probe error");
     assert!(matches!(scan, CertificateRequestScan::Incomplete));
 }
+
+/// HTTP CONNECT proxy that tunnels `connections` requests to the local
+/// `upstream` port, whatever they ask for, and returns the request lines.
+fn spawn_forwarding_proxy(
+    upstream: u16,
+    connections: usize,
+) -> (u16, tokio::task::JoinHandle<Vec<String>>) {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("proxy should bind");
+    listener.set_nonblocking(true).expect("nonblocking proxy");
+    let port = listener.local_addr().expect("proxy address").port();
+    let task = tokio::spawn(async move {
+        let listener = tokio::net::TcpListener::from_std(listener).expect("tokio proxy");
+        let mut requests = Vec::new();
+        for _ in 0..connections {
+            let (socket, _) = listener.accept().await.expect("proxy should accept");
+            let mut client = BufReader::new(socket);
+            let mut request = String::new();
+            client.read_line(&mut request).await.expect("CONNECT line");
+            let mut header = String::new();
+            while header != "\r\n" {
+                header.clear();
+                client.read_line(&mut header).await.expect("CONNECT header");
+            }
+            requests.push(request.trim_end().to_string());
+            let mut client = client.into_inner();
+            client
+                .write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                .await
+                .expect("CONNECT reply");
+            let mut upstream = tokio::net::TcpStream::connect(("127.0.0.1", upstream))
+                .await
+                .expect("upstream should accept");
+            tokio::spawn(async move {
+                let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+            });
+        }
+        requests
+    });
+    (port, task)
+}
+
+/// Behind `--proxy` both the raw TLS 1.2 probe and the OpenSSL fallback must
+/// tunnel through the proxy: TEST-NET-1 (192.0.2.1) is only reachable there.
+#[tokio::test]
+async fn both_client_ca_probes_go_through_the_configured_proxy() {
+    let upstream = spawn_server(
+        Key::Rsa,
+        SslVersion::TLS1_3,
+        SslVersion::TLS1_3,
+        Request::RequiredWithCas,
+        2,
+    );
+    let (proxy_port, proxy) = spawn_forwarding_proxy(upstream, 2);
+    let target = crate::utils::network::Target::with_ips(
+        "localhost".to_string(),
+        443,
+        vec!["192.0.2.1".parse().expect("TEST-NET-1 address")],
+    )
+    .expect("target");
+    let result = crate::utils::network_runtime::scope_proxy(
+        Some(format!("http://127.0.0.1:{proxy_port}")),
+        async {
+            ClientCAsTester::new(target)
+                .enumerate_client_cas_with_timeouts(
+                    Duration::from_secs(5),
+                    Duration::from_secs(5),
+                    Duration::from_secs(2),
+                )
+                .await
+        },
+    )
+    .await
+    .expect("client CA enumeration should not fail");
+    assert_two_cas(&result);
+    let requests = proxy.await.expect("proxy task");
+    assert_eq!(
+        requests,
+        [
+            "CONNECT 192.0.2.1:443 HTTP/1.1",
+            "CONNECT 192.0.2.1:443 HTTP/1.1"
+        ]
+    );
+}
