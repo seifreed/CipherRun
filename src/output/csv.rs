@@ -32,13 +32,16 @@ fn csv_safe(value: &str) -> String {
 /// `generate_csv` builds rows with `format!` rather than `csv::Writer`, so it
 /// must neutralize the field separator (comma) and record separators (newline,
 /// carriage return, tab) itself — otherwise a value containing any of them
-/// shifts columns or splits the row. The formula-injection guard from
-/// `csv_safe` is applied afterwards.
+/// shifts columns or splits the row. Double quotes become single quotes: a
+/// cell that starts with `"` is read as a quoted field, so `"=cmd"` from a
+/// server header would reach the spreadsheet as the formula `=cmd`. The
+/// formula-injection guard from `csv_safe` is applied afterwards.
 fn csv_cell(value: &str) -> String {
     let neutralized: String = value
         .chars()
         .map(|c| match c {
             ',' => ';',
+            '"' => '\'',
             '\n' | '\r' | '\t' => ' ',
             other => other,
         })
@@ -847,6 +850,18 @@ mod tests {
     fn test_csv_cell_preserves_formula_injection_guard() {
         assert!(csv_cell("=1+1").starts_with('\''));
         assert!(csv_cell("@SUM(A1)").starts_with('\''));
+        // A leading double quote would open a quoted field whose content is
+        // the formula; reading the cell back must not yield `=...`.
+        let cell = csv_cell("\"=HYPERLINK(\"\"http://evil.test\"\")\"");
+        assert_eq!(cell, "'=HYPERLINK(''http://evil.test'')'");
+        let parsed = ::csv::ReaderBuilder::new()
+            .has_headers(false)
+            .from_reader(format!("{cell},x\n").as_bytes())
+            .records()
+            .next()
+            .unwrap()
+            .unwrap();
+        assert!(!parsed[0].starts_with('='), "{parsed:?}");
     }
 
     #[test]

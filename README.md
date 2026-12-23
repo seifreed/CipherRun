@@ -2245,7 +2245,8 @@ ALPN, TLS Intolerance (per check: Tolerant, Intolerant or Inconclusive),
 Signature Algorithms and Client Certificate CAs. A probe that completed nothing
 reads "Inconclusive", never as a negative answer. In CSV each table is a
 `=== TITLE ===` section; cells are escaped like the rest of the CSV
-(separators replaced, formula prefixes neutralised). Sections that were not
+(commas become `;`, line breaks and tabs spaces, double quotes `'` so a cell
+never opens a quoted field, and formula prefixes are neutralised). Sections that were not
 measured are left out.
 
 Exit codes are stable for automation: `0` success, `1` operational/partial-scan
