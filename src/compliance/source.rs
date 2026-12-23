@@ -273,6 +273,17 @@ mod tests {
     use super::*;
     use std::fs::File;
 
+    /// The rule pack version the bundled HIPAA pack declares, read from the
+    /// embedded copy so these tests follow pack version bumps.
+    fn bundled_hipaa_version() -> String {
+        let embedded = BuiltinFrameworkSource::builtin_embedded("hipaa.yaml")
+            .expect("HIPAA framework should be embedded");
+        let marker = "\n  version: \"";
+        let start = embedded.find(marker).expect("rule pack version") + marker.len();
+        let end = start + embedded[start..].find('"').expect("closing quote");
+        embedded[start..end].to_string()
+    }
+
     #[test]
     fn test_every_listed_framework_has_a_parseable_embedded_copy() {
         for (framework_id, _) in BuiltinFrameworkSource::list_frameworks() {
@@ -473,7 +484,7 @@ mod tests {
             .expect("bundled metadata should be available without a source tree");
         let metadata = BuiltinFrameworkSource::metadata_from_content(&content)
             .expect("bundled metadata should parse");
-        assert_eq!(metadata.version, "2026.12.2");
+        assert_eq!(metadata.version, bundled_hipaa_version());
 
         let framework = BuiltinFrameworkSource::load_embedded_framework("hipaa", "hipaa.yaml")
             .expect("bundled framework should load without a source tree");
@@ -505,7 +516,7 @@ mod tests {
             BuiltinFrameworkSource::metadata_at_path("hipaa", "hipaa.yaml", &missing_path)
                 .expect("metadata should fall back to the bundled file");
 
-        assert_eq!(metadata.version, "2026.12.2");
+        assert_eq!(metadata.version, bundled_hipaa_version());
     }
 
     #[test]
@@ -608,7 +619,11 @@ mod tests {
 
         let valid = BuiltinFrameworkSource::builtin_embedded("hipaa.yaml")
             .expect("HIPAA framework should be embedded");
-        let missing_version = valid.replace("version: \"2026.12.2\"", "version: \" \"");
+        let missing_version = valid.replace(
+            &format!("version: \"{}\"", bundled_hipaa_version()),
+            "version: \" \"",
+        );
+        assert_ne!(missing_version, valid);
         assert!(
             BuiltinFrameworkSource::metadata_from_content(&missing_version)
                 .unwrap_err()

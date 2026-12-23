@@ -61,6 +61,14 @@ it (rule `ForwardSecrecy` with `preferred: true`): NIST SP 800-52r2 (NIST-3.2;
 section 3.3.1.1 says to prefer ephemeral keys and lists static (EC)DH and, for
 a transition period, RSA key transport suites), HIPAA, GDPR and SOC 2.
 `required: true` keeps the failure for packs that mandate it.
+A requirement's status comes from its violations (High or Critical fails,
+Medium or lower warns), so every bundled requirement declares the severity its
+source's obligation gives it: a mandatory ("shall") requirement is High or
+Critical and has a rule that fails it, and a recommendation ("should") is
+Medium or lower and can only warn. AEAD suites are a recommendation in SOC 2
+(SOC2-CC6.8), GDPR (GDPR-32-1-integrity) and HIPAA (integrity controls), and
+SOC2-CC7.2 is High: an invalid or expired certificate fails it, upcoming
+expiry only warns.
 HIPAA applies the NIST SP 800-52r2 cipher suite allow-list
 (HIPAA-164.312-e-2-ii), since HHS guidance (74 FR 42740) treats data in motion
 as encrypted when it complies with SP 800-52; a requirement reuses another

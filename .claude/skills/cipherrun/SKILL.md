@@ -545,7 +545,9 @@ a missing parent makes evaluate answer 409.
   and NIST SP 800-52r2 compliance (and FIPS PQC) fails a TLS 1.2-only server;
   missing forward secrecy is only a warning in NIST SP 800-52r2 (NIST-3.2,
   "prefer ephemeral keys"), PCI DSS, HIPAA, GDPR and SOC 2 (`ForwardSecrecy`
-  `preferred: true`); PCI IDs follow PCI DSS v4.0.1 (`PCI-4.2.1-protocols`,
+  `preferred: true`), and so is missing AEAD in SOC 2, GDPR and HIPAA (a
+  requirement's declared severity matches its outcome: High/Critical can
+  fail, Medium or lower only warns); PCI IDs follow PCI DSS v4.0.1 (`PCI-4.2.1-protocols`,
   `-ciphers`, `-forward-secrecy`, `-key-strength`, `-signatures`,
   `-certificates`, `-aead`, `PCI-6.3.3`; old `PCI-4.2.2`..`4.2.8` are gone);
   FIPS PQC also fails without an ML-KEM group (Kyber draft does not count,

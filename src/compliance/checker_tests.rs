@@ -1844,3 +1844,84 @@ fn key_exchange_group_rule_requires_an_ml_kem_group() {
         .is_empty()
     );
 }
+
+/// The most serious violation a rule can raise, including the fail-closed
+/// violations it raises when the scan did not measure what it judges.
+/// Mirrors the severities `ComplianceChecker` assigns.
+fn worst_violation(rule: &Rule) -> Option<Severity> {
+    let configured = |lists: &[&[String]]| lists.iter().any(|list| !list.is_empty());
+    match rule.rule_type.as_str() {
+        "ProtocolVersion" if !rule.denied.is_empty() => Some(Severity::Critical),
+        "ProtocolVersion" if configured(&[&rule.allowed, &rule.required_protocols]) => {
+            Some(Severity::High)
+        }
+        "CipherSuite" if configured(&[&rule.denied, &rule.denied_patterns]) => {
+            Some(Severity::Critical)
+        }
+        "CipherSuite" if configured(&[&rule.allowed, &rule.allowed_patterns]) => {
+            Some(Severity::High)
+        }
+        "CipherSuite" if !rule.preferred_patterns.is_empty() => Some(Severity::Medium),
+        "CertificateKeySize" if rule.min_rsa_bits.is_some() || rule.min_ecc_bits.is_some() => {
+            Some(Severity::High)
+        }
+        "SignatureAlgorithm" if configured(&[&rule.allowed, &rule.denied]) => Some(Severity::High),
+        "CertificateKeyType" if configured(&[&rule.allowed, &rule.allowed_curves]) => {
+            Some(Severity::High)
+        }
+        "ForwardSecrecy" if rule.required == Some(true) => Some(Severity::High),
+        "ForwardSecrecy" if rule.preferred == Some(true) => Some(Severity::Medium),
+        "CertificateValidation"
+            if [
+                rule.require_valid_chain,
+                rule.require_unexpired,
+                rule.require_revocation_check,
+            ]
+            .contains(&Some(true)) =>
+        {
+            Some(Severity::Critical)
+        }
+        "CertificateValidation" if rule.require_hostname_match == Some(true) => {
+            Some(Severity::High)
+        }
+        "CertificateExpiration" if rule.max_days_until_expiration.is_some() => {
+            Some(Severity::Medium)
+        }
+        "Vulnerability" => Some(Severity::Critical),
+        "KeyExchangeGroup" if !rule.required_groups.is_empty() => Some(Severity::High),
+        _ => None,
+    }
+}
+
+/// A requirement's status comes from its violations (High or Critical
+/// fails, anything else warns), not from the severity it declares. Every
+/// built-in requirement must therefore agree with itself: a mandatory
+/// (High/Critical, the source's "shall") requirement has a rule that can
+/// fail it, and a recommendation (Medium or lower, "should") has none, so
+/// it can only warn.
+#[test]
+fn builtin_requirement_severity_matches_the_violations_its_rules_raise() {
+    use crate::compliance::FrameworkLoader;
+
+    let mut mismatches = Vec::new();
+    for (framework_id, _) in FrameworkLoader::list_builtin_frameworks() {
+        let framework = FrameworkLoader::load_builtin(framework_id).expect("builtin framework");
+        for requirement in &framework.requirements {
+            assert!(
+                !requirement.rules.is_empty(),
+                "{} has no rule",
+                requirement.id
+            );
+            let worst = requirement.rules.iter().filter_map(worst_violation).max();
+            let mandatory = requirement.severity >= Severity::High;
+            let can_fail = worst.is_some_and(|worst| worst >= Severity::High);
+            if mandatory != can_fail {
+                mismatches.push(format!(
+                    "{framework_id} {}: declared {}, worst violation {worst:?}",
+                    requirement.id, requirement.severity
+                ));
+            }
+        }
+    }
+    assert!(mismatches.is_empty(), "{mismatches:#?}");
+}

@@ -5,7 +5,7 @@ description: Service Organization Control 2 - Trust Services Criteria for Securi
 organization: American Institute of Certified Public Accountants (AICPA)
 effective_date: 2017-01-01
 rule_pack:
-  version: "2026.12.2"
+  version: "2026.12.3"
   source:
     organization: American Institute of Certified Public Accountants
     document: 2017 Trust Services Criteria with Revised Points of Focus
@@ -75,14 +75,17 @@ requirements:
 
   - id: SOC2-CC6.8
     name: Data Integrity During Transmission
-    description: The entity protects information during transmission to prevent unauthorized modification
+    description: Authenticated encryption (AEAD) cipher suites are recommended to protect information in transit from modification
     category: Cipher Security
-    severity: high
+    severity: medium
     remediation: |
       Use authenticated encryption (AEAD) to ensure data integrity:
       - Prioritize AES-GCM cipher suites
       - Enable ChaCha20-Poly1305 support
       - These provide both confidentiality and message authentication
+
+      The Trust Services Criteria name no cipher mode, so a server without
+      AEAD suites is a warning, not a failure.
     rules:
       - type: CipherSuite
         preferred_patterns:
@@ -91,9 +94,9 @@ requirements:
 
   - id: SOC2-CC7.2
     name: System Monitoring - Certificate Management
-    description: The entity monitors systems and takes action to maintain the continued effectiveness of security policies
+    description: The entity monitors systems and takes action to maintain the continued effectiveness of security policies; an invalid or expired certificate fails, upcoming expiry warns
     category: Certificate Security
-    severity: medium
+    severity: high
     remediation: |
       Implement certificate lifecycle monitoring:
       - Monitor certificate expiration (90-day advance warning)
