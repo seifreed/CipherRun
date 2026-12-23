@@ -67,7 +67,6 @@ pub enum CipherOrder {
 pub enum AlpnMode {
     Alpn,     // Standard ALPN list
     RareAlpn, // Rare ALPN protocols (no h2/http1.1)
-    NoSupport,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,7 +109,7 @@ pub fn get_probes(hostname: &str, port: u16) -> Result<Vec<JarmProbe>> {
             v13_mode: V13Mode::Support12Only,
             extension_order: ExtensionOrder::Forward,
         })?,
-        // Probe 3: TLS 1.2, ALL ciphers, TOP_HALF order, NO_GREASE, NO_ALPN, NO 1.3, FORWARD extensions
+        // Probe 3: TLS 1.2, ALL ciphers, TOP_HALF order, NO_GREASE, ALPN, NO 1.3, FORWARD extensions
         build_probe(JarmProbeOptions {
             hostname: hostname.to_string(),
             port,
@@ -118,7 +117,7 @@ pub fn get_probes(hostname: &str, port: u16) -> Result<Vec<JarmProbe>> {
             cipher_list: CipherList::All,
             cipher_order: CipherOrder::TopHalf,
             grease: false,
-            alpn: AlpnMode::NoSupport,
+            alpn: AlpnMode::Alpn,
             v13_mode: V13Mode::NoSupport,
             extension_order: ExtensionOrder::Forward,
         })?,
@@ -226,6 +225,120 @@ mod tests_extra {
         assert_eq!(first.cipher_order, CipherOrder::Forward);
         assert_eq!(first.alpn, AlpnMode::Alpn);
         assert_eq!(first.v13_mode, V13Mode::Support12Only);
+    }
+
+    /// The probe queue of the Salesforce reference implementation (jarm.py
+    /// `main`): every probe offers ALPN, the standard list or the rare one.
+    #[test]
+    fn probes_match_the_reference_queue() {
+        use AlpnMode::{Alpn, RareAlpn};
+        use CipherOrder::{BottomHalf, Forward, MiddleOut, Reverse, TopHalf};
+        let reference = [
+            (
+                TlsVersion::TLS12,
+                CipherList::All,
+                Forward,
+                false,
+                Alpn,
+                V13Mode::Support12Only,
+                ExtensionOrder::Reverse,
+            ),
+            (
+                TlsVersion::TLS12,
+                CipherList::All,
+                Reverse,
+                false,
+                Alpn,
+                V13Mode::Support12Only,
+                ExtensionOrder::Forward,
+            ),
+            (
+                TlsVersion::TLS12,
+                CipherList::All,
+                TopHalf,
+                false,
+                Alpn,
+                V13Mode::NoSupport,
+                ExtensionOrder::Forward,
+            ),
+            (
+                TlsVersion::TLS12,
+                CipherList::All,
+                BottomHalf,
+                false,
+                RareAlpn,
+                V13Mode::NoSupport,
+                ExtensionOrder::Forward,
+            ),
+            (
+                TlsVersion::TLS12,
+                CipherList::All,
+                MiddleOut,
+                true,
+                RareAlpn,
+                V13Mode::NoSupport,
+                ExtensionOrder::Reverse,
+            ),
+            (
+                TlsVersion::TLS11,
+                CipherList::All,
+                Forward,
+                false,
+                Alpn,
+                V13Mode::NoSupport,
+                ExtensionOrder::Forward,
+            ),
+            (
+                TlsVersion::TLS13,
+                CipherList::All,
+                Forward,
+                false,
+                Alpn,
+                V13Mode::Support13,
+                ExtensionOrder::Reverse,
+            ),
+            (
+                TlsVersion::TLS13,
+                CipherList::All,
+                Reverse,
+                false,
+                Alpn,
+                V13Mode::Support13,
+                ExtensionOrder::Forward,
+            ),
+            (
+                TlsVersion::TLS13,
+                CipherList::No13,
+                Forward,
+                false,
+                Alpn,
+                V13Mode::Support13,
+                ExtensionOrder::Forward,
+            ),
+            (
+                TlsVersion::TLS13,
+                CipherList::All,
+                MiddleOut,
+                true,
+                Alpn,
+                V13Mode::Support13,
+                ExtensionOrder::Reverse,
+            ),
+        ];
+        let probes = get_probes("example.com", 443).expect("JARM probes should build");
+        for (index, (probe, expected)) in probes.iter().zip(reference).enumerate() {
+            let options = &probe.options;
+            let actual = (
+                options.version,
+                options.cipher_list,
+                options.cipher_order,
+                options.grease,
+                options.alpn,
+                options.v13_mode,
+                options.extension_order,
+            );
+            assert_eq!(actual, expected, "probe {}", index + 1);
+        }
     }
 }
 
@@ -486,9 +599,7 @@ fn get_extensions(opts: &JarmProbeOptions) -> Result<Vec<u8>> {
     all_extensions.extend_from_slice(&[0x00, 0x23, 0x00, 0x00]);
 
     // ALPN
-    if opts.alpn != AlpnMode::NoSupport {
-        all_extensions.extend_from_slice(&ext_alpn(opts)?);
-    }
+    all_extensions.extend_from_slice(&ext_alpn(opts)?);
 
     // Signature Algorithms
     all_extensions.extend_from_slice(&[
@@ -558,7 +669,6 @@ fn ext_alpn(opts: &JarmProbeOptions) -> Result<Vec<u8>> {
             b"\x03h2c",
             b"\x02hq",
         ],
-        AlpnMode::NoSupport => return Ok(Vec::new()),
     };
 
     // Reorder ALPN if requested
@@ -761,13 +871,6 @@ mod tests {
         // Should have reasonable length (> 100 bytes)
         assert!(packet.len() > 100);
 
-        opts.alpn = AlpnMode::NoSupport;
-        assert!(
-            ext_alpn(&opts)
-                .expect("no-support ALPN should build")
-                .is_empty()
-        );
-
         opts.v13_mode = V13Mode::NoSupport;
         let versions = ext_supported_versions(&opts).expect("supported versions should build");
         assert!(versions.windows(2).any(|version| version == [0x03, 0x03]));
@@ -787,7 +890,7 @@ mod tests {
                 cipher_list: CipherList::All,
                 cipher_order: CipherOrder::Forward,
                 grease: false,
-                alpn: AlpnMode::NoSupport,
+                alpn: AlpnMode::Alpn,
                 v13_mode: V13Mode::NoSupport,
                 extension_order: ExtensionOrder::Forward,
             };
@@ -808,7 +911,7 @@ mod tests {
             cipher_list: CipherList::All,
             cipher_order: CipherOrder::Forward,
             grease: false,
-            alpn: AlpnMode::NoSupport,
+            alpn: AlpnMode::Alpn,
             v13_mode: V13Mode::NoSupport,
             extension_order: ExtensionOrder::Forward,
         };
