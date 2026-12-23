@@ -87,6 +87,12 @@ impl PolicyDocumentSource for NamespacePolicySource<'_> {
     fn document_identity(&self, path: &Path) -> PathBuf {
         PathBuf::from(policy_id_of(path))
     }
+
+    /// Errors name a policy by its ID: the namespace directory on the server
+    /// is not the client's business.
+    fn display_name(&self, path: &Path) -> String {
+        format!("policy '{}'", policy_id_of(path))
+    }
 }
 
 /// Load the policy at `policy_path` merged over the policies it extends in
@@ -169,6 +175,46 @@ mod tests {
             !message.contains(&dir.path().display().to_string()),
             "{message}"
         );
+    }
+
+    #[test]
+    fn invalid_policies_are_named_by_id_without_server_paths() {
+        let dir = tempfile::tempdir().expect("namespace");
+        let namespace = dir.path().display().to_string();
+        let child_path = sanitized_policy_path(dir.path(), "child").expect("child path");
+        let load = |rules: &str| {
+            load_namespace_policy(
+                dir.path(),
+                &auth(Permission::Admin),
+                &child_path,
+                Some(("child", rules)),
+            )
+            .expect_err("invalid policy")
+            .to_string()
+        };
+
+        let message = load("");
+        assert!(
+            message.contains("policy 'child': the document is empty"),
+            "{message}"
+        );
+        let message = load("name: [\n");
+        assert!(message.contains("policy 'child'"), "{message}");
+        assert!(message.contains("line 1 column 7"), "{message}");
+        assert!(!message.contains(&namespace), "{message}");
+
+        std::fs::write(
+            dir.path().join("base.yaml"),
+            "# Principal: owner\n# Tenant: none\nname: B\nversion: \"1\"\nprotocols:\n  action: FAIL\n  bogus: 1\n",
+        )
+        .expect("parent");
+        let message = load(CHILD);
+        assert!(
+            message.contains("Failed to parse policy 'child'"),
+            "{message}"
+        );
+        assert!(message.contains("(set in policy 'base')"), "{message}");
+        assert!(!message.contains(&namespace), "{message}");
     }
 
     #[cfg(unix)]

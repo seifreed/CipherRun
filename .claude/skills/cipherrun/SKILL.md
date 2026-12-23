@@ -348,7 +348,8 @@ database history (`--db-config`, `--store`, `--history`, ...). See `--help`.
 `--serve` needs `--api-config <FILE>` (create one with `--api-config-example <FILE>`, which
 writes an Admin bootstrap token file); without it the server refuses to start (exit 1).
 API, database and monitor TOML files reject unknown keys/sections (error names
-file and key), like `--policy`.
+file and key), like `--policy`, whose errors name the file (line/column for
+YAML syntax, field path and the `extends` parent that sets it otherwise).
 Compliance packs are always the built-in ones (a `data/compliance/` in the
 working directory is ignored).
 mTLS: a `--pk` that does not match `--certs` (or the `--mtls` PEM) is an error

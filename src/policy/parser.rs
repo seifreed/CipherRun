@@ -33,6 +33,51 @@ pub trait PolicyDocumentSource: Send + Sync {
     fn document_identity(&self, path: &Path) -> PathBuf {
         path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
     }
+
+    /// How error messages name the document at `path`. Files give their
+    /// path; a source serving remote clients names documents without
+    /// revealing where they are stored.
+    fn display_name(&self, path: &Path) -> String {
+        format!("policy file '{}'", path.display())
+    }
+}
+
+/// One document of an `extends` chain, as written (before merging).
+struct ChainDocument {
+    name: String,
+    value: serde_json::Value,
+}
+
+/// Whether `value` has the field or element `path` points at.
+fn value_has_path(value: &serde_json::Value, path: &serde_path_to_error::Path) -> bool {
+    use serde_path_to_error::Segment;
+    let mut current = value;
+    for segment in path.iter() {
+        let next = match segment {
+            Segment::Map { key } => current.get(key.as_str()),
+            Segment::Seq { index } => current.get(*index),
+            // An externally tagged variant is keyed by its name; a unit
+            // variant is the value itself.
+            Segment::Enum { variant } => current.get(variant.as_str()).or(Some(current)),
+            // A key that could not be read: nothing further to follow.
+            Segment::Unknown => Some(current),
+        };
+        match next {
+            Some(next) => current = next,
+            None => return false,
+        }
+    }
+    true
+}
+
+/// Prefix a validation error with the policy it belongs to.
+fn in_policy(name: &str, error: crate::TlsError) -> crate::TlsError {
+    match error {
+        crate::TlsError::ConfigError { message } => crate::TlsError::ConfigError {
+            message: format!("Invalid {name}: {message}"),
+        },
+        other => other,
+    }
 }
 
 struct NoopPolicyDocumentSource;
@@ -42,6 +87,18 @@ impl PolicyDocumentSource for NoopPolicyDocumentSource {
         Err(crate::TlsError::ConfigError {
             message: "No policy document source configured for this loader".to_string(),
         })
+    }
+}
+
+/// A YAML value's kind, as error messages name it.
+fn json_kind(value: &serde_json::Value) -> &'static str {
+    match value {
+        serde_json::Value::Null => "nothing",
+        serde_json::Value::Bool(_) => "a boolean",
+        serde_json::Value::Number(_) => "a number",
+        serde_json::Value::String(_) => "a string",
+        serde_json::Value::Array(_) => "a list",
+        serde_json::Value::Object(_) => "a mapping",
     }
 }
 
@@ -119,17 +176,57 @@ impl<'a> PolicyLoader<'a> {
         policy_path: &Path,
         loading_stack: &mut Vec<PathBuf>,
     ) -> Result<Policy> {
-        let document = self.load_document_with_stack(policy_path, loading_stack)?;
-        let mut policy = Self::policy_from_value(document)?;
+        let mut chain = Vec::new();
+        let document = self.load_document_with_stack(policy_path, loading_stack, &mut chain)?;
+        let name = self.source.display_name(policy_path);
+        let mut policy = Self::typed_policy(document)
+            .map_err(|(path, reason)| Self::typed_policy_error(&name, &chain, &path, &reason))?;
         // The inheritance chain is resolved; the merged policy has no parent.
         policy.extends = None;
 
         self.normalize_policy_values(&mut policy);
 
         // Validate the policy
-        self.validate(&policy)?;
+        self.validate(&policy)
+            .map_err(|error| in_policy(&name, error))?;
 
         Ok(policy)
+    }
+
+    /// A typed-policy error of the merged document at `field`. With
+    /// `extends`, the field is attributed to the most derived document that
+    /// sets it, the one whose value the merge kept.
+    fn typed_policy_error(
+        name: &str,
+        chain: &[ChainDocument],
+        field: &serde_path_to_error::Path,
+        reason: &str,
+    ) -> crate::TlsError {
+        let named_field = field.iter().next().is_some();
+        let location = if named_field {
+            format!("field `{field}`: ")
+        } else {
+            String::new()
+        };
+        // `chain[0]` is the policy being loaded, already named.
+        let set_in = chain
+            .iter()
+            .position(|document| named_field && value_has_path(&document.value, field));
+        let origin = match set_in {
+            _ if chain.len() < 2 => String::new(),
+            Some(0) => String::new(),
+            Some(index) => format!(" (set in {})", chain[index].name),
+            None => {
+                let names = chain[1..]
+                    .iter()
+                    .map(|document| document.name.as_str())
+                    .collect::<Vec<_>>();
+                format!(" (merged with {})", names.join(", "))
+            }
+        };
+        crate::TlsError::ParseError {
+            message: format!("Failed to parse {name}: {location}{reason}{origin}"),
+        }
     }
 
     /// The policy document at `policy_path`, merged over the documents it
@@ -138,6 +235,7 @@ impl<'a> PolicyLoader<'a> {
         &self,
         policy_path: &Path,
         loading_stack: &mut Vec<PathBuf>,
+        chain: &mut Vec<ChainDocument>,
     ) -> Result<serde_json::Value> {
         if loading_stack.len() >= MAX_POLICY_EXTENDS_DEPTH {
             return Err(crate::TlsError::ConfigError {
@@ -162,14 +260,24 @@ impl<'a> PolicyLoader<'a> {
 
         loading_stack.push(stack_path);
         let content = self.source.read_to_string(policy_path)?;
-        let mut document = Self::parse_policy_value(&content)?;
+        let name = self.source.display_name(policy_path);
+        let parse_error = |reason: String| crate::TlsError::ParseError {
+            message: format!("Failed to parse {name}: {reason}"),
+        };
+        let mut document = Self::parse_policy_value(&content)
+            .map_err(|reason| parse_error(reason.replace("<input>", &name)))?;
+        let extends = Self::extends_of(&document).map_err(parse_error)?;
+        chain.push(ChainDocument {
+            name,
+            value: document.clone(),
+        });
 
         // Handle inheritance (extends): the child document is deep-merged
         // over its parent before the policy is typed, so a child that sets
         // one field of a section keeps the parent's other fields there.
-        if let Some(extends_path) = Self::extends_of(&document)? {
+        if let Some(extends_path) = extends {
             let parent_path = self.resolve_path(policy_path, &extends_path)?;
-            let parent = self.load_document_with_stack(&parent_path, loading_stack)?;
+            let parent = self.load_document_with_stack(&parent_path, loading_stack, chain)?;
             document = merge_policy_documents(parent, document);
         }
         loading_stack.pop();
@@ -177,36 +285,41 @@ impl<'a> PolicyLoader<'a> {
         Ok(document)
     }
 
-    /// The `extends` path of a policy document, if it names one.
-    fn extends_of(document: &serde_json::Value) -> Result<Option<String>> {
-        #[derive(serde::Deserialize)]
-        struct ExtendsField {
-            extends: Option<String>,
+    /// The `extends` reference of a policy document, if it names one.
+    fn extends_of(document: &serde_json::Value) -> std::result::Result<Option<String>, String> {
+        match document.get("extends") {
+            None | Some(serde_json::Value::Null) => Ok(None),
+            Some(serde_json::Value::String(reference)) => Ok(Some(reference.clone())),
+            Some(other) => Err(format!(
+                "`extends` must name one policy, found {}",
+                json_kind(other)
+            )),
         }
-        serde_json::from_value::<ExtendsField>(document.clone())
-            .map(|field| field.extends)
-            .map_err(|e| crate::TlsError::ParseError {
-                message: format!("Failed to parse policy YAML: {}", e),
-            })
     }
 
     /// Load policy from YAML string
     pub fn load_from_string(yaml_content: &str) -> Result<Policy> {
         let loader = PolicyLoader::from_source(".", &NoopPolicyDocumentSource);
-        let mut policy = Self::policy_from_value(Self::parse_policy_value(yaml_content)?)?;
+        let document = Self::parse_policy_value(yaml_content).map_err(|reason| {
+            crate::TlsError::ParseError {
+                message: format!("Failed to parse policy YAML: {reason}"),
+            }
+        })?;
+        let mut policy = Self::typed_policy(document).map_err(|(path, reason)| {
+            Self::typed_policy_error("policy YAML", &[], &path, &reason)
+        })?;
         loader.normalize_policy_values(&mut policy);
         loader.validate(&policy)?;
 
         Ok(policy)
     }
 
-    /// Parse a policy document into an untyped value, unwrapping `policy:`.
-    fn parse_policy_value(content: &str) -> Result<serde_json::Value> {
+    /// Parse a policy document into an untyped mapping, unwrapping
+    /// `policy:`. The error is the reason alone; callers name the document.
+    fn parse_policy_value(content: &str) -> std::result::Result<serde_json::Value, String> {
         // Parse the YAML into a generic value first
         let yaml_value: serde_json::Value =
-            serde_saphyr::from_str(content).map_err(|e| crate::TlsError::ParseError {
-                message: format!("Failed to parse YAML: {}", e),
-            })?;
+            serde_saphyr::from_str(content).map_err(|e| e.to_string())?;
 
         // Check if the policy is wrapped under a "policy" key
         let policy_value = if let Some(policy_obj) = yaml_value.get("policy") {
@@ -216,11 +329,9 @@ impl<'a> PolicyLoader<'a> {
                 .as_object()
                 .and_then(|document| document.keys().find(|key| *key != "policy"))
             {
-                return Err(crate::TlsError::ParseError {
-                    message: format!(
-                        "Failed to parse policy YAML: unknown top-level field `{stray}` next to `policy`; move it under `policy:`"
-                    ),
-                });
+                return Err(format!(
+                    "unknown top-level field `{stray}` next to `policy`; move it under `policy:`"
+                ));
             }
             policy_obj.clone()
         } else {
@@ -228,12 +339,25 @@ impl<'a> PolicyLoader<'a> {
             yaml_value
         };
 
-        Ok(policy_value)
+        match policy_value {
+            serde_json::Value::Object(_) => Ok(policy_value),
+            serde_json::Value::Null => Err(
+                "the document is empty; a policy needs at least `name` and `version`".to_string(),
+            ),
+            other => Err(format!(
+                "expected a mapping of policy fields, found {}",
+                json_kind(&other)
+            )),
+        }
     }
 
-    fn policy_from_value(policy_value: serde_json::Value) -> Result<Policy> {
-        serde_json::from_value(policy_value).map_err(|e| crate::TlsError::ParseError {
-            message: format!("Failed to parse policy YAML: {}", e),
+    /// Type a merged policy document. The error names the field it is about.
+    fn typed_policy(
+        policy_value: serde_json::Value,
+    ) -> std::result::Result<Policy, (serde_path_to_error::Path, String)> {
+        serde_path_to_error::deserialize(policy_value).map_err(|error| {
+            let path = error.path().clone();
+            (path, error.into_inner().to_string())
         })
     }
 
@@ -1084,9 +1208,152 @@ policy:
         )
         .expect_err("a non-string extends must be rejected");
         assert!(
-            err.to_string().contains("Failed to parse policy YAML"),
+            err.to_string()
+                .contains("`extends` must name one policy, found a number"),
             "{err}"
         );
+        assert!(err.to_string().contains("child.yaml"), "{err}");
+    }
+
+    #[test]
+    fn errors_name_the_policy_file_and_where_the_problem_is() {
+        let temp_dir = tempfile::tempdir().expect("temp dir");
+        let source = crate::policy::source::FilesystemPolicySource;
+        let load = |file: &str, yaml: &str| {
+            let path = temp_dir.path().join(file);
+            write_policy(&path, yaml);
+            PolicyLoader::from_source(temp_dir.path(), &source)
+                .load(&path)
+                .expect_err("policy should be rejected")
+                .to_string()
+        };
+        let name = |file: &str| format!("policy file '{}'", temp_dir.path().join(file).display());
+
+        // An empty file used to report "expected struct ExtendsField".
+        for empty in ["", "# only a comment\n", "policy:\n"] {
+            let err = load("empty.yaml", empty);
+            assert!(err.contains(&name("empty.yaml")), "{err}");
+            assert!(err.contains("the document is empty"), "{err}");
+            assert!(!err.contains("ExtendsField"), "{err}");
+        }
+
+        let err = load("syntax.yaml", "name: [\n");
+        assert!(err.contains(&name("syntax.yaml")), "{err}");
+        assert!(err.contains("line 1 column 7"), "{err}");
+        assert!(!err.contains("<input>"), "{err}");
+
+        let err = load("list.yaml", "- TLS1.2\n");
+        assert!(err.contains("found a list"), "{err}");
+
+        // A key the child itself misspells: the field path, no "set in".
+        let err = load(
+            "own.yaml",
+            "name: a\nversion: \"1\"\nprotocols:\n  prohibitd: []\n",
+        );
+        assert!(err.contains(&name("own.yaml")), "{err}");
+        assert!(err.contains("field `protocols.prohibitd`"), "{err}");
+        assert!(!err.contains("set in"), "{err}");
+
+        // A problem in a parent: the child loaded, the parent that sets it.
+        write_policy(
+            &temp_dir.path().join("base.yaml"),
+            "exceptions:\n  - domain: a\n    rules: [x]\n    reason: r\n    approved_by: b\n    bogus: 1\n",
+        );
+        let err = load(
+            "child.yaml",
+            "extends: base.yaml\nname: c\nversion: \"1\"\n",
+        );
+        assert!(
+            err.starts_with(&format!(
+                "Parse error: Failed to parse {}",
+                name("child.yaml")
+            )),
+            "{err}"
+        );
+        assert!(err.contains("field `exceptions[0].bogus`"), "{err}");
+        // `extends` resolves to the canonical path of the parent.
+        assert!(err.contains("(set in policy file '"), "{err}");
+        assert!(err.contains("base.yaml')"), "{err}");
+
+        // A field no document sets: the documents it was merged with.
+        write_policy(&temp_dir.path().join("base.yaml"), "name: b\n");
+        let err = load("child.yaml", "extends: base.yaml\n");
+        assert!(err.contains("missing field `version`"), "{err}");
+        assert!(err.contains("(merged with policy file '"), "{err}");
+
+        // A parent that is empty is named itself.
+        write_policy(&temp_dir.path().join("base.yaml"), "");
+        let err = load(
+            "child.yaml",
+            "extends: base.yaml\nname: c\nversion: \"1\"\n",
+        );
+        assert!(err.contains("base.yaml': the document is empty"), "{err}");
+
+        // Validation errors name the policy too.
+        let err = load(
+            "invalid.yaml",
+            "name: a\nversion: \"1\"\nciphers:\n  min_strength: BOGUS\n  action: FAIL\n",
+        );
+        assert!(
+            err.contains(&format!(
+                "Invalid {}: Invalid min_strength",
+                name("invalid.yaml")
+            )),
+            "{err}"
+        );
+
+        let err = PolicyLoader::load_from_string("name: a\nversion: \"1\"\nbogus: 1\n")
+            .expect_err("unknown key");
+        assert!(
+            err.to_string()
+                .contains("Failed to parse policy YAML: field `bogus`"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn error_helpers_cover_every_kind_and_segment() {
+        let kinds = [
+            serde_json::json!(null),
+            serde_json::json!(true),
+            serde_json::json!(1),
+            serde_json::json!("s"),
+            serde_json::json!([]),
+            serde_json::json!({}),
+        ]
+        .iter()
+        .map(json_kind)
+        .collect::<Vec<_>>();
+        assert_eq!(
+            kinds,
+            [
+                "nothing",
+                "a boolean",
+                "a number",
+                "a string",
+                "a list",
+                "a mapping"
+            ]
+        );
+
+        let other = in_policy("policy 'p'", crate::TlsError::Other("x".to_string()));
+        assert!(matches!(other, crate::TlsError::Other(_)));
+
+        #[derive(Debug, serde::Deserialize)]
+        enum Shape {
+            Wrapped { _inner: u8 },
+        }
+        let value = serde_json::json!({"Wrapped": {"_inner": "not a number"}});
+        let error =
+            serde_path_to_error::deserialize::<_, Shape>(value.clone()).expect_err("type mismatch");
+        assert!(value_has_path(&value, error.path()));
+
+        let value = serde_json::json!({"not a number": 1});
+        let error =
+            serde_path_to_error::deserialize::<_, std::collections::HashMap<u8, u8>>(value.clone())
+                .expect_err("non-numeric key");
+        assert_eq!(error.path().to_string(), "?");
+        assert!(value_has_path(&value, error.path()));
     }
 
     #[test]

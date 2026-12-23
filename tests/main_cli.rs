@@ -528,9 +528,10 @@ fn config_file_failures_are_explained_without_leaking_secrets() {
         "example.com".as_ref(),
     ]);
     assert!(
-        stderr
-            .lines()
-            .any(|line| line.starts_with("Error: Parse error: Failed to parse YAML")),
+        stderr.lines().any(|line| line.starts_with(&format!(
+            "Error: Parse error: Failed to parse policy file '{}': error: line 1 column 8",
+            policy.display()
+        ))),
         "{stderr}"
     );
 
