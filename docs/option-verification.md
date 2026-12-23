@@ -321,7 +321,7 @@ Connection timestamps from the https-logger, `-e --tls12` (363 probe connections
 
 | Flag | Observed | Verdict |
 |---|---|---|
-| `--ct-logs` | certificates streamed with periodic statistics | verified |
+| `--ct-logs` | certificates streamed with periodic statistics; iPAddress SANs in `ip_addresses` / `IP SANs:` | verified; fixed: only dNSName SANs were kept, so Let's Encrypt IP-address certificates (no CN) streamed with no identity. Nimbus2027 entry 1760335269 (the 1.1.1.1 certificate) now lists `1.1.1.1` and `2606:4700:4700::1111` (IPv6 compressed), and a 25 s run showed 18 Let's Encrypt `YE1`/`YR1` entries naming only IP addresses |
 | `--ct-json` | one JSON entry per line | fixed in afadf94f (4473 lines, all JSON; statistics on stderr) |
 | `--ct-silent` | entries only, no statistics block | verified |
 | `--ct-beginning` | entries start at index 0 | verified |

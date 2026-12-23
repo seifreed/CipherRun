@@ -572,30 +572,39 @@ impl CtStreamer {
 
     /// Print a certificate entry (human-readable)
     fn print_entry(entry: &CtLogEntry) {
-        println!(
-            "\n[{}] Certificate from {} (index {})",
+        print!("{}", Self::format_entry(entry));
+    }
+
+    /// Render a certificate entry as the human-readable stream block.
+    fn format_entry(entry: &CtLogEntry) -> String {
+        let certificate = &entry.certificate;
+        let mut out = format!(
+            "\n[{}] Certificate from {} (index {})\n",
             entry.timestamp.format("%Y-%m-%d %H:%M:%S"),
             entry.log_source,
             entry.index
         );
-
-        if let Some(ref cn) = entry.certificate.subject_cn {
-            println!("  CN: {}", cn);
+        if let Some(cn) = &certificate.subject_cn {
+            out.push_str(&format!("  CN: {cn}\n"));
         }
-
-        if !entry.certificate.subject_an.is_empty() {
-            println!("  SANs:");
-            for san in &entry.certificate.subject_an {
-                println!("    - {}", san);
+        if !certificate.subject_an.is_empty() {
+            out.push_str("  SANs:\n");
+            for san in &certificate.subject_an {
+                out.push_str(&format!("    - {san}\n"));
             }
         }
-
-        if let Some(ref issuer) = entry.certificate.issuer_cn {
-            println!("  Issuer: {}", issuer);
+        if !certificate.ip_addresses.is_empty() {
+            out.push_str("  IP SANs:\n");
+            for address in &certificate.ip_addresses {
+                out.push_str(&format!("    - {address}\n"));
+            }
         }
-
-        println!("  Serial: {}", entry.certificate.serial);
-        println!("  Type: {:?}", entry.cert_type);
+        if let Some(issuer) = &certificate.issuer_cn {
+            out.push_str(&format!("  Issuer: {issuer}\n"));
+        }
+        out.push_str(&format!("  Serial: {}\n", certificate.serial));
+        out.push_str(&format!("  Type: {:?}\n", entry.cert_type));
+        out
     }
 }
 
@@ -2037,6 +2046,7 @@ mod tests {
                 der: vec![0x01, 0x02],
                 subject_cn: Some("example.com".to_string()),
                 subject_an: vec!["example.com".to_string()],
+                ip_addresses: vec!["192.0.2.7".to_string(), "2001:db8::1".to_string()],
                 issuer_cn: Some("issuer".to_string()),
                 not_before: Utc::now(),
                 not_after: Utc::now(),
@@ -2044,7 +2054,22 @@ mod tests {
             },
         };
 
+        let text = CtStreamer::format_entry(&entry);
+        assert!(text.contains("  CN: example.com\n  SANs:\n    - example.com\n"));
+        assert!(text.contains("  IP SANs:\n    - 192.0.2.7\n    - 2001:db8::1\n"));
+        assert!(text.contains("  Issuer: issuer\n  Serial: 01\n"));
         CtStreamer::print_entry(&entry);
+
+        let json: serde_json::Value =
+            serde_json::from_str(&serialize_entry(&entry, "test", 1).unwrap()).unwrap();
+        assert_eq!(
+            json["certificate"]["ip_addresses"],
+            serde_json::json!(["192.0.2.7", "2001:db8::1"])
+        );
+        assert_eq!(
+            json["certificate"]["subject_an"],
+            serde_json::json!(["example.com"])
+        );
     }
 
     #[test]
@@ -2058,6 +2083,7 @@ mod tests {
                 der: vec![0x01, 0x02],
                 subject_cn: None,
                 subject_an: Vec::new(),
+                ip_addresses: Vec::new(),
                 issuer_cn: None,
                 not_before: Utc::now(),
                 not_after: Utc::now(),
@@ -2065,6 +2091,10 @@ mod tests {
             },
         };
 
+        let text = CtStreamer::format_entry(&entry);
+        assert!(!text.contains("SANs"));
+        assert!(!text.contains("CN:"));
+        assert!(text.ends_with("  Serial: 02\n  Type: PreCertificate\n"));
         CtStreamer::print_entry(&entry);
     }
 

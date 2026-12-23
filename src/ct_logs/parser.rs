@@ -30,6 +30,10 @@ pub struct Certificate {
     pub subject_cn: Option<String>,
     /// Subject Alternative Names (DNS names)
     pub subject_an: Vec<String>,
+    /// Subject Alternative Name IP addresses (iPAddress entries), in
+    /// canonical text form (IPv6 compressed per RFC 5952)
+    #[serde(default)]
+    pub ip_addresses: Vec<String>,
     /// Issuer Common Name
     pub issuer_cn: Option<String>,
     /// Not before timestamp
@@ -74,6 +78,23 @@ fn datetime_from_millis(timestamp_ms: u64, field: &str) -> Result<DateTime<Utc>>
         ((timestamp_ms % 1000) * 1_000_000) as u32,
         field,
     )
+}
+
+/// Render an iPAddress SAN (RFC 5280 §4.2.1.6: 4 octets for IPv4, 16 for
+/// IPv6) in canonical text form; any other length is a malformed SAN.
+fn ip_from_san_octets(octets: &[u8]) -> Result<String> {
+    if let Ok(v4) = <[u8; 4]>::try_from(octets) {
+        return Ok(std::net::IpAddr::from(v4).to_string());
+    }
+    if let Ok(v6) = <[u8; 16]>::try_from(octets) {
+        return Ok(std::net::IpAddr::from(v6).to_string());
+    }
+    Err(TlsError::ParseError {
+        message: format!(
+            "Failed to parse subject alternative name: IP address SAN has {} bytes, expected 4 or 16",
+            octets.len()
+        ),
+    })
 }
 
 fn read_u24_at(data: &[u8], offset: usize, context: &str) -> Result<u32> {
@@ -245,8 +266,9 @@ impl Parser {
             .and_then(|cn| cn.as_str().ok())
             .map(escape_control_chars);
 
-        // Extract Subject Alternative Names (DNS names only)
+        // Extract Subject Alternative Names: dNSName and iPAddress entries
         let mut subject_an = Vec::new();
+        let mut ip_addresses = Vec::new();
         if let Some(san_ext) = tbs
             .subject_alternative_name()
             .map_err(|e| TlsError::ParseError {
@@ -254,8 +276,12 @@ impl Parser {
             })?
         {
             for name in &san_ext.value.general_names {
-                if let GeneralName::DNSName(dns) = name {
-                    subject_an.push(escape_control_chars(dns));
+                match name {
+                    GeneralName::DNSName(dns) => subject_an.push(escape_control_chars(dns)),
+                    GeneralName::IPAddress(octets) => {
+                        ip_addresses.push(escape_control_chars(&ip_from_san_octets(octets)?))
+                    }
+                    _ => {}
                 }
             }
         }
@@ -288,6 +314,7 @@ impl Parser {
             der: der.to_vec(),
             subject_cn,
             subject_an,
+            ip_addresses,
             issuer_cn,
             not_before,
             not_after,
@@ -443,7 +470,47 @@ mod tests {
         assert_eq!(parsed.cert_type, CertType::X509Certificate);
         assert!(parsed.certificate.subject_cn.is_some());
         assert_eq!(parsed.certificate.subject_an, ["www.example.com"]);
+        assert_eq!(parsed.certificate.ip_addresses, ["127.0.0.1"]);
         assert_eq!(parsed.certificate.der, cert_der);
+    }
+
+    #[test]
+    fn test_parse_entry_reports_ip_address_sans_in_canonical_form() {
+        // Let's Encrypt issues IP-address certificates with no subject CN and
+        // only iPAddress SANs; the entry must still carry their identity.
+        let mut params = rcgen::CertificateParams::new(vec![
+            "198.51.100.7".to_string(),
+            "2001:0db8:0000:0000:0000:0000:0000:0001".to_string(),
+            "dual.example.com".to_string(),
+        ])
+        .unwrap();
+        params.distinguished_name = rcgen::DistinguishedName::new();
+        let key = rcgen::KeyPair::generate().unwrap();
+        let cert_der = params.self_signed(&key).unwrap().der().to_vec();
+
+        let parser = Parser::new("test-log".to_string());
+        let parsed = parser
+            .parse_entry(&entry(build_leaf_input(&cert_der)), 3)
+            .unwrap();
+
+        assert_eq!(parsed.certificate.subject_cn, None);
+        assert_eq!(parsed.certificate.subject_an, ["dual.example.com"]);
+        assert_eq!(
+            parsed.certificate.ip_addresses,
+            ["198.51.100.7", "2001:db8::1"]
+        );
+    }
+
+    #[test]
+    fn test_parse_entry_rejects_ip_address_san_of_wrong_length() {
+        // SEQUENCE { [7] 8 octets }: an iPAddress SAN must hold 4 or 16 octets.
+        let cert_der = cert_with_raw_extension_der(
+            "2.5.29.17",
+            b"\x30\x0a\x87\x08\xc6\x33\x64\x07\xff\xff\xff\x00",
+        );
+        let entry = entry(build_leaf_input(&cert_der));
+
+        assert_parse_entry_error(&entry, "IP address SAN has 8 bytes, expected 4 or 16");
     }
 
     #[test]

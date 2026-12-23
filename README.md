@@ -659,7 +659,16 @@ ct_discovery_suffixes = ["example.com"]
 
 Then run `cipherrun --ct-logs --ct-monitor-config monitor.toml`. CT names are
 deduplicated, normalized, and rejected unless they match an allowlisted suffix;
-an empty allowlist performs no discovery.
+an empty allowlist performs no discovery. An allowlist entry that is an IP
+address admits exactly that address from a certificate's iPAddress SANs (such
+as Let's Encrypt IP-address certificates, which have no CN), compared as an
+address (`2001:DB8:0::1` matches `2001:db8::1`); an address already in the
+inventory is not added again.
+
+Each streamed entry lists the dNSName SANs in `subject_an` (terminal `SANs:`)
+and the iPAddress SANs in `ip_addresses` (terminal `IP SANs:`), in canonical
+text form with IPv6 compressed (RFC 5952). An iPAddress SAN that is not 4 or
+16 bytes long makes the entry unparseable, as in a scanned certificate.
 
 Set `job_storage_dir` in `api.toml` for durable standalone job state. Queued,
 running, completed, failed, and cancelled jobs survive restarts; interrupted
@@ -2411,7 +2420,7 @@ The latest local all-workspace/all-features/all-targets LLVM run passed with 4,7
 
 At commit `093f7684`, the local all-workspace/all-features/all-targets LLVM run passed at 93.476378% line coverage (121,939/130,449). A raw TCP WebSocket integration test sends an invalid compressed-frame flag to both global and scan-specific streams, verifies clean closure, and checks their structured receive-failure events. The next local full run passed at 93.476994% (121,937/130,446) after removing a redundant pre-wait monitor state check; `Notify::notify_one` stores a permit when shutdown is requested before a waiter exists. The following full run passed at 93.489456% (122,000/130,496): a loopback test now exercises both bulk client simulation APIs and their failure results using the embedded current-client profiles. CI runs these tests in its workspace job and enforces the 93.47% floor.
 
-Certificate monitor tests verify CT discovery from allowlisted SANs when the certificate has no common name, including normalization of suffix and DNS-name casing and rejection of an IP SAN.
+Certificate monitor tests verify CT discovery from allowlisted SANs when the certificate has no common name, including normalization of suffix and DNS-name casing, rejection of an IP spelled in a dNSName under a name suffix, and iPAddress SANs matched against allowlisted addresses and existing IP inventory targets.
 
 Scan comparison tests exercise vulnerability fetch success and safe database error mapping through the PostgreSQL backend using an isolated temporary schema.
 
@@ -3391,7 +3400,7 @@ Database configuration tests now cover each missing PostgreSQL connection field,
 
 OCSP response validation now has a regression test that rejects trailing bytes in both the leaf and issuer DER inputs before trusting a signed status. All 32 OCSP tests pass; LLVM reports 70.97% line coverage (176/248) for `src/certificates/revocation/ocsp.rs`, unchanged because those checks share lines already exercised by existing tests. Project-wide 100% remains open.
 
-CT leaf parsing now tests too-short leaves, unsupported leaf and entry types, and a short precertificate; the successful X.509 fixture also verifies DNS SAN extraction while ignoring IP SANs. All 16 focused parser tests pass, and targeted LLVM coverage is 86.59% (155/179 lines); project-wide 100% remains open.
+CT leaf parsing now tests too-short leaves, unsupported leaf and entry types, and a short precertificate; the successful X.509 fixture also verifies DNS SAN extraction, with IP SANs reported separately in `ip_addresses`. All 16 focused parser tests pass, and targeted LLVM coverage is 86.59% (155/179 lines); project-wide 100% remains open.
 
 The `JobQueue` default contract now has a backend fixture that verifies unsupported lease renewal returns `false`, retry handling dead-letters by default, and pruning returns zero. The full locked workspace/all-features/all-targets LLVM run passes with 4,684 main-crate unit tests discovered, plus workspace integration and benchmark targets. Coverage is 92.625051% lines (54,960/59,336) and 6,059/6,446 functions; `src/api/jobs/queue.rs` is 86.58% (271/313), up from 267/313. Project-wide 100% remains open.
 

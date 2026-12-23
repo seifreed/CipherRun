@@ -267,11 +267,18 @@ impl MonitorDaemon {
         }
 
         let started = Instant::now();
+        // An allowlist entry that is an IP address admits exactly that
+        // address from an iPAddress SAN (or a CN/dNSName spelling one).
+        let allowlisted_ips: Vec<std::net::IpAddr> = suffixes
+            .iter()
+            .filter_map(|suffix| suffix.parse().ok())
+            .collect();
         let mut names = std::collections::BTreeSet::new();
         if let Some(common_name) = &entry.certificate.subject_cn {
             names.insert(common_name.clone());
         }
         names.extend(entry.certificate.subject_an.iter().cloned());
+        names.extend(entry.certificate.ip_addresses.iter().cloned());
 
         let mut inventory = self.inventory.lock().await;
         let mut added = 0;
@@ -282,15 +289,21 @@ impl MonitorDaemon {
                 .strip_prefix("*.")
                 .unwrap_or(raw_name.trim().trim_end_matches('.'))
                 .to_ascii_lowercase();
-            if name.is_empty()
-                || looks_like_dotted_ip_literal(&name)
-                || validate_hostname(&name).is_err()
-                || !suffixes
-                    .iter()
-                    .any(|suffix| name == *suffix || name.ends_with(&format!(".{suffix}")))
-            {
-                continue;
-            }
+            let name = match name.parse::<std::net::IpAddr>() {
+                Ok(address) if allowlisted_ips.contains(&address) => address.to_string(),
+                Ok(_) => continue,
+                Err(_)
+                    if name.is_empty()
+                        || looks_like_dotted_ip_literal(&name)
+                        || validate_hostname(&name).is_err()
+                        || !suffixes.iter().any(|suffix| {
+                            name == *suffix || name.ends_with(&format!(".{suffix}"))
+                        }) =>
+                {
+                    continue;
+                }
+                Err(_) => name,
+            };
             if inventory.get_domain(&name).is_some() {
                 continue;
             }
@@ -976,6 +989,7 @@ mod tests {
                 der: Vec::new(),
                 subject_cn: subject_cn.map(str::to_string),
                 subject_an: subject_an.iter().map(|name| (*name).to_string()).collect(),
+                ip_addresses: Vec::new(),
                 issuer_cn: Some("Test CA".to_string()),
                 not_before: Utc::now(),
                 not_after: Utc::now(),
@@ -1927,6 +1941,65 @@ mod tests {
                 .await
                 .expect("allowlisted SAN should be ingested"),
             1
+        );
+        assert_eq!(daemon.stats().await.total_domains, 1);
+    }
+
+    #[tokio::test]
+    async fn ct_discovery_matches_ip_address_sans_against_allowlisted_addresses() {
+        // An IP-address certificate (no CN, iPAddress SANs only) is admitted
+        // by an allowlisted address, compared as an address, not as text.
+        let mut config = MonitorConfig::default();
+        config.monitor.ct_discovery_suffixes = vec![
+            "example.com".to_string(),
+            "198.51.100.7".to_string(),
+            "2001:DB8:0:0::1".to_string(),
+        ];
+        let daemon = MonitorDaemon::new(config)
+            .await
+            .expect("daemon should initialize");
+        let mut entry = ct_entry(None, &[]);
+        entry.certificate.ip_addresses = vec![
+            "198.51.100.7".to_string(),
+            "2001:db8::1".to_string(),
+            "203.0.113.9".to_string(),
+        ];
+
+        assert_eq!(
+            daemon
+                .ingest_ct_entry(&entry)
+                .await
+                .expect("allowlisted IP SANs should be ingested"),
+            2
+        );
+        let inventory = daemon.inventory.lock().await;
+        assert!(inventory.get_domain("198.51.100.7").is_some());
+        assert!(inventory.get_domain("[2001:db8::1]:443").is_some());
+        assert!(inventory.get_domain("203.0.113.9").is_none());
+        drop(inventory);
+        assert_eq!(daemon.stats().await.total_domains, 2);
+    }
+
+    #[tokio::test]
+    async fn ct_ip_address_san_matches_an_existing_ip_inventory_target() {
+        let mut config = MonitorConfig::default();
+        config.monitor.ct_discovery_suffixes = vec!["2001:db8::1".to_string()];
+        let daemon = MonitorDaemon::new(config)
+            .await
+            .expect("daemon should initialize");
+        daemon
+            .add_domain(MonitoredDomain::new("2001:db8:0::1".to_string(), 443))
+            .await
+            .expect("IP target should be accepted");
+        let mut entry = ct_entry(None, &[]);
+        entry.certificate.ip_addresses = vec!["2001:db8::1".to_string()];
+
+        assert_eq!(
+            daemon
+                .ingest_ct_entry(&entry)
+                .await
+                .expect("known IP target should be a no-op"),
+            0
         );
         assert_eq!(daemon.stats().await.total_domains, 1);
     }
