@@ -1,6 +1,7 @@
 // Middleware Module
 
 pub mod auth;
+pub mod auth_throttle;
 pub mod cors;
 pub mod metrics;
 pub mod proxy;
@@ -10,6 +11,7 @@ pub use auth::{
     AuthExtension, authenticate, check_permission, get_auth_extension, get_permission,
     require_admin, require_user,
 };
+pub use auth_throttle::{AuthFailureThrottle, throttle_failed_authentication};
 pub use cors::cors_layer_with_origins;
 pub use metrics::metrics;
 pub use rate_limit::{PerKeyRateLimiter, rate_limit};

@@ -451,7 +451,10 @@ unknown path or unsupported method, is `ApiErrorResponse` JSON; branch on its
 `PAYLOAD_TOO_LARGE`, `UNSUPPORTED_MEDIA_TYPE`, `INVALID_BODY`,
 `INVALID_WEBSOCKET_UPGRADE`, `NOT_FOUND`, `METHOD_NOT_ALLOWED`).
 API `/metrics` needs an Admin key (others get 403); 401s carry
-`WWW-Authenticate: Bearer`. `worker_allowed_cidrs` also scopes
+`WWW-Authenticate: Bearer`. A client address (IPv4, IPv6 /64, after
+`trusted_proxy_cidrs`) with `auth_failure_limit` 401s (default 10) in
+`auth_failure_window_seconds` (300) gets 429 on every request, valid key
+included, for one window; tests hammering bad keys from one address hit it. `worker_allowed_cidrs` also scopes
 `/compliance` and `/policies/{id}/evaluate`; a refused target is a 400.
 When their scan cannot reach the target they answer as a gateway: 502
 `TARGET_DNS_FAILED`/`TARGET_UNREACHABLE`/`TARGET_HANDSHAKE_FAILED`, 504

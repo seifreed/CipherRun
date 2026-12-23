@@ -857,6 +857,20 @@ filter (for example `RUST_LOG=info,audit=info`).
 Credentials assigned to the same `tenant_id` share the configured request quota;
 unscoped credentials remain isolated per key.
 
+Failed authentications are throttled per client address, which the per-key
+quota cannot do because it needs a valid key. Each 401 answer counts against
+the client address (an IPv4 address or an IPv6 /64, resolved through
+`trusted_proxy_cidrs` as for the audit event); an address that collects
+`auth_failure_limit` failures (default 10) within
+`auth_failure_window_seconds` (default 300, at most 86400) gets 429
+(`RateLimitErrorResponse` with `Retry-After`) for every request for one window,
+before its credentials are checked, so a valid key from that address waits too
+while other clients behind the same proxy are unaffected. Health checks and
+Swagger UI are exempt, at most 10,000 addresses are tracked, and
+`auth_failure_limit = 0` disables the throttle. Each throttled address raises
+one `api.auth.throttled` WARN on the `audit` target with its `client_ip`; the
+attempted keys are never logged.
+
 Set `worker_allowed_cidrs` in the API config to constrain worker DNS results to
 administrator-owned network scopes. The client cannot widen this list; every
 resolved private address must match an allowlisted CIDR. A private IP literal

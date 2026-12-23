@@ -563,6 +563,12 @@ impl ApiServer {
             .layer(axum_middleware::from_fn_with_state(
                 self.state.credential_store.clone(),
                 middleware::authenticate,
+            ))
+            // Throttle client addresses whose credentials keep failing; it
+            // wraps authentication so it sees the 401 answers.
+            .layer(axum_middleware::from_fn_with_state(
+                self.state.clone(),
+                middleware::throttle_failed_authentication,
             ));
 
         // CORS is opt-in and only permits explicitly configured origins.
@@ -1949,6 +1955,167 @@ mod tests {
         let stats = state.stats.read().await;
         assert_eq!(stats.total_responses, 3);
         assert_eq!(stats.http_responses_4xx, 2);
+    }
+
+    async fn send_from_client(
+        app: &Router,
+        forwarded_for: &str,
+        path: &str,
+        api_key: Option<&str>,
+    ) -> axum::response::Response {
+        let mut builder = Request::builder()
+            .uri(path)
+            .header("x-forwarded-for", forwarded_for);
+        if let Some(api_key) = api_key {
+            builder = builder.header("X-API-Key", api_key);
+        }
+        let mut request = builder.body(Body::empty()).expect("request should build");
+        // Every request arrives through the same trusted reverse proxy.
+        request
+            .extensions_mut()
+            .insert(axum::extract::ConnectInfo(PeerAddr(
+                "192.0.2.10:443".parse().unwrap(),
+            )));
+        app.clone()
+            .oneshot(request)
+            .await
+            .expect("request should complete")
+    }
+
+    #[tokio::test]
+    async fn router_throttles_client_addresses_with_repeated_failed_authentications() {
+        let mut config = ApiConfig {
+            auth_failure_limit: 3,
+            auth_failure_window_seconds: 300,
+            trusted_proxy_cidrs: vec!["192.0.2.0/24".parse().unwrap()],
+            ..Default::default()
+        };
+        config.api_keys.clear();
+        config
+            .api_keys
+            .insert("valid-user-key".to_string(), Permission::User);
+        let server = ApiServer::new(config).expect("server should build");
+        let app = server.router().expect("router should build");
+        let (logs, guard) = crate::test_tracing::capture_json_logs();
+        let attacker = "198.51.100.66";
+
+        for guess in ["guess-1", "guess-2", "guess-3"] {
+            let response = send_from_client(&app, attacker, "/api/v1/stats", Some(guess)).await;
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        }
+        let throttled = send_from_client(&app, attacker, "/api/v1/stats", Some("guess-4")).await;
+        assert_eq!(throttled.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(throttled.headers()["retry-after"], "300");
+        assert_eq!(throttled.headers()["x-ratelimit-limit"], "3");
+        assert_eq!(throttled.headers()["x-ratelimit-remaining"], "0");
+        assert!(throttled.headers().contains_key("x-ratelimit-reset"));
+        assert!(throttled.headers().contains_key("x-request-id"));
+        let body = axum::body::to_bytes(throttled.into_body(), usize::MAX)
+            .await
+            .expect("body should be readable");
+        let body: serde_json::Value = serde_json::from_slice(&body).expect("JSON body");
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "error": "Too many failed authentication attempts",
+                "limit": 3,
+                "window_seconds": 300,
+                "retry_after": 300,
+            })
+        );
+
+        // A throttled address is refused before its credentials are checked,
+        // so a valid key is no oracle; a forged leftmost entry changes nothing.
+        let valid = send_from_client(&app, attacker, "/api/v1/stats", Some("valid-user-key")).await;
+        assert_eq!(valid.status(), StatusCode::TOO_MANY_REQUESTS);
+        let spoofed = send_from_client(
+            &app,
+            &format!("203.0.113.1, {attacker}"),
+            "/api/v1/stats",
+            Some("guess-5"),
+        )
+        .await;
+        assert_eq!(spoofed.status(), StatusCode::TOO_MANY_REQUESTS);
+        let unauthenticated = send_from_client(&app, attacker, "/api/v1/stats", None).await;
+        assert_eq!(unauthenticated.status(), StatusCode::TOO_MANY_REQUESTS);
+        // Health checks need no credentials and stay reachable.
+        let health = send_from_client(&app, attacker, "/api/v1/health", None).await;
+        assert_eq!(health.status(), StatusCode::OK);
+
+        // Another client behind the same proxy is not blocked by those failures.
+        let neighbour = "198.51.100.8";
+        let other =
+            send_from_client(&app, neighbour, "/api/v1/stats", Some("valid-user-key")).await;
+        assert_eq!(other.status(), StatusCode::OK);
+        let other_typo = send_from_client(&app, neighbour, "/api/v1/stats", Some("typo")).await;
+        assert_eq!(other_typo.status(), StatusCode::UNAUTHORIZED);
+        drop(guard);
+
+        let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+        let events: Vec<serde_json::Value> = logs
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .filter(|event: &serde_json::Value| {
+                event["fields"]["event_name"] == "api.auth.throttled"
+            })
+            .collect();
+        assert_eq!(events.len(), 1, "one audit event per throttled address");
+        let event = &events[0];
+        assert_eq!(event["level"], "WARN");
+        assert_eq!(event["target"], "audit");
+        assert_eq!(event["fields"]["client_ip"], attacker);
+        assert_eq!(event["fields"]["failures"], 3);
+        assert_eq!(event["fields"]["block_seconds"], 300);
+        assert!(!logs.contains("guess-"), "no attempted key is logged");
+        assert!(logs.contains("api.auth.throttle.rejected"));
+    }
+
+    #[tokio::test]
+    async fn router_failed_authentication_throttle_can_be_disabled() {
+        let mut config = ApiConfig {
+            auth_failure_limit: 0,
+            trusted_proxy_cidrs: vec!["192.0.2.0/24".parse().unwrap()],
+            ..Default::default()
+        };
+        config.api_keys.clear();
+        config
+            .api_keys
+            .insert("valid-user-key".to_string(), Permission::User);
+        let server = ApiServer::new(config).expect("server should build");
+        let app = server.router().expect("router should build");
+        for _ in 0..20 {
+            let response =
+                send_from_client(&app, "198.51.100.66", "/api/v1/stats", Some("guess")).await;
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        }
+    }
+
+    #[tokio::test]
+    async fn router_without_client_address_skips_the_failed_authentication_throttle() {
+        let mut config = ApiConfig {
+            auth_failure_limit: 1,
+            ..Default::default()
+        };
+        config.api_keys.clear();
+        config
+            .api_keys
+            .insert("valid-user-key".to_string(), Permission::User);
+        let server = ApiServer::new(config).expect("server should build");
+        let app = server.router().expect("router should build");
+        for _ in 0..3 {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri("/api/v1/stats")
+                        .header("X-API-Key", "guess")
+                        .body(Body::empty())
+                        .expect("request should build"),
+                )
+                .await
+                .expect("request should complete");
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        }
     }
 
     #[tokio::test]

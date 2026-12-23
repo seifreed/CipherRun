@@ -4,7 +4,7 @@ use crate::Result;
 use crate::api::{
     config::ApiConfig,
     jobs::{FileJobStorage, InMemoryJobQueue, JobQueue, ScanExecutor},
-    middleware::rate_limit::PerKeyRateLimiter,
+    middleware::{auth_throttle::AuthFailureThrottle, rate_limit::PerKeyRateLimiter},
     models::response::ProgressMessage,
     ws::tickets::StreamTicketManager,
 };
@@ -20,6 +20,12 @@ use tokio::task::JoinHandle;
 /// How often the per-key rate-limiter is swept to evict stale entries. Without
 /// this the limiter's maps grow unbounded for the process lifetime.
 const RATE_LIMITER_CLEANUP_INTERVAL_SECS: u64 = 300;
+
+/// Drop expired per-key quota and failed-authentication entries.
+fn sweep_request_limiters(rate_limiter: &PerKeyRateLimiter, auth_throttle: &AuthFailureThrottle) {
+    rate_limiter.cleanup();
+    auth_throttle.cleanup();
+}
 const JOB_RETENTION_CLEANUP_INTERVAL_SECS: u64 = 3600;
 const MAX_WEBHOOK_SECRET_BYTES: u64 = 4096;
 
@@ -59,6 +65,9 @@ pub struct AppState {
 
     /// Rate limiter for per-key rate limiting
     pub rate_limiter: Arc<PerKeyRateLimiter>,
+
+    /// Per-client-address counter of failed authentications
+    pub auth_throttle: Arc<AuthFailureThrottle>,
 
     /// Database pool (optional)
     pub db_pool: Option<Arc<DatabasePool>>,
@@ -609,6 +618,7 @@ impl AppState {
 
         // Create rate limiter
         let rate_limiter = Arc::new(PerKeyRateLimiter::new(config.rate_limit_per_minute));
+        let auth_throttle = Arc::new(AuthFailureThrottle::from_config(&config));
 
         // Policy storage directory comes from the API config; when unset the
         // policy endpoints report 503 Service Unavailable.
@@ -626,6 +636,7 @@ impl AppState {
             start_time: Instant::now(),
             stats,
             rate_limiter,
+            auth_throttle,
             db_pool: None,
             policy_dir,
             stream_tickets: Arc::new(StreamTicketManager::new()?),
@@ -696,6 +707,7 @@ impl AppState {
         // grow for the lifetime of the process (one entry per distinct API key,
         // never freed) — a slow memory leak.
         let rate_limiter = self.rate_limiter.clone();
+        let auth_throttle = self.auth_throttle.clone();
         let mut rate_limit_shutdown = shutdown_rx;
         let rate_limit_cleanup_task = crate::utils::task::spawn_with_current_span(async move {
             let mut ticker = tokio::time::interval(std::time::Duration::from_secs(
@@ -707,7 +719,7 @@ impl AppState {
                 // `false` update is not a shutdown and keeps the sweeper running.
                 tokio::select! {
                     _ = rate_limit_shutdown.wait_for(|stop| *stop) => break,
-                    _ = ticker.tick() => rate_limiter.cleanup(),
+                    _ = ticker.tick() => sweep_request_limiters(&rate_limiter, &auth_throttle),
                 }
             }
         });
@@ -1652,6 +1664,13 @@ mod tests {
         };
 
         assert!(AppState::new(config).is_ok());
+    }
+
+    #[test]
+    fn sweep_request_limiters_runs_both_cleanups() {
+        let rate_limiter = PerKeyRateLimiter::new(10);
+        let auth_throttle = AuthFailureThrottle::new(10, 300);
+        sweep_request_limiters(&rate_limiter, &auth_throttle);
     }
 
     #[test]

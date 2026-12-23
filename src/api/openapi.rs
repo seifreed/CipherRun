@@ -338,7 +338,7 @@ fn document_access_errors(responses: &mut Responses) {
         .or_insert_with(|| {
             RefOr::T(
             json_response(
-                "Per-key (or per-tenant) rate limit exceeded; administrator keys are not limited",
+                "Per-key (or per-tenant) rate limit exceeded (administrator keys are not limited), or too many failed authentications from the client address",
                 "RateLimitErrorResponse",
             )
             .header("Retry-After", integer_header("Seconds until the quota resets"))

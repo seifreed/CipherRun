@@ -626,6 +626,7 @@ mod tests {
             start_time: Instant::now(),
             stats: Arc::new(RwLock::new(ApiStats::default())),
             rate_limiter: Arc::new(PerKeyRateLimiter::new(100)),
+            auth_throttle: Arc::new(crate::api::middleware::AuthFailureThrottle::new(10, 300)),
             db_pool: None,
             policy_dir: None,
             stream_tickets: Arc::new(crate::api::ws::tickets::StreamTicketManager::new().unwrap()),

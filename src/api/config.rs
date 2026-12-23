@@ -57,6 +57,18 @@ pub struct ApiConfig {
     /// Rate limit per minute per API key
     pub rate_limit_per_minute: u32,
 
+    /// Failed authentications (401 answers) one client address may cause
+    /// within `auth_failure_window_seconds` before its requests are answered
+    /// with 429 for that long. Counted per IPv4 address or IPv6 /64, after
+    /// `trusted_proxy_cidrs` resolution. `0` disables the throttle.
+    #[serde(default = "default_auth_failure_limit")]
+    pub auth_failure_limit: u32,
+
+    /// Window in which failed authentications are counted, and how long a
+    /// client address that reached `auth_failure_limit` stays throttled.
+    #[serde(default = "default_auth_failure_window_seconds")]
+    pub auth_failure_window_seconds: u64,
+
     /// Maximum request body size in bytes
     pub max_body_size: usize,
 
@@ -389,6 +401,17 @@ const fn default_max_scan_duration_seconds() -> u64 {
     60 * 60
 }
 
+const fn default_auth_failure_limit() -> u32 {
+    10
+}
+
+const fn default_auth_failure_window_seconds() -> u64 {
+    5 * 60
+}
+
+/// Longest accepted failed-authentication window (one day).
+const MAX_AUTH_FAILURE_WINDOW_SECONDS: u64 = 24 * 60 * 60;
+
 impl ApiCredential {
     pub fn from_secret(
         key_id: String,
@@ -445,6 +468,8 @@ impl ApiConfig {
             enable_cors: false, // SECURITY: Disable CORS by default
             allowed_origins: Vec::new(),
             rate_limit_per_minute: 100,
+            auth_failure_limit: default_auth_failure_limit(),
+            auth_failure_window_seconds: default_auth_failure_window_seconds(),
             max_body_size: 1024 * 1024,   // 1MB
             request_timeout_seconds: 300, // 5 minutes
             ws_ping_interval_seconds: 30,
@@ -712,6 +737,13 @@ impl ApiConfig {
         if self.rate_limit_per_minute == 0 {
             return Err(TlsError::ConfigError {
                 message: "rate_limit_per_minute must be greater than 0".to_string(),
+            });
+        }
+        if !(1..=MAX_AUTH_FAILURE_WINDOW_SECONDS).contains(&self.auth_failure_window_seconds) {
+            return Err(TlsError::ConfigError {
+                message: format!(
+                    "auth_failure_window_seconds must be between 1 and {MAX_AUTH_FAILURE_WINDOW_SECONDS}"
+                ),
             });
         }
         if self.max_concurrent_scans == 0 {
@@ -1095,6 +1127,20 @@ mod tests {
                     ..Default::default()
                 },
                 "rate_limit_per_minute",
+            ),
+            (
+                ApiConfig {
+                    auth_failure_window_seconds: 0,
+                    ..Default::default()
+                },
+                "auth_failure_window_seconds",
+            ),
+            (
+                ApiConfig {
+                    auth_failure_window_seconds: MAX_AUTH_FAILURE_WINDOW_SECONDS + 1,
+                    ..Default::default()
+                },
+                "auth_failure_window_seconds",
             ),
             (
                 ApiConfig {
@@ -1583,6 +1629,8 @@ enable_swagger = false
         let defaults: ApiConfig = toml::from_str(BASE).expect("config should parse");
         assert_eq!(defaults.shutdown_grace_seconds, 25);
         assert_eq!(defaults.max_scan_duration_seconds, 3600);
+        assert_eq!(defaults.auth_failure_limit, 10);
+        assert_eq!(defaults.auth_failure_window_seconds, 300);
 
         let configured: ApiConfig = toml::from_str(&format!(
             "shutdown_grace_seconds = 0\nmax_scan_duration_seconds = 600\n{BASE}"
