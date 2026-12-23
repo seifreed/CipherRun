@@ -1585,7 +1585,11 @@ mode accepts) instead of being silently ignored. Every mode takes `-v`,
 `--compare`/`--changes`/`--trends`/`--dashboard` take `--db-config`, `--json`,
 `--json-pretty`, `-o`, `--outprefix`, `--overwrite` and `-q`; `--db-init`,
 `--cleanup-days` and `--history` take `--db-config` and `--history-limit`; the
-monitor flags are described under certificate monitoring. Likewise a flag that
+monitor flags are described under certificate monitoring. The listing and
+example-file flags (`--show-ciphers`, `--list-compliance`, `--local`, which
+also takes `--openssl`, `--api-config-example` and `--db-config-example`) exit
+without scanning, so a target or scan flag next to them is an error too.
+Likewise a flag that
 only acts with another one is an error without it: `--history-limit` needs
 `--history`; `--db-config` needs `--store`, a database action, an analytics
 query, `--serve` or `--worker`; `--api-host`/`--api-port`/`--api-max-concurrent`/

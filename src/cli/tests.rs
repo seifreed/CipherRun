@@ -2081,3 +2081,57 @@ fn flags_of_an_inactive_mode_are_rejected() {
             .unwrap_or_else(|error| panic!("{argv:?} must be accepted: {error}"));
     }
 }
+
+#[test]
+fn listing_and_example_flags_reject_a_scan_they_would_skip() {
+    let parse = |argv: &[&str]| {
+        let mut full = vec!["cipherrun"];
+        full.extend_from_slice(argv);
+        Args::parse_with_sources_from(full).expect("arguments should parse")
+    };
+
+    for argv in [
+        &["--show-ciphers", "--no-color"][..],
+        &["--list-compliance"],
+        &["--api-config-example", "api.toml"],
+        &["--db-config-example", "db.toml", "-v"],
+        &["--local", "--openssl", "/usr/bin/openssl"],
+    ] {
+        parse(argv)
+            .validate()
+            .unwrap_or_else(|error| panic!("{argv:?} must be accepted: {error}"));
+    }
+
+    for (argv, expected) in [
+        (
+            &["--show-ciphers", "example.com"][..],
+            "<target> is not supported with --show-ciphers",
+        ),
+        (
+            &[
+                "--list-compliance",
+                "--compliance",
+                "pci-dss-v4",
+                "example.com",
+            ][..],
+            "<target> is not supported with --list-compliance",
+        ),
+        (
+            &["--api-config-example", "a.toml", "--serve"][..],
+            "--api-config-example is not supported with --serve",
+        ),
+        (
+            &["--db-config-example", "d.toml", "-p", "example.com"][..],
+            "<target> is not supported with --db-config-example",
+        ),
+        (
+            &["--local", "--ssl-native"][..],
+            "--ssl-native is not supported with --local",
+        ),
+    ] {
+        let error = parse(argv)
+            .validate()
+            .expect_err("a flag the listing mode skips must be rejected");
+        assert!(error.to_string().contains(expected), "{argv:?}: {error}");
+    }
+}

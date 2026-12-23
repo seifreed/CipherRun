@@ -307,7 +307,8 @@ Exit codes:
 Other modes are `--serve` (REST API), `--worker`, `--monitor`, `--ct-logs`, and
 database history (`--db-config`, `--store`, `--history`, ...). See `--help`.
 Non-scan modes (subcommands, `--serve`, `--worker`, `--monitor`,
-`--test-alert`, `--ct-logs`, analytics, `--db-init`/`--cleanup-days`/`--history`)
+`--test-alert`, `--ct-logs`, analytics, `--db-init`/`--cleanup-days`/`--history`,
+and the exit-early `--show-ciphers`/`--list-compliance`/`--local`/`--*-config-example`)
 reject any global flag they do not act on, naming it and listing what they
 accept (e.g. `--sni-name ... pqc --ssh-host` is an error). Flags of an
 inactive mode are errors too: `--db-config` without `--store`/a DB action/

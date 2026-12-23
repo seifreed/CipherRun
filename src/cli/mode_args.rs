@@ -165,6 +165,21 @@ impl Args {
                 "--db-init/--cleanup-days/--history",
                 &[COMMON_ARGS, DATABASE_ARGS],
             ),
+            // Listing and example-file flags print or write once and exit
+            // before any scan, in this order.
+            None if self.api_server.config_example.is_some() => (
+                "--api-config-example",
+                &[COMMON_ARGS, &["api_config_example"]],
+            ),
+            None if self.compliance.list_frameworks => {
+                ("--list-compliance", &[COMMON_ARGS, &["list_frameworks"]])
+            }
+            None if self.database.config_example.is_some() => (
+                "--db-config-example",
+                &[COMMON_ARGS, &["db_config_example"]],
+            ),
+            None if self.scan.show_ciphers => ("--show-ciphers", &[COMMON_ARGS, &["show_ciphers"]]),
+            None if self.tls.local => ("--local", &[COMMON_ARGS, &["local", "openssl_path"]]),
             None => return None,
         };
         Some(ModeFlags { name, allowed })
