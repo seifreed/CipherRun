@@ -2208,7 +2208,8 @@ reply to a TLS ClientHello is not TLS/SSL ("HTTP/1.0 400 Bad"); not a
 TLS/SSL service)`, exit 1 (API `502 TARGET_HANDSHAKE_FAILED`, without the quoted bytes), instead of a report
 listing every protocol as "Not supported" and exiting 0. When the scan sent
 no STARTTLS and the reply looks like a plaintext greeting of a STARTTLS
-protocol (`220` SMTP/FTP, `* OK` IMAP, `+OK` POP3, an XMPP stream, an LDAP
+protocol (`220` SMTP/FTP/LMTP, `200`/`201` NNTP, `* OK` IMAP, `+OK` POP3, a
+ManageSieve capability line, an IRC `NOTICE`/`ERROR`, an XMPP stream, an LDAP
 Notice of Disconnection, a MySQL handshake), the error names the `-t`
 protocol to use: `...; not a TLS/SSL service; it looks like a plaintext SMTP
 greeting, try -t smtp to scan TLS after STARTTLS` (a `220` greeting naming

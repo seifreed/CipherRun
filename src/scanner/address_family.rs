@@ -310,17 +310,23 @@ pub(crate) struct StarttlsHint {
 
 /// The STARTTLS protocol whose plaintext greeting (or reply to garbage)
 /// starts `reply`, as testssl.sh points a plaintext port at `--starttls`:
-/// a `220` greeting is FTP or SMTP (RFC 959, RFC 5321; either when it names
-/// neither), `* OK`/`* PREAUTH` IMAP (RFC 9051), `+OK` POP3 (RFC 1939), an
-/// XML stream XMPP (RFC 6120), an LDAPMessage with messageID 0 carrying an
-/// extendedResp LDAP's Notice of Disconnection (RFC 4511 section 4.4.1), and
-/// a protocol-10 handshake packet MySQL's initial greeting.
+/// a `220` greeting is FTP, SMTP or LMTP (RFC 959, RFC 5321, RFC 2033; SMTP
+/// or FTP when it names none), `200`/`201` NNTP (RFC 3977 section 5.1),
+/// `* OK`/`* PREAUTH` IMAP (RFC 9051), `+OK` POP3 (RFC 1939), a quoted
+/// capability line ManageSieve (RFC 5804 section 1.7), a prefixed `NOTICE`
+/// or `ERROR` IRC (RFC 2812), an XML stream XMPP (RFC 6120), an LDAPMessage
+/// with messageID 0 carrying an extendedResp LDAP's Notice of Disconnection
+/// (RFC 4511 section 4.4.1), and a protocol-10 handshake packet MySQL's
+/// initial greeting.
 fn starttls_hint(reply: &[u8]) -> Option<StarttlsHint> {
     let hint = |service, flags| Some(StarttlsHint { service, flags });
     let text = String::from_utf8_lossy(reply).to_ascii_uppercase();
     if text.starts_with("220") {
         if text.contains("FTP") {
             return hint("FTP", "-t ftp");
+        }
+        if text.contains("LMTP") {
+            return hint("LMTP", "-t lmtp");
         }
         if text.contains("SMTP") || text.contains("MAIL") {
             return hint("SMTP", "-t smtp");
@@ -332,6 +338,16 @@ fn starttls_hint(reply: &[u8]) -> Option<StarttlsHint> {
     }
     if text.starts_with("+OK") {
         return hint("POP3", "-t pop3");
+    }
+    if text.starts_with("200 ") || text.starts_with("201 ") {
+        return hint("NNTP", "-t nntp");
+    }
+    if text.starts_with("\"IMPLEMENTATION\"") || text.starts_with("\"SIEVE\"") {
+        return hint("ManageSieve", "-t sieve");
+    }
+    let irc_prefixed = text.starts_with(':') && text.contains(" NOTICE ");
+    if irc_prefixed || text.starts_with("NOTICE AUTH") || text.starts_with("ERROR :") {
+        return hint("IRC", "-t irc");
     }
     if text.starts_with("<?XML") || text.starts_with("<STREAM") {
         return hint("XMPP", "-t xmpp");
@@ -1594,6 +1610,29 @@ mod tests {
         );
         assert_eq!(flags(b"* PREAUTH ready\r\n"), Some("-t imap"));
         assert_eq!(flags(b"+OK Dovecot ready.\r\n"), Some("-t pop3"));
+        assert_eq!(flags(b"220 mx.example.com LMTP ready\r\n"), Some("-t lmtp"));
+        assert_eq!(
+            flags(b"200 news.example.com InterNetNews server INN 2.7 ready\r\n"),
+            Some("-t nntp")
+        );
+        assert_eq!(flags(b"201 news.example.com ready\r\n"), Some("-t nntp"));
+        assert_eq!(
+            flags(b"\"IMPLEMENTATION\" \"Dovecot Pigeonhole\"\r\n\"SIEVE\" \"fileinto\"\r\n"),
+            Some("-t sieve")
+        );
+        assert_eq!(flags(b"\"SIEVE\" \"fileinto\"\r\n"), Some("-t sieve"));
+        assert_eq!(
+            flags(b":irc.example.net NOTICE * :*** Looking up your hostname...\r\n"),
+            Some("-t irc")
+        );
+        assert_eq!(
+            flags(b"NOTICE AUTH :*** Processing connection\r\n"),
+            Some("-t irc")
+        );
+        assert_eq!(
+            flags(b"ERROR :Closing link: (unknown@192.0.2.1)\r\n"),
+            Some("-t irc")
+        );
         assert_eq!(
             flags(b"<?xml version='1.0'?><stream:stream"),
             Some("-t xmpp")
@@ -1609,6 +1648,8 @@ mod tests {
         for other in [
             &b"HTTP/1.0 400 Bad request\r\n"[..],
             b"SSH-2.0-OpenSSH_9.9\r\n",
+            b":not irc\r\n",
+            b"2000 records\r\n",
             &[0x30, 0x0c, 0x02, 0x01, 0x05],
             b"J\0\0",
         ] {
