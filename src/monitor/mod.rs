@@ -20,7 +20,7 @@ pub use alerts::{Alert, AlertChannel, AlertManager, AlertType};
 pub use config::MonitorConfig;
 pub use daemon::MonitorDaemon;
 pub use detector::{ChangeDetector, ChangeEvent, ChangeSeverity, ChangeType};
-pub use inventory::{AlertThresholds, CertificateInventory, MonitoredDomain};
+pub use inventory::{AddressCertificate, AlertThresholds, CertificateInventory, MonitoredDomain};
 pub use scheduler::SchedulingEngine;
 pub use types::{ScanHistory, ScanStatus};
 

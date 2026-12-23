@@ -309,7 +309,10 @@ database history (`--db-config`, `--store`, `--history`, ...). See `--help`.
 The db config's `[retention] max_age_days` deletes older scans every time the
 database is opened and hourly under `--serve` (`0` keeps them forever).
 `--monitor` honours `--allow-private`/`--allow-cidr` like a scan, including
-`localhost`/`.local`/`.internal` names in `--monitor-domain(s)`.
+`localhost`/`.local`/`.internal` names in `--monitor-domain(s)`. It checks
+every resolved address with a per-address baseline (no change flapping behind
+load balancers/CDNs); expiry alerts use the earliest-expiring address, and a
+scan failure "from N of M addresses" means only those backends failed.
 API scan webhooks refuse private and loopback URLs; `allow_loopback_webhooks:
 true` in the API config admits loopback IP literals for local testing only.
 API JSON bodies with unknown fields still succeed but carry `Warning: 299`

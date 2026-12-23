@@ -8,18 +8,70 @@ use crate::ct_logs::{CtEntrySink, CtLogEntry};
 use crate::monitor::alerts::{Alert, AlertDetails, AlertManager};
 use crate::monitor::config::MonitorConfig;
 use crate::monitor::detector::ChangeDetector;
-use crate::monitor::inventory::{CertificateInventory, MonitoredDomain};
+use crate::monitor::inventory::{AddressCertificate, CertificateInventory, MonitoredDomain};
 use crate::monitor::scheduler::SchedulingEngine;
 use crate::security::input_validation::looks_like_dotted_ip_literal;
 use crate::security::validate_hostname;
 use crate::utils::network::Target;
 use chrono::Utc;
+use futures::StreamExt;
+use std::net::IpAddr;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 use tokio::sync::{Mutex, Notify, Semaphore};
 use tokio::time::interval;
+
+/// Certificate fetches run at once for the addresses of one monitored domain.
+const MAX_CONCURRENT_ADDRESS_FETCHES: usize = 4;
+
+/// TCP connect timeout of the address-family reachability probe.
+const ADDRESS_FAMILY_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The scan-failure text for the addresses whose certificate could not be
+/// retrieved.
+fn fetch_failure_message(failures: &[(IpAddr, crate::TlsError)], address_count: usize) -> String {
+    match failures {
+        [(_, error)] if address_count == 1 => format!("Failed to retrieve certificate: {error}"),
+        _ => format!(
+            "Failed to retrieve certificate from {} of {address_count} addresses: {}",
+            failures.len(),
+            failures
+                .iter()
+                .map(|(address, error)| format!("{address}: {error}"))
+                .collect::<Vec<_>>()
+                .join("; ")
+        ),
+    }
+}
+
+/// The certificate a scanned address is compared against: its own baseline,
+/// or, for an address not seen before, nothing when it serves a certificate
+/// the domain is already known to serve, else the most recent known one (a
+/// host that moved to a new address with a new certificate still alerts).
+fn change_baseline(
+    state: &MonitoredDomain,
+    current: &AddressCertificate,
+    detector: &ChangeDetector,
+) -> Option<CertificateInfo> {
+    if let Some(own) = state.address_certificate(current.address) {
+        return Some(own.clone());
+    }
+    let mut known = state
+        .address_certificates
+        .iter()
+        .map(|entry| &entry.certificate)
+        .chain(state.last_certificate.as_ref());
+    if known.clone().any(|certificate| {
+        detector
+            .detect_changes(certificate, &current.certificate)
+            .is_empty()
+    }) {
+        return None;
+    }
+    known.next().cloned()
+}
 
 #[cfg(unix)]
 fn map_signal_setup<T>(result: std::io::Result<T>, signal: &str) -> Result<T> {
@@ -55,11 +107,21 @@ struct DefaultMonitoredCertificateClient<'a> {
 #[async_trait::async_trait]
 impl MonitoredCertificateClient for DefaultMonitoredCertificateClient<'_> {
     async fn parse_target(&self, identifier: &str) -> Result<Target> {
-        if !self.network.permits_private_resolution() {
-            return Target::parse(identifier).await;
-        }
-        let target = Target::parse_with_port_override_and_private(identifier, None, true).await?;
-        self.network.validate_resolved_ips(&target.ip_addresses)?;
+        let mut target = if self.network.permits_private_resolution() {
+            let target =
+                Target::parse_with_port_override_and_private(identifier, None, true).await?;
+            self.network.validate_resolved_ips(&target.ip_addresses)?;
+            target
+        } else {
+            Target::parse(identifier).await?
+        };
+        // Every address is checked; a family this host cannot reach at all
+        // would only add a timeout per address and a scan failure per check.
+        crate::scanner::address_family::drop_unreachable_address_family(
+            &mut target,
+            ADDRESS_FAMILY_PROBE_TIMEOUT,
+        )
+        .await;
         Ok(target)
     }
 
@@ -462,80 +524,98 @@ impl MonitorDaemon {
             }
         };
 
-        // Get certificate
-        let current_cert = match fetcher.fetch_leaf_certificate(target).await {
-            Ok(cert) => cert,
-            Err(e) => {
-                Self::log_certificate_fetch_failed(
-                    &e,
-                    u64::try_from(scan_started.elapsed().as_millis()).unwrap_or(u64::MAX),
-                );
-
-                // Send scan failure alert if any monitoring threshold is enabled
-                if domain.alert_thresholds.on_change
-                    || domain.alert_thresholds.expiry_1d
-                    || domain.alert_thresholds.expiry_7d
-                    || domain.alert_thresholds.expiry_14d
-                    || domain.alert_thresholds.expiry_30d
-                {
-                    let alert = Alert::scan_failure(
-                        identifier.clone(),
-                        format!("Failed to retrieve certificate: {}", e),
+        // Fetch the certificate of every resolved address: behind a load
+        // balancer or CDN the addresses can serve different certificates, and
+        // a single-address check would compare whichever backend DNS listed
+        // first against whichever one it listed last time.
+        let fetched = Self::fetch_address_certificates(fetcher, &target).await;
+        let address_count = fetched.len();
+        let mut scanned = Vec::with_capacity(address_count);
+        let mut failures = Vec::new();
+        for (address, result) in fetched {
+            match result {
+                Ok(certificate) => scanned.push(AddressCertificate {
+                    address,
+                    certificate,
+                }),
+                Err(error) => {
+                    Self::log_certificate_fetch_failed(
+                        &error,
+                        u64::try_from(scan_started.elapsed().as_millis()).unwrap_or(u64::MAX),
                     );
-
-                    let _ = alert_manager.send_alert(&alert).await;
+                    failures.push((address, error));
                 }
-
-                return Ok(());
             }
+        }
+
+        // Send scan failure alert if any monitoring threshold is enabled
+        if !failures.is_empty()
+            && (domain.alert_thresholds.on_change
+                || domain.alert_thresholds.expiry_1d
+                || domain.alert_thresholds.expiry_7d
+                || domain.alert_thresholds.expiry_14d
+                || domain.alert_thresholds.expiry_30d)
+        {
+            let alert = Alert::scan_failure(
+                identifier.clone(),
+                fetch_failure_message(&failures, address_count),
+            );
+
+            // AlertManager logs per-channel failures; don't duplicate them here.
+            let _ = alert_manager.send_alert(&alert).await;
+        }
+
+        // Expiry alerts follow the certificate that expires first: a client
+        // can land on any of the addresses.
+        let Some(earliest_expiry) = scanned
+            .iter()
+            .min_by_key(|entry| parse_cert_date(&entry.certificate.not_after))
+            .map(|entry| entry.certificate.clone())
+        else {
+            return Ok(());
         };
 
-        // Get previous certificate from inventory (brief lock)
-        let previous_cert = {
+        // Baselines from inventory (brief lock)
+        let state = {
             let inventory_guard = inventory.lock().await;
-            inventory_guard
-                .get_domain(&identifier)
-                .and_then(|d| d.last_certificate.as_ref())
-                .cloned()
+            inventory_guard.get_domain(&identifier).cloned()
         };
 
-        // Detect changes and send alerts WITHOUT holding the lock. If a change
-        // alert cannot be delivered, keep the previous baseline so the next
-        // scan detects the change again and retries, instead of losing it.
-        let mut retained_baseline = None;
-        if let Some(prev) = previous_cert {
-            let changes = detector.detect_changes(&prev, &current_cert);
-
-            if !changes.is_empty() {
-                #[rustfmt::skip]
-                tracing::info!(event_name = "monitor.certificate_changes.detected", changes = changes.len(), "Certificate changes detected");
-
-                // Send change alert if configured
-                if domain.alert_thresholds.on_change {
-                    let details = AlertDetails {
-                        certificate_serial: Some(current_cert.serial_number.clone()),
-                        certificate_issuer: Some(current_cert.issuer.clone()),
-                        certificate_expiry: Some(current_cert.not_after.clone()),
-                        previous_serial: Some(prev.serial_number.clone()),
-                        scan_time: Utc::now(),
-                    };
-
-                    let alert = Alert::certificate_change(identifier.clone(), changes, details);
-
-                    // AlertManager logs per-channel failures; only note the retry here.
-                    if alert_manager.send_alert(&alert).await.is_err() {
-                        #[rustfmt::skip]
-                        tracing::warn!(event_name = "monitor.certificate_change.baseline_retained", outcome = "retry_next_scan", "Certificate change alert not delivered; keeping the previous baseline");
-                        retained_baseline = Some(prev);
-                    }
+        // Detect changes per address and send alerts WITHOUT holding the
+        // lock. If a change alert cannot be delivered, that address keeps its
+        // previous baseline so the next scan detects the change again and
+        // retries, instead of losing it.
+        let mut retained_baseline = false;
+        let mut baselines = Vec::with_capacity(scanned.len());
+        for entry in scanned {
+            let previous = state
+                .as_ref()
+                .and_then(|state| change_baseline(state, &entry, &detector));
+            let delivered = match previous {
+                Some(previous) => {
+                    Self::report_certificate_change(
+                        &identifier,
+                        domain,
+                        &previous,
+                        &entry,
+                        &detector,
+                        &alert_manager,
+                    )
+                    .await
                 }
+                None => true,
+            };
+            if delivered {
+                baselines.push(entry);
+            } else {
+                retained_baseline = true;
             }
         }
 
         // Check expiry warnings (don't propagate alert errors to avoid skipping inventory update)
         if let Err(error) = Self::check_expiry_warnings(
             &identifier,
-            &current_cert,
+            &earliest_expiry,
             &domain.alert_thresholds,
             &alert_manager,
         )
@@ -548,13 +628,80 @@ impl MonitorDaemon {
         // Re-acquire lock to update inventory
         let mut inventory_guard = inventory.lock().await;
         if let Some(domain_mut) = inventory_guard.get_domain_mut(&identifier) {
-            domain_mut.update_scan(Some(retained_baseline.unwrap_or(current_cert)));
+            let last_certificate = if retained_baseline {
+                domain_mut.last_certificate.take()
+            } else {
+                Some(earliest_expiry)
+            };
+            domain_mut.update_scan(last_certificate);
+            domain_mut.record_address_certificates(baselines);
         }
 
         #[rustfmt::skip]
-        tracing::debug!(event_name = "monitor.domain_scan.completed", duration_ms = u64::try_from(scan_started.elapsed().as_millis()).unwrap_or(u64::MAX), outcome = "complete", "Domain scan completed");
+        tracing::debug!(event_name = "monitor.domain_scan.completed", addresses = address_count, failed_addresses = failures.len(), duration_ms = u64::try_from(scan_started.elapsed().as_millis()).unwrap_or(u64::MAX), outcome = "complete", "Domain scan completed");
 
         Ok(())
+    }
+
+    /// Fetch the leaf certificate of every address of `target`, in address
+    /// order, with bounded concurrency.
+    async fn fetch_address_certificates(
+        fetcher: &dyn MonitoredCertificateClient,
+        target: &Target,
+    ) -> Vec<(IpAddr, Result<CertificateInfo>)> {
+        futures::stream::iter(target.ip_addresses.iter().copied())
+            .map(|address| async move {
+                let single_address = Target {
+                    hostname: target.hostname.clone(),
+                    port: target.port,
+                    ip_addresses: vec![address],
+                };
+                (
+                    address,
+                    fetcher.fetch_leaf_certificate(single_address).await,
+                )
+            })
+            .buffered(MAX_CONCURRENT_ADDRESS_FETCHES)
+            .collect()
+            .await
+    }
+
+    /// Alert on the changes between an address's baseline and the
+    /// certificate it serves now. Returns false when a change alert was due
+    /// but could not be delivered.
+    async fn report_certificate_change(
+        identifier: &str,
+        domain: &MonitoredDomain,
+        previous: &CertificateInfo,
+        current: &AddressCertificate,
+        detector: &ChangeDetector,
+        alert_manager: &AlertManager,
+    ) -> bool {
+        let changes = detector.detect_changes(previous, &current.certificate);
+        if changes.is_empty() {
+            return true;
+        }
+        #[rustfmt::skip]
+        tracing::info!(event_name = "monitor.certificate_changes.detected", changes = changes.len(), address = %current.address, "Certificate changes detected");
+        if !domain.alert_thresholds.on_change {
+            return true;
+        }
+        let details = AlertDetails {
+            certificate_serial: Some(current.certificate.serial_number.clone()),
+            certificate_issuer: Some(current.certificate.issuer.clone()),
+            certificate_expiry: Some(current.certificate.not_after.clone()),
+            previous_serial: Some(previous.serial_number.clone()),
+            scan_time: Utc::now(),
+        };
+        let alert = Alert::certificate_change(identifier.to_string(), changes, details);
+
+        // AlertManager logs per-channel failures; only note the retry here.
+        if alert_manager.send_alert(&alert).await.is_err() {
+            #[rustfmt::skip]
+            tracing::warn!(event_name = "monitor.certificate_change.baseline_retained", address = %current.address, outcome = "retry_next_scan", "Certificate change alert not delivered; keeping the previous baseline");
+            return false;
+        }
+        true
     }
 
     /// Check for expiry warnings
@@ -2241,5 +2388,303 @@ mod tests {
         assert!(!daemon.target_network().permits_private_resolution());
         let daemon = daemon.with_private_targets(true, Vec::new());
         assert!(daemon.target_network().allow_private);
+    }
+
+    /// Two backends behind one name: DNS answers list the backend addresses in
+    /// a rotating order (round-robin), and each address maps to a local
+    /// listener, like a hosts file mapping `example.com` to both.
+    struct RoundRobinClient {
+        backends: Vec<(IpAddr, std::net::SocketAddr)>,
+        queries: StdMutex<usize>,
+    }
+
+    impl RoundRobinClient {
+        fn new(backends: Vec<(IpAddr, std::net::SocketAddr)>) -> Self {
+            Self {
+                backends,
+                queries: StdMutex::new(0),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl MonitoredCertificateClient for RoundRobinClient {
+        async fn parse_target(&self, _identifier: &str) -> Result<Target> {
+            let mut queries = self.queries.lock().unwrap();
+            let mut ip_addresses: Vec<IpAddr> = self.backends.iter().map(|(ip, _)| *ip).collect();
+            let rotation = *queries % ip_addresses.len();
+            ip_addresses.rotate_left(rotation);
+            *queries += 1;
+            Ok(Target {
+                hostname: "example.com".to_string(),
+                port: 443,
+                ip_addresses,
+            })
+        }
+
+        async fn fetch_leaf_certificate(&self, target: Target) -> Result<CertificateInfo> {
+            // Like the certificate parser, connect to the first address.
+            let (_, local) = self
+                .backends
+                .iter()
+                .find(|(ip, _)| target.ip_addresses.first() == Some(ip))
+                .expect("address of this host");
+            let network = ScanRequestNetwork::default();
+            DefaultMonitoredCertificateClient { network: &network }
+                .fetch_leaf_certificate(Target {
+                    hostname: target.hostname,
+                    port: local.port(),
+                    ip_addresses: vec![local.ip()],
+                })
+                .await
+        }
+    }
+
+    /// A TLS listener serving its own self-signed certificate.
+    async fn tls_backend() -> std::net::SocketAddr {
+        // Fails only when another test already installed the provider.
+        let _ = crate::utils::rustls_provider::install_default();
+        let cert = rcgen::generate_simple_self_signed(vec!["example.com".to_string()]).unwrap();
+        let key = rustls_pki_types::PrivateKeyDer::Pkcs8(
+            rustls_pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()),
+        );
+        let config = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert.cert.der().clone()], key)
+            .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let acceptor = acceptor.clone();
+                tokio::spawn(async move { drop(acceptor.accept(stream).await) });
+            }
+        });
+        address
+    }
+
+    fn recording_manager() -> (AlertManager, Arc<TokioMutex<Vec<Alert>>>) {
+        let channel = RecordingChannel::default();
+        let recorded = Arc::clone(&channel.alerts);
+        let mut manager = AlertManager::new(24).expect("valid dedup window");
+        manager.add_channel(Box::new(channel));
+        (manager, recorded)
+    }
+
+    #[tokio::test]
+    async fn backends_with_different_certificates_do_not_flap_change_alerts() {
+        let first = tls_backend().await;
+        let second = tls_backend().await;
+        let client = RoundRobinClient::new(vec![
+            ("192.0.2.10".parse().unwrap(), first),
+            ("192.0.2.20".parse().unwrap(), second),
+        ]);
+        let domain = MonitoredDomain::new("example.com".to_string(), 443);
+        let mut inventory = CertificateInventory::new();
+        inventory.add_domain(domain.clone()).unwrap();
+        let inventory = Arc::new(Mutex::new(inventory));
+        let (manager, recorded) = recording_manager();
+        let manager = Arc::new(manager);
+
+        for _ in 0..4 {
+            MonitorDaemon::scan_domain_with_fetcher(
+                &domain,
+                Arc::clone(&inventory),
+                Arc::clone(&manager),
+                Arc::new(ChangeDetector::new()),
+                &client,
+            )
+            .await
+            .unwrap();
+        }
+
+        let alerts = recorded.lock().await;
+        assert!(
+            alerts.is_empty(),
+            "no certificate changed, yet alerts were sent: {alerts:?}"
+        );
+        let inventory = inventory.lock().await;
+        let state = inventory.get_domain("example.com:443").unwrap();
+        let serial = |ip: &str| {
+            state
+                .address_certificate(ip.parse().unwrap())
+                .map(|cert| cert.serial_number.clone())
+                .expect("every address has a baseline")
+        };
+        assert_ne!(serial("192.0.2.10"), serial("192.0.2.20"));
+    }
+
+    fn address_client(
+        certificates: &[(&str, Option<CertificateInfo>)],
+    ) -> AddressCertificateClient {
+        AddressCertificateClient {
+            certificates: certificates
+                .iter()
+                .map(|(ip, certificate)| (ip.parse().unwrap(), certificate.clone()))
+                .collect(),
+        }
+    }
+
+    /// Serves a fixed certificate (or a fetch failure) per address.
+    struct AddressCertificateClient {
+        certificates: Vec<(IpAddr, Option<CertificateInfo>)>,
+    }
+
+    #[async_trait]
+    impl MonitoredCertificateClient for AddressCertificateClient {
+        async fn parse_target(&self, _identifier: &str) -> Result<Target> {
+            Ok(Target {
+                hostname: "example.com".to_string(),
+                port: 443,
+                ip_addresses: self.certificates.iter().map(|(ip, _)| *ip).collect(),
+            })
+        }
+
+        async fn fetch_leaf_certificate(&self, target: Target) -> Result<CertificateInfo> {
+            self.certificates
+                .iter()
+                .find(|(ip, _)| target.ip_addresses.first() == Some(ip))
+                .and_then(|(_, certificate)| certificate.clone())
+                .ok_or_else(|| crate::TlsError::Other("handshake failed".to_string()))
+        }
+    }
+
+    fn certificate(serial: &str, days_left: i64) -> CertificateInfo {
+        // Whole days, so equal arguments give equal certificates.
+        let not_after = (Utc::now().date_naive() + chrono::Duration::days(days_left))
+            .and_hms_opt(12, 0, 0)
+            .unwrap()
+            .and_utc();
+        CertificateInfo {
+            serial_number: serial.to_string(),
+            ..test_certificate(not_after.to_rfc3339())
+        }
+    }
+
+    async fn scan_with(
+        domain: &MonitoredDomain,
+        inventory: &Arc<Mutex<CertificateInventory>>,
+        client: &AddressCertificateClient,
+    ) -> Vec<Alert> {
+        let (manager, recorded) = recording_manager();
+        MonitorDaemon::scan_domain_with_fetcher(
+            domain,
+            Arc::clone(inventory),
+            Arc::new(manager),
+            Arc::new(ChangeDetector::new()),
+            client,
+        )
+        .await
+        .unwrap();
+        recorded.lock().await.clone()
+    }
+
+    fn inventory_with(domain: &MonitoredDomain) -> Arc<Mutex<CertificateInventory>> {
+        let mut inventory = CertificateInventory::new();
+        inventory.add_domain(domain.clone()).unwrap();
+        Arc::new(Mutex::new(inventory))
+    }
+
+    #[tokio::test]
+    async fn expiry_alert_follows_the_earliest_expiring_address() {
+        let domain = MonitoredDomain::new("example.com".to_string(), 443);
+        let inventory = inventory_with(&domain);
+        // The address listed first serves a fresh certificate; the second
+        // one, which clients also reach, expires in five days.
+        let client = address_client(&[
+            ("192.0.2.10", Some(certificate("fresh", 90))),
+            ("192.0.2.20", Some(certificate("stale", 5))),
+        ]);
+
+        let alerts = scan_with(&domain, &inventory, &client).await;
+
+        assert_eq!(alerts.len(), 1, "{alerts:?}");
+        assert!(matches!(
+            alerts[0].alert_type,
+            AlertType::ExpiryWarning {
+                days_remaining: 4..=5
+            }
+        ));
+        assert_eq!(
+            alerts[0].details.certificate_serial.as_deref(),
+            Some("stale")
+        );
+        let inventory = inventory.lock().await;
+        let state = inventory.get_domain("example.com:443").unwrap();
+        assert_eq!(
+            state
+                .last_certificate
+                .as_ref()
+                .map(|c| c.serial_number.as_str()),
+            Some("stale")
+        );
+    }
+
+    #[tokio::test]
+    async fn one_failing_address_is_reported_and_the_others_are_still_checked() {
+        let domain = MonitoredDomain::new("example.com".to_string(), 443);
+        let inventory = inventory_with(&domain);
+        let client = address_client(&[
+            ("192.0.2.10", Some(certificate("a", 90))),
+            ("192.0.2.20", None),
+        ]);
+
+        let alerts = scan_with(&domain, &inventory, &client).await;
+
+        assert_eq!(alerts.len(), 1, "{alerts:?}");
+        let AlertType::ScanFailure { error } = &alerts[0].alert_type else {
+            panic!("expected a scan failure, got {:?}", alerts[0].alert_type);
+        };
+        assert_eq!(
+            error,
+            "Failed to retrieve certificate from 1 of 2 addresses: 192.0.2.20: handshake failed"
+        );
+        let inventory = inventory.lock().await;
+        let state = inventory.get_domain("example.com:443").unwrap();
+        assert!(state.last_scan.is_some());
+        assert!(
+            state
+                .address_certificate("192.0.2.10".parse().unwrap())
+                .is_some()
+        );
+        assert!(
+            state
+                .address_certificate("192.0.2.20".parse().unwrap())
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn real_changes_still_alert_per_address_and_for_a_moved_host() {
+        let domain = MonitoredDomain::new("example.com".to_string(), 443);
+        let inventory = inventory_with(&domain);
+        let baseline = address_client(&[
+            ("192.0.2.10", Some(certificate("a", 90))),
+            ("192.0.2.20", Some(certificate("b", 90))),
+        ]);
+        assert!(scan_with(&domain, &inventory, &baseline).await.is_empty());
+
+        // One backend is renewed: one change alert, against that backend.
+        let renewed = address_client(&[
+            ("192.0.2.10", Some(certificate("a", 90))),
+            ("192.0.2.20", Some(certificate("b2", 90))),
+        ]);
+        let alerts = scan_with(&domain, &inventory, &renewed).await;
+        assert_eq!(alerts.len(), 1, "{alerts:?}");
+        assert_eq!(alerts[0].details.previous_serial.as_deref(), Some("b"));
+        assert_eq!(alerts[0].details.certificate_serial.as_deref(), Some("b2"));
+
+        // A new address serving a certificate the host already serves is
+        // not a change; one serving an unknown certificate (the host moved)
+        // is, against the most recently seen baseline.
+        let moved = address_client(&[
+            ("192.0.2.30", Some(certificate("a", 90))),
+            ("192.0.2.40", Some(certificate("c", 90))),
+        ]);
+        let alerts = scan_with(&domain, &inventory, &moved).await;
+        assert_eq!(alerts.len(), 1, "{alerts:?}");
+        assert_eq!(alerts[0].details.previous_serial.as_deref(), Some("a"));
+        assert_eq!(alerts[0].details.certificate_serial.as_deref(), Some("c"));
     }
 }

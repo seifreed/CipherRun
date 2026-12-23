@@ -1,6 +1,6 @@
 // Scanner module - Main scanning engine
 
-mod address_family;
+pub(crate) mod address_family;
 mod builders;
 pub mod config;
 pub mod contract;

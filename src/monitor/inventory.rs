@@ -79,6 +79,20 @@ pub(crate) fn monitor_interval_duration(interval_seconds: u64) -> Result<Duratio
     Ok(duration)
 }
 
+/// Most per-address certificate baselines kept for one monitored domain.
+///
+/// Addresses that a DNS answer stops returning keep their baseline (so a
+/// round-robin name that returns a different subset of its pool on each
+/// query does not re-alert), but only the most recently seen ones are kept.
+pub const MAX_ADDRESS_BASELINES: usize = 64;
+
+/// The leaf certificate one resolved address of a monitored domain served.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AddressCertificate {
+    pub address: IpAddr,
+    pub certificate: CertificateInfo,
+}
+
 /// Monitored domain configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MonitoredDomain {
@@ -88,7 +102,12 @@ pub struct MonitoredDomain {
     pub interval_seconds: u64,
     pub alert_thresholds: AlertThresholds,
     pub last_scan: Option<DateTime<Utc>>,
+    /// The certificate expiry alerts were judged on in the last scan: the
+    /// earliest-expiring one among the domain's addresses.
     pub last_certificate: Option<CertificateInfo>,
+    /// Per-address baselines, most recently seen address first.
+    #[serde(default)]
+    pub address_certificates: Vec<AddressCertificate>,
 }
 
 impl MonitoredDomain {
@@ -102,6 +121,7 @@ impl MonitoredDomain {
             alert_thresholds: AlertThresholds::default(),
             last_scan: None,
             last_certificate: None,
+            address_certificates: Vec::new(),
         }
     }
 
@@ -121,6 +141,29 @@ impl MonitoredDomain {
     pub fn update_scan(&mut self, certificate: Option<CertificateInfo>) {
         self.last_scan = Some(Utc::now());
         self.last_certificate = certificate;
+    }
+
+    /// The baseline certificate of one address, if it was seen before.
+    pub fn address_certificate(&self, address: IpAddr) -> Option<&CertificateInfo> {
+        self.address_certificates
+            .iter()
+            .find(|entry| entry.address == address)
+            .map(|entry| &entry.certificate)
+    }
+
+    /// Record the certificates this scan saw: they become the most recent
+    /// baselines, older addresses follow, and the list is capped at
+    /// [`MAX_ADDRESS_BASELINES`].
+    pub fn record_address_certificates(&mut self, scanned: Vec<AddressCertificate>) {
+        let previous = std::mem::take(&mut self.address_certificates);
+        let mut merged = scanned;
+        for entry in previous {
+            if !merged.iter().any(|seen| seen.address == entry.address) {
+                merged.push(entry);
+            }
+        }
+        merged.truncate(MAX_ADDRESS_BASELINES);
+        self.address_certificates = merged;
     }
 
     /// Get domain identifier
@@ -532,6 +575,54 @@ mod tests {
         domain.update_scan(None);
         assert!(domain.last_scan.is_some());
         assert!(domain.last_certificate.is_none());
+    }
+
+    #[test]
+    fn address_baselines_keep_unseen_addresses_and_are_capped() {
+        let entry = |last_octet: u8, serial: &str| AddressCertificate {
+            address: IpAddr::from([192, 0, 2, last_octet]),
+            certificate: CertificateInfo {
+                serial_number: serial.to_string(),
+                ..Default::default()
+            },
+        };
+        let mut domain = MonitoredDomain::new("example.com".to_string(), 443);
+        domain.record_address_certificates(vec![entry(1, "a"), entry(2, "b")]);
+        // A later answer returns only part of the pool, with one renewal.
+        domain.record_address_certificates(vec![entry(2, "c")]);
+        let serial = |octet: u8| {
+            domain
+                .address_certificate(IpAddr::from([192, 0, 2, octet]))
+                .map(|cert| cert.serial_number.clone())
+        };
+        assert_eq!(serial(2).as_deref(), Some("c"));
+        assert_eq!(serial(1).as_deref(), Some("a"));
+        assert_eq!(serial(3), None);
+        assert_eq!(
+            domain.address_certificates[0].address,
+            IpAddr::from([192, 0, 2, 2])
+        );
+
+        let pool: Vec<AddressCertificate> = (0..=u8::try_from(MAX_ADDRESS_BASELINES).unwrap())
+            .map(|octet| entry(octet, "pool"))
+            .collect();
+        domain.record_address_certificates(pool);
+        assert_eq!(domain.address_certificates.len(), MAX_ADDRESS_BASELINES);
+        assert!(
+            domain
+                .address_certificate(IpAddr::from([192, 0, 2, 0]))
+                .is_some()
+        );
+
+        // Inventories written before per-address baselines still load.
+        let legacy: MonitoredDomain = serde_json::from_value(serde_json::json!({
+            "hostname": "example.com", "port": 443, "enabled": true,
+            "interval_seconds": 3600,
+            "alert_thresholds": {"expiry_30d": true, "expiry_14d": true, "expiry_7d": true, "expiry_1d": true, "on_change": true},
+            "last_scan": null, "last_certificate": null
+        }))
+        .unwrap();
+        assert!(legacy.address_certificates.is_empty());
     }
 
     #[test]

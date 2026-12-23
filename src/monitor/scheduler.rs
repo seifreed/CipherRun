@@ -220,6 +220,7 @@ mod tests {
             alert_thresholds: AlertThresholds::default(),
             last_scan: None,
             last_certificate: None,
+            address_certificates: Vec::new(),
         }
     }
 

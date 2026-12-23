@@ -173,20 +173,13 @@ pub(crate) async fn assess_tcp_reachability(
     }
 
     let started = Instant::now();
-    let port = target.port;
-    let probed = futures::future::join_all(target.ip_addresses.iter().map(|ip| async move {
-        (
-            *ip,
-            tcp_connect(SocketAddr::new(*ip, port), connect_timeout).await,
-        )
-    }))
-    .await;
+    let probed = probe_addresses(target, connect_timeout).await;
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
 
     if gate.requires_probe() && !probed.iter().any(|(_, o)| *o == TcpOutcome::Connected) {
         let unreachable = Unreachable {
             hostname: target.hostname.clone(),
-            port,
+            port: target.port,
             outcomes: probed,
             reachable_elsewhere: Vec::new(),
         };
@@ -203,6 +196,37 @@ pub(crate) async fn assess_tcp_reachability(
         check_first_address(target, &probed, duration_ms)?;
     }
     Ok(dropped)
+}
+
+async fn probe_addresses(target: &Target, connect_timeout: Duration) -> Vec<(IpAddr, TcpOutcome)> {
+    let port = target.port;
+    futures::future::join_all(target.ip_addresses.iter().map(|ip| async move {
+        (
+            *ip,
+            tcp_connect(SocketAddr::new(*ip, port), connect_timeout).await,
+        )
+    }))
+    .await
+}
+
+/// Drop an address family none of whose addresses accepts a TCP connection
+/// while the other family has a reachable address, returning the removed
+/// addresses. Only targets that mix IPv4 and IPv6 are probed, and the target
+/// is never refused: callers that check every address (the certificate
+/// monitor) report per-address failures themselves.
+pub(crate) async fn drop_unreachable_address_family(
+    target: &mut Target,
+    connect_timeout: Duration,
+) -> Vec<IpAddr> {
+    let has_v4 = target.ip_addresses.iter().any(IpAddr::is_ipv4);
+    let has_v6 = target.ip_addresses.iter().any(IpAddr::is_ipv6);
+    if !(has_v4 && has_v6) {
+        return Vec::new();
+    }
+    let started = Instant::now();
+    let probed = probe_addresses(target, connect_timeout).await;
+    let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    drop_unreachable_family(target, &probed, duration_ms)
 }
 
 /// `--first-ip-only` scans `target.ip_addresses[0]` (after any family drop):
@@ -310,6 +334,26 @@ mod tests {
             dual.ip_addresses,
             vec!["127.0.0.1".parse::<IpAddr>().unwrap()]
         );
+    }
+
+    #[tokio::test]
+    async fn ungated_family_drop_probes_only_mixed_targets() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut dual = target(port, &["100::1", "127.0.0.1"]);
+        let dropped = drop_unreachable_address_family(&mut dual, Duration::from_millis(200)).await;
+        assert_eq!(dropped, vec!["100::1".parse::<IpAddr>().unwrap()]);
+        assert_eq!(
+            dual.ip_addresses,
+            vec!["127.0.0.1".parse::<IpAddr>().unwrap()]
+        );
+
+        // A single-family target is left alone, even when it is unreachable.
+        let mut only_v6 = target(port, &["100::1"]);
+        let dropped =
+            drop_unreachable_address_family(&mut only_v6, Duration::from_millis(50)).await;
+        assert!(dropped.is_empty());
+        assert_eq!(only_v6.ip_addresses.len(), 1);
     }
 
     #[tokio::test]

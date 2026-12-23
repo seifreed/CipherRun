@@ -1147,7 +1147,16 @@ Target-validation and certificate-fetch failure events include elapsed scan
 duration and categorized errors without logging the monitored target.
 When idle, a shutdown request wakes the scheduler immediately instead of waiting
 for the next poll tick; an active scan cycle finishes before `monitor.stopped`.
-The monitor keeps its state (the last certificate seen per domain) in memory,
+Each monitor check fetches the certificate of every address the domain
+resolves to (at most four at once, dropping an IPv4/IPv6 family this host
+cannot reach, as a scan does) and keeps a baseline per address, so a load
+balancer or CDN whose backends serve different certificates does not flap
+change alerts between them. A change alert compares an address with its own
+baseline; a newly seen address alerts only when its certificate is new to the
+domain. Expiry alerts follow the earliest-expiring certificate among the
+addresses, and an address whose certificate cannot be retrieved raises a scan
+failure naming it while the others are still checked.
+The monitor keeps its state (the certificates last seen per address) in memory,
 so a restart takes a fresh baseline; `monitor.database_url` is not used yet and
 only logs a `monitor.configuration.field_ignored` warning.
 A certificate change whose alert reaches no channel is not lost: the previous
