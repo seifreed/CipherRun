@@ -237,7 +237,7 @@ impl Scanner {
         // Without the gate the probe only drops an unreachable family; it
         // never reports the target unreachable.
         let _dropped = self
-            .assess_tcp_reachability(ReachabilityGate::Off)
+            .assess_tcp_reachability(ReachabilityGate::Off, None)
             .await
             .unwrap_or_default();
         Ok(self.get_target_owned())
@@ -286,7 +286,9 @@ impl Scanner {
             return Err(error);
         }
 
-        let unreachable_ips = match self.assess_tcp_reachability(self.reachability_gate()).await {
+        let gate = self.reachability_gate();
+        let probe = self.handshake_probe(gate)?;
+        let unreachable_ips = match self.assess_tcp_reachability(gate, probe.as_ref()).await {
             Ok(dropped) => dropped,
             Err(unreachable) if self.request.scan.prefs.probe_status => {
                 return Ok(self.build_probe_only_results(
@@ -337,6 +339,7 @@ impl Scanner {
     async fn assess_tcp_reachability(
         &self,
         gate: ReachabilityGate,
+        probe: Option<&super::address_family::HandshakeProbe>,
     ) -> std::result::Result<Vec<IpAddr>, super::address_family::Unreachable> {
         if self.request.network.proxy.is_some() {
             return Ok(Vec::new());
@@ -346,12 +349,46 @@ impl Scanner {
             &mut target,
             self.preflight_timeout(),
             gate,
+            probe,
         )
         .await?;
         if !dropped.is_empty() {
             self.set_target(target);
         }
         Ok(dropped)
+    }
+
+    /// The ClientHello the reachability gate sends (after the STARTTLS
+    /// upgrade, when one is configured), waiting up to the socket timeout
+    /// (default 10 s) for any reply; `None` when the gate is off.
+    fn handshake_probe(
+        &self,
+        gate: ReachabilityGate,
+    ) -> Result<Option<super::address_family::HandshakeProbe>> {
+        if gate == ReachabilityGate::Off {
+            return Ok(None);
+        }
+        let hostname = self.target.read().hostname.clone();
+        let starttls = self.request.starttls_protocol().map(|protocol| {
+            super::address_family::StarttlsUpgrade {
+                protocol,
+                hostname: self
+                    .request
+                    .starttls
+                    .xmpphost
+                    .clone()
+                    .unwrap_or_else(|| hostname.clone()),
+                server_mode: self.request.starttls_server_mode(),
+            }
+        });
+        let sni = crate::utils::network::sni_hostname_for_target(
+            &hostname,
+            self.request.tls.sni_name.as_deref(),
+        );
+        let reply_timeout =
+            Duration::from_secs(self.request.connection.socket_timeout.unwrap_or(10).max(1));
+        super::address_family::HandshakeProbe::new(sni.as_deref(), starttls, reply_timeout)
+            .map(Some)
     }
 
     async fn run_resolved_scan(&self, start_time: Instant) -> Result<ScanResults> {
@@ -1262,13 +1299,7 @@ mod tests {
 
     #[tokio::test]
     async fn multi_ip_orchestration_preserves_probe_only_results() {
-        let listener = tokio::net::TcpListener::bind("0.0.0.0:0")
-            .await
-            .expect("local probe listener should bind");
-        let port = listener
-            .local_addr()
-            .expect("listener should expose its port")
-            .port();
+        let port = closing_listener("0.0.0.0:0").await;
         let ips = vec![
             "127.0.0.1".parse().expect("valid loopback IP"),
             "127.0.0.2".parse().expect("valid loopback IP"),
@@ -1316,10 +1347,7 @@ mod tests {
 
     #[tokio::test]
     async fn first_ip_only_records_the_address_it_scanned() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("local probe listener should bind");
-        let port = listener.local_addr().expect("address should exist").port();
+        let port = closing_listener("127.0.0.1:0").await;
         let first: IpAddr = "127.0.0.1".parse().expect("valid loopback IP");
         let scanner = Scanner::new(ScanRequest {
             target: Some(format!("first-ip.example.test:{port}")),
@@ -1364,13 +1392,7 @@ mod tests {
 
     #[tokio::test]
     async fn unreachable_address_family_is_skipped_and_reported() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("local probe listener should bind");
-        let port = listener
-            .local_addr()
-            .expect("listener should expose its port")
-            .port();
+        let port = closing_listener("127.0.0.1:0").await;
         let request = ScanRequest {
             target: Some("dual-stack.example.test".to_string()),
             connection: crate::application::scan_request::ScanRequestConnection {
@@ -1422,12 +1444,61 @@ mod tests {
         scanner.set_target(dual_stack);
         assert!(
             scanner
-                .assess_tcp_reachability(ReachabilityGate::AnyAddress)
+                .assess_tcp_reachability(ReachabilityGate::AnyAddress, None)
                 .await
                 .expect("proxied scans are never gated")
                 .is_empty()
         );
         assert_eq!(scanner.get_target_owned().ip_addresses.len(), 2);
+    }
+
+    /// A local port whose connections are accepted and closed at once: a
+    /// reply to the reachability gate's handshake probe.
+    async fn closing_listener(addr: &str) -> u16 {
+        let listener = tokio::net::TcpListener::bind(addr)
+            .await
+            .expect("local listener should bind");
+        let port = listener.local_addr().expect("address should exist").port();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                drop(stream);
+            }
+        });
+        port
+    }
+
+    #[test]
+    fn handshake_probe_is_built_only_for_the_gate() {
+        let mut request = ScanRequest {
+            target: Some("tls.example.test:5222".to_string()),
+            ..Default::default()
+        };
+        request.starttls.protocol = Some("xmpp".to_string());
+        request.starttls.xmpphost = Some("chat.example.test".to_string());
+        let scanner = Scanner::new(request).expect("scanner should build");
+        scanner.set_target(
+            Target::with_ips(
+                "tls.example.test".to_string(),
+                5222,
+                vec!["192.0.2.1".parse().expect("valid IP")],
+            )
+            .expect("target should build"),
+        );
+
+        assert!(
+            scanner
+                .handshake_probe(ReachabilityGate::Off)
+                .expect("no probe to build")
+                .is_none()
+        );
+        let probe = scanner
+            .handshake_probe(ReachabilityGate::AnyAddress)
+            .expect("probe should build")
+            .expect("the gate sends a probe");
+        assert_eq!(probe.reply_timeout, Duration::from_secs(10));
+        let upgrade = probe.starttls.expect("STARTTLS upgrade configured");
+        assert_eq!(upgrade.hostname, "chat.example.test");
+        assert_eq!(upgrade.protocol, crate::starttls::StarttlsProtocol::XMPP);
     }
 
     #[tokio::test]
@@ -1496,7 +1567,7 @@ mod tests {
         scanner.initialize().await.expect("IP literal resolves");
         assert!(
             scanner
-                .assess_tcp_reachability(scanner.reachability_gate())
+                .assess_tcp_reachability(scanner.reachability_gate(), None)
                 .await
                 .expect("QUIC requests are not gated on TCP")
                 .is_empty()
@@ -1505,10 +1576,7 @@ mod tests {
 
     #[tokio::test]
     async fn first_ip_only_refuses_a_dead_first_address_while_a_later_one_answers() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("listener should bind");
-        let port = listener.local_addr().expect("address should exist").port();
+        let port = closing_listener("127.0.0.1:0").await;
         // 127.0.0.2 has no listener: refused on Linux, unrouted (timeout) on macOS.
         let dead_first = Target::with_ips(
             "first-ip.example.test".to_string(),

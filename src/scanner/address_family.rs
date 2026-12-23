@@ -18,7 +18,12 @@
 //! When the caller asks for it, the same single connect per address also
 //! gates the scan: if no address accepts a TCP connection at all there is
 //! nothing to scan, and running every phase against timeouts would only
-//! produce a report made of missing data.
+//! produce a report made of missing data. The gate also sends one
+//! ClientHello (after the STARTTLS upgrade, for STARTTLS targets) on that
+//! connection: a service that accepts TCP but never answers (not a TLS
+//! service, or one waiting for the client to speak another protocol) is
+//! refused like an unreachable one, as testssl.sh's and sslyze's
+//! connectivity checks do, instead of timing out in every scan phase.
 
 use crate::error::TlsError;
 use crate::scanner::probe_status::ErrorType;
@@ -26,12 +31,18 @@ use crate::utils::network::Target;
 use std::io::ErrorKind;
 use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 /// Result of one plain TCP connect attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TcpOutcome {
     Connected,
+    /// TCP connected, but the STARTTLS negotiation got no reply in time.
+    NoStarttlsReply,
+    /// TCP connected (and STARTTLS upgraded), but the ClientHello got no
+    /// reply in time.
+    NoTlsReply,
     TimedOut,
     Refused,
     Failed(ErrorKind),
@@ -49,16 +60,138 @@ impl TcpOutcome {
     fn describe(self) -> String {
         match self {
             Self::Connected => "connected".to_string(),
+            Self::NoStarttlsReply => {
+                "connection accepted, but no reply to the STARTTLS negotiation".to_string()
+            }
+            Self::NoTlsReply => {
+                "connection accepted, but no reply to a TLS ClientHello; not a TLS/SSL service?"
+                    .to_string()
+            }
             Self::TimedOut => "connection timed out".to_string(),
             Self::Refused => "connection refused".to_string(),
             Self::Failed(kind) => format!("connection failed: {kind}"),
         }
     }
+
+    /// The address accepted a TCP connection, whether or not it then
+    /// answered the handshake probe.
+    fn tcp_connected(self) -> bool {
+        matches!(
+            self,
+            Self::Connected | Self::NoStarttlsReply | Self::NoTlsReply
+        )
+    }
+
+    /// Nothing answered in time: the connect, or the probe after it.
+    fn timed_out(self) -> bool {
+        matches!(
+            self,
+            Self::TimedOut | Self::NoStarttlsReply | Self::NoTlsReply
+        )
+    }
 }
 
-async fn tcp_connect(addr: SocketAddr, connect_timeout: Duration) -> TcpOutcome {
+/// STARTTLS upgrade the handshake probe performs before its ClientHello.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StarttlsUpgrade {
+    pub(crate) protocol: crate::starttls::StarttlsProtocol,
+    pub(crate) hostname: String,
+    pub(crate) server_mode: bool,
+}
+
+/// One ClientHello sent on the gate's TCP connection: any reply (a record,
+/// an alert, a close or a reset) shows a live service; silence until
+/// `reply_timeout` shows a service that will never answer the scan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HandshakeProbe {
+    pub(crate) client_hello: Vec<u8>,
+    pub(crate) starttls: Option<StarttlsUpgrade>,
+    pub(crate) reply_timeout: Duration,
+}
+
+impl HandshakeProbe {
+    /// A TLS 1.2 ClientHello offering the broad probe suites, padded to 512
+    /// bytes when its handshake message would fall in the 256-511 byte range
+    /// that some F5 BIG-IP versions never answer (RFC 7685 section 1).
+    pub(crate) fn new(
+        sni: Option<&str>,
+        starttls: Option<StarttlsUpgrade>,
+        reply_timeout: Duration,
+    ) -> crate::Result<Self> {
+        use crate::protocols::handshake::ClientHelloBuilder;
+        let mut builder = ClientHelloBuilder::new(crate::protocols::Protocol::TLS12);
+        builder.for_broad_compatibility();
+        if let Some(sni) = sni {
+            builder.add_sni(sni)?;
+        }
+        builder.add_supported_groups(&[0x001d, 0x0017, 0x0018])?;
+        builder.add_ec_point_formats();
+        builder.add_signature_algorithms(&[
+            (0x04, 0x03),
+            (0x05, 0x03),
+            (0x08, 0x04),
+            (0x04, 0x01),
+            (0x05, 0x01),
+        ])?;
+        // Handshake message length: the record minus its 5-byte header.
+        let unpadded = builder.build()?.len() - 5;
+        if (256..512).contains(&unpadded) {
+            // The padding extension adds a 4-byte header to its body.
+            builder.add_padding(512usize.saturating_sub(unpadded + 4))?;
+        }
+        Ok(Self {
+            client_hello: builder.build()?,
+            starttls,
+            reply_timeout,
+        })
+    }
+
+    async fn run(&self, mut stream: TcpStream) -> TcpOutcome {
+        if let Some(upgrade) = &self.starttls {
+            let negotiator = crate::starttls::protocols::get_negotiator(
+                upgrade.protocol,
+                upgrade.hostname.clone(),
+                upgrade.server_mode,
+            );
+            match crate::starttls::protocols::negotiate_starttls_with_timeout(
+                negotiator.as_ref(),
+                &mut stream,
+                self.reply_timeout,
+            )
+            .await
+            {
+                Ok(()) => {}
+                Err(TlsError::Timeout { .. }) => return TcpOutcome::NoStarttlsReply,
+                Err(error) => {
+                    // The server answered; the scan phases report the refusal.
+                    #[rustfmt::skip]
+                    tracing::debug!(event_name = "scan.target.starttls_probe_failed", operation = "tcp_reachability", error_code = error.observability_code(), outcome = "answered", "STARTTLS probe got a reply but did not upgrade");
+                    return TcpOutcome::Connected;
+                }
+            }
+        }
+        let exchange = async {
+            stream.write_all(&self.client_hello).await?;
+            stream.read(&mut [0u8; 1]).await
+        };
+        match tokio::time::timeout(self.reply_timeout, exchange).await {
+            // Data, a close or a reset: something answered the ClientHello.
+            Ok(_) => TcpOutcome::Connected,
+            Err(_) => TcpOutcome::NoTlsReply,
+        }
+    }
+}
+
+async fn tcp_connect(
+    addr: SocketAddr,
+    connect_timeout: Duration,
+    probe: Option<&HandshakeProbe>,
+) -> TcpOutcome {
     match tokio::time::timeout(connect_timeout, TcpStream::connect(addr)).await {
-        Ok(Ok(_)) => TcpOutcome::Connected,
+        Ok(Ok(stream)) => match probe {
+            Some(probe) => probe.run(stream).await,
+            None => TcpOutcome::Connected,
+        },
         Ok(Err(error)) => TcpOutcome::from_error_kind(error.kind()),
         Err(_) => TcpOutcome::TimedOut,
     }
@@ -115,7 +248,7 @@ impl Unreachable {
                     outcome.describe(),
                     self.hostname
                 ),
-                timed_out: *outcome == TcpOutcome::TimedOut,
+                timed_out: outcome.timed_out(),
             };
         }
         let single_literal = matches!(
@@ -147,10 +280,10 @@ impl Unreachable {
     /// Probe-status classification: a single failure kind shared by every
     /// address keeps its specific type, a mix is a generic network error.
     pub(crate) fn error_type(&self) -> ErrorType {
-        let all = |wanted: TcpOutcome| self.outcomes.iter().all(|(_, o)| *o == wanted);
-        if all(TcpOutcome::TimedOut) {
+        let all = |wanted: fn(TcpOutcome) -> bool| self.outcomes.iter().all(|(_, o)| wanted(*o));
+        if all(TcpOutcome::timed_out) {
             ErrorType::Timeout
-        } else if all(TcpOutcome::Refused) {
+        } else if all(|outcome| outcome == TcpOutcome::Refused) {
             ErrorType::ConnectionRefused
         } else {
             ErrorType::NetworkError
@@ -169,6 +302,7 @@ pub(crate) async fn assess_tcp_reachability(
     target: &mut Target,
     connect_timeout: Duration,
     gate: ReachabilityGate,
+    probe: Option<&HandshakeProbe>,
 ) -> Result<Vec<IpAddr>, Unreachable> {
     let has_v4 = target.ip_addresses.iter().any(IpAddr::is_ipv4);
     let has_v6 = target.ip_addresses.iter().any(IpAddr::is_ipv6);
@@ -178,7 +312,9 @@ pub(crate) async fn assess_tcp_reachability(
     }
 
     let started = Instant::now();
-    let probed = probe_addresses(target, connect_timeout).await;
+    // Only the gate refuses targets, so only the gate needs the handshake.
+    let probe = probe.filter(|_| gate.requires_probe());
+    let probed = probe_addresses(target, connect_timeout, probe).await;
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
 
     if gate.requires_probe() && !probed.iter().any(|(_, o)| *o == TcpOutcome::Connected) {
@@ -189,7 +325,7 @@ pub(crate) async fn assess_tcp_reachability(
             reachable_elsewhere: Vec::new(),
         };
         #[rustfmt::skip]
-        tracing::warn!(event_name = "scan.target.unreachable", operation = "tcp_reachability", address_count = unreachable.outcomes.len(), error_type = ?unreachable.error_type(), duration_ms, outcome = "unreachable", "No resolved address accepted a TCP connection; scan not started");
+        tracing::warn!(event_name = "scan.target.unreachable", operation = "tcp_reachability", address_count = unreachable.outcomes.len(), error_type = ?unreachable.error_type(), duration_ms, outcome = "unreachable", "No resolved address accepted a connection and answered the handshake probe; scan not started");
         return Err(unreachable);
     }
     let dropped = if mixed_families {
@@ -203,12 +339,16 @@ pub(crate) async fn assess_tcp_reachability(
     Ok(dropped)
 }
 
-async fn probe_addresses(target: &Target, connect_timeout: Duration) -> Vec<(IpAddr, TcpOutcome)> {
+async fn probe_addresses(
+    target: &Target,
+    connect_timeout: Duration,
+    probe: Option<&HandshakeProbe>,
+) -> Vec<(IpAddr, TcpOutcome)> {
     let port = target.port;
     futures::future::join_all(target.ip_addresses.iter().map(|ip| async move {
         (
             *ip,
-            tcp_connect(SocketAddr::new(*ip, port), connect_timeout).await,
+            tcp_connect(SocketAddr::new(*ip, port), connect_timeout, probe).await,
         )
     }))
     .await
@@ -229,7 +369,7 @@ pub(crate) async fn drop_unreachable_address_family(
         return Vec::new();
     }
     let started = Instant::now();
-    let probed = probe_addresses(target, connect_timeout).await;
+    let probed = probe_addresses(target, connect_timeout, None).await;
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     drop_unreachable_family(target, &probed, duration_ms)
 }
@@ -260,7 +400,7 @@ fn check_first_address(
             .collect(),
     };
     #[rustfmt::skip]
-    tracing::warn!(event_name = "scan.target.first_address_unreachable", operation = "tcp_reachability", reachable_address_count = unreachable.reachable_elsewhere.len(), error_type = ?unreachable.error_type(), duration_ms, outcome = "unreachable", "First resolved address accepted no TCP connection; --first-ip-only scan not started");
+    tracing::warn!(event_name = "scan.target.first_address_unreachable", operation = "tcp_reachability", reachable_address_count = unreachable.reachable_elsewhere.len(), error_type = ?unreachable.error_type(), duration_ms, outcome = "unreachable", "First resolved address did not accept a connection and answer the handshake probe; --first-ip-only scan not started");
     Err(unreachable)
 }
 
@@ -272,7 +412,7 @@ fn drop_unreachable_family(
     let family_reachable = |ipv6: bool| {
         probed
             .iter()
-            .any(|(ip, outcome)| ip.is_ipv6() == ipv6 && *outcome == TcpOutcome::Connected)
+            .any(|(ip, outcome)| ip.is_ipv6() == ipv6 && outcome.tcp_connected())
     };
     let (v4_reachable, v6_reachable) = (family_reachable(false), family_reachable(true));
 
@@ -315,6 +455,7 @@ mod tests {
             &mut only_v4,
             Duration::from_millis(50),
             ReachabilityGate::Off,
+            None,
         )
         .await
         .unwrap();
@@ -329,10 +470,14 @@ mod tests {
         // 100::/64 is the IPv6 discard-only prefix (RFC 6666): never reachable.
         let mut dual = target(port, &["100::1", "127.0.0.1"]);
 
-        let dropped =
-            assess_tcp_reachability(&mut dual, Duration::from_millis(200), ReachabilityGate::Off)
-                .await
-                .unwrap();
+        let dropped = assess_tcp_reachability(
+            &mut dual,
+            Duration::from_millis(200),
+            ReachabilityGate::Off,
+            None,
+        )
+        .await
+        .unwrap();
 
         assert_eq!(dropped, vec!["100::1".parse::<IpAddr>().unwrap()]);
         assert_eq!(
@@ -370,10 +515,14 @@ mod tests {
         // 192.0.2.0/24 (TEST-NET-1) is never routed.
         let mut dual = target(port, &["192.0.2.1", "::1"]);
 
-        let dropped =
-            assess_tcp_reachability(&mut dual, Duration::from_millis(200), ReachabilityGate::Off)
-                .await
-                .unwrap();
+        let dropped = assess_tcp_reachability(
+            &mut dual,
+            Duration::from_millis(200),
+            ReachabilityGate::Off,
+            None,
+        )
+        .await
+        .unwrap();
 
         assert_eq!(dropped, vec!["192.0.2.1".parse::<IpAddr>().unwrap()]);
         assert_eq!(dual.ip_addresses, vec!["::1".parse::<IpAddr>().unwrap()]);
@@ -387,6 +536,7 @@ mod tests {
             &mut neither,
             Duration::from_millis(100),
             ReachabilityGate::Off,
+            None,
         )
         .await
         .unwrap();
@@ -399,10 +549,14 @@ mod tests {
         let port = v6.local_addr().unwrap().port();
         let _v4 = TcpListener::bind(("127.0.0.1", port)).unwrap();
         let mut both = target(port, &["127.0.0.1", "::1"]);
-        let dropped =
-            assess_tcp_reachability(&mut both, Duration::from_millis(200), ReachabilityGate::Off)
-                .await
-                .unwrap();
+        let dropped = assess_tcp_reachability(
+            &mut both,
+            Duration::from_millis(200),
+            ReachabilityGate::Off,
+            None,
+        )
+        .await
+        .unwrap();
         assert!(dropped.is_empty());
         assert_eq!(both.ip_addresses.len(), 2);
     }
@@ -425,6 +579,7 @@ mod tests {
             &mut unroutable,
             Duration::from_millis(100),
             ReachabilityGate::AnyAddress,
+            None,
         )
         .await
         .unwrap_err();
@@ -453,6 +608,7 @@ mod tests {
             &mut refused,
             Duration::from_millis(500),
             ReachabilityGate::AnyAddress,
+            None,
         )
         .await
         .unwrap_err();
@@ -474,6 +630,7 @@ mod tests {
             &mut mixed,
             Duration::from_millis(100),
             ReachabilityGate::AnyAddress,
+            None,
         )
         .await
         .unwrap_err();
@@ -504,6 +661,7 @@ mod tests {
             &mut one_alive,
             Duration::from_millis(100),
             ReachabilityGate::AnyAddress,
+            None,
         )
         .await
         .unwrap();
@@ -526,6 +684,7 @@ mod tests {
             &mut any,
             Duration::from_millis(200),
             ReachabilityGate::AnyAddress,
+            None,
         )
         .await
         .unwrap();
@@ -534,6 +693,7 @@ mod tests {
             &mut dead_first,
             Duration::from_millis(200),
             ReachabilityGate::FirstAddress,
+            None,
         )
         .await
         .unwrap_err();
@@ -571,6 +731,7 @@ mod tests {
             &mut live_first,
             Duration::from_millis(200),
             ReachabilityGate::FirstAddress,
+            None,
         )
         .await
         .unwrap();
@@ -584,6 +745,7 @@ mod tests {
             &mut v6_first,
             Duration::from_millis(200),
             ReachabilityGate::FirstAddress,
+            None,
         )
         .await
         .unwrap();
@@ -592,6 +754,199 @@ mod tests {
             v6_first.ip_addresses,
             vec!["127.0.0.1".parse::<IpAddr>().unwrap()]
         );
+    }
+
+    fn probe(starttls: Option<StarttlsUpgrade>) -> HandshakeProbe {
+        HandshakeProbe::new(Some("dual.example"), starttls, Duration::from_millis(300)).unwrap()
+    }
+
+    /// Accepts every connection and closes it at once: a reply to the probe.
+    fn closing_listener() -> u16 {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                drop(stream);
+            }
+        });
+        port
+    }
+
+    #[tokio::test]
+    async fn gate_refuses_a_target_that_accepts_tcp_but_never_answers_the_client_hello() {
+        // The kernel completes the handshake from the backlog; nobody reads.
+        let silent = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = silent.local_addr().unwrap().port();
+        let mut hanging = target(port, &["127.0.0.1"]);
+
+        let unreachable = assess_tcp_reachability(
+            &mut hanging,
+            Duration::from_millis(300),
+            ReachabilityGate::AnyAddress,
+            Some(&probe(None)),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(unreachable.outcomes[0].1, TcpOutcome::NoTlsReply);
+        assert_eq!(unreachable.error_type(), ErrorType::Timeout);
+        assert_eq!(
+            unreachable.to_error().to_string(),
+            format!(
+                "cannot connect to dual.example:{port} (127.0.0.1: connection accepted, but no reply to a TLS ClientHello; not a TLS/SSL service?)"
+            )
+        );
+        assert!(matches!(
+            unreachable.to_error(),
+            TlsError::TargetUnreachable {
+                timed_out: true,
+                ..
+            }
+        ));
+
+        // Without the gate the probe is never sent.
+        assess_tcp_reachability(
+            &mut hanging,
+            Duration::from_millis(300),
+            ReachabilityGate::Off,
+            Some(&probe(None)),
+        )
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn gate_passes_a_target_that_answers_the_client_hello_in_any_way() {
+        let port = closing_listener();
+        let mut answering = target(port, &["127.0.0.1"]);
+        assess_tcp_reachability(
+            &mut answering,
+            Duration::from_millis(300),
+            ReachabilityGate::AnyAddress,
+            Some(&probe(None)),
+        )
+        .await
+        .unwrap();
+
+        // A silent first address fails --first-ip-only even though another
+        // address answers; the any-address gate scans the live one.
+        let silent = TcpListener::bind(("127.0.0.2", port));
+        let Ok(_silent) = silent else {
+            return; // 127.0.0.2 not bindable on this host
+        };
+        let mut silent_first = target(port, &["127.0.0.2", "127.0.0.1"]);
+        assess_tcp_reachability(
+            &mut silent_first.clone(),
+            Duration::from_millis(300),
+            ReachabilityGate::AnyAddress,
+            Some(&probe(None)),
+        )
+        .await
+        .unwrap();
+        let unreachable = assess_tcp_reachability(
+            &mut silent_first,
+            Duration::from_millis(300),
+            ReachabilityGate::FirstAddress,
+            Some(&probe(None)),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(unreachable.outcomes[0].1, TcpOutcome::NoTlsReply);
+        assert!(matches!(
+            unreachable.to_error(),
+            TlsError::TargetUnreachable {
+                timed_out: true,
+                ..
+            }
+        ));
+    }
+
+    #[tokio::test]
+    async fn silent_family_is_not_dropped_as_unroutable() {
+        let Ok(silent_v6) = TcpListener::bind(("::1", 0)) else {
+            return; // host without IPv6 loopback
+        };
+        let port = silent_v6.local_addr().unwrap().port();
+        let Ok(v4) = TcpListener::bind(("127.0.0.1", port)) else {
+            return;
+        };
+        std::thread::spawn(move || {
+            for stream in v4.incoming() {
+                drop(stream);
+            }
+        });
+        let mut dual = target(port, &["::1", "127.0.0.1"]);
+        let dropped = assess_tcp_reachability(
+            &mut dual,
+            Duration::from_millis(300),
+            ReachabilityGate::AnyAddress,
+            Some(&probe(None)),
+        )
+        .await
+        .unwrap();
+        // ::1 accepts TCP: its silence is a per-address failure, not a route.
+        assert!(dropped.is_empty());
+        assert_eq!(dual.ip_addresses.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn starttls_targets_silent_before_the_greeting_are_refused() {
+        let silent = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = silent.local_addr().unwrap().port();
+        let smtp = StarttlsUpgrade {
+            protocol: crate::starttls::StarttlsProtocol::SMTP,
+            hostname: "dual.example".to_string(),
+            server_mode: false,
+        };
+        let mut hanging = target(port, &["127.0.0.1"]);
+        let unreachable = assess_tcp_reachability(
+            &mut hanging,
+            Duration::from_millis(300),
+            ReachabilityGate::AnyAddress,
+            Some(&probe(Some(smtp.clone()))),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(unreachable.outcomes[0].1, TcpOutcome::NoStarttlsReply);
+        assert_eq!(unreachable.error_type(), ErrorType::Timeout);
+        assert!(
+            unreachable
+                .to_error()
+                .to_string()
+                .contains("connection accepted, but no reply to the STARTTLS negotiation")
+        );
+
+        // A server that answers but refuses STARTTLS is left to the scan.
+        let port = closing_listener();
+        let mut refusing = target(port, &["127.0.0.1"]);
+        assess_tcp_reachability(
+            &mut refusing,
+            Duration::from_millis(300),
+            ReachabilityGate::AnyAddress,
+            Some(&probe(Some(smtp))),
+        )
+        .await
+        .unwrap();
+    }
+
+    #[test]
+    fn probe_client_hello_avoids_the_256_to_511_byte_range() {
+        let handshake_len = |probe: &HandshakeProbe| probe.client_hello.len() - 5;
+        let short = HandshakeProbe::new(None, None, Duration::from_secs(1)).unwrap();
+        assert!(handshake_len(&short) < 256);
+        assert_eq!(short.client_hello[0], 0x16);
+
+        for name_len in [120, 200, 340, 400] {
+            let sni = format!("{}.example", "a".repeat(name_len));
+            let probe = HandshakeProbe::new(Some(&sni), None, Duration::from_secs(1)).unwrap();
+            assert!(
+                handshake_len(&probe) >= 512,
+                "{name_len}: {}",
+                handshake_len(&probe)
+            );
+        }
+
+        let oversized = "a".repeat(usize::from(u16::MAX));
+        assert!(HandshakeProbe::new(Some(&oversized), None, Duration::from_secs(1)).is_err());
     }
 
     #[test]
@@ -605,6 +960,7 @@ mod tests {
             TcpOutcome::Failed(ErrorKind::NetworkUnreachable)
         );
         assert_eq!(TcpOutcome::Connected.describe(), "connected");
+        assert!(TcpOutcome::NoTlsReply.tcp_connected() && !TcpOutcome::TimedOut.tcp_connected());
         assert_eq!(
             TcpOutcome::Failed(ErrorKind::NetworkUnreachable).describe(),
             "connection failed: network unreachable"

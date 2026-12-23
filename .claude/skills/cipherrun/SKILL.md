@@ -664,8 +664,13 @@ a missing parent makes evaluate answer 409.
   `--probe-status`, the failed probe is reported instead, exit 0). Mass/`--mx`
   scans record it as that target's failure and continue. With `--first-ip-only`
   the first resolved address itself must accept (a later live address does not
-  count; the error lists the live ones to pin with `--ip`). Skipped behind
-  `--proxy` and for `--quic`.
+  count; the error lists the live ones to pin with `--ip`). The same check
+  sends one ClientHello (after STARTTLS/RDP negotiation) and waits
+  `--socket-timeout` (default 10 s) for any reply, even a close: an address
+  that accepts TCP but stays silent fails the same way (`connection accepted,
+  but no reply to a TLS ClientHello; not a TLS/SSL service?` / `no reply to
+  the STARTTLS negotiation`; API 504 `TARGET_TIMEOUT`; a failed address in
+  multi-IP scans). Skipped behind `--proxy` and for `--quic`.
 - **`probe_status` in JSON** is the connectivity preflight, which runs only
   with `--probe-status`, `--pre-handshake` or `--ocsp`; otherwise it reads
   `NotAttempted` (single- and multi-IP alike), not a failure. `Warning` with

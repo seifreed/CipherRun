@@ -583,7 +583,8 @@ for, so the answer is a gateway error (RFC 9110 §15.6.3, §15.6.5): `502` with
 `TARGET_DNS_FAILED` (the name does not resolve), `TARGET_UNREACHABLE` (no
 address accepted a TCP connection) or `TARGET_HANDSHAKE_FAILED` (connected,
 but the TLS or STARTTLS handshake did not complete), and `504`
-`TARGET_TIMEOUT` when the target never answered. The message names only the
+`TARGET_TIMEOUT` when the target never answered (no connection, or a
+connection that never answered the ClientHello or STARTTLS negotiation). The message names only the
 target, its resolved addresses and the failure kind. A queued scan's failure
 is reported as text in the job status `error` field. `DELETE /api/v1/scan/{id}` answers a `CancelScanResponse`. Every
 authenticated operation lists both security schemes, `api_key` (`X-API-Key`)
@@ -1822,6 +1823,21 @@ when it does not, the scan is not started even if a later address answers
 --first-ip-only scans only the first resolved address of example.com, other
 addresses accept connections: 203.0.113.11; pin one with --ip or drop
 --first-ip-only)`), rather than running every phase against the dead address.
+On the connection it opened, the same check sends one TLS 1.2 ClientHello
+(after the STARTTLS negotiation with `--starttls`/`-t`, or the RDP negotiation)
+and waits up to `--socket-timeout` (default 10 s) for any reply: a
+ServerHello, an alert, or even a close or reset shows a live service. An
+address that accepts TCP but stays silent (not a TLS service, a service that
+waits for the client to speak another protocol, or a hung listener) counts as
+unreachable, like testssl.sh's and sslyze's connectivity checks: `Error: cannot
+connect to 127.0.0.1:8080 (connection accepted, but no reply to a TLS
+ClientHello; not a TLS/SSL service?)`, or `no reply to the STARTTLS
+negotiation` for a STARTTLS server silent before its greeting, exit 1 within
+about one timeout instead of minutes of timed-out phases reported as "not
+supported" with a grade. The API answers it `504 TARGET_TIMEOUT`. In a
+multi-IP scan a silent address is a failed address like one that refuses
+connections. A STARTTLS server that answers but refuses the upgrade is still
+scanned, and its phases report the refusal.
 The check is skipped behind `--proxy`
 (reachability is the proxy's concern; the `--probe-status` connectivity probe
 opens its connection through the proxy too) and for `--quic` requests, which run
