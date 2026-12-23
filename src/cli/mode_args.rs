@@ -490,6 +490,21 @@ impl Args {
         Ok(())
     }
 
+    /// Reject `--max-concurrent-vuln-tests` when the scan runs no
+    /// vulnerability test (no `-U`, `--full`, `--fail-on` or single check):
+    /// the limit applies only to the vulnerability phase.
+    pub(super) fn validate_vulnerability_args(
+        &self,
+        request: &crate::application::ScanRequest,
+    ) -> crate::Result<()> {
+        if !self.given("max_concurrent_vuln_tests") || request.should_run_vulnerability_phase() {
+            return Ok(());
+        }
+        crate::tls_bail!(
+            "--max-concurrent-vuln-tests has no effect: this scan runs no vulnerability test; add -U, --full or a single check such as -H"
+        )
+    }
+
     /// The scan modes that print a per-target summary instead of full results.
     fn summary_scan_mode(&self) -> Option<&'static str> {
         if self.mx_domain.is_some() {

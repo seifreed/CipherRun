@@ -2585,6 +2585,42 @@ fn http_request_flags_need_a_check_that_sends_http() {
 }
 
 #[test]
+fn max_concurrent_vuln_tests_needs_a_vulnerability_test() {
+    let parse = |argv: &[&str]| {
+        let mut full = vec![
+            "cipherrun",
+            "example.com",
+            "--max-concurrent-vuln-tests",
+            "2",
+        ];
+        full.extend_from_slice(argv);
+        Args::parse_with_sources_from(full).expect("arguments should parse")
+    };
+    for argv in [&[][..], &["-p"], &["-e", "--headers"]] {
+        let error = parse(argv)
+            .validate()
+            .expect_err("a vulnerability test limit without vulnerability tests must be rejected");
+        assert!(
+            error.to_string().contains(
+                "--max-concurrent-vuln-tests has no effect: this scan runs no vulnerability test"
+            ),
+            "{argv:?}: {error}"
+        );
+    }
+    for argv in [
+        &["-U"][..],
+        &["--full"],
+        &["-H"],
+        &["--fail-on", "high"],
+        &["-p", "-B"],
+    ] {
+        parse(argv)
+            .validate()
+            .unwrap_or_else(|error| panic!("{argv:?} must be accepted: {error}"));
+    }
+}
+
+#[test]
 fn starttls_only_rejects_scan_flags_it_would_ignore() {
     let parse = |argv: &[&str]| {
         let mut full = vec!["cipherrun", "--starttls-only"];

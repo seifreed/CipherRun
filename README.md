@@ -2232,7 +2232,9 @@ cipherrun pqc --ssh-host git.example.com --ssh-port 2222 --json
 # vulnerability tests against the target at once (sslyze's per-server default);
 # lower it, down to 1 (one test at a time, as testssl.sh runs them).
 # --max-concurrent-ciphers bounds the suite enumeration of both the cipher
-# phase and the vulnerability checks
+# phase and the vulnerability checks. --max-concurrent-vuln-tests needs a scan
+# that runs vulnerability tests (-U, --full, --fail-on or a single check);
+# otherwise it is refused instead of being ignored
 cipherrun -U --max-concurrent-vuln-tests 1 --max-concurrent-ciphers 1 192.0.2.10
 
 # Scan intensity presets

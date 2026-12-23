@@ -590,7 +590,8 @@ a missing parent makes evaluate answer 409.
   out. Rerun with `--max-concurrent-vuln-tests 1 --max-concurrent-ciphers 1`
   (the second also bounds the suite enumeration the vulnerability checks run)
   before trusting them. Single-check flags
-  (`-H`, `--robot`, ...) always run one by one.
+  (`-H`, `--robot`, ...) always run one by one. Without a vulnerability test
+  (`-U`, `--full`, `--fail-on` or a single check) the flag is refused (exit 1).
 - **Inconclusive is a real answer.** Remote timing oracles (Lucky13, POODLE
   variants, ROBOT timing) stay Inconclusive on purpose, and inconclusive findings
   never lower the grade. A ServerHello selecting a suite the probe did not offer
