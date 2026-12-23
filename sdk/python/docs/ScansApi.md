@@ -13,7 +13,7 @@ Method | HTTP request | Description
 
 
 # **cancel_scan**
-> cancel_scan(id)
+> CancelScanResponse cancel_scan(id)
 
 Cancel a scan
 
@@ -25,6 +25,7 @@ Cancels a queued or running scan
 
 ```python
 import cipherrun_client
+from cipherrun_client.models.cancel_scan_response import CancelScanResponse
 from cipherrun_client.rest import ApiException
 from pprint import pprint
 
@@ -53,7 +54,9 @@ with cipherrun_client.ApiClient(configuration) as api_client:
 
     try:
         # Cancel a scan
-        api_instance.cancel_scan(id)
+        api_response = api_instance.cancel_scan(id)
+        print("The response of ScansApi->cancel_scan:\n")
+        pprint(api_response)
     except Exception as e:
         print("Exception when calling ScansApi->cancel_scan: %s\n" % e)
 ```
@@ -69,7 +72,7 @@ Name | Type | Description  | Notes
 
 ### Return type
 
-void (empty response body)
+[**CancelScanResponse**](CancelScanResponse.md)
 
 ### Authorization
 

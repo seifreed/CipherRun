@@ -15,6 +15,7 @@ cipherrun_client/exceptions.py
 cipherrun_client/models/__init__.py
 cipherrun_client/models/api_error_response.py
 cipherrun_client/models/api_usage_stats.py
+cipherrun_client/models/cancel_scan_response.py
 cipherrun_client/models/certificate_list_response.py
 cipherrun_client/models/certificate_summary.py
 cipherrun_client/models/compliance_check_response.py
@@ -47,6 +48,7 @@ cipherrun_client/py.typed
 cipherrun_client/rest.py
 docs/ApiErrorResponse.md
 docs/ApiUsageStats.md
+docs/CancelScanResponse.md
 docs/CertificateListResponse.md
 docs/CertificateSummary.md
 docs/CertificatesApi.md
@@ -84,3 +86,4 @@ docs/StatsResponse.md
 docs/StreamTicketResponse.md
 docs/ViolationDetail.md
 test/__init__.py
+test/test_cancel_scan_response.py

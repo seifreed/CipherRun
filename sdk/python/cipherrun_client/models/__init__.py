@@ -17,6 +17,7 @@
 # import models into model package
 from cipherrun_client.models.api_error_response import ApiErrorResponse
 from cipherrun_client.models.api_usage_stats import ApiUsageStats
+from cipherrun_client.models.cancel_scan_response import CancelScanResponse
 from cipherrun_client.models.certificate_list_response import CertificateListResponse
 from cipherrun_client.models.certificate_summary import CertificateSummary
 from cipherrun_client.models.compliance_check_response import ComplianceCheckResponse

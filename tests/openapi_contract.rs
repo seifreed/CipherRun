@@ -330,3 +330,75 @@ async fn unreadable_stored_job_errors_are_documented() {
         );
     }
 }
+
+/// The keys of `body` must match the component schema the operation
+/// documents for `status`: every key declared, every required key present.
+fn assert_body_matches_documented_schema(
+    spec: &Value,
+    path: &str,
+    method: &str,
+    status: &str,
+    body: &Value,
+) {
+    let reference = spec["paths"][path][method]["responses"][status]["content"]["application/json"]
+        ["schema"]["$ref"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{method} {path} {status} documents no JSON body"));
+    let name = reference.trim_start_matches("#/components/schemas/");
+    let schema = &spec["components"]["schemas"][name];
+    let properties = schema["properties"].as_object().expect("schema properties");
+    let object = body.as_object().expect("body is a JSON object");
+    for key in object.keys() {
+        assert!(
+            properties.contains_key(key),
+            "{name} does not declare `{key}`: {body}"
+        );
+    }
+    for required in schema["required"].as_array().into_iter().flatten() {
+        let required = required.as_str().expect("required name");
+        assert!(
+            object.contains_key(required),
+            "{body} lacks required `{required}`"
+        );
+    }
+}
+
+#[tokio::test]
+async fn cancel_scan_body_is_documented() {
+    let app = production_router();
+    let create = Request::builder()
+        .method("POST")
+        .uri("/api/v1/scan")
+        .header("X-API-Key", "test-user-key")
+        .header("Content-Type", "application/json")
+        .body(Body::from(r#"{"target":"93.184.215.14"}"#))
+        .expect("request should build");
+    let created = common::api::send(&app, create).await;
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let created: Value = serde_json::from_slice(
+        &axum::body::to_bytes(created.into_body(), usize::MAX)
+            .await
+            .expect("body should be readable"),
+    )
+    .expect("scan response is JSON");
+    let id = created["scan_id"].as_str().expect("scan_id");
+
+    let cancel = Request::builder()
+        .method("DELETE")
+        .uri(format!("/api/v1/scan/{id}"))
+        .header("X-API-Key", "test-user-key")
+        .body(Body::empty())
+        .expect("request should build");
+    let response = common::api::send(&app, cancel).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value = serde_json::from_slice(
+        &axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body should be readable"),
+    )
+    .expect("cancel response is JSON");
+    assert_eq!(body["scan_id"], id);
+
+    let spec = serde_json::to_value(ApiDoc::openapi()).expect("spec serializes");
+    assert_body_matches_documented_schema(&spec, "/api/v1/scan/{id}", "delete", "200", &body);
+}

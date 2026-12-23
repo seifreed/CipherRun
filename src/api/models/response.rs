@@ -11,6 +11,16 @@ pub struct StreamTicketResponse {
     pub websocket_url: String,
 }
 
+/// Answer to a successful `DELETE /api/v1/scan/{id}`
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct CancelScanResponse {
+    /// Confirmation message
+    pub message: String,
+
+    /// ID of the cancelled scan
+    pub scan_id: String,
+}
+
 /// Scan response (returned when creating a scan)
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct ScanResponse {

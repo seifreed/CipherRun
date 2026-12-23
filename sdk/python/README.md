@@ -180,6 +180,7 @@ Class | Method | HTTP request | Description
 
  - [ApiErrorResponse](docs/ApiErrorResponse.md)
  - [ApiUsageStats](docs/ApiUsageStats.md)
+ - [CancelScanResponse](docs/CancelScanResponse.md)
  - [CertificateListResponse](docs/CertificateListResponse.md)
  - [CertificateSummary](docs/CertificateSummary.md)
  - [ComplianceCheckResponse](docs/ComplianceCheckResponse.md)

@@ -20,6 +20,7 @@ from typing_extensions import Annotated
 from pydantic import Field, StrictStr
 from typing import Any, Optional
 from typing_extensions import Annotated
+from cipherrun_client.models.cancel_scan_response import CancelScanResponse
 from cipherrun_client.models.scan_request import ScanRequest
 from cipherrun_client.models.scan_response import ScanResponse
 from cipherrun_client.models.scan_status_response import ScanStatusResponse
@@ -59,7 +60,7 @@ class ScansApi:
         _content_type: Optional[StrictStr] = None,
         _headers: Optional[Dict[StrictStr, Any]] = None,
         _host_index: Annotated[StrictInt, Field(ge=0, le=0)] = 0,
-    ) -> None:
+    ) -> CancelScanResponse:
         """Cancel a scan
 
         Cancels a queued or running scan
@@ -97,7 +98,7 @@ class ScansApi:
         )
 
         _response_types_map: Dict[str, Optional[str]] = {
-            '200': None,
+            '200': "CancelScanResponse",
             '400': "ApiErrorResponse",
             '401': "ApiErrorResponse",
             '403': "ApiErrorResponse",
@@ -133,7 +134,7 @@ class ScansApi:
         _content_type: Optional[StrictStr] = None,
         _headers: Optional[Dict[StrictStr, Any]] = None,
         _host_index: Annotated[StrictInt, Field(ge=0, le=0)] = 0,
-    ) -> ApiResponse[None]:
+    ) -> ApiResponse[CancelScanResponse]:
         """Cancel a scan
 
         Cancels a queued or running scan
@@ -171,7 +172,7 @@ class ScansApi:
         )
 
         _response_types_map: Dict[str, Optional[str]] = {
-            '200': None,
+            '200': "CancelScanResponse",
             '400': "ApiErrorResponse",
             '401': "ApiErrorResponse",
             '403': "ApiErrorResponse",
@@ -245,7 +246,7 @@ class ScansApi:
         )
 
         _response_types_map: Dict[str, Optional[str]] = {
-            '200': None,
+            '200': "CancelScanResponse",
             '400': "ApiErrorResponse",
             '401': "ApiErrorResponse",
             '403': "ApiErrorResponse",

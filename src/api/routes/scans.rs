@@ -11,7 +11,8 @@ use crate::api::{
         error::{ApiError, ApiErrorResponse},
         request::ScanRequest,
         response::{
-            ProgressMessage, ScanResponse, ScanStatus, ScanStatusResponse, StreamTicketResponse,
+            CancelScanResponse, ProgressMessage, ScanResponse, ScanStatus, ScanStatusResponse,
+            StreamTicketResponse,
         },
     },
     presenters::scans::{present_queued_scan, present_scan_status},
@@ -391,7 +392,7 @@ pub async fn get_scan_results(
         ("id" = String, Path, description = "Scan ID")
     ),
     responses(
-        (status = 200, description = "Scan cancelled"),
+        (status = 200, description = "Scan cancelled", body = CancelScanResponse),
         (status = 403, description = "The API key lacks User permission", body = ApiErrorResponse),
         (status = 404, description = "Scan not found", body = ApiErrorResponse),
         (status = 400, description = "Scan cannot be cancelled", body = ApiErrorResponse),
@@ -405,7 +406,7 @@ pub async fn cancel_scan(
     State(state): State<Arc<AppState>>,
     Extension(auth): Extension<AuthExtension>,
     Path(id): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<CancelScanResponse>, ApiError> {
     let job = scan_adapter::get_scan(state.job_queue.as_ref(), &id).await?;
     authorize_scan(&job, &auth)?;
 
@@ -422,10 +423,10 @@ pub async fn cancel_scan(
     if cancelled {
         #[rustfmt::skip]
         info!(event_name = "scan.request.cancelled", job_id = %id, outcome = "cancelled", "Scan cancellation requested");
-        Ok(Json(serde_json::json!({
-            "message": "Scan cancelled successfully",
-            "scan_id": id
-        })))
+        Ok(Json(CancelScanResponse {
+            message: "Scan cancelled successfully".to_string(),
+            scan_id: id,
+        }))
     } else {
         Err(ApiError::BadRequest(
             "Scan cannot be cancelled (already completed, failed, or cancelled)".to_string(),
@@ -1031,8 +1032,8 @@ mod tests {
             .await
             .expect("queued scan should be cancelled");
 
-        assert_eq!(response["message"], "Scan cancelled successfully");
-        assert_eq!(response["scan_id"], id);
+        assert_eq!(response.message, "Scan cancelled successfully");
+        assert_eq!(response.scan_id, id);
         assert_eq!(
             state
                 .job_queue
@@ -1086,7 +1087,7 @@ mod tests {
             let Json(response) = cancel_scan(State(state), test_auth(), Path(id))
                 .await
                 .expect("queued scan should be cancelled");
-            assert_eq!(response["message"], "Scan cancelled successfully");
+            assert_eq!(response.message, "Scan cancelled successfully");
         }
         .with_subscriber(crate::test_tracing::dispatch(subscriber))
         .await;
