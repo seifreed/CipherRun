@@ -18,13 +18,14 @@ use tokio::time::Duration;
 
 const RAW_READ_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Every ephemeral ECDH suite (RFC 4492, 5289, 6209, 7251, 7905): AEAD,
-/// CBC, Camellia, CCM, ChaCha20, 3DES, RC4, NULL and anonymous ECDH.
+/// Every ephemeral ECDH suite (RFC 4492, 5289, 6209, 6367, 7251, 7905 and
+/// the pre-standard ChaCha20 draft): AEAD, CBC, ARIA, Camellia, CCM,
+/// ChaCha20, 3DES, RC4, NULL and anonymous ECDH.
 const ECDHE_SUITES: &[u16] = &[
     0xc02b, 0xc02c, 0xc02f, 0xc030, 0xcca8, 0xcca9, 0xc0ac, 0xc0ad, 0xc0ae, 0xc0af, 0xc086, 0xc087,
-    0xc08a, 0xc08b, 0xc023, 0xc024, 0xc027, 0xc028, 0xc009, 0xc00a, 0xc013, 0xc014, 0xc072, 0xc073,
-    0xc076, 0xc077, 0xc008, 0xc012, 0xc007, 0xc011, 0xc006, 0xc010, 0xc018, 0xc019, 0xc017, 0xc016,
-    0xc015,
+    0xc08a, 0xc08b, 0xc05c, 0xc05d, 0xc060, 0xc061, 0xcc14, 0xcc13, 0xc023, 0xc024, 0xc027, 0xc028,
+    0xc009, 0xc00a, 0xc013, 0xc014, 0xc072, 0xc073, 0xc076, 0xc077, 0xc048, 0xc049, 0xc04c, 0xc04d,
+    0xc008, 0xc012, 0xc007, 0xc011, 0xc006, 0xc010, 0xc018, 0xc019, 0xc017, 0xc016, 0xc015,
 ];
 
 /// Signature schemes legacy servers sign a ServerKeyExchange with, SHA-1 included.
@@ -436,6 +437,31 @@ mod tests {
             tester.raw_ecdhe_offer(&[0x0017]).await,
             RawGroupReply::Inconclusive
         );
+    }
+
+    #[test]
+    fn the_offer_holds_every_ephemeral_ecdh_suite() {
+        // A server whose only ECDHE suites are ARIA (or the ChaCha20 draft)
+        // must still answer the curve probes with a ServerKeyExchange.
+        let db = crate::data::cipher_mapping::cipher_db().expect("cipher database");
+        let mut missing: Vec<&str> = db
+            .all_ciphers()
+            .filter(|cipher| cipher.key_exchange == "ECDH" && cipher.protocol != "TLSv1.3")
+            .filter(|cipher| {
+                let id = u16::from_str_radix(&cipher.hexcode, 16).expect("hex suite");
+                !ECDHE_SUITES.contains(&id)
+            })
+            .map(|cipher| cipher.iana_name.as_str())
+            .collect();
+        missing.sort_unstable();
+        assert!(missing.is_empty(), "{missing:?}");
+        for suite in ECDHE_SUITES {
+            assert_eq!(
+                KeyExchangeParams::of_suite(*suite).expect("cipher database"),
+                KeyExchangeParams::Ecdh,
+                "0x{suite:04x}"
+            );
+        }
     }
 
     #[test]
