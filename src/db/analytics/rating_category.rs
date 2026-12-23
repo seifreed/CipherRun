@@ -1,3 +1,11 @@
+use crate::db::{RatingRecord, ScanRecord};
+
+/// Whether the scan was rated: a rated scan stores an overall grade or score,
+/// or category scores. `-p` and `--disable-rating` scans store none of them.
+pub(crate) fn rated(scan: &ScanRecord, ratings: &[RatingRecord]) -> bool {
+    scan.overall_grade.is_some() || scan.overall_score.is_some() || !ratings.is_empty()
+}
+
 pub(crate) fn rating_category_rank(category: &str) -> usize {
     match category {
         "certificate" => 0,

@@ -972,7 +972,10 @@ test of that version was inconclusive. It also records which vulnerability check
 or not vulnerable): a finding is reported as resolved or new only when both
 scans settled that check, so a scan without vulnerability checks (the default
 baseline) or with an inconclusive check no longer reads as "Vulnerability
-resolved". Scans stored before this was recorded compare as before. `--history`,
+resolved". Scans stored before this was recorded compare as before. A scan that
+was not rated (`-p`, `--disable-rating`) or stored no certificate (protocol-only
+scan, failed retrieval) leaves the rating or certificate out of `--compare` and
+`--changes` instead of reporting it removed or added. `--history`,
 `--compare`, `--changes`, `--trends` and `--dashboard` only read stored scans,
 so they accept `localhost`, `*.local` and `*.internal` targets stored with
 `--allow-private`, as the API history endpoints do. Scan persistence, repository reads/writes, scan history,

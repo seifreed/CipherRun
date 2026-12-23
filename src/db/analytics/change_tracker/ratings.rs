@@ -1,7 +1,7 @@
 // ChangeTracker rating-change detection
 
 use super::*;
-use crate::db::analytics::rating_category::rating_category_rank;
+use crate::db::analytics::rating_category::{rated, rating_category_rank};
 
 impl ChangeTracker {
     fn rating_detail(rating: &RatingRecord) -> String {
@@ -50,6 +50,13 @@ impl ChangeTracker {
 
         let ratings1 = self.get_ratings(scan1_id).await?;
         let ratings2 = self.get_ratings(scan2_id).await?;
+        // A scan that was not rated (`-p`, `--disable-rating`) stores no rating;
+        // it is not evidence that the rating was removed or added.
+        if !rated(scan1, &ratings1) || !rated(scan2, &ratings2) {
+            #[rustfmt::skip]
+            tracing::debug!(event_name = "database.change_tracker.ratings_not_compared", outcome = "rating_data_missing", "A scan has no rating data; rating changes not detected");
+            return Ok(changes);
+        }
 
         let ratings1_by_category: std::collections::BTreeMap<String, RatingRecord> = ratings1
             .into_iter()
@@ -355,6 +362,54 @@ mod tests {
         assert_eq!(overall.severity, ChangeSeverity::High);
         assert_eq!(overall.previous_value.as_deref(), Some("A (95)"));
         assert_eq!(overall.current_value.as_deref(), Some("B (85)"));
+    }
+
+    #[tokio::test]
+    async fn detect_rating_changes_skips_a_scan_that_was_not_rated() {
+        let db = CipherRunDatabase::new(&DatabaseConfig::sqlite(PathBuf::from(":memory:")))
+            .await
+            .unwrap();
+        let pool = db.pool();
+        let timestamp = Utc::now();
+        let rated_id = pool
+            .execute_insert_returning(
+                "INSERT INTO scans (target_hostname, target_port, scan_timestamp, overall_grade, overall_score) VALUES (?, ?, ?, ?, ?)",
+                vec![
+                    BindValue::String("unrated.example".to_string()),
+                    BindValue::Int32(443),
+                    BindValue::DateTime(timestamp),
+                    BindValue::String("A".to_string()),
+                    BindValue::Int32(95),
+                ],
+            )
+            .await
+            .unwrap();
+        pool.execute(
+            "INSERT INTO ratings (scan_id, category, score) VALUES (?, ?, ?)",
+            vec![
+                BindValue::Int64(rated_id),
+                BindValue::String("protocol".to_string()),
+                BindValue::Int32(100),
+            ],
+        )
+        .await
+        .unwrap();
+        let mut rated_scan = ScanRecord::new("unrated.example".to_string(), 443);
+        rated_scan.scan_id = Some(rated_id);
+        rated_scan.overall_grade = Some("A".to_string());
+        rated_scan.overall_score = Some(95);
+        // A `-p` scan stores no grade, score or category rows.
+        let mut unrated_scan = ScanRecord::new("unrated.example".to_string(), 443);
+        unrated_scan.scan_id = Some(rated_id + 1);
+
+        let tracker = ChangeTracker::new(Arc::new(db));
+        for (old, new) in [(&rated_scan, &unrated_scan), (&unrated_scan, &rated_scan)] {
+            let changes = tracker
+                .detect_rating_changes(old, new, timestamp)
+                .await
+                .unwrap();
+            assert!(changes.is_empty(), "{changes:?}");
+        }
     }
 
     #[tokio::test]

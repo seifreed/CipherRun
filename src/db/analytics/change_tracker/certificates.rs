@@ -88,25 +88,12 @@ fn detect_certificate_changes_between(
                 }
             }
         }
-        (None, Some(_)) => {
-            changes.push(ChangeEvent {
-                change_type: ChangeType::Certificate,
-                severity: ChangeSeverity::Low,
-                description: "Certificate added".to_string(),
-                previous_value: None,
-                current_value: Some("present".to_string()),
-                timestamp,
-            });
-        }
-        (Some(_), None) => {
-            changes.push(ChangeEvent {
-                change_type: ChangeType::Certificate,
-                severity: ChangeSeverity::Critical,
-                description: "Certificate removed".to_string(),
-                previous_value: Some("present".to_string()),
-                current_value: None,
-                timestamp,
-            });
+        // A scan without a stored leaf did not retrieve the certificate
+        // (protocol-only scan, or retrieval failed): that is not evidence the
+        // server added or removed one.
+        (None, Some(_)) | (Some(_), None) => {
+            #[rustfmt::skip]
+            tracing::debug!(event_name = "database.change_tracker.certificates_not_compared", outcome = "certificate_data_missing", "A scan has no certificate data; certificate changes not detected");
         }
         (None, None) => {}
     }
@@ -140,18 +127,15 @@ mod tests {
 
         assert!(detect_certificate_changes_between(None, None, timestamp).is_empty());
 
-        let added = detect_certificate_changes_between(None, Some(certificate("new")), timestamp);
-        assert_eq!(added.len(), 1);
-        assert_eq!(added[0].description, "Certificate added");
-        assert_eq!(added[0].severity, ChangeSeverity::Low);
-        assert_eq!(added[0].current_value.as_deref(), Some("present"));
-        assert_eq!(added[0].timestamp, timestamp);
-
-        let removed = detect_certificate_changes_between(Some(certificate("old")), None, timestamp);
-        assert_eq!(removed.len(), 1);
-        assert_eq!(removed[0].description, "Certificate removed");
-        assert_eq!(removed[0].severity, ChangeSeverity::Critical);
-        assert_eq!(removed[0].previous_value.as_deref(), Some("present"));
+        // One scan without certificate data compares nothing.
+        assert!(
+            detect_certificate_changes_between(None, Some(certificate("new")), timestamp)
+                .is_empty()
+        );
+        assert!(
+            detect_certificate_changes_between(Some(certificate("old")), None, timestamp)
+                .is_empty()
+        );
 
         let unchanged = detect_certificate_changes_between(
             Some(certificate("same")),

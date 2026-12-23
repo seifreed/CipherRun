@@ -13,9 +13,15 @@ impl ScanComparator {
         let cert1 = self.get_leaf_certificate(scan_id_1).await?;
         let cert2 = self.get_leaf_certificate(scan_id_2).await?;
 
+        // A scan without a stored leaf did not retrieve the certificate
+        // (protocol-only scan, or retrieval failed): nothing to compare.
         let fingerprint_changed = match (&cert1, &cert2) {
             (Some(c1), Some(c2)) => c1.fingerprint_sha256 != c2.fingerprint_sha256,
-            (None, Some(_)) | (Some(_), None) => true,
+            (None, Some(_)) | (Some(_), None) => {
+                #[rustfmt::skip]
+                tracing::debug!(event_name = "database.scan_comparator.certificates_not_compared", outcome = "certificate_data_missing", "A scan has no certificate data; certificates not compared");
+                false
+            }
             (None, None) => false,
         };
 
@@ -343,7 +349,8 @@ mod tests {
             .compare_certificates(without_cert, first)
             .await
             .expect("compare missing certificate");
-        assert!(missing.fingerprint_changed);
+        // A scan without certificate data is not a certificate change.
+        assert!(!missing.fingerprint_changed);
         assert!(missing.scan_1_cert.is_none());
         assert!(missing.scan_2_cert.is_some());
 
@@ -691,7 +698,8 @@ mod tests {
             .compare_certificates(1, 99)
             .await
             .expect("missing leaf certificate should compare");
-        assert!(missing.fingerprint_changed);
+        // A scan without certificate data is not a certificate change.
+        assert!(!missing.fingerprint_changed);
         assert!(missing.scan_1_cert.is_some());
         assert!(missing.scan_2_cert.is_none());
         let both_missing = comparator

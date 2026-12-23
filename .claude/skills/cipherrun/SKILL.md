@@ -375,6 +375,8 @@ in either scan and a cipher list with failed probes, like `diff` (no
 `not_compared` list there; a debug event `database.history.protocols_not_compared`).
 A stored finding is reported resolved/new only when both scans settled that
 check, so storing a default scan (no vuln checks) after `-U` is not "resolved".
+A stored scan without a rating (`-p`, `--disable-rating`) or certificate is not
+"Rating removed"/"Certificate removed" there; those sections are skipped.
 `--history`/`--changes`/`--trends`/`--dashboard` accept `localhost`/`.local`/
 `.internal` targets (stored with `--allow-private`); they only read the DB.
 Non-scan modes (subcommands, `--serve`, `--worker`, `--monitor`,

@@ -4,7 +4,7 @@ use super::{
     CertificateDiff, CipherDiff, ComparisonSummary, ComponentRatingDiff, ProtocolDiff, RatingDiff,
     ScanComparator, VulnerabilityDiff,
 };
-use crate::db::analytics::rating_category::rating_category_rank;
+use crate::db::analytics::rating_category::{rated, rating_category_rank};
 use crate::db::connection::DatabasePool;
 use crate::db::{RatingRecord, ScanRecord};
 use std::collections::BTreeMap;
@@ -32,11 +32,18 @@ impl ScanComparator {
         scan_id_1: i64,
         scan_id_2: i64,
     ) -> crate::Result<RatingDiff> {
-        let overall_changed = scan_1.overall_grade != scan_2.overall_grade
-            || scan_1.overall_score != scan_2.overall_score;
-
         let (ratings1, ratings2) =
             load_rating_pair(scan_id_1, scan_id_2, |scan_id| self.get_ratings(scan_id)).await?;
+        // A scan that was not rated (`-p`, `--disable-rating`) is shown without
+        // values, but its missing rating is not a change.
+        let both_rated = rated(scan_1, &ratings1) && rated(scan_2, &ratings2);
+        if !both_rated {
+            #[rustfmt::skip]
+            tracing::debug!(event_name = "database.scan_comparator.ratings_not_compared", outcome = "rating_data_missing", "A scan has no rating data; ratings not compared");
+        }
+        let overall_changed = both_rated
+            && (scan_1.overall_grade != scan_2.overall_grade
+                || scan_1.overall_score != scan_2.overall_score);
 
         let mut ratings1_by_category: BTreeMap<String, &RatingRecord> = BTreeMap::new();
         for rating in &ratings1 {
@@ -77,7 +84,8 @@ impl ScanComparator {
             let rationale1 = rating1.and_then(|r| r.rationale.clone());
             let rationale2 = rating2.and_then(|r| r.rationale.clone());
 
-            let changed = score1 != score2 || grade1 != grade2 || rationale1 != rationale2;
+            let changed =
+                both_rated && (score1 != score2 || grade1 != grade2 || rationale1 != rationale2);
 
             component_diffs.push(ComponentRatingDiff {
                 category,
@@ -304,6 +312,64 @@ mod tests {
             .execute(&admin)
             .await
             .expect("test schema should be removed");
+    }
+
+    #[tokio::test]
+    async fn compare_ratings_does_not_report_an_unrated_scan_as_changed() {
+        use crate::db::DatabaseConfig;
+        use crate::db::connection::BindValue;
+        use std::path::PathBuf;
+
+        let database = CipherRunDatabase::new(&DatabaseConfig::sqlite(PathBuf::from(":memory:")))
+            .await
+            .expect("in-memory SQLite database should initialize");
+        let rated_id = crate::db::analytics::test_support::insert_scan(
+            &database,
+            "ratings.example",
+            443,
+            chrono::Utc::now(),
+            Some("A"),
+            Some(95),
+        )
+        .await;
+        let unrated_id = crate::db::analytics::test_support::insert_scan(
+            &database,
+            "ratings.example",
+            443,
+            chrono::Utc::now(),
+            None,
+            None,
+        )
+        .await;
+        database
+            .pool()
+            .execute(
+                "INSERT INTO ratings (scan_id, category, score) VALUES (?, ?, ?)",
+                vec![
+                    BindValue::Int64(rated_id),
+                    BindValue::String("protocol".to_string()),
+                    BindValue::Int32(100),
+                ],
+            )
+            .await
+            .expect("rating should be inserted");
+        let mut rated_scan = ScanRecord::new("ratings.example".to_string(), 443);
+        rated_scan.scan_id = Some(rated_id);
+        rated_scan.overall_grade = Some("A".to_string());
+        rated_scan.overall_score = Some(95);
+        let mut unrated_scan = ScanRecord::new("ratings.example".to_string(), 443);
+        unrated_scan.scan_id = Some(unrated_id);
+
+        let diff = ScanComparator::new(Arc::new(database))
+            .compare_ratings(&rated_scan, &unrated_scan, rated_id, unrated_id)
+            .await
+            .expect("ratings should compare");
+        assert!(!diff.overall_changed);
+        assert_eq!(diff.scan_1_grade.as_deref(), Some("A"));
+        assert_eq!(diff.scan_2_grade, None);
+        assert_eq!(diff.component_diffs.len(), 1);
+        assert_eq!(diff.component_diffs[0].scan_1_score, Some(100));
+        assert!(!diff.component_diffs[0].changed);
     }
 
     #[tokio::test]
