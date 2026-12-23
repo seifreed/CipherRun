@@ -950,8 +950,11 @@ feeds a separate finding, client-initiated renegotiation (CVE-2011-1473,
 `CR-TLS-CLIENT-RENEGOTIATION-001`), reported like testssl.sh and SSL Labs: a
 server that accepts all three is Vulnerable (Medium, DoS threat), one that refuses
 after the first ones is not vulnerable (mitigated, rate-limited), refused or
-ignored is not vulnerable, and a server without a TLS 1.2 session (for example
-TLS 1.3-only) is Inconclusive. Like SSL Labs, it never changes the grade.
+ignored is not vulnerable, and a server where no TLS 1.2 session could be set
+up is Inconclusive. A server that refuses TLS 1.2 and lower with a
+protocol_version alert (TLS 1.3-only) is not vulnerable to either, since TLS 1.3
+has no renegotiation (testssl.sh: "TLS 1.3 only server"). Like SSL Labs, it
+never changes the grade.
 Confirmed vulnerabilities follow the SSL Labs rating guide: Heartbleed, CCS
 injection (CVE-2014-0224), Ticketbleed, ROBOT, DROWN, POODLE TLS,
 CVE-2016-2107, Zombie POODLE, GOLDENDOODLE, Sleeping POODLE, the 0-length

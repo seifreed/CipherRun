@@ -17,6 +17,24 @@ pub(super) fn failed_secure_extension_probe() -> RenegotiationTestResult {
     }
 }
 
+/// The server refuses TLS 1.2 and lower (a TLS 1.3-only server). TLS 1.3
+/// removed renegotiation (RFC 8446 section 4.1.2), so neither renegotiation
+/// attack applies; testssl.sh reports such servers as not vulnerable.
+pub(super) fn tls12_refused_result() -> RenegotiationTestResult {
+    RenegotiationTestResult {
+        support: RenegotiationSupport::NotApplicable,
+        secure_extension: false,
+        client_initiated: None,
+        vulnerable: false,
+        needs_verification: false,
+        inconclusive: false,
+        details: TLS12_REFUSED.to_string(),
+    }
+}
+
+const TLS12_REFUSED: &str = "Not vulnerable - server refuses TLS 1.2 and lower \
+    (protocol_version alert); TLS 1.3 has no renegotiation";
+
 /// The server signals RFC 5746. Whether it accepts client-initiated
 /// renegotiation (CVE-2011-1473) is reported as its own finding, see
 /// [`client_initiated_verdict`].
@@ -73,7 +91,18 @@ pub(super) fn insecure_result(insecure_attempt: RenegotiationAttempt) -> Renegot
 /// testssl.sh: a server that renegotiates on every request is a DoS threat,
 /// one that stops after the first ones is mitigated, a refused or ignored
 /// request is not vulnerable. Like SSL Labs, it never changes the grade.
-pub fn client_initiated_verdict(attempt: Option<RenegotiationAttempt>) -> ClientInitiatedVerdict {
+pub fn client_initiated_verdict(result: &RenegotiationTestResult) -> ClientInitiatedVerdict {
+    if result.support == RenegotiationSupport::NotApplicable {
+        return ClientInitiatedVerdict {
+            vulnerable: false,
+            inconclusive: false,
+            details: TLS12_REFUSED.to_string(),
+        };
+    }
+    attempt_verdict(result.client_initiated)
+}
+
+fn attempt_verdict(attempt: Option<RenegotiationAttempt>) -> ClientInitiatedVerdict {
     let (vulnerable, inconclusive, details) = match attempt {
         Some(RenegotiationAttempt::Accepted(n)) if n >= RENEGOTIATION_ATTEMPTS => (
             true,
@@ -179,11 +208,30 @@ mod tests {
             (None, false, true, "probe did not complete"),
         ];
         for (attempt, vulnerable, inconclusive, expected) in cases {
-            let verdict = client_initiated_verdict(attempt);
+            let verdict = attempt_verdict(attempt);
             assert_eq!(verdict.vulnerable, vulnerable, "{attempt:?}");
             assert_eq!(verdict.inconclusive, inconclusive, "{attempt:?}");
             assert!(verdict.details.contains(expected), "{}", verdict.details);
         }
+    }
+
+    #[test]
+    fn tls12_refusal_makes_both_findings_not_applicable() {
+        let result = tls12_refused_result();
+        assert_eq!(result.support, RenegotiationSupport::NotApplicable);
+        assert!(!result.vulnerable && !result.inconclusive && !result.needs_verification);
+        assert!(result.details.contains("refuses TLS 1.2 and lower"));
+
+        let verdict = client_initiated_verdict(&result);
+        assert!(!verdict.vulnerable && !verdict.inconclusive);
+        assert!(verdict.details.contains("TLS 1.3 has no renegotiation"));
+
+        let tested = secure_result(RenegotiationAttempt::Refused);
+        assert!(
+            client_initiated_verdict(&tested)
+                .details
+                .contains("refused: not vulnerable")
+        );
     }
 
     #[test]

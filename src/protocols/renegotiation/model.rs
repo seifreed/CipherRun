@@ -10,6 +10,8 @@ pub enum RenegotiationSupport {
     /// No RFC 5746 support; the server did not perform an insecure
     /// renegotiation (or that could not be determined, see `inconclusive`).
     NotSupported,
+    /// The server refuses TLS 1.2 and lower; TLS 1.3 has no renegotiation.
+    NotApplicable,
     /// The RFC 5746 probe itself did not complete.
     Inconclusive,
 }

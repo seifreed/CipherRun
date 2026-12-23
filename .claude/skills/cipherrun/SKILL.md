@@ -458,7 +458,9 @@ a missing parent makes evaluate answer 409.
   renegotiation (CVE-2011-1473) is its own finding (`CR-TLS-CLIENT-RENEGOTIATION-001`,
   run by `-U`/`--renegotiation`): Vulnerable (Medium, DoS threat) only when all 3
   requests are accepted, "mitigated" when refused after the first ones, Inconclusive
-  when no TLS 1.2 session exists (e.g. TLS 1.3-only); never changes the grade. Winshock (MS14-066) is
+  when no TLS 1.2 session could be set up; never changes the grade. A TLS 1.3-only
+  server (protocol_version alert to TLS 1.2 hellos) is Not vulnerable to both
+  renegotiation findings, Heartbleed, CCS, Ticketbleed and CRIME, as in testssl.sh. Winshock (MS14-066) is
   never Vulnerable: it is Not vulnerable only on TLS 1.3, a non-Schannel suite
   or accepted MS14-066 AES-GCM suites (0x9C-0x9F), otherwise Inconclusive.
   Like every check, the POODLE padding-oracle probes run once per resolved

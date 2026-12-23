@@ -103,15 +103,16 @@ impl<'a> RenegotiationTester<'a> {
     /// Test renegotiation support
     pub async fn test(&self) -> Result<RenegotiationTestResult> {
         match self.test_secure_renegotiation_extension().await? {
-            None => Ok(result_analysis::failed_secure_extension_probe()),
+            ExtensionProbe::Failed => Ok(result_analysis::failed_secure_extension_probe()),
+            ExtensionProbe::Tls12Refused => Ok(result_analysis::tls12_refused_result()),
             // RFC 5746 server: does it accept client-initiated (secure)
             // renegotiation at all? (CVE-2011-1473, its own finding)
-            Some(true) => Ok(result_analysis::secure_result(
+            ExtensionProbe::Signalled(true) => Ok(result_analysis::secure_result(
                 self.attempt_renegotiation(false).await?,
             )),
             // No RFC 5746: does it actually perform an insecure
             // renegotiation? (CVE-2009-3555)
-            Some(false) => Ok(result_analysis::insecure_result(
+            ExtensionProbe::Signalled(false) => Ok(result_analysis::insecure_result(
                 self.attempt_renegotiation(true).await?,
             )),
         }
@@ -150,7 +151,7 @@ impl<'a> RenegotiationTester<'a> {
         .map_err(map_renegotiation_task_error)?
     }
 
-    async fn test_secure_renegotiation_extension(&self) -> Result<Option<bool>> {
+    async fn test_secure_renegotiation_extension(&self) -> Result<ExtensionProbe> {
         self.test_secure_renegotiation_extension_addr(self.probe_addr()?)
             .await
     }
@@ -158,7 +159,7 @@ impl<'a> RenegotiationTester<'a> {
     async fn test_secure_renegotiation_extension_addr(
         &self,
         addr: std::net::SocketAddr,
-    ) -> Result<Option<bool>> {
+    ) -> Result<ExtensionProbe> {
         match self.starttls_connect(addr, DEFAULT_READ_TIMEOUT).await {
             Ok(mut stream) => {
                 // Send ClientHello
@@ -167,21 +168,33 @@ impl<'a> RenegotiationTester<'a> {
 
                 // Read ServerHello as a complete TLS record before parsing.
                 match timeout(SHORT_TIMEOUT, record::read_tls_record(&mut stream)).await {
+                    Ok(Ok(Some(buffer)))
+                        if crate::protocols::tls_record::is_protocol_version_alert(&buffer) =>
+                    {
+                        Ok(ExtensionProbe::Tls12Refused)
+                    }
                     Ok(Ok(Some(buffer))) => {
                         // Look for renegotiation_info extension (0xff01)
-                        let has_extension =
-                            match server_hello::has_renegotiation_info_extension(&buffer) {
-                                Ok(value) => value,
-                                Err(_) => return Ok(None),
-                            };
-                        Ok(Some(has_extension))
+                        Ok(server_hello::has_renegotiation_info_extension(&buffer)
+                            .map_or(ExtensionProbe::Failed, ExtensionProbe::Signalled))
                     }
-                    _ => Ok(None),
+                    _ => Ok(ExtensionProbe::Failed),
                 }
             }
-            _ => Ok(None),
+            _ => Ok(ExtensionProbe::Failed),
         }
     }
+}
+
+/// What the RFC 5746 probe learned from the server's answer.
+#[derive(Debug, PartialEq, Eq)]
+enum ExtensionProbe {
+    /// A ServerHello that does (`true`) or does not signal RFC 5746.
+    Signalled(bool),
+    /// A protocol_version alert: the server refuses TLS 1.2 and lower.
+    Tls12Refused,
+    /// No usable answer.
+    Failed,
 }
 
 fn map_renegotiation_task_error(error: impl std::fmt::Display) -> crate::TlsError {
@@ -607,6 +620,38 @@ mod tests {
         );
     }
 
+    /// A TLS 1.3-only server (OpenSSL `s_server -tls1_3`) answers the TLS 1.2
+    /// ClientHello with a protocol_version alert.
+    #[tokio::test]
+    async fn tls13_only_server_is_not_vulnerable() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+        let addr = listener.local_addr().expect("local addr");
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept");
+            let mut buf = vec![0u8; 4096];
+            let _ = socket.read(&mut buf).await.expect("read client hello");
+            socket
+                .write_all(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x46])
+                .await
+                .expect("write alert");
+        });
+        let target = example_com_loopback_target(addr.port());
+
+        let result = RenegotiationTester::new(&target)
+            .test()
+            .await
+            .expect("probe should succeed");
+        server.await.expect("server task should complete");
+
+        assert_eq!(result.support, RenegotiationSupport::NotApplicable);
+        assert!(!result.vulnerable && !result.inconclusive && !result.needs_verification);
+        assert!(
+            client_initiated_verdict(&result)
+                .details
+                .contains("TLS 1.3 has no renegotiation")
+        );
+    }
+
     #[tokio::test]
     async fn test_secure_renegotiation_extension_handles_fragmented_server_hello() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -642,7 +687,7 @@ mod tests {
             .await
             .expect("probe should succeed");
 
-        assert_eq!(secure, Some(true));
+        assert_eq!(secure, ExtensionProbe::Signalled(true));
         server.await.expect("server task should complete");
     }
 }

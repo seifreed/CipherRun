@@ -247,7 +247,7 @@ impl VulnerabilityScanner {
                 self.starttls_server_mode,
             );
         let result = tester.test().await?;
-        let client_initiated = client_initiated_verdict(result.client_initiated);
+        let client_initiated = client_initiated_verdict(&result);
 
         Ok(vec![
             VulnerabilityResult {
