@@ -215,6 +215,25 @@ async fn alert_error_body(response: reqwest::Response, context: &str) -> Result<
     Ok(String::from_utf8_lossy(&body).into_owned())
 }
 
+/// Whether an alert reports a condition that holds or one that has cleared,
+/// as Prometheus Alertmanager's notification `status` does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AlertStatus {
+    #[default]
+    Firing,
+    Resolved,
+}
+
+impl AlertStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Firing => "firing",
+            Self::Resolved => "resolved",
+        }
+    }
+}
+
 /// Alert type
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
@@ -226,13 +245,19 @@ pub enum AlertType {
 }
 
 impl AlertType {
-    fn kind(&self) -> &'static str {
+    pub(crate) fn kind(&self) -> &'static str {
         match self {
             Self::CertificateChange { .. } => "certificate_change",
             Self::ExpiryWarning { .. } => "expiry_warning",
             Self::ValidationFailure { .. } => "validation_failure",
             Self::ScanFailure { .. } => "scan_failure",
         }
+    }
+
+    /// Whether the alert reports a condition that can clear (and so be
+    /// resolved). A certificate change is an event: it has nothing to clear.
+    pub fn is_condition(&self) -> bool {
+        !matches!(self, Self::CertificateChange { .. })
     }
 
     /// Stable deduplication key for alert grouping (no timestamps).
@@ -290,9 +315,26 @@ pub struct Alert {
     pub message: String,
     pub details: AlertDetails,
     pub timestamp: DateTime<Utc>,
+    #[serde(default)]
+    pub status: AlertStatus,
 }
 
 impl Alert {
+    /// The notification that this alert's condition has cleared: same host,
+    /// type and dedup key, status `resolved`.
+    pub fn resolved(&self) -> Self {
+        Self {
+            message: format!("Resolved: {}", self.message),
+            timestamp: Utc::now(),
+            status: AlertStatus::Resolved,
+            ..self.clone()
+        }
+    }
+
+    pub fn is_resolved(&self) -> bool {
+        self.status == AlertStatus::Resolved
+    }
+
     /// Create certificate change alert
     pub fn certificate_change(
         hostname: String,
@@ -318,6 +360,7 @@ impl Alert {
             message,
             details,
             timestamp: Utc::now(),
+            status: AlertStatus::Firing,
         }
     }
 
@@ -346,6 +389,7 @@ impl Alert {
             message,
             details,
             timestamp: Utc::now(),
+            status: AlertStatus::Firing,
         }
     }
 
@@ -359,6 +403,7 @@ impl Alert {
             message,
             details,
             timestamp: Utc::now(),
+            status: AlertStatus::Firing,
         }
     }
 
@@ -378,6 +423,7 @@ impl Alert {
                 scan_time: Utc::now(),
             },
             timestamp: Utc::now(),
+            status: AlertStatus::Firing,
         }
     }
 
@@ -904,10 +950,15 @@ mod tests_extra {
 /// Last successful delivery per (channel index, alert dedup key).
 type RecentDeliveries = HashMap<(usize, String), DateTime<Utc>>;
 
+/// Conditions a channel was alerted about and not yet told have cleared,
+/// per (channel index, alert dedup key).
+type FiringAlerts = HashMap<(usize, String), Alert>;
+
 /// Alert manager - coordinates multiple alert channels
 pub struct AlertManager {
     channels: Vec<Box<dyn AlertChannel>>,
     recent_alerts: Arc<Mutex<RecentDeliveries>>,
+    firing: Arc<Mutex<FiringAlerts>>,
     dedup_window: Duration,
 }
 
@@ -931,6 +982,7 @@ impl AlertManager {
         Ok(Self {
             channels: Vec::new(),
             recent_alerts: Arc::new(Mutex::new(HashMap::new())),
+            firing: Arc::new(Mutex::new(HashMap::new())),
             dedup_window,
         })
     }
@@ -1070,6 +1122,58 @@ impl AlertManager {
         // Clean old entries
         let cutoff = now - self.dedup_window;
         recent.retain(|_, &mut time| time > cutoff);
+        drop(recent);
+
+        if alert.alert_type.is_condition() {
+            self.firing
+                .lock()
+                .await
+                .insert((channel, alert.dedup_key()), alert.clone());
+        }
+    }
+
+    /// Tell the channels that the conditions of `hostname` not listed in
+    /// `active` (the dedup keys of the alerts a complete check still raised)
+    /// have cleared.
+    ///
+    /// Like Alertmanager, a channel with `send_resolved` gets a resolved
+    /// notification (PagerDuty resolves the incident through the trigger's
+    /// `dedup_key`), and every channel forgets the alert, so a recurrence
+    /// alerts at once instead of waiting out the dedup window. A failed
+    /// resolution keeps the alert firing on that channel and is retried on
+    /// the next check; the failure is logged here.
+    pub async fn resolve_cleared(&self, hostname: &str, active: &[String]) {
+        let mut cleared: Vec<((usize, String), Alert)> = self
+            .firing
+            .lock()
+            .await
+            .iter()
+            .filter(|((_, key), alert)| alert.hostname == hostname && !active.contains(key))
+            .map(|(entry, alert)| (entry.clone(), alert.clone()))
+            .collect();
+        cleared.sort_by(|(a, _), (b, _)| a.cmp(b));
+
+        for ((index, key), alert) in cleared {
+            let channel = &self.channels[index];
+            let channel_name = channel.channel_name();
+            if channel.sends_resolved() {
+                let started = std::time::Instant::now();
+                let duration_ms =
+                    || u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                if let Err(error) = channel.send_alert(&alert.resolved()).await {
+                    #[rustfmt::skip]
+                    tracing::error!(event_name = "monitor.alert.resolve.failed", channel = channel_name, alert_type = alert.alert_type.kind(), duration_ms = duration_ms(), error_type = "alert_channel", error_code = error.observability_code(), outcome = "failed", "Failed to send resolved notification");
+                    continue;
+                }
+                #[rustfmt::skip]
+                tracing::info!(event_name = "monitor.alert.resolved", channel = channel_name, alert_type = alert.alert_type.kind(), duration_ms = duration_ms(), outcome = "delivered", "Resolved notification sent");
+            } else {
+                #[rustfmt::skip]
+                tracing::debug!(event_name = "monitor.alert.cleared", channel = channel_name, alert_type = alert.alert_type.kind(), outcome = "not_sent", "Alert condition cleared; channel does not send resolved notifications");
+            }
+            self.firing.lock().await.remove(&(index, key.clone()));
+            self.recent_alerts.lock().await.remove(&(index, key));
+        }
     }
 
     /// Get channel count
@@ -1097,6 +1201,7 @@ impl AlertManager {
                     scan_time: Utc::now(),
                 },
                 timestamp: Utc::now(),
+                status: AlertStatus::Firing,
             };
 
             let started = std::time::Instant::now();
@@ -1494,19 +1599,23 @@ mod tests {
         config.monitor.alerts.slack = Some(crate::monitor::config::SlackConfig {
             enabled: true,
             webhook_url: "https://hooks.slack.com/services/test".to_string(),
+            send_resolved: None,
         });
         config.monitor.alerts.teams = Some(crate::monitor::config::TeamsConfig {
             enabled: true,
             webhook_url: "https://example.webhook.office.com/test".to_string(),
+            send_resolved: None,
         });
         config.monitor.alerts.pagerduty = Some(crate::monitor::config::PagerDutyConfig {
             enabled: true,
             integration_key: "test-integration-key".to_string(),
+            send_resolved: None,
         });
         config.monitor.alerts.webhook = Some(crate::monitor::config::WebhookConfig {
             enabled: true,
             url: "https://alerts.example.com/events".to_string(),
             headers: HashMap::new(),
+            send_resolved: None,
         });
         #[cfg(feature = "email")]
         {
@@ -1519,6 +1628,7 @@ mod tests {
                 username: "test-user".to_string(),
                 password: "test-password".to_string(),
                 use_tls: true,
+                send_resolved: None,
             });
         }
 
@@ -1538,6 +1648,7 @@ mod tests {
         config.monitor.alerts.slack = Some(crate::monitor::config::SlackConfig {
             enabled: true,
             webhook_url: "not a URL".to_string(),
+            send_resolved: None,
         });
         assert!(AlertManager::from_config(&config).await.is_err());
 
@@ -1545,6 +1656,7 @@ mod tests {
         config.monitor.alerts.teams = Some(crate::monitor::config::TeamsConfig {
             enabled: true,
             webhook_url: "not a URL".to_string(),
+            send_resolved: None,
         });
         assert!(AlertManager::from_config(&config).await.is_err());
 
@@ -1552,6 +1664,7 @@ mod tests {
         config.monitor.alerts.pagerduty = Some(crate::monitor::config::PagerDutyConfig {
             enabled: true,
             integration_key: String::new(),
+            send_resolved: None,
         });
         assert!(AlertManager::from_config(&config).await.is_err());
 
@@ -1560,6 +1673,7 @@ mod tests {
             enabled: true,
             url: "not a URL".to_string(),
             headers: HashMap::new(),
+            send_resolved: None,
         });
         assert!(AlertManager::from_config(&config).await.is_err());
 
@@ -1575,6 +1689,7 @@ mod tests {
                 username: "test-user".to_string(),
                 password: "test-password".to_string(),
                 use_tls: true,
+                send_resolved: None,
             });
             assert!(AlertManager::from_config(&config).await.is_err());
         }
@@ -1585,5 +1700,134 @@ mod tests {
         assert!(AlertManager::new(0).is_err());
         assert!(AlertManager::new(u64::MAX).is_err());
         assert!(AlertManager::new(i64::MAX as u64).is_err());
+    }
+
+    /// Records what it is sent; sends resolved notifications, and fails
+    /// them while `fail_resolved` is set.
+    #[derive(Default)]
+    struct ResolvingChannel {
+        alerts: Arc<Mutex<Vec<Alert>>>,
+        fail_resolved: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    #[async_trait::async_trait]
+    impl AlertChannel for ResolvingChannel {
+        async fn send_alert(&self, alert: &Alert) -> Result<()> {
+            if alert.is_resolved() && self.fail_resolved.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(crate::TlsError::Other("resolve failed".to_string()));
+            }
+            self.alerts.lock().unwrap().push(alert.clone());
+            Ok(())
+        }
+
+        fn channel_name(&self) -> &str {
+            "resolving"
+        }
+
+        fn sends_resolved(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn a_resolved_alert_keeps_the_trigger_identity() {
+        let firing = Alert::scan_failure("example.com:443".to_string(), "refused".to_string());
+        assert_eq!(firing.status, AlertStatus::Firing);
+        assert!(!firing.is_resolved());
+        let resolved = firing.resolved();
+        assert!(resolved.is_resolved());
+        assert_eq!(resolved.dedup_key(), firing.dedup_key());
+        assert_eq!(resolved.message, format!("Resolved: {}", firing.message));
+        assert_eq!(AlertStatus::Firing.as_str(), "firing");
+        assert_eq!(AlertStatus::Resolved.as_str(), "resolved");
+
+        // Alerts serialized before the status field existed are firing.
+        let mut json = serde_json::to_value(&firing).unwrap();
+        json.as_object_mut().unwrap().remove("status");
+        let parsed: Alert = serde_json::from_value(json).unwrap();
+        assert_eq!(parsed.status, AlertStatus::Firing);
+        assert_eq!(
+            serde_json::to_value(&resolved).unwrap()["status"],
+            "resolved"
+        );
+        assert!(firing.alert_type.is_condition());
+        assert!(!AlertType::CertificateChange { changes: vec![] }.is_condition());
+    }
+
+    #[tokio::test]
+    async fn a_cleared_condition_is_resolved_on_channels_that_send_resolved() {
+        let resolving = ResolvingChannel::default();
+        let resolved_log = Arc::clone(&resolving.alerts);
+        let quiet = RecordingChannel::default();
+        let quiet_log = Arc::clone(&quiet.alerts);
+        let mut manager = AlertManager::new(24).expect("valid dedup window");
+        manager.add_channel(Box::new(resolving));
+        manager.add_channel(Box::new(quiet));
+
+        let failure = Alert::scan_failure("a.example:443".to_string(), "refused".to_string());
+        let other_host = Alert::scan_failure("b.example:443".to_string(), "refused".to_string());
+        let change = Alert::certificate_change(
+            "a.example:443".to_string(),
+            Vec::new(),
+            other_host.details.clone(),
+        );
+        for alert in [&failure, &other_host, &change] {
+            manager.send_alert(alert).await.unwrap();
+        }
+
+        // Still failing: nothing is resolved.
+        manager
+            .resolve_cleared("a.example:443", &[failure.dedup_key()])
+            .await;
+        assert_eq!(resolved_log.lock().unwrap().len(), 3);
+
+        manager.resolve_cleared("a.example:443", &[]).await;
+        {
+            let sent = resolved_log.lock().unwrap();
+            let [.., last] = sent.as_slice() else {
+                panic!("nothing sent");
+            };
+            assert_eq!(sent.len(), 4, "one resolution, none for the change");
+            assert!(last.is_resolved());
+            assert_eq!(last.hostname, "a.example:443");
+        }
+        assert_eq!(
+            quiet_log.lock().unwrap().len(),
+            3,
+            "quiet channel told nothing"
+        );
+
+        // Resolved once only; the other host stays firing.
+        manager.resolve_cleared("a.example:443", &[]).await;
+        assert_eq!(resolved_log.lock().unwrap().len(), 4);
+
+        // A recurrence alerts every channel at once, inside the dedup window.
+        manager.send_alert(&failure).await.unwrap();
+        assert_eq!(resolved_log.lock().unwrap().len(), 5);
+        assert_eq!(quiet_log.lock().unwrap().len(), 4);
+    }
+
+    #[tokio::test]
+    async fn a_failed_resolution_is_retried_on_the_next_check() {
+        let channel = ResolvingChannel::default();
+        let sent = Arc::clone(&channel.alerts);
+        let fail_resolved = Arc::clone(&channel.fail_resolved);
+        let mut manager = AlertManager::new(24).expect("valid dedup window");
+        manager.add_channel(Box::new(channel));
+        let failure = Alert::scan_failure("a.example:443".to_string(), "refused".to_string());
+        manager.send_alert(&failure).await.unwrap();
+
+        fail_resolved.store(true, std::sync::atomic::Ordering::SeqCst);
+        manager.resolve_cleared("a.example:443", &[]).await;
+        assert_eq!(sent.lock().unwrap().len(), 1);
+        // Still firing, so a repeat inside the window stays deduplicated.
+        manager.send_alert(&failure).await.unwrap();
+        assert_eq!(sent.lock().unwrap().len(), 1);
+
+        fail_resolved.store(false, std::sync::atomic::Ordering::SeqCst);
+        manager.resolve_cleared("a.example:443", &[]).await;
+        let sent = sent.lock().unwrap();
+        assert_eq!(sent.len(), 2);
+        assert!(sent[1].is_resolved());
     }
 }

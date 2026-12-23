@@ -48,7 +48,7 @@ impl EmailChannel {
     fn build_message(&self, alert: &Alert) -> Result<Message> {
         let subject = format!(
             "[CipherRun] {} - {}",
-            alert.severity.to_string().to_uppercase(),
+            formatting::status_label(alert),
             alert.hostname
         );
 
@@ -242,6 +242,11 @@ impl AlertChannel for EmailChannel {
         "email"
     }
 
+    /// Alertmanager's `email_config` default: no resolved mails.
+    fn sends_resolved(&self) -> bool {
+        self.config.send_resolved.unwrap_or(false)
+    }
+
     #[cfg_attr(coverage_nightly, inline(never))]
     async fn test_connection(&self) -> Result<()> {
         let transport = self.get_transport()?;
@@ -332,6 +337,7 @@ mod tests {
             username: "user".to_string(),
             password: "pass".to_string(),
             use_tls: true,
+            send_resolved: None,
         }
     }
 
@@ -757,5 +763,28 @@ mod tests {
         let html = channel.format_html_body(&changed);
         assert!(html.contains("<strong>Issuer:</strong> Unknown"));
         assert!(html.contains("<strong>Expiry:</strong> Unknown"));
+    }
+
+    #[test]
+    fn a_resolved_alert_mail_is_marked_resolved_when_enabled() {
+        let channel = EmailChannel::new(create_test_config()).unwrap();
+        assert!(
+            !channel.sends_resolved(),
+            "Alertmanager email_config default"
+        );
+        let enabled = EmailChannel::new(EmailConfig {
+            send_resolved: Some(true),
+            ..create_test_config()
+        })
+        .unwrap();
+        assert!(enabled.sends_resolved());
+
+        let firing = Alert::scan_failure("example.com".to_string(), "refused".to_string());
+        let message = enabled.build_message(&firing.resolved()).unwrap();
+        let formatted = String::from_utf8(message.formatted()).unwrap();
+        assert!(
+            formatted.contains("Subject: [CipherRun] RESOLVED - example.com"),
+            "{formatted}"
+        );
     }
 }

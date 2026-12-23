@@ -56,6 +56,11 @@ webhook_url = "https://outlook.office.com/webhook/YOUR_WEBHOOK_URL"
 [monitor.alerts.pagerduty]
 enabled = false
 integration_key = "your_pagerduty_integration_key"
+# Every channel takes send_resolved: notify when an alerted scan failure,
+# validation failure or expiry clears (PagerDuty resolves the incident).
+# Defaults follow Alertmanager: PagerDuty, Teams and webhook true; Slack and
+# email false.
+# send_resolved = true
 
 # Generic webhook alerts configuration
 [monitor.alerts.webhook]

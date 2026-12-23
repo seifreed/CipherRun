@@ -23,6 +23,7 @@ fn test_alert_basic_construction() {
         message: "test".to_string(),
         details,
         timestamp: Utc::now(),
+        status: cipherrun::monitor::alerts::AlertStatus::Firing,
     };
 
     assert_eq!(alert.hostname, "example.test");

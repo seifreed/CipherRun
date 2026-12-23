@@ -425,6 +425,10 @@ Monitor email: `smtp_port = 465` is implicit TLS, other ports need STARTTLS
 unless `smtp_server` is loopback. `username`/`password` are optional (no
 username = no SMTP AUTH, for a local relay without AUTH). Alert dedup is per
 channel: a channel that failed gets the alert on the next scan, others stay quiet.
+Cleared scan/validation/expiry alerts send a resolved notification (PagerDuty
+`resolve` with the same `dedup_key`, webhook `"status": "resolved"`) per
+channel `send_resolved` (Alertmanager defaults: PagerDuty/Teams/webhook on,
+Slack/email off); only after a check that reached every address.
 `--test-alert` shows each failed channel's reason (HTTP status, connect/timeout,
 SMTP reply) without URLs or response bodies.
 API `worker_allowed_cidrs` admits private targets inside it whether given as a

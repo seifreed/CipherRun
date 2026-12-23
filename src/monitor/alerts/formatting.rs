@@ -13,6 +13,20 @@ pub fn severity_color(severity: &ChangeSeverity) -> &'static str {
     }
 }
 
+/// Colour of a resolved notification (green, as Alertmanager's Slack and
+/// Teams templates use for `status: resolved`).
+pub const RESOLVED_COLOR: &str = "#28a745";
+
+/// The heading label of an alert: `RESOLVED` for a cleared condition, the
+/// severity otherwise.
+pub fn status_label(alert: &crate::monitor::alerts::Alert) -> String {
+    if alert.is_resolved() {
+        "RESOLVED".to_string()
+    } else {
+        alert.severity.to_string().to_uppercase()
+    }
+}
+
 /// Human phrase for a certificate's remaining lifetime, e.g. "expires in 3
 /// days", "expires today" or "expired 2 days ago" (negative means expired).
 pub fn expiry_phrase(days_remaining: i64) -> String {

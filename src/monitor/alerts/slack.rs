@@ -72,7 +72,11 @@ impl SlackChannel {
     /// Format alert as Slack message
     #[cfg_attr(coverage_nightly, inline(never))]
     fn format_message(&self, alert: &Alert) -> serde_json::Value {
-        let color = formatting::severity_color(&alert.severity);
+        let color = if alert.is_resolved() {
+            formatting::RESOLVED_COLOR
+        } else {
+            formatting::severity_color(&alert.severity)
+        };
         let emoji = formatting::severity_emoji(&alert.severity);
 
         let mut fields = vec![
@@ -174,7 +178,7 @@ impl SlackChannel {
             "attachments": [
                 {
                     "color": color,
-                    "title": format!("{} Alert", alert.severity.to_string().to_uppercase()),
+                    "title": format!("{} Alert", formatting::status_label(alert)),
                     "text": formatting::escape_slack(&alert.message),
                     "fields": fields,
                     "footer": "CipherRun Certificate Monitoring",
@@ -216,6 +220,11 @@ impl AlertChannel for SlackChannel {
         "slack"
     }
 
+    /// Alertmanager's `slack_config` default: no resolved messages.
+    fn sends_resolved(&self) -> bool {
+        self.config.send_resolved.unwrap_or(false)
+    }
+
     #[cfg_attr(coverage_nightly, inline(never))]
     async fn test_connection(&self) -> Result<()> {
         let test_message = json!({
@@ -252,6 +261,7 @@ mod tests {
         SlackConfig {
             enabled: true,
             webhook_url: "https://hooks.slack.com/services/TEST/WEBHOOK/URL".to_string(),
+            send_resolved: None,
         }
     }
 
@@ -280,6 +290,7 @@ mod tests {
             let config = SlackConfig {
                 enabled: true,
                 webhook_url: webhook_url.to_string(),
+                send_resolved: None,
             };
             assert!(
                 SlackChannel::new(config).is_err(),
@@ -519,5 +530,34 @@ mod tests {
             .expect_err("failed connection test response should be returned");
         assert!(connection_error.to_string().contains("502"));
         server.abort();
+    }
+
+    #[test]
+    fn a_resolved_alert_is_green_and_titled_resolved_when_enabled() {
+        let channel = SlackChannel::new(create_test_config()).unwrap();
+        assert!(
+            !channel.sends_resolved(),
+            "Alertmanager slack_config default"
+        );
+        let enabled = SlackChannel::new(SlackConfig {
+            send_resolved: Some(true),
+            ..create_test_config()
+        })
+        .unwrap();
+        assert!(enabled.sends_resolved());
+
+        let firing = Alert::scan_failure("example.com".to_string(), "refused".to_string());
+        let message = channel.format_message(&firing.resolved());
+        let attachment = &message["attachments"][0];
+        assert_eq!(attachment["title"], "RESOLVED Alert");
+        assert_eq!(attachment["color"], "#28a745");
+        assert!(
+            attachment["text"]
+                .as_str()
+                .unwrap()
+                .starts_with("Resolved: ")
+        );
+        let firing_message = channel.format_message(&firing);
+        assert_eq!(firing_message["attachments"][0]["title"], "MEDIUM Alert");
     }
 }

@@ -385,6 +385,7 @@ mod tests {
             enabled: true,
             url: format!("http://127.0.0.1:{closed_port}/alerts"),
             headers: Default::default(),
+            send_resolved: None,
         });
         let mut args = Args::default();
         args.monitoring.test_alert = true;

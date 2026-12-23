@@ -82,6 +82,7 @@ impl WebhookChannel {
             "version": "1.0",
             "alert": {
                 "hostname": alert.hostname,
+                "status": alert.status.as_str(),
                 "severity": alert.severity.to_string(),
                 "message": alert.message,
                 "timestamp": alert.timestamp.to_rfc3339(),
@@ -129,6 +130,11 @@ impl AlertChannel for WebhookChannel {
         "webhook"
     }
 
+    /// Alertmanager's `webhook_config` default: send resolved notifications.
+    fn sends_resolved(&self) -> bool {
+        self.config.send_resolved.unwrap_or(true)
+    }
+
     async fn test_connection(&self) -> Result<()> {
         let test_payload = json!({
             "source": "cipherrun-monitor",
@@ -174,6 +180,7 @@ mod tests {
             enabled: true,
             url: "https://webhook.example.com/alerts".to_string(),
             headers,
+            send_resolved: None,
         }
     }
 
@@ -302,6 +309,7 @@ mod tests {
             enabled: true,
             url: format!("http://{addr}/alerts"),
             headers: HashMap::new(),
+            send_resolved: None,
         })
         .expect("test assertion should succeed");
         let alert =
@@ -335,6 +343,7 @@ mod tests {
             enabled: true,
             url: format!("http://{addr}/alerts"),
             headers: HashMap::new(),
+            send_resolved: None,
         })
         .expect("test assertion should succeed");
         let alert =
@@ -377,6 +386,7 @@ mod tests {
             enabled: true,
             url: format!("http://{addr}/alerts"),
             headers: HashMap::new(),
+            send_resolved: None,
         })
         .expect("test assertion should succeed");
         let alert =
@@ -404,6 +414,7 @@ mod tests {
             enabled: true,
             url: format!("http://{addr}/alerts"),
             headers: HashMap::new(),
+            send_resolved: None,
         })
         .expect("loopback webhook configuration should be valid");
 
@@ -428,6 +439,7 @@ mod tests {
             enabled: true,
             url: format!("http://{addr}/alerts"),
             headers: HashMap::new(),
+            send_resolved: None,
         })
         .expect("loopback webhook configuration should be valid");
 
@@ -448,6 +460,7 @@ mod tests {
             enabled: true,
             url: "https://webhook.example.com/alerts".to_string(),
             headers,
+            send_resolved: None,
         });
         let err = match result {
             Ok(_) => panic!("invalid header should fail"),
@@ -463,6 +476,7 @@ mod tests {
             enabled: true,
             url: "https://user:pass@webhook.example.com/alerts".to_string(),
             headers: HashMap::new(),
+            send_resolved: None,
         });
         let err = match result {
             Ok(_) => panic!("credentials should fail"),
@@ -470,5 +484,27 @@ mod tests {
         };
 
         assert!(err.to_string().contains("credentials"));
+    }
+
+    #[test]
+    fn the_payload_carries_the_alert_status() {
+        let channel = WebhookChannel::new(create_test_config()).unwrap();
+        assert!(
+            channel.sends_resolved(),
+            "Alertmanager webhook_config default"
+        );
+        let quiet = WebhookChannel::new(WebhookConfig {
+            send_resolved: Some(false),
+            ..create_test_config()
+        })
+        .unwrap();
+        assert!(!quiet.sends_resolved());
+
+        let firing = Alert::scan_failure("example.com".to_string(), "refused".to_string());
+        assert_eq!(channel.format_payload(&firing)["alert"]["status"], "firing");
+        assert_eq!(
+            channel.format_payload(&firing.resolved())["alert"]["status"],
+            "resolved"
+        );
     }
 }

@@ -73,6 +73,7 @@ impl TeamsChannel {
     /// Format alert as Teams Adaptive Card message
     fn format_message(&self, alert: &Alert) -> serde_json::Value {
         let theme_color = match alert.severity {
+            _ if alert.is_resolved() => &formatting::RESOLVED_COLOR[1..],
             ChangeSeverity::Critical => "CC0000",
             ChangeSeverity::High => "FF8C00",
             ChangeSeverity::Medium => "FFD700",
@@ -140,7 +141,7 @@ impl TeamsChannel {
             "@context": "https://schema.org/extensions",
             "summary": alert.message,
             "themeColor": theme_color,
-            "title": format!("{} Alert - CipherRun Monitor", alert.severity.to_string().to_uppercase()),
+            "title": format!("{} Alert - CipherRun Monitor", formatting::status_label(alert)),
             "sections": [
                 {
                     "activityTitle": formatting::escape_teams_markdown(&alert.message),
@@ -180,6 +181,11 @@ impl AlertChannel for TeamsChannel {
 
     fn channel_name(&self) -> &str {
         "teams"
+    }
+
+    /// Alertmanager's `msteams_config` default: send resolved messages.
+    fn sends_resolved(&self) -> bool {
+        self.config.send_resolved.unwrap_or(true)
     }
 
     async fn test_connection(&self) -> Result<()> {
@@ -224,6 +230,7 @@ mod tests {
         TeamsConfig {
             enabled: true,
             webhook_url: "https://outlook.office.com/webhook/TEST".to_string(),
+            send_resolved: None,
         }
     }
 
@@ -253,6 +260,7 @@ mod tests {
             let err = TeamsChannel::new(TeamsConfig {
                 enabled: true,
                 webhook_url: url.to_string(),
+                send_resolved: None,
             })
             .err()
             .unwrap();
@@ -486,6 +494,7 @@ mod tests {
         let channel = TeamsChannel::new(TeamsConfig {
             enabled: true,
             webhook_url: url,
+            send_resolved: None,
         })
         .unwrap();
 
@@ -506,6 +515,7 @@ mod tests {
         let channel = TeamsChannel::new(TeamsConfig {
             enabled: true,
             webhook_url: url,
+            send_resolved: None,
         })
         .unwrap();
 
@@ -527,6 +537,7 @@ mod tests {
         let channel = TeamsChannel::new(TeamsConfig {
             enabled: true,
             webhook_url: url,
+            send_resolved: None,
         })
         .unwrap();
 
@@ -545,6 +556,7 @@ mod tests {
         let channel = TeamsChannel::new(TeamsConfig {
             enabled: true,
             webhook_url: url,
+            send_resolved: None,
         })
         .unwrap();
 
@@ -554,5 +566,25 @@ mod tests {
             .expect("successful webhook response should pass the connection test");
         shutdown.send(()).expect("server should await shutdown");
         server.await.expect("server should stop cleanly");
+    }
+
+    #[test]
+    fn a_resolved_alert_is_green_and_titled_resolved() {
+        let channel = TeamsChannel::new(create_test_config()).unwrap();
+        assert!(
+            channel.sends_resolved(),
+            "Alertmanager msteams_config default"
+        );
+        let quiet = TeamsChannel::new(TeamsConfig {
+            send_resolved: Some(false),
+            ..create_test_config()
+        })
+        .unwrap();
+        assert!(!quiet.sends_resolved());
+
+        let firing = Alert::scan_failure("example.com".to_string(), "refused".to_string());
+        let card = channel.format_message(&firing.resolved());
+        assert_eq!(card["title"], "RESOLVED Alert - CipherRun Monitor");
+        assert_eq!(card["themeColor"], "28a745");
     }
 }

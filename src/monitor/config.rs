@@ -73,6 +73,10 @@ pub struct EmailConfig {
     /// always implicit TLS; plaintext is only allowed to a loopback relay.
     #[serde(default = "default_use_tls")]
     pub use_tls: bool,
+    /// Also notify when the alerted condition clears, like Prometheus
+    /// Alertmanager's `send_resolved` (default false for this channel).
+    #[serde(default)]
+    pub send_resolved: Option<bool>,
 }
 
 fn default_use_tls() -> bool {
@@ -136,6 +140,10 @@ impl EmailConfig {
 pub struct SlackConfig {
     pub enabled: bool,
     pub webhook_url: String,
+    /// Also notify when the alerted condition clears, like Prometheus
+    /// Alertmanager's `send_resolved` (default false for this channel).
+    #[serde(default)]
+    pub send_resolved: Option<bool>,
 }
 
 /// Microsoft Teams configuration
@@ -144,6 +152,10 @@ pub struct SlackConfig {
 pub struct TeamsConfig {
     pub enabled: bool,
     pub webhook_url: String,
+    /// Also notify when the alerted condition clears, like Prometheus
+    /// Alertmanager's `send_resolved` (default true for this channel).
+    #[serde(default)]
+    pub send_resolved: Option<bool>,
 }
 
 /// PagerDuty configuration
@@ -152,6 +164,10 @@ pub struct TeamsConfig {
 pub struct PagerDutyConfig {
     pub enabled: bool,
     pub integration_key: String,
+    /// Also notify when the alerted condition clears, like Prometheus
+    /// Alertmanager's `send_resolved` (default true for this channel).
+    #[serde(default)]
+    pub send_resolved: Option<bool>,
 }
 
 /// Webhook configuration
@@ -162,6 +178,10 @@ pub struct WebhookConfig {
     pub url: String,
     #[serde(default)]
     pub headers: HashMap<String, String>,
+    /// Also notify when the alerted condition clears, like Prometheus
+    /// Alertmanager's `send_resolved` (default true for this channel).
+    #[serde(default)]
+    pub send_resolved: Option<bool>,
 }
 
 /// Alert thresholds configuration
@@ -578,6 +598,7 @@ expiry_7d = false
             username: "user".to_string(),
             password: "pass".to_string(),
             use_tls: true,
+            send_resolved: None,
         });
 
         let channels = config.enabled_channels();
@@ -596,10 +617,12 @@ expiry_7d = false
             username: "user".to_string(),
             password: "pass".to_string(),
             use_tls: true,
+            send_resolved: None,
         });
         config.monitor.alerts.slack = Some(SlackConfig {
             enabled: true,
             webhook_url: "https://example.com".to_string(),
+            send_resolved: None,
         });
 
         let channels = config.enabled_channels();
@@ -1057,24 +1080,29 @@ webhook_url = "https://user:pass@outlook.office.com/webhook/TEST"
                 username: "user".to_string(),
                 password: "pass".to_string(),
                 use_tls: true,
+                send_resolved: None,
             });
         }
         config.monitor.alerts.slack = Some(SlackConfig {
             enabled: true,
             webhook_url: "https://example.com/slack".to_string(),
+            send_resolved: None,
         });
         config.monitor.alerts.teams = Some(TeamsConfig {
             enabled: true,
             webhook_url: "https://example.com/teams".to_string(),
+            send_resolved: None,
         });
         config.monitor.alerts.pagerduty = Some(PagerDutyConfig {
             enabled: true,
             integration_key: "integration-key".to_string(),
+            send_resolved: None,
         });
         config.monitor.alerts.webhook = Some(WebhookConfig {
             enabled: true,
             url: "https://example.com/webhook".to_string(),
             headers: HashMap::new(),
+            send_resolved: None,
         });
 
         let mut expected = Vec::new();
@@ -1101,6 +1129,7 @@ webhook_url = "https://user:pass@outlook.office.com/webhook/TEST"
             username: "user".to_string(),
             password: "pass".to_string(),
             use_tls: true,
+            send_resolved: None,
         });
 
         config
@@ -1114,6 +1143,7 @@ webhook_url = "https://user:pass@outlook.office.com/webhook/TEST"
         config.monitor.alerts.pagerduty = Some(PagerDutyConfig {
             enabled: true,
             integration_key: " ".to_string(),
+            send_resolved: None,
         });
         assert!(config.validate().is_err());
 
@@ -1122,6 +1152,7 @@ webhook_url = "https://user:pass@outlook.office.com/webhook/TEST"
             enabled: true,
             url: "https://127.0.0.1/webhook".to_string(),
             headers: HashMap::from([("X-Test".to_string(), "safe\nInjected: true".to_string())]),
+            send_resolved: None,
         });
         assert!(config.validate().is_err());
     }
@@ -1208,6 +1239,7 @@ webhook_url = "https://user:pass@outlook.office.com/webhook/TEST"
             username: "user".to_string(),
             password: "pass".to_string(),
             use_tls: true,
+            send_resolved: None,
         });
         assert!(
             config
@@ -1227,5 +1259,18 @@ webhook_url = "https://user:pass@outlook.office.com/webhook/TEST"
                 .to_string()
                 .contains("to_addresses")
         );
+    }
+
+    #[test]
+    fn send_resolved_is_optional_and_read_per_channel() {
+        let config: MonitorConfig = toml::from_str(
+            "[monitor.alerts.pagerduty]\nenabled = true\nintegration_key = \"k\"\nsend_resolved = false\n[monitor.alerts.slack]\nenabled = true\nwebhook_url = \"https://hooks.slack.com/x\"\n",
+        )
+        .expect("send_resolved parses");
+        assert_eq!(
+            config.monitor.alerts.pagerduty.unwrap().send_resolved,
+            Some(false)
+        );
+        assert_eq!(config.monitor.alerts.slack.unwrap().send_resolved, None);
     }
 }

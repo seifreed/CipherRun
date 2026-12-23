@@ -1534,6 +1534,19 @@ channels that already delivered it stay quiet for the dedup window. A
 certificate change whose alert misses any channel is not lost: the previous
 baseline is kept (`monitor.certificate_change.baseline_retained`) and the next
 scan alerts the channels that missed it.
+When a check of every address no longer raises a scan failure, validation
+failure or expiry band that was alerted (the service is back, the chain is
+fixed, the certificate was renewed or moved to another band), the monitor
+sends a resolved notification, as Prometheus Alertmanager does with
+`send_resolved`: PagerDuty gets an Events API v2 `resolve` event with the
+trigger's `dedup_key`, so the incident closes; the webhook payload carries
+`"status": "resolved"`; Slack, Teams and email get a green `RESOLVED` message.
+Each channel takes `send_resolved = true/false`; the defaults are
+Alertmanager's (PagerDuty, Teams and webhook on; Slack and email off). A
+check that missed an address resolves nothing, a failed resolution is retried
+on the next check, and a condition that returns after resolving alerts at
+once instead of waiting out the dedup window. Certificate changes are events
+and are never resolved.
 The scheduler marks due domains in progress before dispatch and excludes them
 from overlapping cycles, then schedules their next scan only after completion.
 Scheduler tests also cover the `Default` constructor and windows whose duration is

@@ -13,6 +13,12 @@ pub trait AlertChannel: Send + Sync {
     /// Get the channel name for logging
     fn channel_name(&self) -> &str;
 
+    /// Whether the channel is told when an alerted condition clears
+    /// (Alertmanager `send_resolved`). Off unless a channel opts in.
+    fn sends_resolved(&self) -> bool {
+        false
+    }
+
     /// Test the channel connectivity (optional)
     async fn test_connection(&self) -> Result<()> {
         Ok(())
@@ -45,6 +51,7 @@ mod tests {
         let channel = DummyChannel;
         assert_eq!(channel.channel_name(), "dummy");
         channel.test_connection().await.expect("test connection ok");
+        assert!(!channel.sends_resolved());
 
         let alert = Alert {
             hostname: "example.com".to_string(),
@@ -61,6 +68,7 @@ mod tests {
                 scan_time: Utc::now(),
             },
             timestamp: Utc::now(),
+            status: crate::monitor::alerts::AlertStatus::Firing,
         };
 
         channel.send_alert(&alert).await.expect("send ok");

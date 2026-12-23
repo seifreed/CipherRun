@@ -77,8 +77,26 @@ impl PagerDutyChannel {
         }
     }
 
+    /// The incident key: a resolve event must carry the trigger's.
+    fn dedup_key(alert: &Alert) -> String {
+        format!(
+            "cipherrun:{}:{}",
+            alert.hostname,
+            alert.alert_type.dedup_key()
+        )
+    }
+
     /// Format alert as PagerDuty event
     fn format_event(&self, alert: &Alert) -> serde_json::Value {
+        if alert.is_resolved() {
+            // Events API v2: a resolve event needs only the routing key and
+            // the dedup_key of the incident it closes.
+            return json!({
+                "routing_key": self.config.integration_key,
+                "event_action": "resolve",
+                "dedup_key": Self::dedup_key(alert),
+            });
+        }
         let severity = self.severity_to_pd(&alert.severity);
 
         let mut custom_details = Map::from_iter(
@@ -127,7 +145,7 @@ impl PagerDutyChannel {
         json!({
             "routing_key": self.config.integration_key,
             "event_action": "trigger",
-            "dedup_key": format!("cipherrun:{}:{}", alert.hostname, alert.alert_type.dedup_key()),
+            "dedup_key": Self::dedup_key(alert),
             "payload": {
                 "summary": pagerduty_summary(&alert.message),
                 "source": "CipherRun Monitor",
@@ -168,6 +186,11 @@ impl AlertChannel for PagerDutyChannel {
 
     fn channel_name(&self) -> &str {
         "pagerduty"
+    }
+
+    /// Alertmanager's `pagerduty_config` default: resolve incidents.
+    fn sends_resolved(&self) -> bool {
+        self.config.send_resolved.unwrap_or(true)
     }
 }
 
@@ -219,6 +242,7 @@ mod tests {
         PagerDutyConfig {
             enabled: true,
             integration_key: "test_integration_key".to_string(),
+            send_resolved: None,
         }
     }
 
@@ -305,6 +329,24 @@ mod tests {
 
         assert_eq!(event["routing_key"], "test_integration_key");
         assert_eq!(event["event_action"], "trigger");
+
+        let resolve = channel.format_event(&alert.resolved());
+        assert_eq!(
+            resolve,
+            serde_json::json!({
+                "routing_key": "test_integration_key",
+                "event_action": "resolve",
+                "dedup_key": event["dedup_key"],
+            })
+        );
+        assert_eq!(event["dedup_key"], "cipherrun:example.com:scan-failure");
+        assert!(channel.sends_resolved());
+        let quiet = PagerDutyChannel::new(PagerDutyConfig {
+            send_resolved: Some(false),
+            ..create_test_config()
+        })
+        .unwrap();
+        assert!(!quiet.sends_resolved());
         assert!(
             event["payload"]["summary"]
                 .as_str()

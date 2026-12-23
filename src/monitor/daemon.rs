@@ -558,6 +558,9 @@ impl MonitorDaemon {
         let mut scanned = Vec::with_capacity(address_count);
         let mut failures = Vec::new();
         let mut rejected = Vec::new();
+        // Dedup keys of the conditions this check still raises; the others
+        // that were alerted are resolved once every address was checked.
+        let mut active = Vec::new();
         for (address, result) in fetched {
             match result {
                 Ok(served) => {
@@ -592,6 +595,7 @@ impl MonitorDaemon {
                 identifier.clone(),
                 fetch_failure_message(&failures, address_count),
             );
+            active.push(alert.dedup_key());
 
             // AlertManager logs per-channel failures; don't duplicate them here.
             let _ = alert_manager.send_alert(&alert).await;
@@ -619,6 +623,7 @@ impl MonitorDaemon {
                     scan_time: Utc::now(),
                 },
             );
+            active.push(alert.dedup_key());
 
             // AlertManager logs per-channel failures; don't duplicate them here.
             let _ = alert_manager.send_alert(&alert).await;
@@ -677,6 +682,7 @@ impl MonitorDaemon {
             &earliest_expiry,
             &domain.alert_thresholds,
             &alert_manager,
+            &mut active,
         )
         .await
         {
@@ -694,6 +700,12 @@ impl MonitorDaemon {
             };
             domain_mut.update_scan(last_certificate);
             domain_mut.record_address_certificates(baselines);
+        }
+        drop(inventory_guard);
+
+        // A check that missed an address cannot tell its conditions cleared.
+        if failures.is_empty() {
+            alert_manager.resolve_cleared(&identifier, &active).await;
         }
 
         #[rustfmt::skip]
@@ -766,6 +778,7 @@ impl MonitorDaemon {
         cert: &CertificateInfo,
         thresholds: &crate::monitor::types::AlertThresholds,
         alert_manager: &AlertManager,
+        active: &mut Vec<String>,
     ) -> Result<()> {
         let expiry = match parse_cert_date(&cert.not_after) {
             Some(dt) => dt,
@@ -785,6 +798,7 @@ impl MonitorDaemon {
                             cert.not_after
                         ),
                     );
+                    active.push(alert.dedup_key());
                     alert_manager.send_alert(&alert).await?;
                 }
                 return Ok(());
@@ -814,6 +828,7 @@ impl MonitorDaemon {
             };
 
             let alert = Alert::expiry_warning(identifier.to_string(), days_remaining, details);
+            active.push(alert.dedup_key());
             alert_manager.send_alert(&alert).await?;
             return Ok(());
         }
@@ -838,7 +853,7 @@ impl MonitorDaemon {
             };
 
             let alert = Alert::expiry_warning(identifier.to_string(), days_remaining, details);
-
+            active.push(alert.dedup_key());
             alert_manager.send_alert(&alert).await?;
         }
 
@@ -2341,9 +2356,15 @@ mod tests {
         };
         let cert = test_certificate((Utc::now() - chrono::Duration::minutes(5)).to_rfc3339());
 
-        MonitorDaemon::check_expiry_warnings("example.com:443", &cert, &thresholds, &alert_manager)
-            .await
-            .expect("expiry warning check should succeed");
+        MonitorDaemon::check_expiry_warnings(
+            "example.com:443",
+            &cert,
+            &thresholds,
+            &alert_manager,
+            &mut Vec::new(),
+        )
+        .await
+        .expect("expiry warning check should succeed");
 
         let alerts = recorded_alerts.lock().await;
         assert_eq!(alerts.len(), 1);
@@ -2382,6 +2403,7 @@ mod tests {
             &cert,
             &thresholds,
             &alert_manager,
+            &mut Vec::new(),
         )
         .await
         .expect_err("failed alert delivery should be reported");
@@ -2413,6 +2435,7 @@ mod tests {
             &test_certificate("not-a-date".to_string()),
             &no_thresholds,
             &alert_manager,
+            &mut Vec::new(),
         )
         .await
         .expect("disabled expiry alerts should tolerate an invalid date");
@@ -2421,6 +2444,7 @@ mod tests {
             &test_certificate((Utc::now() - chrono::Duration::minutes(5)).to_rfc3339()),
             &no_thresholds,
             &alert_manager,
+            &mut Vec::new(),
         )
         .await
         .expect("disabled expiry alerts should not alert for expired certificates");
@@ -2429,6 +2453,7 @@ mod tests {
             &test_certificate((Utc::now() + chrono::Duration::days(45)).to_rfc3339()),
             &date_threshold,
             &alert_manager,
+            &mut Vec::new(),
         )
         .await
         .expect("a certificate beyond the configured window should not alert");
@@ -2439,6 +2464,7 @@ mod tests {
             &test_certificate((Utc::now() + chrono::Duration::days(10)).to_rfc3339()),
             &date_threshold,
             &alert_manager,
+            &mut Vec::new(),
         )
         .await
         .expect("the cumulative 30-day threshold should alert within its window");
@@ -3042,5 +3068,150 @@ mod tests {
             daemon.validation.additional_ca.as_deref(),
             Some(root.path())
         );
+    }
+
+    /// Records every alert and asks for resolved notifications.
+    #[derive(Clone, Default)]
+    struct ResolvingRecorder {
+        alerts: Arc<TokioMutex<Vec<Alert>>>,
+    }
+
+    #[async_trait]
+    impl AlertChannel for ResolvingRecorder {
+        async fn send_alert(&self, alert: &Alert) -> Result<()> {
+            self.alerts.lock().await.push(alert.clone());
+            Ok(())
+        }
+
+        fn channel_name(&self) -> &str {
+            "resolving-recorder"
+        }
+
+        fn sends_resolved(&self) -> bool {
+            true
+        }
+    }
+
+    /// One manager and inventory kept across checks, as the daemon does.
+    struct Checks {
+        domain: MonitoredDomain,
+        inventory: Arc<Mutex<CertificateInventory>>,
+        manager: Arc<AlertManager>,
+        alerts: Arc<TokioMutex<Vec<Alert>>>,
+    }
+
+    impl Checks {
+        fn new() -> Self {
+            let domain = MonitoredDomain::new("example.com".to_string(), 443);
+            let mut inventory = CertificateInventory::new();
+            inventory.add_domain(domain.clone()).unwrap();
+            let channel = ResolvingRecorder::default();
+            let alerts = Arc::clone(&channel.alerts);
+            let mut manager = AlertManager::new(24).expect("valid dedup window");
+            manager.add_channel(Box::new(channel));
+            Self {
+                domain,
+                inventory: Arc::new(Mutex::new(inventory)),
+                manager: Arc::new(manager),
+                alerts,
+            }
+        }
+
+        /// Run one check; returns (type, resolved) of the alerts it sent.
+        async fn check(&self, client: &dyn MonitoredCertificateClient) -> Vec<(String, bool)> {
+            let before = self.alerts.lock().await.len();
+            MonitorDaemon::scan_domain_with_fetcher(
+                &self.domain,
+                Arc::clone(&self.inventory),
+                Arc::clone(&self.manager),
+                Arc::new(ChangeDetector::new()),
+                client,
+            )
+            .await
+            .unwrap();
+            self.alerts.lock().await[before..]
+                .iter()
+                .map(|alert| (alert.alert_type.kind().to_string(), alert.is_resolved()))
+                .collect()
+        }
+    }
+
+    fn addresses(certificates: &[Option<CertificateInfo>]) -> AddressCertificateClient {
+        AddressCertificateClient {
+            certificates: certificates
+                .iter()
+                .enumerate()
+                .map(|(index, certificate)| {
+                    (
+                        IpAddr::from([192, 0, 2, u8::try_from(index + 1).unwrap()]),
+                        certificate.clone(),
+                    )
+                })
+                .collect(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_recovered_address_resolves_the_scan_failure_only_when_all_are_checked() {
+        let checks = Checks::new();
+        let healthy = certificate("a", 90);
+        let failed = |kind: &str| vec![(kind.to_string(), false)];
+        let resolved = |kind: &str| vec![(kind.to_string(), true)];
+
+        assert_eq!(
+            checks
+                .check(&addresses(&[Some(healthy.clone()), None]))
+                .await,
+            failed("scan_failure")
+        );
+        // Another partial check proves nothing cleared.
+        assert!(
+            checks
+                .check(&addresses(&[Some(healthy.clone()), None]))
+                .await
+                .is_empty()
+        );
+        assert_eq!(
+            checks
+                .check(&addresses(&[Some(healthy.clone()), Some(healthy.clone())]))
+                .await,
+            resolved("scan_failure")
+        );
+        assert!(
+            checks
+                .check(&addresses(&[Some(healthy.clone()), Some(healthy)]))
+                .await
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn fixed_validation_and_a_renewal_resolve_their_alerts() {
+        let checks = Checks::new();
+        let rejected = RejectedCertificateClient(vec!["Untrusted CA".to_string()]);
+        assert_eq!(
+            checks.check(&rejected).await,
+            vec![("validation_failure".to_string(), false)]
+        );
+        // The same certificate, now trusted (01 expires in 90 days).
+        let fixed = RejectedCertificateClient(Vec::new());
+        assert_eq!(
+            checks.check(&fixed).await,
+            vec![("validation_failure".to_string(), true)]
+        );
+
+        let expiring = addresses(&[Some(certificate("02", 5))]);
+        let sent = checks.check(&expiring).await;
+        assert!(
+            sent.contains(&("expiry_warning".to_string(), false)),
+            "{sent:?}"
+        );
+        let renewed = addresses(&[Some(certificate("03", 90))]);
+        let sent = checks.check(&renewed).await;
+        assert!(
+            sent.contains(&("expiry_warning".to_string(), true)),
+            "{sent:?}"
+        );
+        assert!(!sent.contains(&("expiry_warning".to_string(), false)));
     }
 }
