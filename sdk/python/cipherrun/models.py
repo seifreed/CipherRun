@@ -295,14 +295,14 @@ class StatsResponse(BaseModel):
 
     model_config = ConfigDict(extra="allow")
 
-    total_scans: int = Field(..., description="Total scans performed")
-    completed_scans: int = Field(..., description="Completed scans")
-    failed_scans: int = Field(..., description="Failed scans")
-    avg_scan_duration_seconds: float = Field(..., description="Average scan duration in seconds")
-    scans_last_24h: int = Field(..., description="Scans in last 24 hours")
-    scans_last_7d: int = Field(..., description="Scans in last 7 days")
+    total_scans: int = Field(..., description="Scans in the job store, in any status (finished ones until job_retention_seconds ends), whichever API node or worker ran them")
+    completed_scans: int = Field(..., description="Completed scans in the job store")
+    failed_scans: int = Field(..., description="Failed scans in the job store, dead-lettered ones included")
+    avg_scan_duration_seconds: float = Field(..., description="Average run time of the completed scans in the job store, in seconds")
+    scans_last_24h: int = Field(..., description="Scans in the job store queued in the last 24 hours")
+    scans_last_7d: int = Field(..., description="Scans in the job store queued in the last 7 days")
     top_domains: List[DomainStats] = Field(default_factory=list, description="Most scanned domains (top 10)")
-    api_usage: ApiUsageStats = Field(..., description="Current API usage statistics")
+    api_usage: ApiUsageStats = Field(..., description="Requests served by this API process")
 
 
 class HistoricalScan(BaseModel):

@@ -455,8 +455,9 @@ SERVFAIL) up to 3 times, waiting ~10 s then ~20 s (status stays `queued` with
 A private address outside the scope is refused with "it is outside the server's
 worker_allowed_cidrs" (API clients cannot pass `--allow-*`). `--worker` stores
 its finished scans in scan history like `--serve`, so `/history`,
-`/certificates` and top domains include worker scans; `/stats`
-completed/failed counts are per API process and miss worker scans.
+`/certificates` and top domains include worker scans; `/stats` scan counts
+come from the job store (worker scans included, jobs within
+`job_retention_seconds`), while `/metrics` counters are per process.
 `eta_seconds` is absent until a scan has a real estimate (and once it passes).
 A failed name lookup (system DNS or `--resolvers`) prints `DNS resolution failed
 for <host>: no such name ...` (NXDOMAIN/NODATA) or `... failed or did not answer`.

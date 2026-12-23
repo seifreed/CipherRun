@@ -62,7 +62,7 @@ impl DatabaseJobQueue {
              job_json TEXT NOT NULL, principal_id TEXT NOT NULL DEFAULT '',\
              tenant_id TEXT NOT NULL DEFAULT '',\
              idempotency_key TEXT, request_fingerprint TEXT, lease_until TIMESTAMP,\
-             attempts INTEGER NOT NULL DEFAULT 0, completed_at TIMESTAMP, retry_at TIMESTAMP)"
+             attempts INTEGER NOT NULL DEFAULT 0, completed_at TIMESTAMP, retry_at TIMESTAMP, duration_ms INTEGER)"
         );
         let postgres = format!(
             "CREATE TABLE IF NOT EXISTS {TABLE} (\
@@ -70,7 +70,7 @@ impl DatabaseJobQueue {
              job_json TEXT NOT NULL, principal_id TEXT NOT NULL DEFAULT '',\
              tenant_id TEXT NOT NULL DEFAULT '',\
              idempotency_key TEXT, request_fingerprint TEXT, lease_until TIMESTAMPTZ,\
-             attempts INTEGER NOT NULL DEFAULT 0, completed_at TIMESTAMPTZ, retry_at TIMESTAMPTZ)"
+             attempts INTEGER NOT NULL DEFAULT 0, completed_at TIMESTAMPTZ, retry_at TIMESTAMPTZ, duration_ms BIGINT)"
         );
         match self.pool.as_ref() {
             DatabasePool::Sqlite(pool) => {
@@ -92,6 +92,7 @@ impl DatabaseJobQueue {
                     ("tenant_id", "TEXT NOT NULL DEFAULT ''"),
                     ("completed_at", "TIMESTAMP"),
                     ("retry_at", "TIMESTAMP"),
+                    ("duration_ms", "INTEGER"),
                 ] {
                     if !names.iter().any(|name| name == column) {
                         sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -122,7 +123,8 @@ impl DatabaseJobQueue {
                 sqlx::query(sqlx::AssertSqlSafe(format!(
                     "ALTER TABLE {TABLE} ADD COLUMN IF NOT EXISTS tenant_id TEXT NOT NULL DEFAULT '', \
                      ADD COLUMN IF NOT EXISTS completed_at TIMESTAMPTZ, \
-                     ADD COLUMN IF NOT EXISTS retry_at TIMESTAMPTZ"
+                     ADD COLUMN IF NOT EXISTS retry_at TIMESTAMPTZ, \
+                     ADD COLUMN IF NOT EXISTS duration_ms BIGINT"
                 )))
                 .execute(pool)
                 .await
@@ -443,14 +445,15 @@ impl DatabaseJobQueue {
             status_name(job.status)
         };
         let query = format!(
-            "UPDATE {TABLE} SET status = {}, job_json = {}, lease_until = {}, attempts = {}, completed_at = {}, retry_at = {} WHERE id = {}",
+            "UPDATE {TABLE} SET status = {}, job_json = {}, lease_until = {}, attempts = {}, completed_at = {}, retry_at = {}, duration_ms = {} WHERE id = {}",
             placeholder(self.pool.as_ref(), 1),
             placeholder(self.pool.as_ref(), 2),
             placeholder(self.pool.as_ref(), 3),
             placeholder(self.pool.as_ref(), 4),
             placeholder(self.pool.as_ref(), 5),
             placeholder(self.pool.as_ref(), 6),
-            placeholder(self.pool.as_ref(), 7)
+            placeholder(self.pool.as_ref(), 7),
+            placeholder(self.pool.as_ref(), 8)
         );
         match self.pool.as_ref() {
             DatabasePool::Sqlite(pool) => sqlx::query(sqlx::AssertSqlSafe(query))
@@ -460,6 +463,7 @@ impl DatabaseJobQueue {
                 .bind(i64::from(job.attempts))
                 .bind(job.completed_at)
                 .bind(job.retry_at)
+                .bind(run_duration_ms(job))
                 .bind(&job.id)
                 .execute(pool)
                 .await
@@ -471,6 +475,7 @@ impl DatabaseJobQueue {
                 .bind(i64::from(job.attempts))
                 .bind(job.completed_at)
                 .bind(job.retry_at)
+                .bind(run_duration_ms(job))
                 .bind(&job.id)
                 .execute(pool)
                 .await
@@ -682,7 +687,7 @@ impl JobQueue for DatabaseJobQueue {
         self.ensure_schema().await?;
         let json = serde_json::to_string(job)?;
         let query = format!(
-            "UPDATE {TABLE} SET status = {}, job_json = {}, lease_until = {}, attempts = {}, completed_at = {}, retry_at = {} \
+            "UPDATE {TABLE} SET status = {}, job_json = {}, lease_until = {}, attempts = {}, completed_at = {}, retry_at = {}, duration_ms = {} \
              WHERE id = {} AND status <> 'cancelled'",
             placeholder(self.pool.as_ref(), 1),
             placeholder(self.pool.as_ref(), 2),
@@ -690,7 +695,8 @@ impl JobQueue for DatabaseJobQueue {
             placeholder(self.pool.as_ref(), 4),
             placeholder(self.pool.as_ref(), 5),
             placeholder(self.pool.as_ref(), 6),
-            placeholder(self.pool.as_ref(), 7)
+            placeholder(self.pool.as_ref(), 7),
+            placeholder(self.pool.as_ref(), 8)
         );
         let lease = if matches!(job.status, ScanStatus::Running) {
             Some(Utc::now() + Duration::seconds(LEASE_SECONDS))
@@ -705,6 +711,7 @@ impl JobQueue for DatabaseJobQueue {
                 .bind(i64::from(job.attempts))
                 .bind(job.completed_at)
                 .bind(job.retry_at)
+                .bind(run_duration_ms(job))
                 .bind(&job.id)
                 .execute(pool)
                 .await
@@ -716,6 +723,7 @@ impl JobQueue for DatabaseJobQueue {
                 .bind(i64::from(job.attempts))
                 .bind(job.completed_at)
                 .bind(job.retry_at)
+                .bind(run_duration_ms(job))
                 .bind(&job.id)
                 .execute(pool)
                 .await
@@ -976,6 +984,84 @@ impl JobQueue for DatabaseJobQueue {
         .map_err(db_error)?;
         Ok(usize::try_from(deleted).unwrap_or(usize::MAX))
     }
+
+    /// Counted in SQL from the row columns, so every API node and worker
+    /// sharing the table reports the same figures without loading results.
+    #[tracing::instrument(
+        level = "debug",
+        skip_all,
+        fields(event_name = "database.operation", operation = "job_queue.totals")
+    )]
+    async fn job_totals(&self, owner: Option<super::JobOwner<'_>>) -> Result<super::JobTotals> {
+        self.ensure_schema().await?;
+        let sum = |condition: &str| {
+            format!("CAST(COALESCE(SUM(CASE WHEN {condition} THEN 1 ELSE 0 END), 0) AS BIGINT)")
+        };
+        let owner_filter = if owner.is_some() {
+            format!(
+                " WHERE principal_id = {} AND tenant_id = {}",
+                placeholder(self.pool.as_ref(), 3),
+                placeholder(self.pool.as_ref(), 4)
+            )
+        } else {
+            String::new()
+        };
+        let query = format!(
+            "SELECT COUNT(*), {}, {}, \
+             CAST(COALESCE(SUM(CASE WHEN status = 'completed' THEN duration_ms END), 0) AS BIGINT), \
+             {}, {}, {} FROM {TABLE}{owner_filter}",
+            sum("status = 'completed'"),
+            sum("status IN ('failed','dead_letter')"),
+            sum("status = 'completed' AND duration_ms IS NOT NULL"),
+            sum(&format!(
+                "queued_at >= {}",
+                placeholder(self.pool.as_ref(), 1)
+            )),
+            sum(&format!(
+                "queued_at >= {}",
+                placeholder(self.pool.as_ref(), 2)
+            )),
+        );
+        let now = Utc::now();
+        let day = now - Duration::days(1);
+        let week = now - Duration::days(7);
+        let principal = owner.map(|owner| owner.principal_id);
+        let tenant = owner.map(|owner| owner.tenant_id.unwrap_or(""));
+        type Row = (i64, i64, i64, i64, i64, i64, i64);
+        let row: Row = match self.pool.as_ref() {
+            DatabasePool::Sqlite(pool) => {
+                let query = sqlx::query_as(sqlx::AssertSqlSafe(query))
+                    .bind(day)
+                    .bind(week);
+                let query = match (principal, tenant) {
+                    (Some(principal), Some(tenant)) => query.bind(principal).bind(tenant),
+                    _ => query,
+                };
+                query.fetch_one(pool).await
+            }
+            DatabasePool::Postgres(pool) => {
+                let query = sqlx::query_as(sqlx::AssertSqlSafe(query))
+                    .bind(day)
+                    .bind(week);
+                let query = match (principal, tenant) {
+                    (Some(principal), Some(tenant)) => query.bind(principal).bind(tenant),
+                    _ => query,
+                };
+                query.fetch_one(pool).await
+            }
+        }
+        .map_err(db_error)?;
+        let (total, completed, failed, duration_ms, timed, last_day, last_week) = row;
+        Ok(super::JobTotals {
+            total: db_total(total)?,
+            completed: db_total(completed)?,
+            failed: db_total(failed)?,
+            completed_duration_ms: db_total(duration_ms)?,
+            timed_completions: db_total(timed)?,
+            queued_last_24h: db_total(last_day)?,
+            queued_last_7d: db_total(last_week)?,
+        })
+    }
 }
 
 fn status_name(status: ScanStatus) -> &'static str {
@@ -1021,6 +1107,17 @@ fn placeholder(pool: &DatabasePool, index: usize) -> String {
 
 fn db_error(error: sqlx::Error) -> crate::TlsError {
     crate::TlsError::DatabaseError(format!("Database job queue error: {error}"))
+}
+
+/// The run time a completed job stores in the `duration_ms` column.
+fn run_duration_ms(job: &ScanJob) -> Option<i64> {
+    job.run_duration_ms()
+        .map(|duration| i64::try_from(duration).unwrap_or(i64::MAX))
+}
+
+fn db_total(count: i64) -> Result<u64> {
+    u64::try_from(count)
+        .map_err(|_| crate::TlsError::DatabaseError("Invalid job total".to_string()))
 }
 
 fn db_count_to_usize(count: i64, description: &str) -> Result<usize> {
@@ -2079,8 +2176,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sqlite_job_totals_count_stored_jobs() {
+        let directory = tempfile::tempdir().unwrap();
+        let pool = Arc::new(
+            DatabasePool::new(&DatabaseConfig::sqlite(directory.path().join("jobs.db")))
+                .await
+                .unwrap(),
+        );
+        let queue = DatabaseJobQueue::new(pool, 10, None);
+        super::super::queue::tests::assert_job_totals_count_stored_jobs(queue.as_ref()).await;
+        assert!(db_total(-1).is_err());
+
+        if let DatabasePool::Sqlite(pool) = queue.pool.as_ref() {
+            pool.close().await;
+        }
+        assert!(queue.job_totals(None).await.is_err());
+    }
+
+    #[tokio::test]
     #[cfg(feature = "db-postgres")]
-    async fn postgres_retry_waits_for_its_backoff_on_a_migrated_table() {
+    async fn postgres_migrated_table_backs_off_retries_and_counts_totals() {
         use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
         use std::str::FromStr;
 
@@ -2114,6 +2229,12 @@ mod tests {
         .unwrap();
         let queue = DatabaseJobQueue::new(Arc::new(DatabasePool::Postgres(pool.clone())), 10, None);
         super::super::queue::tests::assert_retry_waits_for_its_backoff(queue.as_ref()).await;
+        // The migrated table also gained duration_ms for the statistics.
+        sqlx::query("DELETE FROM cipherrun_jobs")
+            .execute(&pool)
+            .await
+            .unwrap();
+        super::super::queue::tests::assert_job_totals_count_stored_jobs(queue.as_ref()).await;
 
         pool.close().await;
         sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))

@@ -122,10 +122,19 @@ async fn setup() -> (Router, Arc<cipherrun::api::state::AppState>) {
     )
     .await;
 
-    {
-        let mut stats = state.stats.write().await;
-        stats.increment_scans_for_owner("shared-principal", Some("tenant-a"));
-        stats.increment_scans_for_owner("shared-principal", Some("tenant-b"));
+    for tenant in ["tenant-a", "tenant-b"] {
+        state
+            .job_queue
+            .enqueue(cipherrun::api::jobs::ScanJob::new_owned(
+                "shared.example:443".to_string(),
+                Default::default(),
+                None,
+                "shared-principal".to_string(),
+                format!("{tenant}-key"),
+                Some(tenant.to_string()),
+            ))
+            .await
+            .expect("tenant scan should be queued");
     }
 
     (

@@ -2,6 +2,7 @@
 
 use crate::api::{
     config::Permission,
+    jobs::JobOwner,
     middleware::AuthExtension,
     models::error::{ApiError, ApiErrorResponse},
     models::response::{ApiUsageStats, DomainStats, StatsResponse},
@@ -55,8 +56,15 @@ pub async fn get_stats_for_auth(
             .await
     };
 
-    // Calculate average scan duration
-    let avg_scan_duration_seconds = stats.avg_scan_duration() / 1000.0;
+    // Scan figures come from the shared job store, so they include scans
+    // that workers or other API nodes ran and survive restarts.
+    let owner = (!is_admin).then_some(JobOwner {
+        principal_id: &auth.principal_id,
+        tenant_id: auth.tenant_id.as_deref(),
+    });
+    let totals = state.job_queue.job_totals(owner).await.map_err(|error| {
+        ApiError::internal_with_diagnostic("query_job_totals", error.observability_code())
+    })?;
 
     // Get top domains from database if available
     let top_domains = if let Some(db) = &state.db_pool {
@@ -86,12 +94,12 @@ pub async fn get_stats_for_auth(
     };
 
     Ok(Json(present_stats_response(StatsParams {
-        total_scans: stats.total_scans,
-        completed_scans: stats.completed_scans,
-        failed_scans: stats.failed_scans,
-        avg_scan_duration_seconds,
-        scans_last_24h: stats.scans_last_24h(),
-        scans_last_7d: stats.scans_last_7d(),
+        total_scans: totals.total,
+        completed_scans: totals.completed,
+        failed_scans: totals.failed,
+        avg_scan_duration_seconds: totals.avg_duration_ms() / 1000.0,
+        scans_last_24h: totals.queued_last_24h,
+        scans_last_7d: totals.queued_last_7d,
         top_domains,
         api_usage,
     })))
@@ -142,6 +150,7 @@ mod tests {
     use crate::api::config::ApiConfig;
     use crate::api::config::Permission;
     use crate::api::middleware::AuthExtension;
+    use crate::api::models::response::ScanStatus;
     use crate::api::state::AppState;
     use crate::api::test_support::build_test_state;
     use crate::db::{
@@ -231,22 +240,56 @@ mod tests {
         }
     }
 
+    /// Store a job of `principal_id` that finished `status`, as an
+    /// executor in any process would.
+    async fn store_finished_job(state: &AppState, principal_id: &str, status: ScanStatus) {
+        let mut job = crate::api::jobs::ScanJob::new_owned(
+            "example.com:443".to_string(),
+            Default::default(),
+            None,
+            principal_id.to_string(),
+            format!("{principal_id}-key"),
+            None,
+        );
+        state.job_queue.enqueue(job.clone()).await.unwrap();
+        let completed = Utc::now();
+        job.status = status;
+        job.started_at = Some(completed - chrono::Duration::milliseconds(1500));
+        job.completed_at = Some(completed);
+        state.job_queue.update_job(&job).await.unwrap();
+    }
+
+    /// The scan figures used to be counters of the API process, so scans
+    /// that a separate worker ran (or that ran before a restart) read 0.
     #[tokio::test]
-    async fn test_get_stats_without_db() {
+    async fn test_get_stats_counts_scans_in_the_job_store() {
         let state = build_test_state();
-        {
-            let mut stats = state.stats.write().await;
-            stats.increment_requests();
-            stats.increment_scans();
-            stats.record_completed_scan(1500);
-        }
+        state.stats.write().await.increment_requests();
+        store_finished_job(&state, "alice", ScanStatus::Completed).await;
+        store_finished_job(&state, "bob", ScanStatus::Failed).await;
 
         let response = get_stats(State(state)).await.unwrap().0;
-        assert_eq!(response.total_scans, 1);
+        assert_eq!(response.total_scans, 2);
         assert_eq!(response.completed_scans, 1);
-        assert_eq!(response.failed_scans, 0);
-        assert!(response.avg_scan_duration_seconds >= 1.0);
+        assert_eq!(response.failed_scans, 1);
+        assert!((response.avg_scan_duration_seconds - 1.5).abs() < f64::EPSILON);
+        assert_eq!((response.scans_last_24h, response.scans_last_7d), (2, 2));
+        assert_eq!(response.api_usage.requests_last_day, 1);
         assert!(response.top_domains.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_get_stats_maps_job_store_failure_to_internal_error() {
+        let state = build_state_with_db().await;
+        let mut state = Arc::into_inner(state).expect("the state is not shared");
+        let pool = state.db_pool.clone().unwrap();
+        state.job_queue = crate::api::jobs::DatabaseJobQueue::new(pool.clone(), 10, None);
+        pool.close().await;
+
+        let error = get_stats(State(Arc::new(state)))
+            .await
+            .expect_err("a closed job store should fail the statistics");
+        assert!(matches!(error, ApiError::Internal(_)));
     }
 
     #[tokio::test]
@@ -271,11 +314,8 @@ mod tests {
         for (domain, principal) in [("owned.example", "alice"), ("other.example", "bob")] {
             insert_scan(&pool, domain, Some(principal)).await;
         }
-        {
-            let mut stats = state.stats.write().await;
-            stats.increment_scans_for("alice");
-            stats.record_completed_scan_for("alice", 100);
-        }
+        store_finished_job(&state, "alice", ScanStatus::Completed).await;
+        store_finished_job(&state, "bob", ScanStatus::Completed).await;
 
         let response = get_stats_for_auth(
             State(state),

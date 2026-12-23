@@ -30,14 +30,14 @@ class StatsResponse(BaseModel):
     """
     Statistics response
     """ # noqa: E501
-    api_usage: ApiUsageStats = Field(description="Current API usage statistics")
-    avg_scan_duration_seconds: Union[StrictFloat, StrictInt] = Field(description="Average scan duration in seconds")
-    completed_scans: Annotated[int, Field(strict=True, ge=0)] = Field(description="Completed scans")
-    failed_scans: Annotated[int, Field(strict=True, ge=0)] = Field(description="Failed scans")
-    scans_last_24h: Annotated[int, Field(strict=True, ge=0)] = Field(description="Scans in last 24 hours")
-    scans_last_7d: Annotated[int, Field(strict=True, ge=0)] = Field(description="Scans in last 7 days")
+    api_usage: ApiUsageStats = Field(description="Requests served by this API process")
+    avg_scan_duration_seconds: Union[StrictFloat, StrictInt] = Field(description="Average run time of the completed scans in the job store, in seconds")
+    completed_scans: Annotated[int, Field(strict=True, ge=0)] = Field(description="Completed scans in the job store")
+    failed_scans: Annotated[int, Field(strict=True, ge=0)] = Field(description="Failed scans in the job store, dead-lettered ones included")
+    scans_last_24h: Annotated[int, Field(strict=True, ge=0)] = Field(description="Scans in the job store queued in the last 24 hours")
+    scans_last_7d: Annotated[int, Field(strict=True, ge=0)] = Field(description="Scans in the job store queued in the last 7 days")
     top_domains: List[DomainStats] = Field(description="Most scanned domains (top 10)")
-    total_scans: Annotated[int, Field(strict=True, ge=0)] = Field(description="Total scans performed")
+    total_scans: Annotated[int, Field(strict=True, ge=0)] = Field(description="Scans in the job store, in any status. The scan figures count the jobs the store holds (finished ones until `job_retention_seconds` ends), whichever API node or worker ran them")
     __properties: ClassVar[List[str]] = ["api_usage", "avg_scan_duration_seconds", "completed_scans", "failed_scans", "scans_last_24h", "scans_last_7d", "top_domains", "total_scans"]
 
     model_config = ConfigDict(

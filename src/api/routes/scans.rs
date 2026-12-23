@@ -287,9 +287,7 @@ pub async fn create_scan(
     let scan_id = scan_adapter::enqueue_scan(state.job_queue.as_ref(), job).await?;
     #[rustfmt::skip]
     info!(event_name = "scan.request.queued", job_id = %scan_id, duration_ms = u64::try_from(enqueue_started.elapsed().as_millis()).unwrap_or(u64::MAX), outcome = "queued", "Scan request queued");
-    state
-        .record_scan_for_owner(&auth.principal_id, tenant_id.as_deref())
-        .await;
+    state.record_scan().await;
     let queued_job = scan_adapter::get_scan(state.job_queue.as_ref(), &scan_id).await?;
 
     Ok((

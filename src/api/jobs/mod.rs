@@ -7,7 +7,7 @@ pub mod storage;
 
 pub use database::DatabaseJobQueue;
 pub use executor::ScanExecutor;
-pub use queue::{InMemoryJobQueue, JobQueue, RetryDisposition, ScanJob};
+pub use queue::{InMemoryJobQueue, JobOwner, JobQueue, JobTotals, RetryDisposition, ScanJob};
 pub use storage::{FileJobStorage, JobStorage};
 
 #[cfg_attr(coverage_nightly, coverage(off))]

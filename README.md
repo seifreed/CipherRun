@@ -893,7 +893,18 @@ same. For local development only, set
 could otherwise make the server send signed POSTs to local services.
 
 Administrator credentials can scrape `/api/v1/metrics` in Prometheus text format;
-the counters are process-wide, so other credentials get 403. The unauthenticated
+the counters are process-wide, so other credentials get 403. Its scan counters
+count only the scans this process accepted or ran (Prometheus sums them over
+processes). The scan figures of `/api/v1/stats` (`total_scans`,
+`completed_scans`, `failed_scans`, `avg_scan_duration_seconds`,
+`scans_last_24h`, `scans_last_7d`) come from the job store instead, so every
+API node reports the same numbers, they include scans run by `--worker`
+processes and they survive restarts with file or database job storage. They
+count the jobs the store still holds: finished jobs leave it after
+`job_retention_seconds` (seven days by default), and the in-memory and file
+backends keep at most `job_queue_capacity` finished jobs. Failed counts
+include dead-lettered jobs; the average covers completed jobs that recorded a
+run time. `api_usage` still describes the requests this API process served. The unauthenticated
 `/health` and `/api/v1/health` report only status, version, uptime and the
 database and queue state, like Kubernetes `/livez` and `/readyz`; active and
 queued scan counts are on `/api/v1/metrics`.

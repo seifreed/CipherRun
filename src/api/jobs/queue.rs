@@ -241,6 +241,16 @@ impl ScanJob {
         self.retry_at.is_none_or(|retry_at| retry_at <= now)
     }
 
+    /// How long the attempt that completed the scan ran, in milliseconds;
+    /// none for a scan that has not completed.
+    pub fn run_duration_ms(&self) -> Option<u64> {
+        if self.status != ScanStatus::Completed {
+            return None;
+        }
+        let run = self.completed_at? - self.started_at?;
+        Some(u64::try_from(run.num_milliseconds()).unwrap_or(0))
+    }
+
     /// Reset to queued, e.g. when a claimed job is returned to the queue
     /// because it could not be dispatched (executor shutting down).
     pub fn mark_queued(&mut self) {
@@ -310,6 +320,72 @@ impl ScanJob {
     }
 }
 
+/// The principal and tenant whose jobs a statistics query counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JobOwner<'a> {
+    pub principal_id: &'a str,
+    pub tenant_id: Option<&'a str>,
+}
+
+impl JobOwner<'_> {
+    fn owns(&self, job: &ScanJob) -> bool {
+        job.principal_id == self.principal_id && job.tenant_id.as_deref() == self.tenant_id
+    }
+}
+
+/// Scan counts over the jobs a queue holds: every job until its retention
+/// period ends, whichever API process or worker ran it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct JobTotals {
+    /// Jobs in any status.
+    pub total: u64,
+    pub completed: u64,
+    /// Failed jobs, dead-lettered ones included.
+    pub failed: u64,
+    /// Summed run time of the completed jobs that recorded one.
+    pub completed_duration_ms: u64,
+    /// Completed jobs that recorded a run time.
+    pub timed_completions: u64,
+    /// Jobs queued in the last 24 hours.
+    pub queued_last_24h: u64,
+    /// Jobs queued in the last 7 days.
+    pub queued_last_7d: u64,
+}
+
+impl JobTotals {
+    /// Counts `job` when `owner` (if any) owns it.
+    pub fn add(&mut self, job: &ScanJob, owner: Option<JobOwner<'_>>, now: DateTime<Utc>) {
+        if owner.is_some_and(|owner| !owner.owns(job)) {
+            return;
+        }
+        self.total = self.total.saturating_add(1);
+        match job.status {
+            ScanStatus::Completed => self.completed = self.completed.saturating_add(1),
+            ScanStatus::Failed => self.failed = self.failed.saturating_add(1),
+            _ => {}
+        }
+        if let Some(duration_ms) = job.run_duration_ms() {
+            self.completed_duration_ms = self.completed_duration_ms.saturating_add(duration_ms);
+            self.timed_completions = self.timed_completions.saturating_add(1);
+        }
+        let age = now - job.queued_at;
+        if age <= chrono::Duration::days(1) {
+            self.queued_last_24h = self.queued_last_24h.saturating_add(1);
+        }
+        if age <= chrono::Duration::days(7) {
+            self.queued_last_7d = self.queued_last_7d.saturating_add(1);
+        }
+    }
+
+    /// Mean run time of the timed completed jobs, in milliseconds.
+    pub fn avg_duration_ms(&self) -> f64 {
+        if self.timed_completions == 0 {
+            return 0.0;
+        }
+        self.completed_duration_ms as f64 / self.timed_completions as f64
+    }
+}
+
 /// Job queue trait
 #[async_trait]
 pub trait JobQueue: Send + Sync {
@@ -374,6 +450,16 @@ pub trait JobQueue: Send + Sync {
     /// Remove terminal jobs whose configured retention period has elapsed.
     async fn prune_expired(&self) -> Result<usize> {
         Ok(0)
+    }
+
+    /// Scan counts over the jobs this queue holds, optionally of one owner.
+    async fn job_totals(&self, owner: Option<JobOwner<'_>>) -> Result<JobTotals> {
+        let now = Utc::now();
+        let mut totals = JobTotals::default();
+        for job in self.list_jobs().await? {
+            totals.add(&job, owner, now);
+        }
+        Ok(totals)
     }
 }
 
@@ -787,6 +873,16 @@ impl JobQueue for InMemoryJobQueue {
         self.prune_terminal_jobs(&mut jobs);
         Ok(before.saturating_sub(jobs.len()))
     }
+
+    async fn job_totals(&self, owner: Option<JobOwner<'_>>) -> Result<JobTotals> {
+        let jobs = self.jobs.read().await;
+        let now = Utc::now();
+        let mut totals = JobTotals::default();
+        for job in jobs.values() {
+            totals.add(job, owner, now);
+        }
+        Ok(totals)
+    }
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -842,6 +938,103 @@ pub(in crate::api::jobs) mod tests {
         let again = queue.dequeue().await.unwrap().expect("a due retry runs");
         assert_eq!((again.id.as_str(), again.attempts), (due.as_str(), 2));
         assert!(again.retry_at.is_none());
+    }
+
+    /// Statistics count the jobs in the store, whoever ran them, and
+    /// filter by owner the way the per-owner counters did. Every backend must
+    /// agree.
+    pub(in crate::api::jobs) async fn assert_job_totals_count_stored_jobs(queue: &dyn JobQueue) {
+        let now = Utc::now();
+        let owned = |principal: &str, tenant: Option<&str>| {
+            ScanJob::new_owned(
+                format!("{principal}.example:443"),
+                ScanOptions::default(),
+                None,
+                principal.to_string(),
+                format!("{principal}-key"),
+                tenant.map(str::to_string),
+            )
+        };
+        let store = async |mut job: ScanJob, finish: fn(&mut ScanJob)| {
+            queue.enqueue(job.clone()).await.unwrap();
+            finish(&mut job);
+            queue.update_job(&job).await.unwrap();
+        };
+        store(owned("alice", Some("tenant-a")), |job| {
+            job.status = ScanStatus::Completed;
+            job.completed_at = Some(Utc::now());
+            job.started_at = job
+                .completed_at
+                .map(|at| at - chrono::Duration::milliseconds(1500));
+        })
+        .await;
+        store(owned("alice", Some("tenant-a")), |job| {
+            job.mark_dead_letter("connection refused");
+        })
+        .await;
+        store(owned("alice", None), |_| {}).await;
+        store(owned("bob", Some("tenant-a")), ScanJob::mark_cancelled).await;
+        let mut old = owned("bob", Some("tenant-a"));
+        old.queued_at = now - chrono::Duration::days(3);
+        // A completion without a recorded start counts, but not in the mean.
+        store(old, |job| {
+            job.status = ScanStatus::Completed;
+            job.completed_at = Some(Utc::now());
+        })
+        .await;
+
+        let all = queue.job_totals(None).await.unwrap();
+        assert_eq!(
+            all,
+            JobTotals {
+                total: 5,
+                completed: 2,
+                failed: 1,
+                completed_duration_ms: 1500,
+                timed_completions: 1,
+                queued_last_24h: 4,
+                queued_last_7d: 5,
+            }
+        );
+        assert!((all.avg_duration_ms() - 1500.0).abs() < f64::EPSILON);
+        let alice_a = JobOwner {
+            principal_id: "alice",
+            tenant_id: Some("tenant-a"),
+        };
+        let totals = queue.job_totals(Some(alice_a)).await.unwrap();
+        assert_eq!((totals.total, totals.completed, totals.failed), (2, 1, 1));
+        let alice = JobOwner {
+            principal_id: "alice",
+            tenant_id: None,
+        };
+        let totals = queue.job_totals(Some(alice)).await.unwrap();
+        assert_eq!((totals.total, totals.completed, totals.failed), (1, 0, 0));
+        let nobody = JobOwner {
+            principal_id: "carol",
+            tenant_id: Some("tenant-a"),
+        };
+        let totals = queue.job_totals(Some(nobody)).await.unwrap();
+        assert_eq!(totals, JobTotals::default());
+        assert_eq!(totals.avg_duration_ms(), 0.0);
+    }
+
+    #[tokio::test]
+    async fn in_memory_job_totals_count_stored_jobs() {
+        assert_job_totals_count_stored_jobs(&InMemoryJobQueue::new(10)).await;
+    }
+
+    #[test]
+    fn run_duration_is_measured_on_completed_jobs_only() {
+        let mut job = ScanJob::new("example.com:443".to_string(), ScanOptions::default(), None);
+        let now = Utc::now();
+        job.started_at = Some(now);
+        job.completed_at = Some(now + chrono::Duration::milliseconds(20));
+        assert_eq!(job.run_duration_ms(), None);
+        job.status = ScanStatus::Completed;
+        assert_eq!(job.run_duration_ms(), Some(20));
+        // A clock that went backwards measures nothing negative.
+        job.completed_at = Some(now - chrono::Duration::seconds(1));
+        assert_eq!(job.run_duration_ms(), Some(0));
     }
 
     #[tokio::test]
@@ -952,12 +1145,22 @@ pub(in crate::api::jobs) mod tests {
         }
 
         async fn list_jobs(&self) -> Result<Vec<ScanJob>> {
-            Ok(Vec::new())
+            Ok(vec![ScanJob::new(
+                "listed.example:443".to_string(),
+                ScanOptions::default(),
+                None,
+            )])
         }
 
         async fn active_jobs_count(&self) -> Result<usize> {
             Ok(0)
         }
+    }
+
+    #[tokio::test]
+    async fn job_queue_default_totals_count_the_listed_jobs() {
+        let totals = DefaultMethodsQueue.job_totals(None).await.unwrap();
+        assert_eq!((totals.total, totals.queued_last_24h), (1, 1));
     }
 
     #[tokio::test]

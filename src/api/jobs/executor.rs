@@ -729,16 +729,10 @@ impl ScanExecutor {
             Ok(true) => {
                 if let Some(duration_ms) = completed_duration {
                     if let Some(stats) = &self.stats {
-                        let mut stats = stats.write().await;
-                        stats.record_completed_scan(duration_ms);
-                        stats.record_completed_scan_for_owner(
-                            &job.principal_id,
-                            job.tenant_id.as_deref(),
-                            duration_ms,
-                        );
+                        stats.write().await.record_completed_scan(duration_ms);
                     }
                 } else if failed {
-                    self.record_failed_scan(&job).await;
+                    self.record_failed_scan().await;
                 }
             }
             Ok(false) => {
@@ -759,7 +753,7 @@ impl ScanExecutor {
                 webhook_allowed =
                     terminal_progress.is_some() && matches!(job.status, ScanStatus::Failed);
                 if webhook_allowed {
-                    self.record_failed_scan(&job).await;
+                    self.record_failed_scan().await;
                 }
             }
         }
@@ -861,11 +855,9 @@ impl ScanExecutor {
         }
     }
 
-    async fn record_failed_scan(&self, job: &ScanJob) {
+    async fn record_failed_scan(&self) {
         if let Some(stats) = &self.stats {
-            let mut stats = stats.write().await;
-            stats.record_failed_scan();
-            stats.record_failed_scan_for_owner(&job.principal_id, job.tenant_id.as_deref());
+            stats.write().await.record_failed_scan();
         }
     }
 

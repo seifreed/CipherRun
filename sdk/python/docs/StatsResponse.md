@@ -6,14 +6,14 @@ Statistics response
 
 Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
-**api_usage** | [**ApiUsageStats**](ApiUsageStats.md) | Current API usage statistics | 
-**avg_scan_duration_seconds** | **float** | Average scan duration in seconds | 
-**completed_scans** | **int** | Completed scans | 
-**failed_scans** | **int** | Failed scans | 
-**scans_last_24h** | **int** | Scans in last 24 hours | 
-**scans_last_7d** | **int** | Scans in last 7 days | 
+**api_usage** | [**ApiUsageStats**](ApiUsageStats.md) | Requests served by this API process | 
+**avg_scan_duration_seconds** | **float** | Average run time of the completed scans in the job store, in seconds | 
+**completed_scans** | **int** | Completed scans in the job store | 
+**failed_scans** | **int** | Failed scans in the job store, dead-lettered ones included | 
+**scans_last_24h** | **int** | Scans in the job store queued in the last 24 hours | 
+**scans_last_7d** | **int** | Scans in the job store queued in the last 7 days | 
 **top_domains** | [**List[DomainStats]**](DomainStats.md) | Most scanned domains (top 10) | 
-**total_scans** | **int** | Total scans performed | 
+**total_scans** | **int** | Scans in the job store, in any status. The scan figures count the jobs the store holds (finished ones until &#x60;job_retention_seconds&#x60; ends), whichever API node or worker ran them | 
 
 ## Example
 

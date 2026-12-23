@@ -134,28 +134,30 @@ pub struct HealthResponse {
 /// Statistics response
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct StatsResponse {
-    /// Total scans performed
+    /// Scans in the job store, in any status. The scan figures count the
+    /// jobs the store holds (finished ones until `job_retention_seconds`
+    /// ends), whichever API node or worker ran them
     pub total_scans: u64,
 
-    /// Completed scans
+    /// Completed scans in the job store
     pub completed_scans: u64,
 
-    /// Failed scans
+    /// Failed scans in the job store, dead-lettered ones included
     pub failed_scans: u64,
 
-    /// Average scan duration in seconds
+    /// Average run time of the completed scans in the job store, in seconds
     pub avg_scan_duration_seconds: f64,
 
-    /// Scans in last 24 hours
+    /// Scans in the job store queued in the last 24 hours
     pub scans_last_24h: u64,
 
-    /// Scans in last 7 days
+    /// Scans in the job store queued in the last 7 days
     pub scans_last_7d: u64,
 
     /// Most scanned domains (top 10)
     pub top_domains: Vec<DomainStats>,
 
-    /// Current API usage statistics
+    /// Requests served by this API process
     pub api_usage: ApiUsageStats,
 }
 

@@ -202,19 +202,22 @@ async fn run_job_retention_cleanup(
     }
 }
 
-/// API statistics
+/// Counters of this API process, exported by `/api/v1/metrics` (Prometheus
+/// sums them over processes). The scan figures of `/api/v1/stats` come from
+/// the shared job store instead ([`crate::api::jobs::JobQueue::job_totals`]),
+/// which also sees the scans that workers and other API nodes ran.
 #[derive(Debug, Clone, Default)]
 pub struct ApiStats {
     /// Total requests received
     pub total_requests: u64,
 
-    /// Total scans created
+    /// Scans this process accepted
     pub total_scans: u64,
 
-    /// Completed scans
+    /// Scans this process's executor completed
     pub completed_scans: u64,
 
-    /// Failed scans
+    /// Scans this process's executor failed
     pub failed_scans: u64,
 
     /// Total scan duration (for averaging)
@@ -247,9 +250,6 @@ pub struct ApiStats {
     /// HTTP authentication or authorization failures (401 and 403).
     pub http_auth_failures: u64,
 
-    /// Scan timestamps for rolling-window stats - bounded collection
-    pub scan_timestamps: VecDeque<Instant>,
-
     /// Per-principal counters used by user-scoped statistics responses.
     pub principal_stats: HashMap<String, ScopedApiStats>,
 }
@@ -257,15 +257,10 @@ pub struct ApiStats {
 #[derive(Debug, Clone, Default)]
 pub struct ScopedApiStats {
     pub total_requests: u64,
-    pub total_scans: u64,
-    pub completed_scans: u64,
-    pub failed_scans: u64,
-    pub total_scan_duration_ms: u64,
     pub requests_last_hour: VecDeque<(Instant, u64)>,
     pub request_timestamps: VecDeque<Instant>,
     pub total_response_time_ms: u64,
     pub total_responses: u64,
-    pub scan_timestamps: VecDeque<Instant>,
 }
 
 impl ApiStats {
@@ -291,10 +286,6 @@ impl ApiStats {
     /// Increment scan counter
     pub fn increment_scans(&mut self) {
         self.total_scans = self.total_scans.saturating_add(1);
-        let now = Instant::now();
-        self.scan_timestamps.push_back(now);
-        self.prune_scan_timestamps(now);
-        self.enforce_bounds();
     }
 
     /// Record completed scan
@@ -412,48 +403,6 @@ impl ApiStats {
         stats.total_responses = stats.total_responses.saturating_add(1);
     }
 
-    pub fn increment_scans_for(&mut self, principal_id: &str) {
-        self.increment_scans_for_owner(principal_id, None);
-    }
-
-    pub fn increment_scans_for_owner(&mut self, principal_id: &str, tenant_id: Option<&str>) {
-        let Some(stats) = self.principal_mut_for(principal_id, tenant_id) else {
-            return;
-        };
-        stats.total_scans = stats.total_scans.saturating_add(1);
-        stats.scan_timestamps.push_back(Instant::now());
-        while stats.scan_timestamps.len() > MAX_TIMESTAMPS {
-            stats.scan_timestamps.pop_front();
-        }
-    }
-
-    pub fn record_completed_scan_for(&mut self, principal_id: &str, duration_ms: u64) {
-        self.record_completed_scan_for_owner(principal_id, None, duration_ms);
-    }
-
-    pub fn record_completed_scan_for_owner(
-        &mut self,
-        principal_id: &str,
-        tenant_id: Option<&str>,
-        duration_ms: u64,
-    ) {
-        let Some(stats) = self.principal_mut_for(principal_id, tenant_id) else {
-            return;
-        };
-        stats.completed_scans = stats.completed_scans.saturating_add(1);
-        stats.total_scan_duration_ms = stats.total_scan_duration_ms.saturating_add(duration_ms);
-    }
-
-    pub fn record_failed_scan_for(&mut self, principal_id: &str) {
-        self.record_failed_scan_for_owner(principal_id, None);
-    }
-
-    pub fn record_failed_scan_for_owner(&mut self, principal_id: &str, tenant_id: Option<&str>) {
-        if let Some(stats) = self.principal_mut_for(principal_id, tenant_id) {
-            stats.failed_scans = stats.failed_scans.saturating_add(1);
-        }
-    }
-
     pub fn scoped_snapshot(&self, principal_id: &str) -> Self {
         self.scoped_snapshot_for(principal_id, None)
     }
@@ -465,10 +414,10 @@ impl ApiStats {
         };
         let mut snapshot = Self {
             total_requests: scoped.total_requests,
-            total_scans: scoped.total_scans,
-            completed_scans: scoped.completed_scans,
-            failed_scans: scoped.failed_scans,
-            total_scan_duration_ms: scoped.total_scan_duration_ms,
+            total_scans: 0,
+            completed_scans: 0,
+            failed_scans: 0,
+            total_scan_duration_ms: 0,
             scan_duration_buckets: [0; SCAN_DURATION_BUCKETS_MS.len()],
             requests_last_hour: scoped.requests_last_hour.clone(),
             request_timestamps: scoped.request_timestamps.clone(),
@@ -478,20 +427,10 @@ impl ApiStats {
             http_responses_4xx: 0,
             http_responses_5xx: 0,
             http_auth_failures: 0,
-            scan_timestamps: scoped.scan_timestamps.clone(),
             principal_stats: HashMap::new(),
         };
         snapshot.enforce_bounds();
         snapshot
-    }
-
-    /// Get average scan duration
-    pub fn avg_scan_duration(&self) -> f64 {
-        if self.completed_scans > 0 {
-            self.total_scan_duration_ms as f64 / self.completed_scans as f64
-        } else {
-            0.0
-        }
     }
 
     /// Get requests in last hour
@@ -523,29 +462,6 @@ impl ApiStats {
             .count() as u64
     }
 
-    /// Get scans in last 24 hours
-    pub fn scans_last_24h(&self) -> u64 {
-        let now = Instant::now();
-        self.scan_timestamps
-            .iter()
-            .filter(|ts| now.duration_since(**ts).as_secs() <= 24 * 60 * 60)
-            .count() as u64
-    }
-
-    /// Get scans in last 7 days
-    pub fn scans_last_7d(&self) -> u64 {
-        let now = Instant::now();
-        self.scan_timestamps
-            .iter()
-            .filter(|ts| now.duration_since(**ts).as_secs() <= 7 * 24 * 60 * 60)
-            .count() as u64
-    }
-
-    fn prune_scan_timestamps(&mut self, now: Instant) {
-        self.scan_timestamps
-            .retain(|ts| now.duration_since(*ts).as_secs() <= 7 * 24 * 60 * 60);
-    }
-
     fn prune_request_timestamps(&mut self, now: Instant) {
         self.request_timestamps
             .retain(|ts| now.duration_since(*ts).as_secs() <= 24 * 60 * 60);
@@ -561,10 +477,6 @@ impl ApiStats {
         if self.request_timestamps.len() > MAX_TIMESTAMPS {
             let drain_count = self.request_timestamps.len() - MAX_TIMESTAMPS;
             self.request_timestamps.drain(0..drain_count);
-        }
-        if self.scan_timestamps.len() > MAX_TIMESTAMPS {
-            let drain_count = self.scan_timestamps.len() - MAX_TIMESTAMPS;
-            self.scan_timestamps.drain(0..drain_count);
         }
     }
 }
@@ -825,52 +737,16 @@ impl AppState {
         stats.increment_scans();
     }
 
-    pub async fn record_scan_for(&self, principal_id: &str) {
-        self.record_scan_for_owner(principal_id, None).await;
-    }
-
-    pub async fn record_scan_for_owner(&self, principal_id: &str, tenant_id: Option<&str>) {
-        let mut stats = self.stats.write().await;
-        stats.increment_scans();
-        stats.increment_scans_for_owner(principal_id, tenant_id);
-    }
-
     /// Record completed scan
     pub async fn record_completed(&self, duration_ms: u64) {
         let mut stats = self.stats.write().await;
         stats.record_completed_scan(duration_ms);
     }
 
-    pub async fn record_completed_for(&self, principal_id: &str, duration_ms: u64) {
-        self.record_completed_for_owner(principal_id, None, duration_ms)
-            .await;
-    }
-
-    pub async fn record_completed_for_owner(
-        &self,
-        principal_id: &str,
-        tenant_id: Option<&str>,
-        duration_ms: u64,
-    ) {
-        let mut stats = self.stats.write().await;
-        stats.record_completed_scan(duration_ms);
-        stats.record_completed_scan_for_owner(principal_id, tenant_id, duration_ms);
-    }
-
     /// Record failed scan
     pub async fn record_failed(&self) {
         let mut stats = self.stats.write().await;
         stats.record_failed_scan();
-    }
-
-    pub async fn record_failed_for(&self, principal_id: &str) {
-        self.record_failed_for_owner(principal_id, None).await;
-    }
-
-    pub async fn record_failed_for_owner(&self, principal_id: &str, tenant_id: Option<&str>) {
-        let mut stats = self.stats.write().await;
-        stats.record_failed_scan();
-        stats.record_failed_scan_for_owner(principal_id, tenant_id);
     }
 
     /// Get statistics snapshot
@@ -1191,18 +1067,9 @@ mod tests {
             .await;
 
         state.record_scan().await;
-        state.record_scan_for("alice").await;
-        state.record_scan_for_owner("alice", Some("tenant-a")).await;
         state.record_completed(10).await;
-        state.record_completed_for("alice", 20).await;
-        state
-            .record_completed_for_owner("alice", Some("tenant-a"), 30)
-            .await;
+        state.record_completed(50).await;
         state.record_failed().await;
-        state.record_failed_for("alice").await;
-        state
-            .record_failed_for_owner("alice", Some("tenant-a"))
-            .await;
 
         let global = state.get_stats().await;
         assert_eq!(global.total_requests, 5);
@@ -1210,26 +1077,21 @@ mod tests {
         assert_eq!(global.total_response_time_ms, 28);
         assert_eq!(global.http_responses_4xx, 1);
         assert_eq!(global.http_auth_failures, 1);
-        assert_eq!(global.total_scans, 3);
-        assert_eq!(global.completed_scans, 3);
+        assert_eq!(global.total_scans, 1);
+        assert_eq!(global.completed_scans, 2);
         assert_eq!(global.total_scan_duration_ms, 60);
-        assert_eq!(global.failed_scans, 3);
+        assert_eq!(global.failed_scans, 1);
 
         let principal = state.get_stats_for("alice").await;
         assert_eq!(principal.total_requests, 1);
         assert_eq!(principal.total_responses, 1);
-        assert_eq!(principal.total_scans, 1);
-        assert_eq!(principal.completed_scans, 1);
-        assert_eq!(principal.failed_scans, 1);
+        assert_eq!(principal.total_scans, 0, "scan counters are not per owner");
 
         let owner = state.get_stats_for_owner("alice", Some("tenant-a")).await;
         assert_eq!(owner.total_requests, 1);
         assert_eq!(owner.total_responses, 2);
         assert_eq!(owner.total_response_time_ms, 12);
-        assert_eq!(owner.total_scans, 1);
-        assert_eq!(owner.completed_scans, 1);
-        assert_eq!(owner.total_scan_duration_ms, 30);
-        assert_eq!(owner.failed_scans, 1);
+        assert_eq!(owner.completed_scans, 0);
     }
 
     fn owner_only(path: &std::path::Path) {
@@ -1389,16 +1251,12 @@ mod tests {
         stats
             .request_timestamps
             .extend(std::iter::repeat_n(now, MAX_TIMESTAMPS + 1));
-        stats
-            .scan_timestamps
-            .extend(std::iter::repeat_n(now, MAX_TIMESTAMPS + 1));
 
         stats.enforce_bounds();
 
         assert_eq!(stats.requests_last_hour.len(), MAX_HOURLY_ENTRIES);
         assert_eq!(stats.requests_last_hour.front(), Some(&(now, 1)));
         assert_eq!(stats.request_timestamps.len(), MAX_TIMESTAMPS);
-        assert_eq!(stats.scan_timestamps.len(), MAX_TIMESTAMPS);
     }
 
     #[test]
@@ -1406,15 +1264,12 @@ mod tests {
         let mut stats = ApiStats::default();
 
         stats.record_response_for("alice", 25);
-        stats.record_failed_scan_for("alice");
 
         let alice = stats.scoped_snapshot("alice");
         let tenant_alice = stats.scoped_snapshot_for("alice", Some("tenant-a"));
         assert_eq!(alice.total_responses, 1);
         assert_eq!(alice.total_response_time_ms, 25);
-        assert_eq!(alice.failed_scans, 1);
         assert_eq!(tenant_alice.total_responses, 0);
-        assert_eq!(tenant_alice.failed_scans, 0);
     }
 
     #[test]
@@ -1423,9 +1278,6 @@ mod tests {
 
         stats.increment_requests_for_owner("", Some("tenant-a"));
         stats.record_response_for_owner("", Some("tenant-a"), 25);
-        stats.increment_scans_for_owner("", Some("tenant-a"));
-        stats.record_completed_scan_for_owner("", Some("tenant-a"), 100);
-        stats.record_failed_scan_for_owner("", Some("tenant-a"));
 
         assert!(stats.principal_stats.is_empty());
     }
@@ -1458,17 +1310,12 @@ mod tests {
         scoped
             .request_timestamps
             .extend(std::iter::repeat_n(now, MAX_TIMESTAMPS));
-        scoped
-            .scan_timestamps
-            .extend(std::iter::repeat_n(now, MAX_TIMESTAMPS));
 
         stats.increment_requests_for_owner("alice", None);
-        stats.increment_scans_for_owner("alice", None);
 
         let scoped = stats.principal_mut_for("alice", None).unwrap();
         assert_eq!(scoped.requests_last_hour.len(), MAX_HOURLY_ENTRIES);
         assert_eq!(scoped.request_timestamps.len(), MAX_TIMESTAMPS);
-        assert_eq!(scoped.scan_timestamps.len(), MAX_TIMESTAMPS);
     }
 
     #[test]
@@ -1478,14 +1325,11 @@ mod tests {
         let mut stats = ApiStats::default();
         stats.requests_last_hour.push_back((expired, 1));
         stats.request_timestamps.push_back(expired);
-        stats.scan_timestamps.push_back(expired);
 
         stats.increment_requests();
-        stats.increment_scans();
 
         assert_eq!(stats.requests_last_hour.len(), 1);
         assert_eq!(stats.request_timestamps.len(), 1);
-        assert_eq!(stats.scan_timestamps.len(), 1);
     }
 
     #[test]
@@ -1507,7 +1351,7 @@ mod tests {
 
         assert_eq!(stats.completed_scans, 2);
         assert_eq!(stats.failed_scans, 1);
-        assert!((stats.avg_scan_duration() - 150.0).abs() < f64::EPSILON);
+        assert_eq!(stats.total_scan_duration_ms, 300);
         assert_eq!(stats.scan_duration_buckets[0], 2);
 
         assert_eq!(stats.avg_response_time_ms(), 0.0);
@@ -1537,21 +1381,6 @@ mod tests {
             stats.http_response_duration_buckets,
             [0; HTTP_RESPONSE_DURATION_BUCKETS_MS.len()]
         );
-    }
-
-    #[test]
-    fn tenant_scoped_stats_do_not_cross_contaminate_same_principal() {
-        let mut stats = ApiStats::default();
-        stats.increment_scans_for_owner("shared-principal", Some("tenant-a"));
-        stats.record_completed_scan_for_owner("shared-principal", Some("tenant-a"), 120);
-        stats.increment_scans_for_owner("shared-principal", Some("tenant-b"));
-
-        let tenant_a = stats.scoped_snapshot_for("shared-principal", Some("tenant-a"));
-        let tenant_b = stats.scoped_snapshot_for("shared-principal", Some("tenant-b"));
-        assert_eq!(tenant_a.total_scans, 1);
-        assert_eq!(tenant_a.completed_scans, 1);
-        assert_eq!(tenant_b.total_scans, 1);
-        assert_eq!(tenant_b.completed_scans, 0);
     }
 
     #[test]
@@ -1603,29 +1432,12 @@ mod tests {
     }
 
     #[test]
-    fn test_api_stats_defaults_and_scan_counts() {
-        let stats = ApiStats::default();
-        assert_eq!(stats.avg_scan_duration(), 0.0);
-        assert_eq!(stats.scans_last_24h(), 0);
-        assert_eq!(stats.scans_last_7d(), 0);
-    }
-
-    #[test]
     fn scoped_stats_do_not_leak_between_principals() {
         let mut stats = ApiStats::default();
         stats.increment_requests_for("alice");
-        stats.increment_scans_for("alice");
-        stats.record_completed_scan_for("alice", 120);
-        stats.increment_scans_for("bob");
 
-        let alice = stats.scoped_snapshot("alice");
-        let bob = stats.scoped_snapshot("bob");
-        assert_eq!(alice.total_requests, 1);
-        assert_eq!(alice.total_scans, 1);
-        assert_eq!(alice.completed_scans, 1);
-        assert_eq!(bob.total_requests, 0);
-        assert_eq!(bob.total_scans, 1);
-        assert_eq!(bob.completed_scans, 0);
+        assert_eq!(stats.scoped_snapshot("alice").total_requests, 1);
+        assert_eq!(stats.scoped_snapshot("bob").total_requests, 0);
     }
 
     fn assert_state_config_rejected(config: ApiConfig, expected_message: &str) {
