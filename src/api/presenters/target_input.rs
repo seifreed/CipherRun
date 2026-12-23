@@ -133,6 +133,8 @@ pub fn scan_request_from_target(
         port: Some(port),
         network: crate::application::scan_request::ScanRequestNetwork {
             allow_cidrs: allowed_cidrs.to_vec(),
+            private_scope_source:
+                crate::application::scan_request::PrivateScopeSource::WorkerAllowedCidrs,
             ..Default::default()
         },
         ..Default::default()
@@ -205,6 +207,8 @@ pub fn scan_request_from_target_and_options(
             ipv4_only: options.ipv4_only,
             ipv6_only: options.ipv6_only,
             allow_cidrs: allowed_cidrs.to_vec(),
+            private_scope_source:
+                crate::application::scan_request::PrivateScopeSource::WorkerAllowedCidrs,
             ..Default::default()
         },
         connection: crate::application::scan_request::ScanRequestConnection {
@@ -385,6 +389,15 @@ mod tests {
             .expect_err("a name resolving outside the scope is refused at submit");
         assert!(matches!(error, ApiError::BadRequest(_)), "{error:?}");
         assert!(error.to_string().contains("private/reserved address"));
+        // API clients cannot pass CLI flags: the refusal names the server
+        // setting that scopes the scan.
+        assert!(
+            error
+                .to_string()
+                .contains("outside the server's worker_allowed_cidrs"),
+            "{error}"
+        );
+        assert!(!error.to_string().contains("--allow"), "{error}");
 
         let inside = request_for(
             "localhost:8443",

@@ -1,3 +1,15 @@
+/// Where a request's private-address scope comes from, so a refused address
+/// names the setting that would admit it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PrivateScopeSource {
+    /// The `--allow-private` and `--allow-cidr` flags of a CLI invocation.
+    #[default]
+    CliFlags,
+    /// The `worker_allowed_cidrs` setting of the API server or worker, which
+    /// API clients cannot change.
+    WorkerAllowedCidrs,
+}
+
 #[derive(Debug, Clone)]
 pub struct ScanRequestNetwork {
     pub ipv4_only: bool,
@@ -9,6 +21,7 @@ pub struct ScanRequestNetwork {
     pub test_all_ips: bool,
     pub first_ip_only: bool,
     pub max_concurrent_ciphers: usize,
+    pub private_scope_source: PrivateScopeSource,
 }
 
 impl Default for ScanRequestNetwork {
@@ -23,6 +36,7 @@ impl Default for ScanRequestNetwork {
             test_all_ips: false,
             first_ip_only: false,
             max_concurrent_ciphers: 10,
+            private_scope_source: PrivateScopeSource::CliFlags,
         }
     }
 }
@@ -38,9 +52,17 @@ impl ScanRequestNetwork {
                 && !self.allow_private
                 && !self.allow_cidrs.iter().any(|cidr| cidr.contains(*ip))
             {
+                let remedy = match self.private_scope_source {
+                    PrivateScopeSource::CliFlags => {
+                        "use --allow-private or an explicit --allow-cidr"
+                    }
+                    PrivateScopeSource::WorkerAllowedCidrs => {
+                        "it is outside the server's worker_allowed_cidrs"
+                    }
+                };
                 return Err(crate::TlsError::InvalidInput {
                     message: format!(
-                        "Resolved target uses private/reserved address {ip}; use --allow-private or an explicit --allow-cidr"
+                        "Resolved target uses private/reserved address {ip}; {remedy}"
                     ),
                 });
             }

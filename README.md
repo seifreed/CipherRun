@@ -883,7 +883,11 @@ resolving there, and `localhost`/`.local`/`.internal` names are judged on their
 resolved addresses, as the CLI does with `--allow-cidr`. The same scope applies
 to `POST /api/v1/scan` and to the scans that `GET /api/v1/compliance/{framework}`
 and `POST /api/v1/policies/{id}/evaluate` run in the API process; a target
-refused by it is answered with 400.
+refused by it is answered with 400. A resolved name the scope refuses is
+explained with the server setting, not the CLI flags API clients cannot pass
+(`Resolved target uses private/reserved address ::1; it is outside the
+server's worker_allowed_cidrs`), and a queued job the worker refuses carries
+the same text in its `error`.
 API `target` values take the CLI's spellings: `host`, `host:port`, `[IPv6]:port`
 or an `http(s)://host[:port]` URL (scheme default port; a path, query or
 credentials are refused). An IP-literal `target` or `ip` override of the

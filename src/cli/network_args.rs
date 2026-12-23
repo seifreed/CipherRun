@@ -116,6 +116,7 @@ impl NetworkArgs {
             test_all_ips: self.test_all_ips,
             first_ip_only: self.first_ip_only,
             max_concurrent_ciphers: self.max_concurrent_ciphers,
+            private_scope_source: crate::application::scan_request::PrivateScopeSource::CliFlags,
         })
     }
 
