@@ -19,6 +19,7 @@ mod ticket_source;
 
 use outcome::TicketbleedProbeOutcome;
 pub use outcome::TicketbleedTestResult;
+use ticket_source::TicketSource;
 
 /// Ticketbleed vulnerability tester
 pub struct TicketbleedTester {
@@ -106,10 +107,17 @@ impl TicketbleedTester {
         addr: std::net::SocketAddr,
     ) -> Result<TicketbleedProbeOutcome> {
         let ticket = match self.obtain_ticket(addr).await {
-            Ok(Some(ticket)) => ticket,
-            Ok(None) => {
+            Ok(TicketSource::Ticket(ticket)) => ticket,
+            Ok(TicketSource::NoTicket) => {
                 return Ok(TicketbleedProbeOutcome::NotVulnerable(
                     "Server issued no TLS 1.2 session ticket; vulnerability not applicable",
+                ));
+            }
+            // A TLS 1.3-only server issues no RFC 5077 ticket to leak through
+            // (testssl.sh and SSL Labs report it as not vulnerable).
+            Ok(TicketSource::ProtocolRefused) => {
+                return Ok(TicketbleedProbeOutcome::NotVulnerable(
+                    "Server refuses TLS 1.2 and lower (protocol_version alert); vulnerability not applicable",
                 ));
             }
             Err(error) => {
@@ -148,8 +156,8 @@ impl TicketbleedTester {
         })
     }
 
-    /// The ticket a full TLS 1.2 handshake yields (`None`: none issued).
-    async fn obtain_ticket(&self, addr: std::net::SocketAddr) -> Result<Option<Vec<u8>>> {
+    /// The ticket a full TLS 1.2 handshake yields.
+    async fn obtain_ticket(&self, addr: std::net::SocketAddr) -> Result<TicketSource> {
         let stream = self.starttls_connect(addr, TLS_HANDSHAKE_TIMEOUT).await?;
         let stream =
             crate::utils::network::into_blocking_std_stream(stream, TLS_HANDSHAKE_TIMEOUT)?;
@@ -234,6 +242,32 @@ mod tests {
             result
                 .details
                 .contains("Failed to establish TCP connection"),
+            "{}",
+            result.details
+        );
+    }
+
+    /// A TLS 1.3-only server (OpenSSL `s_server -tls1_3`) answers the TLS 1.2
+    /// ClientHello with a protocol_version alert.
+    #[tokio::test]
+    async fn tls13_only_server_is_not_vulnerable() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut hello = vec![0u8; 4096];
+            let _ = stream.read(&mut hello).unwrap();
+            stream
+                .write_all(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x46])
+                .unwrap();
+        });
+
+        let result = test_ticketbleed_port(port).await;
+        server.join().unwrap();
+
+        assert!(!result.inconclusive && !result.vulnerable, "{result:?}");
+        assert!(
+            result.details.contains("refuses TLS 1.2 and lower"),
             "{}",
             result.details
         );

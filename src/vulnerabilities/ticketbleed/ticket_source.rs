@@ -5,34 +5,74 @@
 //! from a completed handshake.
 
 use crate::Result;
-use openssl::ssl::{SslConnector, SslMethod, SslSessionRef, SslVerifyMode, SslVersion};
+use openssl::ssl::{
+    HandshakeError, SslConnector, SslMethod, SslSessionRef, SslVerifyMode, SslVersion,
+};
 
 const SEQUENCE_TAG: u8 = 0x30;
 const OCTET_STRING_TAG: u8 = 0x04;
 /// `tlsext_tick [10] EXPLICIT OCTET STRING` in OpenSSL's SSL_SESSION encoding.
 const TLSEXT_TICK_TAG: u8 = 0xaa;
 
+/// OpenSSL's reason code for a received protocol_version alert:
+/// `SSL_AD_REASON_OFFSET` (1000) + `SSL_AD_PROTOCOL_VERSION` (70).
+const SSL_R_TLSV1_ALERT_PROTOCOL_VERSION: i32 = 1070;
+
+/// What the full TLS 1.2 handshake yielded.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum TicketSource {
+    /// The session ticket the server issued.
+    Ticket(Vec<u8>),
+    /// The handshake completed without a ticket.
+    NoTicket,
+    /// The server refused TLS 1.2 and lower with a protocol_version alert.
+    ProtocolRefused,
+}
+
 /// Completes a TLS 1.2 handshake on `stream` and returns the session ticket
-/// the server issued, or `None` when it issued none.
+/// the server issued, if any.
 pub(super) fn full_handshake_ticket(
     stream: std::net::TcpStream,
     hostname: &str,
     use_sni: bool,
-) -> Result<Option<Vec<u8>>> {
+) -> Result<TicketSource> {
     let mut builder = SslConnector::builder(SslMethod::tls())?;
     // Certificate validity does not affect ticket handling; a verifying
     // connector would leave bad-certificate hosts untested.
     builder.set_verify(SslVerifyMode::NONE);
     // Ticketbleed is an RFC 5077 (TLS 1.2) ticket bug.
     builder.set_max_proto_version(Some(SslVersion::TLS1_2))?;
-    let ssl_stream = builder
+    let ssl_stream = match builder
         .build()
         .configure()?
         .use_server_name_indication(use_sni)
-        .connect(hostname, stream)?;
+        .connect(hostname, stream)
+    {
+        Ok(ssl_stream) => ssl_stream,
+        Err(error) if is_protocol_version_refusal(&error) => {
+            return Ok(TicketSource::ProtocolRefused);
+        }
+        Err(error) => return Err(error.into()),
+    };
     let session = ssl_stream.ssl().session();
     let der = session.map(SslSessionRef::to_der).transpose()?;
-    Ok(der.as_deref().and_then(ticket_from_session_der))
+    Ok(der
+        .as_deref()
+        .and_then(ticket_from_session_der)
+        .map_or(TicketSource::NoTicket, TicketSource::Ticket))
+}
+
+/// Whether the handshake failed on a protocol_version alert from the server.
+fn is_protocol_version_refusal(error: &HandshakeError<std::net::TcpStream>) -> bool {
+    let HandshakeError::Failure(stream) = error else {
+        return false;
+    };
+    stream.error().ssl_error().is_some_and(|stack| {
+        stack
+            .errors()
+            .iter()
+            .any(|error| error.reason_code() == SSL_R_TLSV1_ALERT_PROTOCOL_VERSION)
+    })
 }
 
 /// The non-empty `tlsext_tick` of a DER-encoded SSL_SESSION.
@@ -119,5 +159,42 @@ mod tests {
         ] {
             assert_eq!(ticket_from_session_der(der), None, "{der:02x?}");
         }
+    }
+
+    /// Runs the full handshake against a server that answers the ClientHello
+    /// with a fatal alert of `description`.
+    fn handshake_against_alert(description: u8) -> Result<TicketSource> {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut hello = vec![0u8; 4096];
+            let _ = stream.read(&mut hello).unwrap();
+            stream
+                .write_all(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, description])
+                .unwrap();
+        });
+        let stream = std::net::TcpStream::connect(addr).unwrap();
+        let result = full_handshake_ticket(stream, "localhost", true);
+        server.join().unwrap();
+        result
+    }
+
+    #[test]
+    fn protocol_version_alert_is_a_refusal_and_other_alerts_are_errors() {
+        assert_eq!(
+            handshake_against_alert(70).expect("refusal is a result"),
+            TicketSource::ProtocolRefused
+        );
+        assert!(handshake_against_alert(40).is_err());
+    }
+
+    #[test]
+    fn setup_failures_are_not_refusals() {
+        let error =
+            HandshakeError::<std::net::TcpStream>::SetupFailure(openssl::error::ErrorStack::get());
+
+        assert!(!is_protocol_version_refusal(&error));
     }
 }
