@@ -993,6 +993,85 @@ fn test_shipped_tls13_requirements_fail_tls12_only_server() {
     }
 }
 
+/// A forward-secrecy preference is advisory: suites without it are a
+/// Medium violation, and unenumerated suites are not judged (the suite
+/// allow-lists of the same framework fail closed on those).
+#[test]
+fn forward_secrecy_preference_is_a_warning_that_does_not_fail_closed() {
+    let rule = Rule {
+        preferred: Some(true),
+        ..base_rule("ForwardSecrecy")
+    };
+    let static_rsa = tls13_cipher(
+        "0x009c",
+        "TLS_RSA_WITH_AES_128_GCM_SHA256",
+        "TLSv1.2",
+        "aesgcm",
+        "aead",
+    );
+    let violations = ComplianceChecker::check_forward_secrecy(
+        &rule,
+        &cipher_assessment(Protocol::TLS12, static_rsa),
+    )
+    .unwrap();
+    assert_eq!(violations.len(), 1);
+    assert_eq!(violations[0].violation_type, "Missing Forward Secrecy");
+    assert_eq!(violations[0].severity, Severity::Medium);
+
+    let unenumerated = protocol_assessment(&[Protocol::TLS12]);
+    assert!(
+        ComplianceChecker::check_forward_secrecy(&rule, &unenumerated)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+/// The bundled forward-secrecy requirements whose sources only recommend
+/// ephemeral key exchange are warnings on a static-RSA suite: NIST SP
+/// 800-52r2 section 3.3.1.1 "prefer ephemeral keys" (RSA key transport and
+/// static (EC)DH suites are listed as acceptable), and HIPAA, GDPR and SOC 2,
+/// which set no forward-secrecy mandate.
+#[test]
+fn shipped_forward_secrecy_recommendations_are_warnings() {
+    use crate::compliance::{ComplianceEngine, FrameworkLoader, RequirementStatus};
+
+    let static_rsa = tls13_cipher(
+        "0x009c",
+        "TLS_RSA_WITH_AES_128_GCM_SHA256",
+        "TLSv1.2",
+        "aesgcm",
+        "aead",
+    );
+    let mut results = cipher_assessment(Protocol::TLS12, static_rsa);
+    results.protocols = vec![protocol_result(Protocol::TLS12)];
+    for (framework_id, requirement_id) in [
+        ("nist-sp800-52r2", "NIST-3.2"),
+        ("hipaa", "HIPAA-164.312-e-2-i"),
+        ("gdpr", "GDPR-32-forward-secrecy"),
+        ("soc2", "SOC2-CC6.3"),
+    ] {
+        let framework = FrameworkLoader::load_builtin(framework_id).expect("builtin framework");
+        let declared = framework
+            .get_requirement(requirement_id)
+            .expect("requirement present")
+            .severity;
+        let report = ComplianceEngine::new(framework)
+            .evaluate(&results)
+            .expect("evaluation");
+        let requirement = report
+            .requirements
+            .iter()
+            .find(|r| r.requirement_id == requirement_id)
+            .expect("requirement present");
+        assert_eq!(
+            requirement.status,
+            RequirementStatus::Warning,
+            "{requirement_id}"
+        );
+        assert_eq!(declared, Severity::Medium, "{requirement_id}");
+    }
+}
+
 /// Appends a SHA-1 signed, 1024-bit intermediate issued by a self-signed
 /// root with the same weaknesses to the single-leaf assessment.
 fn add_weak_intermediate_and_root(results: &mut ScanAssessment) {

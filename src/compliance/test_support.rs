@@ -14,6 +14,7 @@ pub(crate) fn base_rule(rule_type: &str) -> Rule {
         min_rsa_bits: None,
         min_ecc_bits: None,
         required: None,
+        preferred: None,
         require_valid_chain: None,
         require_unexpired: None,
         require_hostname_match: None,

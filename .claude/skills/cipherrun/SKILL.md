@@ -522,6 +522,9 @@ API policy IDs are per tenant (two tenants can both own `pci`); admins add
   an accepted protocol whose suites were not enumerated fails cipher rules
   (`Cipher Suites Not Enumerated` / `ciphers.enumeration`; partial = warning),
   and NIST SP 800-52r2 compliance (and FIPS PQC) fails a TLS 1.2-only server;
+  missing forward secrecy is only a warning in NIST SP 800-52r2 (NIST-3.2,
+  "prefer ephemeral keys"), HIPAA, GDPR and SOC 2 (`ForwardSecrecy`
+  `preferred: true`);
   FIPS PQC also fails without an ML-KEM group (Kyber draft does not count,
   `--no-groups` fails it closed).
   Signature names: RSASSA-PSS is `rsassa-pss-<hash>` and judged by that hash;

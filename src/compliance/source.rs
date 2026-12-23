@@ -425,7 +425,7 @@ mod tests {
             .expect("bundled metadata should be available without a source tree");
         let metadata = BuiltinFrameworkSource::metadata_from_content(&content)
             .expect("bundled metadata should parse");
-        assert_eq!(metadata.version, "2026.08.1");
+        assert_eq!(metadata.version, "2026.12.1");
 
         let framework = BuiltinFrameworkSource::load_embedded_framework("hipaa", "hipaa.yaml")
             .expect("bundled framework should load without a source tree");
@@ -457,7 +457,7 @@ mod tests {
             BuiltinFrameworkSource::metadata_at_path("hipaa", "hipaa.yaml", &missing_path)
                 .expect("metadata should fall back to the bundled file");
 
-        assert_eq!(metadata.version, "2026.08.1");
+        assert_eq!(metadata.version, "2026.12.1");
     }
 
     #[test]
@@ -560,7 +560,7 @@ mod tests {
 
         let valid = BuiltinFrameworkSource::builtin_embedded("hipaa.yaml")
             .expect("HIPAA framework should be embedded");
-        let missing_version = valid.replace("version: \"2026.08.1\"", "version: \" \"");
+        let missing_version = valid.replace("version: \"2026.12.1\"", "version: \" \"");
         assert!(
             BuiltinFrameworkSource::metadata_from_content(&missing_version)
                 .unwrap_err()

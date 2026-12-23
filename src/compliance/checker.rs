@@ -499,14 +499,26 @@ impl ComplianceChecker {
     }
 
     /// Check forward secrecy compliance
+    ///
+    /// `required` makes every suite without forward secrecy a High violation
+    /// and, like other suite constraints, fails closed when suites were not
+    /// enumerated. `preferred` is advisory, like `preferred_patterns`: such
+    /// suites are a Medium violation (a warning) and missing suites are not
+    /// judged, for sources that only recommend ephemeral key exchange.
     pub fn check_forward_secrecy(rule: &Rule, results: &ScanAssessment) -> Result<Vec<Violation>> {
         let mut violations = Vec::new();
 
         let required = rule.required.unwrap_or(false);
-        if !required {
+        let severity = if required {
+            Severity::High
+        } else if rule.preferred.unwrap_or(false) {
+            Severity::Medium
+        } else {
             return Ok(violations);
+        };
+        if required {
+            violations.extend(Self::cipher_coverage_violations(results));
         }
-        violations.extend(Self::cipher_coverage_violations(results));
 
         for (protocol, cipher_summary) in Self::ciphers_in_protocol_order(results) {
             let protocol_bucket_is_tls13 =
@@ -549,7 +561,7 @@ impl ComplianceChecker {
                         protocol
                     ),
                     evidence: format!("Non-FS ciphers: {}", cipher_list.join(", ")),
-                    severity: Severity::High,
+                    severity,
                 });
             }
         }

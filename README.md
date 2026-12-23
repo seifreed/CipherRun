@@ -51,11 +51,16 @@ reports it as a warning (`Unverified Prohibited Protocol`), and a `--policy`
 inconclusive vulnerability checks.
 Cipher rules likewise need the suites: when a protocol the server accepts has
 no enumerated suite (every probe failed, or the cipher phase did not run),
-compliance cipher and forward-secrecy rules fail with `Cipher Suites Not
+compliance cipher and required forward-secrecy rules fail with `Cipher Suites Not
 Enumerated` and `--policy` cipher rules raise `ciphers.enumeration` with the
 rule's action; failed probes next to accepted suites are a warning
 (`Cipher Enumeration Incomplete`, or `ciphers.enumeration` as `WARN`).
 NIST SP 800-52r2 requires both TLS 1.2 and TLS 1.3, and FIPS PQC requires TLS 1.3.
+Forward secrecy is a warning, not a failure, where the source only recommends
+it (rule `ForwardSecrecy` with `preferred: true`): NIST SP 800-52r2 (NIST-3.2;
+section 3.3.1.1 says to prefer ephemeral keys and lists static (EC)DH and, for
+a transition period, RSA key transport suites), HIPAA, GDPR and SOC 2.
+`required: true` keeps the failure for packs that mandate it.
 FIPS PQC (FIPS-PQC-2.2, rule type `KeyExchangeGroup` with `required_groups`)
 also requires an ML-KEM group (X25519MLKEM768, SecP256r1MLKEM768,
 SecP384r1MLKEM1024 or pure MLKEM512/768/1024); the pre-standard

@@ -76,6 +76,12 @@ pub struct Rule {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub required: Option<bool>,
 
+    /// Forward secrecy recommended but not mandated (ForwardSecrecy rules):
+    /// suites without it are a warning, not a failure, for sources that only
+    /// say "should" or "prefer".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preferred: Option<bool>,
+
     /// Require valid certificate chain
     #[serde(skip_serializing_if = "Option::is_none")]
     pub require_valid_chain: Option<bool>,

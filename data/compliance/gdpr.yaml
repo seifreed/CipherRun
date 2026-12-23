@@ -5,14 +5,14 @@ description: General Data Protection Regulation - Technical and Organizational M
 organization: European Union
 effective_date: 2018-05-25
 rule_pack:
-  version: "2026.12.1"
+  version: "2026.12.2"
   source:
     organization: European Union
     document: Regulation (EU) 2016/679, Article 32
     version: "2016/679"
     publication_date: "2016-04-27"
     url: https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:32016R0679
-    last_reviewed_at: "2026-12-22"
+    last_reviewed_at: "2026-12-23"
 
 requirements:
   - id: GDPR-32-1-a
@@ -153,7 +153,7 @@ requirements:
       Forward secrecy helps maintain confidentiality even after a breach (GDPR breach notification requirements).
     rules:
       - type: ForwardSecrecy
-        required: true
+        preferred: true
 
   - id: GDPR-32-resilience
     name: Resilience of Processing Systems
