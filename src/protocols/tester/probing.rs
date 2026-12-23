@@ -373,8 +373,10 @@ impl ProtocolTester {
 
     /// Probe TLS 1.2 with OpenSSL, falling back to a raw ClientHello offering
     /// legacy suites (see `RAW_PROBE_CIPHERS`) when OpenSSL's
-    /// cipher list is refused. Only a raw ServerHello selecting TLS 1.2 upgrades
-    /// the verdict; any other raw outcome keeps OpenSSL's `NotSupported`.
+    /// cipher list is refused. A raw ServerHello selecting TLS 1.2 upgrades the
+    /// verdict and a raw probe that could not complete (connect failure, read
+    /// timeout) makes it inconclusive, since OpenSSL's refusal may be its own
+    /// local policy (a 1024-bit DH group); a raw refusal keeps `NotSupported`.
     pub(super) async fn test_tls12_on_ip(
         &self,
         addr: std::net::SocketAddr,
@@ -391,6 +393,11 @@ impl ProtocolTester {
             #[rustfmt::skip]
             tracing::debug!(event_name = "protocol.probe.tls12_legacy_cipher_fallback", protocol = %Protocol::TLS12, outcome = "supported", "TLS 1.2 accepted only with suites outside the OpenSSL default list");
             return Ok(ProtocolProbeOutcome::Supported);
+        }
+        if fallback == ProtocolProbeOutcome::Inconclusive {
+            #[rustfmt::skip]
+            tracing::warn!(event_name = "protocol.probe.tls12_legacy_cipher_fallback", protocol = %Protocol::TLS12, outcome = "inconclusive", "TLS 1.2 refused OpenSSL's cipher list and the legacy-suite probe could not complete");
+            return Ok(ProtocolProbeOutcome::Inconclusive);
         }
         Ok(ProtocolProbeOutcome::NotSupported)
     }
@@ -1453,6 +1460,25 @@ mod legacy_probe_tests {
                 .await
                 .expect("TLS 1.2 probe should classify"),
             ProtocolProbeOutcome::Supported
+        );
+    }
+
+    #[tokio::test]
+    async fn tls12_probe_is_inconclusive_when_raw_fallback_cannot_connect() {
+        // OpenSSL's cipher list is refused (as a 1024-bit DH group is by its
+        // local policy), then the raw legacy-suite connection fails, as when
+        // the server rate-limits: TLS 1.2 support is unknown, not absent.
+        let addr = spawn_sequenced_response_server(vec![HANDSHAKE_FAILURE_ALERT.to_vec()]).await;
+        let tester = ProtocolTester::new(example_target_for_addr(addr))
+            .with_connect_timeout(Duration::from_secs(1))
+            .with_read_timeout(Duration::from_secs(1));
+
+        assert_eq!(
+            tester
+                .test_tls12_on_ip(addr)
+                .await
+                .expect("TLS 1.2 probe should classify"),
+            ProtocolProbeOutcome::Inconclusive
         );
     }
 
