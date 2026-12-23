@@ -745,6 +745,8 @@ mod tests {
         report_cli_failure(&invalid, false, false);
         // JSON logs keep stderr machine-readable.
         report_cli_failure(&invalid, true, true);
+        // Before logging exists, JSON mode still says that the run failed.
+        report_cli_failure(&invalid, false, true);
     }
 
     #[test]
