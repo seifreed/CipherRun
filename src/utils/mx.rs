@@ -140,6 +140,14 @@ impl MxTester {
             }
             let mut parts = line.split_whitespace();
             let priority_str = parts.next().unwrap_or_default();
+            // `dig +short` prints the CNAME target before the MX records it
+            // leads to (RFC 5321 section 5.1 follows the alias): a lone
+            // absolute name is that alias, not a malformed MX line.
+            if parts.clone().next().is_none() && priority_str.ends_with('.') {
+                #[rustfmt::skip]
+                tracing::debug!(event_name = "dns.mx.lookup.cname_skipped", resolver = "dig", "Skipped the CNAME target dig printed before the MX records");
+                continue;
+            }
             let Some(hostname_raw) = parts.next() else {
                 return Err(crate::error::TlsError::ParseError {
                     message: format!("Malformed dig MX line: {line}"),

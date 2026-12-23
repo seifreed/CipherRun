@@ -589,6 +589,23 @@ fn test_generate_mx_summary() {
     assert!(summary.contains("A"));
 }
 
+/// `dig +short MX www.github.com` prints the CNAME target first; the MX
+/// records of the alias follow (RFC 5321 section 5.1).
+#[test]
+fn test_parse_dig_output_skips_the_cname_target() {
+    let tester = MxTester::new("www.example.com".to_string());
+    let output = b"example.com.\n0 mx.example.net.\n";
+    let records = tester
+        .parse_dig_output(output)
+        .expect("a CNAME line is not a malformed MX line");
+    assert_mx_records(&records, &[(0, "mx.example.net")]);
+    // An alias to a name without MX records leaves none.
+    let records = tester
+        .parse_dig_output(b"www.example.com.cdn.net.\nedge.example.org.\n")
+        .unwrap();
+    assert!(records.is_empty());
+}
+
 #[test]
 fn test_parse_dig_output_rejects_invalid_priority() {
     let tester = MxTester::new("example.com".to_string());
