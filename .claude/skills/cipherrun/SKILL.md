@@ -511,7 +511,8 @@ API policy IDs are per tenant (two tenants can both own `pci`); admins add
   X25519 report 256 bits, Ed448 456, X448 448, judged as EC; ML-DSA/SLH-DSA/
   composite keys have no size and pass as FIPS 204/205-approved; GOST and
   unknown key types fail key-size rules as `Unrecognized Key Type`), a protocol denied on any
-  backend of a multi-IP host fails, a denied protocol with an inconclusive
+  backend of a multi-IP host fails, so does a weak/expired/untrusted
+  certificate served by any backend (finding prefixed `Backend <ip>:`), a denied protocol with an inconclusive
   probe is a compliance warning and a `--policy` violation (not a pass),
   and NIST SP 800-52r2 compliance (and FIPS PQC) fails a TLS 1.2-only server.
   Signature names: RSASSA-PSS is `rsassa-pss-<hash>` and judged by that hash;

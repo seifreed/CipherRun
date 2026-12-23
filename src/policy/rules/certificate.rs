@@ -9,20 +9,26 @@ use crate::policy::violation::PolicyViolation;
 use crate::policy::{CertificatePolicy, PolicyAction};
 use crate::scanner::CertificateAnalysisResult;
 use chrono::Utc;
+use std::net::IpAddr;
 
 pub struct CertificateRule<'a> {
     policy: &'a CertificatePolicy,
     cert_result: Option<&'a CertificateAnalysisResult>,
+    backend_chains: &'a [(IpAddr, CertificateAnalysisResult)],
 }
 
 impl<'a> CertificateRule<'a> {
+    /// `backend_chains` are the other chains the backends of a multi-IP
+    /// target served (see `ScanAssessment::backend_certificate_chains`).
     pub fn new(
         policy: &'a CertificatePolicy,
         cert_result: Option<&'a CertificateAnalysisResult>,
+        backend_chains: &'a [(IpAddr, CertificateAnalysisResult)],
     ) -> Self {
         Self {
             policy,
             cert_result,
+            backend_chains,
         }
     }
 
@@ -130,20 +136,46 @@ impl<'a> CertificateRule<'a> {
         }
     }
 
+    /// Violations of the displayed chain, then those found only in a chain
+    /// another backend served, prefixed with that backend's address.
     pub fn evaluate(&self, target: &str) -> Result<Vec<PolicyViolation>> {
-        let mut violations = Vec::new();
-
-        let cert_result = match self.cert_result {
-            Some(result) => result,
-            None => {
-                violations.push(Self::missing_certificate_violation());
-                return Ok(violations);
-            }
+        let Some(cert_result) = self.cert_result else {
+            return Ok(vec![Self::missing_certificate_violation()]);
         };
+        let mut found = self.chain_violations(cert_result, target);
+        let mut violations = found.clone();
+        for (ip, analysis) in self.backend_chains {
+            for violation in self.chain_violations(analysis, target) {
+                if found.iter().any(|seen| {
+                    seen.rule_path == violation.rule_path
+                        && seen.description == violation.description
+                        && seen.evidence == violation.evidence
+                }) {
+                    continue;
+                }
+                found.push(violation.clone());
+                violations.push(PolicyViolation {
+                    description: format!("Backend {ip}: {}", violation.description),
+                    evidence: violation
+                        .evidence
+                        .map(|evidence| format!("Backend {ip}: {evidence}")),
+                    ..violation
+                });
+            }
+        }
+        Ok(violations)
+    }
+
+    fn chain_violations(
+        &self,
+        cert_result: &CertificateAnalysisResult,
+        target: &str,
+    ) -> Vec<PolicyViolation> {
+        let mut violations = Vec::new();
 
         let Some(leaf_cert) = cert_result.chain.leaf() else {
             violations.push(Self::missing_certificate_violation());
-            return Ok(violations);
+            return violations;
         };
 
         // The leaf and every intermediate a client verifies: a short CA key
@@ -299,7 +331,7 @@ impl<'a> CertificateRule<'a> {
             );
         }
 
-        Ok(violations)
+        violations
     }
 }
 
@@ -403,7 +435,7 @@ mod tests {
         policy: &CertificatePolicy,
         cert_result: Option<&CertificateAnalysisResult>,
     ) -> Vec<PolicyViolation> {
-        CertificateRule::new(policy, cert_result)
+        CertificateRule::new(policy, cert_result, &[])
             .evaluate("example.com:443")
             .expect("test assertion should succeed")
     }
@@ -835,5 +867,64 @@ mod tests {
             violations[0].rule_path,
             "certificates.prohibited_signature_algorithms"
         );
+    }
+
+    /// A weak or untrusted chain served by one backend of a multi-IP target
+    /// fails the policy even when the displayed chain is fine; findings the
+    /// displayed chain already produced are not repeated.
+    #[test]
+    fn chains_served_by_other_backends_are_judged() {
+        let policy = CertificatePolicy {
+            min_key_size: Some(2048),
+            require_valid_trust_chain: Some(true),
+            require_san: Some(true),
+            ..base_policy()
+        };
+        let mut displayed = create_test_cert_result();
+        displayed.chain.certificates[0].san.clear();
+        let mut weak = displayed.clone();
+        weak.chain.certificates[0].public_key_size = Some(1024);
+        weak.validation.trust_chain_valid = false;
+        let backend: IpAddr = "2001:db8::7".parse().unwrap();
+        let backends = [(backend, weak)];
+
+        let found = CertificateRule::new(&policy, Some(&displayed), &backends)
+            .evaluate("example.com:443")
+            .expect("test assertion should succeed");
+
+        let paths: Vec<_> = found.iter().map(|v| v.rule_path.as_str()).collect();
+        assert_eq!(
+            paths,
+            [
+                "certificates.require_san",
+                "certificates.min_key_size",
+                "certificates.require_valid_trust_chain"
+            ]
+        );
+        assert!(!found[0].description.starts_with("Backend"));
+        for violation in &found[1..] {
+            assert!(
+                violation.description.starts_with("Backend 2001:db8::7: "),
+                "{}",
+                violation.description
+            );
+            assert!(
+                violation
+                    .evidence
+                    .as_deref()
+                    .is_some_and(|evidence| evidence.starts_with("Backend 2001:db8::7: "))
+            );
+        }
+
+        // A backend chain with no leaf is a missing certificate there.
+        let mut empty = create_test_cert_result();
+        empty.chain.certificates.clear();
+        let backends = [(backend, empty)];
+        let found = CertificateRule::new(&base_policy(), Some(&displayed), &backends)
+            .evaluate("example.com:443")
+            .expect("test assertion should succeed");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].rule_path, "certificates.missing");
+        assert!(found[0].description.starts_with("Backend 2001:db8::7: "));
     }
 }

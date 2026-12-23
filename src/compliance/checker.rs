@@ -7,6 +7,7 @@ use crate::certificates::signature_algorithm::signature_algorithm_matches;
 use crate::certificates::validator::parse_cert_date;
 use crate::compliance::{Rule, Severity, Violation};
 use crate::protocols::Protocol;
+use crate::scanner::CertificateAnalysisResult;
 use chrono::Utc;
 use std::str::FromStr;
 
@@ -262,9 +263,8 @@ impl ComplianceChecker {
     /// certificate), so frameworks judge them all; self-issued roots are left
     /// out since trust in them comes from the store.
     fn verified_certificates(
-        results: &ScanAssessment,
+        analysis: &CertificateAnalysisResult,
     ) -> Option<Vec<(String, crate::certificates::parser::CertificateInfo)>> {
-        let analysis = results.certificate_chain.as_ref()?;
         analysis.chain.leaf()?;
         let path = crate::certificates::validator::CertificateValidator::verified_path_certificates(
             &analysis.chain,
@@ -279,22 +279,54 @@ impl ComplianceChecker {
 
     /// Check certificate key size compliance
     pub fn check_key_size(rule: &Rule, results: &ScanAssessment) -> Result<Vec<Violation>> {
-        let mut violations = Vec::new();
-
         if rule.min_rsa_bits.is_none() && rule.min_ecc_bits.is_none() {
-            return Ok(violations);
+            return Ok(Vec::new());
         }
 
         // Without the leaf certificate (or its key size) the minimum cannot be
         // verified: fail closed like check_cert_validation instead of passing.
-        let Some(certificates) = Self::verified_certificates(results) else {
-            violations.push(Self::missing_certificate_violation());
-            return Ok(violations);
+        Ok(Self::judge_served_chains(results, &|analysis| {
+            let mut violations = Vec::new();
+            let Some(certificates) = Self::verified_certificates(analysis) else {
+                return vec![Self::missing_certificate_violation()];
+            };
+            for (label, cert) in &certificates {
+                Self::check_certificate_key_size(rule, label, cert, &mut violations);
+            }
+            violations
+        }))
+    }
+
+    /// Violations `judge` finds in the displayed chain, then those it finds
+    /// only in a chain another backend served, prefixed with that backend's
+    /// address. No displayed chain is a missing certificate.
+    fn judge_served_chains(
+        results: &ScanAssessment,
+        judge: &dyn Fn(&CertificateAnalysisResult) -> Vec<Violation>,
+    ) -> Vec<Violation> {
+        let Some(displayed) = results.certificate_chain.as_ref() else {
+            return vec![Self::missing_certificate_violation()];
         };
-        for (label, cert) in &certificates {
-            Self::check_certificate_key_size(rule, label, cert, &mut violations);
+        let mut found = judge(displayed);
+        let mut violations = found.clone();
+        for (ip, analysis) in &results.backend_certificate_chains {
+            for violation in judge(analysis) {
+                if found.iter().any(|seen| {
+                    seen.violation_type == violation.violation_type
+                        && seen.description == violation.description
+                        && seen.evidence == violation.evidence
+                }) {
+                    continue;
+                }
+                found.push(violation.clone());
+                violations.push(Violation {
+                    description: format!("Backend {ip}: {}", violation.description),
+                    evidence: format!("Backend {ip}: {}", violation.evidence),
+                    ..violation
+                });
+            }
         }
-        Ok(violations)
+        violations
     }
 
     fn check_certificate_key_size(
@@ -354,22 +386,21 @@ impl ComplianceChecker {
 
     /// Check signature algorithm compliance
     pub fn check_signature(rule: &Rule, results: &ScanAssessment) -> Result<Vec<Violation>> {
-        let mut violations = Vec::new();
-
         if rule.allowed.is_empty() && rule.denied.is_empty() {
-            return Ok(violations);
+            return Ok(Vec::new());
         }
 
-        let Some(certificates) = Self::verified_certificates(results) else {
-            violations.push(Self::missing_certificate_violation());
-            return Ok(violations);
-        };
-        for (label, cert) in &certificates {
-            if let Some(violation) = Self::certificate_signature_violation(rule, label, cert) {
-                violations.push(violation);
-            }
-        }
-        Ok(violations)
+        Ok(Self::judge_served_chains(results, &|analysis| {
+            let Some(certificates) = Self::verified_certificates(analysis) else {
+                return vec![Self::missing_certificate_violation()];
+            };
+            certificates
+                .iter()
+                .filter_map(|(label, cert)| {
+                    Self::certificate_signature_violation(rule, label, cert)
+                })
+                .collect()
+        }))
     }
 
     /// A denied signature algorithm is High; one merely outside the allowed
@@ -466,114 +497,121 @@ impl ComplianceChecker {
 
     /// Check certificate validation compliance
     pub fn check_cert_validation(rule: &Rule, results: &ScanAssessment) -> Result<Vec<Violation>> {
-        let mut violations = Vec::new();
-
-        if let Some(cert_analysis) = &results.certificate_chain {
-            let validation = &cert_analysis.validation;
-
-            // Check if valid chain is required
-            if rule.require_valid_chain.unwrap_or(false) && !validation.trust_chain_valid {
-                violations.push(Violation {
-                    violation_type: "Invalid Certificate Chain".to_string(),
-                    description: "Certificate chain validation failed".to_string(),
-                    evidence: "Trust chain is not valid".to_string(),
-                    severity: Severity::Critical,
-                });
-            }
-
-            // Check if unexpired certificate is required
-            if rule.require_unexpired.unwrap_or(false) && !validation.not_expired {
-                violations.push(Violation {
-                    violation_type: "Expired Certificate".to_string(),
-                    description: "Certificate has expired".to_string(),
-                    evidence: "Certificate is past its expiration date".to_string(),
-                    severity: Severity::Critical,
-                });
-            }
-
-            // Check if hostname match is required
-            if rule.require_hostname_match.unwrap_or(false) && !validation.hostname_match {
-                violations.push(Violation {
-                    violation_type: "Hostname Mismatch".to_string(),
-                    description: "Certificate hostname does not match".to_string(),
-                    evidence: "Certificate subject/SAN does not match target hostname".to_string(),
-                    severity: Severity::High,
-                });
-            }
-
-            // Check if revocation status must be successfully verified
-            if rule.require_revocation_check.unwrap_or(false) {
-                match cert_analysis.revocation.as_ref() {
-                    Some(revocation) if revocation.status == RevocationStatus::Good => {}
-                    Some(revocation) => {
-                        violations.push(Violation {
-                            violation_type: "Revoked Certificate".to_string(),
-                            description: "Certificate revocation check failed".to_string(),
-                            evidence: revocation.summary(),
-                            severity: Severity::Critical,
-                        });
-                    }
-                    None => {
-                        violations.push(Violation {
-                            violation_type: "Missing Revocation Status".to_string(),
-                            description: "Certificate revocation status is unavailable".to_string(),
-                            evidence: "Revocation check was not performed".to_string(),
-                            severity: Severity::Critical,
-                        });
-                    }
-                }
-            }
-        } else {
-            // No certificate analysis available: any certificate requirement is
-            // unsatisfiable, so a missing measurement must fail closed rather than
-            // silently pass.
-            let requires_certificate = rule.require_valid_chain.unwrap_or(false)
-                || rule.require_unexpired.unwrap_or(false)
-                || rule.require_hostname_match.unwrap_or(false)
-                || rule.require_revocation_check.unwrap_or(false);
-            if requires_certificate {
-                violations.push(Violation {
-                    violation_type: "Missing Certificate".to_string(),
-                    description: "No certificate information available".to_string(),
-                    evidence: "Certificate analysis was not performed".to_string(),
-                    severity: Severity::High,
-                });
-            }
+        // No certificate analysis available: any certificate requirement is
+        // unsatisfiable, so a missing measurement must fail closed rather than
+        // silently pass.
+        let requires_certificate = rule.require_valid_chain.unwrap_or(false)
+            || rule.require_unexpired.unwrap_or(false)
+            || rule.require_hostname_match.unwrap_or(false)
+            || rule.require_revocation_check.unwrap_or(false);
+        if !requires_certificate {
+            return Ok(Vec::new());
         }
-
-        Ok(violations)
+        Ok(Self::judge_served_chains(results, &|analysis| {
+            Self::chain_validation_violations(rule, analysis)
+        }))
     }
 
-    /// Check certificate expiration (early warning)
-    pub fn check_cert_expiration(rule: &Rule, results: &ScanAssessment) -> Result<Vec<Violation>> {
+    fn chain_validation_violations(
+        rule: &Rule,
+        cert_analysis: &CertificateAnalysisResult,
+    ) -> Vec<Violation> {
         let mut violations = Vec::new();
+        let validation = &cert_analysis.validation;
 
-        if let Some(max_days) = rule.max_days_until_expiration
-            && let Some(cert_analysis) = &results.certificate_chain
-            && let Some(leaf_cert) = cert_analysis.chain.leaf()
-        {
-            // Parse the certificate's not_after date and compute days remaining.
-            if let Some(not_after) = parse_cert_date(&leaf_cert.not_after) {
-                let now = Utc::now();
-                let days_until_expiry = (not_after - now).num_days();
+        // Check if valid chain is required
+        if rule.require_valid_chain.unwrap_or(false) && !validation.trust_chain_valid {
+            violations.push(Violation {
+                violation_type: "Invalid Certificate Chain".to_string(),
+                description: "Certificate chain validation failed".to_string(),
+                evidence: "Trust chain is not valid".to_string(),
+                severity: Severity::Critical,
+            });
+        }
 
-                // Only warn about expiring-soon certs; already-expired certs are handled
-                // by check_cert_validation (require_unexpired) to avoid duplicate Critical violations.
-                if now <= not_after && days_until_expiry <= max_days {
+        // Check if unexpired certificate is required
+        if rule.require_unexpired.unwrap_or(false) && !validation.not_expired {
+            violations.push(Violation {
+                violation_type: "Expired Certificate".to_string(),
+                description: "Certificate has expired".to_string(),
+                evidence: "Certificate is past its expiration date".to_string(),
+                severity: Severity::Critical,
+            });
+        }
+
+        // Check if hostname match is required
+        if rule.require_hostname_match.unwrap_or(false) && !validation.hostname_match {
+            violations.push(Violation {
+                violation_type: "Hostname Mismatch".to_string(),
+                description: "Certificate hostname does not match".to_string(),
+                evidence: "Certificate subject/SAN does not match target hostname".to_string(),
+                severity: Severity::High,
+            });
+        }
+
+        // Check if revocation status must be successfully verified
+        if rule.require_revocation_check.unwrap_or(false) {
+            match cert_analysis.revocation.as_ref() {
+                Some(revocation) if revocation.status == RevocationStatus::Good => {}
+                Some(revocation) => {
                     violations.push(Violation {
-                        violation_type: "Certificate Expiring Soon".to_string(),
-                        description: format!(
-                            "Certificate expires in {} days (threshold: {} days)",
-                            days_until_expiry, max_days
-                        ),
-                        evidence: format!("Certificate expires: {}", leaf_cert.not_after),
-                        severity: Severity::Medium,
+                        violation_type: "Revoked Certificate".to_string(),
+                        description: "Certificate revocation check failed".to_string(),
+                        evidence: revocation.summary(),
+                        severity: Severity::Critical,
+                    });
+                }
+                None => {
+                    violations.push(Violation {
+                        violation_type: "Missing Revocation Status".to_string(),
+                        description: "Certificate revocation status is unavailable".to_string(),
+                        evidence: "Revocation check was not performed".to_string(),
+                        severity: Severity::Critical,
                     });
                 }
             }
         }
+        violations
+    }
 
-        Ok(violations)
+    /// Check certificate expiration (early warning)
+    pub fn check_cert_expiration(rule: &Rule, results: &ScanAssessment) -> Result<Vec<Violation>> {
+        let Some(max_days) = rule.max_days_until_expiration else {
+            return Ok(Vec::new());
+        };
+        // Expiry is judged once the certificate is there; its absence is
+        // reported by check_cert_validation.
+        if results.certificate_chain.is_none() {
+            return Ok(Vec::new());
+        }
+        Ok(Self::judge_served_chains(results, &|analysis| {
+            Self::leaf_expiring_soon(max_days, analysis)
+                .into_iter()
+                .collect()
+        }))
+    }
+
+    fn leaf_expiring_soon(
+        max_days: i64,
+        cert_analysis: &CertificateAnalysisResult,
+    ) -> Option<Violation> {
+        let leaf_cert = cert_analysis.chain.leaf()?;
+        // Parse the certificate's not_after date and compute days remaining.
+        let not_after = parse_cert_date(&leaf_cert.not_after)?;
+        let now = Utc::now();
+        let days_until_expiry = (not_after - now).num_days();
+
+        // Only warn about expiring-soon certs; already-expired certs are handled
+        // by check_cert_validation (require_unexpired) to avoid duplicate Critical violations.
+        (now <= not_after && days_until_expiry <= max_days).then(|| Violation {
+            violation_type: "Certificate Expiring Soon".to_string(),
+            description: format!(
+                "Certificate expires in {} days (threshold: {} days)",
+                days_until_expiry, max_days
+            ),
+            evidence: format!("Certificate expires: {}", leaf_cert.not_after),
+            severity: Severity::Medium,
+        })
     }
 
     /// Check for known vulnerabilities

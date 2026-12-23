@@ -131,7 +131,11 @@ impl PolicyEvaluator {
         results: &ScanAssessment,
         _target: &str,
     ) -> Result<Vec<PolicyViolation>> {
-        let rule = CertificateRule::new(policy, results.certificate_chain.as_ref());
+        let rule = CertificateRule::new(
+            policy,
+            results.certificate_chain.as_ref(),
+            &results.backend_certificate_chains,
+        );
         rule.evaluate(&results.target)
     }
 

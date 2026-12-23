@@ -5,6 +5,7 @@ use crate::scanner::inconsistency::InconsistencyDetails;
 use crate::scanner::{CertificateAnalysisResult, ScanResults};
 use crate::vulnerabilities::VulnerabilityResult;
 use std::collections::{HashMap, HashSet};
+use std::net::IpAddr;
 
 /// Stable application-facing view for policy and compliance evaluation.
 #[derive(Debug, Clone, Default)]
@@ -14,6 +15,11 @@ pub struct ScanAssessment {
     pub any_supported_protocols: Vec<Protocol>,
     pub ciphers: HashMap<Protocol, ProtocolCipherSummary>,
     pub certificate_chain: Option<CertificateAnalysisResult>,
+    /// Certificate chains other backends of a multi-IP target served, by
+    /// address, when they differ from `certificate_chain` (the chain most
+    /// backends serve) in content or validity. Certificate rules judge them
+    /// too, so a weak or expired certificate left on one backend cannot pass.
+    pub backend_certificate_chains: Vec<(IpAddr, CertificateAnalysisResult)>,
     pub vulnerabilities: Vec<VulnerabilityResult>,
     pub rating: Option<RatingResult>,
 }
@@ -42,6 +48,7 @@ impl ScanAssessment {
             any_supported_protocols,
             ciphers: results.ciphers.clone(),
             certificate_chain: results.certificate_chain.clone(),
+            backend_certificate_chains: backend_certificate_chains(results),
             vulnerabilities: results.vulnerabilities.clone(),
             rating: results.ssl_rating().cloned(),
         }
@@ -50,6 +57,38 @@ impl ScanAssessment {
     pub fn ssl_rating(&self) -> Option<&RatingResult> {
         self.rating.as_ref()
     }
+}
+
+/// Every distinct chain a backend served beyond the displayed one, lowest
+/// address first. Chains are told apart by their certificates and their
+/// validity, as the multi-IP rating does.
+fn backend_certificate_chains(results: &ScanResults) -> Vec<(IpAddr, CertificateAnalysisResult)> {
+    let Some(report) = results.scan_metadata.multi_ip_report.as_ref() else {
+        return Vec::new();
+    };
+    let identity = |analysis: &CertificateAnalysisResult| {
+        (
+            crate::scanner::aggregation::certificate_chain_signature(&analysis.chain),
+            analysis.validation.valid,
+        )
+    };
+    let mut seen: Vec<_> = results.certificate_chain.iter().map(identity).collect();
+    let mut backends: Vec<_> = report
+        .per_ip_results
+        .values()
+        .filter(|result| result.is_successful())
+        .collect();
+    backends.sort_by_key(|result| result.ip);
+    let mut chains = Vec::new();
+    for backend in backends {
+        if let Some(analysis) = backend.scan_result.certificate_chain.as_ref()
+            && !seen.contains(&identity(analysis))
+        {
+            seen.push(identity(analysis));
+            chains.push((backend.ip, analysis.clone()));
+        }
+    }
+    chains
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -145,6 +184,104 @@ mod tests {
             assessment
                 .any_supported_protocols
                 .contains(&Protocol::TLS10)
+        );
+    }
+
+    fn chain(fingerprint: &str, valid: bool) -> CertificateAnalysisResult {
+        CertificateAnalysisResult {
+            sct_delivery: None,
+            chain: crate::certificates::parser::CertificateChain {
+                certificates: vec![crate::certificates::parser::CertificateInfo {
+                    fingerprint_sha256: Some(fingerprint.to_string()),
+                    ..Default::default()
+                }],
+                chain_length: 1,
+                chain_size_bytes: 0,
+            },
+            validation: crate::certificates::validator::ValidationResult {
+                valid,
+                issues: Vec::new(),
+                trust_chain_valid: valid,
+                hostname_match: true,
+                not_expired: true,
+                signature_valid: true,
+                trusted_ca: None,
+                platform_trust: None,
+            },
+            revocation: None,
+        }
+    }
+
+    #[test]
+    fn keeps_each_distinct_chain_other_backends_served() {
+        use crate::scanner::test_support::{empty_aggregated_result, successful_ip_scan};
+
+        let backend = |ip: &str, chain: Option<CertificateAnalysisResult>| {
+            let ip: IpAddr = ip.parse().unwrap();
+            let scan_result = ScanResults {
+                certificate_chain: chain,
+                ..Default::default()
+            };
+            (ip, successful_ip_scan(ip, scan_result, 0))
+        };
+        let mut failed = backend("192.0.2.1", Some(chain("failed", true)));
+        failed.1.error = Some("connection refused".to_string());
+        let per_ip_results = HashMap::from([
+            backend("192.0.2.9", Some(chain("other", true))),
+            backend("192.0.2.2", Some(chain("shown", true))),
+            backend("192.0.2.3", Some(chain("shown", false))),
+            backend("192.0.2.4", Some(chain("other", true))),
+            backend("192.0.2.5", None),
+            failed,
+        ]);
+        let results = ScanResults {
+            certificate_chain: Some(chain("shown", true)),
+            scan_metadata: crate::scanner::ScanMetadata {
+                multi_ip_report: Some(crate::scanner::multi_ip::MultiIpScanReport {
+                    target: crate::utils::network::Target::with_ips(
+                        "example.com".to_string(),
+                        443,
+                        vec!["192.0.2.2".parse().unwrap()],
+                    )
+                    .unwrap(),
+                    total_ips: per_ip_results.len(),
+                    per_ip_results,
+                    successful_scans: 5,
+                    failed_scans: 1,
+                    total_duration_ms: 0,
+                    inconsistencies: Vec::new(),
+                    aggregated: empty_aggregated_result(),
+                }),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let chains = ScanAssessment::from_scan_results(&results).backend_certificate_chains;
+        let summary: Vec<_> = chains
+            .iter()
+            .map(|(ip, analysis)| {
+                (
+                    ip.to_string(),
+                    analysis.chain.certificates[0].fingerprint_sha256.clone(),
+                    analysis.validation.valid,
+                )
+            })
+            .collect();
+        // Same certificates with another validity count as a different
+        // chain; a repeat, a failed backend and a backend without a
+        // certificate add nothing.
+        assert_eq!(
+            summary,
+            [
+                ("192.0.2.3".to_string(), Some("shown".to_string()), false),
+                ("192.0.2.4".to_string(), Some("other".to_string()), true),
+            ]
+        );
+        assert!(
+            ScanAssessment::from_scan_results(&ScanResults::default())
+                .backend_certificate_chains
+                .is_empty()
         );
     }
 }

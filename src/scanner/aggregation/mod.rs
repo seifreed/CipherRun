@@ -42,7 +42,7 @@ pub(super) fn certificate_signature(cert: &CertificateInfo) -> String {
     serde_json::to_string(cert).expect("CertificateInfo fields are JSON-serializable")
 }
 
-pub(super) fn certificate_chain_signature(chain: &CertificateChain) -> String {
+pub(crate) fn certificate_chain_signature(chain: &CertificateChain) -> String {
     if chain.certificates.is_empty() {
         return "<empty>".to_string();
     }

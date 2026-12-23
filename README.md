@@ -53,7 +53,11 @@ NIST SP 800-52r2 requires both TLS 1.2 and TLS 1.3, and FIPS PQC requires TLS 1.
 Certificate key-size and signature-algorithm rules (and the matching `--policy`
 certificate rules) judge the leaf and every intermediate on the issuance path,
 so a SHA-1 or short-key intermediate fails them; the self-signed root is not
-judged, since its signature is never verified.
+judged, since its signature is never verified. On a multi-IP target the
+certificate rules of compliance and `--policy` (key size, signature, validity,
+hostname, revocation, expiry, SAN) also judge every other chain a backend
+served, not only the one most backends serve; a finding only that chain has is
+prefixed `Backend <ip>:`.
 
 The Mozilla profiles follow Server Side TLS guidelines 6.0
 (ssl-config.mozilla.org/guidelines/6.0.json): `mozilla-intermediate` accepts

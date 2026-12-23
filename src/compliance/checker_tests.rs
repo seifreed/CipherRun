@@ -1244,3 +1244,86 @@ fn shipped_key_size_rules_size_pss_dsa_and_eddsa_keys() {
     let violations = ComplianceChecker::check_key_size(&rule, &results).expect("check");
     assert_eq!(violations[0].evidence, "Certificate uses 256-bit ECC key");
 }
+
+/// A multi-IP target whose displayed (most common) chain is fine but one
+/// backend serves an expired 1024-bit certificate: the certificate rules judge
+/// that chain too, naming the backend, and a backend chain that only repeats
+/// the displayed chain's findings adds nothing.
+#[test]
+fn certificate_rules_judge_chains_served_by_other_backends() {
+    let mut results = create_certificate_assessment("2099-01-01 00:00:00 +0000".to_string(), true);
+    let displayed = results.certificate_chain.clone().unwrap();
+    let mut weak = displayed.clone();
+    weak.chain.certificates[0].public_key_size = Some(1024);
+    weak.chain.certificates[0].not_after = "2020-01-01 00:00:00 +0000".to_string();
+    weak.validation.not_expired = false;
+    weak.validation.valid = false;
+    let backend: std::net::IpAddr = "192.0.2.7".parse().unwrap();
+    results.backend_certificate_chains = vec![(backend, weak.clone())];
+
+    let key_rule = Rule {
+        min_rsa_bits: Some(2048),
+        ..base_rule("CertificateKeySize")
+    };
+    let violations = ComplianceChecker::check_key_size(&key_rule, &results).unwrap();
+    assert_eq!(violations.len(), 1);
+    assert!(
+        violations[0]
+            .description
+            .starts_with("Backend 192.0.2.7: Certificate RSA key size 1024"),
+        "{}",
+        violations[0].description
+    );
+    assert!(violations[0].evidence.starts_with("Backend 192.0.2.7: "));
+
+    let validation_rule = Rule {
+        require_unexpired: Some(true),
+        ..base_rule("CertificateValidation")
+    };
+    let violations = ComplianceChecker::check_cert_validation(&validation_rule, &results).unwrap();
+    assert_eq!(violations.len(), 1);
+    assert_eq!(violations[0].violation_type, "Expired Certificate");
+    assert!(violations[0].description.starts_with("Backend 192.0.2.7: "));
+
+    let signature_rule = Rule {
+        denied: vec!["md5".to_string()],
+        ..base_rule("SignatureAlgorithm")
+    };
+    assert!(
+        ComplianceChecker::check_signature(&signature_rule, &results)
+            .unwrap()
+            .is_empty()
+    );
+
+    // The displayed chain's own finding is reported once, unprefixed.
+    let mut expiring = displayed.clone();
+    let soon = (Utc::now() + chrono::Duration::days(10)).format("%Y-%m-%d %H:%M:%S +0000");
+    expiring.chain.certificates[0].not_after = soon.to_string();
+    results.certificate_chain = Some(expiring.clone());
+    let mut other = expiring;
+    other.validation.valid = false;
+    other.validation.hostname_match = false;
+    results.backend_certificate_chains = vec![(backend, other)];
+    let expiry_rule = Rule {
+        max_days_until_expiration: Some(30),
+        ..base_rule("CertificateExpiration")
+    };
+    let violations = ComplianceChecker::check_cert_expiration(&expiry_rule, &results).unwrap();
+    assert_eq!(violations.len(), 1);
+    assert!(!violations[0].description.starts_with("Backend"));
+    // Without a certificate the expiry warning has nothing to judge.
+    assert!(
+        ComplianceChecker::check_cert_expiration(&expiry_rule, &ScanAssessment::default())
+            .unwrap()
+            .is_empty()
+    );
+
+    // A backend chain without a leaf is a missing certificate on that backend.
+    let mut empty = displayed;
+    empty.chain.certificates.clear();
+    results.backend_certificate_chains = vec![(backend, empty)];
+    let violations = ComplianceChecker::check_key_size(&key_rule, &results).unwrap();
+    assert_eq!(violations.len(), 1);
+    assert_eq!(violations[0].violation_type, "Missing Certificate");
+    assert!(violations[0].description.starts_with("Backend 192.0.2.7: "));
+}
