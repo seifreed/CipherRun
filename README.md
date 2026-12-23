@@ -574,7 +574,11 @@ rejections and a non-upgrade request to a WebSocket stream, is an
 `INVALID_PATH`, `MALFORMED_JSON`, `PAYLOAD_TOO_LARGE`,
 `UNSUPPORTED_MEDIA_TYPE`, `INVALID_BODY`, `INVALID_WEBSOCKET_UPGRADE`). `POST
 /api/v1/scan` documents its `Idempotency-Key` header and the `409` for a key
-reused with a different request. `tests/openapi_contract.rs` sends unauthenticated,
+reused with a different request. Server-side failures are listed too: `500`
+`INTERNAL_ERROR` when a stored scan job cannot be read or the scan behind a
+compliance check or policy evaluation fails (for example, an unreachable
+target), and `503` when the database or `policy_dir` a route needs is not
+configured. `DELETE /api/v1/scan/{id}` answers a `CancelScanResponse`. `tests/openapi_contract.rs` sends unauthenticated,
 read-only, user and admin requests to every operation of the production router
 and fails on any undocumented status.
 
