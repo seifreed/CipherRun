@@ -1503,8 +1503,11 @@ line and column), and a database that cannot be reached. Secrets are redacted
 before printing: URL credentials (`postgres://***@host`), `password`, `token`,
 `secret`, `api_key`, `webhook` and `auth` style values (even in a quoted
 config line) and `Bearer` tokens become `***`; control characters other than
-line breaks are escaped, and the text is capped at 1024 characters. With JSON
-logs, stderr stays one JSON event per line, so the reason is not printed there.
+line breaks are escaped, and the text is capped at 1024 characters. The same
+redacted reason is the `error` field of the failure event (`cli.failed`,
+`cli.command.failed`, `cli.operation.failed`, `cli.starttls_only.failed`), so
+with JSON logs, where stderr stays one JSON event per line and no `Error:` line
+is printed, the reason is still there.
 Text output escapes control characters in event fields and messages so
 untrusted CR, LF, and terminal escape sequences cannot inject log lines or
 terminal control sequences; JSON output uses JSON escaping. Tests cover both

@@ -809,8 +809,48 @@ fn api_config_example_write_failure_is_logged_once_without_paths_or_secrets() {
         1
     );
     assert!(!stderr.contains("cli.failed"));
-    assert!(!stderr.contains(&directory.path().display().to_string()));
+    // The path is named only in the failure's own explanation.
+    let explanation = failed["fields"]["error"].as_str().expect("failure reason");
+    let path = directory.path().display().to_string();
+    assert_eq!(
+        stderr.matches(&path).count(),
+        explanation.matches(&path).count()
+    );
     assert!(!stderr.contains("bootstrap-admin"));
+}
+
+#[test]
+fn json_log_failures_carry_the_redacted_reason() {
+    let dir = tempdir().expect("temp dir");
+    let database = dir.path().join("db.toml");
+    std::fs::write(&database, "[database]\npassword = \"Sup3rSecret\n").expect("write db config");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_cipherrun"))
+        .arg("--db-config")
+        .arg(&database)
+        .args(["--history", "example.com"])
+        .env("CIPHERRUN_LOG_FORMAT", "json")
+        .env("RUST_LOG", "info")
+        .output()
+        .expect("CLI should execute");
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr).expect("diagnostics should be UTF-8");
+    let failures = stderr
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("stderr stays JSON"))
+        .filter(|event| event["level"] == "ERROR")
+        .collect::<Vec<_>>();
+    assert_eq!(failures.len(), 1, "{stderr}");
+    let reason = failures[0]["fields"]["error"]
+        .as_str()
+        .expect("failure reason");
+    assert!(
+        reason.starts_with("Database error: Failed to parse config"),
+        "{reason}"
+    );
+    assert!(reason.contains("password = ***"), "{reason}");
+    assert!(!stderr.contains("Sup3rSecret"), "{stderr}");
 }
 
 #[test]
