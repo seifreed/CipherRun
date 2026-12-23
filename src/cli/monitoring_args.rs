@@ -19,12 +19,12 @@ pub struct MonitoringArgs {
     #[arg(long = "monitor-config", value_name = "FILE", id = "monitor_config")]
     pub config: Option<PathBuf>,
 
-    /// File with domains to monitor (one per line, host:port format)
+    /// File with domains to monitor (one "host[:port] [interval]" per line, # comments)
     #[arg(long = "monitor-domains", value_name = "FILE")]
     pub domains_file: Option<PathBuf>,
 
-    /// Single domain to monitor (host:port format)
-    #[arg(long = "monitor-domain", value_name = "HOST:PORT")]
+    /// Single domain to monitor (host[:port], port 443 by default)
+    #[arg(long = "monitor-domain", value_name = "HOST[:PORT]")]
     pub domain: Option<String>,
 
     /// Test alert channels (send test alert to all configured channels)

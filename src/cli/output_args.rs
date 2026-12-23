@@ -94,7 +94,7 @@ pub struct OutputArgs {
     #[arg(long = "outprefix", value_name = "PREFIX")]
     pub outprefix: Option<String>,
 
-    /// Quiet mode (no banner)
+    /// Quiet mode: print only the requested reports (no banner, progress or scan results)
     #[arg(short = 'q', long = "quiet")]
     pub quiet: bool,
 

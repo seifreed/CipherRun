@@ -253,7 +253,8 @@ alone = `certificate_unavailable`). System resolver stripping DNSSEC =
 
 ## Output
 
-- **Terminal:** the default. `-q` hides progress but still prints requested reports.
+- **Terminal:** the default. `-q` prints only requested reports (compliance/policy
+  output, report files): no progress and no scan results, so `-q` alone prints nothing.
   `--color 0` / `NO_COLOR` turn colour off.
   Control characters in certificate subjects/issuers/SANs and client CA
   names appear as hex pairs (`\1B` = ESC) in every format, as OpenSSL prints them.

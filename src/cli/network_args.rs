@@ -22,8 +22,8 @@ pub struct NetworkArgs {
     #[arg(short = '6')]
     pub ipv6_only: bool,
 
-    /// Proxy (host:port)
-    #[arg(long = "proxy", value_name = "HOST:PORT")]
+    /// Proxy: host:port or an http://, socks5:// or socks5h:// URL
+    #[arg(long = "proxy", value_name = "HOST:PORT|URL")]
     pub proxy: Option<String>,
 
     /// Custom DNS resolvers (comma-separated: 8.8.8.8,1.1.1.1)
