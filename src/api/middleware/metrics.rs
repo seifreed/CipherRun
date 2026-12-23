@@ -1,5 +1,5 @@
 use crate::api::middleware::{AuthExtension, proxy::client_ip};
-use crate::api::state::{AppState, AuditEvent};
+use crate::api::state::AppState;
 use axum::{
     extract::{MatchedPath, State},
     http::Request,
@@ -35,6 +35,7 @@ pub async fn metrics(
         .unwrap_or("<unmatched>")
         .to_string();
     let client_ip = client_ip(&request, &state).map(|ip| ip.to_string());
+    let client_ip = client_ip.as_deref();
     // Authentication runs inside this layer, so the owner is only known once
     // the response comes back (the auth middleware attaches it there).
     state.record_request_for_owner(None, None).await;
@@ -80,15 +81,6 @@ pub async fn metrics(
             status,
         )
         .await;
-    state.stats.write().await.record_audit(AuditEvent {
-        request_id: request_id.clone(),
-        method: method.clone(),
-        path: path.clone(),
-        status,
-        duration_ms,
-        client_ip: client_ip.clone(),
-        recorded_at: chrono::Utc::now(),
-    });
     let event_name = "api.request.completed";
     let message = "api request";
     tracing::info!(
@@ -99,6 +91,7 @@ pub async fn metrics(
         path,
         status,
         duration_ms,
+        client_ip,
         message
     );
     set_request_id_header(response.headers_mut(), &request_id);
@@ -177,6 +170,33 @@ mod tests {
         assert!(!headers.contains_key("X-Request-ID"));
     }
 
+    async fn audit_event_for(
+        app: Router,
+        request: axum::http::Request<Body>,
+    ) -> (axum::response::Response, serde_json::Value) {
+        use tracing::instrument::WithSubscriber;
+
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::INFO)
+            .with_ansi(false)
+            .with_writer(CapturedOutput(output.clone()))
+            .finish();
+        let response = app
+            .oneshot(request)
+            .with_subscriber(crate::test_tracing::dispatch(subscriber))
+            .await
+            .unwrap();
+        let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        let event = output
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .find(|event| event["fields"]["event_name"] == "api.request.completed")
+            .unwrap();
+        (response, event)
+    }
+
     #[tokio::test]
     async fn request_id_matches_audit_event_and_path_is_route_template() {
         let state = Arc::new(AppState::new(ApiConfig::default()).unwrap());
@@ -195,7 +215,7 @@ mod tests {
             .insert(axum::extract::ConnectInfo(crate::api::server::PeerAddr(
                 "203.0.113.5:443".parse().unwrap(),
             )));
-        let response = app.oneshot(request).await.unwrap();
+        let (response, event) = audit_event_for(app, request).await;
 
         let request_id = response
             .headers()
@@ -203,15 +223,40 @@ mod tests {
             .unwrap()
             .to_str()
             .unwrap();
+        assert_eq!(event["target"], "audit");
+        assert_eq!(event["fields"]["request_id"], request_id);
+        assert_eq!(event["fields"]["path"], "/history/{domain}");
+        assert_eq!(event["fields"]["status"], 503);
+        assert_eq!(event["fields"]["client_ip"], "203.0.113.5");
+        assert!(!event.to_string().contains("private.example"));
         let stats = state.stats.read().await;
-        let event = stats.audit_events.back().unwrap();
-        assert_eq!(event.request_id, request_id);
-        assert_eq!(event.path, "/history/{domain}");
-        assert_eq!(event.status, 503);
-        assert_eq!(event.client_ip.as_deref(), Some("203.0.113.5"));
-        assert!(!event.path.contains("private.example"));
         assert_eq!(stats.http_responses_5xx, 1);
         assert_eq!(stats.total_responses, 1);
+    }
+
+    #[tokio::test]
+    async fn audit_event_records_client_behind_trusted_proxy() {
+        let config = ApiConfig {
+            trusted_proxy_cidrs: vec!["192.0.2.0/24".parse().unwrap()],
+            ..Default::default()
+        };
+        let state = Arc::new(AppState::new(config).unwrap());
+        let app = Router::new()
+            .route("/known", get(|| async { axum::http::StatusCode::OK }))
+            .layer(middleware::from_fn_with_state(state, metrics));
+        let mut request = axum::http::Request::builder()
+            .uri("/known")
+            .header("x-forwarded-for", "203.0.113.66, 198.51.100.8")
+            .body(Body::empty())
+            .unwrap();
+        request
+            .extensions_mut()
+            .insert(axum::extract::ConnectInfo(crate::api::server::PeerAddr(
+                "192.0.2.10:443".parse().unwrap(),
+            )));
+        let (_, event) = audit_event_for(app, request).await;
+
+        assert_eq!(event["fields"]["client_ip"], "198.51.100.8");
     }
 
     #[tokio::test]
@@ -268,22 +313,18 @@ mod tests {
         let app = Router::new()
             .route("/known", get(|| async { axum::http::StatusCode::OK }))
             .layer(middleware::from_fn_with_state(state.clone(), metrics));
-        let response = app
-            .oneshot(
-                axum::http::Request::builder()
-                    .uri("/private.example/api-key-like-value")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
+        let request = axum::http::Request::builder()
+            .uri("/private.example/api-key-like-value")
+            .body(Body::empty())
             .unwrap();
+        let (response, event) = audit_event_for(app, request).await;
 
         assert_eq!(response.status(), axum::http::StatusCode::NOT_FOUND);
-        let stats = state.stats.read().await;
-        let event = stats.audit_events.back().unwrap();
-        assert_eq!(event.path, "<unmatched>");
-        assert_eq!(event.status, 404);
-        assert_eq!(stats.total_responses, 1);
+        assert_eq!(event["fields"]["path"], "<unmatched>");
+        assert_eq!(event["fields"]["status"], 404);
+        assert!(event["fields"].get("client_ip").is_none());
+        assert!(!event.to_string().contains("private.example"));
+        assert_eq!(state.stats.read().await.total_responses, 1);
     }
 
     #[tokio::test]

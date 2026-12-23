@@ -843,9 +843,11 @@ could otherwise make the server send signed POSTs to local services.
 Administrator credentials can scrape `/api/v1/metrics` in Prometheus text format;
 the counters are process-wide, so other credentials get 403.
 Every API response also carries an `X-Request-ID` value for correlating logs
-and client reports. Requests are recorded in a bounded audit ring and emitted
-through the structured `audit` tracing target; query strings and bodies are
-intentionally excluded.
+and client reports. Each request is recorded as one `api.request.completed`
+event on the structured `audit` tracing target (request ID, method, route
+template, status, duration and `client_ip`); query strings and bodies are
+intentionally excluded. Route that target to your audit sink with the log
+filter (for example `RUST_LOG=info,audit=info`).
 
 Credentials assigned to the same `tenant_id` share the configured request quota;
 unscoped credentials remain isolated per key.
@@ -876,7 +878,10 @@ there fails the job without a retry). A name the API node cannot resolve
 family is queued and left to the worker. Give the API nodes a scope that is
 no wider than the workers' so that a request is not accepted and then fail.
 Set `trusted_proxy_cidrs` before deploying behind a reverse proxy. `X-Forwarded-For`
-is ignored unless the immediate TCP peer belongs to one of these CIDRs.
+is ignored unless the immediate TCP peer belongs to one of these CIDRs; behind
+trusted proxies the audit event's `client_ip` is the rightmost forwarded address
+that is not itself a trusted proxy (nginx `real_ip_recursive on`), since entries
+to its left were written by the client and can be forged.
 Historical scans, certificate inventory, and `/api/v1/stats` are scoped to the
 authenticated principal and tenant for non-admin credentials; a certificate
 that several tenants scanned lists, and matches the hostname filter on, only the
@@ -1808,8 +1813,10 @@ The span is carried through scan WebSocket upgrades and their send/receive tasks
 and queued scan jobs retain their `scan.job` span through the spawned scan task,
 so asynchronous diagnostics retain their operation context. The response's
 `X-Request-ID` can be used to find that request's structured audit event and
-related spans. Unmatched paths use a fixed marker; client IPs, query strings,
-request bodies and authorization headers are not written to logs. Do not add credentials,
+related spans. Unmatched paths use a fixed marker; query strings, request bodies and
+authorization headers are not written to logs, and the client IP appears only
+in the `audit` target's `api.request.completed` event, never in diagnostic
+spans. Do not add credentials,
 webhook URLs, certificate contents, or alert message bodies to tracing fields.
 Production blocking probes and email alert sends use the same current-span
 propagation helper, so their diagnostics remain attached to the active scan or

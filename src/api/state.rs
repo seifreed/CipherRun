@@ -27,7 +27,6 @@ const MAX_TIMESTAMPS: usize = 100_000;
 
 /// Maximum number of hourly stats entries
 const MAX_HOURLY_ENTRIES: usize = 10_000;
-const MAX_AUDIT_EVENTS: usize = 10_000;
 const MAX_PRINCIPAL_STATS: usize = 10_000;
 pub const HTTP_RESPONSE_DURATION_BUCKETS_MS: [u64; 10] =
     [5, 10, 25, 50, 100, 250, 500, 1_000, 2_500, 5_000];
@@ -242,9 +241,6 @@ pub struct ApiStats {
     /// Scan timestamps for rolling-window stats - bounded collection
     pub scan_timestamps: VecDeque<Instant>,
 
-    /// Bounded structured request audit trail kept for operational inspection.
-    pub audit_events: VecDeque<AuditEvent>,
-
     /// Per-principal counters used by user-scoped statistics responses.
     pub principal_stats: HashMap<String, ScopedApiStats>,
 }
@@ -261,17 +257,6 @@ pub struct ScopedApiStats {
     pub total_response_time_ms: u64,
     pub total_responses: u64,
     pub scan_timestamps: VecDeque<Instant>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AuditEvent {
-    pub request_id: String,
-    pub method: String,
-    pub path: String,
-    pub status: u16,
-    pub duration_ms: u64,
-    pub client_ip: Option<String>,
-    pub recorded_at: chrono::DateTime<chrono::Utc>,
 }
 
 impl ApiStats {
@@ -341,14 +326,6 @@ impl ApiStats {
         }
         if matches!(status, 401 | 403) {
             self.http_auth_failures = self.http_auth_failures.saturating_add(1);
-        }
-    }
-
-    pub fn record_audit(&mut self, event: AuditEvent) {
-        self.audit_events.push_back(event);
-        if self.audit_events.len() > MAX_AUDIT_EVENTS {
-            let excess = self.audit_events.len() - MAX_AUDIT_EVENTS;
-            self.audit_events.drain(0..excess);
         }
     }
 
@@ -493,7 +470,6 @@ impl ApiStats {
             http_responses_5xx: 0,
             http_auth_failures: 0,
             scan_timestamps: scoped.scan_timestamps.clone(),
-            audit_events: VecDeque::new(),
             principal_stats: HashMap::new(),
         };
         snapshot.enforce_bounds();
@@ -1389,16 +1365,6 @@ mod tests {
         assert_eq!(stats.total_requests, 1);
         assert_eq!(stats.requests_last_hour.len(), 1);
         assert_eq!(stats.requests_in_last_hour(), 1);
-        stats.record_audit(AuditEvent {
-            request_id: "request-1".to_string(),
-            method: "GET".to_string(),
-            path: "/health".to_string(),
-            status: 200,
-            duration_ms: 1,
-            client_ip: None,
-            recorded_at: chrono::Utc::now(),
-        });
-        assert_eq!(stats.audit_events.len(), 1);
     }
 
     #[test]
@@ -1421,38 +1387,6 @@ mod tests {
         assert_eq!(stats.requests_last_hour.front(), Some(&(now, 1)));
         assert_eq!(stats.request_timestamps.len(), MAX_TIMESTAMPS);
         assert_eq!(stats.scan_timestamps.len(), MAX_TIMESTAMPS);
-    }
-
-    #[test]
-    fn api_stats_bound_audit_history_and_keep_newest_event() {
-        let mut stats = ApiStats::default();
-        for index in 0..=MAX_AUDIT_EVENTS {
-            stats.record_audit(AuditEvent {
-                request_id: format!("request-{index}"),
-                method: "GET".to_string(),
-                path: "/health".to_string(),
-                status: 200,
-                duration_ms: 1,
-                client_ip: None,
-                recorded_at: chrono::Utc::now(),
-            });
-        }
-
-        assert_eq!(stats.audit_events.len(), MAX_AUDIT_EVENTS);
-        assert_eq!(
-            stats
-                .audit_events
-                .front()
-                .map(|event| event.request_id.as_str()),
-            Some("request-1")
-        );
-        assert_eq!(
-            stats
-                .audit_events
-                .back()
-                .map(|event| event.request_id.as_str()),
-            Some("request-10000")
-        );
     }
 
     #[test]
