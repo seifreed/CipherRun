@@ -753,7 +753,8 @@ a missing parent makes evaluate answer 409.
   hexcodes are 3 bytes, e.g. `0700c0`) and are never server-ordered.
 - **`--sleep`/`--delay`** only space out cipher-enumeration probes.
 - **Certificate filters** (`-x`, `-m`, `-r`, `-u`, ...) apply to mass scans
-  (`-f`, `--cidr`, `--asn`).
+  (`-f`, `--cidr`, `--asn`) only; a single target, `--mx` or `--scan-all-ips`
+  refuses them (exit 1).
 - **Rate limits.** badssl.com and other shared hosts limit bursts: scan them one
   at a time and allow 300 s or more.
 - **Mail servers rate-limit TLS.** Postfix answers STARTTLS with `454 4.7.0 too

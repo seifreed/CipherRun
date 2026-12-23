@@ -240,6 +240,15 @@ const SCAN_DETAIL_ARGS: &[&str] = &[
     "export_hello",
 ];
 
+/// Certificate filters that only the mass scan applies to its results.
+const MASS_FILTER_ARGS: &[&str] = &[
+    "filter_expired",
+    "filter_self_signed",
+    "filter_mismatched",
+    "filter_revoked",
+    "filter_untrusted",
+];
+
 /// A mode that is not a TLS scan and the flags it acts on.
 struct ModeFlags {
     name: &'static str,
@@ -427,6 +436,22 @@ impl Args {
         )
     }
 
+    /// Reject the mass-scan certificate filters outside `--file`/`--asn`/
+    /// `--cidr`: a single-target, `--mx` or `--scan-all-ips` scan shows its
+    /// result whatever the certificate, so the filter would be ignored.
+    pub(super) fn validate_mass_filter_args(&self) -> crate::Result<()> {
+        if self.input_file.is_some() || self.asn.is_some() || self.cidr.is_some() {
+            return Ok(());
+        }
+        let Some(id) = MASS_FILTER_ARGS.iter().find(|id| self.given(id)) else {
+            return Ok(());
+        };
+        crate::tls_bail!(
+            "{} filters mass-scan results (--file, --asn, --cidr); this scan shows its result whatever the certificate",
+            flag_names(&Self::command(), &[id]).concat()
+        )
+    }
+
     /// Reject a flag given on the command line that the active non-scan mode
     /// would silently ignore, naming the flag and what the mode accepts.
     pub(super) fn validate_mode_args(&self) -> crate::Result<()> {
@@ -486,6 +511,7 @@ pub(super) const ALL_MODE_ARG_LISTS: &[&[&str]] = &[
     ANALYTICS_ARGS,
     DATABASE_ARGS,
     SCAN_DETAIL_ARGS,
+    MASS_FILTER_ARGS,
     IP_TARGET_SNI_ARGS,
     HTTP_REQUEST_ARGS,
 ];

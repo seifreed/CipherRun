@@ -2025,7 +2025,10 @@ which switches retries off. `--mx`, `--file`/`--asn`/`--cidr` and
 `--scan-all-ips` print a summary per target, so the full-result display flags
 (`--wide`, `--hints`, `--show-times`, `--iana-names`, `--show-cipher-ids`,
 `--colorblind`, `--show-certificates`, `--warnings`) and `--export-hello` are
-rejected there; they apply to a single-target scan. `--random-sni` and
+rejected there; they apply to a single-target scan. The certificate filters
+(`-x`/`--expired`, `--self-signed`, `-m`/`--mismatched`, `-r`/`--revoked`,
+`-u`/`--untrusted`) select mass-scan results (`--file`/`--asn`/`--cidr`), so
+a single target, `--mx` or `--scan-all-ips` rejects them. `--random-sni` and
 `--reverse-ptr-sni` generate an SNI only for a target given as an IP address:
 they are rejected with a hostname target, with `--mx` and next to `--sni-name`
 (with `--file` they apply to the file's IP-address lines). `--reverse-ptr-sni`

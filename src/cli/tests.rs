@@ -2211,6 +2211,43 @@ fn retry_flags_are_rejected_with_no_retry() {
 }
 
 #[test]
+fn certificate_filters_are_refused_outside_mass_scans() {
+    let parse = |argv: &[&str]| {
+        let mut full = vec!["cipherrun"];
+        full.extend_from_slice(argv);
+        Args::parse_with_sources_from(full).expect("arguments should parse")
+    };
+    for (argv, expected) in [
+        (
+            &["example.com", "-x"][..],
+            "--expired filters mass-scan results",
+        ),
+        (
+            &["--mx", "example.com", "--self-signed"][..],
+            "--self-signed filters mass-scan results",
+        ),
+        (
+            &["example.com", "--scan-all-ips", "-u"][..],
+            "--untrusted filters mass-scan results",
+        ),
+    ] {
+        let error = parse(argv)
+            .validate()
+            .expect_err("a certificate filter outside a mass scan must be rejected");
+        assert!(error.to_string().contains(expected), "{argv:?}: {error}");
+    }
+    for argv in [
+        &["-f", "targets.txt", "-x", "-m", "-r"][..],
+        &["--cidr", "192.0.2.0/30", "--self-signed"][..],
+        &["--asn", "AS64500", "-u"][..],
+    ] {
+        parse(argv)
+            .validate()
+            .expect("mass scans apply the certificate filters");
+    }
+}
+
+#[test]
 fn summary_scan_modes_reject_result_detail_flags() {
     let parse = |argv: &[&str]| {
         let mut full = vec!["cipherrun"];
