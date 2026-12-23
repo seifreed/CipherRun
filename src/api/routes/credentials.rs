@@ -190,6 +190,7 @@ pub async fn create_credential(
 }
 
 /// Rotate a credential secret. The previous secret is invalid immediately.
+/// A revoked credential cannot be rotated: revocation is permanent.
 #[utoipa::path(
     post,
     path = "/api/v1/credentials/{key_id}/rotate",
@@ -200,7 +201,8 @@ pub async fn create_credential(
         (status = 200, description = "Credential rotated", body = CredentialSecretResponse),
         (status = 400, description = "Invalid expiry", body = ApiErrorResponse),
         (status = 403, description = "The API key lacks Admin permission", body = ApiErrorResponse),
-        (status = 404, description = "Credential not found", body = ApiErrorResponse)
+        (status = 404, description = "Credential not found", body = ApiErrorResponse),
+        (status = 409, description = "The credential is revoked; revocation is permanent", body = ApiErrorResponse)
     ),
     security(("api_key" = []))
 )]
@@ -448,6 +450,59 @@ mod tests {
                 .unwrap();
         assert!(!revoked.active);
         assert_eq!(state.credential_store.list().await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn rotating_a_revoked_credential_is_refused_and_keeps_it_revoked() {
+        let state = build_test_state();
+        let auth = Extension(AuthExtension {
+            permission: Permission::Admin,
+            key_id: "admin-key".to_string(),
+            principal_id: "admin".to_string(),
+            tenant_id: None,
+        });
+        let (_, Json(created)) = create_credential(
+            State(state.clone()),
+            auth.clone(),
+            ValidatedJson(CreateCredentialRequest {
+                key_id: "worker-key".to_string(),
+                principal_id: "worker".to_string(),
+                tenant_id: None,
+                permission: Permission::User,
+                expires_at: None,
+            }),
+        )
+        .await
+        .unwrap();
+        let Json(revoked) = revoke_credential(
+            State(state.clone()),
+            auth.clone(),
+            Path("worker-key".to_string()),
+        )
+        .await
+        .unwrap();
+        assert!(!revoked.active);
+
+        let error = rotate_credential(
+            State(state.clone()),
+            auth,
+            Path("worker-key".to_string()),
+            ValidatedJson(RotateCredentialRequest { expires_at: None }),
+        )
+        .await
+        .unwrap_err();
+
+        assert!(matches!(error, ApiError::Conflict(_)), "{error:?}");
+        let stored = state.credential_store.list().await;
+        assert!(!stored[0].active);
+        assert!(!state.credential_store.is_key_usable("worker-key").await);
+        assert!(
+            state
+                .credential_store
+                .authenticate_key(&created.secret)
+                .await
+                .is_none()
+        );
     }
 
     #[tokio::test]

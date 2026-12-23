@@ -242,6 +242,13 @@ impl ApiCredentialStore {
             .ok_or_else(|| TlsError::InvalidInput {
                 message: format!("unknown credential key_id: {key_id}"),
             })?;
+        // Revocation is permanent (RFC 7009 §2.2: a revoked token stays
+        // invalid), so rotation must not hand a revoked identity a new secret.
+        if !config.credentials[index].active {
+            return Err(TlsError::ConfigError {
+                message: format!("cannot rotate revoked credential key_id: {key_id}"),
+            });
+        }
         let previous = config.credentials[index].clone();
         let credential = &mut config.credentials[index];
         credential.secret_hash = hash_secret(secret);

@@ -908,7 +908,7 @@ class CredentialsApi:
         _headers: Optional[Dict[StrictStr, Any]] = None,
         _host_index: Annotated[StrictInt, Field(ge=0, le=0)] = 0,
     ) -> CredentialSecretResponse:
-        """Rotate a credential secret. The previous secret is invalid immediately.
+        """Rotate a credential secret. The previous secret is invalid immediately. A revoked credential cannot be rotated: revocation is permanent.
 
 
         :param key_id: Credential identifier (required)
@@ -955,6 +955,7 @@ class CredentialsApi:
             '401': "ApiErrorResponse",
             '403': "ApiErrorResponse",
             '404': "ApiErrorResponse",
+            '409': "ApiErrorResponse",
             '413': "ApiErrorResponse",
             '415': "ApiErrorResponse",
             '422': "ApiErrorResponse",
@@ -991,7 +992,7 @@ class CredentialsApi:
         _headers: Optional[Dict[StrictStr, Any]] = None,
         _host_index: Annotated[StrictInt, Field(ge=0, le=0)] = 0,
     ) -> ApiResponse[CredentialSecretResponse]:
-        """Rotate a credential secret. The previous secret is invalid immediately.
+        """Rotate a credential secret. The previous secret is invalid immediately. A revoked credential cannot be rotated: revocation is permanent.
 
 
         :param key_id: Credential identifier (required)
@@ -1038,6 +1039,7 @@ class CredentialsApi:
             '401': "ApiErrorResponse",
             '403': "ApiErrorResponse",
             '404': "ApiErrorResponse",
+            '409': "ApiErrorResponse",
             '413': "ApiErrorResponse",
             '415': "ApiErrorResponse",
             '422': "ApiErrorResponse",
@@ -1074,7 +1076,7 @@ class CredentialsApi:
         _headers: Optional[Dict[StrictStr, Any]] = None,
         _host_index: Annotated[StrictInt, Field(ge=0, le=0)] = 0,
     ) -> RESTResponseType:
-        """Rotate a credential secret. The previous secret is invalid immediately.
+        """Rotate a credential secret. The previous secret is invalid immediately. A revoked credential cannot be rotated: revocation is permanent.
 
 
         :param key_id: Credential identifier (required)
@@ -1121,6 +1123,7 @@ class CredentialsApi:
             '401': "ApiErrorResponse",
             '403': "ApiErrorResponse",
             '404': "ApiErrorResponse",
+            '409': "ApiErrorResponse",
             '413': "ApiErrorResponse",
             '415': "ApiErrorResponse",
             '422': "ApiErrorResponse",

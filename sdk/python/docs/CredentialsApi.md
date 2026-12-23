@@ -7,7 +7,7 @@ Method | HTTP request | Description
 [**create_credential**](CredentialsApi.md#create_credential) | **POST** /api/v1/credentials | Create a credential and return its one-time plaintext secret.
 [**list_credentials**](CredentialsApi.md#list_credentials) | **GET** /api/v1/credentials | List credentials without exposing secret hashes.
 [**revoke_credential**](CredentialsApi.md#revoke_credential) | **POST** /api/v1/credentials/{key_id}/revoke | Revoke a credential immediately.
-[**rotate_credential**](CredentialsApi.md#rotate_credential) | **POST** /api/v1/credentials/{key_id}/rotate | Rotate a credential secret. The previous secret is invalid immediately.
+[**rotate_credential**](CredentialsApi.md#rotate_credential) | **POST** /api/v1/credentials/{key_id}/rotate | Rotate a credential secret. The previous secret is invalid immediately. A revoked credential cannot be rotated: revocation is permanent.
 
 
 # **create_credential**
@@ -281,7 +281,7 @@ Name | Type | Description  | Notes
 # **rotate_credential**
 > CredentialSecretResponse rotate_credential(key_id, rotate_credential_request, field_validation=field_validation)
 
-Rotate a credential secret. The previous secret is invalid immediately.
+Rotate a credential secret. The previous secret is invalid immediately. A revoked credential cannot be rotated: revocation is permanent.
 
 ### Example
 
@@ -326,7 +326,7 @@ with cipherrun_client.ApiClient(configuration) as api_client:
     field_validation = 'Strict' # str | How unknown request-body fields are handled: `Warn` (default) accepts the request and reports each one in a `Warning: 299` header and a `warnings` array; `Strict` rejects the request with 400; `Ignore` drops them silently. Any other value is rejected with 400. (optional)
 
     try:
-        # Rotate a credential secret. The previous secret is invalid immediately.
+        # Rotate a credential secret. The previous secret is invalid immediately. A revoked credential cannot be rotated: revocation is permanent.
         api_response = api_instance.rotate_credential(key_id, rotate_credential_request, field_validation=field_validation)
         print("The response of CredentialsApi->rotate_credential:\n")
         pprint(api_response)
@@ -367,6 +367,7 @@ Name | Type | Description  | Notes
 **401** | Missing, invalid, expired or revoked API key (error code &#x60;UNAUTHORIZED&#x60;) |  -  |
 **403** | The API key lacks Admin permission |  * Warning - One &#x60;299 - \&quot;unknown field \\\&quot;&lt;path&gt;\\\&quot;\&quot;&#x60; value per unknown request field (&#x60;fieldValidation&#x3D;Warn&#x60;) <br>  |
 **404** | Credential not found |  * Warning - One &#x60;299 - \&quot;unknown field \\\&quot;&lt;path&gt;\\\&quot;\&quot;&#x60; value per unknown request field (&#x60;fieldValidation&#x3D;Warn&#x60;) <br>  |
+**409** | The credential is revoked; revocation is permanent |  * Warning - One &#x60;299 - \&quot;unknown field \\\&quot;&lt;path&gt;\\\&quot;\&quot;&#x60; value per unknown request field (&#x60;fieldValidation&#x3D;Warn&#x60;) <br>  |
 **413** | Request body larger than the server&#39;s &#x60;max_body_size&#x60; (error code &#x60;PAYLOAD_TOO_LARGE&#x60;) |  -  |
 **415** | Missing &#x60;Content-Type: application/json&#x60; header (error code &#x60;UNSUPPORTED_MEDIA_TYPE&#x60;) |  -  |
 **422** | Request body does not match the request schema, e.g. a missing field or wrong type (error code &#x60;INVALID_BODY&#x60;) |  -  |
