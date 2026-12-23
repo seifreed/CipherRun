@@ -899,11 +899,15 @@ downloads; DER, PKCS#7 or PEM). Such a chain is trusted but gets a `Medium`
 capped at `B` ("Incomplete certificate chain"), as SSL Labs does; clients that
 do not fetch AIA (OpenSSL, curl, Java, many apps) reject it. The downloads
 happen without `--phone-out`, only when the presented chain is not trusted.
-A publicly trusted leaf valid for more than 398 days (notAfter minus
-notBefore) is reported as a `High` `ValidityTooLong` issue and the certificate
-as not valid: Chrome and Apple platforms reject such certificates (CA/Browser
-Forum limit since 2020-09-01). The grade is unchanged, and roots added with
-`--add-ca` are exempt, as in those clients.
+A publicly trusted leaf whose validity (notAfter minus notBefore) exceeds the
+CA/Browser Forum limit in force on its notBefore date is reported as a `High`
+`ValidityTooLong` issue and the certificate as not valid, as Chrome rejects it:
+398 days for certificates issued from 2020-09-01, 200 days from 2026-03-15, 100
+days from 2027-03-15 and 47 days from 2029-03-15 (Ballot SC-081); older
+certificates are held to the limit of their issuance date (825 days from
+2018-03-01, 39 months from 2015-04-01, 60 months from 2012-07-01, ten years
+before), so a pre-2020 two-year certificate is not flagged. The grade is
+unchanged, and roots added with `--add-ca` are exempt, as in those clients.
 Cipher strength uses effective security, not the nominal key size: 3DES
 (nominal 168-bit key, 112 bits effective) and the other 64-bit block ciphers
 (IDEA, RC2) are `LOW`, like RC4, never `MEDIUM`, as sslscan and testssl.sh
