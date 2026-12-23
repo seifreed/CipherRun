@@ -6,6 +6,7 @@ pub mod cors;
 pub mod metrics;
 pub mod proxy;
 pub mod rate_limit;
+pub mod unread_body;
 
 pub use auth::{
     AuthExtension, authenticate, check_permission, get_auth_extension, get_permission,
@@ -15,6 +16,7 @@ pub use auth_throttle::{AuthFailureThrottle, throttle_failed_authentication};
 pub use cors::cors_layer_with_origins;
 pub use metrics::metrics;
 pub use rate_limit::{PerKeyRateLimiter, rate_limit};
+pub use unread_body::close_on_unread_body;
 
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]

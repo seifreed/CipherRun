@@ -615,6 +615,9 @@ impl ApiServer {
                 self.state.clone(),
                 middleware::metrics,
             ))
+            // Outermost: any answer sent before the request body was read
+            // ends the connection, and says so.
+            .layer(axum_middleware::from_fn(middleware::close_on_unread_body))
             // Add shared state
             .with_state(self.state.clone()))
     }
@@ -1680,6 +1683,177 @@ mod tests {
             .expect("server should stop cleanly");
     }
 
+    /// Send `head` and a `body_len`-byte body on `client` while reading the
+    /// response, as a client does that keeps writing a large body. Returns
+    /// the lowercase response head and its body.
+    async fn exchange_with_large_body(
+        client: &mut TcpStream,
+        head: &str,
+        body_len: usize,
+    ) -> (String, String) {
+        let (mut reader, mut writer) = client.split();
+        let request = format!("{head}Content-Length: {body_len}\r\n\r\n");
+        let write = async {
+            writer.write_all(request.as_bytes()).await?;
+            writer.write_all(&vec![b'x'; body_len]).await
+        };
+        let read = async {
+            let mut received = Vec::new();
+            let mut chunk = [0_u8; 4096];
+            loop {
+                let read = reader
+                    .read(&mut chunk)
+                    .await
+                    .expect("response should arrive");
+                assert!(
+                    read > 0,
+                    "connection closed before the response: {received:?}"
+                );
+                received.extend_from_slice(&chunk[..read]);
+                let text = String::from_utf8_lossy(&received).to_string();
+                if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                    let head = head.to_ascii_lowercase();
+                    let length: usize = head
+                        .lines()
+                        .find_map(|line| line.strip_prefix("content-length: "))
+                        .map_or(0, |length| length.parse().unwrap());
+                    if body.len() >= length {
+                        break (head, body.to_string());
+                    }
+                }
+            }
+        };
+        // A server that answers early stops reading, so the upload may fail
+        // part-way; only the response matters here.
+        let (_upload, response) =
+            tokio::time::timeout(Duration::from_secs(10), async { tokio::join!(write, read) })
+                .await
+                .expect("response should arrive in time");
+        response
+    }
+
+    /// Every answer sent before the request body was read ends the
+    /// connection (hyper closes it), so it must carry `Connection: close`
+    /// (RFC 9112 §9.6); an answer after reading the whole body keeps the
+    /// connection open.
+    #[tokio::test]
+    async fn production_router_closes_connections_answered_before_the_body() {
+        let mut config = ApiConfig {
+            auth_failure_limit: 1,
+            ..Default::default()
+        };
+        config.api_keys.clear();
+        config
+            .api_keys
+            .insert("user-key".to_string(), Permission::User);
+        config
+            .api_keys
+            .insert("read-key".to_string(), Permission::ReadOnly);
+        let server = ApiServer::new(config).expect("server should build");
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test listener should bind");
+        let address = listener.local_addr().unwrap();
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+        let serve = tokio::spawn(serve_api(
+            ApiListener::Plain(listener),
+            server.router().expect("router should build"),
+            Box::pin(async move {
+                let _ = shutdown_rx.await;
+            }),
+        ));
+        let large = 256 * 1024;
+        let scan =
+            |extra: &str| format!("POST /api/v1/scan{extra} HTTP/1.1\r\nHost: localhost\r\n");
+
+        // Whole body read (malformed JSON): the connection stays usable.
+        let mut client = TcpStream::connect(address).await.expect("client connects");
+        let (head, body) = exchange_with_large_body(
+            &mut client,
+            &format!(
+                "{}X-API-Key: user-key\r\nContent-Type: application/json\r\n",
+                scan("")
+            ),
+            large,
+        )
+        .await;
+        assert!(head.starts_with("http/1.1 400"), "{head}");
+        assert!(body.contains("MALFORMED_JSON"), "{body}");
+        assert!(!head.contains("connection: close"), "{head}");
+        let (head, _) = exchange_with_large_body(
+            &mut client,
+            "GET /health HTTP/1.1\r\nHost: localhost\r\n",
+            0,
+        )
+        .await;
+        assert!(head.starts_with("http/1.1 200"), "{head}");
+
+        // The 401 is last but one: it throttles this address, so the final
+        // request is answered 429 without checking credentials.
+        let early = [
+            (
+                "403",
+                format!(
+                    "{}X-API-Key: read-key\r\nContent-Type: application/json\r\n",
+                    scan("")
+                ),
+            ),
+            (
+                "415",
+                format!(
+                    "{}X-API-Key: user-key\r\nContent-Type: text/plain\r\n",
+                    scan("")
+                ),
+            ),
+            (
+                "400",
+                format!(
+                    "{}X-API-Key: user-key\r\nContent-Type: application/json\r\n",
+                    scan("?fieldValidation=bogus")
+                ),
+            ),
+            (
+                "413",
+                format!(
+                    "{}X-API-Key: user-key\r\nContent-Type: application/json\r\n",
+                    scan("")
+                ),
+            ),
+            (
+                "401",
+                format!(
+                    "{}X-API-Key: wrong\r\nContent-Type: application/json\r\n",
+                    scan("")
+                ),
+            ),
+            (
+                "429",
+                format!(
+                    "{}X-API-Key: user-key\r\nContent-Type: application/json\r\n",
+                    scan("")
+                ),
+            ),
+        ];
+        for (status, head) in early {
+            let body_len = if status == "413" {
+                2 * 1024 * 1024
+            } else {
+                large
+            };
+            let mut client = TcpStream::connect(address).await.expect("client connects");
+            let (head, _) = exchange_with_large_body(&mut client, &head, body_len).await;
+            assert!(head.starts_with(&format!("http/1.1 {status}")), "{head}");
+            assert!(head.contains("\r\nconnection: close"), "{status}: {head}");
+        }
+
+        shutdown_tx.send(()).expect("shutdown signal should send");
+        tokio::time::timeout(Duration::from_secs(5), serve)
+            .await
+            .expect("server should stop")
+            .expect("server task should not panic")
+            .expect("server should stop cleanly");
+    }
+
     #[tokio::test]
     async fn serve_until_drained_returns_when_the_server_stops_by_itself() {
         let serve: ServeFuture = Box::pin(async { Err(std::io::Error::other("listener failed")) });
@@ -2314,9 +2488,6 @@ mod tests {
 
         assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
         assert!(response.headers().contains_key("x-request-id"));
-        // The unread body ends the connection; keep-alive clients must not
-        // reuse it.
-        assert_eq!(response.headers()["connection"], "close");
         let state = server.state();
         assert_eq!(state.stats.read().await.total_responses, 1);
     }

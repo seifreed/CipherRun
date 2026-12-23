@@ -481,7 +481,8 @@ target. Queued scans report the same failure as text in the job's `error`.
 A request that outlives `request_timeout_seconds` gets 503 `TIMEOUT` with
 `Retry-After: 30`, not 408 (RFC 9110 §15.5.9: 408 is a slow client); other 503s
 have no `Retry-After`. A 429's `Retry-After` is the time until the rate-limit
-window ends or the address block lifts. A 413 closes the connection
+window ends or the address block lifts. Any answer sent before the request
+body was read (413, 401/403, 429, 415, a bad query) closes the connection
 (`Connection: close`).
 Queued scans are capped at `max_scan_duration_seconds` (default 3600): a
 longer attempt fails with `Operation timed out after ...` and is retried. On

@@ -291,15 +291,6 @@ impl IntoResponse for ApiError {
                 axum::http::HeaderValue::from_static(WWW_AUTHENTICATE_CHALLENGE),
             );
         }
-        if status == StatusCode::PAYLOAD_TOO_LARGE {
-            // hyper closes a connection whose request body was left unread;
-            // say so (RFC 9112 §9.6), or a keep-alive client sends its next
-            // request on the closing connection and gets a reset.
-            response.headers_mut().insert(
-                axum::http::header::CONNECTION,
-                axum::http::HeaderValue::from_static("close"),
-            );
-        }
         if is_timeout {
             // RFC 9110 §10.2.3: tell the client when the request is worth retrying.
             response.headers_mut().insert(
