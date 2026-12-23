@@ -11,10 +11,13 @@ policy:
     prohibited: ["SSLv2", "SSLv3", "TLSv1.0", "TLSv1.1"]
     action: FAIL
 
-  # Strong cipher suites required
+  # Strong cryptography (PCI DSS v4.0.1 4.2.1: at least 112 bits of
+  # effective strength). MEDIUM keeps AES-128 suites, including the TLS 1.3
+  # mandatory TLS_AES_128_GCM_SHA256, and rejects RC4 and the 64-bit block
+  # ciphers (3DES, IDEA, RC2). PCI DSS sets no forward-secrecy mandate.
   ciphers:
-    min_strength: "HIGH"
-    require_forward_secrecy: true
+    min_strength: "MEDIUM"
+    require_forward_secrecy: false
     require_aead: false
     prohibited_patterns:
       - ".*_NULL_.*"
@@ -54,7 +57,7 @@ policy:
       - "ROBOT"
     action: FAIL
 
-  # SSL Labs A rating required for PCI compliance
+  # Organisation choice: PCI DSS sets no SSL Labs grade, this policy asks for A
   rating:
     min_grade: "A"
     min_score: 80

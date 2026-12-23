@@ -739,6 +739,9 @@ a missing parent makes evaluate answer 409.
   applied by HIPAA as HIPAA-164.312-e-2-ii-cipher-suites via `rules_from`):
   almost every public server offers TLS_CHACHA20_POLY1305_SHA256, so it fails
   NIST-3.3.1 by design (not NIST-approved; FIPS-mode servers turn it off).
+- **Policy `min_strength: HIGH` = 256-bit only**: it fails AES-128 suites,
+  including TLS 1.3's mandatory `TLS_AES_128_GCM_SHA256`; use `MEDIUM` (the
+  examples do) to reject RC4/3DES/IDEA/DES/EXPORT/NULL only.
 - **`--policy` YAML is strict**: an unknown or misspelled key (or one beside
   the `policy:` wrapper) is a load error naming the field, never ignored.
 - **Policy `extends` deep-merges** (Helm values): a child section inherits

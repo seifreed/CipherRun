@@ -1519,6 +1519,100 @@ policy:
         }
     }
 
+    /// A TLS 1.3 server with only the RFC 8446 mandatory suite
+    /// (TLS_AES_128_GCM_SHA256) beside ECDHE AES-128-GCM, and, for the PCI
+    /// example, static RSA AES-128-GCM (PCI DSS v4.0.1 has no
+    /// forward-secrecy mandate), passes the example cipher sections.
+    #[test]
+    fn example_policies_accept_aes_128_gcm_suites() {
+        use crate::ciphers::CipherSuite;
+        use crate::ciphers::tester::{CipherCounts, CipherOrder, ProtocolCipherSummary};
+        use crate::policy::rules::cipher::CipherRule;
+        use crate::protocols::Protocol;
+        use std::collections::HashMap;
+        use std::path::PathBuf;
+
+        let suite = |protocol: Protocol, name: &str, key_exchange: &str| {
+            let cipher = CipherSuite {
+                hexcode: String::new(),
+                openssl_name: name.to_string(),
+                iana_name: name.to_string(),
+                // The cipher data's protocol spelling.
+                protocol: if protocol == Protocol::TLS13 {
+                    "TLSv1.3"
+                } else {
+                    "TLSv1.2"
+                }
+                .to_string(),
+                key_exchange: key_exchange.to_string(),
+                authentication: "RSA".to_string(),
+                encryption: "AESGCM(128)".to_string(),
+                mac: "AEAD".to_string(),
+                bits: 128,
+                export: false,
+            };
+            let counts = CipherCounts {
+                total: 1,
+                medium_strength: usize::from(cipher.strength().to_string() == "MEDIUM"),
+                forward_secrecy: usize::from(cipher.has_forward_secrecy()),
+                aead: 1,
+                ..CipherCounts::default()
+            };
+            ProtocolCipherSummary {
+                protocol,
+                supported_ciphers: vec![cipher],
+                server_ordered: false,
+                cipher_order: CipherOrder::Client,
+                server_preference: vec![],
+                preferred_cipher: None,
+                counts,
+                avg_handshake_time_ms: None,
+                failed_probes: 0,
+            }
+        };
+        for (example, tls12_suite, tls12_kx) in [
+            (
+                "production.yaml",
+                "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
+                "ECDH",
+            ),
+            (
+                "pci-compliant.yaml",
+                "TLS_RSA_WITH_AES_128_GCM_SHA256",
+                "RSA",
+            ),
+            (
+                "base-security.yaml",
+                "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
+                "ECDH",
+            ),
+        ] {
+            let policy_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("examples/policies")
+                .join(example);
+            let source = crate::policy::source::FilesystemPolicySource;
+            let policy = PolicyLoader::from_source(".", &source)
+                .load(&policy_path)
+                .expect("example policy should load");
+            let ciphers = policy.ciphers.expect("example sets a cipher section");
+            let results = HashMap::from([
+                (
+                    Protocol::TLS13,
+                    suite(Protocol::TLS13, "TLS_AES_128_GCM_SHA256", "any"),
+                ),
+                (
+                    Protocol::TLS12,
+                    suite(Protocol::TLS12, tls12_suite, tls12_kx),
+                ),
+            ]);
+            let violations =
+                CipherRule::new(&ciphers, &results, &[Protocol::TLS12, Protocol::TLS13])
+                    .evaluate("example.com:443")
+                    .expect("cipher rule evaluates");
+            assert!(violations.is_empty(), "{example}: {violations:?}");
+        }
+    }
+
     #[test]
     fn test_load_example_policy_file() {
         // Test loading an actual example policy file

@@ -1251,6 +1251,10 @@ Cipher strength uses effective security, not the nominal key size: 3DES
 (nominal 168-bit key, 112 bits effective) and the other 64-bit block ciphers
 (IDEA, RC2) are `LOW`, like RC4, never `MEDIUM`, as sslscan and testssl.sh
 report them; a policy `min_strength: MEDIUM` therefore flags them.
+`HIGH` admits only 256-bit ciphers, so `min_strength: HIGH` also rejects
+AES-128 suites, including the TLS 1.3 mandatory `TLS_AES_128_GCM_SHA256`;
+the example policies use `MEDIUM`, and `pci-compliant.yaml` does not require
+forward secrecy, which PCI DSS v4.0.1 does not mandate.
 Server cipher preference (`-P`, "Server enforces cipher order") is probed with
 ChaCha20 suites offered last, as SSL Labs does: a server with ChaCha20 priority
 (it picks ChaCha20 whenever the client lists it first, as github.com does) still
