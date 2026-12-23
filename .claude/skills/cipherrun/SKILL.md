@@ -187,6 +187,8 @@ An LDAP StartTLS refusal names the resultCode (`2 (protocolError)`,
 Disconnection (messageID 0) is reported as such, not as a messageID mismatch.
 `--cidr`/`--asn` without `--port` use the mode's default port (`-t telnet` 23,
 `--rdp` 3389, `-t smtp` 25, ...), else 443.
+`host:443 --port 8443` is an error (also per line in `-f`): give the port once or
+make both match; `https://host --port 8443` is fine (scheme default is not written).
 
 `cipherrun --mx example.com --pq-readiness --show-groups` adds a "Mail
 Transport PQC" table (and `pqc_summary` in the `--json` MX report): per MX

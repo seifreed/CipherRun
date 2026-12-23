@@ -138,6 +138,38 @@ pub fn split_target_host_port(input: &str) -> Result<(String, Option<u16>)> {
 }
 
 /// Map a Unicode (IDN) target host to its ASCII form; ASCII is unchanged.
+/// Reject a `--port` that differs from a port written in the target
+/// (`host:443 --port 8443`): neither value silently wins. `embedded_port` is
+/// the port [`split_target_host_port`] returned for `target`; a URL's scheme
+/// default (`https://host`) is not a written port and never conflicts.
+pub fn reject_port_conflict(
+    target: &str,
+    embedded_port: Option<u16>,
+    port: Option<u16>,
+) -> Result<()> {
+    match (embedded_port, port) {
+        (Some(written), Some(port)) if written != port && names_port(target) => {
+            Err(TlsError::InvalidInput {
+                message: format!(
+                    "conflicting ports: the target names port {written} but --port is {port}; give the port once or make them match"
+                ),
+            })
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Whether the target text itself carries a port; a URL without one gets its
+/// scheme's default port from the parser.
+fn names_port(target: &str) -> bool {
+    let Some((_, rest)) = target.trim().split_once("://") else {
+        return true;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host_end = authority.rfind(']').map_or(0, |end| end + 1);
+    authority[host_end..].contains(':')
+}
+
 fn ascii_target_host(host: &str) -> Result<String> {
     hostname_to_ascii(host).map_err(|error| TlsError::InvalidInput {
         message: error.to_string(),
@@ -212,7 +244,7 @@ fn unbracket_host(hostname: &str) -> &str {
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
-    use super::split_target_host_port;
+    use super::{reject_port_conflict, split_target_host_port};
 
     #[test]
     fn split_target_converts_unicode_hosts_to_ascii() {
@@ -247,6 +279,37 @@ mod tests {
             split_target_host_port("https://192.0.2.1:8443").unwrap(),
             ("192.0.2.1".to_string(), Some(8443))
         );
+    }
+
+    #[test]
+    fn reject_port_conflict_only_rejects_two_different_written_ports() {
+        for (target, port) in [
+            ("example.com:443", Some(443)),
+            ("example.com", Some(8443)),
+            ("example.com:443", None),
+            ("https://example.com", Some(8443)),
+            ("https://[2001:db8::1]/", Some(8443)),
+        ] {
+            let (_, embedded) = split_target_host_port(target).unwrap();
+            reject_port_conflict(target, embedded, port).expect(target);
+        }
+        for (target, written) in [
+            ("example.com:443", 443),
+            ("https://example.com:443/", 443),
+            ("https://[2001:db8::1]:8080", 8080),
+            ("[2001:db8::1]:443", 443),
+        ] {
+            let (_, embedded) = split_target_host_port(target).unwrap();
+            let error = reject_port_conflict(target, embedded, Some(8443))
+                .expect_err(target)
+                .to_string();
+            assert!(
+                error.contains(&format!(
+                    "the target names port {written} but --port is 8443"
+                )),
+                "{error}"
+            );
+        }
     }
 
     #[test]

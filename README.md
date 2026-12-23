@@ -1943,6 +1943,11 @@ address literal (`[192.0.2.1]`, `[IPv6:2001:db8::1]`): a bare IPv6 address is
 rejected by MTAs such as Exim ("501 Syntactically invalid EHLO argument(s)").
 With `--cidr`/`--asn` and no `--port`, every expanded address is scanned on the
 STARTTLS mode's default port (`-t telnet` 23, `--rdp` 3389, `-t smtp` 25, ...).
+A port written in the target and `--port` must agree: `example.com:443 --port
+8443` (or such a line in a `-f` file) is rejected with an error naming both
+ports instead of silently scanning one of them; `example.com --port 8443`,
+`example.com:8443 --port 8443` and `https://example.com --port 8443` (the
+scheme's default port is not written) are accepted.
 
 With `--pq-readiness`, `--show-groups` or `--full`, `--mx` adds a "Mail
 Transport PQC" table: per MX host (in priority order) whether a hybrid

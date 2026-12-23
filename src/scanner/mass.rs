@@ -558,6 +558,13 @@ fn unique_targets(request: &ScanRequest, targets: Vec<String>) -> Vec<String> {
 /// so its scan reports the parse error.
 fn target_endpoint(request: &ScanRequest, target: &str) -> String {
     match crate::utils::network::split_target_host_port(target) {
+        // A line whose port conflicts with --port keeps its own text, so
+        // its scan reports the conflict instead of merging with another line.
+        Ok((_, port))
+            if crate::utils::network::reject_port_conflict(target, port, request.port).is_err() =>
+        {
+            target.to_string()
+        }
         Ok((host, port)) => {
             let host = match host.parse::<std::net::IpAddr>() {
                 Ok(ip) => ip.to_string(),
@@ -858,6 +865,37 @@ mod tests {
         assert!(results.iter().all(|(_, result)| result.is_err()));
         assert_eq!(results[0].0, "");
         assert_eq!(results[1].0, "not a target");
+    }
+
+    #[tokio::test]
+    async fn target_lines_whose_port_conflicts_with_port_flag_are_each_rejected() {
+        let mut request = ScanRequest::default();
+        request.scan.scope.all = true;
+        request.port = Some(8443);
+        let scanner = MassScanner::new(
+            request,
+            MassScanConfig::default(),
+            ["example.com:443", "example.com:8080", "example.com:8443"]
+                .map(String::from)
+                .to_vec(),
+        )
+        .with_callback(Arc::new(SilentMassProgress));
+        // Conflicting lines are neither merged with each other nor with the
+        // line that matches --port.
+        assert_eq!(scanner.targets.len(), 3);
+
+        let mut scanner = scanner;
+        scanner.targets.truncate(2);
+        let results = scanner.scan_serial().await.unwrap();
+        for ((_, result), written) in results.iter().zip([443, 8080]) {
+            let error = result.as_ref().unwrap_err().to_string();
+            assert!(
+                error.contains(&format!(
+                    "the target names port {written} but --port is 8443"
+                )),
+                "{error}"
+            );
+        }
     }
 
     #[tokio::test]

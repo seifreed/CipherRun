@@ -145,6 +145,7 @@ impl Scanner {
         // The actual IPs are resolved in initialize() which is called by run() before any scanning.
         let (hostname, embedded_port) =
             split_target_host_port(target_str).map_err(target_input_error)?;
+        crate::utils::network::reject_port_conflict(target_str, embedded_port, request.port)?;
         let placeholder_ip = PLACEHOLDER_IP;
         let target = Target::with_ips(
             hostname,
@@ -2553,19 +2554,34 @@ mod tests {
 
     #[tokio::test]
     async fn initialize_preserves_explicit_cli_port_override() {
-        let scanner = Scanner::with_reporter(
-            ScanRequest {
-                target: Some("93.184.216.34:443".to_string()),
-                port: Some(8443),
-                scan: ScanRequestScan {
-                    prefs: crate::application::scan_request::ScanRequestPrefs {
-                        probe_status: true,
-                        ..Default::default()
-                    },
+        let request = |target: &str| ScanRequest {
+            target: Some(target.to_string()),
+            port: Some(8443),
+            scan: ScanRequestScan {
+                prefs: crate::application::scan_request::ScanRequestPrefs {
+                    probe_status: true,
                     ..Default::default()
                 },
                 ..Default::default()
             },
+            ..Default::default()
+        };
+        // A port written in the target that differs from --port is rejected
+        // instead of being silently replaced.
+        let conflict = Scanner::with_reporter(
+            request("93.184.216.34:443"),
+            Arc::new(SilentProgressReporter::new()),
+        )
+        .err()
+        .expect("conflicting ports must be rejected")
+        .to_string();
+        assert!(
+            conflict.contains("the target names port 443 but --port is 8443"),
+            "{conflict}"
+        );
+
+        let scanner = Scanner::with_reporter(
+            request("93.184.216.34"),
             Arc::new(SilentProgressReporter::new()),
         )
         .expect("scanner should build");

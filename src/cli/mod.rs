@@ -294,6 +294,12 @@ impl Args {
             );
         }
 
+        if let Some(target) = &self.target
+            && let Ok((_, embedded_port)) = crate::utils::network::split_target_host_port(target)
+        {
+            crate::utils::network::reject_port_conflict(target, embedded_port, self.port)?;
+        }
+
         if let Some(mx_domain) = &self.mx_domain {
             validate_hostname(mx_domain)
                 .map_err(|e| crate::error::TlsError::Other(e.to_string()))?;
@@ -953,6 +959,26 @@ mod coverage_tests {
         xmpp.compliance.policy_format = "terminal".to_string();
         xmpp.validate()
             .expect("an XMPP host should be valid with XMPP STARTTLS enabled");
+    }
+
+    #[test]
+    fn validate_rejects_a_port_flag_that_conflicts_with_the_target_port() {
+        let validate = |argv: &[&str]| {
+            Args::try_parse_from(std::iter::once("cipherrun").chain(argv.iter().copied()))
+                .expect("arguments should parse")
+                .validate()
+        };
+        let error = validate(&["example.com:443", "--port", "8443"])
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("the target names port 443 but --port is 8443"),
+            "{error}"
+        );
+        validate(&["example.com:8443", "--port", "8443"]).expect("matching ports agree");
+        validate(&["example.com", "--port", "8443"]).expect("only --port names a port");
+        validate(&["https://example.com", "--port", "8443"])
+            .expect("a URL scheme default is not a written port");
     }
 
     #[test]
