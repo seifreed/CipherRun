@@ -255,22 +255,18 @@ impl Scanner {
 
     /// Run complete scan using phase-based orchestration
     pub async fn run_with_phases(&self) -> Result<ScanResults> {
+        // The scan future is tens of KiB and a multi-IP scan nests one per
+        // address inside it; on the heap it stays off the polling thread's
+        // stack, which unoptimized builds otherwise overflow.
+        let scan = Box::pin(self.run_with_phases_inner());
         // `--ip` pins the address: even a `socks5h://` proxy is asked to
         // connect to it, as `socks5://` and HTTP CONNECT proxies are.
         if self.request.ip.is_some() {
-            return network_runtime::scope_proxy(
-                self.request.network.proxy.clone(),
-                self.run_with_phases_inner(),
-            )
-            .await;
+            return network_runtime::scope_proxy(self.request.network.proxy.clone(), scan).await;
         }
         let hostname = self.target.read().hostname.clone();
-        network_runtime::scope_proxy_for_target(
-            self.request.network.proxy.clone(),
-            &hostname,
-            self.run_with_phases_inner(),
-        )
-        .await
+        network_runtime::scope_proxy_for_target(self.request.network.proxy.clone(), &hostname, scan)
+            .await
     }
 
     async fn run_with_phases_inner(&self) -> Result<ScanResults> {
@@ -976,6 +972,20 @@ mod tests {
             .await
             .expect_err("normal scan mode should propagate initialization failure");
         assert!(error.to_string().contains("No target specified"));
+    }
+
+    /// A multi-IP scan polls one whole scan per address inside its own, so
+    /// the scan future must stay a handle to the heap: inline, it was ~37 KiB
+    /// and unoptimized builds overflowed a 2 MiB thread stack.
+    #[test]
+    fn scan_future_keeps_the_scan_state_on_the_heap() {
+        let scanner = test_scanner();
+        let scan = scanner.run();
+        assert!(
+            std::mem::size_of_val(&scan) < 1024,
+            "scan future is {} bytes",
+            std::mem::size_of_val(&scan)
+        );
     }
 
     #[test]
