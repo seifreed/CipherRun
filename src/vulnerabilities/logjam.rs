@@ -304,12 +304,18 @@ impl LogjamTester {
     }
 
     /// DH strength behind the legacy DHE suites, measured over a raw handshake.
-    /// A refused or unreadable offer keeps the `Strong` verdict of the refusal.
+    /// A refused or unreadable offer keeps the `Strong` verdict of the refusal;
+    /// a probe that could not be sent (connect, STARTTLS or write failure)
+    /// never saw the legacy suites, so the verdict is `Inconclusive`.
     async fn legacy_dhe_status(&self, addr: std::net::SocketAddr) -> WeakDhStatus {
-        let flight = self.legacy_dhe_flight(addr).await;
-        let bits = flight
-            .ok()
-            .and_then(|f| legacy_dhe::server_key_exchange_dh_bits(&f));
+        let bits = match self.legacy_dhe_flight(addr).await {
+            Ok(flight) => legacy_dhe::server_key_exchange_dh_bits(&flight),
+            Err(error) => {
+                #[rustfmt::skip]
+                tracing::warn!(event_name = "vulnerability.logjam.legacy_dhe_probe", outcome = "failed", error_type = "transport", error_code = error.observability_code(), error = %error, "Legacy DHE suite probe failed; weak DH verdict is inconclusive");
+                return WeakDhStatus::Inconclusive;
+            }
+        };
         #[rustfmt::skip]
         tracing::debug!(event_name = "vulnerability.logjam.legacy_dhe_probe", dh_bits = bits, outcome = if bits.is_some() { "measured" } else { "not_negotiated" }, "Legacy DHE suite probe completed");
         bits.map_or(WeakDhStatus::Strong, |bits| {
@@ -802,6 +808,7 @@ mod tests {
     async fn weak_dh_probe_reports_ecdhe_only_server_as_strong() {
         use std::sync::Arc;
         use std::time::Duration;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         let acceptor = Arc::new(local_tls12_acceptor("ECDHE-RSA-AES128-GCM-SHA256"));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -819,6 +826,17 @@ mod tests {
             })
             .await
             .unwrap();
+            // The legacy DHE suite offer is refused the same way.
+            let (mut socket, _) = tokio::time::timeout(Duration::from_secs(3), listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            let mut hello = vec![0u8; 16_384];
+            assert!(socket.read(&mut hello).await.unwrap() > 0);
+            socket
+                .write_all(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28])
+                .await
+                .unwrap();
         });
         let tester = LogjamTester::new(localhost_target(addr.port()));
 
@@ -856,6 +874,35 @@ mod tests {
         assert_eq!(
             tester.test_weak_dh_params_addr(addr).await.unwrap(),
             WeakDhStatus::Weak { bits: 512 }
+        );
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn weak_dh_probe_is_inconclusive_when_the_legacy_dhe_probe_cannot_connect() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        // The OpenSSL DHE offer is refused, then the server goes away: the
+        // legacy DHE suites were never checked, so this is not a Strong verdict.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            // Close the listener before refusing, so the follow-up probe's
+            // connection is refused deterministically.
+            drop(listener);
+            let mut hello = vec![0u8; 16_384];
+            assert!(socket.read(&mut hello).await.unwrap() > 0);
+            socket
+                .write_all(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28])
+                .await
+                .unwrap();
+        });
+        let tester = LogjamTester::new(localhost_target(addr.port()));
+
+        assert_eq!(
+            tester.test_weak_dh_params_addr(addr).await.unwrap(),
+            WeakDhStatus::Inconclusive
         );
         server.await.unwrap();
     }
