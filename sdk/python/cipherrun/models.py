@@ -263,8 +263,6 @@ class HealthResponse(BaseModel):
     status: str = Field(..., description="Service status")
     version: str = Field(..., description="Service version")
     uptime_seconds: int = Field(..., description="Uptime in seconds")
-    active_scans: Optional[int] = Field(default=None, description="Current number of active scans")
-    queued_scans: Optional[int] = Field(default=None, description="Queued scans")
     database: Optional[str] = Field(default=None, description="Database connection status")
     queue: Optional[str] = Field(default=None, description="Job queue health status")
 

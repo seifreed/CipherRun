@@ -8,7 +8,10 @@ use std::sync::Arc;
 
 /// Health check endpoint
 ///
-/// Returns the health status of the API service
+/// Returns the health status of the API service. The endpoint is
+/// unauthenticated, so like Kubernetes `/livez` and `/readyz` it reports
+/// only whether the service and its backends work: the process-wide scan
+/// counts are on the administrator-only `/api/v1/metrics`.
 #[utoipa::path(
     get,
     path = "/api/v1/health",
@@ -20,42 +23,36 @@ use std::sync::Arc;
 pub async fn health_check(State(state): State<Arc<AppState>>) -> Json<HealthResponse> {
     let active_scans = state.active_scans().await;
     let queued_scans = state.queued_scans().await;
-    let (queue_healthy, active_scans, queued_scans, queue_status) =
-        match (active_scans, queued_scans) {
-            (Ok(active_scans), Ok(queued_scans)) => (
-                true,
-                Some(active_scans),
-                Some(queued_scans),
-                Some("connected".to_string()),
-            ),
-            (active_result, queued_result) => {
-                let event_name = "health.queue.unavailable";
-                let active_scans_failed = active_result.is_err();
-                let queued_scans_failed = queued_result.is_err();
-                let error_type = "queue_backend";
-                let active_error_code = active_result
-                    .as_ref()
-                    .err()
-                    .map(|error| error.observability_code())
-                    .unwrap_or("none");
-                let queued_error_code = queued_result
-                    .as_ref()
-                    .err()
-                    .map(|error| error.observability_code())
-                    .unwrap_or("none");
-                let message = "Queue health check failed";
-                tracing::warn!(
-                    event_name,
-                    active_scans_failed,
-                    queued_scans_failed,
-                    error_type,
-                    active_error_code,
-                    queued_error_code,
-                    message
-                );
-                (false, None, None, Some("unavailable".to_string()))
-            }
-        };
+    let (queue_healthy, queue_status) = match (active_scans, queued_scans) {
+        (Ok(_), Ok(_)) => (true, Some("connected".to_string())),
+        (active_result, queued_result) => {
+            let event_name = "health.queue.unavailable";
+            let active_scans_failed = active_result.is_err();
+            let queued_scans_failed = queued_result.is_err();
+            let error_type = "queue_backend";
+            let active_error_code = active_result
+                .as_ref()
+                .err()
+                .map(|error| error.observability_code())
+                .unwrap_or("none");
+            let queued_error_code = queued_result
+                .as_ref()
+                .err()
+                .map(|error| error.observability_code())
+                .unwrap_or("none");
+            let message = "Queue health check failed";
+            tracing::warn!(
+                event_name,
+                active_scans_failed,
+                queued_scans_failed,
+                error_type,
+                active_error_code,
+                queued_error_code,
+                message
+            );
+            (false, Some("unavailable".to_string()))
+        }
+    };
 
     // Check database health if configured
     let (database_healthy, database_status) = if let Some(db) = &state.db_pool {
@@ -84,8 +81,6 @@ pub async fn health_check(State(state): State<Arc<AppState>>) -> Json<HealthResp
         status,
         env!("CARGO_PKG_VERSION").to_string(),
         state.uptime_seconds(),
-        active_scans,
-        queued_scans,
         database_status,
         queue_status,
     ))
@@ -224,8 +219,9 @@ mod tests {
         assert_eq!(response.version, env!("CARGO_PKG_VERSION"));
         assert_eq!(response.database.as_deref(), Some("not_configured"));
         assert_eq!(response.queue.as_deref(), Some("connected"));
-        assert_eq!(response.active_scans, Some(0));
-        assert_eq!(response.queued_scans, Some(0));
+        let body = serde_json::to_value(&response).unwrap();
+        assert!(body.get("active_scans").is_none(), "{body}");
+        assert!(body.get("queued_scans").is_none(), "{body}");
     }
 
     #[tokio::test]
@@ -280,8 +276,6 @@ mod tests {
 
         assert_eq!(response.status, "degraded");
         assert_eq!(response.database.as_deref(), Some("not_configured"));
-        assert_eq!(response.active_scans, None);
-        assert_eq!(response.queued_scans, None);
         assert_eq!(response.queue.as_deref(), Some("unavailable"));
         assert!(
             !response
@@ -320,8 +314,7 @@ mod tests {
                 .await;
 
             assert_eq!(response.status, "degraded");
-            assert_eq!(response.active_scans, None);
-            assert_eq!(response.queued_scans, None);
+            assert_eq!(response.queue.as_deref(), Some("unavailable"));
             let logs = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
             assert!(
                 logs.contains(&format!("active_scans_failed={active_failed}")),

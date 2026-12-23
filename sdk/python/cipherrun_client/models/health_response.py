@@ -28,14 +28,12 @@ class HealthResponse(BaseModel):
     """
     Health check response
     """ # noqa: E501
-    active_scans: Optional[Annotated[int, Field(strict=True, ge=0)]] = Field(default=None, description="Current number of active scans")
     database: Optional[StrictStr] = Field(default=None, description="Database status: `connected`, `not_configured`, or `unavailable`.")
     queue: Optional[StrictStr] = Field(default=None, description="Job queue status: `connected` or `unavailable`.")
-    queued_scans: Optional[Annotated[int, Field(strict=True, ge=0)]] = Field(default=None, description="Queued scans")
     status: StrictStr = Field(description="Service status")
     uptime_seconds: Annotated[int, Field(strict=True, ge=0)] = Field(description="Uptime in seconds")
     version: StrictStr = Field(description="Service version")
-    __properties: ClassVar[List[str]] = ["active_scans", "database", "queue", "queued_scans", "status", "uptime_seconds", "version"]
+    __properties: ClassVar[List[str]] = ["database", "queue", "status", "uptime_seconds", "version"]
 
     model_config = ConfigDict(
         populate_by_name=True,
@@ -76,11 +74,6 @@ class HealthResponse(BaseModel):
             exclude=excluded_fields,
             exclude_none=True,
         )
-        # set to None if active_scans (nullable) is None
-        # and model_fields_set contains the field
-        if self.active_scans is None and "active_scans" in self.model_fields_set:
-            _dict['active_scans'] = None
-
         # set to None if database (nullable) is None
         # and model_fields_set contains the field
         if self.database is None and "database" in self.model_fields_set:
@@ -90,11 +83,6 @@ class HealthResponse(BaseModel):
         # and model_fields_set contains the field
         if self.queue is None and "queue" in self.model_fields_set:
             _dict['queue'] = None
-
-        # set to None if queued_scans (nullable) is None
-        # and model_fields_set contains the field
-        if self.queued_scans is None and "queued_scans" in self.model_fields_set:
-            _dict['queued_scans'] = None
 
         return _dict
 
@@ -108,10 +96,8 @@ class HealthResponse(BaseModel):
             return cls.model_validate(obj)
 
         _obj = cls.model_validate({
-            "active_scans": obj.get("active_scans"),
             "database": obj.get("database"),
             "queue": obj.get("queue"),
-            "queued_scans": obj.get("queued_scans"),
             "status": obj.get("status"),
             "uptime_seconds": obj.get("uptime_seconds"),
             "version": obj.get("version")

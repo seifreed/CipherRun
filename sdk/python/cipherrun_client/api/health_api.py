@@ -55,7 +55,7 @@ class HealthApi:
     ) -> HealthResponse:
         """Health check endpoint
 
-        Returns the health status of the API service
+        Returns the health status of the API service. The endpoint is unauthenticated, so like Kubernetes `/livez` and `/readyz` it reports only whether the service and its backends work: the process-wide scan counts are on the administrator-only `/api/v1/metrics`.
 
         :param _request_timeout: timeout setting for this request. If one
                                  number provided, it will be total request
@@ -119,7 +119,7 @@ class HealthApi:
     ) -> ApiResponse[HealthResponse]:
         """Health check endpoint
 
-        Returns the health status of the API service
+        Returns the health status of the API service. The endpoint is unauthenticated, so like Kubernetes `/livez` and `/readyz` it reports only whether the service and its backends work: the process-wide scan counts are on the administrator-only `/api/v1/metrics`.
 
         :param _request_timeout: timeout setting for this request. If one
                                  number provided, it will be total request
@@ -183,7 +183,7 @@ class HealthApi:
     ) -> RESTResponseType:
         """Health check endpoint
 
-        Returns the health status of the API service
+        Returns the health status of the API service. The endpoint is unauthenticated, so like Kubernetes `/livez` and `/readyz` it reports only whether the service and its backends work: the process-wide scan counts are on the administrator-only `/api/v1/metrics`.
 
         :param _request_timeout: timeout setting for this request. If one
                                  number provided, it will be total request

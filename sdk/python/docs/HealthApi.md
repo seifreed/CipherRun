@@ -12,7 +12,7 @@ Method | HTTP request | Description
 
 Health check endpoint
 
-Returns the health status of the API service
+Returns the health status of the API service. The endpoint is unauthenticated, so like Kubernetes `/livez` and `/readyz` it reports only whether the service and its backends work: the process-wide scan counts are on the administrator-only `/api/v1/metrics`.
 
 ### Example
 

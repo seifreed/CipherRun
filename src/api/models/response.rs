@@ -114,14 +114,6 @@ pub struct HealthResponse {
     /// Uptime in seconds
     pub uptime_seconds: u64,
 
-    /// Current number of active scans
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub active_scans: Option<usize>,
-
-    /// Queued scans
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub queued_scans: Option<usize>,
-
     /// Database status: `connected`, `not_configured`, or `unavailable`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub database: Option<String>,
@@ -463,8 +455,6 @@ mod tests {
             status: "ok".to_string(),
             version: "0.1.0".to_string(),
             uptime_seconds: 10,
-            active_scans: Some(2),
-            queued_scans: Some(1),
             database: Some("connected".to_string()),
             queue: Some("connected".to_string()),
         };

@@ -12,8 +12,10 @@ async fn test_health_endpoint_returns_200() {
     assert_eq!(body["status"], "healthy");
     assert!(body["version"].is_string());
     assert!(body["uptime_seconds"].is_number());
-    assert!(body["active_scans"].is_number());
-    assert!(body["queued_scans"].is_number());
+    // Unauthenticated, so no process-wide workload counts (those are on the
+    // administrator-only /api/v1/metrics).
+    assert!(body.get("active_scans").is_none(), "{body}");
+    assert!(body.get("queued_scans").is_none(), "{body}");
 }
 
 #[tokio::test]

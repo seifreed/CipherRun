@@ -36,10 +36,8 @@ class TestHealthResponse(unittest.TestCase):
         model = HealthResponse()
         if include_optional:
             return HealthResponse(
-                active_scans = 0,
                 database = '',
                 queue = '',
-                queued_scans = 0,
                 status = '',
                 uptime_seconds = 0,
                 version = ''

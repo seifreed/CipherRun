@@ -841,7 +841,10 @@ same. For local development only, set
 could otherwise make the server send signed POSTs to local services.
 
 Administrator credentials can scrape `/api/v1/metrics` in Prometheus text format;
-the counters are process-wide, so other credentials get 403.
+the counters are process-wide, so other credentials get 403. The unauthenticated
+`/health` and `/api/v1/health` report only status, version, uptime and the
+database and queue state, like Kubernetes `/livez` and `/readyz`; active and
+queued scan counts are on `/api/v1/metrics`.
 Every API response also carries an `X-Request-ID` value for correlating logs
 and client reports. Each request is recorded as one `api.request.completed`
 event on the structured `audit` tracing target (request ID, method, route
