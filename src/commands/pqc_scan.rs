@@ -396,12 +396,14 @@ impl Command for PqcScanCommand {
             && self.code_path.is_none()
             && self.ssh_probe.is_none()
         {
-            println!(
-                "{}",
-                "Nothing selected. Use --ssh, --vpn, --code or --ssh-host to select what to scan."
-                    .yellow()
-            );
-            return Ok(CommandExit::success());
+            // A usage error, like every other mode run without its required
+            // input (`--scan-all-ips` without a target): explained on stderr,
+            // exit 1. Exit 2 is the findings code, so clap's usage status
+            // would tell scripts the scan found something.
+            return Err(TlsError::InvalidInput {
+                message: "pqc: nothing to scan; select --ssh, --vpn, --code or --ssh-host"
+                    .to_string(),
+            });
         }
 
         let report = self.collect().await?;
@@ -629,10 +631,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_pqc_scan_no_paths_returns_success() {
+    async fn test_pqc_scan_with_nothing_selected_is_a_usage_error() {
         let cmd = PqcScanCommand::new(None, None, None);
-        let exit = cmd.execute().await.expect("should succeed");
-        assert!(exit.is_success());
+        let error = cmd
+            .execute()
+            .await
+            .expect_err("nothing selected must not succeed");
+        assert!(
+            matches!(&error, TlsError::InvalidInput { message } if message.contains("--ssh-host")),
+            "{error}"
+        );
     }
 
     #[tokio::test]

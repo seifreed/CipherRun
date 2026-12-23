@@ -334,7 +334,7 @@ Exit codes:
 | Code | Meaning |
 |---|---|
 | 0 | Success |
-| 1 | Operational failure or partial scan failure (also: a channel failed `--test-alert`) |
+| 1 | Operational failure, partial scan failure or usage error (also: a channel failed `--test-alert`; `pqc` with nothing selected) |
 | 2 | Confirmed finding at the `--fail-on` threshold (`pqc`: any quantum-vulnerable finding) |
 | 3 | Policy or compliance failure (`--policy … --enforce`, `--compliance`) |
 | 4 | Drift (`cipherrun diff A B`, `--baseline`) |

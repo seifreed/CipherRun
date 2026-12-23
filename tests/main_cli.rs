@@ -967,3 +967,18 @@ fn json_multi_ip_runs_without_test_all_ips_but_not_with_first_ip_only() {
     );
     assert!(!stderr.contains("scanner.target.initialized"), "{stderr}");
 }
+
+#[test]
+fn pqc_with_nothing_selected_is_a_usage_error() {
+    let output = Command::new(env!("CARGO_BIN_EXE_cipherrun"))
+        .arg("pqc")
+        .output()
+        .expect("CLI should execute");
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8(output.stderr).expect("diagnostics should be UTF-8");
+    assert!(
+        stderr.contains("nothing to scan; select --ssh, --vpn, --code or --ssh-host"),
+        "{stderr}"
+    );
+}

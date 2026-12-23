@@ -2128,7 +2128,8 @@ the server's first-listed kex, and an HNDL exposure: `high` (no PQ hybrid),
 `partial` (PQ hybrid offered but classical kex still negotiable; an
 unrecognised kex name counts as classical) or `mitigated` (PQ hybrid only). Exit code 2 means classical kex is still
 negotiable (a finding, as are quantum-vulnerable entries from `--ssh`, `--vpn`
-and `--code`); exit code 1 is kept for a probe that failed. `--json` prints the whole `pqc` report (config, VPN, code and SSH
+and `--code`); exit code 1 is kept for a probe that failed and for `pqc` run with nothing selected (a usage error
+explained on stderr). `--json` prints the whole `pqc` report (config, VPN, code and SSH
 host sections) as JSON.
 
 Every resolved address (after `-4`/`-6`) is probed, at most 4 at a time, in a
