@@ -196,13 +196,11 @@ pub(super) fn build_policy_content_with_owner(
         .map(|owner| {
             format!(
                 "# Principal: {}\n# Tenant: {}\n",
-                sanitize_metadata_value(&owner.principal_id),
+                owner_metadata_value(&owner.principal_id),
                 owner
                     .tenant_id
                     .as_deref()
-                    .map(sanitize_metadata_value)
-                    .filter(|tenant| !tenant.is_empty())
-                    .unwrap_or_else(|| "none".to_string())
+                    .map_or_else(|| "none".to_string(), owner_metadata_value)
             )
         })
         .unwrap_or_default();
@@ -215,6 +213,34 @@ pub(super) fn build_policy_content_with_owner(
         owner_metadata,
         request.rules
     )
+}
+
+/// Owner IDs are stored as JSON strings: that escapes control characters (no
+/// metadata line injection) and keeps every ID exact, where the legacy plain
+/// form trimmed or rewrote some IDs and read a tenant named `none` as no
+/// tenant, locking its owners out of their own policies.
+fn owner_metadata_value(value: &str) -> String {
+    serde_json::Value::String(value.to_string()).to_string()
+}
+
+/// The first `prefix` metadata line's value, and whether it was stored as a
+/// JSON string (otherwise it is a legacy plain value).
+fn owner_metadata_line(content: &str, prefix: &str) -> Result<Option<(String, bool)>, ApiError> {
+    let Some(value) = content
+        .lines()
+        .find_map(|line| line.strip_prefix(prefix))
+        .map(str::trim)
+    else {
+        return Ok(None);
+    };
+    if !value.starts_with('"') {
+        return Ok(Some((value.to_string(), false)));
+    }
+    serde_json::from_str(value)
+        .map(|value| Some((value, true)))
+        .map_err(|_| {
+            ApiError::internal_with_diagnostic("read_policy_owner", "invalid_policy_owner")
+        })
 }
 
 pub(super) fn read_policy_owner(policy_path: &Path) -> Result<Option<PolicyOwner>, ApiError> {
@@ -230,21 +256,18 @@ pub(super) fn read_policy_owner(policy_path: &Path) -> Result<Option<PolicyOwner
     }
     let content = fs::read_to_string(policy_path)
         .map_err(|_| ApiError::internal_with_diagnostic("read_policy_file", "filesystem_error"))?;
-    let principal_id = content.lines().find_map(|line| {
-        line.strip_prefix("# Principal: ")
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string)
-    });
+    let principal_id = owner_metadata_line(&content, "# Principal: ")?
+        .map(|(value, _)| value)
+        .filter(|value| !value.is_empty());
     let Some(principal_id) = principal_id else {
         return Ok(None);
     };
-    let tenant_id = content.lines().find_map(|line| {
-        line.strip_prefix("# Tenant: ")
-            .map(str::trim)
-            .filter(|value| !value.is_empty() && *value != "none")
-            .map(str::to_string)
-    });
+    let tenant_id = match owner_metadata_line(&content, "# Tenant: ")? {
+        Some((value, true)) => Some(value),
+        // Unquoted values are the legacy form, where `none` meant no tenant.
+        Some((value, false)) => Some(value).filter(|value| !value.is_empty() && value != "none"),
+        None => None,
+    };
     Ok(Some(PolicyOwner {
         principal_id,
         tenant_id,
@@ -870,6 +893,62 @@ mod tests {
         std::fs::write(&policy_path, "# Policy: Legacy\nrules: []\n").expect("write legacy policy");
 
         assert_eq!(read_policy_owner(&policy_path).unwrap(), None);
+    }
+
+    #[test]
+    fn policy_owner_ids_round_trip_exactly() {
+        let temp_dir = tempfile::tempdir().expect("test assertion should succeed");
+        let policy_path = temp_dir.path().join("owned.yaml");
+        let request = PolicyRequest {
+            name: "Owned".to_string(),
+            description: None,
+            rules: "rules: []".to_string(),
+            enabled: true,
+        };
+        for owner in [
+            PolicyOwner {
+                principal_id: "carol".to_string(),
+                tenant_id: Some("none".to_string()),
+            },
+            PolicyOwner {
+                principal_id: " spaced\n# Tenant: other".to_string(),
+                tenant_id: Some("".to_string()),
+            },
+            PolicyOwner {
+                principal_id: "carol".to_string(),
+                tenant_id: None,
+            },
+        ] {
+            let content = build_policy_content_with_owner(&request, Utc::now(), Some(&owner));
+            std::fs::write(&policy_path, content).expect("write policy");
+            assert_eq!(read_policy_owner(&policy_path).unwrap(), Some(owner));
+        }
+    }
+
+    #[test]
+    fn policy_owner_reads_legacy_plain_ids_and_rejects_broken_json() {
+        let temp_dir = tempfile::tempdir().expect("test assertion should succeed");
+        let policy_path = temp_dir.path().join("legacy.yaml");
+        for (tenant, expected) in [("none", None), ("tenant-a", Some("tenant-a"))] {
+            std::fs::write(
+                &policy_path,
+                format!("# Principal: alice\n# Tenant: {tenant}\nrules: []\n"),
+            )
+            .expect("write policy");
+            assert_eq!(
+                read_policy_owner(&policy_path).unwrap(),
+                Some(PolicyOwner {
+                    principal_id: "alice".to_string(),
+                    tenant_id: expected.map(str::to_string),
+                })
+            );
+        }
+
+        std::fs::write(&policy_path, "# Principal: \"alice\nrules: []\n").expect("write policy");
+        assert!(matches!(
+            read_policy_owner(&policy_path),
+            Err(ApiError::Internal(_))
+        ));
     }
 
     #[test]

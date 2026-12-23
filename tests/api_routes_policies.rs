@@ -221,3 +221,31 @@ async fn another_principals_policy_answers_exactly_like_a_missing_policy() {
         );
     }
 }
+
+#[tokio::test]
+async fn a_tenant_named_none_can_read_and_update_its_policy() {
+    let policy_dir = tempfile::tempdir().expect("policy dir");
+    let mut state = common::api::test_api_state_owned();
+    state.policy_dir = Some(policy_dir.path().to_path_buf());
+    let app = tenant_app(Arc::new(state), "none");
+    let request = PolicyRequest {
+        name: "pci".to_string(),
+        description: None,
+        rules: "name: \"PCI\"\nversion: \"1.0\"\nprotocols:\n  action: \"FAIL\"\n  required:\n    - \"TLS1.2\"".to_string(),
+        enabled: true,
+    };
+    for expected in [axum::http::StatusCode::CREATED, axum::http::StatusCode::OK] {
+        assert_eq!(
+            common::api::send_status(
+                &app,
+                common::api::json_request("POST", "/policies", &request)
+            )
+            .await,
+            expected
+        );
+    }
+    assert_eq!(
+        common::api::send_status(&app, common::api::request("GET", "/policies/pci")).await,
+        axum::http::StatusCode::OK
+    );
+}

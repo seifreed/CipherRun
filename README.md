@@ -892,7 +892,11 @@ tenant use `<policy_dir>/<id>.yaml`. `POST /api/v1/policies`,
 the caller's own tenant; administrators pick another one with `?tenant=<id>`
 (`?tenant=` for the tenant-less namespace), while other credentials naming a
 foreign tenant get 403. Inside a namespace a policy stays private to the
-principal that created it (others get 404), as before. At startup, policies
+principal that created it (others get 404, the same answer as for a missing
+policy). The owner is stored in the file as JSON strings
+(`# Principal: "alice"`, `# Tenant: "none"`), so every principal and tenant ID
+round-trips exactly; older unquoted values are still read, with `none` meaning
+no tenant. At startup, policies
 written before namespacing whose `# Tenant:` owner is a tenant move into that
 tenant's namespace and keep working for their owner. Files owned by a
 tenant-less principal stay in place, and files without a `# Principal:` owner
