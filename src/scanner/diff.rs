@@ -1,4 +1,4 @@
-use crate::scanner::ScanResults;
+use crate::scanner::{CertificateAnalysisResult, ScanResults};
 use crate::{Result, TlsError};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -91,13 +91,13 @@ impl ScanDiff {
             !previous.vulnerabilities.is_empty(),
             !current.vulnerabilities.is_empty(),
         );
-        let certificate_compared = measured_by_both(
+        measured_by_both(
             "certificate",
             previous.certificate_chain.is_some(),
             current.certificate_chain.is_some(),
         );
-        // The ratings are reported either way; `rating_changed` consults
-        // `not_compared` before calling a difference drift.
+        // The ratings are reported either way; only two ratings that differ
+        // are drift.
         measured_by_both(
             "rating",
             previous.ssl_rating().is_some(),
@@ -149,10 +149,9 @@ impl ScanDiff {
             },
             previous_certificate_fingerprint: certificate_fingerprint(previous),
             current_certificate_fingerprint: certificate_fingerprint(current),
-            certificate_changes: if certificate_compared {
-                certificate_changes(previous, current)
-            } else {
-                Vec::new()
+            certificate_changes: match (&previous.certificate_chain, &current.certificate_chain) {
+                (Some(previous), Some(current)) => certificate_changes(previous, current),
+                _ => Vec::new(),
             },
             previous_rating: rating(previous),
             current_rating: rating(current),
@@ -169,8 +168,13 @@ impl ScanDiff {
             && self.previous_certificate_fingerprint != self.current_certificate_fingerprint
     }
 
-    fn rating_changed(&self) -> bool {
-        self.compared("rating") && self.previous_rating != self.current_rating
+    /// Both ratings when they differ; a rating only one scan has is not
+    /// compared (it is listed in `not_compared`).
+    fn rating_change(&self) -> Option<(&RatingSnapshot, &RatingSnapshot)> {
+        match (&self.previous_rating, &self.current_rating) {
+            (Some(previous), Some(current)) if previous != current => Some((previous, current)),
+            _ => None,
+        }
     }
 
     pub fn has_changes(&self) -> bool {
@@ -181,7 +185,7 @@ impl ScanDiff {
             || !self.findings.is_empty()
             || self.certificate_fingerprint_changed()
             || !self.certificate_changes.is_empty()
-            || self.rating_changed()
+            || self.rating_change().is_some()
     }
 
     pub fn to_terminal(&self) -> String {
@@ -221,11 +225,10 @@ impl ScanDiff {
                 change.current.as_deref().unwrap_or("missing")
             ));
         }
-        if self.rating_changed() {
+        if let Some((previous, current)) = self.rating_change() {
             lines.push(format!(
-                "Rating: {} -> {}",
-                rating_label(self.previous_rating.as_ref()),
-                rating_label(self.current_rating.as_ref())
+                "Rating: {} ({}) -> {} ({})",
+                previous.grade, previous.score, current.grade, current.score
             ));
         }
         lines.extend(not_compared);
@@ -328,10 +331,7 @@ fn certificate_fingerprint(results: &ScanResults) -> Option<String> {
 /// validation verdicts, issue types, the full chain, revocation and
 /// per-platform trust. Issue descriptions are left out because they embed
 /// run-dependent text such as "expires in N days".
-fn certificate_snapshot(results: &ScanResults) -> BTreeMap<&'static str, String> {
-    let Some(certificate) = results.certificate_chain.as_ref() else {
-        return BTreeMap::new();
-    };
+fn certificate_snapshot(certificate: &CertificateAnalysisResult) -> BTreeMap<&'static str, String> {
     let validation = &certificate.validation;
     let mut snapshot = BTreeMap::from([
         ("valid", validation.valid.to_string()),
@@ -384,7 +384,10 @@ fn certificate_snapshot(results: &ScanResults) -> BTreeMap<&'static str, String>
     snapshot
 }
 
-fn certificate_changes(previous: &ScanResults, current: &ScanResults) -> Vec<CertificateChange> {
+fn certificate_changes(
+    previous: &CertificateAnalysisResult,
+    current: &CertificateAnalysisResult,
+) -> Vec<CertificateChange> {
     let previous = certificate_snapshot(previous);
     let current = certificate_snapshot(current);
     previous
@@ -434,12 +437,6 @@ fn push_set(lines: &mut Vec<String>, label: &str, values: &[String]) {
     if !values.is_empty() {
         lines.push(format!("{label}: {}", values.join(", ")));
     }
-}
-
-fn rating_label(rating: Option<&RatingSnapshot>) -> String {
-    rating
-        .map(|rating| format!("{} ({})", rating.grade, rating.score))
-        .unwrap_or_else(|| "missing".to_string())
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
