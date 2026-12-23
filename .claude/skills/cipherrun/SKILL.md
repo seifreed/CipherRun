@@ -589,7 +589,9 @@ a missing parent makes evaluate answer 409.
   ticket the server issued and then accepted (RFC 5077 up to TLS 1.2,
   NewSessionTicket on TLS 1.3), so `-no_ticket` servers show tickets on TLS 1.3 only. On direct TLS the probe sends one `HEAD /` so
   servers that hold TLS 1.3 tickets until they write (Google, Cloudflare) send
-  them. `null` = no verdict. The terminal "Protocol Features" block prints
+  them. Handshakes use every local OpenSSL suite at security level 0 (anon/NULL
+  servers too; 3DES/RC4-only servers stay `null`: the linked OpenSSL lacks them).
+  `null` = no verdict. The terminal "Protocol Features" block prints
   these rows plus heartbeat and secure renegotiation per protocol
   ("Not measured" = `null`, "N/A (TLS 1.3)" for reneg/caching on TLS 1.3;
   XML omits both elements on TLS 1.3 rather than calling them inconclusive).

@@ -1540,6 +1540,9 @@ server issuing TLS 1.3 tickets but no TLS 1.2 ones (`openssl s_server
 request so servers that send TLS 1.3 tickets only with their next write (Google,
 Cloudflare) issue them. Each probe closes with close_notify, and a mechanism
 whose probe cannot connect is reported as unknown (`null`), not unsupported.
+The resumption handshakes offer every suite the local OpenSSL has at security
+level 0 (anonymous, NULL, IDEA, SEED and DSS suites included), so a server
+limited to such suites gets a resumption verdict instead of `null`.
 The terminal "Protocol Features" block lists, per supported protocol, the same
 row values as JSON/XML/HTML: heartbeat extension, secure renegotiation, session
 ID caching and session tickets, each Yes/No (Supported/Not supported for

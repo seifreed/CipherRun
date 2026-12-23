@@ -253,6 +253,11 @@ impl SessionResumptionTester {
         // resumption; a verifying connector would fail the handshake on bad-cert
         // hosts and report resumption as unsupported/inconclusive.
         builder.set_verify(SslVerifyMode::NONE);
+        // Resumption is a server property: offer every suite and version the
+        // local OpenSSL has (anonymous, NULL, IDEA, SEED, DSS; TLS 1.0/1.1 at
+        // security level 0), or a server offering only such suites never completes the
+        // first handshake and its resumption reads as unknown.
+        crate::utils::legacy_openssl::accept_legacy_servers(&mut builder)?;
         builder.set_session_cache_mode(SslSessionCacheMode::CLIENT);
         if mechanism == ResumptionMechanism::SessionId {
             // Session-ID caching only exists up to TLS 1.2, and without the
@@ -263,8 +268,6 @@ impl SessionResumptionTester {
         if let Some(version) = self.pinned_version {
             builder.set_min_proto_version(Some(version))?;
             builder.set_max_proto_version(Some(version))?;
-            // OpenSSL 3 refuses TLS 1.0/1.1 above security level 0.
-            builder.set_security_level(0);
         }
         Ok(builder.build())
     }
@@ -1198,6 +1201,35 @@ mod tests {
         assert_eq!(
             quick_probe_local(addr, crate::protocols::Protocol::TLS12).await,
             (None, None)
+        );
+    }
+
+    #[tokio::test]
+    async fn quick_probe_reaches_a_server_offering_only_legacy_suites() {
+        // Regression: the probe offered OpenSSL's default suites, which leave
+        // out anonymous, NULL, IDEA, SEED and DSS suites, so a server offering
+        // only those never completed the first handshake and both mechanisms
+        // read as unknown.
+        use std::io::Read;
+        let acceptor = crate::vulnerabilities::test_support::legacy_cipher_acceptor(
+            openssl::ssl::SslVersion::TLS1_2,
+            "AECDH-AES128-SHA",
+        );
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for socket in listener.incoming().take(4).flatten() {
+                if let Ok(mut tls) = acceptor.accept(socket) {
+                    // The client's close_notify ends the read.
+                    let mut drained = Vec::new();
+                    drop(tls.read_to_end(&mut drained));
+                    drop(tls.shutdown());
+                }
+            }
+        });
+        assert_eq!(
+            quick_probe_local(addr, crate::protocols::Protocol::TLS12).await,
+            (Some(true), Some(true))
         );
     }
 
