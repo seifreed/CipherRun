@@ -158,10 +158,47 @@ fn server_hello_suite(body: &[u8]) -> Option<u16> {
     Some(u16::from_be_bytes([cipher[0], cipher[1]]))
 }
 
-/// Whether `suite` is an ECDHE suite (0xC0xx or the ECDHE ChaCha20 suites);
-/// every other suite the probes offer is DHE.
+/// Whether `suite` is an ephemeral (or anonymous) ECDH suite whose
+/// ServerKeyExchange carries ServerECDHParams: AES/3DES/RC4/NULL (RFC 8422),
+/// AES-GCM/SHA-2 (RFC 5289), ARIA (RFC 6209), Camellia (RFC 6367), CCM
+/// (RFC 7251) and ChaCha20 (RFC 7905 and the pre-standard draft). Every
+/// other suite the probes offer is DHE, including the DHE CCM, ARIA and
+/// Camellia suites that share the 0xC0xx range.
 fn suite_uses_ecdhe(suite: u16) -> bool {
-    suite >> 8 == 0xc0 || matches!(suite, 0xcca8 | 0xcca9)
+    matches!(
+        suite,
+        0xc006..=0xc00a
+            | 0xc010..=0xc019
+            | 0xc023
+            | 0xc024
+            | 0xc027
+            | 0xc028
+            | 0xc02b
+            | 0xc02c
+            | 0xc02f
+            | 0xc030
+            | 0xc048
+            | 0xc049
+            | 0xc04c
+            | 0xc04d
+            | 0xc05c
+            | 0xc05d
+            | 0xc060
+            | 0xc061
+            | 0xc072
+            | 0xc073
+            | 0xc076
+            | 0xc077
+            | 0xc086
+            | 0xc087
+            | 0xc08a
+            | 0xc08b
+            | 0xc0ac..=0xc0af
+            | 0xcc13
+            | 0xcc14
+            | 0xcca8
+            | 0xcca9
+    )
 }
 
 /// Extract the TLS 1.2 SignatureAndHashAlgorithm of a ServerKeyExchange.
@@ -287,6 +324,17 @@ pub(super) mod tests {
         ));
         split.extend_from_slice(&record(CONTENT_TYPE_HANDSHAKE, &dhe_ske(0x0201)));
         assert_eq!(read(split).await, ServerFlight::Signed(0x0201));
+
+        // DHE suites in the 0xC0xx range (DHE-RSA-AES128-CCM, ARIA and
+        // Camellia GCM) carry ServerDHParams, not ServerECDHParams.
+        for dhe in [0xc09e, 0xc052, 0xc07c] {
+            let mut ccm = server_hello(dhe);
+            ccm.extend_from_slice(&dhe_ske(0x0401));
+            assert_eq!(
+                read(record(CONTENT_TYPE_HANDSHAKE, &ccm)).await,
+                ServerFlight::Signed(0x0401)
+            );
+        }
 
         let mut chacha = server_hello(0xcca9);
         chacha.extend_from_slice(&ecdhe_ske(0x0403));
