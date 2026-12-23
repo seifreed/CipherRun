@@ -322,15 +322,16 @@ impl Scanner {
             reachability.unanswered
         };
         let mut results = self.run_resolved_scan(start_time, unanswered).await?;
-        let unreachable_ips = reachability.dropped;
-        if !unreachable_ips.is_empty() {
-            let addresses = unreachable_ips
+        if !reachability.dropped.is_empty() {
+            let addresses = reachability
+                .dropped
                 .iter()
-                .map(IpAddr::to_string)
+                .zip(&reachability.dropped_reasons)
+                .map(|(ip, reason)| format!("{ip} ({reason})"))
                 .collect::<Vec<_>>()
                 .join(", ");
             results.add_human_warning(format!(
-                "Skipped addresses unreachable from this host (no working route for that address family): {addresses}"
+                "Skipped addresses of an address family that accepted no connection while the other family did: {addresses}"
             ));
         }
         Ok(results)
@@ -1497,7 +1498,9 @@ mod tests {
                 .scan_metadata
                 .human_warnings
                 .iter()
-                .any(|warning| warning.contains("100::1"))
+                .any(|warning| warning.contains(
+                    "accepted no connection while the other family did: 100::1 (connection"
+                ))
         );
 
         // Behind a proxy this host's routes do not matter: no family is

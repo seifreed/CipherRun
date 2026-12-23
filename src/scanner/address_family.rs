@@ -384,6 +384,10 @@ impl Unreachable {
 pub(crate) struct Reachability {
     /// Addresses of a wholly unreachable family, removed from the target.
     pub(crate) dropped: Vec<IpAddr>,
+    /// Why each dropped address failed, in the order of `dropped`
+    /// ("connection refused", "connection timed out", ...): a refused
+    /// connection means the port is closed there, not that no route exists.
+    pub(crate) dropped_reasons: Vec<String>,
     /// Remaining addresses that failed the [`ReachabilityGate::AnyAddress`]
     /// probe while another answered, each with the error a scan of that
     /// address alone reports. A multi-IP scan records them as failed instead
@@ -461,6 +465,10 @@ pub(crate) async fn probe_reachability(
     } else {
         Vec::new()
     };
+    let (dropped, dropped_reasons) = dropped
+        .into_iter()
+        .map(|(ip, outcome)| (ip, outcome.describe()))
+        .unzip();
     if gate == ReachabilityGate::FirstAddress {
         check_first_address(target, &probed, duration_ms)?;
     }
@@ -471,6 +479,7 @@ pub(crate) async fn probe_reachability(
     };
     Ok(Reachability {
         dropped,
+        dropped_reasons,
         unanswered,
     })
 }
@@ -533,6 +542,9 @@ pub(crate) async fn drop_unreachable_address_family(
     let probed = probe_addresses(target, connect_timeout, None).await;
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     drop_unreachable_family(target, &probed, duration_ms)
+        .into_iter()
+        .map(|(ip, _)| ip)
+        .collect()
 }
 
 /// `--first-ip-only` scans `target.ip_addresses[0]` (after any family drop):
@@ -570,7 +582,7 @@ fn drop_unreachable_family(
     target: &mut Target,
     probed: &[(IpAddr, TcpOutcome)],
     duration_ms: u64,
-) -> Vec<IpAddr> {
+) -> Vec<(IpAddr, TcpOutcome)> {
     let family_reachable = |ipv6: bool| {
         probed
             .iter()
@@ -583,15 +595,23 @@ fn drop_unreachable_family(
         (false, true) => false,
         _ => return Vec::new(),
     };
-    let (dropped, kept): (Vec<IpAddr>, Vec<IpAddr>) = target
+    target
         .ip_addresses
+        .retain(|ip| ip.is_ipv6() != dropped_ipv6);
+    // Every address was probed: only targets mixing both families get here.
+    let dropped: Vec<(IpAddr, TcpOutcome)> = probed
         .iter()
-        .partition(|ip| ip.is_ipv6() == dropped_ipv6);
-    target.ip_addresses = kept;
+        .filter(|(ip, _)| ip.is_ipv6() == dropped_ipv6)
+        .cloned()
+        .collect();
 
     let dropped_family = if dropped_ipv6 { "ipv6" } else { "ipv4" };
+    let refused_count = dropped
+        .iter()
+        .filter(|(_, outcome)| *outcome == TcpOutcome::Refused)
+        .count();
     #[rustfmt::skip]
-    tracing::warn!(event_name = "scan.address_family.unreachable", operation = "address_family_reachability", dropped_family, dropped_address_count = dropped.len(), remaining_address_count = target.ip_addresses.len(), duration_ms, outcome = "dropped", "Address family unreachable from this host; scanning remaining addresses");
+    tracing::warn!(event_name = "scan.address_family.unreachable", operation = "address_family_reachability", dropped_family, dropped_address_count = dropped.len(), refused_address_count = refused_count, remaining_address_count = target.ip_addresses.len(), duration_ms, outcome = "dropped", "Address family accepted no connection from this host; scanning remaining addresses");
     dropped
 }
 
@@ -646,6 +666,31 @@ mod tests {
             dual.ip_addresses,
             vec!["127.0.0.1".parse::<IpAddr>().unwrap()]
         );
+    }
+
+    #[tokio::test]
+    async fn refused_family_is_reported_as_refused_not_unroutable() {
+        let Ok(v6) = TcpListener::bind(("::1", 0)) else {
+            return; // host without IPv6 loopback
+        };
+        let port = v6.local_addr().unwrap().port();
+        drop(v6); // nothing listens on [::1]:port: the connect is refused
+        let Ok(_v4) = TcpListener::bind(("127.0.0.1", port)) else {
+            return; // port taken on IPv4 meanwhile
+        };
+        let mut dual = target(port, &["::1", "127.0.0.1"]);
+
+        let reachability = probe_reachability(
+            &mut dual,
+            Duration::from_millis(500),
+            ReachabilityGate::Off,
+            None,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(reachability.dropped, vec!["::1".parse::<IpAddr>().unwrap()]);
+        assert_eq!(reachability.dropped_reasons, vec!["connection refused"]);
     }
 
     #[cfg(feature = "monitoring")]

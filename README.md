@@ -1994,8 +1994,11 @@ the probe already ends within one `--socket-timeout`, reporting silence as
 inconclusive. `--quic` beside a TLS protocol, `--ech`, `--probe-status` or
 any other check that connects over TCP is checked like any other scan. When a host has both IPv4 and IPv6
 addresses and one family is entirely unreachable from the scanning host, that
-family is skipped with a warning (not behind `--proxy`, where the proxy's routes
-decide).
+family is skipped with a warning naming each skipped address and why it
+failed, so a closed port (`::1 (connection refused)`, e.g. `localhost` served
+on IPv4 only) reads differently from no route (`connection timed out`,
+`connection failed: ...`); not behind `--proxy`, where the proxy's routes
+decide.
 
 Behind `--proxy` the TLS probes reach each scanned address with an HTTP
 CONNECT to its IP. The HTTP security-header request (`--headers`) does the
