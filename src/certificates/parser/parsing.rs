@@ -372,7 +372,7 @@ impl CertificateParser {
                     for name in &san_gen.general_names {
                         match name {
                             GeneralName::DNSName(dns) => {
-                                san.push(dns.to_string());
+                                san.push(super::extraction::escape_control_chars(dns));
                             }
                             GeneralName::IPAddress(ip) => {
                                 let addr_str = match ip.len() {
@@ -547,8 +547,8 @@ impl CertificateParser {
         let certificate_transparency = super::checks::check_certificate_transparency(&cert)?;
 
         Ok(CertificateInfo {
-            subject: cert.subject().to_string(),
-            issuer: cert.issuer().to_string(),
+            subject: super::extraction::escape_control_chars(&cert.subject().to_string()),
+            issuer: super::extraction::escape_control_chars(&cert.issuer().to_string()),
             serial_number: format!("{:x}", cert.serial),
             not_before: cert.validity().not_before.to_string(),
             not_after: not_after_str,
@@ -995,6 +995,18 @@ mod tests {
                     .all(|c| c.is_alphanumeric() || c == '+' || c == '/'),
             "Pin should be valid Base64"
         );
+    }
+
+    #[test]
+    fn test_parse_certificate_escapes_control_characters() {
+        // CN, SAN and AIA URL carry ESC sequences (clear screen, set the
+        // window title, colour); the parsed text must not carry a raw ESC.
+        let der = include_bytes!("testdata/control-chars-leaf.der");
+        let info = CertificateParser::parse_certificate(der).unwrap();
+        assert_eq!(info.subject, "CN=evil\\1B[2Jname");
+        assert_eq!(info.issuer, "CN=evil\\1B[2Jname");
+        assert_eq!(info.san, ["x\\1B]0;pwned.test"]);
+        assert_eq!(info.aia_url.as_deref(), Some("http://ca.test/\\1B[31m"));
     }
 
     #[test]

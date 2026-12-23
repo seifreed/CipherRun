@@ -1578,6 +1578,17 @@ mod tests {
             &der(0x31, &attribute(&[0x55, 0x04, 0x0a], 0x0c, b"#x")),
         );
         assert_eq!(parser::distinguished_name_string(&hash), "O=\\#x");
+        let terminal = der(
+            0x30,
+            &der(
+                0x31,
+                &attribute(&[0x55, 0x04, 0x03], 0x0c, "CA\u{1b}[2J\u{9b}".as_bytes()),
+            ),
+        );
+        assert_eq!(
+            parser::distinguished_name_string(&terminal),
+            "CN=CA\\1B[2J\\C2\\9B"
+        );
     }
 
     #[test]

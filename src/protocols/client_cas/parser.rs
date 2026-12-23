@@ -375,7 +375,11 @@ fn escape_rfc4514_value(value: &str) -> String {
                 out.push('\\');
                 out.push(c);
             }
-            '\0' => out.push_str("\\00"),
+            // NUL and every other control character as hex pairs, so a
+            // server-chosen name cannot drive the terminal it is printed on.
+            c if c.is_control() => out.push_str(
+                &crate::certificates::parser::extraction::escape_control_chars(&c.to_string()),
+            ),
             ' ' if index == 0 || index == last => out.push_str("\\ "),
             '#' if index == 0 => out.push_str("\\#"),
             _ => out.push(c),

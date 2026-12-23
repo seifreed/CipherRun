@@ -3,6 +3,26 @@ use openssl::error::ErrorStack;
 use openssl::string::OpensslString;
 use x509_parser::prelude::*;
 
+/// Certificate text with every control character written as RFC 4514 §2.4
+/// hex pairs of its UTF-8 bytes (ESC becomes `\1B`), as OpenSSL prints
+/// names. Subjects, issuers, SANs and AIA URLs are chosen by whoever issued
+/// the certificate; raw escape sequences in them would be interpreted by the
+/// terminal the report is printed on.
+pub(crate) fn escape_control_chars(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c.is_control() {
+            let mut buf = [0u8; 4];
+            for byte in c.encode_utf8(&mut buf).bytes() {
+                out.push_str(&format!("\\{byte:02X}"));
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// Known Extended Validation (EV) Policy OIDs
 /// These OIDs identify EV certificates from major Certificate Authorities
 pub(crate) const EV_POLICY_OIDS: &[&str] = &[
@@ -154,7 +174,7 @@ pub(crate) fn extract_aia_url(cert: &X509Certificate) -> Result<Option<String>> 
                     if access_desc.access_method.to_string() == "1.3.6.1.5.5.7.48.2"
                         && let GeneralName::URI(uri) = &access_desc.access_location
                     {
-                        return Ok(Some(uri.to_string()));
+                        return Ok(Some(escape_control_chars(uri)));
                     }
                 }
             }
@@ -174,6 +194,18 @@ pub(crate) fn extract_aia_url(cert: &X509Certificate) -> Result<Option<String>> 
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn escape_control_chars_writes_c0_and_c1_controls_as_hex_pairs() {
+        assert_eq!(
+            escape_control_chars("a\u{1b}[2J\u{7f}\u{9b}b"),
+            "a\\1B[2J\\7F\\C2\\9Bb"
+        );
+        assert_eq!(
+            escape_control_chars("CN=example.com, O=Ünïcode"),
+            "CN=example.com, O=Ünïcode"
+        );
+    }
+
     use super::*;
 
     fn certificate_der(ec_key: bool) -> Vec<u8> {
