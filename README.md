@@ -2222,7 +2222,12 @@ cipherrun --baseline baseline.json example.com
 cipherrun remediate results.json --format nginx
 cipherrun remediate results.json --format envoy --output envoy-tls.yaml
 
-# Explicitly authorized internal-network scans (local CLI only)
+# Explicitly authorized internal-network scans (local CLI only). Without these
+# flags every address the IANA IPv4/IPv6 Special-Purpose Address Registries mark
+# "Globally Reachable: False" is refused (RFC 1918, loopback, link-local,
+# 100.64.0.0/10, 192.0.0.0/24 except the .9/.10 anycast addresses,
+# 198.18.0.0/15, 240.0.0.0/4, fc00::/7, 2001::/23 except its globally reachable
+# entries, 3fff::/20, 5f00::/16, ...), plus NAT64/6to4/mapped IPv6 forms of them
 cipherrun --allow-private intranet.example.internal
 cipherrun --allow-cidr 10.20.0.0/16 host.internal
 # The monitor takes the same opt-ins, for addresses and local names alike

@@ -5,7 +5,10 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 ///
 /// # Security Requirements
 /// - Prevents SSRF attacks by blocking private IP ranges
-/// - Implements RFC 1918, RFC 4193, and other reserved ranges
+/// - Blocks every block the IANA IPv4 and IPv6 Special-Purpose Address
+///   Registries mark "Globally Reachable: False" (a more specific entry
+///   marked True, such as the PCP/TURN anycast addresses, stays reachable),
+///   plus transition prefixes that embed a non-public IPv4 address
 /// - OWASP A10:2021 - Server-Side Request Forgery
 pub fn is_private_ip(ip: &IpAddr) -> bool {
     match ip {
@@ -34,6 +37,44 @@ fn is_private_ipv4(ip: &Ipv4Addr) -> bool {
         || (ip.octets()[0] == 100 && ip.octets()[1] >= 64 && ip.octets()[1] <= 127)
         // Benchmarking range (198.18.0.0/15, RFC 2544)
         || (ip.octets()[0] == 198 && (ip.octets()[1] == 18 || ip.octets()[1] == 19))
+        || is_ietf_protocol_assignment_v4(ip)
+        // 6a44-relay anycast address (192.88.99.2/32, RFC 6751)
+        || ip.octets() == [192, 88, 99, 2]
+}
+
+/// IETF Protocol Assignments (192.0.0.0/24, RFC 6890) are not globally
+/// reachable, except the Port Control Protocol (192.0.0.9, RFC 7723) and
+/// TURN (192.0.0.10, RFC 8155) anycast addresses.
+fn is_ietf_protocol_assignment_v4(ip: &Ipv4Addr) -> bool {
+    let [a, b, c, d] = ip.octets();
+    a == 192 && b == 0 && c == 0 && d != 9 && d != 10
+}
+
+/// Whether `ip` lies in `prefix`/`length`.
+fn in_ipv6_prefix(ip: &Ipv6Addr, prefix: u128, length: u32) -> bool {
+    let mask = u128::MAX << (128 - length);
+    u128::from(*ip) & mask == prefix
+}
+
+/// IETF Protocol Assignments (2001::/23, RFC 2928) are not globally
+/// reachable unless a more specific IANA entry says so: the PCP, TURN and
+/// DNS-SD SRP anycast addresses, AMT (2001:3::/32), AS112-v6
+/// (2001:4:112::/48), ORCHIDv2 (2001:20::/28) and Drone Remote ID
+/// (2001:30::/28).
+fn is_ietf_protocol_assignment_v6(ip: &Ipv6Addr) -> bool {
+    const GLOBALLY_REACHABLE: [(u128, u32); 7] = [
+        (0x2001_0001_0000_0000_0000_0000_0000_0001, 128),
+        (0x2001_0001_0000_0000_0000_0000_0000_0002, 128),
+        (0x2001_0001_0000_0000_0000_0000_0000_0003, 128),
+        (0x2001_0003_0000_0000_0000_0000_0000_0000, 32),
+        (0x2001_0004_0112_0000_0000_0000_0000_0000, 48),
+        (0x2001_0020_0000_0000_0000_0000_0000_0000, 28),
+        (0x2001_0030_0000_0000_0000_0000_0000_0000, 28),
+    ];
+    in_ipv6_prefix(ip, 0x2001 << 112, 23)
+        && !GLOBALLY_REACHABLE
+            .iter()
+            .any(|(prefix, length)| in_ipv6_prefix(ip, *prefix, *length))
 }
 
 /// Check if IPv6 address is private/internal
@@ -52,11 +93,16 @@ fn is_private_ipv6(ip: &Ipv6Addr) -> bool {
             && ip.segments()[1] == 0
             && ip.segments()[2] == 0
             && ip.segments()[3] == 0)
-        // Benchmarking range (2001:2::/48, RFC 5180)
-        || (ip.segments()[0] == 0x2001 && ip.segments()[1] == 0x0002)
-        // Teredo tunneling prefix (2001::/32, RFC 4380). Treat transition
-        // tunnels as non-public targets for SSRF filtering.
-        || (ip.segments()[0] == 0x2001 && ip.segments()[1] == 0x0000)
+        // Dummy IPv6 prefix (100:0:0:1::/64, RFC 9780)
+        || in_ipv6_prefix(ip, 0x0100_0000_0000_0001 << 64, 64)
+        // IETF Protocol Assignments (2001::/23), which hold benchmarking
+        // (2001:2::/48, RFC 5180) and Teredo (2001::/32, RFC 4380; the
+        // registry says N/A, transition tunnels stay non-public targets)
+        || is_ietf_protocol_assignment_v6(ip)
+        // Documentation (3fff::/20, RFC 9637)
+        || in_ipv6_prefix(ip, 0x3fff << 112, 20)
+        // Segment Routing (SRv6) SIDs (5f00::/16, RFC 9602)
+        || ip.segments()[0] == 0x5f00
         // IPv4-mapped IPv6 addresses (::ffff:x.x.x.x)
         || is_ipv4_mapped_private(ip)
         // IPv4-compatible IPv6 addresses (::x.x.x.x, deprecated)
@@ -315,6 +361,60 @@ mod tests {
             is_private_ip(&"2001:0:4136:e378:8000:63bf:3fff:fdd2".parse().unwrap()),
             "Teredo transition addresses should not bypass SSRF filtering"
         );
+    }
+
+    #[test]
+    fn test_special_purpose_registry_blocks_follow_globally_reachable() {
+        // IANA IPv4/IPv6 Special-Purpose Address Registries, "Globally
+        // Reachable" column: False blocks are private, a more specific True
+        // entry inside a False block stays public.
+        for private in [
+            "192.0.0.0",
+            "192.0.0.1",
+            "192.0.0.8",
+            "192.0.0.11",
+            "192.0.0.170",
+            "192.0.0.171",
+            "192.0.0.255",
+            "192.88.99.2",
+            "::ffff:192.0.0.8",
+            "100:0:0:1::1",
+            "2001:1::4",
+            "2001:2::1",
+            "2001:4::1",
+            "2001:10::1",
+            "2001:1ff:ffff::1",
+            "3fff::1",
+            "3fff:fff:ffff::1",
+            "5f00::1",
+        ] {
+            assert!(
+                is_private_ip(&private.parse().unwrap()),
+                "{private} is not globally reachable"
+            );
+        }
+        for public in [
+            "192.0.0.9",
+            "192.0.0.10",
+            "192.0.1.1",
+            "192.88.99.1",
+            "2001:1::1",
+            "2001:1::2",
+            "2001:1::3",
+            "2001:3::1",
+            "2001:4:112::1",
+            "2001:20::1",
+            "2001:3f:ffff::1",
+            "2001:200::1",
+            "3fff:1000::1",
+            "100:0:0:2::1",
+            "5f01::1",
+        ] {
+            assert!(
+                !is_private_ip(&public.parse().unwrap()),
+                "{public} is globally reachable"
+            );
+        }
     }
 
     #[test]

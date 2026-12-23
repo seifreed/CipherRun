@@ -38,7 +38,10 @@ cipherrun --mx example.com --port 465  # SMTPS: implicit TLS on 465; any other -
   A domain with no MX, or only a null MX `.` (RFC 7505, e.g. `example.com`),
   exits 1 with `Error: DNS resolution failed for <domain>: No MX records found ...`.
 - Private and loopback addresses are refused (SSRF guard). Pass `--allow-private`
-  or `--allow-cidr <CIDR>` only for authorized internal targets.
+  or `--allow-cidr <CIDR>` only for authorized internal targets. "Private" is
+  every IANA special-purpose block marked not globally reachable (e.g.
+  `192.0.0.0/24` except `.9`/`.10`, `198.18.0.0/15`, `2001::/23` except its
+  anycast/AMT/AS112/ORCHIDv2 entries, `3fff::/20`, `5f00::/16`).
   The check covers the addresses actually connected to: with `-4` a private
   AAAA (e.g. `::1`) no longer refuses the scan; any private A still does.
 - A hostname resolving to several IPs is scanned per IP, then aggregated
