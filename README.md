@@ -604,10 +604,12 @@ invalid key) and `429` (`RateLimitErrorResponse` with `Retry-After` and
 route needs a `user` or `admin` key, the `400` of an unparsable query string
 or path parameter, and the `400` (malformed JSON), `413`, `415` and `422`
 rejections of request bodies. Every error, including these extractor
-rejections and a non-upgrade request to a WebSocket stream, is an
-`ApiErrorResponse` JSON body with a stable `error` code (`INVALID_QUERY`,
-`INVALID_PATH`, `MALFORMED_JSON`, `PAYLOAD_TOO_LARGE`,
-`UNSUPPORTED_MEDIA_TYPE`, `INVALID_BODY`, `INVALID_WEBSOCKET_UPGRADE`). `POST
+rejections, a non-upgrade request to a WebSocket stream, a path no route
+serves (404 `NOT_FOUND`) and a method the path does not support (405
+`METHOD_NOT_ALLOWED`, with an `Allow` header), is an `ApiErrorResponse` JSON
+body with a stable `error` code (`INVALID_QUERY`, `INVALID_PATH`,
+`MALFORMED_JSON`, `PAYLOAD_TOO_LARGE`, `UNSUPPORTED_MEDIA_TYPE`,
+`INVALID_BODY`, `INVALID_WEBSOCKET_UPGRADE`). `POST
 /api/v1/scan` documents its `Idempotency-Key` header and the `409` for a key
 reused with a different request. Server-side failures are listed too: `500`
 `INTERNAL_ERROR` when a stored scan job cannot be read or the scan behind a

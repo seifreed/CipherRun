@@ -356,6 +356,23 @@ pub struct ApiServer {
     state: Arc<AppState>,
 }
 
+/// A path no route serves. Like the Kubernetes API server, which answers an
+/// unknown path with a `Status` object, it gets the same JSON error body as
+/// every other failure instead of an empty 404.
+async fn unknown_route() -> ApiError {
+    ApiError::NotFound("No API route matches this path".to_string())
+}
+
+/// A method the matched path does not serve; axum still adds the `Allow`
+/// header (RFC 9110 §15.5.6).
+async fn method_not_allowed() -> ApiError {
+    ApiError::Rejected {
+        status: axum::http::StatusCode::METHOD_NOT_ALLOWED,
+        code: "METHOD_NOT_ALLOWED",
+        message: "This path does not support the request method".to_string(),
+    }
+}
+
 async fn handle_timeout_error(error: BoxError) -> ApiError {
     if error.is::<tower::timeout::error::Elapsed>() {
         ApiError::Timeout("Request timed out".to_string())
@@ -535,6 +552,9 @@ impl ApiServer {
             .route("/health", get(routes::health::health_check))
             // Add OpenAPI/Swagger UI if enabled
             .merge(self.swagger_routes())
+            // Unknown paths and methods answer with the JSON error body too.
+            .fallback(unknown_route)
+            .method_not_allowed_fallback(method_not_allowed)
             // Authenticate before the per-key limiter needs the principal.
             .layer(axum_middleware::from_fn_with_state(
                 self.state.clone(),

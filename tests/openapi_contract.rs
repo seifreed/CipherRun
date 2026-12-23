@@ -261,6 +261,50 @@ async fn extractor_rejections_are_documented_api_error_json() {
     }
 }
 
+/// A path or method no route serves answers with the same `ApiErrorResponse`
+/// JSON body as every other error, and a 405 keeps its `Allow` header.
+#[tokio::test]
+async fn unknown_paths_and_methods_are_api_error_json() {
+    for (request, status, code) in [
+        (
+            rejection_request("GET", "/api/v1/no-such-route", None, ""),
+            StatusCode::NOT_FOUND,
+            "NOT_FOUND",
+        ),
+        (
+            rejection_request("GET", "/no-such-route", None, ""),
+            StatusCode::NOT_FOUND,
+            "NOT_FOUND",
+        ),
+        (
+            rejection_request("PUT", "/api/v1/stats", None, ""),
+            StatusCode::METHOD_NOT_ALLOWED,
+            "METHOD_NOT_ALLOWED",
+        ),
+        (
+            rejection_request("PATCH", "/health", None, ""),
+            StatusCode::METHOD_NOT_ALLOWED,
+            "METHOD_NOT_ALLOWED",
+        ),
+    ] {
+        let app = production_router();
+        let response = common::api::send(&app, request).await;
+        assert_eq!(response.status(), status);
+        if status == StatusCode::METHOD_NOT_ALLOWED {
+            assert!(
+                response.headers().contains_key("allow"),
+                "405 must keep Allow"
+            );
+        }
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body should be readable");
+        let body: Value = serde_json::from_slice(&bytes).expect("error body is JSON");
+        assert_eq!(body["error"], code, "{body}");
+        assert_eq!(body["status"], status.as_u16(), "{body}");
+    }
+}
+
 /// A stored scan job the database backend cannot decode answers 500
 /// `INTERNAL_ERROR` on every route that reads the job; each must document it.
 #[tokio::test]
