@@ -109,7 +109,8 @@ impl PolicyEvaluator {
         results: &ScanAssessment,
         _target: &str,
     ) -> Result<Vec<PolicyViolation>> {
-        let rule = ProtocolRule::new(policy, &results.protocols, &results.any_supported_protocols);
+        let rule = ProtocolRule::new(policy, &results.protocols, &results.any_supported_protocols)
+            .with_backends(&results.backend_protocols);
         rule.evaluate(&results.target)
     }
 

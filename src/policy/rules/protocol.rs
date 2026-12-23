@@ -4,12 +4,15 @@ use crate::Result;
 use crate::policy::ProtocolPolicy;
 use crate::policy::violation::PolicyViolation;
 use crate::protocols::{Protocol, ProtocolTestResult};
+use std::net::IpAddr;
 use std::str::FromStr;
 
 pub struct ProtocolRule<'a> {
     policy: &'a ProtocolPolicy,
     results: &'a [ProtocolTestResult],
     any_supported_protocols: &'a [Protocol],
+    /// Each backend's own rows on a multi-IP target (empty otherwise).
+    backends: &'a [(IpAddr, Vec<ProtocolTestResult>)],
 }
 
 impl<'a> ProtocolRule<'a> {
@@ -22,6 +25,57 @@ impl<'a> ProtocolRule<'a> {
             policy,
             results,
             any_supported_protocols,
+            backends: &[],
+        }
+    }
+
+    /// Judge required protocols on each backend of a multi-IP target and
+    /// name the backends in findings (see
+    /// `ScanAssessment::backend_protocols`).
+    pub fn with_backends(mut self, backends: &'a [(IpAddr, Vec<ProtocolTestResult>)]) -> Self {
+        self.backends = backends;
+        self
+    }
+
+    /// The backends lacking `protocol`, or `[None]` when the single-address
+    /// (or aggregate) rows lack it.
+    fn backends_lacking(&self, protocol_name: &str, protocol: &Protocol) -> Vec<Option<IpAddr>> {
+        if self.backends.is_empty() {
+            return (!self.protocol_supported_by_any_result(protocol_name, Some(protocol)))
+                .then_some(None)
+                .into_iter()
+                .collect();
+        }
+        self.backends
+            .iter()
+            .filter(|(_, rows)| {
+                !rows
+                    .iter()
+                    .any(|row| row.protocol == *protocol && row.supported)
+            })
+            .map(|(ip, _)| Some(*ip))
+            .collect()
+    }
+
+    /// "Server accepts <protocol> connections", naming the backends that do
+    /// when only some backends of a multi-IP target accept it.
+    fn accepted_evidence(&self, protocol_name: &str, protocol: &Protocol) -> String {
+        let accepting: Vec<String> = self
+            .backends
+            .iter()
+            .filter(|(_, rows)| {
+                rows.iter()
+                    .any(|row| row.protocol == *protocol && row.supported)
+            })
+            .map(|(ip, _)| ip.to_string())
+            .collect();
+        if accepting.is_empty() || accepting.len() == self.backends.len() {
+            format!("Server accepts {protocol_name} connections")
+        } else {
+            format!(
+                "Server accepts {protocol_name} connections on backend {}",
+                accepting.join(", ")
+            )
         }
     }
 
@@ -34,20 +88,17 @@ impl<'a> ProtocolRule<'a> {
                 // Parse the protocol name to handle different string formats
                 let protocol_match = Self::parse_policy_protocol("required", protocol_name)?;
 
-                let is_supported =
-                    self.protocol_supported_by_any_result(protocol_name, Some(&protocol_match));
-
-                if !is_supported {
+                for backend in self.backends_lacking(protocol_name, &protocol_match) {
+                    let prefix = backend.map_or(String::new(), |ip| format!("Backend {ip}: "));
                     violations.push(
                         PolicyViolation::new(
                             "protocols.required",
                             "Required Protocol Check",
                             self.policy.action,
-                            format!("{} is required but not supported", protocol_name),
+                            format!("{prefix}{protocol_name} is required but not supported"),
                         )
                         .with_evidence(format!(
-                            "Server does not support required protocol: {}",
-                            protocol_name
+                            "{prefix}Server does not support required protocol: {protocol_name}"
                         ))
                         .with_remediation(format!(
                             "Enable {} in server configuration",
@@ -75,7 +126,7 @@ impl<'a> ProtocolRule<'a> {
                             self.policy.action,
                             format!("{} is prohibited but enabled", protocol_name),
                         )
-                        .with_evidence(format!("Server accepts {} connections", protocol_name))
+                        .with_evidence(self.accepted_evidence(protocol_name, &protocol_match))
                         .with_remediation(format!(
                             "Disable {} in server configuration",
                             protocol_name
@@ -195,6 +246,78 @@ mod tests {
         ProtocolRule::new(policy, results, any_supported_protocols)
             .evaluate("example.com:443")
             .expect("test assertion should succeed")
+    }
+
+    /// On a multi-IP target a required protocol is judged on each backend
+    /// and a missing one names its backend; a prohibited protocol only some
+    /// backends accept names them.
+    #[test]
+    fn multi_ip_protocol_findings_name_the_backend() {
+        let policy = ProtocolPolicy {
+            required: Some(vec!["TLSv1.2".to_string()]),
+            prohibited: Some(vec!["TLSv1.0".to_string()]),
+            ..base_policy()
+        };
+        let ip = |text: &str| -> IpAddr { text.parse().unwrap() };
+        let mut backends = vec![
+            (
+                ip("192.0.2.1"),
+                vec![
+                    protocol_result(Protocol::TLS10, false),
+                    protocol_result(Protocol::TLS12, true),
+                ],
+            ),
+            (
+                ip("192.0.2.2"),
+                vec![
+                    protocol_result(Protocol::TLS10, true),
+                    protocol_result(Protocol::TLS12, false),
+                ],
+            ),
+        ];
+        let aggregate = [
+            protocol_result(Protocol::TLS10, false),
+            protocol_result(Protocol::TLS12, false),
+        ];
+        let any_supported = [Protocol::TLS10, Protocol::TLS12];
+        let findings = |backends: &[(IpAddr, Vec<ProtocolTestResult>)]| {
+            ProtocolRule::new(&policy, &aggregate, &any_supported)
+                .with_backends(backends)
+                .evaluate("example.com:443")
+                .expect("protocol policy evaluates")
+                .into_iter()
+                .map(|violation| (violation.description, violation.evidence.unwrap()))
+                .collect::<Vec<_>>()
+        };
+        let pair =
+            |description: &str, evidence: &str| (description.to_string(), evidence.to_string());
+        assert_eq!(
+            findings(&backends),
+            [
+                pair(
+                    "Backend 192.0.2.2: TLSv1.2 is required but not supported",
+                    "Backend 192.0.2.2: Server does not support required protocol: TLSv1.2"
+                ),
+                pair(
+                    "TLSv1.0 is prohibited but enabled",
+                    "Server accepts TLSv1.0 connections on backend 192.0.2.2"
+                ),
+            ]
+        );
+
+        // Every backend accepting both: nothing is required, no names.
+        for (_, rows) in &mut backends {
+            for row in rows {
+                row.supported = true;
+            }
+        }
+        assert_eq!(
+            findings(&backends),
+            [pair(
+                "TLSv1.0 is prohibited but enabled",
+                "Server accepts TLSv1.0 connections"
+            )]
+        );
     }
 
     #[test]
