@@ -309,21 +309,15 @@ impl Args {
     /// those was given.
     pub(super) fn validate_dependent_args(&self) -> crate::Result<()> {
         let command = Self::command();
-        let name = |id: &str| {
-            command
-                .get_arguments()
-                .find(|arg| arg.get_id() == id)
-                .map_or_else(|| id.to_string(), flag_name)
-        };
+        let name = |id: &str| flag_names(&command, &[id]).concat();
         if let Some((id, needs)) = DEPENDENT_ARGS
             .iter()
             .find(|(id, needs)| self.given(id) && !needs.iter().any(|need| self.given(need)))
         {
-            let needs: Vec<String> = needs.iter().map(|need| name(need)).collect();
             crate::tls_bail!(
                 "{} is used only with {}; without it the flag would be ignored",
                 name(id),
-                needs.join(" or ")
+                flag_names(&command, needs).join(" or ")
             );
         }
         for (overriding, overridden) in OVERRIDING_ARGS {
@@ -359,14 +353,9 @@ impl Args {
         if !hostname_target {
             return Ok(());
         }
-        let command = Self::command();
-        let flag = command
-            .get_arguments()
-            .find(|arg| arg.get_id() == id)
-            .map_or_else(|| id.to_string(), flag_name);
         crate::tls_bail!(
             "{} applies only to targets given as an IP address; a hostname target is always sent as its own SNI (use --sni-name to send another name)",
-            flag
+            flag_names(&Self::command(), &[id]).concat()
         )
     }
 
@@ -379,19 +368,12 @@ impl Args {
     ) -> crate::Result<()> {
         let headers = request.should_run_http_headers_phase();
         let sends_http = headers || request.should_run_vulnerability_phase();
-        let command = Self::command();
-        let name = |id: &str| {
-            command
-                .get_arguments()
-                .find(|arg| arg.get_id() == id)
-                .map_or_else(|| id.to_string(), flag_name)
-        };
         if let Some(id) = HTTP_REQUEST_ARGS.iter().find(|id| self.given(id))
             && !sends_http
         {
             crate::tls_bail!(
                 "{} has no effect: this scan sends no HTTP request; add --headers (or a vulnerability check such as -B for BREACH)",
-                name(id)
+                flag_names(&Self::command(), &[id]).concat()
             );
         }
         if self.given("sneaky") && !headers {
@@ -459,6 +441,15 @@ impl Args {
             mode = mode.name
         )
     }
+}
+
+/// The command-line names of the arguments `ids`, in the order given. The
+/// ids come from the tables above, which a test checks against the command.
+fn flag_names(command: &clap::Command, ids: &[&str]) -> Vec<String> {
+    ids.iter()
+        .filter_map(|id| command.get_arguments().find(|arg| arg.get_id() == *id))
+        .map(flag_name)
+        .collect()
 }
 
 fn flag_name(arg: &clap::Arg) -> String {
