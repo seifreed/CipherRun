@@ -850,7 +850,11 @@ forever. Each sweep emits `database.retention.applied` with `max_age_days`,
 test that ended inconclusive and a cipher list that failed probes may have left
 incomplete; `--compare` and `--changes` leave such a protocol (and its cipher
 list) out instead of reporting it, its suites or the preferred protocol as
-changed. Scans stored before this was recorded compare as before. Scan persistence, repository reads/writes, scan history,
+changed. It also records which vulnerability checks a scan settled (confirmed
+or not vulnerable): a finding is reported as resolved or new only when both
+scans settled that check, so a scan without vulnerability checks (the default
+baseline) or with an inconclusive check no longer reads as "Vulnerability
+resolved". Scans stored before this was recorded compare as before. Scan persistence, repository reads/writes, scan history,
 certificate inventory, analytics, and database job-queue operations create
 opt-in DEBUG spans with static operation names; they inherit request
 correlation and omit SQL, identifiers, and input records. With the `otel`

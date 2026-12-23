@@ -64,8 +64,8 @@ impl ScanRepository for ScanRepositoryImpl {
             DatabasePool::Postgres(pool) => {
                 let result = sqlx::query(
                     r#"
-                    INSERT INTO scans (target_hostname, target_port, scan_timestamp, overall_grade, overall_score, scan_duration_ms, revocation_json, scanner_version, principal_id, tenant_id, created_by_key_id)
-                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+                    INSERT INTO scans (target_hostname, target_port, scan_timestamp, overall_grade, overall_score, scan_duration_ms, revocation_json, scanner_version, principal_id, tenant_id, created_by_key_id, conclusive_vulnerability_checks)
+                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
                     RETURNING scan_id
                     "#
                 )
@@ -80,6 +80,7 @@ impl ScanRepository for ScanRepositoryImpl {
                 .bind(&scan.principal_id)
                 .bind(&scan.tenant_id)
                 .bind(&scan.created_by_key_id)
+                .bind(&scan.conclusive_vulnerability_checks)
                 .fetch_one(pool)
                 .await
                 .map_err(|e| crate::TlsError::DatabaseError(format!("Failed to insert scan: {}", e)))?;
@@ -89,8 +90,8 @@ impl ScanRepository for ScanRepositoryImpl {
             DatabasePool::Sqlite(pool) => {
                 let result = sqlx::query(
                     r#"
-                    INSERT INTO scans (target_hostname, target_port, scan_timestamp, overall_grade, overall_score, scan_duration_ms, revocation_json, scanner_version, principal_id, tenant_id, created_by_key_id)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    INSERT INTO scans (target_hostname, target_port, scan_timestamp, overall_grade, overall_score, scan_duration_ms, revocation_json, scanner_version, principal_id, tenant_id, created_by_key_id, conclusive_vulnerability_checks)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     "#
                 )
                 .bind(&scan.target_hostname)
@@ -104,6 +105,7 @@ impl ScanRepository for ScanRepositoryImpl {
                 .bind(&scan.principal_id)
                 .bind(&scan.tenant_id)
                 .bind(&scan.created_by_key_id)
+                .bind(&scan.conclusive_vulnerability_checks)
                 .execute(pool)
                 .await
                 .map_err(|e| crate::TlsError::DatabaseError(format!("Failed to insert scan: {}", e)))?;
@@ -601,7 +603,8 @@ mod tests {
                 overall_grade VARCHAR(5), overall_score INTEGER, \
                 scan_duration_ms BIGINT, revocation_json TEXT, \
                 scanner_version VARCHAR(50), principal_id TEXT, \
-                tenant_id TEXT, created_by_key_id TEXT\
+                tenant_id TEXT, created_by_key_id TEXT, \
+                conclusive_vulnerability_checks TEXT\
             )",
         )
         .execute(&postgres)

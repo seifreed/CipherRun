@@ -321,6 +321,8 @@ database history (`--db-config`, `--store`, `--history`, ...). See `--help`.
 `--compare`/`--changes` on stored scans skip a protocol that was inconclusive
 in either scan and a cipher list with failed probes, like `diff` (no
 `not_compared` list there; a debug event `database.history.protocols_not_compared`).
+A stored finding is reported resolved/new only when both scans settled that
+check, so storing a default scan (no vuln checks) after `-U` is not "resolved".
 Non-scan modes (subcommands, `--serve`, `--worker`, `--monitor`,
 `--test-alert`, `--ct-logs`, analytics, `--db-init`/`--cleanup-days`/`--history`,
 and the exit-early `--show-ciphers`/`--list-compliance`/`--local`/`--*-config-example`)

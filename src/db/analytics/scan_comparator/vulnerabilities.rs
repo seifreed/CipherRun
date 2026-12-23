@@ -3,8 +3,8 @@
 use super::{ScanComparator, VulnInfo, VulnerabilityDiff};
 use crate::db::VulnerabilityRecord;
 use crate::db::analytics::vulnerability_matching::{
-    allows_ambiguous_zero_score_pairing, vulnerability_match_score, vulnerability_record_changed,
-    vulnerability_sort_key,
+    ComparableVulnerabilityChecks, allows_ambiguous_zero_score_pairing, vulnerability_match_score,
+    vulnerability_record_changed, vulnerability_sort_key,
 };
 use crate::db::connection::DatabasePool;
 use std::collections::{BTreeMap, BTreeSet};
@@ -25,6 +25,7 @@ impl ScanComparator {
         &self,
         scan_id_1: i64,
         scan_id_2: i64,
+        checks: &ComparableVulnerabilityChecks,
     ) -> crate::Result<VulnerabilityDiff> {
         let vulns1 = self.get_vulnerabilities(scan_id_1).await?;
         let vulns2 = self.get_vulnerabilities(scan_id_2).await?;
@@ -62,6 +63,13 @@ impl ScanComparator {
             .cloned()
             .chain(grouped2.keys().cloned())
             .collect();
+        let (vuln_types, unsettled): (BTreeSet<String>, BTreeSet<String>) = vuln_types
+            .into_iter()
+            .partition(|vuln_type| checks.contains(vuln_type));
+        if !unsettled.is_empty() {
+            #[rustfmt::skip]
+            tracing::debug!(event_name = "database.scan_comparison.vulnerabilities_not_compared", vulnerability_type_count = unsettled.len(), outcome = "check_not_settled", "A scan did not settle these vulnerability checks; not compared");
+        }
 
         for vuln_type in vuln_types {
             let mut old_vulns = grouped1.remove(&vuln_type).unwrap_or_default();

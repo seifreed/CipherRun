@@ -291,7 +291,7 @@ Connection timestamps from the https-logger, `-e --tls12` (363 probe connections
 | `--history` | both stored scans of 127.0.0.1:19443 | verified |
 | `--history-limit 1` | one row | verified |
 | `--compare 1:3` | side-by-side comparison | verified |
-| `--changes` | change report for the last N days | verified; a scan without cipher (or protocol) data, such as `-p` next to `-e`, is not diffed for that data, so no false cipher changes; nor is a protocol inconclusive in either scan, or a cipher list with failed probes |
+| `--changes` | change report for the last N days | verified; a scan without cipher (or protocol) data, such as `-p` next to `-e`, is not diffed for that data, so no false cipher changes; nor is a protocol inconclusive in either scan, a cipher list with failed probes, or a vulnerability check either scan did not settle (not run, inconclusive) |
 | `--trends` | trend report | verified |
 | `--dashboard` | dashboard JSON | verified |
 | `--cleanup-days 1` | `Deleted 0 old scan(s)` | verified |

@@ -3,6 +3,7 @@ use crate::certificates::revocation::RevocationResult;
 use crate::certificates::validator::parse_cert_date;
 use crate::utils::network::{normalize_dns_hostname, split_target_host_port};
 use chrono::{DateTime, Utc};
+use std::collections::{BTreeMap, BTreeSet};
 
 fn parse_persisted_cert_date(raw: &str, field: &str) -> crate::Result<DateTime<Utc>> {
     parse_cert_date(raw).ok_or_else(|| crate::TlsError::ParseError {
@@ -33,6 +34,10 @@ pub struct PersistedScan {
     pub protocols: Vec<PersistedProtocol>,
     pub ciphers: Vec<PersistedCipher>,
     pub vulnerabilities: Vec<PersistedVulnerability>,
+    /// Vulnerability types the scan settled: a check that confirmed the
+    /// vulnerability, or ended not vulnerable / not applicable. Empty when
+    /// the scan ran no vulnerability check.
+    pub conclusive_vulnerability_checks: BTreeSet<String>,
     pub ratings: Vec<PersistedRating>,
     pub certificates: Vec<PersistedCertificate>,
 }
@@ -195,6 +200,28 @@ impl PersistedScan {
             })
             .collect();
 
+        // A type with any confirmed result is settled as vulnerable; otherwise
+        // every result must have ended not vulnerable (or not applicable).
+        let mut settled: BTreeMap<String, (bool, bool)> = BTreeMap::new();
+        for finding in &results.vulnerabilities {
+            use crate::vulnerabilities::FindingStatus;
+            let status = finding.status();
+            let (confirmed, all_clean) = settled
+                .entry(format!("{:?}", finding.vuln_type))
+                .or_insert((false, true));
+            *confirmed |= status == FindingStatus::ConfirmedVulnerable;
+            *all_clean &= matches!(
+                status,
+                FindingStatus::NotVulnerable | FindingStatus::NotApplicable
+            );
+        }
+        let conclusive_vulnerability_checks = settled
+            .into_iter()
+            .filter_map(|(vuln_type, (confirmed, all_clean))| {
+                (confirmed || all_clean).then_some(vuln_type)
+            })
+            .collect();
+
         let ratings = results
             .ssl_rating()
             .map(|rating| {
@@ -283,6 +310,7 @@ impl PersistedScan {
             protocols,
             ciphers,
             vulnerabilities,
+            conclusive_vulnerability_checks,
             ratings,
             certificates,
         })
@@ -541,6 +569,51 @@ mod tests {
                 ("TLS 1.1", false, false),
                 ("TLS 1.0", false, false),
             ]
+        );
+    }
+
+    #[test]
+    fn records_the_vulnerability_checks_the_scan_settled() {
+        let finding = |vuln_type, vulnerable, inconclusive| VulnerabilityResult {
+            vuln_type,
+            vulnerable,
+            inconclusive,
+            details: String::new(),
+            cve: None,
+            cwe: None,
+            severity: Severity::High,
+        };
+        let results = ScanResults {
+            target: "example.com".to_string(),
+            vulnerabilities: vec![
+                finding(VulnerabilityType::Heartbleed, false, true),
+                finding(VulnerabilityType::Heartbleed, true, false),
+                finding(VulnerabilityType::ROBOT, false, true),
+                finding(VulnerabilityType::BEAST, false, false),
+                finding(VulnerabilityType::BREACH, true, true),
+                finding(VulnerabilityType::GREASE, false, false),
+            ],
+            ..Default::default()
+        };
+
+        let persisted = PersistedScan::from_scan_results(&results).unwrap();
+        assert_eq!(
+            persisted
+                .conclusive_vulnerability_checks
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ["BEAST", "GREASE", "Heartbleed"]
+        );
+        let unscanned = ScanResults {
+            target: "example.com".to_string(),
+            ..Default::default()
+        };
+        assert!(
+            PersistedScan::from_scan_results(&unscanned)
+                .unwrap()
+                .conclusive_vulnerability_checks
+                .is_empty()
         );
     }
 

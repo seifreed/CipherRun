@@ -8,6 +8,7 @@ mod protocols;
 mod ratings;
 mod vulnerabilities;
 
+use crate::db::analytics::vulnerability_matching::ComparableVulnerabilityChecks;
 use crate::db::connection::DatabasePool;
 use crate::db::{CipherRunDatabase, ScanRecord};
 use chrono::{DateTime, Utc};
@@ -192,7 +193,10 @@ impl ScanComparator {
         let certificate_diff = self.compare_certificates(scan_id_1, scan_id_2).await?;
 
         // Compare vulnerabilities
-        let vulnerability_diff = self.compare_vulnerabilities(scan_id_1, scan_id_2).await?;
+        let checks = ComparableVulnerabilityChecks::between(&scan_1, &scan_2)?;
+        let vulnerability_diff = self
+            .compare_vulnerabilities(scan_id_1, scan_id_2, &checks)
+            .await?;
 
         // Compare ratings
         let rating_diff = self
@@ -262,7 +266,7 @@ impl ScanComparator {
         match self.db.pool() {
             DatabasePool::Postgres(pool) => {
                 let result = sqlx::query_as::<_, ScanRecord>(
-                    "SELECT scan_id, target_hostname, target_port, scan_timestamp, overall_grade, overall_score, scan_duration_ms, revocation_json, scanner_version, principal_id, tenant_id, created_by_key_id FROM scans WHERE scan_id = $1"
+                    "SELECT scan_id, target_hostname, target_port, scan_timestamp, overall_grade, overall_score, scan_duration_ms, revocation_json, scanner_version, principal_id, tenant_id, created_by_key_id, conclusive_vulnerability_checks FROM scans WHERE scan_id = $1"
                 )
                 .bind(scan_id)
                 .fetch_optional(pool)
@@ -272,7 +276,7 @@ impl ScanComparator {
             }
             DatabasePool::Sqlite(pool) => {
                 let result = sqlx::query_as::<_, ScanRecord>(
-                    "SELECT scan_id, target_hostname, target_port, scan_timestamp, overall_grade, overall_score, scan_duration_ms, revocation_json, scanner_version, principal_id, tenant_id, created_by_key_id FROM scans WHERE scan_id = ?"
+                    "SELECT scan_id, target_hostname, target_port, scan_timestamp, overall_grade, overall_score, scan_duration_ms, revocation_json, scanner_version, principal_id, tenant_id, created_by_key_id, conclusive_vulnerability_checks FROM scans WHERE scan_id = ?"
                 )
                 .bind(scan_id)
                 .fetch_optional(pool)
@@ -526,7 +530,7 @@ mod tests {
             .expect("test should remove the vulnerabilities table");
 
         let error = ScanComparator::new(Arc::new(database))
-            .compare_vulnerabilities(1, 2)
+            .compare_vulnerabilities(1, 2, &ComparableVulnerabilityChecks::default())
             .await
             .expect_err("missing vulnerabilities table should fail the comparison");
         assert!(
@@ -595,7 +599,8 @@ mod tests {
                 scanner_version TEXT,
                 principal_id TEXT,
                 tenant_id TEXT,
-                created_by_key_id TEXT
+                created_by_key_id TEXT,
+                conclusive_vulnerability_checks TEXT
             )",
         )
         .execute(&pool)
@@ -711,7 +716,7 @@ mod tests {
         )));
         let comparator = ScanComparator::new(database);
         let diff = comparator
-            .compare_vulnerabilities(1, 2)
+            .compare_vulnerabilities(1, 2, &ComparableVulnerabilityChecks::default())
             .await
             .expect("PostgreSQL vulnerability comparison should succeed");
         assert_eq!(diff.resolved.len(), 1);
@@ -722,7 +727,7 @@ mod tests {
             .await
             .expect("test should remove the vulnerabilities table");
         let error = comparator
-            .compare_vulnerabilities(1, 2)
+            .compare_vulnerabilities(1, 2, &ComparableVulnerabilityChecks::default())
             .await
             .expect_err("a missing PostgreSQL vulnerabilities table should fail lookup");
         assert!(

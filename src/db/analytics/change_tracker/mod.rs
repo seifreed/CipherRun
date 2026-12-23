@@ -5,8 +5,8 @@ use crate::db::analytics::protocol_identity::{
     is_ssl_protocol, is_tls_version, protocol_identity, uncertain_protocols,
 };
 use crate::db::analytics::vulnerability_matching::{
-    allows_ambiguous_zero_score_pairing, vulnerability_match_score, vulnerability_record_changed,
-    vulnerability_sort_key,
+    ComparableVulnerabilityChecks, allows_ambiguous_zero_score_pairing, vulnerability_match_score,
+    vulnerability_record_changed, vulnerability_sort_key,
 };
 use crate::db::connection::DatabasePool;
 use crate::db::{
@@ -300,7 +300,12 @@ impl ChangeTracker {
         // Detect vulnerability changes
         changes.append(
             &mut self
-                .detect_vulnerability_changes(scan_id_1, scan_id_2, timestamp)
+                .detect_vulnerability_changes(
+                    scan_id_1,
+                    scan_id_2,
+                    &ComparableVulnerabilityChecks::between(&scan1, &scan2)?,
+                    timestamp,
+                )
                 .await?,
         );
 
@@ -378,8 +383,8 @@ impl ChangeTracker {
     async fn get_scan_by_id(&self, scan_id: i64) -> crate::Result<Option<ScanRecord>> {
         Ok(dual_query_fetch_optional!(
             self,
-            "SELECT scan_id, target_hostname, target_port, scan_timestamp, overall_grade, overall_score, scan_duration_ms, revocation_json, scanner_version, principal_id, tenant_id, created_by_key_id FROM scans WHERE scan_id = $1",
-            "SELECT scan_id, target_hostname, target_port, scan_timestamp, overall_grade, overall_score, scan_duration_ms, revocation_json, scanner_version, principal_id, tenant_id, created_by_key_id FROM scans WHERE scan_id = ?",
+            "SELECT scan_id, target_hostname, target_port, scan_timestamp, overall_grade, overall_score, scan_duration_ms, revocation_json, scanner_version, principal_id, tenant_id, created_by_key_id, conclusive_vulnerability_checks FROM scans WHERE scan_id = $1",
+            "SELECT scan_id, target_hostname, target_port, scan_timestamp, overall_grade, overall_score, scan_duration_ms, revocation_json, scanner_version, principal_id, tenant_id, created_by_key_id, conclusive_vulnerability_checks FROM scans WHERE scan_id = ?",
             "Failed to fetch scan",
             scan_id
         )?)
@@ -1199,7 +1204,7 @@ mod tests {
             .await
             .expect("test PostgreSQL schema should accept connections");
         for ddl in [
-            "CREATE TABLE scans (scan_id BIGINT PRIMARY KEY, target_hostname TEXT NOT NULL, target_port INTEGER NOT NULL, scan_timestamp TIMESTAMPTZ NOT NULL, overall_grade TEXT, overall_score INTEGER, scan_duration_ms BIGINT, revocation_json TEXT, scanner_version TEXT, principal_id TEXT, tenant_id TEXT, created_by_key_id TEXT)",
+            "CREATE TABLE scans (scan_id BIGINT PRIMARY KEY, target_hostname TEXT NOT NULL, target_port INTEGER NOT NULL, scan_timestamp TIMESTAMPTZ NOT NULL, overall_grade TEXT, overall_score INTEGER, scan_duration_ms BIGINT, revocation_json TEXT, scanner_version TEXT, principal_id TEXT, tenant_id TEXT, created_by_key_id TEXT, conclusive_vulnerability_checks TEXT)",
             "CREATE TABLE protocols (protocol_id BIGINT PRIMARY KEY, scan_id BIGINT NOT NULL, protocol_name TEXT NOT NULL, enabled BOOLEAN NOT NULL, preferred BOOLEAN NOT NULL, inconclusive BOOLEAN NOT NULL DEFAULT FALSE, cipher_list_incomplete BOOLEAN NOT NULL DEFAULT FALSE)",
             "CREATE TABLE cipher_suites (cipher_id BIGINT PRIMARY KEY, scan_id BIGINT NOT NULL, protocol_name TEXT NOT NULL, cipher_name TEXT NOT NULL, key_exchange TEXT, authentication TEXT, encryption TEXT, mac TEXT, bits INTEGER, forward_secrecy BOOLEAN NOT NULL, strength TEXT NOT NULL)",
             "CREATE TABLE certificates (cert_id BIGINT PRIMARY KEY, fingerprint_sha256 TEXT NOT NULL, subject TEXT NOT NULL, issuer TEXT NOT NULL, serial_number TEXT, not_before TIMESTAMPTZ NOT NULL, not_after TIMESTAMPTZ NOT NULL, signature_algorithm TEXT, public_key_algorithm TEXT, public_key_size INTEGER, san_domains TEXT[], is_ca BOOLEAN NOT NULL, key_usage TEXT[], extended_key_usage TEXT[], der_bytes BYTEA, created_at TIMESTAMPTZ NOT NULL)",
@@ -1386,6 +1391,7 @@ mod tests {
             protocols,
             ciphers,
             vulnerabilities: Vec::new(),
+            conclusive_vulnerability_checks: Default::default(),
             ratings: Vec::new(),
             certificates: Vec::new(),
         };
@@ -1530,5 +1536,156 @@ mod tests {
             );
             assert_eq!(comparison.protocol_diff.preferred_change, None);
         }
+    }
+
+    async fn store_findings(db: &CipherRunDatabase, confirmed: &[&str], settled: &[&str]) -> i64 {
+        let scan = crate::application::PersistedScan {
+            target_hostname: "findings.example".to_string(),
+            target_port: 443,
+            principal_id: None,
+            tenant_id: None,
+            created_by_key_id: None,
+            overall_grade: None,
+            overall_score: None,
+            scan_duration_ms: 0,
+            revocation: None,
+            protocols: Vec::new(),
+            ciphers: Vec::new(),
+            vulnerabilities: confirmed
+                .iter()
+                .map(
+                    |vuln_type| crate::application::persistence::PersistedVulnerability {
+                        vulnerability_type: (*vuln_type).to_string(),
+                        severity: "high".to_string(),
+                        description: Some(format!("{vuln_type} confirmed")),
+                        cve_id: None,
+                    },
+                )
+                .collect(),
+            conclusive_vulnerability_checks: settled.iter().map(|t| (*t).to_string()).collect(),
+            ratings: Vec::new(),
+            certificates: Vec::new(),
+        };
+        db.store_scan(&scan).await.expect("scan should be stored")
+    }
+
+    async fn assert_unsettled_checks_are_not_changes(db: Arc<CipherRunDatabase>) {
+        let baseline = store_findings(
+            &db,
+            &["Heartbleed", "ROBOT"],
+            &["Heartbleed", "ROBOT", "POODLE"],
+        )
+        .await;
+        // A default scan runs no vulnerability check.
+        let no_checks = store_findings(&db, &[], &[]).await;
+        // Heartbleed fixed, POODLE new, ROBOT inconclusive.
+        let later = store_findings(&db, &["POODLE"], &["Heartbleed", "POODLE"]).await;
+
+        let tracker = ChangeTracker::new(db.clone());
+        let comparator = crate::db::analytics::ScanComparator::new(db.clone());
+        let vulnerability_changes = |changes: Vec<ChangeEvent>| -> Vec<String> {
+            changes
+                .into_iter()
+                .filter(|change| change.change_type == ChangeType::Vulnerability)
+                .map(|change| change.description)
+                .collect()
+        };
+        for (older, newer) in [(baseline, no_checks), (no_checks, baseline)] {
+            let changes = tracker.detect_changes_between(older, newer).await.unwrap();
+            assert_eq!(vulnerability_changes(changes), Vec::<String>::new());
+            let diff = comparator.compare_scans(older, newer).await.unwrap();
+            assert!(diff.vulnerability_diff.resolved.is_empty());
+            assert!(diff.vulnerability_diff.new.is_empty());
+        }
+
+        let changes = tracker
+            .detect_changes_between(baseline, later)
+            .await
+            .unwrap();
+        assert_eq!(
+            vulnerability_changes(changes),
+            [
+                "New vulnerability detected: POODLE",
+                "Vulnerability resolved: Heartbleed"
+            ]
+        );
+        let diff = comparator.compare_scans(baseline, later).await.unwrap();
+        let types = |infos: &[crate::db::analytics::scan_comparator::VulnInfo]| {
+            infos
+                .iter()
+                .map(|info| info.vuln_type.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(types(&diff.vulnerability_diff.resolved), ["Heartbleed"]);
+        assert_eq!(types(&diff.vulnerability_diff.new), ["POODLE"]);
+        assert!(diff.vulnerability_diff.unchanged.is_empty());
+    }
+
+    #[tokio::test]
+    async fn vulnerability_checks_a_scan_did_not_settle_are_not_reported_as_changes() {
+        assert_unsettled_checks_are_not_changes(setup_db("change-tracker-unsettled").await).await;
+    }
+
+    #[cfg(feature = "db-postgres")]
+    #[tokio::test]
+    async fn postgres_keeps_unsettled_vulnerability_checks_out_of_changes() {
+        use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+        use std::str::FromStr;
+
+        let Ok(url) = std::env::var("CIPHERRUN_TEST_POSTGRES_URL") else {
+            return;
+        };
+        let admin = PgPoolOptions::new()
+            .connect_with(PgConnectOptions::from_str(&url).expect("test URL should be valid"))
+            .await
+            .expect("test PostgreSQL should accept connections");
+        let schema = format!("cipherrun_unsettled_{}", uuid::Uuid::new_v4().simple());
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
+            .execute(&admin)
+            .await
+            .expect("test schema should be created");
+        let pool = PgPoolOptions::new()
+            .connect_with(
+                PgConnectOptions::from_str(&url)
+                    .expect("test URL should be valid")
+                    .options([("search_path", schema.as_str())]),
+            )
+            .await
+            .expect("test PostgreSQL schema should accept connections");
+        let pool = DatabasePool::Postgres(pool);
+        crate::db::run_migrations(&pool)
+            .await
+            .expect("PostgreSQL migrations should apply");
+        assert_unsettled_checks_are_not_changes(Arc::new(CipherRunDatabase::from_pool(pool))).await;
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+            .execute(&admin)
+            .await
+            .expect("test schema should be removed");
+    }
+
+    #[tokio::test]
+    async fn invalid_stored_vulnerability_checks_fail_the_comparison() {
+        let db = setup_db("change-tracker-bad-checks").await;
+        let older = store_findings(&db, &[], &[]).await;
+        let newer = store_findings(&db, &[], &[]).await;
+        let DatabasePool::Sqlite(pool) = db.pool() else {
+            panic!("expected sqlite pool");
+        };
+        sqlx::query(
+            "UPDATE scans SET conclusive_vulnerability_checks = 'not json' WHERE scan_id = ?",
+        )
+        .bind(newer)
+        .execute(pool)
+        .await
+        .expect("fixture should corrupt the stored checks");
+        let error = ChangeTracker::new(db.clone())
+            .detect_changes_between(older, newer)
+            .await
+            .expect_err("unreadable checks should fail");
+        assert!(
+            error
+                .to_string()
+                .contains("Invalid scan field conclusive_vulnerability_checks")
+        );
     }
 }

@@ -144,6 +144,15 @@ impl CipherRunDatabase {
             None => None,
         };
         scan = scan.with_revocation_json(revocation_json);
+        let conclusive_checks = serde_json::Value::from(
+            results
+                .conclusive_vulnerability_checks
+                .iter()
+                .cloned()
+                .collect::<Vec<_>>(),
+        )
+        .to_string();
+        scan = scan.with_conclusive_vulnerability_checks(Some(conclusive_checks));
 
         // Insert scan
         let scan_id = self.scan_repo.create_scan(&scan).await?;
@@ -373,6 +382,7 @@ mod tests {
             protocols: Vec::new(),
             ciphers: Vec::new(),
             vulnerabilities: Vec::new(),
+            conclusive_vulnerability_checks: Default::default(),
             ratings: Vec::new(),
             certificates: Vec::new(),
         };
@@ -423,6 +433,7 @@ mod tests {
             protocols: Vec::new(),
             ciphers: Vec::new(),
             vulnerabilities: Vec::new(),
+            conclusive_vulnerability_checks: Default::default(),
             ratings: Vec::new(),
             certificates: Vec::new(),
         };
@@ -483,6 +494,7 @@ mod tests {
                 description: None,
                 cve_id: None,
             }],
+            conclusive_vulnerability_checks: Default::default(),
             ratings: Vec::new(),
             certificates: Vec::new(),
         };
@@ -538,6 +550,7 @@ mod tests {
                 description: None,
                 cve_id: None,
             }],
+            conclusive_vulnerability_checks: Default::default(),
             ratings: Vec::new(),
             certificates: Vec::new(),
         };
@@ -600,6 +613,7 @@ mod tests {
                 description: None,
                 cve_id: None,
             }],
+            conclusive_vulnerability_checks: Default::default(),
             ratings: vec![PersistedRating {
                 category: "protocol".to_string(),
                 score: 0,
@@ -644,6 +658,7 @@ mod tests {
             protocols: Vec::new(),
             ciphers: Vec::new(),
             vulnerabilities: Vec::new(),
+            conclusive_vulnerability_checks: Default::default(),
             ratings: Vec::new(),
             certificates: Vec::new(),
         };
@@ -686,6 +701,7 @@ mod tests {
             protocols: Vec::new(),
             ciphers: Vec::new(),
             vulnerabilities: Vec::new(),
+            conclusive_vulnerability_checks: Default::default(),
             ratings: Vec::new(),
             certificates: Vec::new(),
         };
@@ -748,6 +764,7 @@ mod tests {
             }],
             ciphers: Vec::new(),
             vulnerabilities: Vec::new(),
+            conclusive_vulnerability_checks: Default::default(),
             ratings: Vec::new(),
             certificates: Vec::new(),
         };

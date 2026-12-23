@@ -2,12 +2,14 @@
 
 use super::*;
 use crate::db::analytics::severity_label::normalized_severity_label;
+use crate::db::analytics::vulnerability_matching::ComparableVulnerabilityChecks;
 
 impl ChangeTracker {
     pub(super) async fn detect_vulnerability_changes(
         &self,
         scan_id_1: i64,
         scan_id_2: i64,
+        checks: &ComparableVulnerabilityChecks,
         timestamp: DateTime<Utc>,
     ) -> crate::Result<Vec<ChangeEvent>> {
         let vulns1 = self.get_vulnerabilities(scan_id_1).await?;
@@ -36,6 +38,13 @@ impl ChangeTracker {
             .cloned()
             .chain(grouped2.keys().cloned())
             .collect();
+        let (vuln_types, unsettled): (BTreeSet<String>, BTreeSet<String>) = vuln_types
+            .into_iter()
+            .partition(|vuln_type| checks.contains(vuln_type));
+        if !unsettled.is_empty() {
+            #[rustfmt::skip]
+            tracing::debug!(event_name = "database.change_tracker.vulnerabilities_not_compared", vulnerability_type_count = unsettled.len(), outcome = "check_not_settled", "A scan did not settle these vulnerability checks; not compared");
+        }
 
         for vuln_type in vuln_types {
             let mut old_vulns = grouped1.remove(&vuln_type).unwrap_or_default();

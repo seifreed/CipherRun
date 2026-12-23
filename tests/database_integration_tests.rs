@@ -462,6 +462,7 @@ async fn test_store_scan_duplicate_certificate_dedupes_to_same_cert_id() {
         protocols: vec![],
         ciphers: vec![],
         vulnerabilities: vec![],
+        conclusive_vulnerability_checks: Default::default(),
         ratings: vec![],
         certificates: vec![PersistedCertificate {
             fingerprint_sha256: fingerprint.to_string(),

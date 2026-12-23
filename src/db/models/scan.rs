@@ -25,6 +25,12 @@ pub struct ScanRecord {
     pub tenant_id: Option<String>,
     #[sqlx(default)]
     pub created_by_key_id: Option<String>,
+    /// JSON array of the vulnerability types the scan settled (confirmed
+    /// vulnerable or not vulnerable). `None` for scans stored before this was
+    /// recorded.
+    #[sqlx(default)]
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub conclusive_vulnerability_checks: Option<String>,
 }
 
 impl ScanRecord {
@@ -43,6 +49,7 @@ impl ScanRecord {
             principal_id: None,
             tenant_id: None,
             created_by_key_id: None,
+            conclusive_vulnerability_checks: None,
         }
     }
 
@@ -66,6 +73,12 @@ impl ScanRecord {
     /// Set serialized revocation data for the scan.
     pub fn with_revocation_json(mut self, revocation_json: Option<String>) -> Self {
         self.revocation_json = revocation_json;
+        self
+    }
+
+    /// Set the vulnerability checks the scan settled (JSON array).
+    pub fn with_conclusive_vulnerability_checks(mut self, checks: Option<String>) -> Self {
+        self.conclusive_vulnerability_checks = checks;
         self
     }
 

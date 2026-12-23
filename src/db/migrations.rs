@@ -57,6 +57,10 @@ const SQLITE_MIGRATIONS: &[(&str, &str)] = &[
         "20261223_001_add_protocol_uncertainty.sql",
         include_str!("../../migrations/20261223_001_add_protocol_uncertainty.sql"),
     ),
+    (
+        "20261223_002_add_conclusive_vulnerability_checks.sql",
+        include_str!("../../migrations/20261223_002_add_conclusive_vulnerability_checks.sql"),
+    ),
 ];
 
 /// SQLite down migrations compiled into the binary, keyed by file name.
@@ -72,6 +76,10 @@ const SQLITE_DOWN_MIGRATIONS: &[(&str, &str)] = &[
     (
         "20261223_001_add_protocol_uncertainty.down.sql",
         include_str!("../../migrations/20261223_001_add_protocol_uncertainty.down.sql"),
+    ),
+    (
+        "20261223_002_add_conclusive_vulnerability_checks.down.sql",
+        include_str!("../../migrations/20261223_002_add_conclusive_vulnerability_checks.down.sql"),
     ),
 ];
 
@@ -622,6 +630,21 @@ mod tests {
         run_migrations(&pool)
             .await
             .expect("migrations should succeed");
+
+        revert_migration(&pool)
+            .await
+            .expect("vulnerability checks revert should succeed");
+
+        if let DatabasePool::Sqlite(sqlite_pool) = &pool {
+            let columns = sqlx::query("PRAGMA table_info(scans)")
+                .fetch_all(sqlite_pool)
+                .await
+                .expect("test assertion should succeed");
+            assert!(!columns.iter().any(|row| {
+                row.try_get::<String, _>("name").ok().as_deref()
+                    == Some("conclusive_vulnerability_checks")
+            }));
+        }
 
         revert_migration(&pool)
             .await
