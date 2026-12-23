@@ -578,7 +578,10 @@ reused with a different request. Server-side failures are listed too: `500`
 `INTERNAL_ERROR` when a stored scan job cannot be read or the scan behind a
 compliance check or policy evaluation fails (for example, an unreachable
 target), and `503` when the database or `policy_dir` a route needs is not
-configured. `DELETE /api/v1/scan/{id}` answers a `CancelScanResponse`. `tests/openapi_contract.rs` sends unauthenticated,
+configured. `DELETE /api/v1/scan/{id}` answers a `CancelScanResponse`. Every
+authenticated operation lists both security schemes, `api_key` (`X-API-Key`)
+and `bearer` (`Authorization: Bearer`), so a generated client authenticates
+with either one (send only one: the server rejects a request carrying both). `tests/openapi_contract.rs` sends unauthenticated,
 read-only, user and admin requests to every operation of the production router
 and fails on any undocumented status.
 

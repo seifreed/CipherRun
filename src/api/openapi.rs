@@ -19,7 +19,9 @@ use utoipa::{
         ArrayBuilder, Content, ContentBuilder, Header, HeaderBuilder, Object, ObjectBuilder, Ref,
         RefOr, Response, ResponseBuilder, Responses, Schema, Type,
         path::ParameterIn,
-        security::{ApiKey, ApiKeyValue, Http, HttpAuthScheme, SecurityScheme},
+        security::{
+            ApiKey, ApiKeyValue, Http, HttpAuthScheme, SecurityRequirement, SecurityScheme,
+        },
     },
 };
 
@@ -169,6 +171,26 @@ impl Modify for SecurityAddon {
                 "bearer",
                 SecurityScheme::Http(Http::new(HttpAuthScheme::Bearer)),
             );
+        }
+        // The authentication layer takes the key from `X-API-Key` or from
+        // `Authorization: Bearer`, so every operation secured by `api_key`
+        // accepts `bearer` as the alternative requirement.
+        let api_key = SecurityRequirement::new("api_key", Vec::<String>::new());
+        let bearer = SecurityRequirement::new("bearer", Vec::<String>::new());
+        for item in openapi.paths.paths.values_mut() {
+            let operations = [
+                &mut item.get,
+                &mut item.put,
+                &mut item.post,
+                &mut item.delete,
+                &mut item.patch,
+            ];
+            for operation in operations.into_iter().flatten() {
+                if let Some(security) = operation.security.as_mut().filter(|s| s.contains(&api_key))
+                {
+                    security.push(bearer.clone());
+                }
+            }
         }
     }
 }
@@ -489,6 +511,29 @@ mod tests {
 
         assert!(schemes.contains_key("api_key"));
         assert!(schemes.contains_key("bearer"));
+    }
+
+    #[test]
+    fn secured_operations_accept_the_api_key_header_or_a_bearer_token() {
+        let doc = serde_json::to_value(ApiDoc::openapi()).expect("spec serializes");
+        let mut secured = 0;
+        for item in doc["paths"].as_object().expect("paths").values() {
+            for operation in item.as_object().expect("path item").values() {
+                if operation.get("security").is_some() {
+                    assert_eq!(
+                        operation["security"],
+                        serde_json::json!([{ "api_key": [] }, { "bearer": [] }])
+                    );
+                    secured += 1;
+                }
+            }
+        }
+        assert!(secured > 10);
+        assert!(
+            doc["paths"]["/api/v1/health"]["get"]
+                .get("security")
+                .is_none()
+        );
     }
 
     #[test]

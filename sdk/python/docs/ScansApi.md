@@ -22,6 +22,7 @@ Cancels a queued or running scan
 ### Example
 
 * Api Key Authentication (api_key):
+* Bearer Authentication (bearer):
 
 ```python
 import cipherrun_client
@@ -45,6 +46,11 @@ configuration.api_key['api_key'] = os.environ["API_KEY"]
 
 # Uncomment below to setup prefix (e.g. Bearer) for API key, if needed
 # configuration.api_key_prefix['api_key'] = 'Bearer'
+
+# Configure Bearer authorization: bearer
+configuration = cipherrun_client.Configuration(
+    access_token = os.environ["BEARER_TOKEN"]
+)
 
 # Enter a context with an instance of the API client
 with cipherrun_client.ApiClient(configuration) as api_client:
@@ -76,7 +82,7 @@ Name | Type | Description  | Notes
 
 ### Authorization
 
-[api_key](../README.md#api_key)
+[api_key](../README.md#api_key), [bearer](../README.md#bearer)
 
 ### HTTP request headers
 
@@ -108,6 +114,7 @@ Queues a new scan job and returns the scan ID
 ### Example
 
 * Api Key Authentication (api_key):
+* Bearer Authentication (bearer):
 
 ```python
 import cipherrun_client
@@ -132,6 +139,11 @@ configuration.api_key['api_key'] = os.environ["API_KEY"]
 
 # Uncomment below to setup prefix (e.g. Bearer) for API key, if needed
 # configuration.api_key_prefix['api_key'] = 'Bearer'
+
+# Configure Bearer authorization: bearer
+configuration = cipherrun_client.Configuration(
+    access_token = os.environ["BEARER_TOKEN"]
+)
 
 # Enter a context with an instance of the API client
 with cipherrun_client.ApiClient(configuration) as api_client:
@@ -167,7 +179,7 @@ Name | Type | Description  | Notes
 
 ### Authorization
 
-[api_key](../README.md#api_key)
+[api_key](../README.md#api_key), [bearer](../README.md#bearer)
 
 ### HTTP request headers
 
@@ -199,6 +211,7 @@ Name | Type | Description  | Notes
 ### Example
 
 * Api Key Authentication (api_key):
+* Bearer Authentication (bearer):
 
 ```python
 import cipherrun_client
@@ -222,6 +235,11 @@ configuration.api_key['api_key'] = os.environ["API_KEY"]
 
 # Uncomment below to setup prefix (e.g. Bearer) for API key, if needed
 # configuration.api_key_prefix['api_key'] = 'Bearer'
+
+# Configure Bearer authorization: bearer
+configuration = cipherrun_client.Configuration(
+    access_token = os.environ["BEARER_TOKEN"]
+)
 
 # Enter a context with an instance of the API client
 with cipherrun_client.ApiClient(configuration) as api_client:
@@ -252,7 +270,7 @@ Name | Type | Description  | Notes
 
 ### Authorization
 
-[api_key](../README.md#api_key)
+[api_key](../README.md#api_key), [bearer](../README.md#bearer)
 
 ### HTTP request headers
 
@@ -283,6 +301,7 @@ Returns the complete scan results for a completed scan
 ### Example
 
 * Api Key Authentication (api_key):
+* Bearer Authentication (bearer):
 
 ```python
 import cipherrun_client
@@ -305,6 +324,11 @@ configuration.api_key['api_key'] = os.environ["API_KEY"]
 
 # Uncomment below to setup prefix (e.g. Bearer) for API key, if needed
 # configuration.api_key_prefix['api_key'] = 'Bearer'
+
+# Configure Bearer authorization: bearer
+configuration = cipherrun_client.Configuration(
+    access_token = os.environ["BEARER_TOKEN"]
+)
 
 # Enter a context with an instance of the API client
 with cipherrun_client.ApiClient(configuration) as api_client:
@@ -336,7 +360,7 @@ Name | Type | Description  | Notes
 
 ### Authorization
 
-[api_key](../README.md#api_key)
+[api_key](../README.md#api_key), [bearer](../README.md#bearer)
 
 ### HTTP request headers
 
@@ -367,6 +391,7 @@ Returns the current status and progress of a scan
 ### Example
 
 * Api Key Authentication (api_key):
+* Bearer Authentication (bearer):
 
 ```python
 import cipherrun_client
@@ -390,6 +415,11 @@ configuration.api_key['api_key'] = os.environ["API_KEY"]
 
 # Uncomment below to setup prefix (e.g. Bearer) for API key, if needed
 # configuration.api_key_prefix['api_key'] = 'Bearer'
+
+# Configure Bearer authorization: bearer
+configuration = cipherrun_client.Configuration(
+    access_token = os.environ["BEARER_TOKEN"]
+)
 
 # Enter a context with an instance of the API client
 with cipherrun_client.ApiClient(configuration) as api_client:
@@ -421,7 +451,7 @@ Name | Type | Description  | Notes
 
 ### Authorization
 
-[api_key](../README.md#api_key)
+[api_key](../README.md#api_key), [bearer](../README.md#bearer)
 
 ### HTTP request headers
 
@@ -452,6 +482,7 @@ Streams real-time progress updates for a specific scan
 ### Example
 
 * Api Key Authentication (api_key):
+* Bearer Authentication (bearer):
 
 ```python
 import cipherrun_client
@@ -474,6 +505,11 @@ configuration.api_key['api_key'] = os.environ["API_KEY"]
 
 # Uncomment below to setup prefix (e.g. Bearer) for API key, if needed
 # configuration.api_key_prefix['api_key'] = 'Bearer'
+
+# Configure Bearer authorization: bearer
+configuration = cipherrun_client.Configuration(
+    access_token = os.environ["BEARER_TOKEN"]
+)
 
 # Enter a context with an instance of the API client
 with cipherrun_client.ApiClient(configuration) as api_client:
@@ -503,7 +539,7 @@ void (empty response body)
 
 ### Authorization
 
-[api_key](../README.md#api_key)
+[api_key](../README.md#api_key), [bearer](../README.md#bearer)
 
 ### HTTP request headers
 

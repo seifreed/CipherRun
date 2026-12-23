@@ -432,3 +432,35 @@ async fn field_validation_warnings_are_documented() {
         spec["paths"]["/api/v1/scan"]["post"]["responses"]["201"]["headers"]["Warning"].is_object()
     );
 }
+
+/// Every secured operation documents the Bearer alternative, and the router
+/// accepts a Bearer token alone on each of them.
+#[tokio::test]
+async fn bearer_tokens_are_documented_and_accepted_on_every_secured_operation() {
+    let mut checked = 0;
+    for (method, path, operation) in operations() {
+        let Some(security) = operation["security"].as_array() else {
+            continue;
+        };
+        assert!(
+            security.contains(&serde_json::json!({ "bearer": [] })),
+            "{method} {path} does not document Bearer authentication"
+        );
+        let mut request = Request::builder()
+            .method(method.as_str())
+            .uri(concrete(&path))
+            .header("Authorization", "Bearer test-admin-key");
+        if method == "POST" {
+            request = request.header("Content-Type", "application/json");
+        }
+        let request = request
+            .body(Body::from("{}"))
+            .expect("request should build");
+        let status = common::api::send(&production_router(), request)
+            .await
+            .status();
+        assert_ne!(status, StatusCode::UNAUTHORIZED, "{method} {path}");
+        checked += 1;
+    }
+    assert!(checked > 10);
+}

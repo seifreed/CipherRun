@@ -18,6 +18,7 @@ Create a credential and return its one-time plaintext secret.
 ### Example
 
 * Api Key Authentication (api_key):
+* Bearer Authentication (bearer):
 
 ```python
 import cipherrun_client
@@ -42,6 +43,11 @@ configuration.api_key['api_key'] = os.environ["API_KEY"]
 
 # Uncomment below to setup prefix (e.g. Bearer) for API key, if needed
 # configuration.api_key_prefix['api_key'] = 'Bearer'
+
+# Configure Bearer authorization: bearer
+configuration = cipherrun_client.Configuration(
+    access_token = os.environ["BEARER_TOKEN"]
+)
 
 # Enter a context with an instance of the API client
 with cipherrun_client.ApiClient(configuration) as api_client:
@@ -75,7 +81,7 @@ Name | Type | Description  | Notes
 
 ### Authorization
 
-[api_key](../README.md#api_key)
+[api_key](../README.md#api_key), [bearer](../README.md#bearer)
 
 ### HTTP request headers
 
@@ -107,6 +113,7 @@ List credentials without exposing secret hashes.
 ### Example
 
 * Api Key Authentication (api_key):
+* Bearer Authentication (bearer):
 
 ```python
 import cipherrun_client
@@ -130,6 +137,11 @@ configuration.api_key['api_key'] = os.environ["API_KEY"]
 
 # Uncomment below to setup prefix (e.g. Bearer) for API key, if needed
 # configuration.api_key_prefix['api_key'] = 'Bearer'
+
+# Configure Bearer authorization: bearer
+configuration = cipherrun_client.Configuration(
+    access_token = os.environ["BEARER_TOKEN"]
+)
 
 # Enter a context with an instance of the API client
 with cipherrun_client.ApiClient(configuration) as api_client:
@@ -157,7 +169,7 @@ This endpoint does not need any parameter.
 
 ### Authorization
 
-[api_key](../README.md#api_key)
+[api_key](../README.md#api_key), [bearer](../README.md#bearer)
 
 ### HTTP request headers
 
@@ -184,6 +196,7 @@ Revoke a credential immediately.
 ### Example
 
 * Api Key Authentication (api_key):
+* Bearer Authentication (bearer):
 
 ```python
 import cipherrun_client
@@ -207,6 +220,11 @@ configuration.api_key['api_key'] = os.environ["API_KEY"]
 
 # Uncomment below to setup prefix (e.g. Bearer) for API key, if needed
 # configuration.api_key_prefix['api_key'] = 'Bearer'
+
+# Configure Bearer authorization: bearer
+configuration = cipherrun_client.Configuration(
+    access_token = os.environ["BEARER_TOKEN"]
+)
 
 # Enter a context with an instance of the API client
 with cipherrun_client.ApiClient(configuration) as api_client:
@@ -238,7 +256,7 @@ Name | Type | Description  | Notes
 
 ### Authorization
 
-[api_key](../README.md#api_key)
+[api_key](../README.md#api_key), [bearer](../README.md#bearer)
 
 ### HTTP request headers
 
@@ -268,6 +286,7 @@ Rotate a credential secret. The previous secret is invalid immediately.
 ### Example
 
 * Api Key Authentication (api_key):
+* Bearer Authentication (bearer):
 
 ```python
 import cipherrun_client
@@ -292,6 +311,11 @@ configuration.api_key['api_key'] = os.environ["API_KEY"]
 
 # Uncomment below to setup prefix (e.g. Bearer) for API key, if needed
 # configuration.api_key_prefix['api_key'] = 'Bearer'
+
+# Configure Bearer authorization: bearer
+configuration = cipherrun_client.Configuration(
+    access_token = os.environ["BEARER_TOKEN"]
+)
 
 # Enter a context with an instance of the API client
 with cipherrun_client.ApiClient(configuration) as api_client:
@@ -327,7 +351,7 @@ Name | Type | Description  | Notes
 
 ### Authorization
 
-[api_key](../README.md#api_key)
+[api_key](../README.md#api_key), [bearer](../README.md#bearer)
 
 ### HTTP request headers
 

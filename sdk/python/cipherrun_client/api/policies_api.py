@@ -361,7 +361,8 @@ class PoliciesApi:
 
         # authentication setting
         _auth_settings: List[str] = [
-            'api_key'
+            'api_key', 
+            'bearer'
         ]
 
         return self.api_client.param_serialize(
@@ -715,7 +716,8 @@ class PoliciesApi:
 
         # authentication setting
         _auth_settings: List[str] = [
-            'api_key'
+            'api_key', 
+            'bearer'
         ]
 
         return self.api_client.param_serialize(
@@ -1012,7 +1014,8 @@ class PoliciesApi:
 
         # authentication setting
         _auth_settings: List[str] = [
-            'api_key'
+            'api_key', 
+            'bearer'
         ]
 
         return self.api_client.param_serialize(
