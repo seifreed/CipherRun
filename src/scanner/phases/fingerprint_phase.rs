@@ -1148,7 +1148,7 @@ mod tests {
         log_ja3s_failure(&crate::TlsError::ProbeFailed {
             probe: "JA3S ServerHello capture",
             target: "example.com".to_string(),
-            reason: "the server refused both ClientHellos".to_string(),
+            reason: "the server refused every ClientHello".to_string(),
         });
         log_ja3s_failure(&crate::TlsError::Timeout { duration: None });
         drop(guard);

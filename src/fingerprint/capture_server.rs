@@ -86,23 +86,31 @@ impl ServerHelloNetworkCapture {
     /// The first hello offers TLS 1.3 and 1.2 with modern suites. A server
     /// that refuses it (an alert, or a close before any reply: a TLS 1.0-only,
     /// 3DES-only or DHE-only server) is asked again with a TLS 1.2-and-older
-    /// hello offering legacy suites, since JA3S fingerprints the server's
-    /// answer to whichever hello it accepts. A server refusing both is a
-    /// `ProbeFailed` naming the refusal, not a parse error.
+    /// hello offering legacy suites, and then with a TLS 1.3 hello offering
+    /// only post-quantum groups (an X25519MLKEM768-only server), since JA3S
+    /// fingerprints the server's answer to whichever hello it accepts. A
+    /// server refusing all three is a `ProbeFailed` naming the refusals, not
+    /// a parse error.
     pub async fn capture_async(&self) -> Result<ServerHelloCapture> {
-        let refusal = match self.capture_with_hello(HelloKind::Modern).await? {
-            Reply::Record(record) => return ServerHelloCapture::parse(&record),
-            Reply::Refused(refusal) => refusal,
-        };
-        log_legacy_retry(&refusal);
-        match self.capture_with_hello(HelloKind::Legacy).await? {
-            Reply::Record(record) => ServerHelloCapture::parse(&record),
-            Reply::Refused(legacy) => Err(TlsError::ProbeFailed {
-                probe: "JA3S ServerHello capture",
-                target: self.target.hostname.clone(),
-                reason: format!("the server refused both ClientHellos ({refusal}; {legacy})"),
-            }),
+        let mut refusals = Vec::new();
+        for kind in [HelloKind::Modern, HelloKind::Legacy, HelloKind::PostQuantum] {
+            if let Some(refusal) = refusals.last() {
+                log_retry(kind, refusal);
+            }
+            match self.capture_with_hello(kind).await? {
+                Reply::Record(record) => return ServerHelloCapture::parse(&record),
+                Reply::Refused(refusal) => refusals.push(refusal),
+            }
         }
+        let refusals: Vec<String> = refusals.iter().map(Refusal::to_string).collect();
+        Err(TlsError::ProbeFailed {
+            probe: "JA3S ServerHello capture",
+            target: self.target.hostname.clone(),
+            reason: format!(
+                "the server refused every ClientHello ({})",
+                refusals.join("; ")
+            ),
+        })
     }
 
     /// Send one hello over a fresh connection and read the first record.
@@ -299,16 +307,17 @@ impl ServerHelloNetworkCapture {
         }
 
         // supported_groups
-        client_hello.extend_from_slice(&[
-            0x00, 0x0A, // Extension type
-            0x00, 0x0C, // Extension length: 12
-            0x00, 0x0A, // Groups length: 10
-            0x00, 0x1D, // x25519
-            0x00, 0x17, // secp256r1
-            0x00, 0x18, // secp384r1
-            0x00, 0x19, // secp521r1
-            0x00, 0x1E, // x448
-        ]);
+        let groups: &[u16] = if kind == HelloKind::PostQuantum {
+            &POST_QUANTUM_GROUPS
+        } else {
+            // x25519, secp256r1, secp384r1, secp521r1, x448
+            &[0x001d, 0x0017, 0x0018, 0x0019, 0x001e]
+        };
+        let groups: Vec<u8> = groups
+            .iter()
+            .flat_map(|group| group.to_be_bytes())
+            .collect();
+        Self::push_extension(client_hello, 0x000a, &vec16(&groups, "supported groups")?)?;
 
         // signature_algorithms
         client_hello.extend_from_slice(&[
@@ -359,17 +368,21 @@ impl ServerHelloNetworkCapture {
             0x03, 0x03, // TLS 1.2
         ]);
 
-        // key_share (TLS 1.3) — x25519 with 32 random bytes
-        client_hello.extend_from_slice(&[
-            0x00, 0x33, // Extension type
-            0x00, 0x26, // Extension length: 38
-            0x00, 0x24, // Client shares length: 36
-            0x00, 0x1D, // Group: x25519
-            0x00, 0x20, // Key exchange length: 32
-        ]);
-        let mut key_share = [0u8; 32];
-        rand::rng().fill_bytes(&mut key_share);
-        client_hello.extend_from_slice(&key_share);
+        // key_share (TLS 1.3): x25519 with 32 random bytes, or a real
+        // X25519MLKEM768 share in the post-quantum hello.
+        let (share_group, share) = if kind == HelloKind::PostQuantum {
+            (
+                POST_QUANTUM_GROUPS[0],
+                crate::protocols::handshake::key_share_public_key(POST_QUANTUM_GROUPS[0])?,
+            )
+        } else {
+            let mut key_share = vec![0u8; 32];
+            rand::rng().fill_bytes(&mut key_share);
+            (0x001d, key_share)
+        };
+        let mut entry = share_group.to_be_bytes().to_vec();
+        entry.extend(vec16(&share, "key share")?);
+        Self::push_extension(client_hello, 0x0033, &vec16(&entry, "client shares")?)?;
 
         // psk_key_exchange_modes (TLS 1.3)
         client_hello.extend_from_slice(&[
@@ -382,10 +395,25 @@ impl ServerHelloNetworkCapture {
         Ok(())
     }
 
+    /// Append extension `extension_type` with `body`.
+    fn push_extension(client_hello: &mut Vec<u8>, extension_type: u16, body: &[u8]) -> Result<()> {
+        client_hello.extend_from_slice(&extension_type.to_be_bytes());
+        client_hello.extend_from_slice(&length::u16_len(body.len(), "extension")?.to_be_bytes());
+        client_hello.extend_from_slice(body);
+        Ok(())
+    }
+
     /// Build SNI extension
     fn build_sni_extension(server_name: &[u8]) -> Result<Vec<u8>> {
         crate::protocols::tls_vector::sni_extension(server_name)
     }
+}
+
+/// `body` prefixed with its 16-bit length.
+fn vec16(body: &[u8], context: &str) -> Result<Vec<u8>> {
+    let mut vector = length::u16_len(body.len(), context)?.to_be_bytes().to_vec();
+    vector.extend_from_slice(body);
+    Ok(vector)
 }
 
 /// Which ClientHello a capture attempt sends.
@@ -396,7 +424,14 @@ enum HelloKind {
     /// TLS 1.2 and older, adding CBC, DHE, static RSA, 3DES, RC4, NULL and
     /// anonymous suites.
     Legacy,
+    /// The modern hello offering only post-quantum groups, with an
+    /// X25519MLKEM768 key share.
+    PostQuantum,
 }
+
+/// Groups the post-quantum hello offers: X25519MLKEM768, SecP256r1MLKEM768,
+/// SecP384r1MLKEM1024, MLKEM768 and MLKEM1024.
+const POST_QUANTUM_GROUPS: [u16; 5] = [0x11ec, 0x11eb, 0x11ed, 0x0201, 0x0202];
 
 /// Suites the legacy hello offers after the TLS 1.2 ones of the modern
 /// hello: ECDHE/DHE/RSA CBC, 3DES and RC4, then NULL and anonymous.
@@ -453,9 +488,9 @@ fn classify_header_read(read: io::Result<()>) -> Result<Option<Refusal>> {
     }
 }
 
-fn log_legacy_retry(refusal: &Refusal) {
+fn log_retry(kind: HelloKind, refusal: &Refusal) {
     #[rustfmt::skip]
-    tracing::debug!(event_name = "fingerprint.ja3s.legacy_retry", refusal = %refusal, "Server refused the JA3S ClientHello; retrying with legacy suites and protocol versions");
+    tracing::debug!(event_name = "fingerprint.ja3s.retry", hello = ?kind, refusal = %refusal, "Server refused the JA3S ClientHello; retrying with another hello");
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -688,8 +723,12 @@ mod tests {
 
     #[tokio::test]
     async fn close_before_reply_is_retried_and_reported_as_refusal() {
-        let (capture, server) =
-            capture_with_scripted_server(vec![None, Some(HANDSHAKE_FAILURE)]).await;
+        let (capture, server) = capture_with_scripted_server(vec![
+            None,
+            Some(HANDSHAKE_FAILURE),
+            Some(HANDSHAKE_FAILURE),
+        ])
+        .await;
         let error = capture.capture_async().await.unwrap_err();
         server.await.unwrap();
 
@@ -702,6 +741,71 @@ mod tests {
         );
         assert!(reason.contains("alert handshake_failure (40)"), "{reason}");
         assert_eq!(error.observability_code(), "probe_failed");
+    }
+
+    /// Regression: a server accepting only X25519MLKEM768 refused the
+    /// modern (x25519) and legacy hellos, so JA3S was null. The third hello
+    /// offers the post-quantum groups with an X25519MLKEM768 key share.
+    #[tokio::test]
+    async fn capture_reaches_a_server_accepting_only_x25519mlkem768() {
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+        let key = rustls::pki_types::PrivateKeyDer::Pkcs8(
+            rustls::pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()),
+        );
+        let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+        provider.kx_groups = vec![rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768];
+        let config = rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(provider))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert.cert.der().clone()], key)
+            .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(config));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let mut accepted = Vec::new();
+            for _ in 0..3 {
+                let (stream, _) = listener.accept().await.unwrap();
+                accepted.push(acceptor.accept(stream).await.is_ok());
+            }
+            accepted
+        });
+
+        let hello = ServerHelloNetworkCapture::new(target_for_local_port(port))
+            .with_timeout(Duration::from_secs(2))
+            .capture_async()
+            .await
+            .expect("the post-quantum hello must get a ServerHello");
+
+        assert_eq!(hello.cipher_suite >> 8, 0x13);
+        let ja3s = crate::fingerprint::Ja3sFingerprint::from_server_hello(&hello);
+        assert!(ja3s.ja3s_string.starts_with("771,"), "{}", ja3s.ja3s_string);
+        // Modern and legacy hellos are refused; the third never finishes
+        // (the capture stops at the ServerHello).
+        assert_eq!(server.await.unwrap(), vec![false, false, false]);
+    }
+
+    #[test]
+    fn post_quantum_hello_offers_ml_kem_groups_and_a_hybrid_key_share() {
+        let hello = ServerHelloNetworkCapture::new(example_com_target())
+            .build_client_hello_of(HelloKind::PostQuantum)
+            .unwrap();
+        let groups: Vec<u8> = POST_QUANTUM_GROUPS
+            .iter()
+            .flat_map(|group| group.to_be_bytes())
+            .collect();
+        let mut expected = vec![0x00, 0x0a, 0x00, 0x0c, 0x00, 0x0a];
+        expected.extend(groups);
+        assert!(
+            hello
+                .windows(expected.len())
+                .any(|window| window == expected)
+        );
+        // key_share: one X25519MLKEM768 entry of 1184 + 32 bytes.
+        let share = [0x00, 0x33, 0x04, 0xc6, 0x04, 0xc4, 0x11, 0xec, 0x04, 0xc0];
+        assert!(hello.windows(share.len()).any(|window| window == share));
+        assert!(hello.windows(2).any(|window| window == [0x00, 0x2b]));
     }
 
     #[tokio::test]

@@ -793,8 +793,9 @@ a missing parent makes evaluate answer 409.
   DH-1024, anonymous- or NULL-suite servers get real verdicts, not a local-policy inconclusive.
   A TLS 1.2 ServerHello followed by a failed handshake (server demands a client
   certificate) still counts as TLS 1.2 supported.
-  JA3S retries a refused hello with legacy suites/versions (JA3S then fingerprints that answer);
-  a server refusing both has null JA3S and an INFO `fingerprint.refused` log, not an error.
+  JA3S retries a refused hello with legacy suites/versions, then with PQ-only groups
+  (X25519MLKEM768 share), and fingerprints the answer it gets;
+  a server refusing all three has null JA3S and an INFO `fingerprint.refused` log, not an error.
 - **Verify discrepancies with openssl before calling them bugs**, for example
   `openssl s_client -connect h:443 -servername h -tls1_2 -cipher 'NULL:@SECLEVEL=0'`.
   For 3DES, RC4 or export ciphers you need a legacy OpenSSL 1.0.2 build. sslscan and

@@ -1755,8 +1755,11 @@ JA3S fingerprints the server's answer to a TLS 1.3/1.2 hello with modern
 suites. A server that refuses it (an alert or a close: TLS 1.0-only, 3DES-only,
 DHE-only servers) is asked again with a TLS 1.2-and-older hello that also offers
 CBC, DHE, static RSA, 3DES, RC4, NULL and anonymous suites, and its JA3S is the
-fingerprint of that answer. A server refusing both has no JA3S; the scan logs
-`fingerprint.refused` at INFO with the alerts received, not a WARN parse error.
+fingerprint of that answer. A server refusing that one too is asked a third
+time with a TLS 1.3 hello offering only post-quantum groups (X25519MLKEM768
+key share), which an X25519MLKEM768-only server answers. A server refusing all
+three has no JA3S; the scan logs `fingerprint.refused` at INFO with the alerts
+received, not a WARN parse error.
 
 TLS_FALLBACK_SCSV on a TLS 1.3-only server is not vulnerable ("no fallback possible", as testssl.sh reports; TLS 1.3 has its own downgrade sentinel, RFC 8446 §4.1.3); a server offering a single older protocol stays inconclusive, as in SSL Labs ("requires at least two protocols").
 
