@@ -77,7 +77,13 @@ impl SlackChannel {
         } else {
             formatting::severity_color(&alert.severity)
         };
-        let emoji = formatting::severity_emoji(&alert.severity);
+        // A cleared condition gets the check mark, not the firing alert's
+        // siren or warning sign.
+        let emoji = if alert.is_resolved() {
+            formatting::RESOLVED_EMOJI
+        } else {
+            formatting::severity_emoji(&alert.severity)
+        };
 
         let mut fields = vec![
             json!({
@@ -557,7 +563,9 @@ mod tests {
                 .unwrap()
                 .starts_with("Resolved: ")
         );
+        assert_eq!(message["icon_emoji"], ":white_check_mark:");
         let firing_message = channel.format_message(&firing);
         assert_eq!(firing_message["attachments"][0]["title"], "MEDIUM Alert");
+        assert_eq!(firing_message["icon_emoji"], ":large_orange_diamond:");
     }
 }

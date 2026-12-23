@@ -17,6 +17,9 @@ pub fn severity_color(severity: &ChangeSeverity) -> &'static str {
 /// Teams templates use for `status: resolved`).
 pub const RESOLVED_COLOR: &str = "#28a745";
 
+/// Slack icon of a resolved notification.
+pub const RESOLVED_EMOJI: &str = ":white_check_mark:";
+
 /// The heading label of an alert: `RESOLVED` for a cleared condition, the
 /// severity otherwise.
 pub fn status_label(alert: &crate::monitor::alerts::Alert) -> String {
