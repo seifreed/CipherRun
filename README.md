@@ -1457,9 +1457,12 @@ issuer or `**bold**` text shows literally instead of as a link or formatting.
 PagerDuty events cut the summary to the Events API v2 limit of 1024 characters
 (longer ones are rejected with HTTP 400), ending it in `…`; the full scan
 error stays in `custom_details`.
-A certificate change whose alert reaches no channel is not lost: the previous
+Alerts are deduplicated per channel: a channel that fails (an SMTP relay or
+webhook that is down) is sent the alert again on the next scan, while the
+channels that already delivered it stay quiet for the dedup window. A
+certificate change whose alert misses any channel is not lost: the previous
 baseline is kept (`monitor.certificate_change.baseline_retained`) and the next
-scan alerts again.
+scan alerts the channels that missed it.
 The scheduler marks due domains in progress before dispatch and excludes them
 from overlapping cycles, then schedules their next scan only after completion.
 Scheduler tests also cover the `Default` constructor and windows whose duration is

@@ -2320,7 +2320,7 @@ mod tests {
         .await
         .expect_err("failed alert delivery should be reported");
 
-        assert!(err.to_string().contains("All alert channels failed"));
+        assert!(err.to_string().contains("1 of 1 alert channels failed"));
     }
 
     #[tokio::test]

@@ -484,7 +484,8 @@ mod tests_extra {
 
     #[tokio::test]
     async fn a_change_to_another_certificate_is_not_deduplicated() {
-        let manager = AlertManager::new(24).expect("valid dedup window");
+        let mut manager = AlertManager::new(24).expect("valid dedup window");
+        manager.add_channel(Box::new(super::tests::RecordingChannel::default()));
         let issuer_change = |issuer: &str, serial: &str| {
             Alert::certificate_change(
                 "example.com".to_string(),
@@ -508,12 +509,13 @@ mod tests_extra {
 
         // Let's Encrypt -> DigiCert, then hours later DigiCert -> another CA.
         let first = issuer_change("CN=DigiCert", "01");
-        manager.record_dispatch(&first).await;
-        assert!(manager.is_duplicate(&first).await);
-        assert!(
-            !manager
-                .is_duplicate(&issuer_change("CN=Other CA", "02"))
-                .await
+        manager.record_delivery(0, &first).await;
+        assert!(manager.pending_channels(&first).await.is_empty());
+        assert_eq!(
+            manager
+                .pending_channels(&issuer_change("CN=Other CA", "02"))
+                .await,
+            [0]
         );
         assert_eq!(
             first.dedup_key(),
@@ -899,10 +901,13 @@ mod tests_extra {
     }
 }
 
+/// Last successful delivery per (channel index, alert dedup key).
+type RecentDeliveries = HashMap<(usize, String), DateTime<Utc>>;
+
 /// Alert manager - coordinates multiple alert channels
 pub struct AlertManager {
     channels: Vec<Box<dyn AlertChannel>>,
-    recent_alerts: Arc<Mutex<HashMap<String, DateTime<Utc>>>>,
+    recent_alerts: Arc<Mutex<RecentDeliveries>>,
     dedup_window: Duration,
 }
 
@@ -989,73 +994,78 @@ impl AlertManager {
         self.channels.push(channel);
     }
 
-    /// Send alert through all channels
+    /// Send an alert to every channel that has not delivered it within the
+    /// dedup window.
+    ///
+    /// Deduplication is per channel, like Alertmanager's notification log
+    /// (keyed by receiver and integration): a channel that failed is tried
+    /// again on the next send while the channels that already delivered the
+    /// alert stay quiet, so one outage does not cost that channel the alert.
+    /// Any failure is an error, so callers that retry (a change alert keeps
+    /// its baseline) send again.
     pub async fn send_alert(&self, alert: &Alert) -> Result<()> {
-        // Skip if an identical alert was already delivered within the dedup window.
-        if self.is_duplicate(alert).await {
-            #[rustfmt::skip]
-            tracing::debug!(event_name = "monitor.alert.deduplicated", alert_type = alert.alert_type.kind(), "Duplicate alert suppressed");
-            return Ok(());
-        }
-
         if self.channels.is_empty() {
             #[rustfmt::skip]
             tracing::warn!(event_name = "monitor.alert.not_delivered", alert_type = alert.alert_type.kind(), reason = "no_channels_configured", "No alert channels configured; alert not delivered");
             return Ok(());
         }
 
-        // Send to all channels
-        let mut success_count = 0;
+        let pending = self.pending_channels(alert).await;
+        if pending.is_empty() {
+            #[rustfmt::skip]
+            tracing::debug!(event_name = "monitor.alert.deduplicated", alert_type = alert.alert_type.kind(), "Duplicate alert suppressed");
+            return Ok(());
+        }
 
-        for channel in &self.channels {
+        let mut failed = 0;
+        for &index in &pending {
+            let channel = &self.channels[index];
             let started = std::time::Instant::now();
             let channel_name = channel.channel_name();
             match channel.send_alert(alert).await {
                 Ok(_) => {
                     #[rustfmt::skip]
                     tracing::info!(event_name = "monitor.alert.delivered", channel = channel_name, alert_type = alert.alert_type.kind(), duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX), outcome = "delivered", "Alert sent");
-                    success_count += 1;
+                    // Recorded per channel and only on success: a failed
+                    // delivery must not suppress that channel's next attempt.
+                    self.record_delivery(index, alert).await;
                 }
                 Err(error) => {
                     #[rustfmt::skip]
                     tracing::error!(event_name = "monitor.alert.delivery.failed", channel = channel_name, alert_type = alert.alert_type.kind(), duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX), error_type = "alert_channel", error_code = error.observability_code(), outcome = "failed", "Failed to send alert");
+                    failed += 1;
                 }
             }
         }
 
-        if success_count == 0 {
-            // Do NOT record this alert for deduplication: a failed delivery must
-            // not suppress the next attempt, or a transient channel outage would
-            // silently swallow a genuine alert for the entire dedup window.
-            crate::tls_bail!("All alert channels failed");
+        if failed > 0 {
+            crate::tls_bail!("{failed} of {} alert channels failed", pending.len());
         }
-
-        // Record dispatch only after at least one channel succeeded.
-        self.record_dispatch(alert).await;
-
         Ok(())
     }
 
-    /// Check whether an identical alert was delivered within the dedup window.
-    async fn is_duplicate(&self, alert: &Alert) -> bool {
+    /// Indices of the channels that have not delivered this alert within
+    /// the dedup window.
+    async fn pending_channels(&self, alert: &Alert) -> Vec<usize> {
         let recent = self.recent_alerts.lock().await;
         let key = alert.dedup_key();
-
-        if let Some(last_sent) = recent.get(&key) {
-            let elapsed = Utc::now() - *last_sent;
-            elapsed < self.dedup_window
-        } else {
-            false
-        }
+        let now = Utc::now();
+        (0..self.channels.len())
+            .filter(|&index| {
+                recent
+                    .get(&(index, key.clone()))
+                    .is_none_or(|last_sent| now - *last_sent >= self.dedup_window)
+            })
+            .collect()
     }
 
-    /// Record a successful dispatch for deduplication and prune stale entries.
-    async fn record_dispatch(&self, alert: &Alert) {
+    /// Record a successful delivery on one channel and prune stale entries.
+    async fn record_delivery(&self, channel: usize, alert: &Alert) {
         let mut recent = self.recent_alerts.lock().await;
         let now = Utc::now();
 
         // Record actual dispatch time for accurate deduplication.
-        recent.insert(alert.dedup_key(), now);
+        recent.insert((channel, alert.dedup_key()), now);
 
         // Clean old entries
         let cutoff = now - self.dedup_window;
@@ -1162,6 +1172,24 @@ mod tests {
 
     struct SuccessChannel;
 
+    /// Records the alerts it is sent.
+    #[derive(Default)]
+    pub(super) struct RecordingChannel {
+        pub(super) alerts: Arc<Mutex<Vec<Alert>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl AlertChannel for RecordingChannel {
+        async fn send_alert(&self, alert: &Alert) -> Result<()> {
+            self.alerts.lock().unwrap().push(alert.clone());
+            Ok(())
+        }
+
+        fn channel_name(&self) -> &str {
+            "recording"
+        }
+    }
+
     #[async_trait::async_trait]
     impl AlertChannel for SuccessChannel {
         async fn send_alert(&self, _alert: &Alert) -> Result<()> {
@@ -1221,7 +1249,8 @@ mod tests {
 
     #[tokio::test]
     async fn expiry_dedup_lets_each_threshold_crossing_through() {
-        let manager = AlertManager::new(24).expect("valid dedup window");
+        let mut manager = AlertManager::new(24).expect("valid dedup window");
+        manager.add_channel(Box::new(SuccessChannel));
         let details = AlertDetails {
             certificate_serial: None,
             certificate_issuer: None,
@@ -1250,29 +1279,92 @@ mod tests {
         ] {
             let alert = alert(days);
             assert_eq!(
-                manager.is_duplicate(&alert).await,
+                manager.pending_channels(&alert).await.is_empty(),
                 duplicate,
                 "{days} days remaining"
             );
-            manager.record_dispatch(&alert).await;
+            manager.record_delivery(0, &alert).await;
         }
     }
 
     #[tokio::test]
     async fn test_alert_manager_deduplication() {
-        let manager = AlertManager::new(24).expect("valid dedup window");
+        let mut manager = AlertManager::new(24).expect("valid dedup window");
+        manager.add_channel(Box::new(SuccessChannel));
 
         let alert =
             Alert::scan_failure("example.com".to_string(), "Connection refused".to_string());
 
         // First alert should not be duplicate
-        assert!(!manager.is_duplicate(&alert).await);
+        assert_eq!(manager.pending_channels(&alert).await, [0]);
 
         // Record it
-        manager.record_dispatch(&alert).await;
+        manager.record_delivery(0, &alert).await;
 
         // Same alert should now be duplicate
-        assert!(manager.is_duplicate(&alert).await);
+        assert!(manager.pending_channels(&alert).await.is_empty());
+    }
+
+    /// Fails until `recover` is set, counting delivered alerts.
+    struct FlakyChannel {
+        recover: Arc<std::sync::atomic::AtomicBool>,
+        delivered: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl AlertChannel for FlakyChannel {
+        async fn send_alert(&self, _alert: &Alert) -> Result<()> {
+            if !self.recover.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(crate::TlsError::Other("SMTP relay down".to_string()));
+            }
+            self.delivered
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+
+        fn channel_name(&self) -> &str {
+            "flaky"
+        }
+    }
+
+    #[tokio::test]
+    async fn a_channel_that_failed_gets_the_alert_when_it_recovers() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        // Email down while the webhook works: the alert used to be recorded
+        // as dispatched once any channel succeeded, so the email channel
+        // never got it, and the change baseline advanced.
+        let recover = Arc::new(AtomicBool::new(false));
+        let flaky_delivered = Arc::new(AtomicUsize::new(0));
+        let mut manager = AlertManager::new(24).expect("valid dedup window");
+        let working = RecordingChannel::default();
+        let working_alerts = working.alerts.clone();
+        manager.add_channel(Box::new(working));
+        manager.add_channel(Box::new(FlakyChannel {
+            recover: recover.clone(),
+            delivered: flaky_delivered.clone(),
+        }));
+        let alert = Alert::scan_failure("example.com".to_string(), "refused".to_string());
+
+        let error = manager
+            .send_alert(&alert)
+            .await
+            .expect_err("a failed channel is an error the caller can retry");
+        assert!(error.to_string().contains("1 of 2 alert channels failed"));
+        assert_eq!(working_alerts.lock().unwrap().len(), 1);
+
+        recover.store(true, Ordering::SeqCst);
+        manager.send_alert(&alert).await.expect("retry delivers");
+        assert_eq!(flaky_delivered.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            working_alerts.lock().unwrap().len(),
+            1,
+            "a channel that delivered is not sent the alert twice"
+        );
+
+        manager.send_alert(&alert).await.expect("deduplicated");
+        assert_eq!(flaky_delivered.load(Ordering::SeqCst), 1);
+        assert_eq!(working_alerts.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]

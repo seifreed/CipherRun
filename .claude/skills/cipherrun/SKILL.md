@@ -408,7 +408,8 @@ scan failure "from N of M addresses" means only those backends failed.
 Monitor email: `smtp_port = 465` is implicit TLS, other ports need STARTTLS
 (`use_tls`, default true); `use_tls = false` (plaintext) is a config error
 unless `smtp_server` is loopback. `username`/`password` are optional (no
-username = no SMTP AUTH, for a local relay without AUTH).
+username = no SMTP AUTH, for a local relay without AUTH). Alert dedup is per
+channel: a channel that failed gets the alert on the next scan, others stay quiet.
 API `worker_allowed_cidrs` admits private targets inside it whether given as a
 name or an IP literal (`10.20.1.5:443`); everything else private is a 400.
 `POST /scan` also resolves hostnames against the API node's scope (400, like a
