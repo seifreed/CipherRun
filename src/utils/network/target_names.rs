@@ -147,11 +147,22 @@ pub fn reject_port_conflict(
     embedded_port: Option<u16>,
     port: Option<u16>,
 ) -> Result<()> {
+    reject_port_flag_conflict(target, embedded_port, port, "--port")
+}
+
+/// [`reject_port_conflict`] for a port given by another flag, named in the
+/// error (`pqc --ssh-host host:22 --ssh-port 2222`).
+pub fn reject_port_flag_conflict(
+    target: &str,
+    embedded_port: Option<u16>,
+    port: Option<u16>,
+    flag: &str,
+) -> Result<()> {
     match (embedded_port, port) {
         (Some(written), Some(port)) if written != port && names_port(target) => {
             Err(TlsError::InvalidInput {
                 message: format!(
-                    "conflicting ports: the target names port {written} but --port is {port}; give the port once or make them match"
+                    "conflicting ports: the target names port {written} but {flag} is {port}; give the port once or make them match"
                 ),
             })
         }

@@ -20,8 +20,8 @@ use crate::utils::{network_runtime, proxy::connect_via_proxy};
 mod target_names;
 pub use target_names::{
     canonical_target, display_target_host, normalize_dns_hostname, parse_port,
-    reject_port_conflict, server_name_for_hostname, sni_hostname_for_target,
-    split_target_host_port,
+    reject_port_conflict, reject_port_flag_conflict, server_name_for_hostname,
+    sni_hostname_for_target, split_target_host_port,
 };
 
 /// Target information

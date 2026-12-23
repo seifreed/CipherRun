@@ -1028,3 +1028,28 @@ async fn names_are_resolved_through_the_custom_resolvers() {
     assert_eq!(result.address, format!("127.0.0.1:{port}"));
     assert_eq!(result.host, "ssh-resolvers.cipherrun.test");
 }
+
+/// `--ssh-port` that contradicts a port written in `--ssh-host` is refused
+/// instead of silently winning; the same port twice is fine.
+#[tokio::test]
+async fn ssh_port_conflicting_with_the_host_port_is_rejected() {
+    let error = SshKexProbe::new("127.0.0.1:22", Some(2222), local_network())
+        .run()
+        .await
+        .expect_err("conflicting ports must be refused");
+    assert!(
+        error
+            .to_string()
+            .contains("conflicting ports: the target names port 22 but --ssh-port is 2222"),
+        "{error}"
+    );
+    assert!(
+        crate::utils::network::reject_port_flag_conflict(
+            "127.0.0.1:22",
+            Some(22),
+            Some(22),
+            "--ssh-port"
+        )
+        .is_ok()
+    );
+}

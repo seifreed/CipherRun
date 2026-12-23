@@ -13,7 +13,8 @@
 use super::ssh_algorithms::{SshKexClass, classify_kex, is_ssh_pqc_hostkey};
 use crate::application::scan_request::ScanRequestNetwork;
 use crate::utils::network::{
-    canonical_target, connect_with_timeout, normalize_dns_hostname, split_target_host_port,
+    canonical_target, connect_with_timeout, normalize_dns_hostname, reject_port_flag_conflict,
+    split_target_host_port,
 };
 use crate::utils::network_runtime;
 use crate::utils::socks5::{self, Socks5Destination, Socks5Proxy};
@@ -286,6 +287,7 @@ impl SshKexProbe {
 
     async fn probe(&self, socks: Option<&Socks5Proxy>) -> Result<SshKexProbeResult> {
         let (host, embedded_port) = split_target_host_port(&self.target)?;
+        reject_port_flag_conflict(&self.target, embedded_port, self.port, "--ssh-port")?;
         let port = self.port.or(embedded_port).unwrap_or(DEFAULT_SSH_PORT);
         let hostname = normalize_dns_hostname(host);
         let endpoints = match socks {

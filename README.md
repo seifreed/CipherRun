@@ -840,11 +840,7 @@ than that many days whenever CipherRun opens the database (`--store`,
 while the API server runs; `0` or no `[retention]` section keeps scans
 forever. Each sweep emits `database.retention.applied` with `max_age_days`,
 `deleted_count` and duration, and a failed background sweep emits
-`database.retention.failed` with an error code. `--store` records a protocol
-test that ended inconclusive and a cipher list that failed probes may have left
-incomplete; `--compare` and `--changes` leave such a protocol (and its cipher
-list) out instead of reporting it, its suites or the preferred protocol as
-changed. Scans stored before this was recorded compare as before. Scan persistence, repository reads/writes, scan history,
+`database.retention.failed` with an error code. Scan persistence, repository reads/writes, scan history,
 certificate inventory, analytics, and database job-queue operations create
 opt-in DEBUG spans with static operation names; they inherit request
 correlation and omit SQL, identifiers, and input records. With the `otel`
@@ -1799,7 +1795,8 @@ proxy. Proxy credentials are never logged.
 
 `cipherrun pqc --ssh-host HOST[:PORT]` opens one TCP connection to each
 resolved address of the SSH server (port 22 unless `--ssh-port` or an embedded
-port says otherwise), exchanges identification strings, reads the server's unencrypted
+port says otherwise; an `--ssh-port` that differs from the embedded port is
+rejected rather than silently winning), exchanges identification strings, reads the server's unencrypted
 `SSH_MSG_KEXINIT`, then sends `SSH_MSG_DISCONNECT`. It never authenticates and
 never completes the key exchange. It reports the banner and software version,
 the full kex, host-key, cipher, MAC and compression lists, whether a PQ hybrid
