@@ -1903,8 +1903,9 @@ cipherrun --mx example.com --port 465
 cipherrun --mx example.com --pq-readiness --show-groups
 ```
 
-SMTP and LMTP identify themselves with `EHLO`/`LHLO` and the target name (or
-`--xmpphost`). For a target given as an IP address the argument is the RFC 5321
+SMTP and LMTP identify themselves with `EHLO`/`LHLO` and the target name
+(`--xmpphost` sets only the XMPP stream `to` domain and is rejected with other
+STARTTLS modes). For a target given as an IP address the argument is the RFC 5321
 address literal (`[192.0.2.1]`, `[IPv6:2001:db8::1]`): a bare IPv6 address is
 rejected by MTAs such as Exim ("501 Syntactically invalid EHLO argument(s)").
 With `--cidr`/`--asn` and no `--port`, every expanded address is scanned on the
