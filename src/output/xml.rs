@@ -146,6 +146,14 @@ pub fn generate_xml_report(results: &ScanResults) -> Result<String> {
             "    <valid>{}</valid>\n",
             cert_data.validation.valid
         ));
+        // Hostname, trust chain, expiry, issues and platform trust, with the
+        // JSON report's field names.
+        write_json_value(
+            &mut xml,
+            "validation",
+            &serde_json::to_value(&cert_data.validation)?,
+            2,
+        );
         if let Some(revocation) = &cert_data.revocation {
             xml.push_str("    <revocation>\n");
             xml.push_str(&format!("      <status>{:?}</status>\n", revocation.status));
@@ -940,6 +948,26 @@ mod tests {
             xml.contains("<not_followed>not_https</not_followed>"),
             "{xml}"
         );
+    }
+
+    #[test]
+    fn test_xml_carries_certificate_validation_issues_and_platform_trust() {
+        let xml = generate_xml_report(
+            &crate::output::certificate_tables::tests::untrusted_certificate_results(),
+        )
+        .expect("xml renders");
+        for element in [
+            "<hostname_match>true</hostname_match>",
+            "<trust_chain_valid>false</trust_chain_valid>",
+            "<not_expired>true</not_expired>",
+            "<issue_type>SelfSigned</issue_type>",
+            "<severity>Critical</severity>",
+            "<description>Certificate expires soon (29 days remaining)</description>",
+            "<message>not trusted by Microsoft Windows</message>",
+            "<trusted_root>CN=Root CA</trusted_root>",
+        ] {
+            assert!(xml.contains(element), "missing {element}: {xml}");
+        }
     }
 
     #[test]

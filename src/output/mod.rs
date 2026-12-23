@@ -10,6 +10,7 @@ pub enum OutputFormat {
     Log,
 }
 
+pub(crate) mod certificate_tables;
 pub(crate) mod cipher_tables;
 pub mod csv;
 pub(crate) mod delegated_credential_tables;

@@ -2777,7 +2777,9 @@ Terminal, JSON, CSV, HTML, XML, SARIF 2.1.0, JUnit XML
 
 The XML report carries protocols, the accepted cipher suites per protocol
 (`<ciphers>`, same field names as the JSON `ciphers` object), vulnerabilities,
-certificate, rating
+certificate (with `<validation>`: hostname match, trust chain, expiry, every
+validation issue and the per-platform trust result, as in the JSON
+`certificate_chain.validation`), rating
 (grade, score, component scores and the warnings that explain a capped or
 failed grade, which the CSV and HTML reports also list), CDN/load-balancer
 detection and, when measured (`--show-groups`,
@@ -2792,7 +2794,9 @@ was measured (HTML also shows the HTTP security headers with the HSTS policy
 and the client simulations, which CSV already listed): a Cipher Suites table (protocol, IANA and OpenSSL name, hex
 code, key exchange, authentication, encryption, bits, strength, forward
 secrecy, AEAD) with a Cipher Order table (accepted suites, whether the server
-enforces its order, preferred cipher), a Key Exchange Groups table (group, type, post-quantum,
+enforces its order, preferred cipher), Certificate Issues (severity, issue,
+description: self-signed, expiring, weak key, ...) and Platform Trust (trusted
+or not per trust store, with the trust anchor or the reason), a Key Exchange Groups table (group, type, post-quantum,
 supported), a Post-Quantum Readiness table (score, level, HNDL risk, PQ-safe
 groups, negotiated group, ClientHello tolerance verdict) followed by the
 recommendations, the ClientHello probes per address, the ML-DSA chain

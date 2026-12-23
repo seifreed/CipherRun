@@ -1,5 +1,6 @@
 // CSV Output Module
 
+use super::certificate_tables::certificate_validation_tables;
 use super::cipher_tables::cipher_tables;
 use super::delegated_credential_tables::delegated_credential_tables;
 use super::ech_tables::ech_tables;
@@ -220,6 +221,9 @@ pub fn generate_csv(results: &ScanResults) -> Result<String> {
             ));
             output.push('\n');
         }
+    }
+    for table in certificate_validation_tables(results) {
+        write_report_table(&mut output, &table);
     }
 
     // Vulnerabilities
@@ -844,6 +848,20 @@ mod tests {
         }
         assert!(csv.contains("JA3S Hash,ja3shash"));
         assert!(csv.contains("Incorrect SNI Alerts,Inconclusive,N/A"));
+    }
+
+    #[test]
+    fn test_csv_lists_certificate_issues_and_platform_trust() {
+        let csv = generate_csv(
+            &crate::output::certificate_tables::tests::untrusted_certificate_results(),
+        )
+        .expect("csv renders");
+        assert!(csv.contains(
+            "=== CERTIFICATE ISSUES ===\nSeverity,Issue,Description\nCritical,SelfSigned,Certificate is self-signed\nMedium,ExpiringSoon,Certificate expires soon (29 days remaining)\n"
+        ), "{csv}");
+        assert!(csv.contains(
+            "=== PLATFORM TRUST ===\nPlatform,Trusted,Details\nApple,Yes,CN=Root CA\nMicrosoft Windows,No,not trusted by Microsoft Windows\n"
+        ), "{csv}");
     }
 
     #[test]

@@ -1,5 +1,6 @@
 // HTML Report Generator
 
+use super::certificate_tables::certificate_validation_tables;
 use super::cipher_tables::cipher_tables;
 use super::delegated_credential_tables::delegated_credential_tables;
 use super::ech_tables::ech_tables;
@@ -390,8 +391,9 @@ pub fn generate_html_report(results: &ScanResults) -> Result<String> {
                 cdn.indicators.join("; ")
             },
         })),
-        "pqc_tables": cipher_tables(results)
+        "pqc_tables": certificate_validation_tables(results)
             .iter()
+            .chain(&cipher_tables(results))
             .chain(&http_tables(results))
             .chain(&pqc_tables(results))
             .chain(&tls_detail_tables(results))
@@ -478,6 +480,25 @@ mod tests {
     use crate::rating::{Grade, RatingResult};
     use crate::scanner::{AdvancedResults, RatingResults};
     use crate::vulnerabilities::{Severity, VulnerabilityResult, VulnerabilityType};
+
+    #[test]
+    fn html_lists_certificate_issues_and_platform_trust() {
+        let html = generate_html_report(
+            &crate::output::certificate_tables::tests::untrusted_certificate_results(),
+        )
+        .expect("HTML should render");
+        assert!(html.contains("<h2>Certificate Issues</h2>"), "{html}");
+        assert!(html.contains("<td>SelfSigned</td>"), "{html}");
+        assert!(
+            html.contains("<td>Certificate is self-signed</td>"),
+            "{html}"
+        );
+        assert!(html.contains("<h2>Platform Trust</h2>"), "{html}");
+        assert!(
+            html.contains("<td>not trusted by Microsoft Windows</td>"),
+            "{html}"
+        );
+    }
 
     #[test]
     fn html_lists_fingerprints_alpn_intolerance_signatures_and_client_cas() {
