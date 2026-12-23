@@ -136,6 +136,9 @@ impl<'a> CrimeTester<'a> {
         )
         .await
         {
+            Ok(Ok(n)) if refuses_tls12_and_lower(&buffer[..n]) => {
+                Ok(CompressionProbeStatus::Disabled)
+            }
             Ok(Ok(n)) if n > 11 => Ok(server_hello::tls_compression_status(&buffer[..n])),
             _ => Ok(CompressionProbeStatus::Inconclusive),
         }
@@ -175,10 +178,20 @@ impl<'a> CrimeTester<'a> {
         )
         .await
         {
+            Ok(Ok(n)) if refuses_tls12_and_lower(&buffer[..n]) => {
+                Ok(CompressionProbeStatus::Disabled)
+            }
             Ok(Ok(n)) if n > 43 => Ok(server_hello::spdy_compression_status(&buffer[..n])),
             _ => Ok(CompressionProbeStatus::Inconclusive),
         }
     }
+}
+
+/// A protocol_version alert to the TLS 1.2 hello: the server speaks only
+/// TLS 1.3, which has no compression (RFC 8446 section 4.1.2) and no NPN, so
+/// neither CRIME channel exists (testssl.sh: "TLS 1.3 only server").
+fn refuses_tls12_and_lower(response: &[u8]) -> bool {
+    crate::protocols::tls_record::is_protocol_version_alert(response)
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -251,6 +264,31 @@ mod tests {
             .expect("probe should return a status");
         server.await.unwrap();
         status
+    }
+
+    /// A TLS 1.3-only server (OpenSSL `s_server -tls1_3`) answers both TLS 1.2
+    /// probe hellos with a protocol_version alert.
+    #[tokio::test]
+    async fn tls13_only_server_is_not_vulnerable() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 4096];
+                let _ = socket.read(&mut buf).await.unwrap();
+                socket
+                    .write_all(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x46])
+                    .await
+                    .unwrap();
+            }
+        });
+        let target = localhost_target(port);
+
+        let result = crime_tester(&target).test().await.unwrap();
+        server.await.unwrap();
+
+        assert!(!result.vulnerable && !result.inconclusive, "{result:?}");
     }
 
     #[tokio::test]
