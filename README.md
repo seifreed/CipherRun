@@ -1680,7 +1680,9 @@ in JARM, whose spec ClientHellos always carry the target as SNI. The
 `--pre-handshake` (and `--ocsp` fallback) capture follows the same rule.
 `--starttls-injection` probes the protocol named by `--starttls smtp`, `imap`
 or `pop3` on any port; without one it infers the protocol from the port (25,
-587, 143, 110) and reports other ports as not applicable.
+587, 143, 110) and reports other ports as not applicable. `-U` and `--full`
+(and `--fast`) also run it when the scan negotiates SMTP, IMAP or POP3
+STARTTLS, as testssl.sh's `-U` does for `--starttls`.
 It pipelines a command behind STARTTLS; once the server accepts STARTTLS it
 completes the TLS handshake and waits for an unprompted reply inside TLS,
 which is how CVE-2011-0411 servers answer the injected command (a reply in

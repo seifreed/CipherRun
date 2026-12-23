@@ -203,6 +203,7 @@ impl VulnerabilityScanner {
             logjam_result,
             lucky13_result,
             winshock_result,
+            starttls_injection_result,
         ) = tokio::join!(
             self.test_drown(),
             self.test_poodle_ssl(),
@@ -227,6 +228,7 @@ impl VulnerabilityScanner {
             self.test_logjam(),
             self.test_lucky13(),
             self.test_winshock(),
+            self.test_starttls_injection_if_applicable(),
         );
 
         collect_result(
@@ -367,6 +369,12 @@ impl VulnerabilityScanner {
             VulnerabilityType::Winshock,
             "Winshock",
         );
+        collect_optional_result(
+            &mut results,
+            starttls_injection_result,
+            VulnerabilityType::StarttlsInjection,
+            "STARTTLS injection",
+        );
 
         results
     }
@@ -390,6 +398,7 @@ impl VulnerabilityScanner {
             heartbleed_result,
             early_data_result,
             ccs_result,
+            starttls_injection_result,
         ) = tokio::join!(
             self.test_drown(),
             self.test_poodle_ssl(),
@@ -403,6 +412,7 @@ impl VulnerabilityScanner {
             self.test_heartbleed_if_enabled(),
             self.test_early_data(),
             self.test_ccs(),
+            self.test_starttls_injection_if_applicable(),
         );
 
         collect_result(
@@ -476,6 +486,12 @@ impl VulnerabilityScanner {
             ccs_result,
             VulnerabilityType::CCSInjection,
             "CCS",
+        );
+        collect_optional_result(
+            &mut results,
+            starttls_injection_result,
+            VulnerabilityType::StarttlsInjection,
+            "STARTTLS injection",
         );
 
         results
@@ -687,6 +703,19 @@ impl VulnerabilityScanner {
             return Ok(None);
         }
         self.test_tls_fallback().await.map(Some)
+    }
+
+    /// STARTTLS injection (CVE-2011-0411) in a broad scan: run, as
+    /// testssl.sh's `-U` does, when the scan negotiates SMTP, IMAP or POP3
+    /// STARTTLS (the protocols with an injection probe) or when it was
+    /// requested with `--starttls-injection`.
+    pub(super) async fn test_starttls_injection_if_applicable(
+        &self,
+    ) -> Result<Option<VulnerabilityResult>> {
+        if !self.runs_starttls_injection_in_broad_scan() {
+            return Ok(None);
+        }
+        self.test_starttls_injection().await.map(Some)
     }
 
     pub(super) async fn test_compression_if_enabled(&self) -> Result<Option<VulnerabilityResult>> {

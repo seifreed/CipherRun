@@ -261,7 +261,23 @@ impl VulnerabilityScanner {
         if self.skip_heartbleed {
             planned = planned.saturating_sub(1);
         }
+        if self.runs_starttls_injection_in_broad_scan() {
+            planned += 1;
+        }
         planned
+    }
+
+    /// Whether a broad (`-U`/`--full`) scan adds the STARTTLS injection
+    /// check: the scan negotiates a STARTTLS protocol that has an injection
+    /// probe, or the check was requested explicitly.
+    fn runs_starttls_injection_in_broad_scan(&self) -> bool {
+        use crate::starttls::StarttlsProtocol;
+        matches!(
+            self.starttls,
+            Some(StarttlsProtocol::SMTP | StarttlsProtocol::IMAP | StarttlsProtocol::POP3)
+        ) || self
+            .selected_checks
+            .is_enabled(&VulnerabilityType::StarttlsInjection)
     }
 }
 
@@ -899,6 +915,47 @@ mod tests {
             .await
             .expect("broad fast dispatch should return all planned outcomes");
         assert_eq!(fast_results.len(), FAST_SCAN_TEST_COUNT);
+    }
+
+    /// testssl.sh's `-U` runs the STARTTLS injection check whenever
+    /// `--starttls` is given; a broad scan of an SMTP, IMAP or POP3
+    /// STARTTLS service (or one requesting the check) includes it too.
+    #[tokio::test]
+    async fn broad_scans_of_a_starttls_service_include_the_injection_check() {
+        use crate::starttls::StarttlsProtocol;
+        for protocol in [
+            StarttlsProtocol::SMTP,
+            StarttlsProtocol::IMAP,
+            StarttlsProtocol::POP3,
+        ] {
+            let mut scanner = VulnerabilityScanner::new(inactive_target());
+            scanner.starttls = Some(protocol);
+            assert_eq!(scanner.planned_test_count(), FULL_SCAN_TEST_COUNT + 1);
+            let full = scanner.test_requested().await.unwrap();
+            assert_eq!(full.len(), FULL_SCAN_TEST_COUNT + 1, "{protocol:?}");
+            let injection = full
+                .iter()
+                .find(|r| r.vuln_type == VulnerabilityType::StarttlsInjection)
+                .expect("injection check");
+            assert!(injection.inconclusive, "{injection:?}");
+            scanner.fast_mode = true;
+            assert_eq!(scanner.planned_test_count(), FAST_SCAN_TEST_COUNT + 1);
+            let fast = scanner.test_requested().await.unwrap();
+            assert!(
+                fast.iter()
+                    .any(|r| r.vuln_type == VulnerabilityType::StarttlsInjection)
+            );
+        }
+        // Protocols without an injection probe keep the plain count.
+        let mut xmpp = VulnerabilityScanner::new(inactive_target());
+        xmpp.starttls = Some(StarttlsProtocol::XMPP);
+        assert_eq!(xmpp.planned_test_count(), FULL_SCAN_TEST_COUNT);
+        // `-U --starttls-injection` keeps the requested check.
+        let mut request = ScanRequest::default();
+        request.scan.scope.full = true;
+        request.scan.vulns.starttls_injection = true;
+        let requested = VulnerabilityScanner::with_args(inactive_target(), &request);
+        assert_eq!(requested.planned_test_count(), FULL_SCAN_TEST_COUNT + 1);
     }
 
     #[tokio::test]
