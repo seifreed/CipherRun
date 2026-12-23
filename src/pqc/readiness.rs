@@ -83,6 +83,10 @@ pub(super) const HNDL_HYBRID_RECOMMENDATION: &str = "HNDL risk: a post-quantum g
 /// (it is already preferred), so only non-PQ clients remain exposed.
 pub(super) const HNDL_HYBRID_INSISTS_RECOMMENDATION: &str = "HNDL risk: the server already prefers the post-quantum hybrid group, also when the client lists a classical group first, but classical groups remain negotiable, so clients without post-quantum support still use quantum-vulnerable key exchange. The remaining exposure is those clients only; it ends when they gain post-quantum support or classical groups are disabled (which locks them out).";
 
+/// Group enumeration ran but no probe was conclusive, so key exchange PQC
+/// readiness is unknown.
+const GROUPS_UNMEASURED_RECOMMENDATION: &str = "Key exchange groups could not be measured (no group probe completed a conclusive handshake), so post-quantum key exchange support is unknown; rescan when the server is reachable.";
+
 /// Points deducted when a post-quantum-sized ClientHello is refused: browsers
 /// that send X25519MLKEM768 by default cannot connect at all, so whatever PQC
 /// groups the server enumerates are unusable in practice.
@@ -144,7 +148,11 @@ impl PqcReadinessScorer {
         let mut vulnerable_supported: usize = 0;
 
         // --- Key exchange group check ---
-        if let Some(g) = groups {
+        // An enumeration where no probe gave a conclusive answer (every
+        // handshake failed in transport) measured nothing: its groups are all
+        // "unsupported" only because none could be tested.
+        let measured_groups = groups.filter(|g| g.measured);
+        if let Some(g) = measured_groups {
             let supported_total = g.groups.iter().filter(|grp| grp.supported).count();
             let pq_supported: Vec<_> = g
                 .groups
@@ -179,6 +187,8 @@ impl PqcReadinessScorer {
             } else {
                 recommendations.push(DEPLOY_MLKEM_RECOMMENDATION.to_string());
             }
+        } else if groups.is_some() {
+            recommendations.push(GROUPS_UNMEASURED_RECOMMENDATION.to_string());
         } else {
             recommendations.push(
                 "Run with --show-groups to assess key exchange group PQC readiness.".to_string(),
@@ -232,7 +242,8 @@ impl PqcReadinessScorer {
         // pq_safe_groups means "not measured", NOT "no PQC offered" — asserting
         // quantum_vulnerable_only/HNDL there is a false alarm that also
         // contradicts the "run --show-groups" recommendation emitted above.
-        let groups_assessed = groups.is_some();
+        // The same holds for an enumeration that measured nothing.
+        let groups_assessed = measured_groups.is_some();
         let quantum_vulnerable_only = groups_assessed && pq_safe_groups.is_empty();
         // HNDL risk exists whenever any classical group is still negotiable — even in
         // hybrid deployments, clients without PQ support still negotiate a classical group.
@@ -350,6 +361,35 @@ mod tests {
         let assessment = PqcReadinessScorer::assess(None, None, &[]);
         assert_eq!(assessment.level, PqcLevel::None);
         assert_eq!(assessment.score, 0);
+    }
+
+    #[test]
+    fn unmeasured_group_enumeration_does_not_assert_hndl_or_quantum_vulnerable() {
+        // Every group probe failed in transport: nothing is "supported", but
+        // nothing was measured either.
+        let unmeasured = GroupEnumerationResult {
+            measured: false,
+            ..groups(vec![
+                kx_group("x25519", true, false),
+                kx_group("X25519MLKEM768", false, false),
+            ])
+        };
+        let assessment = PqcReadinessScorer::assess(Some(&unmeasured), None, &[]);
+        assert!(!assessment.quantum_vulnerable_only);
+        assert!(!assessment.hndl_risk);
+        assert!(
+            !assessment
+                .recommendations
+                .iter()
+                .any(|r| r.contains("HNDL") || r.starts_with("Deploy X25519MLKEM768")),
+            "{:?}",
+            assessment.recommendations
+        );
+        assert!(
+            assessment
+                .recommendations
+                .contains(&GROUPS_UNMEASURED_RECOMMENDATION.to_string())
+        );
     }
 
     #[test]

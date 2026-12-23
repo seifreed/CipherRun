@@ -112,6 +112,9 @@ cipherrun pqc --ssh-host github.com [--ssh-port 22] [--json]           # live SS
   only, since OpenSSL 3.5 cannot offer it; accepted => "disable it" advice).
 - The PQC assessment reports a score, a level (None/Partial/Hybrid/Full),
   `pq_safe_groups`, the HNDL ("harvest now, decrypt later") risk and recommendations.
+  Group enumeration with `measured: false` (every probe failed in transport)
+  gives no HNDL / quantum_vulnerable_only verdict, only a "could not be
+  measured" recommendation.
 - "Partial" plus an HNDL warning means a PQ hybrid group is offered but classical
   groups can still be negotiated.
 - On multi-IP hosts, groups and PQC come from the weakest address.

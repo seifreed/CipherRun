@@ -331,8 +331,12 @@ The legacy TLS 1.2 schemes (rsa_pkcs1_md5, SHA-1 and SHA-224 for RSA, DSA
 and ECDSA, and DSA with SHA-256/384/512, deprecated by RFC 9155) are probed
 over TLS 1.2 too, as sslscan does.
 
-The PQC readiness section (`--pq-readiness`, also in `--full`) includes an
-ML-DSA certificate-chain size projection computed offline from the chain the
+The PQC readiness section (`--pq-readiness`, also in `--full`) scores key
+exchange only from a group enumeration that measured something: when every
+group probe failed in transport (`measured: false`), it reports post-quantum
+key exchange support as unknown instead of claiming no post-quantum group and
+an HNDL risk.
+It includes an ML-DSA certificate-chain size projection computed offline from the chain the
 server sent: every classical key and signature is replaced by ML-DSA (FIPS 204)
 at the matching NIST category (RSA-2048/P-256/Ed25519 to ML-DSA-44,
 RSA-3072..7679/P-384 to ML-DSA-65, RSA-7680+/P-521/Ed448 to ML-DSA-87; each
