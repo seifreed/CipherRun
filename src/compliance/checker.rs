@@ -46,6 +46,26 @@ impl ComplianceChecker {
             }
         }
 
+        // A prohibited protocol whose probe failed is not shown to be off:
+        // report it as a warning rather than passing the rule silently.
+        let accepted = Self::protocols_accepted_on_any_backend(results);
+        for result in &results.protocols {
+            let protocol_name = result.protocol.to_string();
+            if result.inconclusive
+                && !accepted.contains(&result.protocol)
+                && Self::protocol_list_matches(&rule.denied, &protocol_name, result.protocol)
+            {
+                violations.push(Violation {
+                    violation_type: "Unverified Prohibited Protocol".to_string(),
+                    description: format!(
+                        "{protocol_name} is prohibited, but whether the server accepts it could not be determined"
+                    ),
+                    evidence: format!("The {protocol_name} probe was inconclusive"),
+                    severity: Severity::Medium,
+                });
+            }
+        }
+
         // Check that at least one allowed protocol is supported.
         // If none of the allowed protocols are available, flag a violation.
         if !rule.allowed.is_empty() {

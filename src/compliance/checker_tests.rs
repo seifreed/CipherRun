@@ -175,6 +175,35 @@ fn test_check_protocols_ignores_unsupported_protocols() {
 }
 
 #[test]
+fn test_check_protocols_warns_when_a_prohibited_protocol_probe_is_inconclusive() {
+    let rule = Rule {
+        denied: vec!["TLS 1.0".to_string()],
+        ..base_rule("ProtocolVersion")
+    };
+    let mut results = protocol_assessment(&[Protocol::TLS10, Protocol::TLS12]);
+    results.protocols[0].supported = false;
+    results.protocols[0].inconclusive = true;
+    // An inconclusive probe of a protocol that is not prohibited says nothing.
+    results.protocols[1].inconclusive = true;
+
+    let violations =
+        ComplianceChecker::check_protocols(&rule, &results).expect("test assertion should succeed");
+    assert_eq!(violations.len(), 1);
+    assert_eq!(
+        violations[0].violation_type,
+        "Unverified Prohibited Protocol"
+    );
+    assert_eq!(violations[0].severity, Severity::Medium);
+
+    // Accepted on another backend: reported once, as prohibited.
+    results.any_supported_protocols = vec![Protocol::TLS10];
+    let violations =
+        ComplianceChecker::check_protocols(&rule, &results).expect("test assertion should succeed");
+    assert_eq!(violations.len(), 1);
+    assert_eq!(violations[0].violation_type, "Prohibited Protocol");
+}
+
+#[test]
 fn test_check_protocols_allowed_names_are_normalized() {
     let rule = Rule {
         allowed: vec![" tls 1.2 ".to_string()],

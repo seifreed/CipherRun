@@ -81,6 +81,25 @@ impl<'a> ProtocolRule<'a> {
                             protocol_name
                         )),
                     );
+                } else if self.protocol_probe_inconclusive(protocol_match) {
+                    // Not shown to be disabled: gate on it like an
+                    // inconclusive vulnerability check instead of passing.
+                    violations.push(
+                        PolicyViolation::new(
+                            "protocols.prohibited",
+                            "Prohibited Protocol Check",
+                            self.policy.action,
+                            format!(
+                                "{} is prohibited, but whether the server accepts it could not be determined",
+                                protocol_name
+                            ),
+                        )
+                        .with_evidence(format!("The {} probe was inconclusive", protocol_name))
+                        .with_remediation(format!(
+                            "Re-run the scan to confirm {} is disabled",
+                            protocol_name
+                        )),
+                    );
                 }
             }
         }
@@ -109,6 +128,12 @@ impl<'a> ProtocolRule<'a> {
                 r.protocol.to_string() == protocol_name && r.supported
             }
         })
+    }
+
+    fn protocol_probe_inconclusive(&self, protocol: Protocol) -> bool {
+        self.results
+            .iter()
+            .any(|result| result.protocol == protocol && result.inconclusive)
     }
 
     fn protocol_supported_on_any_backend(
@@ -268,6 +293,25 @@ mod tests {
         let violations = violations(&policy, &results, &[]);
 
         assert!(violations.is_empty());
+    }
+
+    #[test]
+    fn test_prohibited_protocol_with_inconclusive_probe_is_not_a_pass() {
+        let policy = prohibited("TLSv1.0");
+        let mut tls10 = protocol_result(Protocol::TLS10, false);
+        tls10.inconclusive = true;
+        let found = violations(&policy, &[tls10], &[]);
+
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].rule_path, "protocols.prohibited");
+        assert_eq!(found[0].action, PolicyAction::Fail);
+        assert!(found[0].description.contains("could not be determined"));
+
+        // An inconclusive probe of another protocol does not gate this one.
+        let mut tls12 = protocol_result(Protocol::TLS12, false);
+        tls12.inconclusive = true;
+        let tls10 = protocol_result(Protocol::TLS10, false);
+        assert!(violations(&policy, &[tls10, tls12], &[]).is_empty());
     }
 
     #[test]

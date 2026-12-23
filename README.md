@@ -45,6 +45,10 @@ Compliance reports are TLS posture checks mapped to selected technical controls.
 Protocol rules can list `allowed`, `denied` and `required_protocols`: a denied
 protocol fails when any backend of a multi-IP target accepts it, and each
 required protocol must be supported (an inconclusive probe does not count).
+A denied protocol whose probe was inconclusive is not a pass either: compliance
+reports it as a warning (`Unverified Prohibited Protocol`), and a `--policy`
+`protocols.prohibited` rule raises it with the rule's action, as it does for
+inconclusive vulnerability checks.
 NIST SP 800-52r2 requires both TLS 1.2 and TLS 1.3, and FIPS PQC requires TLS 1.3.
 Certificate key-size and signature-algorithm rules (and the matching `--policy`
 certificate rules) judge the leaf and every intermediate on the issuance path,
