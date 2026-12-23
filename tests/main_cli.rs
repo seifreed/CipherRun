@@ -854,14 +854,17 @@ fn json_log_failures_carry_the_redacted_reason() {
 }
 
 #[test]
-fn text_log_failures_state_the_reason_once() {
+fn text_log_failures_state_the_reason_once_on_stderr_and_keep_it_in_the_log_file() {
     let dir = tempdir().expect("temp dir");
     let database = dir.path().join("db.toml");
     std::fs::write(&database, "[database]\npassword = \"Sup3rSecret\n").expect("write db config");
+    let log_path = dir.path().join("failure.log");
 
     let output = Command::new(env!("CARGO_BIN_EXE_cipherrun"))
         .arg("--db-config")
         .arg(&database)
+        .arg("--logfile")
+        .arg(&log_path)
         .args(["--history", "example.com"])
         .env("CIPHERRUN_LOG_FORMAT", "text")
         .env("RUST_LOG", "info")
@@ -884,6 +887,21 @@ fn text_log_failures_state_the_reason_once() {
         "the failure event is still logged: {stderr}"
     );
     assert!(!stderr.contains("Sup3rSecret"), "{stderr}");
+
+    let log = std::fs::read_dir(dir.path().join(".failure.log.d"))
+        .expect("log directory")
+        .map(|entry| std::fs::read_to_string(entry.expect("log entry").path()).expect("log file"))
+        .collect::<String>();
+    let failure = log
+        .lines()
+        .find(|line| line.contains("ERROR") && line.contains("cli."))
+        .unwrap_or_else(|| panic!("the log file has the failure event: {log}"));
+    assert!(
+        failure.contains("error=Database error: Failed to parse config"),
+        "{failure}"
+    );
+    assert!(failure.contains("password = ***"), "{failure}");
+    assert!(!log.contains("Sup3rSecret"), "{log}");
 }
 
 #[test]

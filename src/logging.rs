@@ -6,6 +6,7 @@ use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Mutex, Once};
 use std::thread::JoinHandle;
 use std::time::Duration;
+use tracing::field::{Field, Visit};
 use tracing::{Event, Metadata, Subscriber};
 use tracing_appender::rolling::{RollingFileAppender, Rotation};
 use tracing_subscriber::fmt::{
@@ -34,26 +35,163 @@ fn report_subscriber_initialized(json: bool, file_destination_enabled: bool, dro
 
 type FormatLayer = Box<dyn Layer<tracing_subscriber::Registry> + Send + Sync>;
 
-fn format_layer<W>(writer: W, filter: EnvFilter, json: bool) -> FormatLayer
+/// Destination tags the format layers put in front of every line for
+/// [`LogWriter`]: JSON lines go to stderr and the log file alike, while text
+/// logs format the stderr copy and the log-file copy separately.
+const ROUTE_ALL: u8 = 0;
+const ROUTE_STDERR: u8 = 1;
+const ROUTE_FILE: u8 = 2;
+
+/// Failure events whose `error` field repeats what the CLI's `Error:` line
+/// already prints on stderr. Text logs omit the field on stderr only; the log
+/// file, the OTLP export and JSON logs (which print no `Error:` line) keep it.
+const ERROR_LINE_EVENTS: [&str; 4] = [
+    "cli.failed",
+    "cli.command.failed",
+    "cli.operation.failed",
+    "cli.starttls_only.failed",
+];
+
+fn without_sqlx_queries(
+    filter: EnvFilter,
+) -> impl tracing_subscriber::layer::Filter<tracing_subscriber::Registry> {
+    filter.and(filter_fn(|metadata| !is_sqlx_query(metadata)))
+}
+
+fn format_layer<W>(writer: W, filter: EnvFilter, json: bool, file_destination: bool) -> FormatLayer
 where
-    W: for<'writer> MakeWriter<'writer> + Send + Sync + 'static,
+    W: for<'writer> MakeWriter<'writer> + Clone + Send + Sync + 'static,
 {
     if json {
-        tracing_subscriber::fmt::layer()
+        return tracing_subscriber::fmt::layer()
             .json()
-            .with_writer(writer)
-            .with_filter(filter.and(filter_fn(|metadata| !is_sqlx_query(metadata))))
-            .boxed()
-    } else {
-        // SafeTextFormat escapes every control character, so ANSI styling that
-        // the default field formatter applies to span fields would be emitted
-        // as literal `\u{1b}[3m` noise; keep the text format plain.
+            .with_writer(RoutedWriter::new(writer, ROUTE_ALL))
+            .with_filter(without_sqlx_queries(filter))
+            .boxed();
+    }
+    // SafeTextFormat escapes every control character, so ANSI styling that
+    // the default field formatter applies to span fields would be emitted
+    // as literal `\u{1b}[3m` noise; keep the text format plain.
+    let stderr = tracing_subscriber::fmt::layer()
+        .with_ansi(false)
+        .fmt_fields(StderrTextFields)
+        .event_format(SafeTextFormat::default())
+        .with_writer(RoutedWriter::new(writer.clone(), ROUTE_STDERR))
+        .with_filter(without_sqlx_queries(filter.clone()));
+    let file = file_destination.then(|| {
         tracing_subscriber::fmt::layer()
             .with_ansi(false)
             .event_format(SafeTextFormat::default())
-            .with_writer(writer)
-            .with_filter(filter.and(filter_fn(|metadata| !is_sqlx_query(metadata))))
-            .boxed()
+            .with_writer(RoutedWriter::new(writer, ROUTE_FILE))
+            .with_filter(without_sqlx_queries(filter))
+    });
+    stderr.and_then(file).boxed()
+}
+
+/// A format layer's writer that tags each line with its destination.
+#[derive(Clone)]
+struct RoutedWriter<W> {
+    inner: W,
+    route: u8,
+}
+
+impl<W> RoutedWriter<W> {
+    fn new(inner: W, route: u8) -> Self {
+        Self { inner, route }
+    }
+}
+
+impl<'writer, W: MakeWriter<'writer>> MakeWriter<'writer> for RoutedWriter<W> {
+    type Writer = RoutedLine<W::Writer>;
+
+    fn make_writer(&'writer self) -> Self::Writer {
+        RoutedLine {
+            inner: self.inner.make_writer(),
+            route: self.route,
+        }
+    }
+}
+
+struct RoutedLine<W> {
+    inner: W,
+    route: u8,
+}
+
+impl<W: Write> Write for RoutedLine<W> {
+    /// One tagged write per formatted line, which the non-blocking writer
+    /// hands to [`LogWriter`] as one message.
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let mut line = Vec::with_capacity(buf.len() + 1);
+        line.push(self.route);
+        line.extend_from_slice(buf);
+        self.inner.write_all(&line).map(|()| buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+/// Text field formatter for stderr: [`ERROR_LINE_EVENTS`] leave out their
+/// `error` field there, every other field is formatted as usual.
+struct StderrTextFields;
+
+impl<'writer> FormatFields<'writer> for StderrTextFields {
+    fn format_fields<R: tracing_subscriber::field::RecordFields>(
+        &self,
+        writer: Writer<'writer>,
+        fields: R,
+    ) -> fmt::Result {
+        let mut event = ErrorLineEvent(false);
+        fields.record(&mut event);
+        let mut visitor = StderrFieldVisitor {
+            inner: tracing_subscriber::fmt::format::DefaultVisitor::new(writer, true),
+            omit_error: event.0,
+        };
+        fields.record(&mut visitor);
+        tracing_subscriber::field::VisitOutput::finish(visitor.inner)
+    }
+}
+
+/// Whether the fields belong to one of the [`ERROR_LINE_EVENTS`].
+struct ErrorLineEvent(bool);
+
+impl Visit for ErrorLineEvent {
+    fn record_str(&mut self, field: &Field, value: &str) {
+        self.0 |= field.name() == "event_name" && ERROR_LINE_EVENTS.contains(&value);
+    }
+
+    fn record_debug(&mut self, _field: &Field, _value: &dyn fmt::Debug) {}
+}
+
+struct StderrFieldVisitor<'writer> {
+    inner: tracing_subscriber::fmt::format::DefaultVisitor<'writer>,
+    omit_error: bool,
+}
+
+impl StderrFieldVisitor<'_> {
+    fn keeps(&self, field: &Field) -> bool {
+        !(self.omit_error && field.name() == "error")
+    }
+}
+
+impl Visit for StderrFieldVisitor<'_> {
+    fn record_str(&mut self, field: &Field, value: &str) {
+        if self.keeps(field) {
+            self.inner.record_str(field, value);
+        }
+    }
+
+    fn record_error(&mut self, field: &Field, value: &(dyn std::error::Error + 'static)) {
+        if self.keeps(field) {
+            self.inner.record_error(field, value);
+        }
+    }
+
+    fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
+        if self.keeps(field) {
+            self.inner.record_debug(field, value);
+        }
     }
 }
 
@@ -156,7 +294,8 @@ pub fn initialize(args: &Args) -> Result<LoggingGuard> {
 
         match crate::telemetry::layer() {
             Ok((otel_layer, provider)) => {
-                let fmt_layer = format_layer(writer, filter.clone(), json);
+                let fmt_layer =
+                    format_layer(writer, filter.clone(), json, file_destination_enabled);
                 subscriber_initialization_result(
                     tracing_subscriber::registry()
                         .with(fmt_layer)
@@ -168,7 +307,8 @@ pub fn initialize(args: &Args) -> Result<LoggingGuard> {
                 Some(provider)
             }
             Err(error) => {
-                let fmt_layer = format_layer(writer, filter.clone(), json);
+                let fmt_layer =
+                    format_layer(writer, filter.clone(), json, file_destination_enabled);
                 subscriber_initialization_result(
                     tracing_subscriber::registry().with(fmt_layer).try_init(),
                 )?;
@@ -183,7 +323,7 @@ pub fn initialize(args: &Args) -> Result<LoggingGuard> {
     {
         use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
-        let fmt_layer = format_layer(writer, filter.clone(), json);
+        let fmt_layer = format_layer(writer, filter.clone(), json, file_destination_enabled);
         subscriber_initialization_result(
             tracing_subscriber::registry().with(fmt_layer).try_init(),
         )?;
@@ -314,19 +454,32 @@ struct LogWriter {
 impl Write for LogWriter {
     #[cfg_attr(coverage_nightly, inline(never))]
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let (route, line) = buf
+            .split_first()
+            .map_or((ROUTE_ALL, buf), |(route, line)| (*route, line));
         let mut stderr = io::stderr().lock();
+        let mut skipped = io::sink();
+        let stderr: &mut dyn Write = if route == ROUTE_FILE {
+            &mut skipped
+        } else {
+            &mut stderr
+        };
         let Self {
             file,
             file_failure_reported,
         } = self;
-        let file = file.as_mut().map(|file| file as &mut dyn Write);
+        let file = file
+            .as_mut()
+            .filter(|_| route != ROUTE_STDERR)
+            .map(|file| file as &mut dyn Write);
         write_to_destinations_with_fallback(
-            buf,
-            &mut stderr,
+            line,
+            stderr,
             file,
             file_failure_reported,
             report_log_file_write_fallback,
         )
+        .map(|_| buf.len())
     }
 
     #[cfg_attr(coverage_nightly, inline(never))]
@@ -1285,7 +1438,7 @@ mod tests {
             file_failure_reported: false,
         };
 
-        writer.write_all(b"writer event\n").unwrap();
+        writer.write_all(b"\0writer event\n").unwrap();
         writer.flush().unwrap();
         drop(writer);
 
@@ -1553,12 +1706,151 @@ mod tests {
         assert_eq!(event["fields"]["input"], untrusted);
     }
 
+    /// Lines of a routed buffer, split by their destination tag.
+    fn routed_lines(output: &Buffer, route: u8) -> Vec<String> {
+        let bytes = output.0.lock().unwrap().clone();
+        String::from_utf8(bytes)
+            .unwrap()
+            .split_inclusive('\n')
+            .filter_map(|line| line.strip_prefix(char::from(route)))
+            .map(str::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn text_logs_omit_the_error_line_reason_on_stderr_only() {
+        let output = Buffer(Arc::new(Mutex::new(Vec::new())));
+        let layer = super::format_layer(
+            output.clone(),
+            tracing_subscriber::EnvFilter::new("info"),
+            false,
+            true,
+        );
+        let subscriber = tracing_subscriber::registry().with(layer);
+        let cause = std::io::Error::other("disk full");
+
+        crate::test_tracing::with_subscriber(subscriber, || {
+            for event_name in super::ERROR_LINE_EVENTS {
+                tracing::error!(event_name, error_code = "database_error", error = %"Database error: password = ***", "failed");
+            }
+            tracing::warn!(event_name = "test.other_failure", error = %"kept reason", "other");
+            tracing::warn!(
+                event_name = "cli.failed",
+                error = &cause as &(dyn std::error::Error + 'static),
+                "typed"
+            );
+            tracing::warn!(
+                event_name = "test.typed_failure",
+                error = &cause as &(dyn std::error::Error + 'static),
+                detail = "kept detail",
+                "typed"
+            );
+        });
+
+        let stderr = routed_lines(&output, super::ROUTE_STDERR);
+        let file = routed_lines(&output, super::ROUTE_FILE);
+        assert_eq!(stderr.len(), 7, "{stderr:?}");
+        assert_eq!(file.len(), 7, "{file:?}");
+        for line in &stderr[..4] {
+            assert!(line.contains("error_code=\"database_error\""), "{line}");
+            assert!(!line.contains("Database error"), "{line}");
+        }
+        for (line, event_name) in file.iter().zip(super::ERROR_LINE_EVENTS) {
+            assert!(line.contains(event_name), "{line}");
+            assert!(
+                line.contains("error=Database error: password = ***"),
+                "{line}"
+            );
+        }
+        assert!(stderr[4].contains("error=kept reason"), "{:?}", stderr[4]);
+        assert!(!stderr[5].contains("disk full"), "{:?}", stderr[5]);
+        assert!(file[5].contains("error=disk full"), "{:?}", file[5]);
+        assert!(stderr[6].contains("error=disk full"), "{:?}", stderr[6]);
+        assert!(
+            stderr[6].contains("detail=\"kept detail\""),
+            "{:?}",
+            stderr[6]
+        );
+    }
+
+    #[test]
+    fn text_logs_without_a_file_write_stderr_lines_only() {
+        let output = Buffer(Arc::new(Mutex::new(Vec::new())));
+        let layer = super::format_layer(
+            output.clone(),
+            tracing_subscriber::EnvFilter::new("info"),
+            false,
+            false,
+        );
+        let subscriber = tracing_subscriber::registry().with(layer);
+
+        crate::test_tracing::with_subscriber(subscriber, || {
+            tracing::error!(event_name = "cli.failed", error = %"reason", "failed");
+        });
+
+        assert_eq!(routed_lines(&output, super::ROUTE_STDERR).len(), 1);
+        assert!(routed_lines(&output, super::ROUTE_FILE).is_empty());
+    }
+
+    #[test]
+    fn json_logs_keep_the_error_line_reason_for_every_destination() {
+        let output = Buffer(Arc::new(Mutex::new(Vec::new())));
+        let layer = super::format_layer(
+            output.clone(),
+            tracing_subscriber::EnvFilter::new("info"),
+            true,
+            true,
+        );
+        let subscriber = tracing_subscriber::registry().with(layer);
+
+        crate::test_tracing::with_subscriber(subscriber, || {
+            tracing::error!(event_name = "cli.failed", error = %"Database error: password = ***", "failed");
+        });
+
+        let lines = routed_lines(&output, super::ROUTE_ALL);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        let event: serde_json::Value = serde_json::from_str(&lines[0]).unwrap();
+        assert_eq!(event["fields"]["error"], "Database error: password = ***");
+    }
+
+    #[test]
+    fn routed_writer_flushes_its_destination() {
+        let output = Buffer(Arc::new(Mutex::new(Vec::new())));
+        let writer = super::RoutedWriter::new(output.clone(), super::ROUTE_FILE);
+        let mut line = writer.make_writer();
+        assert_eq!(line.write(b"event\n").unwrap(), 6);
+        line.flush().unwrap();
+        assert_eq!(*output.0.lock().unwrap(), b"\x02event\n");
+    }
+
+    #[test]
+    fn log_writer_sends_routed_lines_to_their_destination_only() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = rolling_log_file(&directory.path().join("routed.log")).unwrap();
+        let mut writer = LogWriter {
+            file: Some(file),
+            file_failure_reported: false,
+        };
+
+        assert_eq!(writer.write(b"\x01stderr only\n").unwrap(), 13);
+        writer.write_all(b"\x02file only\n").unwrap();
+        writer.flush().unwrap();
+        drop(writer);
+
+        let contents = std::fs::read_dir(directory.path().join(".routed.log.d"))
+            .unwrap()
+            .map(|entry| std::fs::read(entry.unwrap().path()).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(contents, vec![b"file only\n".to_vec()]);
+    }
+
     #[test]
     fn text_format_layer_renders_span_fields_without_escaped_ansi() {
         let output = Buffer(Arc::new(Mutex::new(Vec::new())));
         let layer = super::format_layer(
             output.clone(),
             tracing_subscriber::EnvFilter::new("info"),
+            false,
             false,
         );
         let subscriber = tracing_subscriber::registry().with(layer);
@@ -2136,7 +2428,7 @@ mod tests {
             file: Some(file),
             file_failure_reported: false,
         };
-        writer.write_all(b"test event\n").unwrap();
+        writer.write_all(b"\0test event\n").unwrap();
         writer.flush().unwrap();
 
         let log_dir = directory.path().join(".cipherrun.jsonl.d");
@@ -2324,8 +2616,9 @@ mod production_coverage_tests {
     #[test]
     fn formatter_builds_json_and_sanitized_text_layers() {
         let filter = tracing_subscriber::EnvFilter::new("trace");
-        drop(format_layer(std::io::stderr, filter.clone(), true));
-        drop(format_layer(std::io::stderr, filter, false));
+        drop(format_layer(std::io::stderr, filter.clone(), true, true));
+        drop(format_layer(std::io::stderr, filter.clone(), false, true));
+        drop(format_layer(std::io::stderr, filter, false, false));
     }
 
     #[test]

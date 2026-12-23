@@ -68,8 +68,9 @@ fn process_exit_code(exit: CommandExit) -> u8 {
 /// user what to fix. Every error is explained through [`user_facing_message`],
 /// which redacts secrets and neutralises server-controlled text. With JSON
 /// logs every stderr line must stay a JSON event, so the explanation is the
-/// `error` field of the failure event `run_cli` emits once logging is up
-/// (text events leave it out, see [`logged_failure_reason`]).
+/// `error` field of the failure event `run_cli` emits once logging is up.
+/// Text logs omit that field on stderr only, where this `Error:` line states
+/// it; the log file and the OTLP export keep it.
 fn report_cli_failure(error: &cipherrun::TlsError, logging_initialized: bool, json_logs: bool) {
     if !json_logs {
         eprintln!("Error: {}", user_facing_message(error));
@@ -79,16 +80,6 @@ fn report_cli_failure(error: &cipherrun::TlsError, logging_initialized: bool, js
             error.observability_code()
         );
     }
-}
-
-/// The failure reason for the `error` field of a failure event. Only JSON
-/// logs carry it: text logs share stderr with the `Error:` line
-/// [`report_cli_failure`] prints, which would otherwise show it twice.
-fn logged_failure_reason(
-    error: &cipherrun::TlsError,
-) -> Option<tracing::field::DisplayValue<String>> {
-    cipherrun::logging::json_logs_requested()
-        .then(|| tracing::field::display(user_facing_message(error)))
 }
 
 /// Longest explanation printed for one error; server-controlled details
@@ -255,7 +246,7 @@ async fn run_cli() -> cipherrun::Result<CommandExit> {
                 Err(error) => {
                     command_failure_logged = true;
                     #[rustfmt::skip]
-                    tracing::error!(event_name = "cli.starttls_only.failed", operation = "starttls_only", duration_ms, error_type = "TlsError", error_code = error.observability_code(), error = logged_failure_reason(error), outcome = "error", "STARTTLS-only operation failed");
+                    tracing::error!(event_name = "cli.starttls_only.failed", operation = "starttls_only", duration_ms, error_type = "TlsError", error_code = error.observability_code(), error = %user_facing_message(error), outcome = "error", "STARTTLS-only operation failed");
                 }
             }
             return result;
@@ -385,8 +376,11 @@ async fn run_cli() -> cipherrun::Result<CommandExit> {
         let operation = command.name();
         let start = std::time::Instant::now();
         let command_span = tracing::info_span!("cli.command", operation);
-        let result = command.execute().instrument(command_span).await;
+        let result = command.execute().instrument(command_span.clone()).await;
         let duration_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
+        // The outcome event belongs to the command span, so the OTLP export
+        // (which records events on their span) carries it too.
+        let _command_span = command_span.enter();
         match &result {
             Ok(exit) => {
                 #[rustfmt::skip]
@@ -395,7 +389,7 @@ async fn run_cli() -> cipherrun::Result<CommandExit> {
             Err(error) => {
                 command_failure_logged = true;
                 #[rustfmt::skip]
-                tracing::error!(event_name = "cli.command.failed", operation, duration_ms, error_type = "TlsError", error_code = error.observability_code(), error = logged_failure_reason(error), outcome = "error",);
+                tracing::error!(event_name = "cli.command.failed", operation, duration_ms, error_type = "TlsError", error_code = error.observability_code(), error = %user_facing_message(error), outcome = "error",);
             }
         }
         result
@@ -405,7 +399,7 @@ async fn run_cli() -> cipherrun::Result<CommandExit> {
         && !command_failure_logged
     {
         #[rustfmt::skip]
-        tracing::error!(event_name = "cli.failed", error_type = "TlsError", error_code = error.observability_code(), error = logged_failure_reason(error), "CLI command failed");
+        tracing::error!(event_name = "cli.failed", error_type = "TlsError", error_code = error.observability_code(), error = %user_facing_message(error), "CLI command failed");
     }
     result
 }
@@ -423,7 +417,7 @@ fn log_cli_operation<T>(
         }
         Err(error) => {
             #[rustfmt::skip]
-            tracing::error!(event_name = "cli.operation.failed", operation, duration_ms, error_type = "TlsError", error_code = error.observability_code(), error = logged_failure_reason(error), outcome = "error", "CLI operation failed");
+            tracing::error!(event_name = "cli.operation.failed", operation, duration_ms, error_type = "TlsError", error_code = error.observability_code(), error = %user_facing_message(error), outcome = "error", "CLI operation failed");
             true
         }
     }

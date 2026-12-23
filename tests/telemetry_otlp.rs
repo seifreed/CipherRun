@@ -512,3 +512,57 @@ async fn otlp_outage_soak_reports_queue_drops_and_recovers() {
     assert!(!logs.contains("collector-secret"));
     collector.abort();
 }
+
+/// A failed CLI command reaches the OTLP export with its redacted reason,
+/// which text logs leave out only on stderr (the `Error:` line states it).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_command_failure_exports_its_redacted_reason_over_otlp() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let (sender, receiver) = mpsc::channel();
+    let collector = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            Router::new()
+                .route("/v1/traces", post(receive_span_body))
+                .with_state(sender),
+        )
+        .await
+        .unwrap();
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let database = directory.path().join("db.toml");
+    std::fs::write(&database, "[database]\npassword = \"Sup3rSecret\n").unwrap();
+
+    let output = tokio::task::spawn_blocking(move || {
+        std::process::Command::new(env!("CARGO_BIN_EXE_cipherrun"))
+            .arg("--db-config")
+            .arg(&database)
+            .args(["--history", "example.com"])
+            .env("CIPHERRUN_LOG_FORMAT", "text")
+            .env("RUST_LOG", "info")
+            .env("OTEL_EXPORTER_OTLP_ENDPOINT", &endpoint)
+            .env_remove("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    assert!(!output.status.success());
+
+    let payloads = tokio::task::spawn_blocking(move || {
+        std::iter::from_fn(|| receiver.recv_timeout(Duration::from_secs(5)).ok())
+            .map(|payload| String::from_utf8_lossy(&payload).into_owned())
+            .collect::<String>()
+    })
+    .await
+    .unwrap();
+    assert!(payloads.contains("cli.command.failed"), "{payloads}");
+    assert!(
+        payloads.contains("Database error: Failed to parse config"),
+        "{payloads}"
+    );
+    assert!(payloads.contains("password = ***"), "{payloads}");
+    assert!(!payloads.contains("Sup3rSecret"), "{payloads}");
+    collector.abort();
+}
