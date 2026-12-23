@@ -1746,13 +1746,15 @@ fn monitor_mode_rejects_flags_it_would_ignore() {
 #[test]
 fn mode_flag_allowlists_name_real_arguments() {
     let command = Args::command();
-    for list in super::mode_args::ALL_MODE_ARG_LISTS {
-        for id in *list {
-            assert!(
-                command.get_arguments().any(|arg| arg.get_id() == id),
-                "{id} is not an argument id"
-            );
-        }
+    let ids = super::mode_args::ALL_MODE_ARG_LISTS
+        .iter()
+        .flat_map(|list| list.iter().copied())
+        .chain(super::mode_args::dependent_arg_ids());
+    for id in ids {
+        assert!(
+            command.get_arguments().any(|arg| arg.get_id() == id),
+            "{id} is not an argument id"
+        );
     }
 }
 
@@ -1974,4 +1976,108 @@ fn non_scan_modes_reject_flags_they_would_ignore() {
     ])
     .validate()
     .expect("database action with a scan source is the router's to reject");
+}
+
+#[test]
+fn flags_of_an_inactive_mode_are_rejected() {
+    let parse = |argv: &[&str]| {
+        let mut full = vec!["cipherrun"];
+        full.extend_from_slice(argv);
+        Args::parse_with_sources_from(full).expect("arguments should parse")
+    };
+
+    for (argv, expected) in [
+        (
+            &["example.com", "--history-limit", "5"][..],
+            "--history-limit is used only with --history;",
+        ),
+        (
+            &["--db-init", "--db-config", "d.toml", "--history-limit", "5"][..],
+            "--history-limit is used only with --history;",
+        ),
+        (
+            &["example.com", "--db-config", "d.toml"][..],
+            "--db-config is used only with --store or --history or --db-init",
+        ),
+        (
+            &["example.com", "--api-port", "9000"][..],
+            "--api-port is used only with --serve;",
+        ),
+        (
+            &["example.com", "--api-config", "a.toml"][..],
+            "--api-config is used only with --serve or --worker;",
+        ),
+        (
+            &["example.com", "--monitor-domain", "a.example:443"][..],
+            "--monitor-domain is used only with --monitor;",
+        ),
+        (
+            &["example.com", "--monitor-config", "m.toml"][..],
+            "--monitor-config is used only with --monitor or --test-alert;",
+        ),
+        (
+            &["example.com", "--ct-poll-interval", "5"][..],
+            "--ct-poll-interval is used only with --ct-logs;",
+        ),
+        (
+            &["example.com", "--compliance-format", "json"][..],
+            "--compliance-format is used only with --compliance;",
+        ),
+        (
+            &["example.com", "--severity", "high"][..],
+            "--severity is used only with --compliance;",
+        ),
+        (
+            &["example.com", "--enforce"][..],
+            "--enforce is used only with --policy;",
+        ),
+        (
+            &["--mx", "example.com", "--policy-format", "json"][..],
+            "--policy-format is used only with --policy;",
+        ),
+    ] {
+        let error = parse(argv)
+            .validate()
+            .expect_err("a flag of an inactive mode must be rejected");
+        assert!(error.to_string().contains(expected), "{argv:?}: {error}");
+    }
+
+    for argv in [
+        &[
+            "example.com",
+            "--store",
+            "--db-config",
+            "d.toml",
+            "--compliance",
+            "pci-dss-v4",
+            "--compliance-format",
+            "json",
+            "--severity",
+            "high",
+            "--policy",
+            "p.yaml",
+            "--policy-format",
+            "json",
+            "--enforce",
+        ][..],
+        &[
+            "--monitor",
+            "--monitor-config",
+            "m.toml",
+            "--monitor-domain",
+            "a.example:443",
+        ],
+        &["--test-alert", "--monitor-config", "m.toml"],
+        &[
+            "--ct-logs",
+            "--ct-poll-interval",
+            "5",
+            "--ct-batch-size",
+            "10",
+        ],
+    ] {
+        parse(argv)
+            .validate()
+            .unwrap_or_else(|error| panic!("{argv:?} must be accepted: {error}"));
+    }
 }

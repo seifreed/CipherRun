@@ -1573,7 +1573,15 @@ mode accepts) instead of being silently ignored. Every mode takes `-v`,
 `--compare`/`--changes`/`--trends`/`--dashboard` take `--db-config`, `--json`,
 `--json-pretty`, `-o`, `--outprefix`, `--overwrite` and `-q`; `--db-init`,
 `--cleanup-days` and `--history` take `--db-config` and `--history-limit`; the
-monitor flags are described under certificate monitoring.
+monitor flags are described under certificate monitoring. Likewise a flag that
+only acts with another one is an error without it: `--history-limit` needs
+`--history`; `--db-config` needs `--store`, a database action, an analytics
+query, `--serve` or `--worker`; `--api-host`/`--api-port`/`--api-max-concurrent`/
+`--api-swagger` need `--serve` (`--api-config` also takes `--worker`);
+`--monitor-domain(s)` need `--monitor` (`--monitor-config` also takes
+`--test-alert`); `--ct-poll-interval`/`--ct-batch-size` need `--ct-logs`;
+`--compliance-format`/`--severity` need `--compliance`; and
+`--policy-format`/`--enforce` need `--policy`.
 
 ### Common Commands
 

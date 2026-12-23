@@ -259,6 +259,7 @@ impl Args {
     #[cfg_attr(coverage_nightly, inline(never))]
     pub fn validate(&self) -> crate::Result<()> {
         self.validate_mode_args()?;
+        self.validate_dependent_args()?;
         self.compliance.validate()?;
 
         if self.scan.profile == Some(ScanProfile::Safe)

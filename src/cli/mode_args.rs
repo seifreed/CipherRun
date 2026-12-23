@@ -92,6 +92,41 @@ const DATABASE_ARGS: &[&str] = &[
     "history_limit",
 ];
 
+/// Flags that only act together with one of other flags: given without any
+/// of them, they would be silently ignored.
+const DEPENDENT_ARGS: &[(&str, &[&str])] = &[
+    ("history_limit", &["history"]),
+    (
+        "db_config",
+        &[
+            "store_results",
+            "history",
+            "init",
+            "cleanup_days",
+            "compare",
+            "changes",
+            "trends",
+            "dashboard",
+            "api_enable",
+            "worker_enable",
+        ],
+    ),
+    ("api_host", &["api_enable"]),
+    ("api_port", &["api_enable"]),
+    ("max_concurrent", &["api_enable"]),
+    ("swagger", &["api_enable"]),
+    ("api_config", &["api_enable", "worker_enable"]),
+    ("monitor_config", &["monitor_enable", "test_alert"]),
+    ("domains_file", &["monitor_enable"]),
+    ("domain", &["monitor_enable"]),
+    ("poll_interval", &["ct_logs_enable"]),
+    ("batch_size", &["ct_logs_enable"]),
+    ("format", &["framework"]),
+    ("severity", &["framework"]),
+    ("policy_format", &["policy"]),
+    ("enforce", &["policy"]),
+];
+
 /// A mode that is not a TLS scan and the flags it acts on.
 struct ModeFlags {
     name: &'static str,
@@ -148,6 +183,34 @@ impl Args {
             && self.mx_domain.is_none()
     }
 
+    fn given(&self, id: &str) -> bool {
+        self.command_line_args.iter().any(|given| given == id)
+    }
+
+    /// Reject a flag that acts only together with another flag when none of
+    /// those was given.
+    pub(super) fn validate_dependent_args(&self) -> crate::Result<()> {
+        let Some((id, needs)) = DEPENDENT_ARGS
+            .iter()
+            .find(|(id, needs)| self.given(id) && !needs.iter().any(|need| self.given(need)))
+        else {
+            return Ok(());
+        };
+        let command = Self::command();
+        let name = |id: &str| {
+            command
+                .get_arguments()
+                .find(|arg| arg.get_id() == id)
+                .map_or_else(|| id.to_string(), flag_name)
+        };
+        let needs: Vec<String> = needs.iter().map(|need| name(need)).collect();
+        crate::tls_bail!(
+            "{} is used only with {}; without it the flag would be ignored",
+            name(id),
+            needs.join(" or ")
+        )
+    }
+
     /// Reject a flag given on the command line that the active non-scan mode
     /// would silently ignore, naming the flag and what the mode accepts.
     pub(super) fn validate_mode_args(&self) -> crate::Result<()> {
@@ -158,7 +221,7 @@ impl Args {
         let command = Self::command();
         let Some(arg) = command.get_arguments().find(|arg| {
             let id = arg.get_id().as_str();
-            self.command_line_args.iter().any(|given| given == id) && !allowed(id)
+            self.given(id) && !allowed(id)
         }) else {
             return Ok(());
         };
@@ -197,3 +260,11 @@ pub(super) const ALL_MODE_ARG_LISTS: &[&[&str]] = &[
     ANALYTICS_ARGS,
     DATABASE_ARGS,
 ];
+
+/// Every id in the dependency table, for the same test.
+#[cfg(test)]
+pub(super) fn dependent_arg_ids() -> impl Iterator<Item = &'static str> {
+    DEPENDENT_ARGS
+        .iter()
+        .flat_map(|(id, needs)| std::iter::once(*id).chain(needs.iter().copied()))
+}

@@ -309,7 +309,12 @@ database history (`--db-config`, `--store`, `--history`, ...). See `--help`.
 Non-scan modes (subcommands, `--serve`, `--worker`, `--monitor`,
 `--test-alert`, `--ct-logs`, analytics, `--db-init`/`--cleanup-days`/`--history`)
 reject any global flag they do not act on, naming it and listing what they
-accept (e.g. `--sni-name ... pqc --ssh-host` is an error).
+accept (e.g. `--sni-name ... pqc --ssh-host` is an error). Flags of an
+inactive mode are errors too: `--db-config` without `--store`/a DB action/
+analytics/`--serve`/`--worker`, `--history-limit` without `--history`,
+`--api-*`, `--monitor-*`, `--ct-poll-interval`/`--ct-batch-size` without their
+mode, `--compliance-format`/`--severity` without `--compliance`,
+`--policy-format`/`--enforce` without `--policy`.
 The db config's `[retention] max_age_days` deletes older scans every time the
 database is opened and hourly under `--serve` (`0` keeps them forever).
 `--monitor` honours `-4`/`-6`, `--resolvers` and `--allow-private`/`--allow-cidr`
