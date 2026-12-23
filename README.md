@@ -1368,6 +1368,11 @@ server issuing TLS 1.3 tickets but no TLS 1.2 ones (`openssl s_server
 request so servers that send TLS 1.3 tickets only with their next write (Google,
 Cloudflare) issue them. Each probe closes with close_notify, and a mechanism
 whose probe cannot connect is reported as unknown (`null`), not unsupported.
+The terminal "Protocol Features" block lists, per supported protocol, the same
+row values as JSON/XML/HTML: heartbeat extension, secure renegotiation, session
+ID caching and session tickets, each Yes/No (Supported/Not supported for
+renegotiation) or "Not measured" for `null`; renegotiation and session-ID
+caching read "N/A (TLS 1.3)" on TLS 1.3, which has neither.
 Heartbleed, CRIME, renegotiation, TLS_FALLBACK_SCSV and combined-GREASE probes
 offer AEAD and ECDSA suites plus supported_groups/signature_algorithms, so
 ECDSA-only or GCM-only TLS 1.2 servers (for example github.com and
