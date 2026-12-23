@@ -287,7 +287,8 @@ alone = `certificate_unavailable`). System resolver stripping DNSSEC =
   validate each `results[].scan_results` (MX) or `results[].results` (mass)
   against the schema, not the whole file.
 - **Diagnostics:** logs go to stderr and are kept apart from the report on stdout.
-  Use `-v` for more detail. An `--features otel` build exports spans only when
+  Dependencies (opentelemetry, hyper, rustls, ...) log only warnings and errors by
+  default; use `-v` for more detail (`-vv` = trace everywhere, or `RUST_LOG`). An `--features otel` build exports spans only when
   `OTEL_EXPORTER_OTLP_ENDPOINT` (or `OTEL_TRACES_EXPORTER=otlp`) is set; an
   unreachable collector is one `telemetry.export.failed` WARN, not an error.
 

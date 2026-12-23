@@ -416,16 +416,23 @@ fn rolling_log_file(path: &Path) -> io::Result<RollingFileAppender> {
         .map_err(io::Error::other)
 }
 
+/// Default filter per `-v` count. Dependencies (opentelemetry, hyper, h2,
+/// rustls, reqwest, ...) log one level less than CipherRun's own targets
+/// (`cipherrun`, `cipherrun_worker`, ...: the directive matches by prefix),
+/// so their INFO chatter stays off the CLI's stderr while their warnings and
+/// errors still show. `-vv` and `RUST_LOG` open everything up.
+fn default_log_directives(verbose: u8) -> &'static str {
+    match verbose {
+        0 => "warn,cipherrun=info",
+        1 => "info,cipherrun=debug",
+        _ => "trace",
+    }
+}
+
 fn resolve_log_filter(rust_log: Option<&str>, verbose: u8) -> EnvFilter {
     rust_log
         .and_then(|value| EnvFilter::try_new(value).ok())
-        .unwrap_or_else(|| {
-            EnvFilter::new(match verbose {
-                0 => "info",
-                1 => "debug",
-                _ => "trace",
-            })
-        })
+        .unwrap_or_else(|| EnvFilter::new(default_log_directives(verbose)))
         .add_directive(
             "hyper_util::client::legacy=off"
                 .parse()
@@ -1174,6 +1181,56 @@ mod tests {
         assert!(resolve_log_filter(None, 0).to_string().contains("info"));
         assert!(resolve_log_filter(None, 1).to_string().contains("debug"));
         assert!(resolve_log_filter(None, 2).to_string().contains("trace"));
+    }
+
+    /// Events of each level from CipherRun and dependency targets that pass
+    /// the filter resolved for `rust_log`/`verbose`, as `target:LEVEL`.
+    fn passed_events(rust_log: Option<&str>, verbose: u8) -> String {
+        let output = Buffer(Arc::new(Mutex::new(Vec::new())));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .without_time()
+            .with_env_filter(resolve_log_filter(rust_log, verbose))
+            .with_writer(output.clone())
+            .finish();
+        crate::test_tracing::with_subscriber(subscriber, || {
+            tracing::info!(target: "opentelemetry", name = "TracerProvider.GlobalSet", "Global tracer provider is set.");
+            tracing::info!(target: "h2::codec", "dependency info");
+            tracing::warn!(target: "rustls::conn", "dependency warning");
+            tracing::error!(target: "reqwest::connect", "dependency error");
+            tracing::info!(target: "cipherrun::scanner", event_name = "scanner.target.initialized");
+            tracing::debug!(target: "cipherrun::scanner", event_name = "scanner.debug");
+            tracing::info!(target: "cipherrun_worker", event_name = "worker.started");
+        });
+        let output = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
+        output
+            .lines()
+            .map(|line| {
+                let event: serde_json::Value = serde_json::from_str(line).unwrap();
+                format!(
+                    "{}:{}",
+                    event["target"].as_str().unwrap(),
+                    event["level"].as_str().unwrap()
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    #[test]
+    fn dependency_info_logs_stay_quiet_at_default_verbosity() {
+        assert_eq!(
+            passed_events(None, 0),
+            "rustls::conn:WARN reqwest::connect:ERROR cipherrun::scanner:INFO cipherrun_worker:INFO"
+        );
+        assert_eq!(
+            passed_events(None, 1),
+            "opentelemetry:INFO h2::codec:INFO rustls::conn:WARN reqwest::connect:ERROR cipherrun::scanner:INFO cipherrun::scanner:DEBUG cipherrun_worker:INFO"
+        );
+        assert_eq!(
+            passed_events(Some("info"), 0),
+            "opentelemetry:INFO h2::codec:INFO rustls::conn:WARN reqwest::connect:ERROR cipherrun::scanner:INFO cipherrun_worker:INFO"
+        );
     }
 
     #[test]

@@ -787,12 +787,15 @@ successfully; constructing the telemetry layer alone has no global side effect.
 CipherRun uses Rust `tracing`. Logs go to stderr; pass `--logfile FILE` to also
 write them to daily-rotated files in a dedicated `.<FILE>.d` directory beside
 the requested path. Up to seven daily files are retained. The default level is
-`info`; `-v` enables `debug` and `-vv` enables `trace`. `RUST_LOG` takes
+`info` for CipherRun's own events and `warn` for dependencies (opentelemetry,
+hyper, h2, rustls, reqwest, ...), so their INFO chatter such as "Global tracer
+provider is set" stays off stderr while their warnings and errors still show;
+`-v` enables `debug` for CipherRun and `info` for dependencies, and `-vv`
+enables `trace` everywhere. `RUST_LOG` takes
 precedence and supports standard module directives, for example
 `RUST_LOG=warn,cipherrun::api=debug`. Invalid
 filters fall back to the selected verbosity. The same filter limits events sent
-to OTLP. The standalone worker uses the same `RUST_LOG` filter and defaults to
-`info`.
+to OTLP. The standalone worker uses the same `RUST_LOG` filter and defaults.
 Concurrent initialization calls are serialized; later callers reuse the
 already installed global subscriber.
 SQLx query statement events are suppressed from CipherRun's built-in text, JSON,
