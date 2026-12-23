@@ -2078,13 +2078,13 @@ fn multi_ip_grade_counts_a_legacy_protocol_accepted_on_one_backend() {
     );
     let rating = result.ssl_rating().expect("multi-IP scan is rated");
     assert_eq!(rating.grade, crate::rating::Grade::F, "{rating:?}");
-    // The displayed row keeps the every-backend view.
+    // The displayed row says so too: a client can land on that backend.
     let sslv2 = result
         .protocols
         .iter()
         .find(|row| row.protocol == Protocol::SSLv2)
         .expect("SSLv2 row");
-    assert!(!sslv2.supported);
+    assert!(sslv2.supported && !sslv2.inconclusive);
 
     // A modern protocol still counts only when every backend offers it: TLS
     // 1.3 on one backend keeps the "no TLS 1.3" cap.

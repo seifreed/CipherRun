@@ -33,7 +33,8 @@ cipherrun --mx example.com --port 465  # SMTPS: implicit TLS on 465; any other -
   `--compliance`, `--policy` and `--store` (no per-target verdicts there); `--mx` supports them.
 - `--mx` grades the domain as its weakest MX host, each graded alone (an
   Unverified host is skipped; all Unverified = domain Unverified); the protocol
-  rows list only what every MX host accepts.
+  rows list TLS 1.2/1.3 only when every MX host accepts them, a deprecated
+  protocol when any host does (same rule as multi-IP hosts).
   A domain with no MX, or only a null MX `.` (RFC 7505, e.g. `example.com`),
   exits 1 with `Error: DNS resolution failed for <domain>: No MX records found ...`.
 - Private and loopback addresses are refused (SSRF guard). Pass `--allow-private`
@@ -41,7 +42,8 @@ cipherrun --mx example.com --port 465  # SMTPS: implicit TLS on 465; any other -
   The check covers the addresses actually connected to: with `-4` a private
   AAAA (e.g. `::1`) no longer refuses the scan; any private A still does.
 - A hostname resolving to several IPs is scanned per IP, then aggregated
-  conservatively. Use `--first-ip-only` for one address, or `--ip <IP>` to pin one
+  conservatively: SSLv2/SSLv3/TLS 1.0/1.1 rows are "Supported" when any
+  address accepts them, TLS 1.2/1.3 rows only when every address does. Use `--first-ip-only` for one address, or `--ip <IP>` to pin one
   (refused with `--cidr`/`--asn`/`--mx`; with `-f` every listed name is scanned at that IP).
   Client simulations, intolerance, ALPN and per-protocol heartbeat / secure
   renegotiation / resumption are merged worst-case, signature schemes, client CAs

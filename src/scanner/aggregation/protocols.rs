@@ -7,7 +7,12 @@ use crate::protocols::{Protocol, ProtocolTestResult};
 use std::collections::HashSet;
 
 impl ConservativeAggregator {
-    /// Aggregate protocols conservatively - only protocols supported by ALL IPs
+    /// Aggregate protocols conservatively: TLS 1.2, TLS 1.3 and QUIC count
+    /// as supported only when every IP accepts them, while a deprecated
+    /// protocol (SSLv2, SSLv3, TLS 1.0, TLS 1.1) counts as supported when any
+    /// IP accepts it, since a client can land on that address. The rows
+    /// previously required every IP for deprecated protocols too, so TLS 1.0
+    /// left enabled on one backend was reported as "Not supported".
     pub(super) fn aggregate_protocols_conservative(&self) -> Vec<ProtocolTestResult> {
         let mut aggregated = Vec::new();
 
@@ -54,11 +59,30 @@ impl ConservativeAggregator {
 
             let all_support = protocol_results.len() == successful_results.len()
                 && protocol_results.iter().all(|result| result.supported);
+            // A deprecated protocol one backend accepts is offered for certain,
+            // whatever the other (or failed) backends answered.
+            let accepted_somewhere =
+                protocol.is_deprecated() && protocol_results.iter().any(|result| result.supported);
+            let protocol_results: Vec<_> = if accepted_somewhere {
+                protocol_results
+                    .into_iter()
+                    .filter(|result| result.supported)
+                    .collect()
+            } else {
+                protocol_results
+            };
 
             // Take the best protocol test result details if supported by all
-            if all_support {
+            if all_support || accepted_somewhere {
                 let ciphers_count = successful_results
                     .iter()
+                    .filter(|(_, result)| {
+                        result
+                            .scan_result
+                            .protocols
+                            .iter()
+                            .any(|p| p.protocol == protocol && p.supported)
+                    })
                     .filter_map(|(_, result)| result.scan_result.ciphers.get(&protocol))
                     .flat_map(|summary| {
                         summary
@@ -108,8 +132,9 @@ impl ConservativeAggregator {
                 aggregated.push(ProtocolTestResult {
                     protocol,
                     supported: true,
-                    inconclusive: had_failed_results
-                        || protocol_results.iter().any(|result| result.inconclusive),
+                    inconclusive: !accepted_somewhere
+                        && (had_failed_results
+                            || protocol_results.iter().any(|result| result.inconclusive)),
                     preferred,
                     ciphers_count,
                     handshake_time_ms,

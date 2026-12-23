@@ -58,7 +58,8 @@ pub(crate) fn certificate_chain_signature(chain: &CertificateChain) -> String {
 /// Aggregated scan result representing the conservative view across all IPs
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AggregatedScanResult {
-    /// Protocol test results (only protocols supported by ALL IPs)
+    /// Protocol test results (TLS 1.2/1.3 supported by every IP, a
+    /// deprecated protocol by any IP)
     pub protocols: Vec<ProtocolTestResult>,
 
     /// Cipher suites (union of all ciphers across all IPs)

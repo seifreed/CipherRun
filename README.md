@@ -1004,10 +1004,10 @@ so `A-` only ever comes from this cap),
 TLS 1.0 or TLS 1.1 at `B` and SSL 3.0 at `C`. A TLS 1.3 probe that was
 inconclusive (timeout, rate limiting) does not cap the grade; it adds the
 warning "TLS 1.3 support inconclusive - grade based on incomplete data", which
-withholds A+. On a multi-IP host the protocol table shows a protocol as
-supported only when every address accepts it, but the grade counts SSL 2.0,
-SSL 3.0, TLS 1.0 and TLS 1.1 when any address accepts them (TLS 1.2/1.3 still
-need every address). The certificate shown is the chain most addresses serve,
+withholds A+. On a multi-IP host the protocol table, the exports, the stored
+scan and the grade show SSL 2.0, SSL 3.0, TLS 1.0 and TLS 1.1 as supported
+when any address accepts them, since a client can land on that address, and
+TLS 1.2/1.3 only when every address accepts them. The certificate shown is the chain most addresses serve,
 but the grade is computed with every distinct chain served and the worst one
 wins, so an expired certificate left on one address grades `T`. Each address
 is also graded on its own, as SSL Labs grades every endpoint, and the host gets
@@ -2178,8 +2178,9 @@ domain's grade is the grade of its weakest MX host, each host graded on its
 own with the scan's options such as `--no-check-certificate` (a host that could
 not be assessed, graded Unverified, is skipped; when no host could be assessed
 the domain is Unverified, and `--disable-rating` leaves it ungraded), so one
-host that still accepts TLS 1.0 or serves an expired certificate is not hidden
-by the protocol rows, which list only what every MX host accepts.
+host that serves an expired certificate is not hidden by the others. The
+protocol rows list TLS 1.2/1.3 when every MX host accepts them and a
+deprecated protocol (SSL 2.0/3.0, TLS 1.0/1.1) when any MX host accepts it.
 
 Every `--mx` scan also checks mail transport security for the domain, in a
 "Mail Transport Security (MTA-STS / DANE)" section and a `mail_security`

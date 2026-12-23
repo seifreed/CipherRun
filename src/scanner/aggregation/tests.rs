@@ -1219,6 +1219,85 @@ fn test_aggregate_protocols_preserves_inconclusive_when_all_support() {
 }
 
 #[test]
+fn deprecated_protocol_accepted_on_one_backend_is_supported_for_certain() {
+    let ip1: IpAddr = Ipv4Addr::new(127, 0, 0, 1).into();
+    let ip2: IpAddr = Ipv4Addr::new(127, 0, 0, 2).into();
+    let failed: IpAddr = Ipv4Addr::new(127, 0, 0, 3).into();
+    let legacy = make_cipher("ECDHE-RSA-AES128-SHA", 128, "ECDHE", "AES-128-CBC");
+    let modern = make_cipher("ECDHE-RSA-AES128-GCM-SHA256", 128, "ECDHE", "AES-128-GCM");
+
+    let tls10_offered = ProtocolTestResult {
+        heartbeat_enabled: Some(true),
+        ..protocol_result(Protocol::TLS10, true, false, 1)
+    };
+    let backend = |protocols, protocol, cipher: &CipherSuite| {
+        let ciphers = HashMap::from([(protocol, make_summary(protocol, vec![cipher.clone()]))]);
+        make_scan_result(protocols, ciphers, "fp1", Grade::A, 90, Vec::new())
+    };
+    let mut results = HashMap::new();
+    results.insert(
+        ip1,
+        successful_scan(
+            ip1,
+            backend(
+                vec![
+                    tls10_offered,
+                    protocol_result(Protocol::TLS13, false, false, 0),
+                ],
+                Protocol::TLS10,
+                &legacy,
+            ),
+            1,
+        ),
+    );
+    // The other backend refuses TLS 1.0 but lists a TLS 1.0 suite anyway
+    // (a stale summary must not be counted for the accepting backend).
+    results.insert(
+        ip2,
+        successful_scan(
+            ip2,
+            backend(
+                vec![
+                    protocol_result(Protocol::TLS10, false, false, 0),
+                    protocol_result(Protocol::TLS13, true, true, 1),
+                ],
+                Protocol::TLS10,
+                &modern,
+            ),
+            1,
+        ),
+    );
+    results.insert(
+        failed,
+        SingleIpScanResult {
+            ip: failed,
+            scan_result: ScanResults::default(),
+            scan_duration_ms: 1,
+            error: Some("timeout".to_string()),
+        },
+    );
+
+    let aggregated = ConservativeAggregator::new(results, Vec::new()).aggregate();
+    let row = |protocol| {
+        aggregated
+            .protocols
+            .iter()
+            .find(|p| p.protocol == protocol)
+            .cloned()
+            .expect("protocol row")
+    };
+
+    // TLS 1.0 is offered by 127.0.0.1 whatever the others answered.
+    let tls10 = row(Protocol::TLS10);
+    assert!(tls10.supported && !tls10.inconclusive, "{tls10:?}");
+    assert_eq!(tls10.ciphers_count, 1);
+    assert_eq!(tls10.heartbeat_enabled, Some(true));
+    // TLS 1.3 still needs every backend.
+    let tls13 = row(Protocol::TLS13);
+    assert!(!tls13.supported && tls13.inconclusive, "{tls13:?}");
+}
+
+#[test]
 fn test_aggregate_ciphers_ignores_unenumerated_addresses_for_order_consensus() {
     let ip1: IpAddr = Ipv4Addr::new(127, 0, 0, 1).into();
     let ip2: IpAddr = Ipv4Addr::new(127, 0, 0, 2).into();
