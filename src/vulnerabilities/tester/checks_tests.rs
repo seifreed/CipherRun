@@ -320,6 +320,53 @@ async fn test_early_data_inactive_target_is_inconclusive() {
     assert!(result.details.to_ascii_lowercase().contains("inconclusive"));
 }
 
+/// Regression: on a TLS 1.2 server rustls cannot handshake with (CBC-only
+/// here, DHE-only in the lab) the 0-RTT warm-up failed and the check said
+/// "target did not provide a usable TLS response". Without TLS 1.3 there is
+/// no 0-RTT, so it is not vulnerable.
+#[tokio::test]
+async fn test_early_data_without_tls13_is_not_vulnerable() {
+    crate::utils::insecure_tls::ensure_ring_provider();
+    let acceptor = crate::vulnerabilities::test_support::legacy_cipher_acceptor(
+        openssl::ssl::SslVersion::TLS1_2,
+        "ECDHE-ECDSA-AES128-SHA",
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for socket in listener.incoming().flatten() {
+            drop(acceptor.accept(socket));
+        }
+    });
+    let target = Target::with_ips(
+        "localhost".to_string(),
+        port,
+        vec!["127.0.0.1".parse().unwrap()],
+    )
+    .unwrap();
+
+    let result = super::VulnerabilityScanner::new(target)
+        .test_early_data()
+        .await
+        .unwrap();
+    assert!(!result.vulnerable);
+    assert!(!result.inconclusive, "{}", result.details);
+    assert!(result.details.contains("TLS 1.3"), "{}", result.details);
+}
+
+/// A failed TLS 1.3 probe leaves an inconclusive 0-RTT result inconclusive.
+#[tokio::test]
+async fn test_early_data_failed_tls13_probe_stays_inconclusive() {
+    let scanner = super::VulnerabilityScanner::new(Target {
+        hostname: "example.com".to_string(),
+        port: 443,
+        ip_addresses: Vec::new(),
+    });
+    assert!(scanner.offers_tls13().await);
+    let result = scanner.test_early_data().await.unwrap();
+    assert!(result.inconclusive, "{}", result.details);
+}
+
 // --- test_lucky13 ---
 
 #[tokio::test]

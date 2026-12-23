@@ -539,7 +539,15 @@ impl VulnerabilityScanner {
                 self.starttls_hostname.clone(),
                 self.starttls_server_mode,
             );
-        let result = tester.test().await?;
+        let mut result = tester.test().await?;
+        if result.inconclusive && !result.supports_early_data && !self.offers_tls13().await {
+            // 0-RTT exists only in TLS 1.3; the rustls probe cannot reach a
+            // legacy-only server, so its failure there is not "unknown".
+            result.inconclusive = false;
+            result.details =
+                "Not vulnerable - TLS 1.3 not offered, so 0-RTT / early data does not apply"
+                    .to_string();
+        }
 
         Ok(VulnerabilityResult {
             vuln_type: VulnerabilityType::EarlyDataReplay,
@@ -550,6 +558,19 @@ impl VulnerabilityScanner {
             cwe: Some("CWE-294".to_string()),
             severity: vulnerability_severity(result.vulnerable, Severity::Medium),
         })
+    }
+
+    /// Whether TLS 1.3 may be offered: false only when the protocol probe
+    /// shows conclusively that it is not.
+    async fn offers_tls13(&self) -> bool {
+        match self.protocol_tester.test_protocol(Protocol::TLS13).await {
+            Ok(tls13) => tls13.supported || tls13.inconclusive,
+            Err(error) => {
+                #[rustfmt::skip]
+                tracing::debug!(event_name = "vulnerability.early_data.tls13_probe_failed", error_code = error.observability_code(), "TLS 1.3 support probe failed; 0-RTT result stays inconclusive");
+                true
+            }
+        }
     }
 
     pub async fn test_padding_oracle_2016(&self) -> Result<VulnerabilityResult> {
