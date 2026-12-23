@@ -36,6 +36,8 @@ from_address = "alerts@example.com"
 to_addresses = ["security@example.com", "ops@example.com"]
 username = "alerts@example.com"
 password = "your_app_password_here"
+# Port 465 is implicit TLS; other ports require STARTTLS when use_tls = true
+# (the default). use_tls = false (plaintext) is only allowed to a loopback relay.
 use_tls = true
 
 # Slack alerts configuration

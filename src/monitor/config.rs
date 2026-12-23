@@ -58,8 +58,60 @@ pub struct EmailConfig {
     pub to_addresses: Vec<String>,
     pub username: String,
     pub password: String,
-    #[serde(default)]
+    /// Require STARTTLS on ports other than 465 (on by default). Port 465 is
+    /// always implicit TLS; plaintext is only allowed to a loopback relay.
+    #[serde(default = "default_use_tls")]
     pub use_tls: bool,
+}
+
+fn default_use_tls() -> bool {
+    true
+}
+
+/// SMTP submissions port: TLS from the first byte (RFC 8314 §3.3).
+const SMTPS_PORT: u16 = 465;
+
+/// How the alert SMTP connection is secured.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SmtpSecurity {
+    /// TLS from the first byte (port 465).
+    ImplicitTls,
+    /// Plain connection upgraded with a mandatory STARTTLS.
+    StartTls,
+    /// No TLS (loopback relays only).
+    Plaintext,
+}
+
+impl EmailConfig {
+    /// Port 465 is implicit TLS (RFC 8314 §3.3); other ports require STARTTLS
+    /// when `use_tls` is set and stay plaintext otherwise, as Prometheus
+    /// Alertmanager's `smtp_require_tls` does.
+    pub fn smtp_security(&self) -> SmtpSecurity {
+        if self.smtp_port == SMTPS_PORT {
+            SmtpSecurity::ImplicitTls
+        } else if self.use_tls {
+            SmtpSecurity::StartTls
+        } else {
+            SmtpSecurity::Plaintext
+        }
+    }
+
+    /// Plaintext SMTP would send the password in the clear, so it is only
+    /// accepted to a loopback relay (Go's `smtp.PlainAuth`, used by
+    /// Alertmanager, refuses credentials on unencrypted non-localhost links).
+    pub(crate) fn validate_transport_security(&self) -> Result<()> {
+        let host = self.smtp_server.trim_end_matches('.');
+        let loopback = host.eq_ignore_ascii_case("localhost")
+            || host
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback());
+        if self.smtp_security() == SmtpSecurity::Plaintext && !loopback {
+            return Err(TlsError::ConfigError {
+                message: "email use_tls = false sends credentials in plaintext; it is only allowed to a loopback smtp_server (use port 465 or use_tls = true)".to_string(),
+            });
+        }
+        Ok(())
+    }
 }
 
 /// Slack configuration
@@ -311,6 +363,7 @@ impl MonitorConfig {
         if let Some(email) = &self.monitor.alerts.email
             && email.enabled
         {
+            email.validate_transport_security()?;
             #[cfg(feature = "email")]
             {
                 validate_hostname(&email.smtp_server).map_err(|error| TlsError::ConfigError {
@@ -630,6 +683,38 @@ webhook_url = " "
 
         let err = MonitorConfig::from_file(&path).expect_err("oversized config should fail");
         assert!(err.to_string().contains("Monitor config file too large"));
+    }
+
+    #[test]
+    #[cfg(feature = "email")]
+    fn email_use_tls_defaults_on_and_plaintext_is_loopback_only() {
+        let dir = tempfile::tempdir().expect("test assertion should succeed");
+        let path = dir.path().join("monitor.toml");
+        let email = |extra: &str| {
+            format!(
+                r#"
+[monitor.alerts.email]
+enabled = true
+smtp_server = "smtp.example.com"
+smtp_port = 587
+from_address = "alerts@example.com"
+to_addresses = ["admin@example.com"]
+username = "user"
+password = "pass"
+{extra}
+"#
+            )
+        };
+
+        fs::write(&path, email("")).expect("test assertion should succeed");
+        let config = MonitorConfig::from_file(&path).expect("STARTTLS default is valid");
+        let email_config = config.monitor.alerts.email.expect("email section");
+        assert!(email_config.use_tls);
+        assert_eq!(email_config.smtp_security(), SmtpSecurity::StartTls);
+
+        fs::write(&path, email("use_tls = false")).expect("test assertion should succeed");
+        let err = MonitorConfig::from_file(&path).expect_err("plaintext to a remote relay");
+        assert!(err.to_string().contains("plaintext"), "{err}");
     }
 
     #[test]

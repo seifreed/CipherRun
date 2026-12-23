@@ -4,7 +4,7 @@ use super::formatting;
 use crate::Result;
 use crate::error::TlsError;
 use crate::monitor::alerts::{Alert, AlertChannel, AlertDetails, AlertType};
-use crate::monitor::config::EmailConfig;
+use crate::monitor::config::{EmailConfig, SmtpSecurity};
 use crate::security::validate_hostname;
 use async_trait::async_trait;
 use lettre::message::{MultiPart, SinglePart, header};
@@ -36,6 +36,7 @@ impl EmailChannel {
         validate_hostname(&config.smtp_server).map_err(|error| TlsError::ConfigError {
             message: format!("Invalid email smtp_server: {error}"),
         })?;
+        config.validate_transport_security()?;
         config.from_address.parse::<lettre::message::Mailbox>()?;
         for to_addr in &config.to_addresses {
             to_addr.parse::<lettre::message::Mailbox>()?;
@@ -197,10 +198,12 @@ impl EmailChannel {
     fn get_transport(&self) -> Result<SmtpTransport> {
         let creds = Credentials::new(self.config.username.clone(), self.config.password.clone());
 
-        let transport = if self.config.use_tls {
-            SmtpTransport::starttls_relay(&self.config.smtp_server)?
-        } else {
-            SmtpTransport::relay(&self.config.smtp_server)?
+        // lettre's `relay` is implicit TLS and `starttls_relay` STARTTLS.
+        let server = &self.config.smtp_server;
+        let transport = match self.config.smtp_security() {
+            SmtpSecurity::ImplicitTls => SmtpTransport::relay(server)?,
+            SmtpSecurity::StartTls => SmtpTransport::starttls_relay(server)?,
+            SmtpSecurity::Plaintext => SmtpTransport::builder_dangerous(server),
         };
 
         let transport = transport
@@ -388,22 +391,131 @@ mod tests {
     }
 
     #[test]
-    fn test_get_transport_builds_tls_and_plain_smtp_transports() {
+    fn test_get_transport_builds_every_smtp_security_mode() {
         let mut config = create_test_config();
-        assert!(
-            EmailChannel::new(config.clone())
-                .expect("TLS config should be valid")
-                .get_transport()
-                .is_ok()
-        );
+        for (port, use_tls, server) in [
+            (465, true, "smtp.example.com"),
+            (587, true, "smtp.example.com"),
+            (25, false, "localhost"),
+        ] {
+            config.smtp_port = port;
+            config.use_tls = use_tls;
+            config.smtp_server = server.to_string();
+            assert!(
+                EmailChannel::new(config.clone())
+                    .expect("SMTP config should be valid")
+                    .get_transport()
+                    .is_ok()
+            );
+        }
+    }
 
+    #[test]
+    fn smtp_security_follows_port_465_and_use_tls() {
+        let mut config = create_test_config();
+        for (port, use_tls, expected) in [
+            (465, true, SmtpSecurity::ImplicitTls),
+            (465, false, SmtpSecurity::ImplicitTls),
+            (587, true, SmtpSecurity::StartTls),
+            (25, true, SmtpSecurity::StartTls),
+            (25, false, SmtpSecurity::Plaintext),
+        ] {
+            config.smtp_port = port;
+            config.use_tls = use_tls;
+            assert_eq!(config.smtp_security(), expected, "port {port}");
+        }
+    }
+
+    #[test]
+    fn plaintext_smtp_to_a_remote_server_is_rejected() {
+        let mut config = create_test_config();
         config.use_tls = false;
+        let error = match EmailChannel::new(config.clone()) {
+            Ok(_) => panic!("plaintext credentials to a remote relay must be refused"),
+            Err(error) => error,
+        };
+        assert!(error.to_string().contains("plaintext"), "{error}");
+
+        for server in ["localhost", "LOCALHOST.", "127.0.0.1", "::1"] {
+            config.smtp_server = server.to_string();
+            assert!(EmailChannel::new(config.clone()).is_ok(), "{server}");
+        }
+    }
+
+    /// A minimal plaintext SMTP server that accepts one message and returns
+    /// the transcript of what the client sent.
+    fn plaintext_smtp_sink() -> (u16, std::thread::JoinHandle<String>) {
+        use std::io::{BufRead, BufReader, Write};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind SMTP sink");
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept SMTP client");
+            let mut writer = stream.try_clone().unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut transcript = String::new();
+            writer.write_all(b"220 sink ESMTP\r\n").unwrap();
+            let mut in_data = false;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap() == 0 {
+                    break;
+                }
+                transcript.push_str(&line);
+                if in_data {
+                    if line == ".\r\n" {
+                        in_data = false;
+                        writer.write_all(b"250 queued\r\n").unwrap();
+                    }
+                    continue;
+                }
+                let command = line.to_ascii_uppercase();
+                let reply: &[u8] = if command.starts_with("EHLO") {
+                    b"250-sink\r\n250 AUTH PLAIN LOGIN\r\n"
+                } else if command.starts_with("AUTH") {
+                    b"235 accepted\r\n"
+                } else if command.starts_with("DATA") {
+                    in_data = true;
+                    b"354 go ahead\r\n"
+                } else if command.starts_with("QUIT") {
+                    writer.write_all(b"221 bye\r\n").unwrap();
+                    break;
+                } else {
+                    b"250 ok\r\n"
+                };
+                writer.write_all(reply).unwrap();
+            }
+            transcript
+        });
+        (port, handle)
+    }
+
+    #[tokio::test]
+    async fn use_tls_false_delivers_over_plaintext_to_a_loopback_relay() {
+        // lettre's `relay` is implicit TLS: `use_tls = false` used to wrap the
+        // connection in TLS, so a plaintext local relay never got the alert.
+        let (port, sink) = plaintext_smtp_sink();
+        let mut config = create_test_config();
+        config.smtp_server = "127.0.0.1".to_string();
+        config.smtp_port = port;
+        config.use_tls = false;
+        let channel = EmailChannel::new(config).expect("loopback relay config is valid");
+
+        channel
+            .send_alert(&Alert::scan_failure(
+                "example.test".to_string(),
+                "handshake refused".to_string(),
+            ))
+            .await
+            .expect("alert reaches the plaintext loopback relay");
+
+        let transcript = sink.join().expect("SMTP sink thread");
+        assert!(transcript.contains("AUTH PLAIN"), "{transcript}");
         assert!(
-            EmailChannel::new(config)
-                .expect("plain SMTP config should be valid")
-                .get_transport()
-                .is_ok()
+            transcript.contains("RCPT TO:<admin@example.com>"),
+            "{transcript}"
         );
+        assert!(transcript.contains("handshake refused"), "{transcript}");
     }
 
     #[tokio::test]

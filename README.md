@@ -1334,6 +1334,11 @@ flags.
 The monitor keeps its state (the certificates last seen per address) in memory,
 so a restart takes a fresh baseline; `monitor.database_url` is not used yet and
 only logs a `monitor.configuration.field_ignored` warning.
+Email alerts connect like Prometheus Alertmanager: `smtp_port = 465` uses
+implicit TLS (RFC 8314), any other port requires STARTTLS while `use_tls` is
+true (the default), and `use_tls = false` sends plaintext, which is only
+accepted to a loopback `smtp_server` so the SMTP password never crosses the
+network in the clear.
 A certificate change whose alert reaches no channel is not lost: the previous
 baseline is kept (`monitor.certificate_change.baseline_retained`) and the next
 scan alerts again.
