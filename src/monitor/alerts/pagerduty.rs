@@ -169,42 +169,6 @@ impl AlertChannel for PagerDutyChannel {
     fn channel_name(&self) -> &str {
         "pagerduty"
     }
-
-    async fn test_connection(&self) -> Result<()> {
-        // Use "change" event_action instead of "trigger" to avoid creating
-        // a real incident that would page on-call engineers.
-        // Change events validate the integration key and routing without
-        // triggering alerts or incidents.
-        let test_event = json!({
-            "routing_key": self.config.integration_key,
-            "event_action": "change",
-            "payload": {
-                "summary": "CipherRun monitoring integration test",
-                "source": "CipherRun Monitor",
-                "timestamp": chrono::Utc::now().to_rfc3339(),
-                "custom_details": {
-                    "test": true,
-                    "message": "This is a test event to verify PagerDuty integration (no incident created)"
-                }
-            }
-        });
-
-        let response = self
-            .client
-            .post(&self.events_url)
-            .json(&test_event)
-            .send()
-            .await?;
-
-        if !response.status().is_success() {
-            return Err(TlsError::HttpError {
-                status: response.status().as_u16(),
-                details: "PagerDuty test failed".to_string(),
-            });
-        }
-
-        Ok(())
-    }
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -424,22 +388,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_connection_handles_success_and_api_error() {
-        let (channel, shutdown, server) = test_channel(StatusCode::OK, "").await;
+    async fn test_connection_sends_no_malformed_change_event() {
+        // Events API v2 change events belong on /v2/change/enqueue with their
+        // own schema; posting `event_action: "change"` to /v2/enqueue is
+        // rejected. The channel keeps the trait's no-op connection test and
+        // sends nothing, so an unreachable endpoint is never contacted.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        drop(listener);
+        let mut channel = PagerDutyChannel::new(create_test_config()).unwrap();
+        channel.events_url = format!("http://{address}/v2/enqueue");
         channel
             .test_connection()
             .await
-            .expect("successful PagerDuty test response should be accepted");
-        let _ = shutdown.send(());
-        server.await.expect("test server should shut down");
-
-        let (channel, shutdown, server) = test_channel(StatusCode::UNAUTHORIZED, "").await;
-        let error = channel
-            .test_connection()
-            .await
-            .expect_err("failed PagerDuty test response should be returned");
-        assert!(error.to_string().contains("PagerDuty test failed"));
-        let _ = shutdown.send(());
-        server.await.expect("test server should shut down");
+            .expect("no request is sent, so the closed endpoint is never reached");
     }
 }
